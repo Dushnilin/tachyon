@@ -8,31 +8,32 @@ In addition to routing outbound traffic, Tachyon 2.0 can host encrypted **Inboun
 
 ## Supported Inbound Server Protocols (`server`)
 
-`tachyon-core` supports the following server transports:
+`tachyon-core` supports the following server transports (`tailscale` is preselected by default when creating a new server in the Web UI):
 
-- **L3 / UDP Tunnels**: `AmneziaWG` (`awg` with obfuscation versions 2.0 / 3.0 / 3.1), `WireGuard`, built-in `Tailscale`.
-- **Proxy and Modern Transports**: `VLESS` (including `Reality` + `Vision` / `gRPC` / `XHTTP`), `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `TUIC`, `AnyTLS`, `ShadowTLS`, `NaiveProxy`, `Mieru`, `Snell`, `OpenConnect`, `MASQUE`, `TrustTunnel`, `FPTN`, `MTProto`, `Mixed` / `SOCKS` / `HTTP`, custom `json_inbound`.
+- **L3 / UDP Tunnels**: `AmneziaWG` (`awg` with obfuscation versions 2.0 / 3.0 / 3.1; `"wireguard"` is also accepted in backend config), built-in `Tailscale`.
+- **Proxy and Modern Transports**: `VLESS` (including `Reality` + `Vision` / `gRPC` / `XHTTP`), `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `TUIC`, `AnyTLS`, `ShadowTLS`, `NaiveProxy`, `Mieru`, `Snell`, `OpenConnect`, `MASQUE`, `TrustTunnel`, `FPTN`, `MTProto`, `TewFai` (`tewfai`), `CSQTT / WDTT v3` (`wdtt` with `wdtt_raw_port`, `wdtt_mode`, `wdtt_obfs`), `Mixed` / `SOCKS` / `HTTP`, and custom `json_inbound`. Internally, WARP registration also uses a loopback `warp-reg-in` inbound (`127.0.0.1:4536`).
 
 ## Creating a Server and Opening Firewall Ports
 
-1. Click **`+ Add a server inbound`** (or launch the quick server wizard).
-2. Set a label, protocol, listen address (`0.0.0.0` or specific WAN interface), port (`listen_port`, or range `listen_port_range`), and public hostname/IP (`public_host`).
-3. Enable **`Open firewall port`** (`open_firewall_port`) so Tachyon automatically manages `nftables` WAN ingress rules without manual `/etc/config/firewall` edits.
-4. For **VLESS Reality**, specify target `sni` and generate or enter a keypair; for **AmneziaWG**, configure obfuscation parameters and client subnet allocation.
+1. Click **`+ Add a server inbound`**. Inside the form, click **`Auto-configure`** to generate UUIDs, passwords, Reality/WG keypairs, `shortId`, and self-signed TLS certificates in one click.
+2. Set a label, protocol, country badge (`server_country`), listen address (`0.0.0.0` or specific WAN interface), port (`listen_port` or `listen_port_range`), and public hostname/IP (`public_host`).
+3. Configure multi-user credentials (`clients`), client traffic **`routing_mode`** (`rules`, `direct`, or a specific `section`), and optional LAN isolation (`isolate_lan_for_users`, `isolated_users`, `isolated_subnets`).
+4. On OpenWrt, enable **`Open firewall port`** (`open_firewall_port`) so Tachyon manages `firewall.tachyon_srv_<id>` UCI rules automatically (covering TCP/UDP, `wdtt_raw_port`, and port ranges). On Entware/Keenetic, open WAN ports in the firmware firewall.
 
 ## Server Subscriptions and QR Provisioning
 
-Two client-provisioning helpers are built directly into the Inbound Servers view:
+Client-provisioning helpers are built directly into the Inbound Servers view:
 
 - **`QR / Connection`** on each server card generates a client share URI or `.conf` profile along with a scannable QR code.
-- **`Configure subscription`** in the header enables a hosted subscription endpoint (`server_subscription_enabled`, protected by `server_subscription_token`) that bundles all active router inbounds into a single client-updatable link.
+- **`Configure subscription`** in the header exposes `/sub/:token` and `/cgi-bin/tachyon-sub/:token` (`server_subscription_enabled`, `server_subscription_token`, `server_subscription_host` / `port` / `scheme`, `all` / `selected` modes, and `server_subscription_servers`).
+- Supported output formats include `base64`, `plain`, `happ`, `v2rayng`, `streisand`, `hiddify`, `clash`, `yaml`, `tachyon`, `json`, `amnezia`, and `wireguard` (`wg` / `conf`). `awg`, `tailscale`, `snell`, and arbitrary `json_inbound` (except `mieru`) are excluded from combined subscriptions and provisioned per card.
 
 ## Built-in Tailscale Node
 
-Under `Settings -> Services & Ports` and inbound settings, Tachyon provides native **Tailscale** integration:
+The embedded **Tailscale** stack inside `tachyon-core` starts automatically whenever an active inbound server (`protocol = 'tailscale'`), routing section, or outbound source uses Tailscale — no separate `tailscaled` package is required.
 
-- **`tailscale_enabled`**: runs the embedded Tailscale stack inside `tachyon-core` without requiring a separate standalone `tailscaled` daemon.
-- **`tailscale_web_access`**: controls access to the Tachyon/LuCI management UI over your tailnet.
+- **Key Node Parameters**: `tailscale_auth_key`, `tailscale_control_url` (Headscale compatible, default `https://controlplane.tailscale.com`), `tailscale_hostname`, `tailscale_advertise_exit_node` (enabled by default in UI), `tailscale_advertise_routes`, `tailscale_accept_routes`, `tailscale_ephemeral` (stores state in `tmpfs` `/var/run/tachyon/tailscale/...`), `tailscale_accept_dns` (MagicDNS), `tailscale_accept_default_resolvers`, `tailscale_exit_node`, `tailscale_exit_node_allow_lan_access`, `tailscale_auto_firewall`, `tailscale_mode` (`native`/embedded), `tailscale_system_interface`, and `tailscale_udp_timeout`.
+- **Web UI Access (`tailscale_web_access`)**: available under `Settings -> Services` (`auto` / `1` / `0`), creating the `tachyon_ts_panel` rule and controlling management panel access from Tailnet subnets (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`).
 - Current state (`Running`), tailnet DNS hostname (`*.ts.net`), connected peers, online indicators, and RX/TX byte counters are surfaced on the Dashboard and Diagnostics pages.
 
 ---

@@ -14,25 +14,36 @@ Decoupling these layers lets you swap upstream servers or selection policies wit
 
 ![Routing Sections Pipeline and Priority Order](../images/en/03-sections.webp)
 
-Connections are evaluated strictly **from top to bottom (`#1 -> #N`)**. The **first** enabled section whose conditions match handles the traffic. Reorder sections via drag-and-drop handles or the `↑` / `↓` priority arrows.
+Connections are evaluated strictly **from top to bottom (`#1 -> #N`)**. The **first** enabled section whose conditions match handles the traffic. Reorder sections via drag-and-drop handles or the `↑` / `↓` priority arrows. If a section fails `tachyon-core` validation or startup, it is automatically isolated into quarantine (`quarantined_sections`) so remaining sections continue operating.
 
 ### Section Actions (`action` / `connection_type`)
 
 | Action | Behavior |
 |---|---|
-| `proxy` | Forwards matched traffic through the assigned outbound source or balancer |
+| `connection` | Default UI action (legacy alias `proxy`): forwards matched traffic through the assigned outbound source or balancer |
+| `group` | Composite policy combining multiple child sections via `group_members` into a flat URLTest group |
 | `desync` | Processes matched traffic via native `tachyon-core` packet desynchronization without a remote proxy server |
-| `direct` / `bypass` | Sends traffic directly out the WAN interface (or a specified interface) |
-| `block` / `reject` | Drops or rejects matched connections (telemetry, unwanted ports, ad filtering) |
-| `dns` | Dedicated rule routing matched DNS queries to specific upstream resolvers |
-| `group` | Composite policy referencing multiple child sections |
+| `bypass` | Sends traffic directly out the WAN interface or a specified interface (legacy alias `direct`) |
+| `block` | Drops matched connections (telemetry, unwanted ports, ad filtering) |
+| `dns` | Dedicated rule routing matched DNS queries to specific upstream resolvers (`dns_use_wan`, `disable_fakeip`) |
+| `hosts` | Local Hosts records and DNS ad-blocking list section (`dns_hosts`, `hosts_list_urls`) |
+| Inline Protocols | Direct per-section transport configuration without a separate pool entry: `awg`, `warp`, `masque`, `naive`, `openvpn`, `anytls`, `snell`, `mieru`, `sudoku`, `openconnect`, `shadowtls`, `trusttunnel`, `tewfai`, `csqtt`, `wdtt`, `fptn` |
 
-### Fail-Closed and Kill-Switch Guards
+Additional per-section controls include `priority_level` (tiered priority ordering inside a section/group), `anycast_ip_overrides` (domain-to-IP pinning via local hosts DNS, e.g., for voice relays), `packet_encoding` (`xudp` / `packetaddr` / `disabled`), `disable_fakeip`, `outbound_detour_enabled` / `outbound_detour_section`, per-section local proxy (`mixed_proxy_enabled` / `mixed_proxy_port`), `resolve_real_ip_for_routing`, `ipv6_support` (`auto`/`true`/`false`), and per-section node filtering (`section_filter_mode`).
 
-For sensitive routes (such as corporate networks), enable strict per-section guards:
+Global network settings also provide:
+- **Selective TProxy (`selective_tproxy`)**: intercepts only FakeIP ranges, Tailscale CGNAT, and explicit subnets into TProxy, keeping direct WAN flows on kernel forwarding with Hardware/Software Flow Offloading (`10-tachyon-offload.nft`).
+- **QUIC Control (`disable_quic`)**: `off`, `tunneled` (proxied traffic only), or `all` (rejects any UDP/443).
 
-- **`fail_closed`**: drops matched traffic instead of falling back to direct WAN when all configured outbounds are unreachable.
-- **`kill_switch`**: blocks matched flows while the tunnel interface or engine pipeline is down or restarting.
+### Section Failure Policy (`fail_policy`) and Kill-Switch
+
+Critical routing sections use **`fail_policy`** to control behavior when upstream nodes fail health probes:
+
+- **`keep`** — keeps current routing behavior without forced blocking.
+- **`block` (Fail-Closed / Kill-Switch)** — drops all traffic matched by the section while its upstream nodes are unhealthy.
+- **`direct` (Fail-Open)** — temporarily falls back to direct WAN egress while nodes are unreachable.
+
+Probing is tuned with `fail_policy_urls`, `fail_policy_timeout`, `fail_policy_threshold`, `fail_policy_recover_threshold`, `fail_policy_cooldown`, `fail_policy_check_direct`, `fail_policy_check_interval`, `fail_policy_recover_interval`, and `fail_policy_expected_status`. A global `tun_kill_switch` option is available in Settings for TUN mode.
 
 ## Traffic Conditions and Rule-Set Formats
 
@@ -42,8 +53,9 @@ Under `Routing -> Traffic Conditions`, you define reusable traffic matchers shar
 
 ### Atomic and Composite Conditions
 
-- **Atomic condition (`atomic`)**: matches remote rule sets, domain suffixes/keywords/regexes, IP/CIDR subnets, port ranges, L4 protocols (`tcp`/`udp`), GeoIP codes, and source LAN devices or family profiles.
-- **Composite boolean condition (`AND` / `OR` / `NOT`)**: combines atomic conditions into expressive boolean trees (for example: `Profile: Office AND Corporate Subnets AND NOT Local LAN`).
+- **Atomic condition (`atomic`)**: supports domain prefixes (`full:`, `domain:`, `keyword:`, `regex:` / `domain_regex:`, `//` comments), remote/local domain and subnet lists (`remote_domain_lists`, `remote_subnet_lists`, `domain_ip_lists`, `rule_set`, `rule_set_with_subnets`, `community_subnets`), exclusions (`exclude_domains`, `exclude_subnets`, `excluded_ips`, `exclude_ports`, `excluded_protocol`), `source_macs`, `source_inbounds` (traffic arriving on inbound servers), `fully_routed_ips`, `source_ports`, `dscp`, `time_window` (e.g. `Mon-Fri 22:00-07:00`), `geoip_mode` (`include`, `exclude`, `exclude_direct`, `include_all`), `geosite_codes`, `asn_list`, and source LAN devices or family profiles.
+- **Composite Conditions & Boolean Expressions**: supports `all` (`AND`), `any` (`OR`), `not`, and `composite` modes with `invert` and free-form **`expression`** evaluation (e.g., `(a AND b) AND NOT c` with cycle detection).
+- **Smart Community List Picker**: searchable checkbox picker (`searchableCheckboxMultiSelect`) highlighting superset overlaps (such as `russia_inside`, `ai_all`, `games_all`, `ru_domains`) and recommended route tags.
 
 Before saving or deploying changes, test any domain, IP, port, or source client with the built-in two-mode **Rule Tracer** to inspect exact condition matching and pipeline order.
 
@@ -58,43 +70,42 @@ https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/tachyon/<
 > [!IMPORTANT]
 > `.trs` is the standard default format across presets, UI controls, the Quick Connection Wizard, and list updaters. `.srs` is retained strictly as a compatibility fallback for third-party user-supplied URLs and files.
 
-Update frequency and mirror settings live under `Settings -> Lists & Presets`. Flash wear protection (`content_unchanged()`) compares downloaded payloads before writing, avoiding unnecessary router NAND writes when a `.trs` list has not changed.
+Update frequency and mirror settings live under `Settings -> Updates & Downloads`. Lists can be fetched via a proxy section (`download_lists_via_proxy` + `download_lists_via_proxy_section`, local port `4535`), with automatic fallback across `github_mirror`, direct `raw.githubusercontent.com`, `cdn.jsdelivr.net`, and GitHub Releases. Flash wear protection (`write_file_if_changed_durable()`) skips writes under `/etc/tachyon/rulesets` (or `/opt/etc/tachyon/rulesets`) when the downloaded `.trs` payload matches the on-disk copy byte-for-byte, while runtime caches reside in `/tmp/tachyon-core/rulesets` (`tmpfs`).
 
-## Balancers (All 14 Selection Modes)
+## Balancers (Base Types and 12 Selection Modes)
 
 Under `Routing -> Balancers`, you define reusable selection and failover policies decoupled from specific server pools.
 
 ![Balancers and Failover Policies](../images/en/07-balancers.webp)
 
-### Base Types and All 14 Modes
+### Base Types and Selection Modes
 
-Balancers use base types **`urltest`** (dynamic selection across peer nodes), **`priority`** (ordered multi-tier failover), and manual **`selector`**. Across these, `tachyon-core` supports **14 modes**:
+In the Web UI, balancers provide **2 base types**: **`urltest`** (11 dynamic peer selection modes) and **`priority`** (ordered multi-tier failover — 1 mode), totaling **12 modes** (manual **`selector`** pinning is performed directly on section cards or the Dashboard and compiled by the backend):
 
 | Mode (`mode`) | Base Type | Selection Logic and Best Use Case |
 |---|---|---|
-| `urltest` / `least_test` | URLTest | Picks the node with lowest probe RTT within the `tolerance` threshold (ms) |
+| `least_test` (`urltest`) | URLTest | Picks the node with lowest probe RTT within the `tolerance` threshold (ms) |
 | `stability` | URLTest | Scores nodes using **EWMA latency**, **jitter**, and **packet loss penalty**, avoiding unstable routes with occasional fast pings |
-| `priority` | Priority | Evaluates ordered outbound tier groups: stays on the highest healthy tier (`health_url`) and fails over downward only when the tier fails |
-| `failover` | Priority | Strict primary-to-backup failover chain with configurable failure threshold and recovery probe interval |
-| `sticky` | URLTest | Pins flows consistently via Rendezvous (HRW) hashing by **`sticky_hash`**: `source_ip`, `domain`, `dest_ip`, `dest_port`, or `process` — preventing IP changes mid-session |
+| `sticky` | URLTest | Pins flows consistently via Rendezvous (HRW) hashing by **`sticky_hash`**: `source_ip`, `domain` (normalized to `eTLD+1`), `dest_ip`, `dest_port`, `process`, combinations (e.g., `src_dst`), or `none` |
 | `least_load` | URLTest | Routes new streams to the healthy node carrying the fewest active concurrent connections |
 | `weighted` | URLTest | Distributes streams proportionally to `1 / RTT²`, favoring faster servers while still utilizing backup capacity |
-| `passive` | URLTest | Passive health telemetry: temporarily quarantines nodes that drop live connections prematurely (`< 64 KiB` transferred) |
+| `passive` | URLTest | Passive health telemetry: temporarily quarantines nodes that stall or drop connections early (`< 64 KiB` in `< 3 s`) |
 | `hedged` | URLTest | Speculative connection racing: opens a backup handshake in parallel if the primary handshake stalls |
 | `throughput` | URLTest | Ranks candidates by observed real data transfer throughput |
 | `quota` | URLTest | Tracks transferred volume against `quota_mib` per node and rotates before caps are exhausted |
 | `round_robin` | URLTest | Cycles sequentially across healthy nodes |
-| `selector` | Selector | Manual pin controlled from the Dashboard, Telegram bot, or REST API |
+| `failover` | URLTest | Strict primary-to-backup failover chain with configurable failure threshold and recovery probe interval |
+| `priority` | Priority | Evaluates ordered outbound tier groups: stays on the highest healthy tier (`health_url`) and fails over downward only when the tier fails |
 
 ### Key Balancer Settings
 
-- **`testing_url` / `testing_urls` (or `health_url` / `health_urls`)**: single or multi-URL probe target (such as `https://cp.cloudflare.com/generate_204` or `https://www.gstatic.com/generate_204`).
-- **`check_interval` and `tolerance`**: probe cadence and hysteresis window (ms) preventing constant node flapping.
-- **`idle_timeout`**: reduces background probe frequency when a section carries no active traffic.
-- **`interrupt_exist_connections`**: chooses whether switching nodes terminates established streams.
-- **`pick_fastest` and `switch_to_faster_same_priority`** (Priority mode): picks the lowest-latency member inside the active tier and optionally re-evaluates faster peers within that same tier.
-- **Node Filtering**: include/exclude by detected country, substring, or `regex`.
-- **Switch History**: inspect past failover and node-selection events via **`Switch History`** in the tab header.
+- **`testing_url` / `testing_urls` (or `health_url` / `health_urls`)**: single or multi-URL probe targets (such as `https://cp.cloudflare.com/generate_204` or `https://www.gstatic.com/generate_204`) combined with **`multi_url_strategy`** (`worst_case`, `best_case`, `best_case_target`, `average`).
+- **`check_interval`, `check_interval_jitter`, and `tolerance`**: probe cadence, randomized jitter (`15%`, `25%`, `40%`), fast active-only probe (`urltest_active_check_interval`), and hysteresis window (ms).
+- **`balancer_pool`**: caps the active pool to the top N healthy nodes (`sticky`, `round_robin`, `least_load`, `weighted`, `hedged`, `throughput`, `quota`).
+- **`idle_timeout` and `interrupt_exist_connections`**: reduces background probe frequency when idle and controls whether switching terminates active streams.
+- **Priority Timings**: `pick_fastest`, `switch_to_faster_same_priority`, `active_check_interval`, `check_timeout`, `recovery_check_interval`, `fastest_check_interval`, plus **`fallback_section`** when all tiers fail.
+- **Node Filtering**: in the Web UI, country/substring/regex filtering is configured on the **Routing Section** (legacy `BalancerConfig` filter fields remain supported in the backend).
+- **Switch History**: inspect past failover and node-selection events via **`Switch History`**.
 
 ---
 

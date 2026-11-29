@@ -2,24 +2,25 @@
 
 [English](../en/14-api-and-mcp.md) | [К оглавлению](README.md)
 
-Tachyon 2.0 предоставляет машиночитаемый **Agent REST API** и полноценный сервер **Model Context Protocol (MCP)** по протоколу JSON-RPC 2.0 для автоматизации, внешнего мониторинга и подключения ИИ-агентов (например, к вашим рабочим средам разработки или домашней автоматизации).
+Tachyon 2.0 предоставляет машиночитаемый **Agent REST API** и полноценный сервер **Model Context Protocol (MCP)** по протоколу JSON-RPC 2.0 для автоматизации, внешнего мониторинга и подключения ИИ-агентов.
 
 ## Аутентификация и безопасность (`src/api.rs`)
 
-Запросы к API и HTTP-эндпоинту MCP проходят проверку доступа:
+По умолчанию в настройках включена аутентификация веб-панели (`panel_auth_enabled = true`), поэтому запросы к `/api/*` и HTTP `/mcp` без учётных данных отклоняются с кодом `401 Unauthorized`. Поддерживаются следующие механизмы авторизации:
 
-1. **Bearer-токен Agent API**: передайте заголовок `Authorization: Bearer <agent_api_token>`, где токен настроен в `settings.agent_api_token`. Секретные ключи в ответах API автоматически редактируются как `[REDACTED]`.
+1. **Bearer-токен Agent API**: заголовок `Authorization: Bearer <agent_api_token>`, где токен настроен в `settings.agent_api_token`. Секретные ключи в ответах API автоматически редактируются как `[REDACTED]`.
 2. **Сессия веб-интерфейса**: cookie `tachyon_session`, полученная через `POST /api/login`.
-3. **Доверенный локальный доступ**: `localhost`, доверенные адреса локальной сети (LAN) или авторизованный пир в сети Tailscale (при включённом доступе).
+3. **Локальный IPC-токен**: заголовок `X-Tachyon-Local-Token` из `runtime_state_dir()/ipc.token` (для локальных вызовов CLI к демону).
+4. **Доступ из Tailnet / без авторизации**: клиенты сети Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) допускаются при включённой опции `tailscale_web_access`; прямой доступ без токена с `localhost`/LAN работает только при явно отключённой авторизации (`panel_auth_enabled = false`).
+
+Дополнительно проверяются политика `Guest Mode` (`403 Access denied by Guest Mode policy` для гостевых клиентов) и CORS / заголовок `Origin` (`settings.cors_origins`, preflight `OPTIONS`). Для совместимости со старыми скриптами также работает алиас `/cgi-bin/tachyon-agent/*` -> `/api/agent/v1/*`.
 
 > [!IMPORTANT]
-> Поля учётных данных (`agent_api_token`, `clash_api_secret`, `server_subscription_token`, `new_password`) защищены от перезаписи через массовое сохранение настроек в обход специализированных процедур.
+> Поля учётных данных (`agent_api_token`, `clash_api_secret`, `server_subscription_token`, `new_password`, `admin_pass_hash`, `admin_pass_salt`, `session_secret`, `panel_auth_enabled`, `panel_auth_mode`) защищены от перезаписи через массовое сохранение настроек в обход специализированных процедур.
 
 ## Эндпоинты Agent REST API (`/api/agent/v1/*`)
 
-Полная машиночитаемая спецификация доступна прямо с роутера:
-
-- `GET /api/agent/v1/openapi.json` — схема OpenAPI для автогенерации клиентов и интеграций.
+- `GET /api/agent/v1/openapi.json` — базовый манифест OpenAPI 3.1.0 (метаданные сервиса и текущая версия API).
 
 ### Основные эндпоинты
 
@@ -42,7 +43,10 @@ Tachyon 2.0 предоставляет машиночитаемый **Agent REST
 | `GET /api/agent/v1/known-good` | Состояние последнего рабочего снимка конфигурации (`LKG`) |
 | `GET /api/agent/v1/docs/search` | Поиск по встроенной базе знаний роутера |
 
-Также доступны системные маршруты веб-приложения (`/api/telemetry`, `/api/bootstrap`, `/api/core/connections`, `/api/dns/block-stats` и др.).
+На том же порту (`1680`) обслуживаются маршруты веб-приложения и сервисные эндпоинты:
+- **Аутентификация**: `/api/auth/status`, `/api/login`, `/api/logout`, `/api/auth/credentials`.
+- **Диагностика и самовосстановление**: `/api/diagnostics/core-health`, `anomalies`, `flight-failures`, `blackbox`, `blackbox/capture`, `blackbox/<id>`, `incidents`, `remediation/execute`, `leak-check`, `dns-bench`, `fuzzer`, `sni-scan`, `unlock-probe`, `failover`, `failover-restore`, `known-good/promote`, `known-good/rollback`.
+- **Конфигурация, устройства, DNS и обновления**: `/api/config/history`, `/api/config/history/rollback`, `/api/snapshots*`, `/api/backup`, `/api/restore`, `/api/devices/meta`, `/api/devices/assign`, `/api/profiles/quota`, `/api/dns/block-stats`, `/api/dns/block-stats/clear`, `/api/components/*`, `/api/releases`, `/api/updates/*`, `/api/jobs`, `/api/telemetry`, `/api/bootstrap`, `/api/core/connections`, а также подписки входящих серверов `/sub/:token` и `/cgi-bin/tachyon-sub/:token`.
 
 ### Пример `curl`-запросов
 
@@ -63,7 +67,9 @@ Tachyon 2.0 поддерживает два транспорта протоко�
 1. **HTTP**: `POST http://<router>:1680/mcp` или `POST http://<router>:1680/api/agent/v1/mcp` (с заголовком `Authorization: Bearer <token>`).
 2. **Stdio (через SSH или локально)**: `tachyon mcp`.
 
-### Полный перечень всех 11 MCP-инструментов
+### Полный перечень всех 11 MCP-инструментов и 5 ресурсов
+
+Вызов `tools/call` принимает как точные имена инструментов, так и имена с опциональным префиксом `tachyon_` (например, `tachyon_get_status`):
 
 | Инструмент | Аргументы (`inputSchema`) | Назначение |
 |---|---|---|
@@ -78,6 +84,13 @@ Tachyon 2.0 поддерживает два транспорта протоко�
 | `capture_blackbox` | `reason` | Снимает анонимизированный диагностический снимок Blackbox в `tmpfs` (без записи во flash) |
 | `flush_dns` | `scope` (`cache`, `upstream`, `all`) | Очищает кэш DNS-ответов и/или кэш адресов upstream-резолверов |
 | `reset_outbound` | `tag` (*обязателен*), `close_sessions`, `stalled_only_ms` | Перезапускает/перепривязывает исходящий узел (например, WireGuard rebind / Urltest probe) и при необходимости сбрасывает зависшие потоки |
+
+Также поддерживаются методы `resources/list` и `resources/read` для **5 MCP-ресурсов**:
+- `tachyon://status` — сводка состояния системы и ядра.
+- `tachyon://config-plan` — план валидации конфигурации и коллизий.
+- `tachyon://doctor` — отчёт локальной диагностики.
+- `tachyon://health` — телеметрия здоровья ядра `tachyon-core`.
+- `tachyon://anomalies` — текущие аномалии соединений.
 
 ### Примеры подключения MCP-клиента
 

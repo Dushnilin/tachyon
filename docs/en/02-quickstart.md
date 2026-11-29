@@ -6,10 +6,12 @@
 
 After installation, the Web UI is reachable via two entry points:
 
-- **LuCI**: open your OpenWrt web interface (`http://192.168.1.1`) and navigate to `Services -> Tachyon`.
-- **Standalone Web UI**: open `http://192.168.1.1:1680/tachyon` (host, port, and base path are configured under `settings`).
+- **Standalone Web UI** (works on both OpenWrt and Entware): open `http://192.168.1.1:1680/` (`listen_port` and `web_base_path` — defaulting to `/` — are configured in Settings; `/tachyon` and `/cgi-bin/luci/admin/services/tachyon` aliases are also served).
+- **LuCI on OpenWrt**: open your OpenWrt web interface (`http://192.168.1.1`) and navigate to `Services -> Tachyon`, which launches the embedded Web UI.
 
-Administration credentials match your OpenWrt `root` account.
+**Authentication (`panel_auth_mode`)**:
+- On **OpenWrt**, the default mode is `luci`, which authenticates against your OpenWrt `root` account via `ubus session login` (you can switch to `custom` credentials in the panel authentication card; when browsing inside LuCI `uhttpd`, standalone password controls are hidden).
+- On **Entware**, the installer sets `custom` mode with username `admin` (configure a password in the panel authentication card on first login).
 
 ## Dashboard Overview
 
@@ -17,47 +19,56 @@ The Dashboard consolidates engine telemetry, network health, leak guards, and ac
 
 ![Tachyon 2.0 Dashboard](../images/en/01-dashboard.webp)
 
-### Top Bar Controls and Modes
+### Top Bar Controls, Shortcuts, and Modes
 
+- **Search & Command Palette (`Ctrl+K` / `Cmd+K`, `Search` button)**: instant jump to any tab, setting, live node, routing section, theme, or quick action (wizard, config history, restart, mode toggles).
+- **Privacy Mode (`Alt+P`)**: masks the public IP and sensitive local data across the UI while keeping the exit country flag/code and well-known probe domains visible.
+- **Configuration History**: header button with an unsaved-change counter, live diff view, up to 20 saved revisions, and one-click rollback.
 - **Interface mode switch (`Simple` / `Advanced`)**: reveals or hides granular engineering parameters across views.
-- **`Eco Mode` (Lite)**: reduces background telemetry polling frequency to conserve CPU resources on entry-level routers.
+- **`Eco Mode` (Lite)**: runs the core process at `nice 15`, enables `ct mark Short-Circuit + connlimit`, and hibernates background probes under load.
 - **`Stop` / `Restart`**: immediate lifecycle control for `tachyon` and `tachyon-core`.
-- **`+ Connection`**: launches the guided Quick Connection Wizard.
-- **`Top bar` / `Sidebar`**: switches navigation layout; next to it is the live language selector (`RU` / `EN`).
+- **`+ Connection`**: launches the guided Quick Connection Wizard for outbound sources or inbound servers.
+- **Appearance and Layout Controls**: switch navigation (`Top bar` / `Sidebar`), collapse sidebar and top bar, toggle layout width (`compact` 1360px / `full` 100%), toggle background animation, switch language (`RU` / `EN`), choose from **18 built-in themes** (14 dark and 4 light) or the custom theme editor (12 color tokens, JSON import/export), configure automatic theme switching (`manual` / `system` / `schedule`), and pick typography presets (5 sans fonts, 4 mono fonts, 3 sizes: `13px`, `14px`, `15px`).
 - **Component Update Notifications**: when an update is available on the selected release channel, a top notification banner displays the pending versions with an **`Open Updates`** shortcut, alongside count badges in the sidebar and top bar.
 
-### Main Dashboard Widgets
+### Dashboard Customization and Main Widgets
 
-1. **KPI Cards**: active LAN clients and connection count, enabled route count, cumulative session traffic (`download` / `upload`), and average outbound latency.
-2. **Traffic Graph & Routing Summary**: active interception mode (`TProxy + Fake-IP` or `TUN`), Eco Mode state, active connections, CPU load and temperature, and IPv4/IPv6 state (`Leak Guard` indicator).
-3. **Router Services Bar**: running status, RAM footprint, and uptime for `Tachyon`, `Tachyon Core`, and `Dnsmasq`.
-4. **Inbound Servers & Active Clients**: live summary of VPN/proxy servers hosted on the router (with subscription URL/QR shortcuts) and active LAN devices.
-5. **Routing Sections**: interactive rule cards displaying current exit nodes, measured latencies, and quick failover controls.
+The Dashboard provides 5 layout presets (`standard`, `command_center`, `noc_analytics`, `bento_cards`, `minimal_zen`) plus a `custom` layout to reorder, hide, or resize (`half` / `full`) **7 widgets**:
+
+1. **KPI Cards (`kpi`)**: active LAN clients and connection count, enabled route count, cumulative session traffic (`download` / `upload`), and average outbound latency.
+2. **Traffic Graph (`traffic_chart`)**: real-time throughput chart and active connection counter.
+3. **System Status (`system_status`)**: active interception mode (`TProxy + Fake-IP` or `TUN`), Eco Mode state, CPU load and temperature, IPv4/IPv6 state (`Leak Guard` indicator), and exit country.
+4. **Router Services (`router_services`)**: running status, RAM footprint, and uptime for `Tachyon`, `Tachyon Core`, and `Dnsmasq`.
+5. **Inbound Servers (`inbounds`)**: live summary of VPN/proxy servers hosted on the router with subscription URL and QR shortcuts.
+6. **Active Clients (`active_clients`)**: active LAN devices with per-device connection counts and throughput.
+7. **Routing Sections (`routing_sections`)**: interactive rule cards filterable by type (`proxy`, `dpi`, `dns`, `direct`, `block`), displaying current exit nodes, measured latencies, and quick node switching for balancers. `Studio Deck` switches section/node lists between `cards` and `pipeline` layouts.
 
 ## Using the Quick Connection Wizard
 
-For initial setup or adding a new subscription in one pass, click **`+ Connection`** in the top bar.
+For initial setup or adding a new outbound or inbound server in one pass, click **`+ Connection`** in the top bar.
 
 ![Tachyon Quick Connection Wizard](../images/en/02-quick-wizard.webp)
 
-The wizard completes setup in four steps:
+The wizard supports two flows — **Outbound** and **Inbound Server** (across 11 protocols) — with automatic input detection (`https://`, `happ://crypt*`, share URIs, `vpn://`, `[Interface]`, `fptn://` / `fptnb://`), one-click Cloudflare WARP provisioning, and an express one-click launch from the first screen.
 
-1. **Scenario Type**: choose a preset template (full balanced profile, lightweight essential profile, gaming/streaming split profile with direct game platform routing, or proxy-free native packet desynchronization).
-2. **Connection Source**: paste a subscription URL or share links (`Paste from clipboard`), or attach an existing source from the pool.
+For outbound setups, **5 quick presets** and 4 guided steps are available:
+
+1. **Scenario Type**: balanced all-in-one (`ru_all_in_one`), lightweight essential (`ru_essential`), maximum ad-block with HaGeZi Pro (`ru_max_adblock`), gaming/streaming split with direct game platforms (`gaming_stream`), or proxy-free native packet desynchronization (`dpi_desync_no_vpn`).
+2. **Connection Source**: paste a subscription URL or share links (`Paste from clipboard`), provision WARP, or attach an existing source from the pool.
 3. **Route & Rule Sets**: review target `.trs` rule sets and direct WAN exclusions.
-4. **DNS & Launch**: select encrypted DNS (DoH / DoT) and apply the compiled configuration immediately.
+4. **DNS & Launch**: pick a DNS preset (10 options covering DoH/DoT, UDP, keeping current DNS, or **Smart DNS Auto-Tune**) and apply the compiled configuration immediately.
 
 ## Manual 3-Step Route Setup
 
 1. Go to `Routing -> Nodes & Sources`, click **`+ Add an outbound source`**, and paste a subscription URL or share link (`vless://`, `hysteria2://`, `AmneziaWG`, etc.).
 2. Open `Routing -> Routing Sections`, click **`+ Add a section`**, select the source you created, and attach a condition or `.trs` rule-set preset.
-3. Click **`Save & Apply`** — `tachyon` recompiles `/etc/tachyon-core/config.json` and reloads `nftables` automatically.
+3. Click **`Save & Apply`** — `tachyon` recompiles `tachyon-core` configuration and reloads firewall rules (`nftables` on OpenWrt or `iptables`/`ipset` on Entware) automatically.
 
 ## Verifying Route Decisions
 
 You can inspect how any domain or destination IP will be routed before opening real connections:
 
-- **In the Web UI**: use **Rule Tracer** under `Routing -> Traffic Conditions` or `Analytics -> Diagnostics`.
+- **In the Web UI**: use **Rule Tracer** / **Route Decision Explainer** under `Routing -> Traffic Conditions` or `Analytics -> Diagnostics`.
 - **Via SSH CLI**:
 
 ```sh

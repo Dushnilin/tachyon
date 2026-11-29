@@ -6,20 +6,21 @@ Tachyon 2.0 exposes a machine-readable **Agent REST API** and a built-in **Model
 
 ## Authentication and Security (`src/api.rs`)
 
-Requests to `/api/agent/v1/*` and HTTP `/mcp` are authorized via any of three mechanisms:
+Panel authentication is enabled by default (`panel_auth_enabled = true`), so requests to `/api/*` and HTTP `/mcp` without valid credentials receive `401 Unauthorized`. Supported authentication mechanisms:
 
 1. **Agent API Bearer Token**: pass `Authorization: Bearer <agent_api_token>` configured in `settings.agent_api_token`. Secret fields returned by config endpoints are automatically masked as `[REDACTED]`.
 2. **Web Session Cookie**: `tachyon_session` cookie issued by `POST /api/login`.
-3. **Trusted Local Network**: requests originating from `localhost`, trusted LAN subnets, or an authorized Tailscale peer (when enabled).
+3. **Local IPC Token**: `X-Tachyon-Local-Token` read from `runtime_state_dir()/ipc.token` (used by local CLI-to-daemon calls).
+4. **Tailnet / Unauthenticated Local Mode**: Tailscale peers (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) are admitted when `tailscale_web_access` is enabled; unauthenticated `localhost`/LAN access is allowed only when `panel_auth_enabled = false`.
+
+Requests are also checked against Guest Mode policies (`403 Access denied by Guest Mode policy`) and CORS `Origin` validation (`settings.cors_origins`, `OPTIONS` preflight). Legacy `/cgi-bin/tachyon-agent/*` paths are aliased to `/api/agent/v1/*`.
 
 > [!IMPORTANT]
-> Sensitive credential fields (`agent_api_token`, `clash_api_secret`, `server_subscription_token`, `new_password`) are protected against accidental overwrite via generic settings endpoints.
+> Sensitive credential fields (`agent_api_token`, `clash_api_secret`, `server_subscription_token`, `new_password`, `admin_pass_hash`, `admin_pass_salt`, `session_secret`, `panel_auth_enabled`, `panel_auth_mode`) are protected against accidental overwrite via generic settings endpoints.
 
 ## Agent REST API Endpoints (`/api/agent/v1/*`)
 
-A live machine-readable schema is served directly by the router:
-
-- `GET /api/agent/v1/openapi.json` — OpenAPI specification for typed client generation.
+- `GET /api/agent/v1/openapi.json` — baseline OpenAPI 3.1.0 manifest (service metadata and API version).
 
 ### Core Endpoints
 
@@ -42,7 +43,10 @@ A live machine-readable schema is served directly by the router:
 | `GET /api/agent/v1/known-good` | Inspect Last Known Good (`LKG`) configuration status |
 | `GET /api/agent/v1/docs/search` | Query built-in router troubleshooting knowledge base |
 
-Additional web UI telemetry endpoints (`/api/telemetry`, `/api/bootstrap`, `/api/core/connections`, `/api/dns/block-stats`, etc.) are also exposed on the same listener.
+Additional web UI and subsystem endpoints are exposed on the same listener (`1680`):
+- **Authentication**: `/api/auth/status`, `/api/login`, `/api/logout`, `/api/auth/credentials`.
+- **Diagnostics & Recovery**: `/api/diagnostics/core-health`, `anomalies`, `flight-failures`, `blackbox`, `blackbox/capture`, `blackbox/<id>`, `incidents`, `remediation/execute`, `leak-check`, `dns-bench`, `fuzzer`, `sni-scan`, `unlock-probe`, `failover`, `failover-restore`, `known-good/promote`, `known-good/rollback`.
+- **Config, Devices, DNS & Updates**: `/api/config/history`, `/api/config/history/rollback`, `/api/snapshots*`, `/api/backup`, `/api/restore`, `/api/devices/meta`, `/api/devices/assign`, `/api/profiles/quota`, `/api/dns/block-stats`, `/api/dns/block-stats/clear`, `/api/components/*`, `/api/releases`, `/api/updates/*`, `/api/jobs`, `/api/telemetry`, `/api/bootstrap`, `/api/core/connections`, plus server subscription endpoints `/sub/:token` and `/cgi-bin/tachyon-sub/:token`.
 
 ### `curl` Examples
 
@@ -63,7 +67,9 @@ Tachyon 2.0 supports two **Model Context Protocol (JSON-RPC 2.0)** transports:
 1. **HTTP**: `POST http://<router>:1680/mcp` or `POST http://<router>:1680/api/agent/v1/mcp` (with `Authorization: Bearer <token>`).
 2. **Stdio (local or over SSH)**: `tachyon mcp`.
 
-### Complete List of All 11 MCP Tools
+### Complete List of All 11 MCP Tools and 5 Resources
+
+`tools/call` accepts both exact tool names and optional `tachyon_` prefixes (e.g. `tachyon_get_status`):
 
 | Tool Name | Arguments (`inputSchema`) | Description |
 |---|---|---|
@@ -78,6 +84,13 @@ Tachyon 2.0 supports two **Model Context Protocol (JSON-RPC 2.0)** transports:
 | `capture_blackbox` | `reason` | Captures an anonymized diagnostic Blackbox snapshot to `tmpfs` (zero NAND flash wear) |
 | `flush_dns` | `scope` (`cache`, `upstream`, `all`) | Flushes `tachyon-core` DNS response cache and/or upstream resolution cache |
 | `reset_outbound` | `tag` (*required*), `close_sessions`, `stalled_only_ms` | Resets/rebinds an outbound (e.g. WireGuard rebind or URLTest probe) and optionally closes stalled streams |
+
+`resources/list` and `resources/read` expose **5 MCP Resources**:
+- `tachyon://status` — redacted system and core status snapshot.
+- `tachyon://config-plan` — configuration validation and collision plan.
+- `tachyon://doctor` — local Doctor diagnostic report.
+- `tachyon://health` — live `tachyon-core` health metrics.
+- `tachyon://anomalies` — current connection anomaly list.
 
 ### MCP Client Configuration Examples
 

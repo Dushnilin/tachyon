@@ -2,31 +2,35 @@
 
 [Русский](../ru/10-telegram-bot.md) | [Back to Index](README.md)
 
-Tachyon 2.0 embeds a native Telegram bot running directly inside `/usr/bin/tachyon` (with zero external interpreters or cron scripts). Configure it under `Settings -> Telegram Bot`.
+Tachyon 2.0 embeds a native Telegram bot running directly inside `/usr/bin/tachyon` (or `/opt/bin/tachyon` on Entware) with zero external interpreters or cron scripts. Configure it under `Settings -> Telegram Bot`.
 
 ![Telegram Bot Settings View](../images/en/15-telegram-bot.webp)
 
 ## Initial Setup and Access Control
 
 1. Create a bot token via `@BotFather` and paste it into **`Telegram Bot Token`** (`bot_token`).
-2. Add your numeric Telegram user ID (or a comma-separated list) under **`Admin Chat IDs`** (`admin_ids`). Commands from unauthorized users are silently ignored.
-3. Set **`Router Name`** (`router_name`) — prepended to outgoing bot messages to distinguish multiple routers in one chat.
-4. Configure **`Polling Interval`** (`poll_interval`, default 5s) and optionally route Telegram API requests through a designated section (`bot_proxy_section`) with direct WAN fallback (`bot_direct_fallback`).
-5. Enable **`Enable Telegram Bot`** and apply the configuration.
+2. Add your numeric Telegram user ID (or a comma-separated list) under **`Admin Chat IDs`** (`admin_ids`). Only administrator access is supported — messages and callback queries from users outside `admin_ids` are silently ignored. Additional admins can also be added directly from `/bot_settings`.
+3. Set **`Router Name`** (`router_name`, default `"OpenWrt Tachyon"`) — prepended to outgoing bot messages to distinguish multiple routers in one chat.
+4. **Polling & Proxy Transport**: the bot runs exclusively in **Long-Polling** mode (`poll_interval` default 5s, `25s` poll timeout, error backoff up to `60s`, automatic HTTP `409`/`429` handling; webhooks are not used). Requests can route via `bot_proxy_section` (using the section's unauthenticated `mixed_proxy_port`, `127.0.0.1:4535` for a designated section, `127.0.0.1:4534` when core is running, or `direct`); on proxy failure, a quick `getMe` check precedes switching to `bot_direct_fallback`.
+5. **Interactive Chat Import**: during active prompts, the bot automatically recognizes pasted transfer codes (`tachyon://rs2/...`, `TACHYON-...`), node URIs (`vless://`, `vmess://`, `trojan://`, `ss://`, `hy2://`, `hysteria2://`, `tuic://`, `mieru://`, `mierus://`, `wg://`, `awg://`, `fptn:`, `https://`, FPTN JSON), and text file attachments up to **256 KB**.
+6. Enable **`Enable Telegram Bot`** and apply the configuration.
 
 ## Event Notifications and Quiet Hours
 
 Granular real-time alerts can be toggled independently in settings or via `/notifications`:
 
 - Engine restarts/crashes (`notify_crash`, `notify_restart`) and Watchdog recoveries.
-- Failover / server switches (`notify_server_switch`, `notify_failover`) and WAN link events (`notify_wan`).
+- Failover / server switches (`notify_server_switch`, `notify_failover`) and WAN link events (`notify_wan`). `notify_server_switch` ignores per-flow balancers (`sticky`, `round_robin`, `least_load`, `weighted`, `hedged`, `throughput`, `quota`) and aggregates switches in a `300s` window.
 - Subscription updates (`notify_subscription`) and new component releases (`notify_update_available`, `notify_auto_update`).
-- DNS leaks (`notify_dns_leak`), route alerts (`notify_route_alert`), `Smart Detect` events (`notify_smart_detect`), parental alerts (`notify_parental`), certificate alerts (`notify_cert`), and `honeypot` triggers (`notify_honeypot`).
-- **Quiet Hours** (`/quiet`, `quiet_hours_enabled`, `quiet_hours_start` / `quiet_hours_end`) suppress alerts during your configured schedule window.
+- DNS leaks (`notify_dns_leak`), route alerts (`notify_route_alert` — fires after 5 consecutive failures with a `6h` cooldown), `Smart Detect` events (`notify_smart_detect`), parental alerts (`notify_parental`), certificate alerts (`notify_cert`), and `honeypot` triggers (`notify_honeypot`).
+- **Quiet Hours** (`/quiet`, `quiet_hours_enabled`, `quiet_hours_start` / `quiet_hours_end`): routine alerts are skipped (dropped from the outbox) during the configured schedule window. Critical events (`crash`, `dns_leak`, `honeypot`, `wan` outage, and fleet `Outage` alerts) are always delivered immediately.
 
 ## Router Fleet Management (`managed_routers`)
 
-Add peer OpenWrt routers running Tachyon to **`managed_routers`** using their address, port, and API token. Use **`/routers`** in Telegram to switch the bot's active control target across your fleet or inspect fleet-wide status summaries.
+Add up to **64 peer routers** running Tachyon to **`managed_routers`** using their address, port, and API token:
+
+- A background monitor polls the fleet every `60s` with hysteresis (2 failures / 2 recoveries, `300s` alert cooldown).
+- **`/routers`** (paginated 6 routers per page) lets you add/remove routers directly in chat, switch the bot's active control target, check/install updates, restart services, or inspect fleet-wide status summaries.
 
 ## Complete Telegram Bot Command Reference
 
@@ -34,7 +38,7 @@ Add peer OpenWrt routers running Tachyon to **`managed_routers`** using their ad
 | Command | Description |
 |---|---|
 | `/start`, `/menu`, `/help` | Open interactive control keyboard |
-| `/status`, `/core` | System, software versions, memory, CPU load, and core uptime summary |
+| `/status`, `/sysinfo`, `/core` | System, software versions, memory, CPU load, and core uptime summary |
 | `/cancel` | Cancel active multi-step prompt and return to main menu |
 
 ### Routing, Nodes, and Inbound Servers
@@ -85,10 +89,10 @@ Add peer OpenWrt routers running Tachyon to **`managed_routers`** using their ad
 | `/snapshots`, `/backup` | List saved configuration snapshots or trigger a manual backup |
 | `/lkg`, `/rollback` | Inspect Last Known Good (LKG) snapshot and roll back immediately |
 | `/updates`, `/update_lists` | Check component updates and refresh `.trs` rule-set lists |
-| `/routers` | Switch target router or check fleet status |
+| `/routers` | Switch target router, add/remove peers, or check fleet status |
 | `/notifications` (`/notify`), `/quiet` | Configure event alerts and quiet-hours schedule |
 | `/toggles` (`/features`) | Toggle global router features |
-| `/bot_settings`, `/lang`, `/name` | Manage bot settings, switch UI language (`ru`/`en`), or rename router |
+| `/bot_settings`, `/lang`, `/name` | Manage bot settings, add admins, switch UI language (`ru`/`en`), or rename router |
 
 ---
 

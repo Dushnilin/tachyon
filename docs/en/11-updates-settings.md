@@ -12,9 +12,9 @@ Open `Settings -> Components & Core` to inspect installed versions, pending upda
 
 ### Component Card Actions
 
-- **`Check for Update`**: queries GitHub Releases according to the configured release channel and refreshes local update state.
-- **`Update (...)`**: downloads the matching architecture package (`ipk`/`apk`) or `tachyon-core` binary, verifies its `SHA-256` checksum, stores the current working binary as a local backup (when enabled), and restarts services cleanly.
-- **`Rollback (...)`**: instantly restores the previously saved working component version directly from flash without internet connectivity.
+- **`Check for Update`**: queries GitHub Releases according to the configured release channel (with post-filtered pagination up to 20 pages at 5 releases per page), matches release notes by exact tag, and detects same-tag rebuilds (`outdated_same_release` via commit SHA / fingerprint).
+- **`Update (...)`**: downloads the matching architecture package (`ipk`/`apk` on OpenWrt, `.tar.gz` on Entware) or `tachyon-core` binary, verifies `SHA256SUMS` and `\x7fELF` headers (plus ARM EABI v5 during package builds), stores a backup copy when `component_backup_enabled` is enabled, and restarts services cleanly.
+- **`Rollback (...)`**: restores the previously saved working component version directly from local storage without internet access (available when `component_backup_enabled` was enabled before updating).
 - **`Versions`**: lists recent releases and pre-releases for manual installation of a specific tag.
 - **`Reinstall`**: refreshes installed Tachyon package files in place.
 
@@ -22,7 +22,7 @@ Open `Settings -> Components & Core` to inspect installed versions, pending upda
 
 Every Tachyon family component follows a staged release pipeline: **pre-releases (`beta`, then `rc`) are published first for validation before promotion to `stable`**.
 
-Open `Settings -> Lists & Presets` to configure update checks and channel policy:
+Open `Settings -> Updates & Downloads` to configure update checks and channel policy:
 
 ![Release Channel Selection and Update Schedule](../images/en/17-settings-updates-channel.webp)
 
@@ -30,10 +30,10 @@ Open `Settings -> Lists & Presets` to configure update checks and channel policy
   - `auto` — tracks the tier matching the currently installed version (pre-releases track pre-releases; stable installs track stable).
   - `stable` — receive final stable releases only.
   - `beta` — include `beta` and `rc` pre-release builds.
-- **`Automatic component update checks` (`component_update_check_enabled`)** and **`Check interval`** (`component_update_check_interval`, e.g. `1d` or `12h`).
-- **`Automatic component updates`**: optional background installation of verified releases.
-- **`Save component backup before update` (`component_backup_enabled`)**: retains the previous binary/package for offline rollback when storage permits.
-- **Visible Update Alerts**: whenever any component has a newer version on the active channel, the UI displays a dismissible top notification banner with a direct **`Open Updates`** action, alongside update-count badges on `Settings` and `Components & Core` in the sidebar.
+- **`Automatic component update checks` (`component_update_check_enabled`)** and **`Check interval`** (`component_update_check_interval`, default `12h` in backend / `1d` in UI).
+- **Scheduled Auto-Updates**: `component_auto_update_mode` (`immediate` or `schedule`), target time (`component_auto_update_time`, e.g. `04:00`), window (`component_auto_update_window_start`/`end`, `02:00`–`06:00`), load thresholds (`component_auto_update_max_connections`, `component_auto_update_max_clients`), and target filter (`component_auto_update_targets`: `all`, `tachyon`, `tachyon-core`, `luci_app_tachyon`).
+- **`Save component backup before update` (`component_backup_enabled`)**: **disabled by default (`false`)** to avoid extra NAND flash wear and startup binary duplication. Enable it explicitly if you want local offline rollback copies kept on disk.
+- **Visible Update Alerts**: whenever any component has a newer version on the active channel, the UI displays a dismissible top notification banner with an **`Open Updates`** shortcut, alongside update-count badges on `Settings` and `Components & Core` in the sidebar.
 
 ## Network, IPv6, Flash Wear Protection, and Advanced Settings
 
@@ -44,18 +44,19 @@ Under `Settings -> Network & TUN`, you configure core packet interception and sy
 ### Core Subsystems
 
 - **Traffic Interception Mode (`proxy_mode`)**:
-  - `tproxy` (*default*): transparent `nftables`-driven redirection (`inet TachyonTable`) avoiding user-space TUN encapsulation overhead.
-  - `tun`: dedicated L3 TUN device (`tun0`, `mixed` stack, configurable MTU and `172.19.0.1/30` subnet, optional `tun_kill_switch`), useful when `kmod-nft-tproxy` is unavailable or strict interface isolation is desired.
+  - `tproxy` (*default on OpenWrt*): transparent `nftables` (`inet TachyonTable`) or Entware `iptables`/`ipset` redirection; **`selective_tproxy`** intercepts only FakeIP, Tailscale CGNAT, and explicit subnets while keeping direct traffic on Hardware/Software Flow Offloading.
+  - `tun`: dedicated L3 TUN device (`tun0`, `mixed` stack, default `tun_mtu = 9000`, `tun_auto_route`, `tun_gso`, `tun_endpoint_independent_nat`, `tun_udp_timeout = 5m`, optional `tun_kill_switch`). Automatically selected on Entware when `xt_TPROXY` is absent.
 - **IPv6 Mode (`ipv6_mode`) and `Leak Guard` (`ipv6_leak_guard`)**:
-  - `off` — IPv4-only on LAN clients.
+  - `off` (`IPv4 Only`) — IPv4-only on LAN clients.
   - `auto` (*recommended*) — enables Dual-Stack when WAN6 is healthy and drops unprotected WAN/LAN IPv6 traffic otherwise.
-  - `dual_stack` / `tunnel_over_v4` — enforces native Dual-Stack or IPv6-over-IPv4 proxy encapsulation.
-- **WebRTC Leak Protection (`webrtc_leak_protect`)**: protects against STUN/TURN peer IP discovery inside browser sessions.
-- **Watchdog (`enable_watchdog`)** and **Smart Detect (`smart_detect`)**: monitors `tachyon-core` and `nftables` health with auto-recovery, and tracks domains experiencing repeated connection failures (`suggest` or automatic modes).
-- **Last Known Good (LKG) & Snapshots**: captures verified configuration snapshots prior to changes (`tachyon rollback` or UI Changes menu).
-- **NAND Flash Wear Protection (`flash_wear_protection`)**:
-  - Runtime telemetry, caches, Flight Recorder, Blackbox dumps, and logs remain strictly on `tmpfs` (`/var/run/tachyon/` and `/tmp/`).
-  - Persistent writes to `/etc/tachyon/` pass through `write_json_if_changed`, skipping disk writes when serialized content is byte-identical.
+  - `dual_stack` / `tunnel_over_v4` (`Over IPv4 Tunnel`) — enforces native Dual-Stack or IPv6-over-IPv4 proxy encapsulation.
+- **WebRTC Protection (`webrtc_leak_protect`)** and **Memory Limit (`memory_limit_mb`)**: prevents STUN/TURN peer IP leaks and bounds `tachyon-core` memory usage.
+- **Watchdog (`enable_watchdog`)** and **Smart Detect (`smart_detect`)**: monitors `tachyon-core` and firewall rules with auto-recovery, and tracks domains experiencing repeated connection failures (`suggest` or automatic modes).
+- **Transactions, Config History & Last Known Good (LKG)**: applies changes through an 8-phase transaction engine (`COMMIT_LOCK`, serialized `reload_lock`), tracks up to 20 diff revisions in `tmpfs` (`/tmp/tachyon/config-history` with one-click rollback), and enforces a `180s` LKG observation window (`tachyon.known_good.json`).
+- **Built-in NAND Flash Wear Protection (Always Active)**:
+  - Runtime telemetry, caches, Flight Recorder, Blackbox dumps, and logs remain strictly on `tmpfs` (`/var/run/tachyon/` and `/tmp/`, or `/tmp/tachyon-rs/` fallback on Entware).
+  - Persistent writes to `/etc/tachyon/` (OpenWrt) or `/opt/etc/tachyon/` (Entware) pass through `write_json_if_changed` / `write_file_if_changed_durable`, skipping disk writes when serialized content is byte-identical.
+- **Appearance & Standalone Panel Auth**: includes **18 built-in themes** (14 dark + 4 light), custom theme JSON/JSONC editor, auto theme mode (`manual`/`system`/`schedule` `22:00–07:00`), background animation, typography presets (`5` sans, `4` mono, `3` sizes), and standalone panel authentication (`panel_auth_enabled` default `true`, `panel_auth_mode` `luci` on OpenWrt / `custom` on Entware, `86400s` session TTL).
 
 ---
 

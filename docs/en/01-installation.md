@@ -4,16 +4,28 @@
 
 ## System Requirements
 
+### OpenWrt (Primary Platform)
+
 - **Operating System**: OpenWrt `23.05+` or `24.10+` (`opkg` or `apk` package manager).
 - **Supported Architectures**: `x86_64`, `i386_pentium4`, `aarch64`, `armv7`, `armv6`, `riscv64`, `mipsel`, `mips`.
-- **Kernel Modules**: `kmod-nft-tproxy` (default TProxy mode), `kmod-tun` (when using TUN mode), `nftables` (`fw4`).
+- **Packages & Kernel Modules**: `kmod-nft-tproxy` (default TProxy mode), `kmod-tun` (TUN mode), `nftables` (`fw4`), `ca-bundle`, `ip-full`, `kmod-inet-diag` (the installer also configures `kmod-tcp-bbr` and `/etc/sysctl.d/99-tachyon-bbr.conf` with `fq`/`fq_codel` and `bbr` on a best-effort basis).
 - **Memory & Storage**:
   - RAM: at least 256 MB recommended for basic setups; 512 MB+ for large rule sets and multiple subscriptions.
   - Flash: at least 25–40 MB free overlay space (or external storage for caches).
 - **Transfer Utility**: `curl` or `wget` for the installer script.
 
+### Entware (Keenetic, Asuswrt-Merlin, Padavan, Generic Entware)
+
+- **Environment**: Entware installed at `/opt` (or custom `--root <DIR>`) on a POSIX filesystem (`ext2`, `ext3`, `ext4`; `vfat`, `exfat`, `ntfs`, and `noexec` mounts are rejected).
+- **Distribution Format**: portable `tachyon-entware-<arch>-v<ver>.tar.gz` bundle.
+- **Free Space & RAM**: at least 25 MB (`25600` KiB) available on the Entware mount and `tmpfs` for `/tmp` or `/var/run`.
+- **Network Stack**: `iptables` + `ipset`. If the kernel lacks `xt_TPROXY`, the installer automatically initializes `proxy_mode: "tun"`. Default DNS mode is `entware_dns_mode: "redirect"` on port `1053` (`override` on port `53` is also supported).
+- **Firmware Integration**:
+  - **Keenetic (NDMS)**: installs `/opt/etc/init.d/S99tachyon` and NDM hooks (`/opt/etc/ndm/netfilter.d/100-tachyon.sh`, `ifstatechanged.d/100-tachyon.sh`, `fs.d/100-tachyon.sh`), and uses native RCI (`127.0.0.1:79`) for firmware info, interfaces, and hotspot client discovery.
+  - **Asuswrt-Merlin**: appends the startup hook to `/jffs/scripts/firewall-start`.
+
 > [!NOTE]
-> `tachyon-core` is the sole routing engine in version 2.0. Legacy external engines (`sing-box`, `zapret`, `byedpi`) are not used in 2.0 and are removed on upgrade.
+> `tachyon-core` is the sole routing engine in version 2.0. Legacy external engines from version 1.x are not used in 2.0 and are removed on upgrade.
 
 ## Quick Installation via `install.sh`
 
@@ -23,11 +35,19 @@ Run the installer as `root` over SSH:
 sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y
 ```
 
-To track pre-release builds (`beta` / `rc`), pass the channel flag:
+To track pre-release builds (`beta` / `rc`) or install into Entware:
 
 ```sh
+# Pre-release channel (beta / rc):
 sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --channel beta
+
+# Explicit Entware installation (Keenetic / Asuswrt-Merlin / Padavan):
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --platform entware --root /opt
 ```
+
+If direct access to GitHub is degraded, the installer automatically tries 6 built-in GitHub mirrors, `cdn.jsdelivr.net`, and DoH fallback in `curl`, and accepts explicit `--proxy` / `--mirror` overrides.
+
+After installation, the Web UI is served at `http://<LAN_IP>:1680/` (default `web_base_path = "/"`).
 
 ### Complete `install.sh` Flag Reference
 
@@ -36,11 +56,15 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/inst
 | `-y`, `--yes` | off | Run non-interactively without confirmation prompts |
 | `-n`, `--dry-run` | off | Resolve target release and print the installation plan without modifying the router |
 | `-q`, `--quiet` | off | Suppress informational messages |
+| `--platform <MODE>` | `auto` | Target platform: `auto`, `openwrt`, or `entware` |
+| `--root <DIR>` | `/opt` | Entware root directory for binaries and configuration |
 | `--channel <CH>` | `auto` | Release channel: `auto`, `stable`, or `beta` (includes `rc`) |
 | `--prerelease` | off | Include `beta` and `rc` pre-releases (alias for `--channel beta`) |
-| `--tag <VERSION>` | — | Install an exact GitHub release tag, e.g. `--tag v2.0.0-rc.1` or `--tag v2.0.0` |
-| `--format <FMT>` | `auto` | Package format override: `auto`, `apk`, or `ipk` |
+| `--tag <VERSION>` | — | Install an exact GitHub release tag, e.g. `--tag v2.0.0-beta.1` or `--tag v2.0.0` |
+| `--format <FMT>` | `auto` | Package format override: `auto`, `apk`, or `ipk` (Entware uses `.tar.gz`) |
 | `--arch <ARCH>` | auto-detect | Override target architecture (`x86_64`, `aarch64`, `armv7`, `mipsel`, etc.) |
+| `--proxy <URL>` | env `TACHYON_PROXY` | Use an HTTP/HTTPS/SOCKS5 proxy for downloads |
+| `--mirror <URL>` | env `TACHYON_MIRROR` | Custom GitHub mirror prefix to try first |
 | `--reinstall` | off | Force package reinstallation over existing files |
 | `--repair` | off | Repair init scripts, services, and package files in place |
 | `--tachyon-core` | compatibility | Compatibility flag (`tachyon-core` is always the built-in engine) |
@@ -52,7 +76,7 @@ Installation logs are written to `/tmp/tachyon-install.log`.
 
 ## Migrating from Tachyon 1.x to 2.0
 
-When installing 2.0 on top of Tachyon 1.x, the installer and service automatically import legacy UCI settings (`/etc/config/tachyon`) into `/etc/tachyon/tachyon.json`:
+When installing 2.0 on top of Tachyon 1.x on OpenWrt, the installer and service automatically import legacy UCI settings (`/etc/config/tachyon`) into `/etc/tachyon/tachyon.json`:
 
 1. A backup of `/etc/config/tachyon` is preserved before applying changes.
 2. Routing sections, traffic conditions, outbound pools, balancers, family profiles, schedules, guest mode settings, inbound servers, and Telegram bot configuration are migrated.
@@ -71,6 +95,8 @@ tachyon config_plan
 tachyon status
 ```
 
+On Entware, configuration is created directly at `${ENTWARE_ROOT}/etc/tachyon/tachyon.json` (no UCI migration applies).
+
 ## Release Policy and Channels
 
 Tachyon follows a staged release cycle across components:
@@ -83,7 +109,10 @@ See [Updates, Channels, and System Settings](11-updates-settings.md) for configu
 
 ## Uninstalling
 
-To remove Tachyon while preserving a configuration backup under `/etc/tachyon-backup-<timestamp>`:
+To remove Tachyon while preserving a configuration backup:
+
+- on OpenWrt, backups (`tachyon.json`, `data.json`, `tachyon.uci`) are saved under `/etc/tachyon-backup-<timestamp>`;
+- on Entware, a backup is saved to `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>`, and `S99tachyon`, Keenetic NDM hooks, and `/jffs/scripts/firewall-start` entries are cleaned up.
 
 ```sh
 sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/uninstall.sh)" -- -y
@@ -91,8 +120,10 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/unin
 
 Additional `uninstall.sh` options:
 
+- `--platform <auto|openwrt|entware>` — override platform detection.
+- `--root <DIR>` — specify Entware root directory (default `/opt`).
 - `-p`, `--purge` — remove all configurations, state files, and backups without saving a backup copy.
-- `--keep-binaries` — keep `/usr/bin/tachyon-core` installed on disk.
+- `--keep-binaries` — keep the `tachyon-core` binary installed on disk.
 
 ---
 
