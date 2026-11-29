@@ -5346,6 +5346,46 @@ function reserve_section_outbound_tags(sections, taken) {
     }
 }
 
+function add_dns_direct_route_for_clause(config, section) {
+    let domains = domain_conditions(section);
+    let domain = domains.domain;
+    let domain_suffix = domains.domain_suffix;
+    let domain_keyword = domains.domain_keyword;
+    let domain_regex = domains.domain_regex;
+    let has_inline_domains = length(domain) > 0 || length(domain_suffix) > 0 ||
+        length(domain_keyword) > 0 || length(domain_regex) > 0;
+    if (!has_inline_domains)
+        return;
+
+    let source_ip_cidr = core_ip.normalize_to_cidrs(legacy_condition_values(section, "source_ip_cidr"));
+    let excluded_cidrs = core_ip.normalize_to_cidrs(list_option(section, "excluded_ips"));
+    let exc_dom_subrules = build_excluded_domain_subrules(section);
+    let route_rule = {
+        action: "route",
+        inbound: tproxy_inbound_matcher(),
+        outbound: runtime_constants.DIRECT_OUTBOUND_TAG
+    };
+    if (length(source_ip_cidr) > 0)
+        route_rule.source_ip_cidr = single_or_array(source_ip_cidr);
+    add_domain_array(route_rule, "domain", domain);
+    add_domain_array(route_rule, "domain_suffix", domain_suffix);
+    add_domain_array(route_rule, "domain_keyword", domain_keyword);
+    add_domain_array(route_rule, "domain_regex", domain_regex);
+    if (length(excluded_cidrs) > 0)
+        route_rule = apply_excluded_source_ips(route_rule, excluded_cidrs);
+    push_route_matcher_rule(config, apply_inverted_subrules(route_rule, exc_dom_subrules));
+}
+
+function add_dns_direct_route_for_section(config, section) {
+    let override = section_fail_policy_override_target(section);
+    if (ctx.quarantined_sections && ctx.quarantined_sections[section[".name"]] && override == null)
+        return;
+    if (ctx.deferred_sections && ctx.deferred_sections[section[".name"]] && override == null)
+        return;
+    for (let clause in connections.section_effective_clauses(section))
+        add_dns_direct_route_for_clause(config, clause);
+}
+
 function add_route_for_section(config, section, phase) {
     let override = section_fail_policy_override_target(section);
     if (ctx.quarantined_sections && ctx.quarantined_sections[section[".name"]] && override == null)
@@ -5896,6 +5936,7 @@ return {
     section_dns_server,
     add_dns_server_for_section,
     add_dns_action_rules_for_section,
+    add_dns_direct_route_for_section,
     add_port_matchers,
     parse_interface_address_map,
     add_interface_address_matchers,

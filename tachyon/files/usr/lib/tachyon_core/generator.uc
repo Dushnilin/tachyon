@@ -124,6 +124,7 @@ let add_group_urltest_outbounds = null;
 let add_service_route_rules = null;
 let add_full_tunnel_route_rule = null;
 let add_route_for_section = null;
+let add_dns_direct_route_for_section = null;
 let add_server_routes = null;
 let ensure_custom_ruleset = null;
 
@@ -2520,10 +2521,12 @@ function generate_config_once(output_path, service_address, mwan3_active, suppor
             let snap = snapshot_config_counts(config);
             add_route_for_section(config, section);
             record_owner_delta(config, owners, section[".name"], snap);
-        } else if (act == "dns" && bool_option(section, "disable_fakeip", false)) {
+        } else if (act == "dns") {
             ctx.current_section = section[".name"];
             let snap = snapshot_config_counts(config);
-            add_route_for_section(config, section, "pre_fakeip");
+            if (bool_option(section, "disable_fakeip", false))
+                add_route_for_section(config, section, "pre_fakeip");
+            add_dns_direct_route_for_section(config, section);
             record_owner_delta(config, owners, section[".name"], snap);
         }
         if (i == last_block_idx)
@@ -2853,6 +2856,7 @@ add_group_urltest_outbounds = generator_routes.add_group_urltest_outbounds;
 add_service_route_rules = generator_routes.add_service_route_rules;
 add_full_tunnel_route_rule = generator_routes.add_full_tunnel_route_rule;
 add_route_for_section = generator_routes.add_route_for_section;
+add_dns_direct_route_for_section = generator_routes.add_dns_direct_route_for_section;
 add_server_routes = generator_routes.add_server_routes;
 ensure_custom_ruleset = generator_routes.ensure_custom_ruleset;
 

@@ -1926,6 +1926,24 @@ function explain_route(client_in, target_in, port_in, proto_in, options) {
     };
 
     let uci_cfg = type(options.uci_cfg) == "object" ? options.uci_cfg : load_uci_tachyon_config();
+    if (type(options.uci_cfg) == "object") {
+        let cond_arr = [];
+        if (type(uci_cfg.conditions) == "object") {
+            for (let cid, cobj in uci_cfg.conditions) {
+                if (type(cobj) != "object")
+                    continue;
+                let item = {};
+                for (let k, v in cobj)
+                    item[k] = v;
+                if (!item[".name"])
+                    item[".name"] = cid;
+                push(cond_arr, item);
+            }
+        } else if (type(uci_cfg.conditions) == "array") {
+            cond_arr = uci_cfg.conditions;
+        }
+        connections.set_item_sections_from_data({ condition: cond_arr });
+    }
     let settings = uci_cfg.settings || {};
     let eff_v6 = common.resolve_effective_ipv6_state(settings, null);
     let fakeip4_range = as_string(settings.fakeip_inet4_range || "198.18.0.0/15");
@@ -2136,24 +2154,51 @@ function explain_route(client_in, target_in, port_in, proto_in, options) {
     // ─── Stage 3: Section & Rule Matching ─────────────────────────────────────
     let quarantined_map = load_quarantined_sections(options);
     let quarantined_matches = [];
+    let seen_quarantined = {};
     let matched_section = null;
     let matched_rule = null;
     let excluded_matches = [];
 
-    for (let sec in uci_cfg.sections) {
-        let sec_key = type(sec) == "object" ? as_string(sec[".name"] || "") : "";
-        let raw_action = type(sec) == "object" ? lc(trim(as_string(sec.action || ""))) : "";
+    let is_dns_domain_rule = function(res) {
+        return res != null && (res.rule_type == "domain" || res.rule_type == "domain_suffix" || res.rule_type == "domain_keyword" || res.rule_type == "domain_regex");
+    };
+
+    let check_quarantine = function(sec, sec_key, raw_action) {
         let q_reason = sec_key != "" ? (quarantined_map[sec_key] || null) : null;
         if (!q_reason && raw_action != "" && !is_supported_section_action(raw_action))
             q_reason = "unsupported action '" + raw_action + "'";
-
         if (q_reason) {
-            if (evaluate_section_match(sec, client_info, target_info, port, proto, []) != null) {
+            if (!seen_quarantined[sec_key] && evaluate_section_match(sec, client_info, target_info, port, proto, []) != null) {
                 push(quarantined_matches, {
                     section: sec_key || "(unnamed)",
                     action: raw_action != "" ? raw_action : "unknown",
                     reason: as_string(q_reason)
                 });
+            }
+            if (sec_key != "")
+                seen_quarantined[sec_key] = true;
+            return true;
+        }
+        return false;
+    };
+
+    // Pass 1: priority routing rules emitted before proxy sections (block, bypass, dns domain direct rules)
+    for (let sec in uci_cfg.sections) {
+        let sec_key = type(sec) == "object" ? as_string(sec[".name"] || "") : "";
+        let raw_action = type(sec) == "object" ? lc(trim(as_string(sec.action || ""))) : "";
+        if (raw_action != "block" && raw_action != "bypass" && raw_action != "dns")
+            continue;
+        if (check_quarantine(sec, sec_key, raw_action))
+            continue;
+
+        if (raw_action == "dns") {
+            if (target_info.type != "domain")
+                continue;
+            let match_res = evaluate_section_match(sec, client_info, target_info, port, proto, excluded_matches);
+            if (is_dns_domain_rule(match_res)) {
+                matched_section = sec;
+                matched_rule = match_res;
+                break;
             }
             continue;
         }
@@ -2163,6 +2208,44 @@ function explain_route(client_in, target_in, port_in, proto_in, options) {
             matched_section = sec;
             matched_rule = match_res;
             break;
+        }
+    }
+
+    // Pass 2: standard routing sections (connection, proxy, desync, etc.) and unsupported actions
+    if (matched_section == null) {
+        for (let sec in uci_cfg.sections) {
+            let sec_key = type(sec) == "object" ? as_string(sec[".name"] || "") : "";
+            let raw_action = type(sec) == "object" ? lc(trim(as_string(sec.action || ""))) : "";
+            if (raw_action == "block" || raw_action == "bypass" || raw_action == "dns")
+                continue;
+            if (check_quarantine(sec, sec_key, raw_action))
+                continue;
+
+            let match_res = evaluate_section_match(sec, client_info, target_info, port, proto, excluded_matches);
+            if (match_res != null) {
+                matched_section = sec;
+                matched_rule = match_res;
+                break;
+            }
+        }
+    }
+
+    // Pass 3: non-domain DNS sections fallback (community_lists, fully_routed_ips, etc.)
+    if (matched_section == null) {
+        for (let sec in uci_cfg.sections) {
+            let sec_key = type(sec) == "object" ? as_string(sec[".name"] || "") : "";
+            let raw_action = type(sec) == "object" ? lc(trim(as_string(sec.action || ""))) : "";
+            if (raw_action != "dns")
+                continue;
+            if (sec_key != "" && seen_quarantined[sec_key])
+                continue;
+
+            let match_res = evaluate_section_match(sec, client_info, target_info, port, proto, excluded_matches);
+            if (match_res != null) {
+                matched_section = sec;
+                matched_rule = match_res;
+                break;
+            }
         }
     }
 

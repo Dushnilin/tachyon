@@ -6234,6 +6234,7 @@ function trace_rules(query, sections_list) {
     let section_results = [];
     let presence_sections = [];
     let exact_sections = [];
+    let dns_sections = [];
     let winning_section = null;
     for (let sec in sections_list) {
         let sid = section_name(sec);
@@ -6258,11 +6259,39 @@ function trace_rules(query, sections_list) {
         if (ast_eval != null)
             for (let h in ast_eval.hits) push_unique_str(hits, seen_h, h);
 
+        let sec_act = action(sec);
+        if (sec_act == "dns") {
+            if (presence_match || exact_match) {
+                let dns_srvs = list_option(sec, "dns_server");
+                if (length(dns_srvs) == 0) {
+                    let single_srv = trim(option(sec, "dns_server", ""));
+                    if (single_srv != "")
+                        dns_srvs = [ single_srv ];
+                }
+                let dns_type_str = trim(option(sec, "dns_type", "udp")) || "udp";
+                let dns_server_label = length(dns_srvs) > 0
+                    ? (join(", ", dns_srvs) + " (" + dns_type_str + ")")
+                    : (bool_option(sec, "dns_use_wan", false) ? "WAN DNS" : "Custom DNS");
+                push(dns_sections, {
+                    id: sid,
+                    name: option(sec, "name", sid) || sid,
+                    action: "dns",
+                    dns_server: dns_server_label,
+                    presence_match,
+                    exact_match,
+                    hits,
+                    matched_conditions: ast_eval != null ? ast_eval.matched_leaves : [],
+                    unmatched_conditions: ast_eval != null ? ast_eval.unmatched_leaves : []
+                });
+            }
+            continue;
+        }
+
         if (presence_match || exact_match) {
             let entry = {
                 id: sid,
                 name: option(sec, "name", sid) || sid,
-                action: action(sec),
+                action: sec_act,
                 presence_match,
                 exact_match,
                 hits,
@@ -6289,6 +6318,7 @@ function trace_rules(query, sections_list) {
         sections: section_results,
         presence_sections,
         exact_sections,
+        dns_sections,
         winning_section
     };
 }
