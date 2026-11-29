@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 12:50+0300\n"
-"PO-Revision-Date: 2026-11-29 12:50+0300\n"
+"POT-Creation-Date: 2026-11-29 17:25+0300\n"
+"PO-Revision-Date: 2026-11-29 17:25+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -435,7 +435,7 @@ msgid "Actual exit"
 msgstr "Фактический выход"
 
 msgid "Actual outbound"
-msgstr ""
+msgstr "Фактический маршрут"
 
 msgid "Ad & Telemetry Blocker (Block)"
 msgstr "Блокировка рекламы (Block)"
@@ -2960,6 +2960,9 @@ msgstr "DNS · TPROXY · Nftables · FakeIP · Маршруты"
 msgid "DNS · TPROXY · iptables · FakeIP · Outbounds"
 msgstr "DNS · TPROXY · iptables · FakeIP · Маршруты"
 
+msgid "DNS-only sections"
+msgstr "DNS-секции"
+
 msgid "DNS: Resolved %s to %s"
 msgstr "DNS: Разрешено %s в %s"
 
@@ -3300,7 +3303,7 @@ msgid "Direct connection via ISP"
 msgstr "Прямое подключение через провайдера"
 
 msgid "Direct probe"
-msgstr ""
+msgstr "Прямая проверка"
 
 msgid "Direct routing bypassing proxy (WAN)"
 msgstr "Прямой выход мимо прокси (WAN)"
@@ -6459,7 +6462,7 @@ msgid "Live check"
 msgstr "Live-проверка"
 
 msgid "Live core check (tachyon-core)"
-msgstr ""
+msgstr "Живая проверка (tachyon-core)"
 
 msgid "Live filter preview"
 msgstr "Предпросмотр фильтра в реальном времени"
@@ -7401,7 +7404,7 @@ msgid "Not used"
 msgstr "Не используется"
 
 msgid "Note: static simulation and live core outbound differ; verify active rule order and DNS cache."
-msgstr ""
+msgstr "Примечание: статическая симуляция и живой маршрут расходятся; проверьте порядок правил и кэш DNS."
 
 msgid "Notice: Cloudflare WARP edge servers only support AmneziaWG 2.0 (WireGuard). The profile has been automatically set to 2.0 so the connection works properly. Versions 3.0 and 3.1 require an AmneziaWG server via 'Import .conf'."
 msgstr "Примечание: серверы Cloudflare WARP поддерживают только AmneziaWG 2.0 (WireGuard). Профиль автоматически переключен на версию 2.0 для корректной работы. Для версий 3.0 и 3.1 используйте свой сервер AmneziaWG через кнопку «Импорт .conf»."
@@ -8532,7 +8535,7 @@ msgid "Proxy port"
 msgstr "Порт прокси"
 
 msgid "Proxy probe"
-msgstr ""
+msgstr "Проверка через прокси"
 
 msgid "Proxy route to Telegram API works"
 msgstr "Маршрут через прокси к Telegram API работает"
@@ -9270,7 +9273,7 @@ msgid "Routed DNS Servers"
 msgstr "Серверы маршрутизированного DNS"
 
 msgid "Routed probe"
-msgstr ""
+msgstr "Проверка через маршрут"
 
 msgid "Router"
 msgstr "Роутер"
@@ -11365,6 +11368,9 @@ msgstr "Тема сохранена:"
 
 msgid "Theme:"
 msgstr "Тема:"
+
+msgid "These sections route DNS queries to a specific resolver. They do not affect TCP/UDP traffic routing — the domain will still follow the routing section matched above."
+msgstr "Эти секции направляют DNS-запросы к указанному резолверу. Они не влияют на маршрутизацию TCP/UDP трафика — домен всё равно попадёт в ту секцию маршрутизации, которая показана выше."
 
 msgid "Thinking..."
 msgstr "Думаю..."

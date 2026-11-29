@@ -469,7 +469,7 @@ function createTwoModeTracerWidget() {
                   ? E('ul', { style: 'margin: 4px 0 8px 18px;' }, condItems)
                   : E('div', {}, E('em', {}, _('None'))),
               ]),
-              E('div', {}, [
+              E('div', { style: 'margin-bottom: 6px;' }, [
                 E(
                   'strong',
                   {},
@@ -479,6 +479,57 @@ function createTwoModeTracerWidget() {
                   ? E('ul', { style: 'margin: 4px 0 0 18px;' }, secItems)
                   : E('div', {}, E('em', {}, _('None'))),
               ]),
+              ...((): HTMLElement[] => {
+                const dnsSecs: {
+                  id: string;
+                  name: string;
+                  dns_server: string;
+                  hits: string[];
+                }[] = data.dns_sections || [];
+                if (!dnsSecs.length) return [];
+                const dnsItems = dnsSecs.map((s) =>
+                  E('li', { style: 'margin: 3px 0;' }, [
+                    E('strong', {}, `${s.name || s.id}`),
+                    ` → ${_('DNS server')}: `,
+                    E('code', {}, s.dns_server || '—'),
+                    s.hits && s.hits.length ? ` (${s.hits.join(', ')})` : '',
+                  ]),
+                );
+                return [
+                  E(
+                    'div',
+                    {
+                      style:
+                        'margin-top: 8px; padding: 6px 8px; background: rgba(23,162,184,0.08); border-left: 3px solid #17a2b8; border-radius: 3px;',
+                    },
+                    [
+                      E(
+                        'div',
+                        {
+                          style:
+                            'font-weight: 600; font-size: 12px; margin-bottom: 4px; color: #17a2b8;',
+                        },
+                        _('DNS-only sections') + ` (${dnsItems.length}):`,
+                      ),
+                      E(
+                        'ul',
+                        { style: 'margin: 4px 0 4px 18px; font-size: 12px;' },
+                        dnsItems,
+                      ),
+                      E(
+                        'div',
+                        {
+                          style:
+                            'font-size: 11px; color: var(--text-color-medium, #6c757d); margin-top: 4px;',
+                        },
+                        _(
+                          'These sections route DNS queries to a specific resolver. They do not affect TCP/UDP traffic routing — the domain will still follow the routing section matched above.',
+                        ),
+                      ),
+                    ],
+                  ),
+                ];
+              })(),
             ]),
           );
         } catch (err) {

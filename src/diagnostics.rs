@@ -6703,10 +6703,65 @@ pub fn trace_rules_two_mode(store: &RouterStoreData, payload: &Value) -> Value {
 
     let mut exact_sections = Vec::new();
     let mut presence_sections = Vec::new();
+    let mut dns_sections: Vec<Value> = Vec::new();
     let mut winning_section: Value = Value::Null;
 
     for sec in store.sections.iter().filter(|s| s.enabled) {
         if sec.action == "dns" || sec.connection_type == "dns" {
+            // DNS-only sections route DNS queries, not TCP/UDP traffic.
+            // Evaluate them separately so the tracer can show which DNS
+            // server would be used — without confusing them with routing hits.
+            let mut sec_hits = Vec::new();
+            let mut sec_match = false;
+            for cref in &sec.condition_refs {
+                if let Some(ev) = cond_evals.get(cref.as_str()) {
+                    if ev.exact || ev.presence {
+                        sec_match = true;
+                        sec_hits.extend(ev.hits.clone());
+                    }
+                }
+            }
+            let inline_cond = crate::store::TrafficCondition {
+                id: sec.id.clone(),
+                enabled: true,
+                name: sec.label.clone(),
+                condition_type: "atomic".to_string(),
+                community_lists: sec.community_lists.clone(),
+                community_subnets: sec.community_subnets,
+                rule_set: sec.rule_set_urls.clone(),
+                rule_set_with_subnets: sec.rule_set_with_subnets.clone(),
+                domain_ip_lists: sec.domain_ip_lists.clone(),
+                domains: sec.domains.clone(),
+                user_domains: sec.user_domains.clone(),
+                exclude_domains: sec.exclude_domains.clone(),
+                user_subnets: sec.user_subnets.clone(),
+                exclude_subnets: sec.exclude_subnets.clone(),
+                geoip_codes: sec.geoip_codes.clone(),
+                geosite_codes: sec.geosite_codes.clone(),
+                client_ips: sec.source_ip_cidr.clone(),
+                ports: sec.ports.clone(),
+                ..Default::default()
+            };
+            let inline_eval = eval_atomic_condition_trace(&inline_cond, &q);
+            if inline_eval.exact || inline_eval.presence {
+                sec_match = true;
+                sec_hits.extend(inline_eval.hits);
+            }
+            if sec.match_all {
+                sec_match = true;
+                sec_hits.push("match_all".to_string());
+            }
+            if sec_match {
+                let dns_server_label = resolve_section_explain_outbound(sec, store);
+                dns_sections.push(json!({
+                    "id": sec.id,
+                    "name": sec.label,
+                    "action": "dns",
+                    "dns_server": dns_server_label,
+                    "hits": sec_hits,
+                    "note": "DNS-only section: affects DNS resolution, not traffic routing"
+                }));
+            }
             continue;
         }
         let sec_excluded_client = (!source_ip.is_empty() || resolved_mac.is_some())
@@ -6834,6 +6889,8 @@ pub fn trace_rules_two_mode(store: &RouterStoreData, payload: &Value) -> Value {
         "presence_conditions": presence_conditions,
         "exact_sections": exact_sections,
         "presence_sections": presence_sections,
+        // DNS-only sections that match the query (affect DNS resolution, not routing)
+        "dns_sections": dns_sections,
     })
 }
 

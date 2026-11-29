@@ -15540,6 +15540,15 @@ fn compile_core_config_with_rt_dir(
             && sec.connection_type != "block"
             && target_outbound_tag != "block"
             && sec_exc_proto_subs.is_empty()
+            // Skip sections that will be re-processed via section_dns_plans
+            // (BypassRealIp / RoutedDns) — collect_custom_dns_section_rules
+            // calls collect_section_aaaa_noerror_dns_rules internally, so
+            // adding them here too would produce byte-identical duplicate rules.
+            && !section_dns_plans.last().is_some_and(|plan| matches!(
+                plan,
+                SectionDnsPlan::BypassRealIp { sec: ps, .. } | SectionDnsPlan::RoutedDns { sec: ps, .. }
+                if ps.id == sec.id
+            ))
         {
             let prev_aaaa_len = per_sec_aaaa_dns_rules.len();
             collect_section_aaaa_noerror_dns_rules(
@@ -16410,6 +16419,7 @@ fn compile_core_config_with_rt_dir(
     if !ntp_domains.is_empty() {
         dns_rules_vec.push(json!({
             "domain": ntp_domains,
+            "action": "route",
             "server": "dns-bootstrap"
         }));
     }
@@ -16919,6 +16929,7 @@ fn compile_core_config_with_rt_dir(
             }));
         } else {
             dns_rules_vec.push(json!({
+                "action": "route",
                 "query_type": if ipv6_active {
                     json!(["A", "AAAA"])
                 } else {
