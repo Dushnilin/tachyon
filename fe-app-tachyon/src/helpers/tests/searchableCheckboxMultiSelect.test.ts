@@ -5,6 +5,7 @@ import {
   attachSearchableCheckboxMultiSelect,
   attachSearchableMultiSelectToOption,
   createSearchableCheckboxMultiSelect,
+  extractChoiceLabelText,
   normalizeMultiSelectChoices,
 } from '../searchableCheckboxMultiSelect';
 import balancersSource from '../../views/balancers.ts?raw';
@@ -1053,5 +1054,81 @@ describe('searchableCheckboxMultiSelect', () => {
       dlNode.children.indexOf(items[0]) <
         dlNode.children.indexOf(handle.element),
     ).toBe(true);
+  });
+
+  it('extracts readable labels from DOM fragments and avoids [object DocumentFragment]', () => {
+    const doc = domEnv.documentMock;
+    const frag = doc.createElement('div');
+    const icon = doc.createElement('img');
+    const shortSpan = doc.createElement('span');
+    shortSpan.className = 'hide-open';
+    shortSpan.textContent = 'wg0';
+    const longSpan = doc.createElement('span');
+    longSpan.className = 'hide-close';
+    longSpan.textContent = 'WireGuard Device: wg0';
+    frag.appendChild(icon);
+    frag.appendChild(shortSpan);
+    frag.appendChild(longSpan);
+
+    expect(extractChoiceLabelText(frag, 'wg0')).toBe('WireGuard Device: wg0');
+    expect(extractChoiceLabelText('[object DocumentFragment]', 'wg0')).toBe(
+      'wg0',
+    );
+
+    const normalized = normalizeMultiSelectChoices({
+      wg0: frag as any,
+      eth0: {
+        toString: () => '[object DocumentFragment]',
+        childNodes: [{ textContent: 'Ethernet Adapter: eth0' }],
+      } as any,
+    });
+    expect(normalized).toEqual([
+      { value: 'wg0', label: 'WireGuard Device: wg0' },
+      { value: 'eth0', label: 'Ethernet Adapter: eth0' },
+    ]);
+
+    const dlNode = doc.createElement('div');
+    const addItemEl = doc.createElement('div');
+    addItemEl.className = 'add-item';
+    dlNode.appendChild(addItemEl);
+    doc.body.appendChild(dlNode);
+
+    const widget: any = {
+      node: dlNode,
+      choices: { wg0: frag },
+      options: { id: 'cbid.tachyon.sec1.interfaces' },
+      getValue: () => [],
+      setValue: () => {},
+    };
+
+    const handle = attachSearchableCheckboxMultiSelect(widget, dlNode, {
+      showChips: false,
+      allowCustom: true,
+    })!;
+    handle.open();
+    const rowLabel = handle.listElement.querySelector(
+      '[data-value="wg0"] .tachyon-ms__option-label',
+    ) as any;
+    expect(rowLabel?.textContent).toBe('WireGuard Device: wg0');
+
+    handle.refreshChoices([{ value: 'awg0', label: frag as any }]);
+    const refreshedLabel = handle.listElement.querySelector(
+      '[data-value="awg0"] .tachyon-ms__option-label',
+    ) as any;
+    expect(refreshedLabel?.textContent).toBe('WireGuard Device: wg0');
+  });
+
+  it('keeps network interface choices as plain labels and maps section_interface IDs in section.ts', () => {
+    expect(sectionSource).toContain('formatNetworkInterfaceChoiceLabel');
+    expect(sectionSource).not.toContain(
+      'option.value(name, renderNetworkInterfaceChoice(device))',
+    );
+    expect(sectionSource).toContain('InterfaceSettingsDynamicList');
+    expect(sectionSource).toMatch(
+      /InterfaceSettingsDynamicList[\s\S]*childItemInputValue\([\s\S]*'section_interface'/,
+    );
+    expect(sectionSource).toContain(
+      'findChildItemForInput(section_id, settings, value)',
+    );
   });
 });

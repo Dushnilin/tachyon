@@ -3574,20 +3574,26 @@ function isConnectionNetworkInterfaceAllowed(deviceName, _device) {
   return true;
 }
 
-function renderNetworkInterfaceChoice(device) {
-  const name = device.getName();
-  const type = device.getType();
-
-  return E([
-    E('img', {
-      title: device.getI18n(),
-      src: L.resource(
-        'icons/%s%s.svg'.format(type, device.isUp() ? '' : '_disabled'),
-      ),
-    }),
-    E('span', { class: 'hide-open' }, [name]),
-    E('span', { class: 'hide-close' }, [device.getI18n()]),
-  ]);
+function formatNetworkInterfaceChoiceLabel(device) {
+  const name = String(
+    (device && typeof device.getName === 'function' ? device.getName() : '') ||
+      '',
+  ).trim();
+  const i18n = String(
+    (device && typeof device.getI18n === 'function' ? device.getI18n() : '') ||
+      '',
+  ).trim();
+  const downSuffix =
+    device && typeof device.isUp === 'function' && !device.isUp()
+      ? ` (${_('down')})`
+      : '';
+  if (!name) return i18n ? `${i18n}${downSuffix}` : '';
+  if (i18n && i18n !== name) {
+    return i18n.includes(name)
+      ? `${i18n}${downSuffix}`
+      : `${name} (${i18n})${downSuffix}`;
+  }
+  return `${name}${downSuffix}`;
 }
 
 function renderNetworkInterfaceListItem(device, fallbackName) {
@@ -3622,7 +3628,7 @@ function refreshNetworkInterfaceOptionValues(option) {
       return;
     }
 
-    option.value(name, renderNetworkInterfaceChoice(device));
+    option.value(name, formatNetworkInterfaceChoiceLabel(device));
     option.interfaceChoiceMap[name] = true;
     option.interfaceDeviceMap[name] = device;
   });
@@ -3653,7 +3659,8 @@ function refreshNetworkInterfaceOptionValues(option) {
 
   try {
     (uci.sections(UCI_PACKAGE, 'outbound_source') || []).forEach((src) => {
-      const ifname = String((src && src.interface_name) || '').trim();
+      if (!src || src.enabled === '0') return;
+      const ifname = String(src.interface_name || '').trim();
       if (ifname && !option.interfaceChoiceMap[ifname]) {
         option.value(ifname, `${ifname} (${src.name || src.label || 'Pool'})`);
         option.interfaceChoiceMap[ifname] = true;
@@ -3688,20 +3695,68 @@ const InterfaceSettingsDynamicList = SettingsDynamicList.extend({
           refreshNetworkInterfaceOptionValues(this);
         } catch (_e) {}
 
-        return this.super('load', section_id);
+        const loaded = this.super('load', section_id);
+        if (!this.childType) {
+          return loaded;
+        }
+        const ownerId = this.childOwner(section_id);
+        const mapValues = (raw) => {
+          const seen = new Set();
+          return L.toArray(raw)
+            .map((itemId) =>
+              childItemInputValue(
+                ownerId,
+                `${itemId || ''}`,
+                'section_interface',
+                'name',
+                this.ownerOption,
+              ).trim(),
+            )
+            .filter((val) => {
+              if (!val || seen.has(val)) return false;
+              seen.add(val);
+              return true;
+            });
+        };
+        return loaded && typeof loaded.then === 'function'
+          ? loaded.then(mapValues)
+          : mapValues(loaded);
       }, this),
     );
   },
 
   renderWidget(section_id, option_index, cfgvalue) {
     refreshNetworkInterfaceOptionValues(this);
+    const normalizedCfgValue =
+      this.childType && cfgvalue != null
+        ? L.toArray(cfgvalue).map((itemId) =>
+            childItemInputValue(
+              this.childOwner(section_id),
+              `${itemId || ''}`,
+              this.childType,
+              this.childValueOption,
+              this.ownerOption,
+            ),
+          )
+        : cfgvalue;
     const node = SettingsDynamicList.prototype.renderWidget.call(
       this,
       section_id,
       option_index,
-      cfgvalue,
+      normalizedCfgValue,
     );
     let msHandle = null;
+    const syncLiveChoices = () => {
+      refreshNetworkInterfaceOptionValues(this);
+      if (msHandle && Array.isArray(this.keylist)) {
+        msHandle.refreshChoices(
+          this.keylist.map((val, idx) => ({
+            value: val,
+            label: (this.vallist && this.vallist[idx]) || val,
+          })),
+        );
+      }
+    };
     if (
       typeof main !== 'undefined' &&
       main &&
@@ -3733,6 +3788,18 @@ const InterfaceSettingsDynamicList = SettingsDynamicList.extend({
         option: this,
         sectionId: section_id,
         validateItem: (val) => this.validate(section_id, val),
+        onBeforeOpen: () => {
+          syncLiveChoices();
+          if (network && typeof network.getDevices === 'function') {
+            return Promise.resolve(network.getDevices())
+              .then((devices) => {
+                this.devices = Array.isArray(devices) ? devices : [];
+                syncLiveChoices();
+              })
+              .catch(() => {});
+          }
+          return undefined;
+        },
       });
     }
     if (
@@ -3743,15 +3810,7 @@ const InterfaceSettingsDynamicList = SettingsDynamicList.extend({
       Promise.resolve(network.getDevices())
         .then((devices) => {
           this.devices = devices || [];
-          refreshNetworkInterfaceOptionValues(this);
-          if (msHandle && Array.isArray(this.keylist)) {
-            msHandle.refreshChoices(
-              this.keylist.map((val, idx) => ({
-                value: val,
-                label: (this.vallist && this.vallist[idx]) || val,
-              })),
-            );
-          }
+          syncLiveChoices();
         })
         .catch(() => {});
     }
@@ -6499,15 +6558,17 @@ function renderStackedJsonSettingsModal(title, map, onSave) {
 
 function showChildItemSettingsModal(section_id, itemValue, option, settings) {
   const value = `${itemValue || ''}`.trim();
+  const resolvedItemId =
+    findChildItemForInput(section_id, settings, value) || value;
   const existing = isExistingChildItem(
     section_id,
-    value,
+    resolvedItemId,
     settings.typeName,
     settings.ownerOption,
   );
   const inputValue = childItemInputValue(
     section_id,
-    value,
+    resolvedItemId,
     settings.typeName,
     settings.valueOption,
     settings.ownerOption,
@@ -6517,7 +6578,7 @@ function showChildItemSettingsModal(section_id, itemValue, option, settings) {
       ? settings.defaults(inputValue)
       : Object.assign({}, settings.defaults || {});
   const initialSettings = existing
-    ? readChildSettings(value, settings.keys, defaults)
+    ? readChildSettings(resolvedItemId, settings.keys, defaults)
     : Object.assign(
         {},
         pendingChildSettings(option, section_id, inputValue, defaults),
@@ -6531,7 +6592,7 @@ function showChildItemSettingsModal(section_id, itemValue, option, settings) {
   itemSection.addremove = false;
   settings.addOptions(itemSection, {
     parentSectionId: () => section_id,
-    ownerId: () => value || section_id,
+    ownerId: () => resolvedItemId || section_id,
   });
 
   return renderStackedJsonSettingsModal(
@@ -6545,10 +6606,15 @@ function showChildItemSettingsModal(section_id, itemValue, option, settings) {
           settings.keys,
         );
         if (hasChangedSettings(diff)) {
-          applyChildItemSettings(value, diff);
+          applyChildItemSettings(resolvedItemId, diff);
         }
         if (typeof settings.afterSave === 'function') {
-          settings.afterSave(value, inputValue, nextSettings, existing);
+          settings.afterSave(
+            resolvedItemId,
+            inputValue,
+            nextSettings,
+            existing,
+          );
         }
         return;
       }
@@ -6561,7 +6627,12 @@ function showChildItemSettingsModal(section_id, itemValue, option, settings) {
       }
       store[nextInputValue] = nextSettings;
       if (typeof settings.afterSave === 'function') {
-        settings.afterSave(value, nextInputValue, nextSettings, existing);
+        settings.afterSave(
+          resolvedItemId,
+          nextInputValue,
+          nextSettings,
+          existing,
+        );
       }
     },
   );
