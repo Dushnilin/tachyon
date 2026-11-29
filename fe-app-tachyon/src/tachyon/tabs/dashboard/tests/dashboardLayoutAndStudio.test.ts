@@ -812,6 +812,71 @@ xiaomi.com`,
     ]);
   });
 
+  it('shows a group chip only for groups that explicitly reference the source (#576)', () => {
+    const containerEl = createDummyElement('div');
+    const mockOutboundRef = {
+      sectiontype: 'outbound_source',
+      cfgsections: () => ['src_tor'],
+      renderMoreOptionsModal: vi.fn(),
+      remove: vi.fn(),
+    };
+
+    const srcTor: Record<string, any> = {
+      '.name': 'src_tor',
+      '.type': 'outbound_source',
+      enabled: '1',
+      name: 'Tor',
+      source_type: 'tor',
+    };
+    const groups = [
+      // pool never set by the user — "all sources" for config generation
+      {
+        '.name': 'grp_eu',
+        '.type': 'outbound_group',
+        enabled: '1',
+        name: 'EU Filtered',
+      },
+      {
+        '.name': 'grp_explicit',
+        '.type': 'outbound_group',
+        enabled: '1',
+        name: 'ExplicitGroup',
+        source_refs: ['src_tor'],
+      },
+    ];
+
+    const uciAny = (globalThis as any).uci;
+    const prevSections = uciAny.sections;
+    const prevGet = uciAny.get;
+    uciAny.sections = (_pkg: string, type: string) => {
+      if (type === 'outbound_group') return groups;
+      if (type === 'outbound_source') return [srcTor];
+      return [];
+    };
+    uciAny.get = (_pkg: string, sid: string, opt?: string) => {
+      const sec = sid === 'src_tor' ? srcTor : null;
+      if (!sec) return null;
+      return opt ? (sec[opt] ?? null) : sec;
+    };
+
+    try {
+      studioDeckMod.mountTachyonStudioDeck({
+        type: 'outbound_source',
+        sectionRef: mockOutboundRef,
+        containerEl,
+      });
+
+      const groupChips = containerEl
+        .querySelectorAll('.tachyon-studio-chip--balancer')
+        .map((c: any) => String(c.textContent || ''));
+      expect(groupChips).toContain('ExplicitGroup');
+      expect(groupChips.join(' ')).not.toContain('EU Filtered');
+    } finally {
+      uciAny.sections = prevSections;
+      uciAny.get = prevGet;
+    }
+  });
+
   it('hides sections marked hidden until Show hidden is toggled (#405)', () => {
     const sectionsWithHidden: any[] = [
       {

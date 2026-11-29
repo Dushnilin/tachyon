@@ -4218,16 +4218,14 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
           id: s['.name'],
           name: s.label || s.name || s['.name'],
         }));
+      // #576: show only explicit membership — an empty group pool ("all
+      // sources" in config gen) must not look like an assigned group here.
       const usedInGroups = !isDpiSource
         ? (uci.sections(UCI_PACKAGE, 'outbound_group') || [])
-            .filter((g: any) => {
-              const grefs = asArray(g.source_refs);
-              return grefs.length === 0 || grefs.includes(sid);
-            })
+            .filter((g: any) => asArray(g.source_refs).includes(sid))
             .map((g: any) => ({
               id: g['.name'],
               name: g.name || g.label || g['.name'],
-              explicit: asArray(g.source_refs).includes(sid),
             }))
         : [];
 
@@ -4686,9 +4684,7 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
           'span',
           {
             class: 'tachyon-studio-chip tachyon-studio-chip--balancer',
-            title: g.explicit
-              ? `${tr('В группе серверов', 'In Outbound Group')}: ${g.name}`
-              : `${tr('Доступен в группе (все источники)', 'Included in Group (all sources)')}: ${g.name}`,
+            title: `${tr('В группе серверов', 'In Outbound Group')}: ${g.name}`,
           },
           [renderTagIcon(11), E('span', {}, g.name)],
         ),
