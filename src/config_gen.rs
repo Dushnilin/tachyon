@@ -14749,6 +14749,63 @@ fn compile_core_config_with_rt_dir(
                     && later.match_all
             });
         if sec.action == "dns" || sec.connection_type == "dns" {
+            // DNS sections only override the DNS resolver for their domains; they do not create
+            // routing rules, so their domains remain unmatched in the route table. If a later
+            // catch-all proxy section uses an IP-based rule-set (e.g. geo-block), the resolved
+            // real IPs of these domains may hit that rule and be tunnelled unexpectedly.
+            // Fix: emit domain-only `direct` routing rules for every domain/condition in this
+            // DNS section so they are matched before any IP-based proxy catch-all.
+            {
+                // Collect inline user_domains and condition-ref domains into a deduplicated list.
+                let mut dns_sec_domains: Vec<String> = Vec::new();
+                let mut seen_dns_domains: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                // Inline domains on the section itself.
+                for d in sec.user_domains.iter().chain(sec.domains.iter()) {
+                    let t = d.trim().to_string();
+                    if !t.is_empty() && seen_dns_domains.insert(t.to_ascii_lowercase()) {
+                        dns_sec_domains.push(d.trim().to_string());
+                    }
+                }
+                // Domains from active condition_refs (atomic, non-inverted only).
+                for cref in &sec.condition_refs {
+                    if let Some(cond) = cond_map.get(cref.as_str()).copied() {
+                        if !cond.enabled || cond.invert {
+                            continue;
+                        }
+                        for d in cond.user_domains.iter().chain(cond.domains.iter()) {
+                            let t = d.trim().to_string();
+                            if !t.is_empty() && seen_dns_domains.insert(t.to_ascii_lowercase()) {
+                                dns_sec_domains.push(d.trim().to_string());
+                            }
+                        }
+                    }
+                }
+                if !dns_sec_domains.is_empty() {
+                    // Split into exact domains (full: prefix or no dot-less) vs suffix matches.
+                    let mut exact_domains: Vec<String> = Vec::new();
+                    let mut suffix_domains: Vec<String> = Vec::new();
+                    for d in &dns_sec_domains {
+                        let raw = d.trim_start_matches("full:");
+                        if d.starts_with("full:") || (!raw.contains('.') && !raw.starts_with('.')) {
+                            exact_domains.push(raw.to_string());
+                        } else {
+                            suffix_domains.push(raw.trim_start_matches('.').to_string());
+                        }
+                    }
+                    let mut rule = serde_json::Map::new();
+                    if !exact_domains.is_empty() {
+                        rule.insert("domain".into(), json!(exact_domains));
+                    }
+                    if !suffix_domains.is_empty() {
+                        rule.insert("domain_suffix".into(), json!(suffix_domains));
+                    }
+                    if !rule.is_empty() {
+                        rule.insert("outbound".into(), json!("direct"));
+                        rules.push(Value::Object(rule));
+                    }
+                }
+            }
             section_dns_plans.push(SectionDnsPlan::CustomDns(sec));
             continue;
         }
@@ -32043,6 +32100,94 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
             .position(|r| r["server"] == "dns-fakeip")
             .expect("dns-fakeip rule");
         assert!(idx_real < idx_fakeip);
+    }
+
+    #[test]
+    fn test_dns_section_domains_get_direct_route_before_proxy_geoblock() {
+        // Regression: DNS sections only override DNS resolver; they did not emit routing rules,
+        // so a domain in a DNS section could still be captured by a catch-all proxy section's
+        // IP-based geo-block rule-set and tunnelled through the proxy.
+        // Expected: the DNS section emits a domain-only `direct` route rule that fires before
+        // any catch-all proxy rule.
+        let mut store = RouterStoreData::default();
+        store.settings.fakeip_enabled = false;
+        store.settings.ipv6_mode = "off".to_string();
+        store.outbound_sources = vec![OutboundSource {
+            id: "src_vpn".to_string(),
+            enabled: true,
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#VPN"
+                    .to_string(),
+            ],
+            ..Default::default()
+        }];
+        store.sections = vec![
+            RoutingSection {
+                id: "sec_dns_rudns".to_string(),
+                enabled: true,
+                label: "RuDNS".to_string(),
+                action: "dns".to_string(),
+                connection_type: "dns".to_string(),
+                dns_servers: vec!["77.88.8.8".to_string()],
+                user_domains: vec!["vkuserphoto.ru".to_string()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_vpn".to_string(),
+                enabled: true,
+                label: "VPN".to_string(),
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["src_vpn".to_string()],
+                match_all: true,
+                ..Default::default()
+            },
+        ];
+
+        let cfg = compile_core_config_with_wan6(&store, false)
+            .expect("compile dns section with catch-all proxy");
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+
+        // Find the direct rule that the DNS section must have emitted.
+        let idx_direct = route_rules
+            .iter()
+            .position(|r| {
+                r["outbound"] == "direct"
+                    && (r["domain_suffix"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|d| d == "vkuserphoto.ru"))
+                        || r["domain"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|d| d == "vkuserphoto.ru")))
+            })
+            .expect("DNS section must emit a direct route rule for its user_domains");
+
+        // The VPN catch-all rule must come AFTER the direct DNS-section rule.
+        // The catch-all may be a selector (sel-*) or a direct outbound tag depending on the
+        // number of proxy candidates; find the first non-direct, non-block rule with no domain/IP
+        // matchers (i.e. a pure outbound catch-all rule).
+        let idx_vpn_catchall = route_rules
+            .iter()
+            .position(|r| {
+                let outbound = r["outbound"].as_str().unwrap_or("");
+                !outbound.is_empty()
+                    && outbound != "direct"
+                    && outbound != "block"
+                    && r.as_object().is_some_and(|o| {
+                        !o.contains_key("domain")
+                            && !o.contains_key("domain_suffix")
+                            && !o.contains_key("ip_cidr")
+                            && !o.contains_key("rule_set")
+                            && !o.contains_key("inbound")
+                    })
+            })
+            .expect("VPN catch-all outbound rule must exist");
+
+        assert!(
+            idx_direct < idx_vpn_catchall,
+            "DNS section direct rule (idx {idx_direct}) must precede VPN catch-all (idx {idx_vpn_catchall})"
+        );
     }
 
     #[test]

@@ -4458,6 +4458,85 @@ fn explain_route_with_mac_table(
         }
     }
 
+    // DNS sections emit domain-only `direct` routing rules before all other section rules.
+    // Check them first so that a domain in a DNS section is not incorrectly attributed to a
+    // later proxy catch-all section whose IP-based rule-set might match the resolved address.
+    for sec in store.sections.iter().filter(|s| s.enabled) {
+        if sec.action != "dns" && sec.connection_type != "dns" {
+            continue;
+        }
+        if effective_target.parse::<std::net::IpAddr>().is_ok() {
+            continue;
+        }
+        // Collect domains from inline fields and condition_refs (non-inverted only).
+        let mut dns_sec_domains: Vec<&str> = Vec::new();
+        for d in sec.user_domains.iter().chain(sec.domains.iter()) {
+            let t = d.trim();
+            if !t.is_empty() {
+                dns_sec_domains.push(t);
+            }
+        }
+        for cref in &sec.condition_refs {
+            if let Some(cond) = store.conditions.iter().find(|c| c.id == *cref) {
+                if !cond.enabled || cond.invert {
+                    continue;
+                }
+                for d in cond.user_domains.iter().chain(cond.domains.iter()) {
+                    let t = d.trim();
+                    if !t.is_empty() {
+                        dns_sec_domains.push(t);
+                    }
+                }
+            }
+        }
+        let matched_dns_sec = dns_sec_domains.iter().any(|d| {
+            let raw = d.trim_start_matches("full:");
+            target_lower == raw.to_ascii_lowercase()
+                || target_lower.ends_with(&format!(".{}", raw.to_ascii_lowercase()))
+        });
+        if matched_dns_sec {
+            let reason = if en {
+                format!(
+                    "Domain '{effective_target}' is in DNS section \"{}\"; routed direct with custom DNS resolver",
+                    sec.label
+                )
+            } else {
+                format!(
+                    "Домен '{effective_target}' находится в DNS-секции «{}»; маршрут direct с кастомным резолвером",
+                    sec.label
+                )
+            };
+            steps.push(if en {
+                format!(
+                    "3. Domain matched DNS section \"{}\" -> DIRECT (custom DNS)",
+                    sec.label
+                )
+            } else {
+                format!(
+                    "3. Домен совпал с DNS-секцией «{}» → НАПРЯМУЮ (кастомный DNS)",
+                    sec.label
+                )
+            });
+            return RouteExplainResult {
+                client_ip: client_ip.to_string(),
+                target: effective_target,
+                port: eff_port,
+                protocol: proto_lower,
+                matched_section_id: sec.id.clone(),
+                matched_section_label: sec.label.clone(),
+                matched_section: sec.label.clone(),
+                matched_condition_id: "dns_section_domain".to_string(),
+                matched_reason: reason,
+                resolved_outbound: "direct".to_string(),
+                selected_outbound: "direct".to_string(),
+                dns_strategy: format!("custom DNS via section \"{}\"", sec.label),
+                connection_type: "direct".to_string(),
+                trace_steps: steps.clone(),
+                steps,
+            };
+        }
+    }
+
     for sec in store.sections.iter().filter(|s| s.enabled) {
         if sec.action == "dns" || sec.connection_type == "dns" {
             continue;
