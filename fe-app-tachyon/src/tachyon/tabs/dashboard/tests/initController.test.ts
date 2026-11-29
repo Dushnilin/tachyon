@@ -346,6 +346,90 @@ describe('dashboard initController', () => {
     expect(customProxyLatencies.get('server-old')).toBe(-1);
   });
 
+  it('applyTestedLatenciesResults does not mark untested nodes as unreachable when jobResults only covers a subset', async () => {
+    const { applyTestedLatenciesResults, customProxyLatencies } = await import(
+      '../initController'
+    );
+    const { TachyonShellMethods } = await import('../../../methods');
+
+    customProxyLatencies.clear();
+    const now = Date.now();
+    const oldTime = new Date(now - 120_000).toISOString();
+
+    vi.spyOn(TachyonShellMethods, 'getClashApiProxies').mockResolvedValue({
+      success: true,
+      data: {
+        proxies: {
+          'tested-ok': {
+            history: [{ time: oldTime, delay: 90 }],
+          },
+          'tested-fail': {
+            history: [{ time: oldTime, delay: 110 }],
+          },
+          'untested-with-history': {
+            history: [{ time: oldTime, delay: 85 }],
+          },
+          'untested-no-history': {
+            history: [],
+          },
+        },
+      } as any,
+    });
+
+    const beforeTimes = new Map<string, string>([
+      ['tested-ok', oldTime],
+      ['tested-fail', oldTime],
+      ['untested-with-history', oldTime],
+    ]);
+
+    await applyTestedLatenciesResults(
+      [
+        'tested-ok',
+        'tested-fail',
+        'untested-with-history',
+        'untested-no-history',
+      ],
+      now,
+      beforeTimes,
+      {
+        'tested-ok': 120,
+        'tested-fail': 0,
+      },
+    );
+
+    expect(customProxyLatencies.get('tested-ok')).toBe(120);
+    expect(customProxyLatencies.get('tested-fail')).toBe(-1);
+    expect(customProxyLatencies.get('untested-with-history')).toBe(85);
+    expect(customProxyLatencies.has('untested-no-history')).toBe(false);
+  });
+
+  it('applyTestedLatenciesResults applies jobResults even if getClashApiProxies fails on >64KB payload', async () => {
+    const { applyTestedLatenciesResults, customProxyLatencies } = await import(
+      '../initController'
+    );
+    const { TachyonShellMethods } = await import('../../../methods');
+
+    customProxyLatencies.clear();
+    vi.spyOn(TachyonShellMethods, 'getClashApiProxies').mockResolvedValue({
+      success: false,
+      error: 'truncated stdout',
+    });
+
+    await applyTestedLatenciesResults(
+      ['node-a', 'node-b', 'node-untested'],
+      Date.now(),
+      undefined,
+      {
+        'node-a': 42,
+        'node-b': 0,
+      },
+    );
+
+    expect(customProxyLatencies.get('node-a')).toBe(42);
+    expect(customProxyLatencies.get('node-b')).toBe(-1);
+    expect(customProxyLatencies.has('node-untested')).toBe(false);
+  });
+
   it('expands URLTest child outbounds when leaf nodes are hidden in latencyTestCodes', async () => {
     const {
       extractTestedTags,

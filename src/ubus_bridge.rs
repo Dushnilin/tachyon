@@ -7142,6 +7142,80 @@ fn collect_clash_leaf_members(proxies_map: &Map<String, Value>, root_group: &str
     out
 }
 
+fn collect_section_clash_leaf_members(
+    store: &crate::store::RouterStoreData,
+    proxies_map: &Map<String, Value>,
+    section: &str,
+) -> Vec<String> {
+    let req = section.trim();
+    if req.is_empty() {
+        return Vec::new();
+    }
+    let sec_base = req
+        .strip_prefix("sel-")
+        .or_else(|| req.strip_suffix("-out"))
+        .unwrap_or(req);
+
+    let mut candidates = Vec::new();
+    let mut push_cand = |c: String| {
+        if !c.is_empty() && !candidates.contains(&c) {
+            candidates.push(c);
+        }
+    };
+
+    if let Some(sec) = store
+        .sections
+        .iter()
+        .find(|s| s.id == sec_base || s.id == req)
+    {
+        push_cand(format!("sel-{}", sec.id));
+        for bref in &sec.balancer_refs {
+            if !bref.trim().is_empty() {
+                push_cand(format!("bal-{}-{bref}", sec.id));
+            }
+        }
+        for bal in &store.balancers {
+            if bal.enabled {
+                push_cand(format!("bal-{}-{}", sec.id, bal.id));
+            }
+        }
+        push_cand(format!("{}-out", sec.id));
+        push_cand(sec.id.clone());
+    } else {
+        push_cand(req.to_string());
+        push_cand(format!("sel-{sec_base}"));
+        push_cand(format!("{sec_base}-out"));
+        push_cand(sec_base.to_string());
+    }
+    push_cand(resolve_clash_group_for_target(
+        store,
+        Some(proxies_map),
+        req,
+    ));
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for cand in candidates {
+        let Some(entry) = proxies_map.get(&cand) else {
+            continue;
+        };
+        if entry.get("all").and_then(Value::as_array).is_some() {
+            for leaf in collect_clash_leaf_members(proxies_map, &cand) {
+                if seen.insert(leaf.clone()) {
+                    out.push(leaf);
+                }
+            }
+        } else if !matches!(
+            cand.as_str(),
+            "direct" | "block" | "GLOBAL" | "reject" | "dns-out"
+        ) && seen.insert(cand.clone())
+        {
+            out.push(cand);
+        }
+    }
+    out
+}
+
 fn collect_store_section_leaf_tags(
     store: &crate::store::RouterStoreData,
     section: &str,
@@ -7325,9 +7399,8 @@ fn resolve_latency_targets(
                 .strip_prefix("@section:")
                 .unwrap_or(section)
                 .trim();
-            let group_tag = resolve_clash_group_for_target(store, proxies_map, sec_id);
             let mut tags = proxies_map
-                .map(|pm| collect_clash_leaf_members(pm, &group_tag))
+                .map(|pm| collect_section_clash_leaf_members(store, pm, sec_id))
                 .unwrap_or_default();
             if tags.is_empty() {
                 tags = collect_store_section_leaf_tags(store, sec_id);
@@ -17812,6 +17885,49 @@ mod tests {
             "[\"Alpha\",\"Beta\",\"Alpha\"]",
         );
         assert_eq!(json_tags, vec!["Alpha".to_string(), "Beta".to_string()]);
+    }
+
+    #[test]
+    fn resolve_latency_targets_section_expands_all_selector_and_balancer_members() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.sections.push(crate::store::RoutingSection {
+            id: "AI".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            balancer_refs: vec!["bal_ai".to_string()],
+            ..Default::default()
+        });
+        let mut proxies = Map::new();
+        proxies.insert(
+            "bal-AI-bal_ai".to_string(),
+            json!({
+                "type": "URLTest",
+                "all": ["Node B1", "Node B2"]
+            }),
+        );
+        proxies.insert(
+            "sel-AI".to_string(),
+            json!({
+                "type": "Selector",
+                "all": ["bal-AI-bal_ai", "Node S1", "Node S2", "Node S3"]
+            }),
+        );
+
+        let (tags, eff) =
+            resolve_latency_targets(&store, Some(&proxies), "proxy_list", "AI", "@section:AI");
+        assert_eq!(eff, "@section:AI");
+        assert_eq!(
+            tags.len(),
+            5,
+            "all selector + balancer nodes must be included: {tags:?}"
+        );
+        for expected in ["Node B1", "Node B2", "Node S1", "Node S2", "Node S3"] {
+            assert!(
+                tags.contains(&expected.to_string()),
+                "missing {expected} in {tags:?}"
+            );
+        }
     }
 
     #[test]

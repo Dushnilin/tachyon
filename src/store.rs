@@ -8319,11 +8319,11 @@ impl RouterStoreData {
                 push_unique(&mut include_countries, c);
             }
             let exclude_countries = b.merge_lists("exclude_countries", "exclude_country_flags");
-            let mut include_servers = b.merge_lists("include_outbounds", "server_name");
-            for s in b.list("include_servers") {
+            let mut include_servers = b.merge_raw_lists("include_outbounds", "server_name");
+            for s in b.raw_list("include_servers") {
                 push_unique(&mut include_servers, s);
             }
-            let exclude_servers = b.merge_lists("exclude_outbounds", "exclude_servers");
+            let exclude_servers = b.merge_raw_lists("exclude_outbounds", "exclude_servers");
             let mut include_regex = b.raw_list("include_regex");
             for r in b.raw_list("regex") {
                 push_unique(&mut include_regex, r);
@@ -14476,6 +14476,67 @@ config outbound_source 'awg31_src'
             .find(|g| g.id == "Ai_eu")
             .expect("Ai_eu group");
         assert_eq!(grp.include_servers, vec!["🇩🇪 Germany #1".to_string()]);
+    }
+
+    #[test]
+    fn test_priority_level_include_and_exclude_outbounds_preserve_spaces() {
+        let mut store = RouterStoreData::default();
+        let blocks = vec![
+            LegacyUciBlock {
+                kind: "balancer".to_string(),
+                name: "bal_discord".to_string(),
+                options: HashMap::from([
+                    ("enabled".to_string(), "1".to_string()),
+                    ("name".to_string(), "Discord Prio".to_string()),
+                    ("mode".to_string(), "priority".to_string()),
+                ]),
+                lists: HashMap::new(),
+            },
+            LegacyUciBlock {
+                kind: "priority_level".to_string(),
+                name: "dc_ee".to_string(),
+                options: HashMap::from([
+                    ("enabled".to_string(), "1".to_string()),
+                    ("group".to_string(), "bal_discord".to_string()),
+                    ("name".to_string(), "Финляндия".to_string()),
+                    ("filter_mode".to_string(), "include".to_string()),
+                    (
+                        "include_outbounds".to_string(),
+                        "🇫🇮 🚀 Финляндия".to_string(),
+                    ),
+                    ("exclude_outbounds".to_string(), "🇩🇪 Slow Node".to_string()),
+                ]),
+                lists: HashMap::new(),
+            },
+            LegacyUciBlock {
+                kind: "priority_level".to_string(),
+                name: "dc_nl".to_string(),
+                options: HashMap::from([
+                    ("enabled".to_string(), "1".to_string()),
+                    ("group".to_string(), "bal_discord".to_string()),
+                    ("name".to_string(), "Нидерланды".to_string()),
+                    ("server_name".to_string(), "🇳🇱 Game Node".to_string()),
+                    ("exclude_servers".to_string(), "🇸🇪 Legacy Node".to_string()),
+                ]),
+                lists: HashMap::new(),
+            },
+        ];
+        store.import_from_blocks_with_cache(&blocks, Path::new("/nonexistent"));
+        let grp_ee = store
+            .outbound_groups
+            .iter()
+            .find(|g| g.id == "dc_ee")
+            .expect("dc_ee outbound_group");
+        assert_eq!(grp_ee.include_servers, vec!["🇫🇮 🚀 Финляндия".to_string()]);
+        assert_eq!(grp_ee.exclude_servers, vec!["🇩🇪 Slow Node".to_string()]);
+
+        let grp_nl = store
+            .outbound_groups
+            .iter()
+            .find(|g| g.id == "dc_nl")
+            .expect("dc_nl outbound_group");
+        assert_eq!(grp_nl.include_servers, vec!["🇳🇱 Game Node".to_string()]);
+        assert_eq!(grp_nl.exclude_servers, vec!["🇸🇪 Legacy Node".to_string()]);
     }
 
     #[test]

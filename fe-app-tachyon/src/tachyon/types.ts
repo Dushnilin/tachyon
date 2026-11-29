@@ -1208,6 +1208,7 @@ export namespace Tachyon {
     section: string;
     tag: string;
     progress?: LatencyActionProgress;
+    results?: Record<string, number>;
   }
 
   export interface UiState {

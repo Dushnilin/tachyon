@@ -1074,7 +1074,12 @@ export async function followLatencyTestState(
             ? state.started_at
             : state.started_at * 1000
           : 0;
-      await applyTestedLatenciesResults(testedTags, startedAtMs);
+      await applyTestedLatenciesResults(
+        testedTags,
+        startedAtMs,
+        undefined,
+        response.data.results,
+      );
     }
 
     await completeLatencyTestJob(jobId, sectionName, response, testedTags);
@@ -1686,21 +1691,27 @@ export function extractTestedTags(
 
 export async function applyTestedLatenciesResults(
   testedTags: string[],
-  testStartedAt: number,
+  testStartedAt = 0,
   beforeTimes?: Map<string, string>,
+  jobResults?: Record<string, number>,
 ) {
-  if (!testedTags || testedTags.length === 0) {
+  const hasJobResults = Boolean(
+    jobResults && Object.keys(jobResults).length > 0,
+  );
+  if ((!testedTags || testedTags.length === 0) && !hasJobResults) {
     return;
   }
 
   try {
     const proxiesRes = await TachyonShellMethods.getClashApiProxies();
-    if (!proxiesRes.success || !proxiesRes.data) {
+    const proxiesData =
+      proxiesRes.success && proxiesRes.data ? proxiesRes.data : null;
+    if (!proxiesData && !hasJobResults) {
       return;
     }
 
-    const proxies = (proxiesRes.data as any)?.proxies || {};
-    const telemetry = (proxiesRes.data as any)?.telemetry || {};
+    const proxies = (proxiesData as any)?.proxies || {};
+    const telemetry = (proxiesData as any)?.telemetry || {};
     const getTelemetryDelay = (t: string): number => {
       const entry = telemetry[t] || telemetry[t.trim()];
       const rtt = entry?.rtt_ms ?? entry?.ewma_rtt_ms;
@@ -1708,24 +1719,59 @@ export async function applyTestedLatenciesResults(
         ? Math.round(rtt)
         : 0;
     };
-    for (const tag of testedTags) {
+    const isFreshMeasurement = (
+      currentTime: string,
+      prevTime?: string,
+    ): boolean => {
+      if (!currentTime) {
+        return false;
+      }
+      const historyTimestamp = Date.parse(currentTime);
+      const isFreshTimestamp =
+        testStartedAt > 0 &&
+        Number.isFinite(historyTimestamp) &&
+        historyTimestamp >= testStartedAt - 15000;
+      return (
+        isFreshTimestamp ||
+        prevTime == null ||
+        (prevTime != null && currentTime !== prevTime)
+      );
+    };
+
+    if (hasJobResults && jobResults) {
+      for (const [rTag, ms] of Object.entries(jobResults)) {
+        if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) {
+          customProxyLatencies.set(rTag, Math.round(ms));
+        }
+      }
+    }
+
+    const targetTags = hasJobResults
+      ? Array.from(
+          new Set([...(testedTags || []), ...Object.keys(jobResults || {})]),
+        )
+      : testedTags;
+
+    for (const tag of targetTags) {
+      const hasExplicitJobResult = Boolean(
+        hasJobResults &&
+          jobResults &&
+          Object.prototype.hasOwnProperty.call(jobResults, tag),
+      );
+      const jobDelayRaw = hasExplicitJobResult ? jobResults![tag] : undefined;
+      const jobDelay =
+        typeof jobDelayRaw === 'number' &&
+        Number.isFinite(jobDelayRaw) &&
+        jobDelayRaw > 0
+          ? Math.round(jobDelayRaw)
+          : 0;
+
       const proxy = proxies[tag] || proxies[tag.trim()];
       const latest = proxy?.history?.[0];
       const delay = typeof latest?.delay === 'number' ? latest.delay : 0;
       const currentTime = typeof latest?.time === 'string' ? latest.time : '';
       const prevTime = beforeTimes?.get(tag);
-
-      const historyTimestamp = currentTime ? Date.parse(currentTime) : 0;
-      const isFreshTimestamp =
-        testStartedAt > 0 &&
-        Number.isFinite(historyTimestamp) &&
-        historyTimestamp >= testStartedAt - 15000;
-
-      const isNewMeasurement =
-        Boolean(currentTime) &&
-        (isFreshTimestamp ||
-          prevTime == null ||
-          (prevTime != null && currentTime !== prevTime));
+      const isNewMeasurement = isFreshMeasurement(currentTime, prevTime);
 
       const childTags: string[] = [];
       if (typeof proxy?.now === 'string' && proxy.now.trim()) {
@@ -1737,27 +1783,43 @@ export async function applyTestedLatenciesResults(
         }
       }
       for (const cTag of childTags) {
+        const cJobRaw = hasJobResults ? jobResults?.[cTag] : undefined;
+        if (
+          typeof cJobRaw === 'number' &&
+          Number.isFinite(cJobRaw) &&
+          cJobRaw > 0
+        ) {
+          customProxyLatencies.set(cTag, Math.round(cJobRaw));
+          continue;
+        }
         const cLatest = proxies[cTag]?.history?.[0];
         const cDelay = typeof cLatest?.delay === 'number' ? cLatest.delay : 0;
         const cTime = typeof cLatest?.time === 'string' ? cLatest.time : '';
         const cPrevTime = beforeTimes?.get(cTag);
-        const cTs = cTime ? Date.parse(cTime) : 0;
-        const cFresh =
-          testStartedAt > 0 &&
-          Number.isFinite(cTs) &&
-          cTs >= testStartedAt - 15000;
-        const cIsNew =
-          Boolean(cTime) &&
-          (cFresh ||
-            cPrevTime == null ||
-            (cPrevTime != null && cTime !== cPrevTime));
-        if (cIsNew && cDelay > 0) {
+        if (isFreshMeasurement(cTime, cPrevTime) && cDelay > 0) {
           customProxyLatencies.set(cTag, cDelay);
         }
       }
 
-      if (isNewMeasurement && delay > 0) {
+      if (jobDelay > 0) {
+        customProxyLatencies.set(tag, jobDelay);
+      } else if (isNewMeasurement && delay > 0) {
         customProxyLatencies.set(tag, delay);
+      } else if (
+        hasJobResults &&
+        !hasExplicitJobResult &&
+        childTags.length === 0
+      ) {
+        // Node was not tested in this backend job: preserve existing Clash
+        // history/telemetry rather than marking it unreachable (-1).
+        if (delay > 0) {
+          customProxyLatencies.set(tag, delay);
+        } else {
+          const telDelay = getTelemetryDelay(tag);
+          if (telDelay > 0) {
+            customProxyLatencies.set(tag, telDelay);
+          }
+        }
       } else {
         let derivedDelay = 0;
         for (const cTag of childTags) {
@@ -1787,7 +1849,11 @@ export async function applyTestedLatenciesResults(
         if (derivedDelay <= 0) {
           derivedDelay = getTelemetryDelay(tag);
         }
-        customProxyLatencies.set(tag, derivedDelay > 0 ? derivedDelay : -1);
+        if (derivedDelay > 0) {
+          customProxyLatencies.set(tag, derivedDelay);
+        } else if (!hasJobResults || hasExplicitJobResult) {
+          customProxyLatencies.set(tag, -1);
+        }
       }
     }
 
@@ -1948,6 +2014,7 @@ export async function handleTestLatency(
           testedTags,
           testStartedAt,
           beforeTimes,
+          waitResponse.data.results,
         );
       }
       await completeLatencyTestJob(

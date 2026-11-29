@@ -15179,37 +15179,166 @@ fn compile_core_config_with_rt_dir(
         }
 
         // Also compile inline section lists/domains/subnets/ports/protocols
-        if !sec.community_lists.is_empty()
-            || !sec.rule_set_urls.is_empty()
-            || !sec.rule_set_with_subnets.is_empty()
-            || !sec.domain_ip_lists.is_empty()
-            || !sec.domains.is_empty()
-            || !sec.user_domains.is_empty()
-            || !sec.user_subnets.is_empty()
-            || !sec.geoip_codes.is_empty()
-            || !sec.geosite_codes.is_empty()
-            || !sec.ports.is_empty()
-            || !sec.source_ip_cidr.is_empty()
-            || !sec.source_ports.is_empty()
-            || !sec.protocol.is_empty()
-            || !sec.dscp.is_empty()
+        // Exclude criteria already covered by active standalone atomic (non-inverted, non-AND)
+        // condition_refs so UI-mirrored section fields never emit duplicate unscoped rules.
+        let mut covered_comm_lists: HashSet<String> = HashSet::new();
+        let mut covered_rule_set: HashSet<String> = HashSet::new();
+        let mut covered_rule_set_sub: HashSet<String> = HashSet::new();
+        let mut covered_domain_ip: HashSet<String> = HashSet::new();
+        let mut covered_domains: HashSet<String> = HashSet::new();
+        let mut covered_subnets: HashSet<String> = HashSet::new();
+        let mut covered_geoip: HashSet<String> = HashSet::new();
+        let mut covered_geosite: HashSet<String> = HashSet::new();
+        let mut has_active_cond_ref = false;
+        for cref in &sec.condition_refs {
+            if let Some(c) = cond_map.get(cref.as_str()).copied()
+                && c.enabled
+            {
+                has_active_cond_ref = true;
+                let ctype = c.condition_type.trim().to_ascii_lowercase();
+                let is_standalone_atomic = !combine_and_conditions
+                    && !c.invert
+                    && !matches!(ctype.as_str(), "all" | "not")
+                    && (c.children.is_empty() || !matches!(ctype.as_str(), "any"));
+                if is_standalone_atomic {
+                    for v in &c.community_lists {
+                        let t = v.trim().to_ascii_lowercase();
+                        if !t.is_empty() {
+                            covered_comm_lists.insert(t);
+                        }
+                    }
+                    for v in c.rule_set.iter().chain(c.remote_domain_lists.iter()) {
+                        let t = v.trim();
+                        if !t.is_empty() {
+                            covered_rule_set.insert(t.to_string());
+                        }
+                    }
+                    for v in &c.rule_set_with_subnets {
+                        let t = v.trim();
+                        if !t.is_empty() {
+                            covered_rule_set_sub.insert(t.to_string());
+                        }
+                    }
+                    for v in c.domain_ip_lists.iter().chain(c.remote_subnet_lists.iter()) {
+                        let t = v.trim();
+                        if !t.is_empty() {
+                            covered_domain_ip.insert(t.to_string());
+                        }
+                    }
+                    for v in c.domains.iter().chain(c.user_domains.iter()) {
+                        let t = v.trim().to_ascii_lowercase();
+                        if !t.is_empty() {
+                            covered_domains.insert(t);
+                        }
+                    }
+                    for v in &c.user_subnets {
+                        let t = v.trim();
+                        if !t.is_empty() {
+                            covered_subnets.insert(t.to_string());
+                        }
+                    }
+                    for v in &c.geoip_codes {
+                        let t = v.trim().to_ascii_lowercase();
+                        if !t.is_empty() {
+                            covered_geoip.insert(t);
+                        }
+                    }
+                    for v in &c.geosite_codes {
+                        let t = v.trim().to_ascii_lowercase();
+                        if !t.is_empty() {
+                            covered_geosite.insert(t);
+                        }
+                    }
+                }
+            }
+        }
+        let eff_comm_lists: Vec<String> = sec
+            .community_lists
+            .iter()
+            .filter(|v| !covered_comm_lists.contains(&v.trim().to_ascii_lowercase()))
+            .cloned()
+            .collect();
+        let eff_rule_set_urls: Vec<String> = sec
+            .rule_set_urls
+            .iter()
+            .filter(|v| !covered_rule_set.contains(v.trim()))
+            .cloned()
+            .collect();
+        let eff_rule_set_sub: Vec<String> = sec
+            .rule_set_with_subnets
+            .iter()
+            .filter(|v| !covered_rule_set_sub.contains(v.trim()))
+            .cloned()
+            .collect();
+        let eff_domain_ip_lists: Vec<String> = sec
+            .domain_ip_lists
+            .iter()
+            .filter(|v| !covered_domain_ip.contains(v.trim()))
+            .cloned()
+            .collect();
+        let eff_domains: Vec<String> = sec
+            .domains
+            .iter()
+            .filter(|v| !covered_domains.contains(&v.trim().to_ascii_lowercase()))
+            .cloned()
+            .collect();
+        let eff_user_domains: Vec<String> = sec
+            .user_domains
+            .iter()
+            .filter(|v| !covered_domains.contains(&v.trim().to_ascii_lowercase()))
+            .cloned()
+            .collect();
+        let eff_user_subnets: Vec<String> = sec
+            .user_subnets
+            .iter()
+            .filter(|v| !covered_subnets.contains(v.trim()))
+            .cloned()
+            .collect();
+        let eff_geoip_codes: Vec<String> = sec
+            .geoip_codes
+            .iter()
+            .filter(|v| !covered_geoip.contains(&v.trim().to_ascii_lowercase()))
+            .cloned()
+            .collect();
+        let eff_geosite_codes: Vec<String> = sec
+            .geosite_codes
+            .iter()
+            .filter(|v| !covered_geosite.contains(&v.trim().to_ascii_lowercase()))
+            .cloned()
+            .collect();
+        let has_uncovered_inline_targets = !eff_comm_lists.is_empty()
+            || !eff_rule_set_urls.is_empty()
+            || !eff_rule_set_sub.is_empty()
+            || !eff_domain_ip_lists.is_empty()
+            || !eff_domains.is_empty()
+            || !eff_user_domains.is_empty()
+            || !eff_user_subnets.is_empty()
+            || !eff_geoip_codes.is_empty()
+            || !eff_geosite_codes.is_empty();
+        if has_uncovered_inline_targets
+            || (!has_active_cond_ref
+                && (!sec.ports.is_empty()
+                    || !sec.source_ip_cidr.is_empty()
+                    || !sec.source_ports.is_empty()
+                    || !sec.protocol.is_empty()
+                    || !sec.dscp.is_empty()))
         {
             let synthetic = TrafficCondition {
                 id: format!("inline-{}", sec.id),
                 enabled: true,
                 name: sec.label.clone(),
                 condition_type: "atomic".to_string(),
-                community_lists: sec.community_lists.clone(),
+                community_lists: eff_comm_lists,
                 community_subnets: sec.community_subnets,
-                rule_set: sec.rule_set_urls.clone(),
-                rule_set_with_subnets: sec.rule_set_with_subnets.clone(),
-                domain_ip_lists: sec.domain_ip_lists.clone(),
-                domains: sec.domains.clone(),
-                user_domains: sec.user_domains.clone(),
-                user_subnets: sec.user_subnets.clone(),
-                geoip_codes: sec.geoip_codes.clone(),
+                rule_set: eff_rule_set_urls,
+                rule_set_with_subnets: eff_rule_set_sub,
+                domain_ip_lists: eff_domain_ip_lists,
+                domains: eff_domains,
+                user_domains: eff_user_domains,
+                user_subnets: eff_user_subnets,
+                geoip_codes: eff_geoip_codes,
                 geoip_mode: sec_eff_geoip_mode.clone(),
-                geosite_codes: sec.geosite_codes.clone(),
+                geosite_codes: eff_geosite_codes,
                 client_ips: sec.source_ip_cidr.clone(),
                 ports: sec.ports.clone(),
                 source_ports: sec.source_ports.clone(),
@@ -21866,9 +21995,24 @@ fn collect_atomic_condition_parts_with_tables(
     if !cond.ports.is_empty() {
         insert_port_matchers(&mut scope, &cond.ports, "port", "port_range");
     }
+    let mut l4_from_protocol: Vec<String> = Vec::new();
+    let mut l7_protocols: Vec<String> = Vec::new();
+    for raw_proto in &cond.protocol {
+        let trimmed = raw_proto.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if matches!(lower.as_str(), "tcp" | "udp") {
+            if !l4_from_protocol.contains(&lower) {
+                l4_from_protocol.push(lower);
+            }
+        } else if !trimmed.is_empty() && !l7_protocols.contains(&trimmed.to_string()) {
+            l7_protocols.push(trimmed.to_string());
+        }
+    }
     let l4 = cond.l4_proto.trim().to_ascii_lowercase();
     if !l4.is_empty() && !matches!(l4.as_str(), "all" | "both") {
         scope.insert("network".into(), json!(l4));
+    } else if l4_from_protocol.len() == 1 {
+        scope.insert("network".into(), json!(l4_from_protocol[0]));
     }
     if !cond.source_ports.is_empty() {
         insert_port_matchers(
@@ -21878,8 +22022,8 @@ fn collect_atomic_condition_parts_with_tables(
             "source_port_range",
         );
     }
-    if !cond.protocol.is_empty() {
-        scope.insert("protocol".into(), json!(cond.protocol));
+    if !l7_protocols.is_empty() {
+        scope.insert("protocol".into(), json!(l7_protocols));
     }
     if !cond.dscp.is_empty() {
         scope.insert("dscp".into(), json!(cond.dscp));
@@ -34356,5 +34500,100 @@ proxies:
         assert_eq!(tdns["server_port"], 2053);
         assert_eq!(tdns["tls"]["certificate_sha256"], pin);
         assert_eq!(tdns["tls"]["insecure"], true);
+    }
+
+    #[test]
+    fn block_condition_udp_443_with_mirrored_section_lists_keeps_network_and_port_on_all_rules() {
+        let mut store = RouterStoreData::default();
+        store.conditions.push(TrafficCondition {
+            id: "cond_yt_quic".to_string(),
+            enabled: true,
+            name: "YT QUIC".to_string(),
+            condition_type: "atomic".to_string(),
+            community_lists: vec!["youtube".to_string()],
+            domains: vec!["googlevideo.com".to_string(), "ytimg.com".to_string()],
+            l4_proto: "udp".to_string(),
+            ports: vec!["443".to_string()],
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "block_yt_quic".to_string(),
+            enabled: true,
+            label: "Block YT QUIC".to_string(),
+            action: "block".to_string(),
+            connection_type: "block".to_string(),
+            condition_refs: vec!["cond_yt_quic".to_string()],
+            // Simulate UI mirroring community_lists / ports / protocol to parent section
+            community_lists: vec!["youtube".to_string()],
+            ports: vec!["443".to_string()],
+            protocol: vec!["udp".to_string()],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile block udp/443");
+        let rules = cfg["route"]["rules"].as_array().expect("route rules");
+        let block_rules: Vec<&Value> = rules
+            .iter()
+            .filter(|r| r.get("outbound").and_then(Value::as_str) == Some("block"))
+            .collect();
+        assert!(
+            block_rules.len() >= 2,
+            "expected rules for both trs-youtube and domain_suffix: {block_rules:?}"
+        );
+        for br in &block_rules {
+            assert_eq!(
+                br.get("network").and_then(Value::as_str),
+                Some("udp"),
+                "block rule leaked without network=udp: {br}"
+            );
+            assert_eq!(
+                br.get("port"),
+                Some(&json!([443])),
+                "block rule leaked without port=[443]: {br}"
+            );
+        }
+        assert!(
+            block_rules
+                .iter()
+                .any(|r| r.get("rule_set") == Some(&json!(["trs-youtube"]))),
+            "expected scoped trs-youtube block rule: {block_rules:?}"
+        );
+        assert!(
+            block_rules.iter().any(|r| {
+                r.get("domain_suffix") == Some(&json!(["googlevideo.com", "ytimg.com"]))
+            }),
+            "expected scoped domain_suffix block rule: {block_rules:?}"
+        );
+    }
+
+    #[test]
+    fn inline_section_l4_protocol_udp_maps_to_network_not_l7_protocol() {
+        let mut store = RouterStoreData::default();
+        store.sections.push(RoutingSection {
+            id: "inline_block_udp".to_string(),
+            enabled: true,
+            label: "Inline Block UDP".to_string(),
+            action: "block".to_string(),
+            connection_type: "block".to_string(),
+            community_lists: vec!["youtube".to_string()],
+            ports: vec!["443".to_string()],
+            protocol: vec!["udp".to_string()],
+            ..Default::default()
+        });
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile inline udp");
+        let rules = cfg["route"]["rules"].as_array().expect("route rules");
+        let block_rule = rules
+            .iter()
+            .find(|r| {
+                r.get("outbound").and_then(Value::as_str) == Some("block")
+                    && r.get("rule_set") == Some(&json!(["trs-youtube"]))
+            })
+            .expect("inline trs-youtube block rule");
+        assert_eq!(block_rule.get("network"), Some(&json!("udp")));
+        assert_eq!(block_rule.get("port"), Some(&json!([443])));
+        assert!(
+            block_rule.get("protocol").is_none(),
+            "L4 udp must map to network, not protocol: {block_rule}"
+        );
     }
 }
