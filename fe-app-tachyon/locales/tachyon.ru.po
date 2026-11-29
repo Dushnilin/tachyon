@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 17:30+0300\n"
-"PO-Revision-Date: 2026-11-29 17:30+0300\n"
+"POT-Creation-Date: 2026-11-29 18:13+0300\n"
+"PO-Revision-Date: 2026-11-29 18:13+0300\n"
 "Last-Translator: Dushnilin\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -10400,7 +10400,7 @@ msgstr "Сервер работает и готов принимать подк�
 msgid "Their routing settings are preserved. Enable these servers manually after enabling the section."
 msgstr "Настройки маршрутизации сохранены. После включения секции включите нужные серверы вручную."
 
-msgid "These sections route DNS queries to a specific resolver. They do not affect TCP/UDP traffic routing — the domain will still follow the routing section matched above."
+msgid "These sections route DNS queries to a specific resolver and add a direct routing rule for their domains, so traffic goes straight to the destination instead of being captured by a catch-all proxy section."
 msgstr ""
 
 msgid "Thinking..."
@@ -12076,6 +12076,9 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "These sections route DNS queries to a specific resolver. They do not affect TCP/UDP traffic routing — the domain will still follow the routing section matched above."
+msgstr ""
 
 msgid "Destination IPs or CIDR blocks to exclude from this condition."
 msgstr "Целевые IP-адреса или подсети CIDR, исключаемые из этого условия."

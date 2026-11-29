@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 14:30+0300\n"
-"PO-Revision-Date: 2026-11-29 14:30+0300\n"
+"POT-Creation-Date: 2026-11-29 15:13+0300\n"
+"PO-Revision-Date: 2026-11-29 15:13+0300\n"
 "Last-Translator: Dushnilin <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -15133,7 +15133,7 @@ msgid "Their routing settings are preserved. Enable these servers manually after
 msgstr ""
 
 #: src/views/conditions.ts:525
-msgid "These sections route DNS queries to a specific resolver. They do not affect TCP/UDP traffic routing — the domain will still follow the routing section matched above."
+msgid "These sections route DNS queries to a specific resolver and add a direct routing rule for their domains, so traffic goes straight to the destination instead of being captured by a catch-all proxy section."
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderAiChatModal.ts:105

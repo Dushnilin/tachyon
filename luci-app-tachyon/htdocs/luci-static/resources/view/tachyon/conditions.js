@@ -516,7 +516,7 @@ function createTwoModeTracerWidget() {
                             "font-size: 11px; color: var(--text-color-medium, #6c757d); margin-top: 4px;",
                         },
                         _(
-                          "These sections route DNS queries to a specific resolver. They do not affect TCP/UDP traffic routing — the domain will still follow the routing section matched above.",
+                          "These sections route DNS queries to a specific resolver and add a direct routing rule for their domains, so traffic goes straight to the destination instead of being captured by a catch-all proxy section.",
                         ),
                       ),
                     ],
