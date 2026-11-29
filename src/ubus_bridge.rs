@@ -3496,23 +3496,28 @@ fn resolve_local_proxy_url_from_core_config(d: &crate::store::RouterStoreData) -
 }
 
 async fn resolve_active_exit_node_tag(
-    d: &crate::store::RouterStoreData,
+    state: &Arc<AppState>,
     core: &Arc<CoreManager>,
     requested_node: Option<&str>,
 ) -> String {
     if let Some(node) = requested_node.map(str::trim).filter(|s| !s.is_empty()) {
         return node.to_string();
     }
-    let primary_target = d
-        .sections
-        .iter()
-        .find(|s| s.enabled && !matches!(s.action.as_str(), "bypass" | "block" | "direct"))
-        .map(|s| s.id.as_str())
-        .unwrap_or("Main");
+    let primary_target = {
+        let d = state.data.read().await;
+        d.sections
+            .iter()
+            .find(|s| s.enabled && !matches!(s.action.as_str(), "bypass" | "block" | "direct"))
+            .map(|s| s.id.clone())
+            .unwrap_or_else(|| "Main".to_string())
+    };
     if let Ok(proxies_val) = core.clash_request("GET", "/proxies", None).await
         && let Some(proxies_map) = proxies_val.get("proxies").and_then(Value::as_object)
     {
-        let mut cur = resolve_clash_group_for_target(d, Some(proxies_map), primary_target);
+        let mut cur = {
+            let d = state.data.read().await;
+            resolve_clash_group_for_target(&d, Some(proxies_map), &primary_target)
+        };
         for _ in 0..8 {
             let Some(next) = proxies_map
                 .get(&cur)
@@ -3529,6 +3534,7 @@ async fn resolve_active_exit_node_tag(
             return cur;
         }
     }
+    let d = state.data.read().await;
     d.sections
         .iter()
         .find(|s| s.enabled && !s.active_selected_tag.trim().is_empty())
@@ -3565,9 +3571,7 @@ pub async fn get_exit_country(
     refresh: bool,
     requested_node: Option<&str>,
 ) -> Value {
-    let d = state.data.read().await.clone();
-    let active_node = resolve_active_exit_node_tag(&d, core, requested_node).await;
-    let target_section_id = resolve_primary_exit_section_id(&d, requested_node);
+    let active_node = resolve_active_exit_node_tag(state, core, requested_node).await;
     let ttl = Duration::from_secs(EXIT_COUNTRY_CACHE_TTL_SECS);
 
     {
@@ -3620,10 +3624,14 @@ pub async fn get_exit_country(
         }
     }
 
-    let proxy_url = if is_direct_exit {
-        resolve_local_proxy_url_from_core_config(&d)
-    } else {
-        resolve_section_mixed_proxy_url(&d, &target_section_id)
+    let proxy_url = {
+        let d = state.data.read().await;
+        if is_direct_exit {
+            resolve_local_proxy_url_from_core_config(&d)
+        } else {
+            let target_section_id = resolve_primary_exit_section_id(&d, requested_node);
+            resolve_section_mixed_proxy_url(&d, &target_section_id)
+        }
     };
 
     if resolved.is_none() && (is_direct_exit || proxy_url.is_some()) {
@@ -4952,7 +4960,6 @@ fn populate_system_info_network_fields(
 
 async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
     let sys = sys_info::collect_host_info();
-    let d = state.data.read().await.clone();
     let core_version = state.live.read().await.core_version.clone();
     let core_installed = i32::from(tachyon_core_binary_installed());
     let (ip_res, wan6_res) = tokio::join!(
@@ -5125,7 +5132,18 @@ async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
             "ram_free_mb".to_string(),
             json!(sys.memory_total_mb.saturating_sub(sys.memory_used_mb)),
         );
-        populate_system_info_network_fields(obj, &d, &wan_ip, &lan_ip, &wan6_cache, &wan6_iface);
+        {
+            // Read-lock only for the sync field fill; the whole store is never cloned.
+            let d = state.data.read().await;
+            populate_system_info_network_fields(
+                obj,
+                &d,
+                &wan_ip,
+                &lan_ip,
+                &wan6_cache,
+                &wan6_iface,
+            );
+        }
         let quarantined_sections = crate::core_mgr::CoreManager::read_section_errors();
         obj.insert(
             "quarantined_sections_count".to_string(),
@@ -6390,7 +6408,7 @@ async fn handle_clash_get_switch_history(
     let reason = rest.get(3).map(String::as_str).unwrap_or("");
     match crate::switch_history::recent(&crate::switch_history::path(), limit, group, reason) {
         Ok(events) => {
-            let store_snap = state.data.read().await.clone();
+            let store_snap = state.data.read().await;
             let tag_map = build_telemetry_tag_display_map(&store_snap);
             let enriched: Vec<Value> = events
                 .into_iter()
@@ -6805,12 +6823,12 @@ async fn handle_clash_get_latency(
 
     let mut proxies_cache: Option<Value> = None;
     let mut probed_tag = if is_group {
-        let d_snap = state.data.read().await.clone();
         proxies_cache = core.clash_request("GET", "/proxies", None).await.ok();
         let proxies_map = proxies_cache
             .as_ref()
             .and_then(|v| v.get("proxies"))
             .and_then(Value::as_object);
+        let d_snap = state.data.read().await;
         resolve_clash_group_for_target(&d_snap, proxies_map, tag)
     } else {
         tag.to_string()
@@ -6825,7 +6843,6 @@ async fn handle_clash_get_latency(
             Err(_) => true,
             Ok(val) => !has_positive_delay_response(val),
         } {
-        let d_snap = state.data.read().await.clone();
         if proxies_cache.is_none() {
             proxies_cache = core.clash_request("GET", "/proxies", None).await.ok();
         }
@@ -6833,9 +6850,13 @@ async fn handle_clash_get_latency(
             .as_ref()
             .and_then(|v| v.get("proxies"))
             .and_then(Value::as_object);
-        if let Some(fallback_tag) =
-            proxies_map.and_then(|pm| resolve_clash_proxy_for_target(&d_snap, pm, tag))
-        {
+        let fallback_tag = if let Some(pm) = proxies_map {
+            let d_snap = state.data.read().await;
+            resolve_clash_proxy_for_target(&d_snap, pm, tag)
+        } else {
+            None
+        };
+        if let Some(fallback_tag) = fallback_tag {
             probed_tag = fallback_tag;
             resolved_fallback = true;
             let fallback_path = build_delay_path(&probed_tag, timeout_ms);
@@ -6957,12 +6978,12 @@ async fn handle_clash_get_proxy_latencies(
             }
         }
     } else {
-        let d_snap = state.data.read().await.clone();
         let proxies_val = core.clash_request("GET", "/proxies", None).await.ok();
         let proxies_map = proxies_val
             .as_ref()
             .and_then(|v| v.get("proxies"))
             .and_then(Value::as_object);
+        let d_snap = state.data.read().await;
         let group_tag = resolve_clash_group_for_target(&d_snap, proxies_map, arg);
         let encoded_tag = url_encode_component(&group_tag);
         let path = format!(
