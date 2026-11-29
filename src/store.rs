@@ -1305,7 +1305,7 @@ pub struct GlobalSettings {
     pub component_auto_update_max_clients: u32,
     #[serde(default)]
     pub component_auto_update_targets: Vec<String>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub component_backup_enabled: bool,
     #[serde(default = "default_latency_url")]
     pub latency_test_url: String,
@@ -1615,7 +1615,7 @@ impl Default for GlobalSettings {
             component_auto_update_max_connections: 0,
             component_auto_update_max_clients: 0,
             component_auto_update_targets: Vec::new(),
-            component_backup_enabled: true,
+            component_backup_enabled: false,
             latency_test_url: "https://www.gstatic.com/generate_204".to_string(),
             latency_test_mode: "standard".to_string(),
             engine_variant: "tachyon-core".to_string(),
@@ -14841,5 +14841,18 @@ config section 'discord_tcp'
                 "162.159.135.233 cdn.discordapp.com",
             ]))
         );
+    }
+
+    #[test]
+    fn test_component_backup_disabled_by_default() {
+        assert!(!GlobalSettings::default().component_backup_enabled);
+        let mut obj = serde_json::to_value(GlobalSettings::default())
+            .expect("serialize default GlobalSettings");
+        obj.as_object_mut()
+            .expect("settings json object")
+            .remove("component_backup_enabled");
+        let parsed: GlobalSettings =
+            serde_json::from_value(obj).expect("deserialize GlobalSettings without backup key");
+        assert!(!parsed.component_backup_enabled);
     }
 }

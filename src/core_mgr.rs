@@ -6041,63 +6041,6 @@ impl CoreManager {
         })
     }
 
-    /// Ensure initial binary backups exist for `tachyon` and `tachyon-core` when `component_backup_enabled` is true.
-    pub async fn ensure_initial_binary_backups(&self) {
-        let (enabled, core_bin_cfg) = {
-            let d = self.state.data.read().await;
-            (
-                d.settings.component_backup_enabled,
-                d.settings.core_bin_path.clone(),
-            )
-        };
-        if !enabled {
-            return;
-        }
-        let core_ver = {
-            let live = self.state.live.read().await;
-            if live.core_version.is_empty() {
-                "0.4.8".to_string()
-            } else {
-                live.core_version.clone()
-            }
-        };
-        let data_dir = crate::snapshots::data_dir_for_state(&self.state);
-        let _ = tokio::task::spawn_blocking(move || {
-            if crate::snapshots::read_backup_meta(&data_dir, "tachyon").is_none() {
-                let daemon_bin = crate::snapshots::resolve_tachyon_daemon_bin_path();
-                if daemon_bin.is_file() {
-                    let _ = crate::snapshots::backup_binary(
-                        &data_dir,
-                        "tachyon",
-                        &daemon_bin,
-                        crate::store::TACHYON_VERSION,
-                    );
-                }
-            }
-            if crate::snapshots::read_backup_meta(&data_dir, "tachyon-core").is_none() {
-                let platform_bin = crate::platform::paths().bin_dir.join("tachyon-core");
-                let core_path = if !core_bin_cfg.trim().is_empty()
-                    && Path::new(core_bin_cfg.trim()).is_file()
-                {
-                    Path::new(core_bin_cfg.trim()).to_path_buf()
-                } else if platform_bin.is_file() {
-                    platform_bin
-                } else {
-                    Path::new("/usr/bin/tachyon-core").to_path_buf()
-                };
-                if core_path.is_file() {
-                    let _ = crate::snapshots::backup_binary(
-                        &data_dir,
-                        "tachyon-core",
-                        &core_path,
-                        &core_ver,
-                    );
-                }
-            }
-        })
-        .await;
-    }
-
     /// Run a background component/lists update or lifecycle action and record progress in `LiveTelemetry.jobs`.
     pub async fn run_update_job(&self, target: &str) -> Value {
         self.component_action(target, "update", None).await

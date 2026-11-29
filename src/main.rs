@@ -638,7 +638,6 @@ fn main() -> anyhow::Result<()> {
                     let d_snap = state.data.read().await;
                     ubus_bridge::sync_from_store_to_json_and_cache(&d_snap);
                 }
-                core.ensure_initial_binary_backups().await;
                 core.spawn_background_loop();
                 adguard_hosts::spawn_adguard_hosts_loop(Arc::clone(&state), Arc::clone(&core));
                 smart_detect::spawn_smart_detect_loop(Arc::clone(&state), Arc::clone(&core));
