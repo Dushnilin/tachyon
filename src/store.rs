@@ -1764,6 +1764,8 @@ pub struct RoutingSection {
     pub output_interface: String,
     #[serde(default)]
     pub server_domain_rules: Vec<String>,
+    #[serde(default)]
+    pub anycast_ip_overrides: Vec<String>,
 
     // Section-level server pool narrowing & dashboard filter
     #[serde(default)]
@@ -7006,6 +7008,7 @@ impl RouterStoreData {
                         interfaces: b.list("interfaces"),
                         output_interface: b.opt("output_interface").unwrap_or("").to_string(),
                         server_domain_rules: b.list("server_domain_rules"),
+                        anycast_ip_overrides: b.raw_list("anycast_ip_overrides"),
                         balancer_settings: b.opt("balancer_settings").unwrap_or("").to_string(),
                         section_filter_mode: b
                             .opt("section_filter_mode")
@@ -14798,6 +14801,45 @@ config section 'Discord'
                 "https://example.test/sec-remote-subnets.lst",
                 "/etc/tachyon/sec-local-subnets.lst"
             ]
+        );
+    }
+
+    #[test]
+    fn test_anycast_ip_overrides_uci_json_roundtrip() {
+        let raw = r#"
+config section 'discord_tcp'
+	option enabled '1'
+	option action 'desync'
+	list anycast_ip_overrides 'media.discordapp.net=162.159.135.232'
+	list anycast_ip_overrides '162.159.135.233 cdn.discordapp.com'
+"#;
+        let blocks = parse_legacy_uci_blocks(raw);
+        let mut store = RouterStoreData::default();
+        store.import_from_blocks_with_cache(&blocks, Path::new("/nonexistent"));
+        let sec = store
+            .sections
+            .iter()
+            .find(|s| s.id == "discord_tcp")
+            .expect("discord_tcp section");
+        assert_eq!(
+            sec.anycast_ip_overrides,
+            vec![
+                "media.discordapp.net=162.159.135.232",
+                "162.159.135.233 cdn.discordapp.com",
+            ]
+        );
+
+        let exported = sync_store_to_json_sections(&store, None);
+        let sec_json = exported
+            .get("discord_tcp")
+            .and_then(|v| v.as_object())
+            .expect("exported discord_tcp");
+        assert_eq!(
+            sec_json.get("anycast_ip_overrides"),
+            Some(&json!([
+                "media.discordapp.net=162.159.135.232",
+                "162.159.135.233 cdn.discordapp.com",
+            ]))
         );
     }
 }

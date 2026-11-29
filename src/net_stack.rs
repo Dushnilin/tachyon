@@ -692,6 +692,19 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
                 tok,
             );
         }
+        for raw in &sec.anycast_ip_overrides {
+            if let Some((_dom, ip)) = crate::config_gen::parse_anycast_ip_override(raw) {
+                push_selective_ip_unique(
+                    &mut out.dst_v4,
+                    &mut out.dst_v6,
+                    None,
+                    &mut seen_dst_v4,
+                    &mut seen_dst_v6,
+                    &mut dummy_macs,
+                    &ip,
+                );
+            }
+        }
         {
             let mut sink = SelectiveCidrSink {
                 v4: &mut out.dst_v4,
@@ -9713,5 +9726,34 @@ table inet TachyonTable {
             .expect("connect_tcp_bypass_host should connect to ip:port");
         assert_eq!(client2.peer_addr().expect("peer_addr2"), addr2);
         let _ = accept_task2.await.expect("accept task2").expect("accept2");
+    }
+
+    #[test]
+    fn test_selective_tproxy_collects_anycast_ip_overrides() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "tproxy".to_string();
+        store.sections.push(crate::store::RoutingSection {
+            id: "discord_desync".to_string(),
+            enabled: true,
+            label: "Discord".to_string(),
+            action: "desync".to_string(),
+            connection_type: "desync".to_string(),
+            anycast_ip_overrides: vec![
+                "media.discordapp.net=162.159.135.232".to_string(),
+                "162.159.135.233 cdn.discordapp.com".to_string(),
+            ],
+            ..Default::default()
+        });
+        let targets = collect_selective_tproxy_targets_with_ipv6(&store, false);
+        assert!(
+            targets.dst_v4.contains(&"162.159.135.232".to_string()),
+            "missing override IPv4 162.159.135.232 in {:?}",
+            targets.dst_v4
+        );
+        assert!(
+            targets.dst_v4.contains(&"162.159.135.233".to_string()),
+            "missing override IPv4 162.159.135.233 in {:?}",
+            targets.dst_v4
+        );
     }
 }

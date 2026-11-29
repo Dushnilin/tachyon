@@ -616,6 +616,7 @@ export namespace Tachyon {
     selector_amnezia_configs?: string[];
     subscription_urls?: string[];
     interfaces?: string[];
+    anycast_ip_overrides?: string[];
     outbound_jsons?: string[];
     subscription_url_settings?: string;
     urltests?: string[];

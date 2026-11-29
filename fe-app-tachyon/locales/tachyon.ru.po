@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 07:44+0300\n"
-"PO-Revision-Date: 2026-11-29 07:44+0300\n"
+"POT-Creation-Date: 2026-11-29 08:50+0300\n"
+"PO-Revision-Date: 2026-11-29 08:50+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -953,6 +953,9 @@ msgstr "Пароль AnyTLS"
 msgid "AnyTLS protocol with session multiplexing"
 msgstr "Протокол AnyTLS с поддержкой сессий и мультиплексирования"
 
+msgid "Anycast IP Overrides (domain=IP)"
+msgstr ""
+
 msgid "App Version"
 msgstr "Версия приложения"
 
@@ -1474,6 +1477,9 @@ msgstr "Двунаправленный (по умолчанию)"
 
 msgid "Bind individual servers inside this subscription or share-link pool to specific network interfaces (format: ServerName=interface, e.g. NL-1=eth1 or DE=wg0). Overrides the default connection interface for matching nodes."
 msgstr "Привязать отдельные серверы внутри этой подписки или пула ссылок к конкретным сетевым интерфейсам (формат: ИмяСервера=интерфейс, например NL-1=eth1 или DE=wg0). Переопределяет интерфейс по умолчанию для совпавших узлов."
+
+msgid "Bind specific domains to target IP addresses (format: domain=IP or IP domain). Applied via local hosts DNS with route priority and selective capture, without excluding these domains from section routing."
+msgstr ""
 
 msgid "BitTorrent / P2P"
 msgstr "BitTorrent / P2P"
@@ -10864,6 +10870,9 @@ msgstr "Время работы системы"
 
 msgid "TCP"
 msgstr "TCP"
+
+msgid "TCP (multi_disorder) for discord with Anycast IP overrides for media domains and higher-priority UDP (gt3) for voice and streams"
+msgstr "TCP (multi_disorder) для discord с Anycast IP-переопределениями медиа-доменов и приоритетный UDP (gt3) для голоса и стримов"
 
 msgid "TCP Data Without ACK Flag + MD5 (datanoack)"
 msgstr "Пакеты данных TCP без флага ACK + MD5 (datanoack)"

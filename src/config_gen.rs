@@ -12429,6 +12429,64 @@ fn server_effective_inbound_tag(srv: &InboundServer) -> String {
     }
 }
 
+fn normalize_anycast_domain_token(raw: &str) -> Option<String> {
+    let clean = raw
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if clean.is_empty()
+        || clean.len() > 253
+        || !clean.contains('.')
+        || clean.parse::<std::net::IpAddr>().is_ok()
+    {
+        return None;
+    }
+    if clean
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        Some(clean)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn parse_anycast_ip_override(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.split('#').next().unwrap_or("").trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (left, right) = if let Some((a, b)) = trimmed.split_once('=') {
+        (a.trim(), b.trim())
+    } else {
+        let mut parts = trimmed.split_whitespace();
+        let a = parts.next()?;
+        let b = parts.next()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        (a, b)
+    };
+    if let Ok(ip) = right.parse::<std::net::IpAddr>() {
+        let dom = normalize_anycast_domain_token(left)?;
+        return Some((dom, ip.to_string()));
+    }
+    if let Ok(ip) = left.parse::<std::net::IpAddr>() {
+        let dom = normalize_anycast_domain_token(right)?;
+        return Some((dom, ip.to_string()));
+    }
+    None
+}
+
+fn format_single_host_cidr(ip: &str) -> String {
+    if ip.contains(':') {
+        format!("{ip}/128")
+    } else {
+        format!("{ip}/32")
+    }
+}
+
 fn build_excluded_protocol_subrules(excluded: &[String]) -> Vec<Value> {
     if excluded.is_empty() {
         return Vec::new();
@@ -14962,6 +15020,45 @@ fn compile_core_config_with_rt_dir(
         let resolve_dns_server = sec_routed_dns_tag.as_deref().unwrap_or("dns-remote");
 
         let mut section_matched_any = false;
+        if !sec.anycast_ip_overrides.is_empty() {
+            let mut override_domains: Vec<String> = Vec::new();
+            let mut override_cidrs: Vec<String> = Vec::new();
+            for raw in &sec.anycast_ip_overrides {
+                if let Some((dom, ip)) = parse_anycast_ip_override(raw) {
+                    if !ipv6_active && ip.contains(':') {
+                        continue;
+                    }
+                    push_unique_str(&mut override_domains, &dom);
+                    push_unique_str(&mut override_cidrs, &format_single_host_cidr(&ip));
+                }
+            }
+            if !override_domains.is_empty() {
+                if pre_resolve_ip {
+                    rules.push(json!({
+                        "domain": override_domains,
+                        "action": "resolve",
+                        "server": "dns-custom-hosts",
+                    }));
+                }
+                rules.push(wrap_rule_with_inverted_subrules(
+                    json!({
+                        "domain": override_domains,
+                        "outbound": target_outbound_tag,
+                    }),
+                    &sec_exc_dom_and_src_subs,
+                    &sec_exc_route_only_subs,
+                ));
+                rules.push(wrap_rule_with_inverted_subrules(
+                    json!({
+                        "ip_cidr": override_cidrs,
+                        "outbound": target_outbound_tag,
+                    }),
+                    &sec_exc_dom_and_src_subs,
+                    &sec_exc_route_only_subs,
+                ));
+                section_matched_any = true;
+            }
+        }
         let mut section_emitted_rules: Vec<Value> = Vec::new();
         if !sec.geoip_codes.is_empty()
             && sec_eff_geoip_mode
@@ -16436,6 +16533,7 @@ fn compile_core_config_with_rt_dir(
         store,
         &effective_adguard_rt_dir,
         adguard_rt_dir_override.is_some(),
+        ipv6_active,
         &mut dns_servers_vec,
         &mut dns_rules_vec,
         &mut rule_sets,
@@ -17559,10 +17657,12 @@ fn push_adguard_rules_for_tier(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_adguard_and_hosts_dns_rules(
     store: &RouterStoreData,
     rt_dir: &std::path::Path,
     use_rt_dir_always: bool,
+    ipv6_active: bool,
     dns_servers_vec: &mut Vec<Value>,
     dns_rules_vec: &mut Vec<Value>,
     rule_sets: &mut Vec<Value>,
@@ -17582,7 +17682,8 @@ fn append_adguard_and_hosts_dns_rules(
         None
     };
 
-    // 1. Static IP -> hostname entries (`192.168.1.50 nas.lan`, `$dnsrewrite=<ip>`).
+    // 1. Static IP -> hostname entries (`192.168.1.50 nas.lan`, `$dnsrewrite=<ip>`)
+    //    plus per-section `anycast_ip_overrides` (`media.discordapp.net=162.159.135.232`).
     let mut merged_static = inline.static_hosts;
     if let Some(ref idx) = remote_index {
         for (dom, ips) in &idx.static_hosts {
@@ -17590,6 +17691,19 @@ fn append_adguard_and_hosts_dns_rules(
             for ip in ips {
                 if !bucket.contains(ip) {
                     bucket.push(ip.clone());
+                }
+            }
+        }
+    }
+    for sec in store.sections.iter().filter(|s| s.enabled) {
+        for raw in &sec.anycast_ip_overrides {
+            if let Some((dom, ip)) = parse_anycast_ip_override(raw) {
+                if !ipv6_active && ip.contains(':') {
+                    continue;
+                }
+                let bucket = merged_static.entry(dom).or_default();
+                if !bucket.contains(&ip) {
+                    bucket.push(ip);
                 }
             }
         }
@@ -34595,5 +34709,97 @@ proxies:
             block_rule.get("protocol").is_none(),
             "L4 udp must map to network, not protocol: {block_rule}"
         );
+    }
+
+    #[test]
+    fn anycast_ip_overrides_emits_hosts_dns_and_priority_route_without_local_suffixes() {
+        let mut store = RouterStoreData::default();
+        store.sections.push(RoutingSection {
+            id: "discord_desync_tcp".to_string(),
+            enabled: true,
+            label: "Discord TCP".to_string(),
+            action: "desync".to_string(),
+            connection_type: "desync".to_string(),
+            desync_preset: "multi_disorder".to_string(),
+            community_lists: vec!["discord".to_string()],
+            anycast_ip_overrides: vec![
+                "media.discordapp.net=162.159.135.232".to_string(),
+                "162.159.135.233 cdn.discordapp.com".to_string(),
+            ],
+            ..Default::default()
+        });
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile core config");
+
+        let servers = cfg["dns"]["servers"].as_array().expect("dns servers");
+        let hosts_srv = servers
+            .iter()
+            .find(|s| s.get("tag").and_then(Value::as_str) == Some("dns-custom-hosts"))
+            .expect("dns-custom-hosts server");
+        let predefined = hosts_srv["predefined"]
+            .as_object()
+            .expect("predefined hosts");
+        assert_eq!(
+            predefined.get("media.discordapp.net"),
+            Some(&json!(["162.159.135.232"]))
+        );
+        assert_eq!(
+            predefined.get("cdn.discordapp.com"),
+            Some(&json!(["162.159.135.233"]))
+        );
+
+        let dns_rules = cfg["dns"]["rules"].as_array().expect("dns rules");
+        assert!(
+            dns_rules.iter().any(|r| {
+                r.get("server").and_then(Value::as_str) == Some("dns-custom-hosts")
+                    && r.get("domain")
+                        == Some(&json!(["cdn.discordapp.com", "media.discordapp.net"]))
+            }),
+            "expected dns rule routing override domains to dns-custom-hosts: {dns_rules:?}"
+        );
+        assert!(
+            !dns_rules.iter().any(|r| {
+                let srv = r.get("server").and_then(Value::as_str);
+                matches!(srv, Some("dnsmasq-server") | Some("dns-local"))
+                    && (r.to_string().contains("discordapp.com")
+                        || r.to_string().contains("discordapp.net"))
+            }),
+            "anycast_ip_overrides must not enter local_domain_suffixes / local DNS rules: {dns_rules:?}"
+        );
+
+        let route_rules = cfg["route"]["rules"].as_array().expect("route rules");
+        assert!(
+            !route_rules.iter().any(|r| {
+                r.get("invert").and_then(Value::as_bool) == Some(true)
+                    && (r.to_string().contains("media.discordapp.net")
+                        || r.to_string().contains("cdn.discordapp.com"))
+            }),
+            "route rules must not contain inverted exclusions for anycast_ip_overrides: {route_rules:?}"
+        );
+        let resolve_idx = route_rules
+            .iter()
+            .position(|r| {
+                r.get("action").and_then(Value::as_str) == Some("resolve")
+                    && r.get("server").and_then(Value::as_str) == Some("dns-custom-hosts")
+                    && r.get("domain")
+                        == Some(&json!(["media.discordapp.net", "cdn.discordapp.com"]))
+            })
+            .expect("resolve rule using dns-custom-hosts");
+        let domain_idx = route_rules
+            .iter()
+            .position(|r| {
+                r.get("outbound").and_then(Value::as_str) == Some("desync-sec-discord_desync_tcp")
+                    && r.get("domain")
+                        == Some(&json!(["media.discordapp.net", "cdn.discordapp.com"]))
+            })
+            .expect("domain override route rule");
+        let cidr_idx = route_rules
+            .iter()
+            .position(|r| {
+                r.get("outbound").and_then(Value::as_str) == Some("desync-sec-discord_desync_tcp")
+                    && r.get("ip_cidr")
+                        == Some(&json!(["162.159.135.232/32", "162.159.135.233/32"]))
+            })
+            .expect("ip_cidr override route rule");
+        assert!(resolve_idx < domain_idx && domain_idx < cidr_idx);
     }
 }

@@ -18289,6 +18289,35 @@ function createSectionContent(section) {
     syncLinkedConditionOption(section_id, 'server_domain_rules', null);
   };
 
+  const anycastIpOverridesOption = section.taboption(
+    'conditions',
+    form.DynamicList,
+    'anycast_ip_overrides',
+    _('Anycast IP Overrides (domain=IP)'),
+    _(
+      'Bind specific domains to target IP addresses (format: domain=IP or IP domain). Applied via local hosts DNS with route priority and selective capture, without excluding these domains from section routing.',
+    ),
+  );
+  anycastIpOverridesOption.modalonly = true;
+  anycastIpOverridesOption.rmempty = true;
+  anycastIpOverridesOption.optional = true;
+  anycastIpOverridesOption.custom = true;
+  anycastIpOverridesOption.placeholder = 'media.discordapp.net=162.159.135.232';
+  dependsOnRoutingAction(anycastIpOverridesOption);
+  anycastIpOverridesOption.load = function (section_id) {
+    return getConfigListValues(section_id, 'anycast_ip_overrides');
+  };
+  anycastIpOverridesOption.cfgvalue = function (section_id) {
+    return getConfigListValues(section_id, 'anycast_ip_overrides');
+  };
+  anycastIpOverridesOption.write = function (section_id, value) {
+    writeListOption(section_id, 'anycast_ip_overrides', value);
+  };
+  anycastIpOverridesOption.remove = function (section_id) {
+    unsetIfPresent(section_id, 'anycast_ip_overrides');
+    syncLinkedConditionOption(section_id, 'anycast_ip_overrides', null);
+  };
+
   addDashboardServerFilterOptions(section);
 
   globalRuleExclusivityTargets.forEach(({ option, kind }) =>

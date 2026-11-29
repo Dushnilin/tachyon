@@ -1038,14 +1038,32 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
             "syndata" => {
                 obj.insert("syndata".into(), json!(val == "true" || val == "1"));
             }
-            "wsize" => {
-                if let Ok(n) = val.parse::<u32>() {
+            "wsize" | "wssize" => {
+                if let Some((win_s, scale_s)) = val.split_once(':') {
+                    if let Ok(n) = win_s.trim().parse::<u32>() {
+                        obj.insert("wsize".into(), json!(n));
+                    }
+                    if let Ok(sc) = scale_s.trim().parse::<u8>() {
+                        obj.entry("wscale".to_string())
+                            .or_insert_with(|| json!(sc.clamp(0, 14)));
+                    }
+                } else if let Ok(n) = val.parse::<u32>() {
                     obj.insert("wsize".into(), json!(n));
                 }
             }
             "wscale" | "scale" => {
                 if let Ok(n) = val.parse::<u8>() {
                     obj.insert("wscale".into(), json!(n.clamp(0, 14)));
+                }
+            }
+            "badseq_increment" | "badseq" | "tcp_seq" => {
+                if let Ok(n) = val.parse::<i32>() {
+                    obj.insert("badseq_increment".into(), json!(n));
+                }
+            }
+            "badack_increment" | "badack" | "tcp_ack" => {
+                if let Ok(n) = val.parse::<i32>() {
+                    obj.insert("badack_increment".into(), json!(n));
                 }
             }
             "ipfrag" => {
@@ -4410,5 +4428,19 @@ nameserver 213.180.193.3
             "relative/secrets.json"
         )));
         assert!(load_fuzzer_custom_file_text("/etc/passwd").is_none());
+    }
+
+    #[test]
+    fn parse_desync_args_wssize_and_seq_ack_deltas() {
+        let out = parse_desync_args_to_outbound(
+            "mode=fake_split wssize=1:6 badseq_increment=-10000 badack_increment=-66000",
+            "desync-test",
+            false,
+        );
+        assert_eq!(out["mode"], json!("fake_split"));
+        assert_eq!(out["wsize"], json!(1));
+        assert_eq!(out["wscale"], json!(6));
+        assert_eq!(out["badseq_increment"], json!(-10000));
+        assert_eq!(out["badack_increment"], json!(-66000));
     }
 }

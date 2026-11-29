@@ -897,6 +897,16 @@ function getQuickCreateTemplates(
         defaults: { enabled: '1', action: 'connection' },
       },
       {
+        id: 'discord_desync',
+        icon: () => renderGamepad2Icon(20),
+        title: 'Discord Desync (TCP + UDP)',
+        desc: tr(
+          'TCP (multi_disorder) для discord с Anycast IP-переопределениями медиа-доменов и приоритетный UDP (gt3) для голоса и стримов',
+          'TCP (multi_disorder) for discord with Anycast IP overrides for media domains and higher-priority UDP (gt3) for voice and streams',
+        ),
+        defaults: { enabled: '1', action: 'desync' },
+      },
+      {
         id: 'bypass',
         icon: () => renderArrowUpRightIcon(20),
         title: tr('Прямой маршрут (Bypass)', 'Direct Route (Bypass)'),
@@ -1849,6 +1859,68 @@ function openStudioCreateModal(
           ) {
             try {
               (uci as any).move(UCI_PACKAGE, uciId, firstExistingSection);
+            } catch {
+              // ignore move failure
+            }
+          }
+        } else if (
+          type === 'section' &&
+          selectedTemplate.id === 'discord_desync'
+        ) {
+          uci.set(UCI_PACKAGE, uciId, 'desync_preset', 'multi_disorder');
+          uci.set(UCI_PACKAGE, uciId, 'community_lists', ['discord']);
+          uci.set(UCI_PACKAGE, uciId, 'anycast_ip_overrides', [
+            'media.discordapp.net=162.159.135.232',
+            'images-ext-1.discordapp.net=162.159.136.232',
+            'images-ext-2.discordapp.net=162.159.137.232',
+            'cdn.discordapp.com=162.159.135.233',
+            'discordapp.com=162.159.134.233',
+          ]);
+
+          let udpSecId = `${uciId}_udp`;
+          let udpSecIdx = 1;
+          while (uci.get(UCI_PACKAGE, udpSecId)) {
+            udpSecIdx += 1;
+            udpSecId = `${uciId}_udp_${udpSecIdx}`;
+          }
+          if (typeof dataStore.add === 'function') {
+            dataStore.add(
+              UCI_PACKAGE,
+              sectionRef.sectiontype || type,
+              udpSecId,
+            );
+          } else {
+            uci.add(UCI_PACKAGE, sectionRef.sectiontype || type, udpSecId);
+          }
+          sanitizeStaleUciDeletes(udpSecId);
+          uci.set(UCI_PACKAGE, udpSecId, 'enabled', '1');
+          uci.set(UCI_PACKAGE, udpSecId, 'action', 'desync');
+          uci.set(UCI_PACKAGE, udpSecId, 'label', `${rawName} (UDP)`);
+          uci.set(UCI_PACKAGE, udpSecId, 'desync_preset', 'gt3');
+
+          let condId = `cond_${udpSecId}`;
+          let condIdx = 1;
+          while (uci.get(UCI_PACKAGE, condId)) {
+            condIdx += 1;
+            condId = `cond_${udpSecId}_${condIdx}`;
+          }
+          uci.add(UCI_PACKAGE, 'condition', condId);
+          sanitizeStaleUciDeletes(condId);
+          uci.set(UCI_PACKAGE, condId, 'enabled', '1');
+          uci.set(
+            UCI_PACKAGE,
+            condId,
+            'name',
+            `${rawName} (UDP 19294-19344, 50000-50100)`,
+          );
+          uci.set(UCI_PACKAGE, condId, 'condition_type', 'atomic');
+          uci.set(UCI_PACKAGE, condId, 'l4_proto', 'udp');
+          uci.set(UCI_PACKAGE, condId, 'ports', ['19294-19344', '50000-50100']);
+          uci.set(UCI_PACKAGE, udpSecId, 'condition_refs', [condId]);
+
+          if (typeof (uci as any).move === 'function') {
+            try {
+              (uci as any).move(UCI_PACKAGE, udpSecId, uciId);
             } catch {
               // ignore move failure
             }
