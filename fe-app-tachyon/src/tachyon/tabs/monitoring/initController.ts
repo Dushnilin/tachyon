@@ -51,6 +51,7 @@ import {
 import { handleMonitoringValueCopy } from './clipboard';
 import { normalizeString, parseStartedAt } from './formatters';
 import { subscribeDashboardLayoutChanges } from '../dashboard/dashboardLayout';
+import { nextPollDelayMs } from '../../helpers/adaptivePoll';
 
 interface MonitoringControllerDependencies {
   loadLocalDeviceChoices?: () => Promise<LocalDeviceChoices>;
@@ -87,6 +88,8 @@ let serviceStateUnsubscribe: (() => void) | null = null;
 let layoutChangeUnsubscribe: (() => void) | null = null;
 let renderTimer: ReturnType<typeof setInterval> | null = null;
 let connectionsPollTimer: ReturnType<typeof setInterval> | null = null;
+let lastConnectionsPollAt = 0;
+let lastConnectionsPollMs = 0;
 let connectionsSocketUrl = '';
 // Unsubscribe by callback identity, never by URL: monitoring and dashboard
 // both listen on the same /connections URL, and socket.disconnect(url) wiped
@@ -137,6 +140,8 @@ let renderSkippedForSelection = false;
 let pendingConnectionsPayload: ClashConnectionsPayload | null = null;
 let pollingConnections = false;
 let pollingConntrackSupplement = false;
+let lastConntrackPollAt = 0;
+let lastConntrackPollMs = 0;
 let conntrackSupplementTimer: ReturnType<typeof setInterval> | null = null;
 let latestConntrackConnections: ClashConnection[] = [];
 let latestCoreConnections: ClashConnection[] = [];
@@ -1762,6 +1767,8 @@ async function pollConntrackSupplement() {
     return;
   }
   pollingConntrackSupplement = true;
+  const pollStartedAt = Date.now();
+  lastConntrackPollAt = pollStartedAt;
   try {
     const res = await TachyonShellMethods.getConntrackConnections();
     if (res.success) {
@@ -1781,6 +1788,7 @@ async function pollConntrackSupplement() {
   } catch (_err) {
     // Ignore supplement polling errors
   } finally {
+    lastConntrackPollMs = Date.now() - pollStartedAt;
     pollingConntrackSupplement = false;
   }
 }
@@ -1791,6 +1799,12 @@ function startConntrackSupplementPolling() {
   }
   void pollConntrackSupplement();
   conntrackSupplementTimer = setInterval(() => {
+    if (
+      Date.now() - lastConntrackPollAt <
+      nextPollDelayMs(lastConntrackPollMs, CONNECTIONS_RPC_POLL_INTERVAL_MS)
+    ) {
+      return;
+    }
     void pollConntrackSupplement();
   }, CONNECTIONS_RPC_POLL_INTERVAL_MS);
 }
@@ -1807,6 +1821,8 @@ async function pollConnectionsSnapshot() {
 
   const mountId = monitoringMountId;
   pollingConnections = true;
+  const pollStartedAt = Date.now();
+  lastConnectionsPollAt = pollStartedAt;
 
   try {
     const response =
@@ -1845,6 +1861,7 @@ async function pollConnectionsSnapshot() {
     loading = false;
     renderConnections();
   } finally {
+    lastConnectionsPollMs = Date.now() - pollStartedAt;
     pollingConnections = false;
   }
 }
@@ -1856,6 +1873,12 @@ function startConnectionsPolling() {
 
   void pollConnectionsSnapshot();
   connectionsPollTimer = setInterval(() => {
+    if (
+      Date.now() - lastConnectionsPollAt <
+      nextPollDelayMs(lastConnectionsPollMs, CONNECTIONS_RPC_POLL_INTERVAL_MS)
+    ) {
+      return;
+    }
     void pollConnectionsSnapshot();
   }, CONNECTIONS_RPC_POLL_INTERVAL_MS);
 }

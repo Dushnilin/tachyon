@@ -390,23 +390,37 @@ export function patchConnections(
     return false;
   }
 
-  const rowEls = clientsContainer.querySelectorAll<HTMLElement>(
-    '.tachyon-client-row',
+  const rowEls = Array.from(
+    clientsContainer.querySelectorAll<HTMLElement>('.tachyon-client-row'),
   );
   if (rowEls.length !== connections.length) {
     return false;
   }
 
-  for (let i = 0; i < connections.length; i++) {
-    const c = connections[i];
-    const rowEl = rowEls[i];
-    if (rowEl.getAttribute('data-client-ip') !== c.ip) {
+  const rowByIp = new Map<string, HTMLElement>();
+  for (const rowEl of rowEls) {
+    const ip = rowEl.getAttribute('data-client-ip');
+    if (!ip || rowByIp.has(ip)) {
       return false;
     }
+    rowByIp.set(ip, rowEl);
+  }
+
+  for (const c of connections) {
+    const rowEl = rowByIp.get(c.ip);
+    // A client with no row (or a renamed one) is a structural change.
+    if (!rowEl) return false;
     if ((rowEl.getAttribute('data-client-name') || '') !== (c.name || '')) {
       return false;
     }
   }
+
+  // The list is sorted by traffic, so the order changes on nearly every tick.
+  // Move the existing rows instead of rebuilding them: a rebuild re-creates
+  // every row (popovers included) for what is only a change of position.
+  const orderChanged = rowEls.some(
+    (rowEl, i) => rowEl !== rowByIp.get(connections[i].ip),
+  );
 
   const topDomainsEl = clientsContainer.querySelector<HTMLElement>(
     '.tachyon_dashboard-page__top-domains-container',
@@ -435,6 +449,21 @@ export function patchConnections(
       if (badgeEl && badgeEl.textContent !== expectedBadge) {
         badgeEl.textContent = expectedBadge;
       }
+    }
+  }
+
+  if (orderChanged) {
+    const rowParent = rowEls[0].parentNode as HTMLElement | null;
+    if (!rowParent || typeof rowParent.insertBefore !== 'function') {
+      return false;
+    }
+    for (let i = 0; i < connections.length; i++) {
+      const desired = rowByIp.get(connections[i].ip)!;
+      const current = rowEls[i];
+      if (desired === current) continue;
+      rowEls.splice(rowEls.indexOf(desired), 1);
+      rowParent.insertBefore(desired, rowEls[i]);
+      rowEls.splice(i, 0, desired);
     }
   }
 

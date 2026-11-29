@@ -26,8 +26,48 @@ const callNetworkInterfaceDump =
       })
     : null;
 
+// DHCP/ARP names move far slower than the widgets that consume them. Before
+// this cache every dashboard tick spent two rpcd spawns (interface dump +
+// host hints) to rebuild a map that is byte-identical to the previous one.
+const HOSTNAMES_TTL_MS = 60_000;
+
+let hostnamesCache: Map<string, string> | null = null;
+let hostnamesCacheAt = 0;
+let hostnamesInFlight: Promise<Map<string, string>> | null = null;
+
 export async function fetchHostnames(): Promise<Map<string, string>> {
+  if (hostnamesCache && Date.now() - hostnamesCacheAt < HOSTNAMES_TTL_MS) {
+    return hostnamesCache;
+  }
+
+  if (hostnamesInFlight) {
+    return hostnamesInFlight;
+  }
+
+  // The same Map instance comes back while the cache is fresh, so callers can
+  // tell "nothing changed" apart from "a new snapshot arrived".
+  hostnamesInFlight = buildHostnames()
+    .then((hostnames) => {
+      hostnamesCache = hostnames;
+      hostnamesCacheAt = Date.now();
+      return hostnames;
+    })
+    .finally(() => {
+      hostnamesInFlight = null;
+    });
+  return hostnamesInFlight;
+}
+
+async function buildHostnames(): Promise<Map<string, string>> {
   const hostnames = new Map<string, string>();
+
+  // The interface dump and the host hints are two independent rpcd calls.
+  // Start both before the first await so they overlap instead of stacking up
+  // as a two-spawn waterfall on every dashboard tick.
+  const dumpPromise = callNetworkInterfaceDump
+    ? callNetworkInterfaceDump()
+    : null;
+  const hintsPromise = callHostHints ? callHostHints() : null;
 
   const sysInfo = store.get()?.diagnosticsSystemInfo;
 
@@ -69,9 +109,9 @@ export async function fetchHostnames(): Promise<Map<string, string>> {
   if (sysInfo?.wan_ip) wanIps.add(unbracketHost(sysInfo.wan_ip));
   if (sysInfo?.wan_ipv6) wanIps.add(unbracketHost(sysInfo.wan_ipv6));
 
-  if (callNetworkInterfaceDump) {
+  if (dumpPromise) {
     try {
-      const dump = (await callNetworkInterfaceDump()) as {
+      const dump = (await dumpPromise) as {
         interface?: Array<{
           interface?: string;
           'ipv4-address'?: Array<{ address?: string }>;
@@ -133,9 +173,9 @@ export async function fetchHostnames(): Promise<Map<string, string>> {
   }
 
   // 3. Resolve host hints from LuCI RPC (both IPv4 and IPv6)
-  if (callHostHints) {
+  if (hintsPromise) {
     try {
-      const hints = await callHostHints();
+      const hints = await hintsPromise;
       if (hints && typeof hints === 'object') {
         for (const mac of Object.keys(hints)) {
           const hint = hints[mac] as

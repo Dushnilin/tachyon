@@ -681,7 +681,7 @@ function startCoreTelemetryWatcher() {
   renderCoreTelemetryWidget();
   void refreshCoreTelemetryWidget();
   coreTelemetryTimer = setInterval(() => {
-    if (diagnosticMounted) {
+    if (diagnosticMounted && !document.hidden) {
       void refreshCoreTelemetryWidget();
     }
   }, 3000);

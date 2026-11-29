@@ -13,7 +13,7 @@ const _mocks = vi.hoisted(() => {
 
   function createDummyElement(tag: string) {
     const children: any[] = [];
-    return {
+    const el: any = {
       tagName: tag.toUpperCase(),
       children,
       childNodes: children,
@@ -77,9 +77,29 @@ const _mocks = vi.hoisted(() => {
         return this.querySelectorAll(selector)[0] || null;
       },
       appendChild(node: any) {
+        if (node && typeof node === 'object') {
+          const prev = children.indexOf(node);
+          if (prev >= 0) children.splice(prev, 1);
+          node.parentNode = el;
+          node.parentElement = el;
+        }
         children.push(node);
+        return node;
+      },
+      insertBefore(newNode: any, refNode: any) {
+        if (newNode && typeof newNode === 'object') {
+          const prev = children.indexOf(newNode);
+          if (prev >= 0) children.splice(prev, 1);
+          newNode.parentNode = el;
+          newNode.parentElement = el;
+        }
+        const idx = refNode ? children.indexOf(refNode) : -1;
+        if (idx >= 0) children.splice(idx, 0, newNode);
+        else children.push(newNode);
+        return newNode;
       },
     };
+    return el;
   }
 
   (globalThis as any).document = {
@@ -348,6 +368,46 @@ describe('renderConnections', () => {
 
     // Changed collapse state
     expect(patchConnections(container, initialConnections, true)).toBe(false);
+  });
+
+  it('reorders the existing rows in place when only the ranking changes', () => {
+    const initial: IConnection[] = [
+      { ip: '10.0.0.1', name: 'alpha', count: 1, upload: 1, download: 1 },
+      { ip: '10.0.0.2', name: 'bravo', count: 2, upload: 2, download: 2 },
+    ];
+    const container = renderConnections(initial, false, () => {});
+    const before = container.querySelectorAll('.tachyon-client-row');
+    expect(before).toHaveLength(2);
+
+    const swapped: IConnection[] = [
+      { ip: '10.0.0.2', name: 'bravo', count: 5, upload: 50, download: 50 },
+      { ip: '10.0.0.1', name: 'alpha', count: 1, upload: 1, download: 1 },
+    ];
+
+    expect(patchConnections(container, swapped, false)).toBe(true);
+
+    const after = container.querySelectorAll('.tachyon-client-row');
+    expect(after).toHaveLength(2);
+    // The very same nodes, moved: a rebuild would have replaced them.
+    expect(after[0]).toBe(before[1]);
+    expect(after[1]).toBe(before[0]);
+    expect(
+      after[0].querySelector('.tachyon-client-row__conns')?.textContent,
+    ).toMatch(/^5 (соед\.|conns)$/);
+  });
+
+  it('returns false when a client in the list has no row to reuse', () => {
+    const initial: IConnection[] = [
+      { ip: '10.0.0.1', name: 'alpha', count: 1, upload: 1, download: 1 },
+      { ip: '10.0.0.2', name: 'bravo', count: 2, upload: 2, download: 2 },
+    ];
+    const container = renderConnections(initial, false, () => {});
+
+    const withNewClient: IConnection[] = [
+      { ip: '10.0.0.3', name: 'charlie', count: 1, upload: 1, download: 1 },
+      { ip: '10.0.0.2', name: 'bravo', count: 2, upload: 2, download: 2 },
+    ];
+    expect(patchConnections(container, withNewClient, false)).toBe(false);
   });
 
   it('patchExistingClientRowsByIp updates traffic on matching rows even when list differs', () => {

@@ -278,6 +278,7 @@ import { isTransientRpcError } from '../../helpers/isTransientRpcError';
 import { shouldShowLoadingForRestoredAction } from '../../helpers/restoredActionLoading';
 import { getServiceAvailability } from '../../helpers/serviceAvailability';
 import { capSetSize, capMapSize } from '../../helpers/capCollectionSize';
+import { nextPollDelayMs } from '../../helpers/adaptivePoll';
 
 const SECTIONS_REFRESH_INTERVAL_MS = 15000;
 const CONNECTIONS_POLL_INTERVAL_MS = 3000;
@@ -293,6 +294,8 @@ let dashboardMountId = 0;
 let dashboardDataUpdatesStarted = false;
 let dashboardDataUpdatesId = 0;
 let connectionsRefreshTimer: ReturnType<typeof setInterval> | null = null;
+let lastConnectionsPollAt = 0;
+let lastConnectionsPollMs = 0;
 let currentConnections: IConnection[] = [];
 let currentTopDomains: ITopDomain[] = [];
 let lastRawConnections: any[] = [];
@@ -1346,6 +1349,15 @@ function startDashboardDataUpdates() {
 
   void fetchConnections();
   connectionsRefreshTimer = setInterval(() => {
+    // A snapshot that costs the router more than SLOW_POLL_THRESHOLD_MS slows
+    // the whole cadence down instead of stacking spawns on an already busy
+    // box; the next allowed poll is derived from how long the last one took.
+    if (
+      Date.now() - lastConnectionsPollAt <
+      nextPollDelayMs(lastConnectionsPollMs, CONNECTIONS_POLL_INTERVAL_MS)
+    ) {
+      return;
+    }
     void fetchConnections();
   }, CONNECTIONS_POLL_INTERVAL_MS);
 }
@@ -5404,9 +5416,16 @@ async function fetchConnections() {
     return;
   }
   fetchConnectionsInFlight = true;
+  const pollStartedAt = Date.now();
+  lastConnectionsPollAt = pollStartedAt;
   try {
     if (!needsFallbackPolling && lastRawConnections.length > 0) {
       const hostnames = await fetchHostnames();
+      if (hostnames === cachedHostnames && currentConnections.length > 0) {
+        // Same hostnames and the socket already keeps currentConnections in
+        // step with lastRawConnections: there is nothing to re-aggregate.
+        return;
+      }
       if (hostnames.size > 0) {
         cachedHostnames = hostnames;
       }
@@ -5489,6 +5508,7 @@ async function fetchConnections() {
   } catch (_e) {
     // Ignore connections fetch errors
   } finally {
+    lastConnectionsPollMs = Date.now() - pollStartedAt;
     fetchConnectionsInFlight = false;
   }
   scheduleConnectionsWidgetRender();
