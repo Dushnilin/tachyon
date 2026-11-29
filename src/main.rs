@@ -60,18 +60,31 @@ fn resolve_effective_data_dir() -> std::path::PathBuf {
     }
 }
 
+/// Just enough of `tachyon.json` to read `settings.listen_port`. Every
+/// single-shot CLI call reads this file, so unknown fields are skipped by
+/// serde instead of being materialized into a `serde_json::Value` DOM.
+#[derive(serde::Deserialize)]
+struct ListenPortProbe {
+    settings: Option<ListenPortSettingsProbe>,
+}
+
+#[derive(serde::Deserialize)]
+struct ListenPortSettingsProbe {
+    listen_port: Option<u64>,
+}
+
+fn listen_port_from_store(raw: &str) -> Option<u16> {
+    let probe: ListenPortProbe = serde_json::from_str(raw).ok()?;
+    let port = probe.settings?.listen_port?;
+    (1..=65535).contains(&port).then_some(port as u16)
+}
+
 fn resolve_cli_forward_port() -> u16 {
     let store_path = resolve_effective_data_dir().join("tachyon.json");
-    if let Ok(raw) = std::fs::read_to_string(&store_path)
-        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
-        && let Some(p) = val
-            .pointer("/settings/listen_port")
-            .and_then(|v| v.as_u64())
-        && (1..=65535).contains(&p)
-    {
-        return p as u16;
-    }
-    1680
+    std::fs::read_to_string(&store_path)
+        .ok()
+        .and_then(|raw| listen_port_from_store(&raw))
+        .unwrap_or(1680)
 }
 
 fn runtime_ipc_token_path() -> std::path::PathBuf {
@@ -726,6 +739,40 @@ mod tests {
         assert!(should_print_help_for_args(&["help".to_string()]));
         assert!(!should_print_help_for_args(&["daemon".to_string()]));
         assert!(!should_print_help_for_args(&["engine_status".to_string()]));
+    }
+
+    #[test]
+    fn test_listen_port_from_store_reads_only_settings_port() {
+        assert_eq!(
+            listen_port_from_store(r#"{"settings":{"listen_port":8080}}"#),
+            Some(8080)
+        );
+        assert_eq!(
+            listen_port_from_store(r#"{"settings":{"listen_port":1681,"other":1}}"#),
+            Some(1681)
+        );
+        // A server-level listen_port must never be mistaken for the panel port.
+        assert_eq!(
+            listen_port_from_store(
+                r#"{"servers":[{"listen_port":8443}],"settings":{"listen_port":1682}}"#
+            ),
+            Some(1682)
+        );
+        assert_eq!(
+            listen_port_from_store(r#"{"servers":[{"listen_port":8443}]}"#),
+            None
+        );
+        assert_eq!(listen_port_from_store(r#"{"settings":{}}"#), None);
+        assert_eq!(listen_port_from_store(r#"{"settings":null}"#), None);
+        assert_eq!(
+            listen_port_from_store(r#"{"settings":{"listen_port":70000}}"#),
+            None
+        );
+        assert_eq!(
+            listen_port_from_store(r#"{"settings":{"listen_port":"8080"}}"#),
+            None
+        );
+        assert_eq!(listen_port_from_store("not json"), None);
     }
 
     #[test]
