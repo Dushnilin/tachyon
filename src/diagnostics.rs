@@ -6714,11 +6714,11 @@ pub fn trace_rules_two_mode(store: &RouterStoreData, payload: &Value) -> Value {
             let mut sec_hits = Vec::new();
             let mut sec_match = false;
             for cref in &sec.condition_refs {
-                if let Some(ev) = cond_evals.get(cref.as_str()) {
-                    if ev.exact || ev.presence {
-                        sec_match = true;
-                        sec_hits.extend(ev.hits.clone());
-                    }
+                if let Some(ev) = cond_evals.get(cref.as_str())
+                    && (ev.exact || ev.presence)
+                {
+                    sec_match = true;
+                    sec_hits.extend(ev.hits.clone());
                 }
             }
             let inline_cond = crate::store::TrafficCondition {
