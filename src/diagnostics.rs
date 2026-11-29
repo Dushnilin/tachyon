@@ -4537,6 +4537,9 @@ fn explain_route_with_mac_table(
         }
     }
 
+    // Запоминаем первое условие, чьи списки прочитать не удалось: без этого
+    // финальный fallback не имеет права утверждать определённый «direct».
+    let mut undetermined_reason: Option<String> = None;
     for sec in store.sections.iter().filter(|s| s.enabled) {
         if sec.action == "dns" || sec.connection_type == "dns" {
             continue;
@@ -4622,48 +4625,54 @@ fn explain_route_with_mac_table(
             let Some(cond) = store.conditions.iter().find(|c| &c.id == cref && c.enabled) else {
                 continue;
             };
-            if let Some(reason) =
-                match_condition_against_target_with_table(cond, &store.conditions, &match_ctx)
-            {
-                steps.push(if en {
-                    format!(
-                        "3. Matched condition \"{}\" ({reason}) in section \"{}\"",
-                        cond.name, sec.label
-                    )
-                } else {
-                    format!(
-                        "3. Совпадение с условием «{}» ({reason}) в секции «{}»",
-                        cond.name, sec.label
-                    )
-                });
-                steps.push(if en {
-                    format!(
-                        "4. Outbound handler: {resolved_out} ({})",
-                        sec.connection_type
-                    )
-                } else {
-                    format!(
-                        "4. Выходной обработчик: {resolved_out} ({})",
-                        sec.connection_type
-                    )
-                });
-                return RouteExplainResult {
-                    client_ip: client_ip.to_string(),
-                    target: effective_target,
-                    port: eff_port,
-                    protocol: proto_lower,
-                    matched_section_id: sec.id.clone(),
-                    matched_section_label: sec.label.clone(),
-                    matched_section: sec.label.clone(),
-                    matched_condition_id: cond.id.clone(),
-                    matched_reason: reason,
-                    resolved_outbound: resolved_out.clone(),
-                    selected_outbound: resolved_out,
-                    dns_strategy,
-                    connection_type: sec.connection_type.clone(),
-                    trace_steps: steps.clone(),
-                    steps,
-                };
+            match match_condition_against_target_with_table(cond, &store.conditions, &match_ctx) {
+                Some(ConditionMatch::Undetermined(reason)) => {
+                    if undetermined_reason.is_none() {
+                        undetermined_reason = Some(reason);
+                    }
+                }
+                Some(ConditionMatch::Matched(reason)) => {
+                    steps.push(if en {
+                        format!(
+                            "3. Matched condition \"{}\" ({reason}) in section \"{}\"",
+                            cond.name, sec.label
+                        )
+                    } else {
+                        format!(
+                            "3. Совпадение с условием «{}» ({reason}) в секции «{}»",
+                            cond.name, sec.label
+                        )
+                    });
+                    steps.push(if en {
+                        format!(
+                            "4. Outbound handler: {resolved_out} ({})",
+                            sec.connection_type
+                        )
+                    } else {
+                        format!(
+                            "4. Выходной обработчик: {resolved_out} ({})",
+                            sec.connection_type
+                        )
+                    });
+                    return RouteExplainResult {
+                        client_ip: client_ip.to_string(),
+                        target: effective_target,
+                        port: eff_port,
+                        protocol: proto_lower,
+                        matched_section_id: sec.id.clone(),
+                        matched_section_label: sec.label.clone(),
+                        matched_section: sec.label.clone(),
+                        matched_condition_id: cond.id.clone(),
+                        matched_reason: reason,
+                        resolved_outbound: resolved_out.clone(),
+                        selected_outbound: resolved_out,
+                        dns_strategy,
+                        connection_type: sec.connection_type.clone(),
+                        trace_steps: steps.clone(),
+                        steps,
+                    };
+                }
+                None => {}
             }
         }
 
@@ -4750,45 +4759,52 @@ fn explain_route_with_mac_table(
             l4_proto: inline_l4_proto,
             ..Default::default()
         };
-        if let Some(reason) =
-            match_condition_against_target_with_table(&inline_cond, &store.conditions, &match_ctx)
+        match match_condition_against_target_with_table(&inline_cond, &store.conditions, &match_ctx)
         {
-            steps.push(if en {
-                format!("3. Matched section \"{}\" rules ({reason})", sec.label)
-            } else {
-                format!(
-                    "3. Совпадение с правилами секции «{}» ({reason})",
-                    sec.label
-                )
-            });
-            steps.push(if en {
-                format!(
-                    "4. Outbound handler: {resolved_out} ({})",
-                    sec.connection_type
-                )
-            } else {
-                format!(
-                    "4. Выходной обработчик: {resolved_out} ({})",
-                    sec.connection_type
-                )
-            });
-            return RouteExplainResult {
-                client_ip: client_ip.to_string(),
-                target: effective_target,
-                port: eff_port,
-                protocol: proto_lower,
-                matched_section_id: sec.id.clone(),
-                matched_section_label: sec.label.clone(),
-                matched_section: sec.label.clone(),
-                matched_condition_id: sec.id.clone(),
-                matched_reason: reason,
-                resolved_outbound: resolved_out.clone(),
-                selected_outbound: resolved_out,
-                dns_strategy,
-                connection_type: sec.connection_type.clone(),
-                trace_steps: steps.clone(),
-                steps,
-            };
+            Some(ConditionMatch::Undetermined(reason)) => {
+                if undetermined_reason.is_none() {
+                    undetermined_reason = Some(reason);
+                }
+            }
+            Some(ConditionMatch::Matched(reason)) => {
+                steps.push(if en {
+                    format!("3. Matched section \"{}\" rules ({reason})", sec.label)
+                } else {
+                    format!(
+                        "3. Совпадение с правилами секции «{}» ({reason})",
+                        sec.label
+                    )
+                });
+                steps.push(if en {
+                    format!(
+                        "4. Outbound handler: {resolved_out} ({})",
+                        sec.connection_type
+                    )
+                } else {
+                    format!(
+                        "4. Выходной обработчик: {resolved_out} ({})",
+                        sec.connection_type
+                    )
+                });
+                return RouteExplainResult {
+                    client_ip: client_ip.to_string(),
+                    target: effective_target,
+                    port: eff_port,
+                    protocol: proto_lower,
+                    matched_section_id: sec.id.clone(),
+                    matched_section_label: sec.label.clone(),
+                    matched_section: sec.label.clone(),
+                    matched_condition_id: sec.id.clone(),
+                    matched_reason: reason,
+                    resolved_outbound: resolved_out.clone(),
+                    selected_outbound: resolved_out,
+                    dns_strategy,
+                    connection_type: sec.connection_type.clone(),
+                    trace_steps: steps.clone(),
+                    steps,
+                };
+            }
+            None => {}
         }
 
         let is_empty_catch_all =
@@ -4955,6 +4971,34 @@ fn explain_route_with_mac_table(
                 steps,
             };
         }
+    }
+
+    // Какие-то условия ссылаются на списки, содержимое которых прочитать не удалось:
+    // утверждать определённый Direct в этом случае нельзя.
+    if let Some(reason) = undetermined_reason {
+        steps.push(format!("3. {reason}"));
+        let sec_label = if en {
+            "Undetermined (Unknown)"
+        } else {
+            "Неопределено (Unknown)"
+        };
+        return RouteExplainResult {
+            client_ip: client_ip.to_string(),
+            target: effective_target,
+            port: eff_port,
+            protocol: proto_lower,
+            matched_section_id: "unknown".to_string(),
+            matched_section_label: sec_label.to_string(),
+            matched_section: sec_label.to_string(),
+            matched_condition_id: "unknown".to_string(),
+            matched_reason: reason,
+            resolved_outbound: "direct".to_string(),
+            selected_outbound: "direct".to_string(),
+            dns_strategy: "system (77.88.8.8)".to_string(),
+            connection_type: "direct".to_string(),
+            trace_steps: steps.clone(),
+            steps,
+        };
     }
 
     steps.push(if en {
@@ -5175,6 +5219,164 @@ fn check_community_ip_match_in_dirs(
     false
 }
 
+/// Результат сопоставления одного условия с целью.
+enum ConditionMatch {
+    /// Условие совпало (строка — причина для трассировки).
+    Matched(String),
+    /// Содержимое одного из списков условия прочитать не удалось — исход неопределённый.
+    Undetermined(String),
+}
+
+/// Результат проверки содержимого списка правил по файлам на диске.
+enum ListContent {
+    /// Содержимое прочитано, цель найдена.
+    Matched,
+    /// Содержимое прочитано, совпадений нет.
+    NotMatched,
+    /// Содержимое прочитать не удалось (файл отсутствует либо бинарный формат без парсера).
+    Unavailable,
+}
+
+/// Candidate files for a rule-set token: an explicit path wins outright, otherwise the
+/// bare name is looked up in the known ruleset directories (`.lst` text and JSON rulesets).
+fn rule_set_content_files(clean: &str, dirs: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    if crate::config_gen::is_remote_ruleset_url(clean) {
+        return Vec::new();
+    }
+    if clean.contains('/') || clean.contains('\\') {
+        return vec![std::path::PathBuf::from(clean)];
+    }
+    let mut stems: Vec<String> = Vec::new();
+    for base in [clean, clean.strip_prefix("trs-").unwrap_or(clean)] {
+        for stem in [base.to_string(), format!("community-{base}")] {
+            if !stem.is_empty() && !stems.contains(&stem) {
+                stems.push(stem);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for dir in dirs {
+        for stem in &stems {
+            for name in [
+                format!("{stem}.lst"),
+                format!("{stem}-ruleset.json"),
+                format!("{stem}.json"),
+            ] {
+                let p = dir.join(name);
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Match a parsed ruleset JSON (`rules` array / `domain` / `domain_suffix` keys) against the target.
+fn json_rules_match_target(v: &serde_json::Value, target_lower: &str, is_ip: bool) -> bool {
+    if is_ip {
+        return false;
+    }
+    if let Some(rules) = v.get("rules").and_then(serde_json::Value::as_array) {
+        return rules
+            .iter()
+            .any(|r| json_rules_match_target(r, target_lower, is_ip));
+    }
+    if let Some(entries) = v.get("domain_suffix").and_then(serde_json::Value::as_array)
+        && entries
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .any(|e| domain_matches_excluded_token(target_lower, e))
+    {
+        return true;
+    }
+    if let Some(entries) = v
+        .get("domain_keyword")
+        .and_then(serde_json::Value::as_array)
+        && entries
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .any(|e| {
+                let kw = e.trim().to_ascii_lowercase();
+                !kw.is_empty() && target_lower.contains(&kw)
+            })
+    {
+        return true;
+    }
+    if let Some(entries) = v.get("domain").and_then(serde_json::Value::as_array) {
+        return entries
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .any(|e| {
+                let d = e.trim().trim_start_matches('.').to_ascii_lowercase();
+                !d.is_empty() && target_lower == d
+            });
+    }
+    false
+}
+
+/// Check the actual content of a rule-set (`.lst` text or `*-ruleset.json`) for the target.
+/// Binary `.trs`/`.srs` have no parser here, so such a list yields [`ListContent::Unavailable`].
+fn check_rule_set_list_content(
+    clean: &str,
+    target_lower: &str,
+    dirs: &[std::path::PathBuf],
+) -> ListContent {
+    let is_ip = target_lower.parse::<std::net::IpAddr>().is_ok();
+    let mut readable = false;
+    let mut unreadable = false;
+    for path in rule_set_content_files(clean, dirs) {
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .map(|e| e.to_ascii_lowercase().to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if ext == "trs" || ext == "srs" {
+            // бинарный формат: парсера содержимого в панели нет
+            unreadable = true;
+            continue;
+        }
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(_) => {
+                unreadable = true;
+                continue;
+            }
+        };
+        if ext == "json" {
+            match serde_json::from_str::<serde_json::Value>(&raw) {
+                Ok(v) => {
+                    readable = true;
+                    if json_rules_match_target(&v, target_lower, is_ip) {
+                        return ListContent::Matched;
+                    }
+                }
+                Err(_) => unreadable = true,
+            }
+            continue;
+        }
+        readable = true;
+        let matched = if is_ip {
+            crate::config_gen::parse_valid_cidr_list(&raw)
+                .iter()
+                .any(|cidr| crate::store::ip_in_cidr(target_lower, cidr))
+        } else {
+            raw.lines()
+                .any(|line| domain_matches_excluded_token(target_lower, line))
+        };
+        if matched {
+            return ListContent::Matched;
+        }
+    }
+    if readable && !unreadable {
+        ListContent::NotMatched
+    } else {
+        ListContent::Unavailable
+    }
+}
+
 fn default_community_subnet_dirs() -> Vec<std::path::PathBuf> {
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
     for env_key in ["TMP_RULESET_FOLDER", "TACHYON_RULESETS_DIR"] {
@@ -5209,7 +5411,10 @@ fn match_condition_community_lists_in_dirs(
     target_lower: &str,
     dirs: &[std::path::PathBuf],
 ) -> Option<String> {
-    match_condition_community_lists_in_dirs_lang(cond, target_lower, dirs, false)
+    match match_condition_community_lists_in_dirs_lang(cond, target_lower, dirs, false)? {
+        ConditionMatch::Matched(reason) => Some(reason),
+        ConditionMatch::Undetermined(_) => None,
+    }
 }
 
 fn match_condition_community_lists_in_dirs_lang(
@@ -5217,7 +5422,7 @@ fn match_condition_community_lists_in_dirs_lang(
     target_lower: &str,
     dirs: &[std::path::PathBuf],
     en: bool,
-) -> Option<String> {
+) -> Option<ConditionMatch> {
     for list in &cond.community_lists {
         let ll = list.trim().to_ascii_lowercase();
         if !ll.is_empty()
@@ -5225,14 +5430,15 @@ fn match_condition_community_lists_in_dirs_lang(
                 || (cond.community_subnets
                     && check_community_ip_match_in_dirs(target_lower, &ll, dirs)))
         {
-            return Some(if en {
+            return Some(ConditionMatch::Matched(if en {
                 format!("Community list trs-{list} in condition \"{}\"", cond.name)
             } else {
                 format!("Список сообщества trs-{list} в условии «{}»", cond.name)
-            });
+            }));
         }
     }
 
+    let mut unverified: Option<String> = None;
     for rset in cond
         .rule_set
         .iter()
@@ -5240,20 +5446,51 @@ fn match_condition_community_lists_in_dirs_lang(
         .chain(cond.domain_ip_lists.iter())
     {
         let clean = rset.trim();
+        if clean.is_empty() {
+            continue;
+        }
         if crate::config_gen::is_community_list_token(clean) {
             let ll = clean.to_ascii_lowercase();
             if match_list_tag_against_domain(&ll, target_lower)
                 || check_community_ip_match_in_dirs(target_lower, &ll, dirs)
             {
-                return Some(if en {
+                return Some(ConditionMatch::Matched(if en {
                     format!("Rule set {clean} in condition \"{}\"", cond.name)
                 } else {
                     format!("Набор правил {clean} в условии «{}»", cond.name)
-                });
+                }));
+            }
+        }
+        // Сверяем содержимое списка (а не только имя), как это делает ядро.
+        match check_rule_set_list_content(clean, target_lower, dirs) {
+            ListContent::Matched => {
+                return Some(ConditionMatch::Matched(if en {
+                    format!(
+                        "Rule set {clean} matched by list content in condition \"{}\"",
+                        cond.name
+                    )
+                } else {
+                    format!(
+                        "Набор правил {clean} совпал по содержимому списка в условии «{}»",
+                        cond.name
+                    )
+                }));
+            }
+            ListContent::NotMatched => {}
+            ListContent::Unavailable => {
+                if unverified.is_none() {
+                    unverified = Some(clean.to_string());
+                }
             }
         }
     }
-    None
+    unverified.map(|name| {
+        ConditionMatch::Undetermined(if en {
+            format!("Content of list {name} is unavailable — result is undetermined")
+        } else {
+            format!("Содержимое списка {name} недоступно — результат неопределённый")
+        })
+    })
 }
 
 struct RouteMatchTarget<'a> {
@@ -5270,40 +5507,53 @@ fn match_condition_against_target_with_table(
     cond: &crate::store::TrafficCondition,
     all_conditions: &[crate::store::TrafficCondition],
     ctx: &RouteMatchTarget<'_>,
-) -> Option<String> {
+) -> Option<ConditionMatch> {
     match cond.condition_type.as_str() {
         "all" if !cond.children.is_empty() => {
             let mut matched_reasons = Vec::new();
+            let mut undetermined: Option<String> = None;
             for cid in &cond.children {
                 let child = all_conditions.iter().find(|c| c.id == *cid && c.enabled)?;
-                let reason = match_condition_against_target_with_table(child, all_conditions, ctx)?;
-                matched_reasons.push(reason);
-            }
-            return Some(matched_reasons.join(" AND "));
-        }
-        "any" if !cond.children.is_empty() => {
-            for cid in &cond.children {
-                if let Some(child) = all_conditions.iter().find(|c| c.id == *cid && c.enabled)
-                    && let Some(reason) =
-                        match_condition_against_target_with_table(child, all_conditions, ctx)
-                {
-                    return Some(reason);
+                match match_condition_against_target_with_table(child, all_conditions, ctx)? {
+                    ConditionMatch::Matched(reason) => matched_reasons.push(reason),
+                    ConditionMatch::Undetermined(reason) => undetermined = Some(reason),
                 }
             }
-            return None;
+            // Пока хоть один вложенный список не прочитан, совпадение не подтверждено.
+            if let Some(reason) = undetermined {
+                return Some(ConditionMatch::Undetermined(reason));
+            }
+            return Some(ConditionMatch::Matched(matched_reasons.join(" AND ")));
+        }
+        "any" if !cond.children.is_empty() => {
+            let mut undetermined: Option<String> = None;
+            for cid in &cond.children {
+                if let Some(child) = all_conditions.iter().find(|c| c.id == *cid && c.enabled) {
+                    match match_condition_against_target_with_table(child, all_conditions, ctx) {
+                        Some(ConditionMatch::Matched(reason)) => {
+                            return Some(ConditionMatch::Matched(reason));
+                        }
+                        Some(ConditionMatch::Undetermined(reason)) => undetermined = Some(reason),
+                        None => {}
+                    }
+                }
+            }
+            return undetermined.map(ConditionMatch::Undetermined);
         }
         "not" if !cond.children.is_empty() => {
             let cid = &cond.children[0];
-            if let Some(child) = all_conditions.iter().find(|c| c.id == *cid && c.enabled)
-                && match_condition_against_target_with_table(child, all_conditions, ctx).is_none()
-            {
-                return Some(if ctx.en {
+            let child = all_conditions.iter().find(|c| c.id == *cid && c.enabled)?;
+            return match match_condition_against_target_with_table(child, all_conditions, ctx) {
+                Some(ConditionMatch::Matched(_)) => None,
+                Some(ConditionMatch::Undetermined(reason)) => {
+                    Some(ConditionMatch::Undetermined(reason))
+                }
+                None => Some(ConditionMatch::Matched(if ctx.en {
                     format!("Negation of condition \"{}\"", cond.name)
                 } else {
                     format!("Отрицание условия «{}»", cond.name)
-                });
-            }
-            return None;
+                })),
+            };
         }
         _ => {}
     }
@@ -5346,19 +5596,19 @@ fn match_condition_against_target_with_table(
                 && (ctx.target_lower == dl || ctx.target_lower.ends_with(&format!(".{dl}")))
         })
     {
-        return Some(if ctx.en {
+        return Some(ConditionMatch::Matched(if ctx.en {
             format!("Custom domain in condition \"{}\"", cond.name)
         } else {
             format!("Пользовательский домен в условии «{}»", cond.name)
-        });
+        }));
     }
 
     if !cond.ports.is_empty() && cond.ports.iter().any(|p| p.trim() == ctx.port.to_string()) {
-        return Some(if ctx.en {
+        return Some(ConditionMatch::Matched(if ctx.en {
             format!("Port {} in condition \"{}\"", ctx.port, cond.name)
         } else {
             format!("Порт {} в условии «{}»", ctx.port, cond.name)
-        });
+        }));
     }
 
     if !cond.user_subnets.is_empty()
@@ -5369,28 +5619,28 @@ fn match_condition_against_target_with_table(
                     || crate::store::ip_in_cidr(ctx.target_lower, clean))
         })
     {
-        return Some(if ctx.en {
+        return Some(ConditionMatch::Matched(if ctx.en {
             format!("Subnet in condition \"{}\"", cond.name)
         } else {
             format!("Подсеть в условии «{}»", cond.name)
-        });
+        }));
     }
 
     let comm_dirs = default_community_subnet_dirs();
-    if let Some(reason) =
+    if let Some(m) =
         match_condition_community_lists_in_dirs_lang(cond, ctx.target_lower, &comm_dirs, ctx.en)
     {
-        return Some(reason);
+        return Some(m);
     }
 
     for gs in &cond.geosite_codes {
         let gl = gs.trim().to_ascii_lowercase();
         if !gl.is_empty() && match_list_tag_against_domain(&gl, ctx.target_lower) {
-            return Some(if ctx.en {
+            return Some(ConditionMatch::Matched(if ctx.en {
                 format!("Geosite list geosite-{gs} in condition \"{}\"", cond.name)
             } else {
                 format!("Набор geosite-{gs} в условии «{}»", cond.name)
-            });
+            }));
         }
     }
 
@@ -5405,11 +5655,11 @@ fn match_condition_against_target_with_table(
         && cond.domain_ip_lists.is_empty()
         && cond.geosite_codes.is_empty()
     {
-        return Some(if ctx.en {
+        return Some(ConditionMatch::Matched(if ctx.en {
             format!("Device/source in condition \"{}\"", cond.name)
         } else {
             format!("Устройство/источник в условии «{}»", cond.name)
-        });
+        }));
     }
     None
 }
@@ -5954,7 +6204,11 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
     let is_block = tr.selected_outbound.eq_ignore_ascii_case("block")
         || tr.connection_type.eq_ignore_ascii_case("block");
     let is_desync = tr.connection_type.eq_ignore_ascii_case("desync") && !is_direct && !is_block;
-    let verdict = if is_local {
+    // Исход неопределён: содержимое какого-то списка прочитать не удалось.
+    let is_undetermined = tr.matched_condition_id == "unknown";
+    let verdict = if is_undetermined {
+        "unknown"
+    } else if is_local {
         "local"
     } else if is_block {
         "block"
@@ -5965,7 +6219,9 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
     } else {
         "proxied"
     };
-    let action_str = if is_block {
+    let action_str = if is_undetermined {
+        "unknown"
+    } else if is_block {
         "block"
     } else if is_direct {
         "direct"
@@ -6556,12 +6812,13 @@ fn eval_atomic_condition_trace(
                 matched = true;
             }
             if !matched
-                && let Some(reason) = match_condition_community_lists_in_dirs_lang(
-                    cond,
-                    q.search_lower,
-                    q.comm_dirs,
-                    true,
-                )
+                && let Some(ConditionMatch::Matched(reason)) =
+                    match_condition_community_lists_in_dirs_lang(
+                        cond,
+                        q.search_lower,
+                        q.comm_dirs,
+                        true,
+                    )
             {
                 hits.push(reason);
                 matched = true;
@@ -9273,6 +9530,101 @@ IP address       HW type     Flags       HW address            Mask     Device
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_rule_set_content_match_reads_list_files() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("tachyon_diag_trs_{}_{uniq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("rutracker_lampa.lst"),
+            "# comment\nrutracker.org\nother-tracker.example\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("json_only-ruleset.json"),
+            r#"{"rules":[{"domain_suffix":["json-tracker.example"]}]}"#,
+        )
+        .unwrap();
+
+        let cond = crate::store::TrafficCondition {
+            id: "c_content".to_string(),
+            enabled: true,
+            name: "ContentCheck".to_string(),
+            condition_type: "atomic".to_string(),
+            rule_set: vec![
+                "trs-rutracker_lampa".to_string(),
+                "trs-json_only".to_string(),
+            ],
+            ..Default::default()
+        };
+        let dirs = [dir.clone()];
+
+        // домен из содержимого .lst матчится как суффикс домена
+        let hit = match_condition_community_lists_in_dirs(&cond, "rutracker.org", &dirs);
+        assert!(
+            hit.as_deref()
+                .is_some_and(|r| r.contains("rutracker_lampa")),
+            "{hit:?}"
+        );
+        assert!(
+            match_condition_community_lists_in_dirs(&cond, "new.rutracker.org", &dirs).is_some()
+        );
+        // содержимое *-ruleset.json тоже проверяется
+        assert!(
+            match_condition_community_lists_in_dirs(&cond, "cdn.json-tracker.example", &dirs)
+                .is_some()
+        );
+        // прочитанные списки без совпадений — явное несовпадение, а не неопределённость
+        assert!(match_condition_community_lists_in_dirs(&cond, "example.org", &dirs).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_route_explain_marks_missing_ruleset_content_undetermined() {
+        let store = RouterStoreData {
+            sections: vec![RoutingSection {
+                id: "sec_proxy_573".to_string(),
+                enabled: true,
+                label: "Proxy 573".to_string(),
+                action: "proxy".to_string(),
+                connection_type: "vless".to_string(),
+                condition_refs: vec!["cond_missing_content".to_string()],
+                ..Default::default()
+            }],
+            conditions: vec![TrafficCondition {
+                id: "cond_missing_content".to_string(),
+                enabled: true,
+                name: "Missing content".to_string(),
+                condition_type: "atomic".to_string(),
+                rule_set: vec!["trs_missing_content_573".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let res = explain_route(&store, "192.168.1.50", "rutracker.org", 443, "tcp");
+        // содержимое списка прочитать нельзя — исход неопределённый, а не определённый Direct
+        assert_eq!(res.matched_condition_id, "unknown");
+        assert_eq!(res.matched_section_id, "unknown");
+        assert!(
+            res.matched_reason.contains("trs_missing_content_573"),
+            "{}",
+            res.matched_reason
+        );
+        assert!(
+            res.matched_reason.contains("неопределённый"),
+            "{}",
+            res.matched_reason
+        );
+        assert!(res.trace_steps.iter().any(|s| s.contains("неопределённый")));
     }
 
     #[tokio::test]
