@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-28 19:38+0300\n"
-"PO-Revision-Date: 2026-11-28 19:38+0300\n"
+"POT-Creation-Date: 2026-11-29 17:30+0300\n"
+"PO-Revision-Date: 2026-11-29 17:30+0300\n"
 "Last-Translator: Dushnilin\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -2639,6 +2639,9 @@ msgstr "DNS через прокси"
 msgid "DNS through section"
 msgstr "DNS через секцию"
 
+msgid "DNS-only sections"
+msgstr ""
+
 msgid "DNS: Resolved %s to %s"
 msgstr "DNS: Разрешено %s в %s"
 
@@ -2807,8 +2810,8 @@ msgstr "IP назначения (dest_ip)"
 msgid "Destination IP / CIDR Subnets"
 msgstr "IP-адреса и подсети назначения (CIDR)"
 
-msgid "Destination IPs or CIDR blocks to exclude from this condition."
-msgstr "Целевые IP-адреса или подсети CIDR, исключаемые из этого условия."
+msgid "Destination IP addresses or CIDR blocks (ip_cidr, e.g. 141.0.184.86/32) excluded from this condition even if matched by rule-sets."
+msgstr ""
 
 msgid "Destination Port (dest_port)"
 msgstr "Порт назначения (dest_port)"
@@ -3626,11 +3629,14 @@ msgstr "Исключить типы трафика"
 msgid "Excluded"
 msgstr "Исключено"
 
-msgid "Excluded Destination IPs / Subnets"
-msgstr "Исключённые целевые IP / подсети"
+msgid "Excluded Destination Subnets (CIDR)"
+msgstr ""
 
 msgid "Excluded Domains"
 msgstr "Исключённые домены"
+
+msgid "Excluded Source Devices (Client IP / MAC)"
+msgstr ""
 
 msgid "Excluded devices"
 msgstr "Исключённые устройства"
@@ -5749,6 +5755,9 @@ msgstr "Устройства LAN"
 
 msgid "LAN client IP addresses or subnets (e.g. 192.168.1.50/32)."
 msgstr "IP-адреса или подсети устройств в локальной сети (например, 192.168.1.50/32)."
+
+msgid "LAN client IP addresses, CIDRs, or MACs (source_ip_cidr) excluded from this condition. To exclude destination IPs/subnets, use \"Excluded Destination Subnets (CIDR)\" below."
+msgstr ""
 
 msgid "LAN client MAC addresses (e.g. AA:BB:CC:DD:EE:FF). Resolved automatically via DHCP leases and ARP."
 msgstr "MAC-адреса устройств в локальной сети (например, AA:BB:CC:DD:EE:FF). Автоматически сопоставляются с IP через DHCP и ARP."
@@ -10391,6 +10400,9 @@ msgstr "Сервер работает и готов принимать подк�
 msgid "Their routing settings are preserved. Enable these servers manually after enabling the section."
 msgstr "Настройки маршрутизации сохранены. После включения секции включите нужные серверы вручную."
 
+msgid "These sections route DNS queries to a specific resolver. They do not affect TCP/UDP traffic routing — the domain will still follow the routing section matched above."
+msgstr ""
+
 msgid "Thinking..."
 msgstr "Думаю..."
 
@@ -12064,6 +12076,12 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Destination IPs or CIDR blocks to exclude from this condition."
+msgstr "Целевые IP-адреса или подсети CIDR, исключаемые из этого условия."
+
+msgid "Excluded Destination IPs / Subnets"
+msgstr "Исключённые целевые IP / подсети"
 
 msgid "Add URLs or local paths to .srs / .json / .lst / .txt lists. Only domain rules are supported."
 msgstr "Укажите URL или локальные пути к спискам .srs / .json / .lst / .txt. Поддерживаются только правила для доменов."

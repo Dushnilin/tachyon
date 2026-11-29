@@ -11,6 +11,53 @@
 
 const UCI_PACKAGE = main.TACHYON_UCI_PACKAGE || 'tachyon';
 
+function splitConditionTokensLine(lineText) {
+  const cleaned = String(lineText || '').trim();
+  if (!cleaned) return [];
+  if (/^(?:domain_)?regex:/i.test(cleaned)) {
+    const out = [];
+    let paren = 0;
+    let brace = 0;
+    let bracket = 0;
+    let escaped = false;
+    let start = 0;
+    for (let i = 0; i < cleaned.length; i++) {
+      const ch = cleaned[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        escaped = true;
+        continue;
+      }
+      if (ch === '(' && bracket === 0) paren++;
+      else if (ch === ')' && bracket === 0 && paren > 0) paren--;
+      else if (ch === '{' && bracket === 0) brace++;
+      else if (ch === '}' && bracket === 0 && brace > 0) brace--;
+      else if (ch === '[') bracket++;
+      else if (ch === ']' && bracket > 0) bracket--;
+      else if (
+        (ch === ',' || /\s/.test(ch)) &&
+        paren === 0 &&
+        brace === 0 &&
+        bracket === 0
+      ) {
+        const tok = cleaned.slice(start, i).trim();
+        if (tok) out.push(tok);
+        start = i + 1;
+      }
+    }
+    const tail = cleaned.slice(start).trim();
+    if (tail) out.push(tail);
+    return out;
+  }
+  return cleaned
+    .split(/[\s,]+/)
+    .map((tok) => tok.trim())
+    .filter(Boolean);
+}
+
 function asArray(val) {
   if (!val) return [];
   const lines = Array.isArray(val) ? val : String(val).split(/[\r\n]+/);
@@ -22,8 +69,7 @@ function asArray(val) {
       .split('#')[0]
       .trim();
     if (!cleaned) return;
-    cleaned.split(/[\s,]+/).forEach((tok) => {
-      const t = tok.trim();
+    splitConditionTokensLine(cleaned).forEach((t) => {
       if (
         t &&
         !t.startsWith('//') &&
@@ -72,14 +118,17 @@ function setArrayIfChanged(sectionId, key, arr) {
   ].includes(key)
     ? asReferenceArray
     : asArray;
-  const cur = parse(uci.get(UCI_PACKAGE, sectionId, key));
+  const rawCur = uci.get(UCI_PACKAGE, sectionId, key);
+  if (!arr.length) {
+    if (rawCur !== null && rawCur !== undefined) {
+      unsetIfPresent(sectionId, key);
+    }
+    return;
+  }
+  const cur = parse(rawCur);
   const same = cur.length === arr.length && cur.every((v, i) => v === arr[i]);
   if (same) return;
-  if (arr.length) {
-    uci.set(UCI_PACKAGE, sectionId, key, arr);
-  } else {
-    unsetIfPresent(sectionId, key);
-  }
+  uci.set(UCI_PACKAGE, sectionId, key, arr);
 }
 
 function loadCombinedDomainText(sectionId) {
@@ -420,7 +469,7 @@ function createTwoModeTracerWidget() {
                   ? E('ul', { style: 'margin: 4px 0 8px 18px;' }, condItems)
                   : E('div', {}, E('em', {}, _('None'))),
               ]),
-              E('div', {}, [
+              E('div', { style: 'margin-bottom: 6px;' }, [
                 E(
                   'strong',
                   {},
@@ -430,6 +479,57 @@ function createTwoModeTracerWidget() {
                   ? E('ul', { style: 'margin: 4px 0 0 18px;' }, secItems)
                   : E('div', {}, E('em', {}, _('None'))),
               ]),
+              ...((): HTMLElement[] => {
+                const dnsSecs: {
+                  id: string;
+                  name: string;
+                  dns_server: string;
+                  hits: string[];
+                }[] = data.dns_sections || [];
+                if (!dnsSecs.length) return [];
+                const dnsItems = dnsSecs.map((s) =>
+                  E('li', { style: 'margin: 3px 0;' }, [
+                    E('strong', {}, `${s.name || s.id}`),
+                    ` → ${_('DNS server')}: `,
+                    E('code', {}, s.dns_server || '—'),
+                    s.hits && s.hits.length ? ` (${s.hits.join(', ')})` : '',
+                  ]),
+                );
+                return [
+                  E(
+                    'div',
+                    {
+                      style:
+                        'margin-top: 8px; padding: 6px 8px; background: rgba(23,162,184,0.08); border-left: 3px solid #17a2b8; border-radius: 3px;',
+                    },
+                    [
+                      E(
+                        'div',
+                        {
+                          style:
+                            'font-weight: 600; font-size: 12px; margin-bottom: 4px; color: #17a2b8;',
+                        },
+                        _('DNS-only sections') + ` (${dnsItems.length}):`,
+                      ),
+                      E(
+                        'ul',
+                        { style: 'margin: 4px 0 4px 18px; font-size: 12px;' },
+                        dnsItems,
+                      ),
+                      E(
+                        'div',
+                        {
+                          style:
+                            'font-size: 11px; color: var(--text-color-medium, #6c757d); margin-top: 4px;',
+                        },
+                        _(
+                          'These sections route DNS queries to a specific resolver. They do not affect TCP/UDP traffic routing — the domain will still follow the routing section matched above.',
+                        ),
+                      ),
+                    ],
+                  ),
+                ];
+              })(),
             ]),
           );
         } catch (err) {
@@ -1053,10 +1153,7 @@ function deduplicateTextListPreservingComments(value, normalizeFn) {
     const bodyPart = commentIdx >= 0 ? line.slice(0, commentIdx) : line;
     const commentPart = commentIdx >= 0 ? line.slice(commentIdx) : '';
 
-    const tokens = bodyPart
-      .split(/[\s,]+/)
-      .map((t) => t.trim())
-      .filter(Boolean);
+    const tokens = splitConditionTokensLine(bodyPart);
     const uniqueTokens = [];
     tokens.forEach((tok) => {
       const key = normalizeFn ? normalizeFn(tok) : tok.toLowerCase();
@@ -1169,9 +1266,11 @@ function attachAnnotatedTextarea(
       this.diagBar.innerHTML = '';
 
       if (analysis.valid) {
-        this.diagBar.style.background = 'rgba(39, 174, 96, 0.1)';
-        this.diagBar.style.border = '1px solid rgba(39, 174, 96, 0.3)';
-        this.diagBar.style.color = 'var(--success-color-high, #27ae60)';
+        this.diagBar.style.background =
+          'var(--success-soft, rgba(39, 174, 96, 0.1))';
+        this.diagBar.style.border =
+          '1px solid var(--success-border, rgba(39, 174, 96, 0.3))';
+        this.diagBar.style.color = 'var(--success, #27ae60)';
         this.diagBar.appendChild(
           E(
             'span',
@@ -1180,9 +1279,11 @@ function attachAnnotatedTextarea(
           ),
         );
       } else {
-        this.diagBar.style.background = 'rgba(212, 68, 68, 0.1)';
-        this.diagBar.style.border = '1px solid rgba(212, 68, 68, 0.35)';
-        this.diagBar.style.color = 'var(--error-color-medium, #d44)';
+        this.diagBar.style.background =
+          'var(--danger-soft, rgba(212, 68, 68, 0.1))';
+        this.diagBar.style.border =
+          '1px solid var(--danger-border, rgba(212, 68, 68, 0.35))';
+        this.diagBar.style.color = 'var(--danger, #d44)';
         const parts = [];
         if (analysis.duplicateCount > 0) {
           parts.push(`${_('Duplicates')}: ${analysis.duplicateCount}`);
@@ -1567,7 +1668,7 @@ function createConditionsContent(section) {
     this.write(sectionId, []);
   };
   if (typeof main.attachSearchableMultiSelectToOption === 'function') {
-    main.attachSearchableMultiSelectToOption(o, { allowCustom: false });
+    main.attachSearchableMultiSelectToOption(o);
   }
 
   o = section.taboption(
@@ -1634,7 +1735,7 @@ function createConditionsContent(section) {
     return true;
   };
   if (typeof main.attachSearchableMultiSelectToOption === 'function') {
-    main.attachSearchableMultiSelectToOption(o, { allowCustom: false });
+    main.attachSearchableMultiSelectToOption(o);
   }
 
   o = section.taboption(
@@ -1651,8 +1752,7 @@ function createConditionsContent(section) {
   o.depends('condition_type', 'composite');
   o.validate = function (sectionId, value) {
     const members = asArray(uci.get(UCI_PACKAGE, sectionId, 'members'));
-    const expr = value;
-    const cycleErr = detectConditionCycle(sectionId, members, expr);
+    const cycleErr = detectConditionCycle(sectionId, members, value);
     if (cycleErr) return cycleErr;
     return true;
   };
@@ -2129,8 +2229,10 @@ function createConditionsContent(section) {
     'network',
     form.DynamicList,
     'excluded_ips',
-    _('Excluded Destination IPs / Subnets'),
-    _('Destination IPs or CIDR blocks to exclude from this condition.'),
+    _('Excluded Source Devices (Client IP / MAC)'),
+    _(
+      'LAN client IP addresses, CIDRs, or MACs (source_ip_cidr) excluded from this condition. To exclude destination IPs/subnets, use "Excluded Destination Subnets (CIDR)" below.',
+    ),
   );
   o.modalonly = true;
   o.depends('condition_type', 'atomic');
@@ -2163,6 +2265,35 @@ function createConditionsContent(section) {
       );
     };
   }
+
+  o = section.taboption(
+    'network',
+    form.DynamicList,
+    'exclude_subnets',
+    _('Excluded Destination Subnets (CIDR)'),
+    _(
+      'Destination IP addresses or CIDR blocks (ip_cidr, e.g. 141.0.184.86/32) excluded from this condition even if matched by rule-sets.',
+    ),
+  );
+  o.modalonly = true;
+  o.depends('condition_type', 'atomic');
+  o.validate = function (_sectionId, value) {
+    if (!value || !String(value).trim()) return true;
+    if (typeof main.validateSubnet === 'function') {
+      const res = main.validateSubnet(String(value).trim());
+      return res.valid ? true : res.message;
+    }
+    return true;
+  };
+  o.write = function (sectionId, value) {
+    const arr = Array.from(new Set(asArray(value)));
+    setArrayIfChanged(sectionId, 'exclude_subnets', arr);
+    syncConditionOptionToParentSection(sectionId, 'exclude_subnets', arr);
+  };
+  o.remove = function (sectionId) {
+    unsetIfPresent(sectionId, 'exclude_subnets');
+    syncConditionOptionToParentSection(sectionId, 'exclude_subnets', null);
+  };
 
   o = section.taboption(
     'network',
@@ -2267,7 +2398,7 @@ function createConditionsContent(section) {
     syncConditionOptionToParentSection(sectionId, 'source_inbounds', null);
   };
   if (typeof main.attachSearchableMultiSelectToOption === 'function') {
-    main.attachSearchableMultiSelectToOption(o, { allowCustom: false });
+    main.attachSearchableMultiSelectToOption(o);
   }
 
   o = section.taboption(
