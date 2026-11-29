@@ -1514,7 +1514,10 @@ function summarizeOutboundSource(sectionId) {
   }
   if (stype === 'tor') {
     const port = uci.get(UCI_PACKAGE, sectionId, 'tor_socks_port') || '9050';
-    return `Tor SOCKS5 (127.0.0.1:${port})${prefixTag}`;
+    const host =
+      String(uci.get(UCI_PACKAGE, sectionId, 'server') || '').trim() ||
+      '127.0.0.1';
+    return `Tor SOCKS5 (${host}:${port})${prefixTag}`;
   }
   if (stype === 'tailscale') {
     const hostname = String(
@@ -6065,6 +6068,8 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = 'example.com';
   directProtoTypes.forEach((t) => o.depends('source_type', t));
+  // Tor SOCKS5 may live on another host (issue #577); empty keeps 127.0.0.1.
+  o.depends('source_type', 'tor');
   o.load = function (sectionId) {
     if (getOutboundOptionSourceType(this, sectionId) === 'csqtt') {
       return String(

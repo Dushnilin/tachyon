@@ -641,6 +641,7 @@ export namespace Tachyon {
     awg_server_address?: string;
     interface_name?: string;
     tor_socks_port?: string;
+    server?: string;
     source_refs?: string | string[];
     group_refs?: string | string[];
     balancer_type?: 'urltest' | 'priority' | string;

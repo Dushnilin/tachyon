@@ -1559,6 +1559,7 @@ export function openConnectionWizardModal(
 
   // Tor & JSON
   let torSocksPort = '9050';
+  let torSocksHost = '';
   let outboundJsonText = '';
 
   let targetMode: 'existing' | 'new' | 'pool_only' = 'existing';
@@ -4993,6 +4994,27 @@ export function openConnectionWizardModal(
               'label',
               { class: 'tachyon-wizard__label' },
               tr(
+                'Адрес SOCKS5-сервера Tor (пусто — 127.0.0.1)',
+                'Tor SOCKS5 Server Host (empty = 127.0.0.1)',
+              ),
+            ),
+            E('input', {
+              type: 'text',
+              class: 'cbi-input-text tachyon-wizard__input',
+              placeholder: '127.0.0.1',
+              value: torSocksHost,
+              input: (ev: Event) => {
+                torSocksHost = (ev.target as HTMLInputElement).value;
+              },
+            } as any),
+          ]),
+        );
+        formFields.push(
+          E('div', { class: 'tachyon-wizard__field' }, [
+            E(
+              'label',
+              { class: 'tachyon-wizard__label' },
+              tr(
                 'Локальный SOCKS5-порт демона Tor (127.0.0.1)',
                 'Local Tor Daemon SOCKS5 Port (127.0.0.1)',
               ),
@@ -7216,6 +7238,11 @@ export function openConnectionWizardModal(
           'tor_socks_port',
           torSocksPort.trim() || '9050',
         );
+        if (torSocksHost.trim()) {
+          uciObj.set(TACHYON_UCI_PACKAGE, srcId, 'server', torSocksHost.trim());
+        } else if (typeof uciObj.unset === 'function') {
+          uciObj.unset(TACHYON_UCI_PACKAGE, srcId, 'server');
+        }
       } else if (customProto === 'outbound_json') {
         if (outboundJsonText.trim()) {
           uciObj.set(TACHYON_UCI_PACKAGE, srcId, 'outbound_jsons', [

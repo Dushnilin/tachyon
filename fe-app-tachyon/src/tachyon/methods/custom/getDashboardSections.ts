@@ -793,8 +793,9 @@ function hydrateConfigSections(configSections: Tachyon.ConfigSection[]) {
         }
       } else if (stype === 'tor') {
         const port = (src.tor_socks_port || '9050').trim() || '9050';
+        const thost = (src.server || '').trim() || '127.0.0.1';
         const tname = (src.name || 'Tor').trim() || 'Tor';
-        pushSourceLink(src, `socks5://127.0.0.1:${port}#${tname}`);
+        pushSourceLink(src, `socks5://${thost}:${port}#${tname}`);
       } else if (stype === 'interface') {
         const iname = (src.interface_name || src.interface || '').trim();
         if (iname) extraInterfaces.push(iname);

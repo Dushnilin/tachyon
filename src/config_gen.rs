@@ -34596,6 +34596,21 @@ proxies:
         };
         let outs_cust = build_source_outbounds(&tor_custom);
         assert_eq!(outs_cust[0].1["server_port"], 9150);
+
+        // issue #577: a Tor daemon on another host must dial that host,
+        // not the hardcoded localhost fallback.
+        let tor_remote = OutboundSource {
+            id: "src_tor3".to_string(),
+            enabled: true,
+            name: "Remote Tor".to_string(),
+            source_type: "tor".to_string(),
+            server: "192.168.10.1".to_string(),
+            tor_socks_port: 9050,
+            ..Default::default()
+        };
+        let outs_remote = build_source_outbounds(&tor_remote);
+        assert_eq!(outs_remote[0].1["server"], "192.168.10.1");
+        assert_eq!(outs_remote[0].1["server_port"], 9050);
     }
 
     #[test]
