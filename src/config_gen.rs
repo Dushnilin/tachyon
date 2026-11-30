@@ -23664,6 +23664,7 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             let secret = if raw_secret.is_empty() {
                 "daa0dc1ef3940ec586aa54e73b045fd1".to_string()
             } else if raw_secret.len() >= 34
+                && raw_secret.is_ascii()
                 && (raw_secret.starts_with("ee") || raw_secret.starts_with("dd"))
             {
                 raw_secret[2..34].to_string()
@@ -23699,6 +23700,34 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             vec![obj]
         }
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod bug002_config_gen_tests {
+    use super::*;
+
+    #[test]
+    fn test_mtproto_inbound_multibyte_secret_no_panic() {
+        let mut store = RouterStoreData::factory_defaults();
+        let bad_secret = format!("ee{}ю", "a".repeat(31));
+        store.servers.push(crate::store::InboundServer {
+            id: "srv_mtp_utf8".to_string(),
+            enabled: true,
+            label: "MTP UTF8".to_string(),
+            protocol: "mtproto".to_string(),
+            listen: "0.0.0.0".to_string(),
+            listen_port: 8443,
+            mtproto_secret: bad_secret.clone(),
+            ..Default::default()
+        });
+        let cfg = compile_core_config(&store).expect("compile mtproto with multibyte secret");
+        let inbounds = cfg["inbounds"].as_array().expect("inbounds array");
+        let mtp = inbounds
+            .iter()
+            .find(|i| i["type"] == "mtproto")
+            .expect("mtproto inbound");
+        assert_eq!(mtp["users"][0]["secret"], bad_secret);
     }
 }
 

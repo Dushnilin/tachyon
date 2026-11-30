@@ -189,8 +189,22 @@ pub fn is_valid_commit_sha(raw: &str) -> bool {
 
 fn short_sha(sha: &str) -> &str {
     let trimmed = sha.trim();
-    let n = trimmed.len().min(8);
-    &trimmed[..n]
+    trimmed
+        .char_indices()
+        .nth(8)
+        .map_or(trimmed, |(idx, _)| &trimmed[..idx])
+}
+
+#[cfg(test)]
+mod bug002_updater_tests {
+    use super::short_sha;
+
+    #[test]
+    fn test_short_sha_multibyte_utf8_no_panic() {
+        assert_eq!(short_sha("aaaaaaaю"), "aaaaaaaю");
+        assert_eq!(short_sha("ю".repeat(10).as_str()), "ю".repeat(8));
+        assert_eq!(short_sha("abcdef0123456789"), "abcdef01");
+    }
 }
 
 fn attach_build_metadata(

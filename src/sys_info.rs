@@ -927,7 +927,7 @@ pub fn discover_lan_devices() -> Vec<LanDevice> {
 /// Fast offline OUI vendor lookup for common LAN devices.
 pub fn lookup_mac_vendor(mac: &str) -> String {
     let up = mac.trim().to_ascii_uppercase();
-    if up.len() < 8 {
+    if up.len() < 8 || !up.is_ascii() {
         return String::new();
     }
     let prefix = &up[..8];
@@ -1461,5 +1461,12 @@ config host
         assert_eq!(by_ip.get("192.168.3.10").unwrap().hostname, "haos");
         assert_eq!(by_ip.get("192.168.3.44").unwrap().hostname, "hermes");
         assert_eq!(by_ip.get("192.168.3.99").unwrap().hostname, "nas-local");
+    }
+
+    #[test]
+    fn test_lookup_mac_vendor_multibyte_utf8_no_panic() {
+        assert_eq!(lookup_mac_vendor("д& }.bр"), "");
+        assert_eq!(lookup_mac_vendor("яяяяя"), "");
+        assert_eq!(lookup_mac_vendor("bc:d0:74:11:22:33"), "Apple");
     }
 }
