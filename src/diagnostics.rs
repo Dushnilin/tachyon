@@ -4326,7 +4326,10 @@ pub fn normalize_route_target(raw: &str, default_port: u16) -> (String, u16) {
         "socks5://",
         "socks://",
     ] {
-        if s.len() >= scheme.len() && s[..scheme.len()].eq_ignore_ascii_case(scheme) {
+        if s.as_bytes()
+            .get(..scheme.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme.as_bytes()))
+        {
             s = &s[scheme.len()..];
             break;
         }
@@ -11023,5 +11026,18 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert!(diag.get("nodes_status").is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_normalize_route_target_multibyte_utf8_no_panic() {
+        assert_eq!(
+            normalize_route_target("0.рф", 443),
+            ("0.рф".to_string(), 443)
+        );
+        assert_eq!(normalize_route_target("яюэ", 443), ("яюэ".to_string(), 443));
+        assert_eq!(
+            normalize_route_target("https://0.рф/путь", 443),
+            ("0.рф".to_string(), 443)
+        );
     }
 }
