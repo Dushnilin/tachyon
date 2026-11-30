@@ -121,6 +121,7 @@ import {
   getConfiguredServerInbounds,
   hasEnabledNativeTailscaleServer,
   renderInboundServersDashboardWidget,
+  stopServerTabLifecycle,
 } from './inboundServers';
 
 const COLLAPSED_SOURCE_GROUPS_KEY = 'tachyon_collapsed_source_groups_v1';
@@ -4374,17 +4375,19 @@ export function updateLatencyProgressInline(
 // Renderer
 
 let sectionsRenderFrame: number | null = null;
+let sectionsRenderTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleSectionsWidgetRender() {
-  if (sectionsRenderFrame !== null) return;
-  const schedule = isUserActivelyScrolling()
-    ? (cb: () => void) => setTimeout(cb, 250)
-    : typeof requestAnimationFrame !== 'undefined'
-      ? requestAnimationFrame
-      : (cb: () => void) => setTimeout(cb, 16);
-  sectionsRenderFrame = schedule(() => {
+  if (sectionsRenderFrame !== null || sectionsRenderTimer !== null) return;
+  const run = () => {
     sectionsRenderFrame = null;
+    sectionsRenderTimer = null;
     void renderSectionsWidget();
-  }) as unknown as number;
+  };
+  if (isUserActivelyScrolling() || typeof requestAnimationFrame === 'undefined') {
+    sectionsRenderTimer = setTimeout(run, isUserActivelyScrolling() ? 250 : 16);
+    return;
+  }
+  sectionsRenderFrame = requestAnimationFrame(run);
 }
 
 function getSectionsWithCustomLatencies(): Tachyon.OutboundGroup[] {
@@ -5556,17 +5559,19 @@ function attachConnectionsWidgetHoverListeners(container: HTMLElement) {
   });
 }
 
+let connectionsRenderTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleConnectionsWidgetRender() {
-  if (connectionsRenderFrame !== null) return;
-  const schedule = isUserActivelyScrolling()
-    ? (cb: () => void) => setTimeout(cb, 250)
-    : typeof requestAnimationFrame !== 'undefined'
-      ? requestAnimationFrame
-      : (cb: () => void) => setTimeout(cb, 16);
-  connectionsRenderFrame = schedule(() => {
+  if (connectionsRenderFrame !== null || connectionsRenderTimer !== null) return;
+  const run = () => {
     connectionsRenderFrame = null;
+    connectionsRenderTimer = null;
     renderConnectionsWidget();
-  }) as unknown as number;
+  };
+  if (isUserActivelyScrolling() || typeof requestAnimationFrame === 'undefined') {
+    connectionsRenderTimer = setTimeout(run, isUserActivelyScrolling() ? 250 : 16);
+    return;
+  }
+  connectionsRenderFrame = requestAnimationFrame(run);
 }
 
 function renderConnectionsWidget() {
@@ -6993,226 +6998,219 @@ export async function renderSystemServicesWidget() {
         stripContainer.removeAttribute('data-strip-sig');
         stripContainer.replaceChildren();
       }
-    } else if (srvViewMode === 'cards') {
-      const servicesCards = E(
-        'div',
-        {
-          class:
-            'tachyon_dashboard-page__widgets-section__item tachyon-router-services-cards-wrap',
-          'data-services-view': 'cards',
-        },
-        [
-          E('div', { class: 'tachyon-router-services-cards-head' }, [
-            E(
-              'span',
-              { class: 'tachyon-router-services-bar__title' },
-              tr('Службы роутера', 'Router Services'),
-            ),
-          ]),
-          E(
-            'div',
-            { class: 'tachyon-router-services-cards-grid' },
-            srvItems.map((item) => {
-              const rowAttrs: Record<string, unknown> = {
-                class:
-                  `tachyon-router-service-card ${item?.attributes?.class || ''}`.trim(),
-              };
-              if (item?.attributes?.title) {
-                rowAttrs.title = item.attributes.title;
-              }
-              return E('div', rowAttrs, [
-                E(
-                  'div',
-                  { class: 'tachyon-router-service-card__top' },
-                  item.key || '',
-                ),
-                E(
-                  'div',
-                  { class: 'tachyon-router-service-card__bottom' },
-                  item.value,
-                ),
-              ]);
-            }),
-          ),
-        ],
-      );
-      const nextStripSig = `cards|${servicesCards.innerHTML}`;
-      if (
-        stripContainer.childElementCount === 0 ||
-        stripContainer.getAttribute('data-strip-sig') !== nextStripSig
-      ) {
-        stripContainer.setAttribute('data-strip-sig', nextStripSig);
-        preserveScrollForPage(() => {
-          stripContainer.replaceChildren(servicesCards);
-        }, stripContainer);
-      }
-    } else if (srvViewMode === 'resource_bars') {
-      const servicesBars = E(
-        'div',
-        {
-          class:
-            'tachyon_dashboard-page__widgets-section__item tachyon-router-services-cards-wrap tachyon-router-services-resource-wrap',
-          'data-services-view': 'resource_bars',
-        },
-        [
-          E('div', { class: 'tachyon-router-services-cards-head' }, [
-            E(
-              'span',
-              { class: 'tachyon-router-services-bar__title' },
-              tr(
-                'Ресурсы служб роутера (RAM)',
-                'Router Services Resources (RAM)',
-              ),
-            ),
-          ]),
-          E(
-            'div',
-            { class: 'tachyon-router-services-resource-grid' },
-            srvItems.map((item, idx) => {
-              const titleStr = String(item?.attributes?.title || '');
-              const mbMatch = titleStr.match(/(\d+(?:\.\d+)?)\s*(?:MB|МБ)/i);
-              const mbVal = mbMatch ? parseFloat(mbMatch[1]) : 12 + idx * 8;
-              const pct = Math.min(
-                100,
-                Math.max(8, Math.round((mbVal / 128) * 100)),
-              );
-              const rowAttrs: Record<string, unknown> = {
-                class:
-                  `tachyon-router-service-res-card ${item?.attributes?.class || ''}`.trim(),
-              };
-              if (item?.attributes?.title) {
-                rowAttrs.title = item.attributes.title;
-              }
-              return E('div', rowAttrs, [
-                E('div', { class: 'tachyon-router-service-res-card__top' }, [
-                  E(
-                    'div',
-                    { class: 'tachyon-router-service-card__top' },
-                    item.key || '',
-                  ),
-                  E(
-                    'div',
-                    { class: 'tachyon-router-service-card__bottom' },
-                    item.value,
-                  ),
-                ]),
-                E('div', { class: 'tachyon-router-service-res-card__bar' }, [
-                  E('div', {
-                    class: 'tachyon-router-service-res-card__bar-fill',
-                    style: `width: ${pct}%;`,
-                  }),
-                ]),
-              ]);
-            }),
-          ),
-        ],
-      );
-      const nextStripSig = `resource_bars|${servicesBars.innerHTML}`;
-      if (
-        stripContainer.childElementCount === 0 ||
-        stripContainer.getAttribute('data-strip-sig') !== nextStripSig
-      ) {
-        stripContainer.setAttribute('data-strip-sig', nextStripSig);
-        preserveScrollForPage(() => {
-          stripContainer.replaceChildren(servicesBars);
-        }, stripContainer);
-      }
-    } else if (srvViewMode === 'minimal') {
-      const servicesMinimal = E(
-        'div',
-        {
-          class:
-            'tachyon_dashboard-page__widgets-section__item tachyon-router-services-bar tachyon-router-services-bar--minimal',
-          'data-services-view': 'minimal',
-        },
-        [
-          E(
-            'span',
-            { class: 'tachyon-router-services-bar__title' },
-            tr('Службы', 'Services'),
-          ),
-          E(
-            'div',
-            { class: 'tachyon-router-services-bar__list' },
-            srvItems.map((item) => {
-              const rowAttrs: Record<string, unknown> = {
-                class:
-                  `tachyon-router-services-bar__item tachyon-router-services-bar__item--minimal ${item?.attributes?.class || ''}`.trim(),
-              };
-              if (item?.attributes?.title) {
-                rowAttrs.title = item.attributes.title;
-              }
-              return E('div', rowAttrs, [
-                E(
-                  'span',
-                  { class: 'tachyon-router-services-bar__item-key' },
-                  item.key || '',
-                ),
-              ]);
-            }),
-          ),
-        ],
-      );
-      const nextStripSig = `minimal|${servicesMinimal.innerHTML}`;
-      if (
-        stripContainer.childElementCount === 0 ||
-        stripContainer.getAttribute('data-strip-sig') !== nextStripSig
-      ) {
-        stripContainer.setAttribute('data-strip-sig', nextStripSig);
-        preserveScrollForPage(() => {
-          stripContainer.replaceChildren(servicesMinimal);
-        }, stripContainer);
-      }
     } else {
-      const servicesBar = E(
-        'div',
-        {
-          class:
-            'tachyon_dashboard-page__widgets-section__item tachyon-router-services-bar',
-          'data-services-view': 'strip',
-        },
-        [
-          E(
-            'span',
-            { class: 'tachyon-router-services-bar__title' },
-            tr('Службы роутера', 'Router Services'),
-          ),
-          E(
-            'div',
-            { class: 'tachyon-router-services-bar__list' },
-            srvItems.map((item) => {
-              const rowAttrs: Record<string, unknown> = {
-                class:
-                  `tachyon-router-services-bar__item ${item?.attributes?.class || ''}`.trim(),
-              };
-              if (item?.attributes?.title) {
-                rowAttrs.title = item.attributes.title;
-              }
-              return E('div', rowAttrs, [
-                E(
-                  'span',
-                  { class: 'tachyon-router-services-bar__item-key' },
-                  item.key || '',
-                ),
-                E(
-                  'span',
-                  { class: 'tachyon-router-services-bar__item-val' },
-                  item.value,
-                ),
-              ]);
-            }),
-          ),
-        ],
-      );
+      const nextStripSig = [
+        srvViewMode,
+        srvData?.tachyonRunning,
+        srvData?.tachyonPid ?? '',
+        srvData?.tachyonMemoryMb ?? '',
+        srvData?.tachyonUptimeSeconds ?? '',
+        srvData?.tachyonUptimePretty ?? '',
+        srvData?.tachyonCore,
+        srvData?.tachyonCorePid ?? '',
+        srvData?.tachyonCoreMemoryMb ?? '',
+        srvData?.tachyonCoreUptimeSeconds ?? '',
+        srvData?.tachyonCoreUptimePretty ?? '',
+        srvData?.dnsmasqRunning ?? '',
+        srvData?.dnsmasqPid ?? '',
+        srvData?.dnsmasqMemoryMb ?? '',
+        srvData?.dnsmasqUptimeSeconds ?? '',
+        srvData?.dnsmasqUptimePretty ?? '',
+        isEntwarePlatform(srvData?.platformInfo),
+        cpuLoadPct ?? '',
+        cpuTempC ?? '',
+      ].join('|');
 
-      const nextStripSig = `strip|${servicesBar.innerHTML}`;
       if (
         stripContainer.childElementCount === 0 ||
         stripContainer.getAttribute('data-strip-sig') !== nextStripSig
       ) {
         stripContainer.setAttribute('data-strip-sig', nextStripSig);
+        let stripNode: HTMLElement;
+        if (srvViewMode === 'cards') {
+          stripNode = E(
+            'div',
+            {
+              class:
+                'tachyon_dashboard-page__widgets-section__item tachyon-router-services-cards-wrap',
+              'data-services-view': 'cards',
+            },
+            [
+              E('div', { class: 'tachyon-router-services-cards-head' }, [
+                E(
+                  'span',
+                  { class: 'tachyon-router-services-bar__title' },
+                  tr('Службы роутера', 'Router Services'),
+                ),
+              ]),
+              E(
+                'div',
+                { class: 'tachyon-router-services-cards-grid' },
+                srvItems.map((item) => {
+                  const rowAttrs: Record<string, unknown> = {
+                    class:
+                      `tachyon-router-service-card ${item?.attributes?.class || ''}`.trim(),
+                  };
+                  if (item?.attributes?.title) {
+                    rowAttrs.title = item.attributes.title;
+                  }
+                  return E('div', rowAttrs, [
+                    E(
+                      'div',
+                      { class: 'tachyon-router-service-card__top' },
+                      item.key || '',
+                    ),
+                    E(
+                      'div',
+                      { class: 'tachyon-router-service-card__bottom' },
+                      item.value,
+                    ),
+                  ]);
+                }),
+              ),
+            ],
+          );
+        } else if (srvViewMode === 'resource_bars') {
+          stripNode = E(
+            'div',
+            {
+              class:
+                'tachyon_dashboard-page__widgets-section__item tachyon-router-services-cards-wrap tachyon-router-services-resource-wrap',
+              'data-services-view': 'resource_bars',
+            },
+            [
+              E('div', { class: 'tachyon-router-services-cards-head' }, [
+                E(
+                  'span',
+                  { class: 'tachyon-router-services-bar__title' },
+                  tr(
+                    'Ресурсы служб роутера (RAM)',
+                    'Router Services Resources (RAM)',
+                  ),
+                ),
+              ]),
+              E(
+                'div',
+                { class: 'tachyon-router-services-resource-grid' },
+                srvItems.map((item, idx) => {
+                  const titleStr = String(item?.attributes?.title || '');
+                  const mbMatch = titleStr.match(/(\d+(?:\.\d+)?)\s*(?:MB|МБ)/i);
+                  const mbVal = mbMatch ? parseFloat(mbMatch[1]) : 12 + idx * 8;
+                  const pct = Math.min(
+                    100,
+                    Math.max(8, Math.round((mbVal / 128) * 100)),
+                  );
+                  const rowAttrs: Record<string, unknown> = {
+                    class:
+                      `tachyon-router-service-res-card ${item?.attributes?.class || ''}`.trim(),
+                  };
+                  if (item?.attributes?.title) {
+                    rowAttrs.title = item.attributes.title;
+                  }
+                  return E('div', rowAttrs, [
+                    E('div', { class: 'tachyon-router-service-res-card__top' }, [
+                      E(
+                        'div',
+                        { class: 'tachyon-router-service-card__top' },
+                        item.key || '',
+                      ),
+                      E(
+                        'div',
+                        { class: 'tachyon-router-service-card__bottom' },
+                        item.value,
+                      ),
+                    ]),
+                    E('div', { class: 'tachyon-router-service-res-card__bar' }, [
+                      E('div', {
+                        class: 'tachyon-router-service-res-card__bar-fill',
+                        style: `width: ${pct}%;`,
+                      }),
+                    ]),
+                  ]);
+                }),
+              ),
+            ],
+          );
+        } else if (srvViewMode === 'minimal') {
+          stripNode = E(
+            'div',
+            {
+              class:
+                'tachyon_dashboard-page__widgets-section__item tachyon-router-services-bar tachyon-router-services-bar--minimal',
+              'data-services-view': 'minimal',
+            },
+            [
+              E(
+                'span',
+                { class: 'tachyon-router-services-bar__title' },
+                tr('Службы', 'Services'),
+              ),
+              E(
+                'div',
+                { class: 'tachyon-router-services-bar__list' },
+                srvItems.map((item) => {
+                  const rowAttrs: Record<string, unknown> = {
+                    class:
+                      `tachyon-router-services-bar__item tachyon-router-services-bar__item--minimal ${item?.attributes?.class || ''}`.trim(),
+                  };
+                  if (item?.attributes?.title) {
+                    rowAttrs.title = item.attributes.title;
+                  }
+                  return E('div', rowAttrs, [
+                    E(
+                      'span',
+                      { class: 'tachyon-router-services-bar__item-key' },
+                      item.key || '',
+                    ),
+                  ]);
+                }),
+              ),
+            ],
+          );
+        } else {
+          stripNode = E(
+            'div',
+            {
+              class:
+                'tachyon_dashboard-page__widgets-section__item tachyon-router-services-bar',
+              'data-services-view': 'strip',
+            },
+            [
+              E(
+                'span',
+                { class: 'tachyon-router-services-bar__title' },
+                tr('Службы роутера', 'Router Services'),
+              ),
+              E(
+                'div',
+                { class: 'tachyon-router-services-bar__list' },
+                srvItems.map((item) => {
+                  const rowAttrs: Record<string, unknown> = {
+                    class:
+                      `tachyon-router-services-bar__item ${item?.attributes?.class || ''}`.trim(),
+                  };
+                  if (item?.attributes?.title) {
+                    rowAttrs.title = item.attributes.title;
+                  }
+                  return E('div', rowAttrs, [
+                    E(
+                      'span',
+                      { class: 'tachyon-router-services-bar__item-key' },
+                      item.key || '',
+                    ),
+                    E(
+                      'span',
+                      { class: 'tachyon-router-services-bar__item-val' },
+                      item.value,
+                    ),
+                  ]);
+                }),
+              ),
+            ],
+          );
+        }
         preserveScrollForPage(() => {
-          stripContainer.replaceChildren(servicesBar);
+          stripContainer.replaceChildren(stripNode);
         }, stripContainer);
       }
     }
@@ -7245,35 +7243,49 @@ export async function renderSystemServicesWidget() {
 }
 
 let sectionWidgetsRenderFrame: number | null = null;
+let sectionWidgetsRenderTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleSectionDashboardWidgetsRender() {
-  if (sectionWidgetsRenderFrame !== null) return;
-  const schedule = isUserActivelyScrolling()
-    ? (cb: () => void) => setTimeout(cb, 250)
-    : typeof requestAnimationFrame !== 'undefined'
-      ? requestAnimationFrame
-      : (cb: () => void) => setTimeout(cb, 16);
-  sectionWidgetsRenderFrame = schedule(() => {
+  if (sectionWidgetsRenderFrame !== null || sectionWidgetsRenderTimer !== null) {
+    return;
+  }
+  const run = () => {
     sectionWidgetsRenderFrame = null;
+    sectionWidgetsRenderTimer = null;
     void renderSectionDashboardWidgets();
     renderInboundServersDashboardWidget({
       rawConnections: lastRawConnections,
       hostnames: cachedHostnames,
     });
-  }) as unknown as number;
+  };
+  if (isUserActivelyScrolling() || typeof requestAnimationFrame === 'undefined') {
+    sectionWidgetsRenderTimer = setTimeout(
+      run,
+      isUserActivelyScrolling() ? 250 : 16,
+    );
+    return;
+  }
+  sectionWidgetsRenderFrame = requestAnimationFrame(run);
 }
 
 let systemServicesRenderFrame: number | null = null;
+let systemServicesRenderTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleSystemServicesWidgetRender() {
-  if (systemServicesRenderFrame !== null) return;
-  const schedule = isUserActivelyScrolling()
-    ? (cb: () => void) => setTimeout(cb, 250)
-    : typeof requestAnimationFrame !== 'undefined'
-      ? requestAnimationFrame
-      : (cb: () => void) => setTimeout(cb, 16);
-  systemServicesRenderFrame = schedule(() => {
+  if (systemServicesRenderFrame !== null || systemServicesRenderTimer !== null) {
+    return;
+  }
+  const run = () => {
     systemServicesRenderFrame = null;
+    systemServicesRenderTimer = null;
     void renderSystemServicesWidget();
-  }) as unknown as number;
+  };
+  if (isUserActivelyScrolling() || typeof requestAnimationFrame === 'undefined') {
+    systemServicesRenderTimer = setTimeout(
+      run,
+      isUserActivelyScrolling() ? 250 : 16,
+    );
+    return;
+  }
+  systemServicesRenderFrame = requestAnimationFrame(run);
 }
 
 async function renderBandwidthWidget() {
@@ -7847,26 +7859,32 @@ export function onPageUnmount() {
   if (sectionWidgetsRenderFrame !== null) {
     if (typeof cancelAnimationFrame !== 'undefined') {
       cancelAnimationFrame(sectionWidgetsRenderFrame);
-    } else {
-      clearTimeout(sectionWidgetsRenderFrame);
     }
     sectionWidgetsRenderFrame = null;
+  }
+  if (sectionWidgetsRenderTimer !== null) {
+    clearTimeout(sectionWidgetsRenderTimer);
+    sectionWidgetsRenderTimer = null;
   }
   if (systemServicesRenderFrame !== null) {
     if (typeof cancelAnimationFrame !== 'undefined') {
       cancelAnimationFrame(systemServicesRenderFrame);
-    } else {
-      clearTimeout(systemServicesRenderFrame);
     }
     systemServicesRenderFrame = null;
+  }
+  if (systemServicesRenderTimer !== null) {
+    clearTimeout(systemServicesRenderTimer);
+    systemServicesRenderTimer = null;
   }
   if (connectionsRenderFrame !== null) {
     if (typeof cancelAnimationFrame !== 'undefined') {
       cancelAnimationFrame(connectionsRenderFrame);
-    } else {
-      clearTimeout(connectionsRenderFrame);
     }
     connectionsRenderFrame = null;
+  }
+  if (connectionsRenderTimer !== null) {
+    clearTimeout(connectionsRenderTimer);
+    connectionsRenderTimer = null;
   }
   if (connectionsHoverDeferredTimer !== null) {
     clearTimeout(connectionsHoverDeferredTimer);
@@ -7876,16 +7894,19 @@ export function onPageUnmount() {
   if (sectionsRenderFrame !== null) {
     if (typeof cancelAnimationFrame !== 'undefined') {
       cancelAnimationFrame(sectionsRenderFrame);
-    } else {
-      clearTimeout(sectionsRenderFrame);
     }
     sectionsRenderFrame = null;
+  }
+  if (sectionsRenderTimer !== null) {
+    clearTimeout(sectionsRenderTimer);
+    sectionsRenderTimer = null;
   }
 
   if (layoutChangesUnsubscribe) {
     layoutChangesUnsubscribe();
     layoutChangesUnsubscribe = null;
   }
+  stopServerTabLifecycle();
   stopDashboardDataUpdates();
   stopActionStateWatcher();
   sectionsRefreshQueued = false;

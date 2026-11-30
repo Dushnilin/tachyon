@@ -2307,7 +2307,10 @@ async function readDashboardSectionCache(
 // One flat map { section: reason } from the runtime's quarantine record.
 export async function readSectionErrors(): Promise<Record<string, string>> {
   try {
-    const raw = await fs.read(SECTION_ERRORS_FILE).catch(async () => {
+    const raw = await fs.read(SECTION_ERRORS_FILE).catch(async (err: unknown) => {
+      if (isFsNotFoundError(err)) {
+        return '';
+      }
       const directFs = fs as unknown as {
         read_direct?: (p: string, type?: string) => Promise<string>;
       };
@@ -2316,6 +2319,16 @@ export async function readSectionErrors(): Promise<Record<string, string>> {
       }
       return '';
     });
+    if (!raw) {
+      if (typeof window !== 'undefined') {
+        (
+          window as unknown as {
+            __tachyonSectionErrors?: Record<string, string>;
+          }
+        ).__tachyonSectionErrors = {};
+      }
+      return {};
+    }
     const parsed = JSON.parse(raw) as unknown;
 
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -3224,6 +3237,9 @@ function buildProxyGroupOutbounds(
       ? groupCodes[0]
       : undefined);
 
+  const sectionSubUrls = getListValues(section.subscription_urls);
+  const sectionSubSettings = itemSettingsMap(section.subscription_url_settings);
+
   const outbounds = uniqueCodes(groupCodes).flatMap((code) => {
     if (hiddenOutboundTags[code]) {
       return [];
@@ -3394,10 +3410,8 @@ function buildProxyGroupOutbounds(
       sourceGroup !== 'manual' &&
       !sourceGroup.startsWith('sub:')
     ) {
-      const subUrls = getListValues(section.subscription_urls);
-      const subSettings = itemSettingsMap(section.subscription_url_settings);
-      const matchedSubIdx = subUrls.findIndex((u) => {
-        const sid = subSettings[u]?.source_id;
+      const matchedSubIdx = sectionSubUrls.findIndex((u) => {
+        const sid = sectionSubSettings[u]?.source_id;
         return sid && (sid === sourceGroup || sid === sourceId);
       });
       if (matchedSubIdx >= 0) {
@@ -3409,24 +3423,17 @@ function buildProxyGroupOutbounds(
       if (findManualLink(manualLinkByCode, code)) {
         sourceGroup = 'manual';
       } else {
-        const subUrls = getListValues(section.subscription_urls);
-        if (sourceId && subUrls.length > 0) {
-          const subSettings = itemSettingsMap(
-            section.subscription_url_settings,
-          );
-          const matchedBySid = subUrls.findIndex(
-            (u) => subSettings[u]?.source_id === sourceId,
+        if (sourceId && sectionSubUrls.length > 0) {
+          const matchedBySid = sectionSubUrls.findIndex(
+            (u) => sectionSubSettings[u]?.source_id === sourceId,
           );
           if (matchedBySid >= 0) {
             sourceGroup = `sub:${matchedBySid + 1}`;
           }
         }
-        if (!sourceGroup && prefix && subUrls.length > 0) {
-          const subSettings = itemSettingsMap(
-            section.subscription_url_settings,
-          );
-          const matchedIdx = subUrls.findIndex((u) => {
-            const st = subSettings[u];
+        if (!sourceGroup && prefix && sectionSubUrls.length > 0) {
+          const matchedIdx = sectionSubUrls.findIndex((u) => {
+            const st = sectionSubSettings[u];
             return (
               st?.prefix_nodes === '1' &&
               typeof st.node_prefix === 'string' &&
@@ -3437,7 +3444,7 @@ function buildProxyGroupOutbounds(
             sourceGroup = `sub:${matchedIdx + 1}`;
           }
         }
-        if (!sourceGroup && subUrls.length === 1) {
+        if (!sourceGroup && sectionSubUrls.length === 1) {
           sourceGroup = 'sub:1';
         }
       }
@@ -3456,12 +3463,9 @@ function buildProxyGroupOutbounds(
       }
       if (sourceGroup && sourceGroup.startsWith('sub:')) {
         const subIdx = Number.parseInt(sourceGroup.slice(4), 10);
-        const subUrls = getListValues(section.subscription_urls);
-        const subUrl = subIdx >= 1 ? subUrls[subIdx - 1] : undefined;
+        const subUrl = subIdx >= 1 ? sectionSubUrls[subIdx - 1] : undefined;
         if (subUrl) {
-          const subSt = itemSettingsMap(section.subscription_url_settings)[
-            subUrl
-          ];
+          const subSt = sectionSubSettings[subUrl];
           if (
             !sourceId &&
             typeof subSt?.source_id === 'string' &&

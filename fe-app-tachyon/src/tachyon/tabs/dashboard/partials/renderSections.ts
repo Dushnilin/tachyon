@@ -135,82 +135,113 @@ function matchesSingleOutboundRuleKey(
   return k === disp || k === dispWithFlag;
 }
 
-function matchesServerRuleKey(
-  ruleKey: string,
-  outbound: Tachyon.Outbound,
-  section?: Tachyon.OutboundGroup,
-): boolean {
-  const k = ruleKey.trim().toLowerCase();
-  if (!k) return false;
-  const code = String(outbound.code || '')
-    .trim()
-    .toLowerCase();
-  if (k === code) return true;
+interface SectionPinnedRuleIndex {
+  rulesSig: string;
+  hasLeaves: boolean;
+  domainsByCode: Map<string, string[]>;
+}
 
+const sectionPinnedRuleIndexCache = new WeakMap<
+  Tachyon.OutboundGroup,
+  SectionPinnedRuleIndex
+>();
+
+function appendUniqueDomains(target: string[], domPart: string) {
+  for (const token of domPart.split(/[\s,;]+/)) {
+    const t = token.trim();
+    if (t && !target.includes(t)) {
+      target.push(t);
+    }
+  }
+}
+
+export function buildSectionPinnedRuleIndex(
+  entries: string[],
+  section: Tachyon.OutboundGroup,
+): SectionPinnedRuleIndex {
   const leaves = collectSectionLeafOutbounds(section);
-  if (leaves.length > 0) {
-    const exactCodeMatch = leaves.find(
-      (leaf) =>
-        String(leaf.code || '')
-          .trim()
-          .toLowerCase() === k,
-    );
-    if (exactCodeMatch) {
-      return (
-        String(exactCodeMatch.code || '')
-          .trim()
-          .toLowerCase() === code
-      );
-    }
-
-    const prefixedMatch = leaves.find((leaf) => {
-      const pfx = String(leaf.prefix || '')
-        .trim()
-        .toLowerCase();
-      if (!pfx) return false;
-      const disp = String(leaf.displayName || '')
-        .trim()
-        .toLowerCase();
-      const dispWithFlag = ensureOutboundDisplayFlag(leaf).trim().toLowerCase();
-      return (
-        k === `${pfx}: ${disp}` ||
-        k === `${pfx} ${disp}` ||
-        k === `[${pfx}] ${disp}` ||
-        k === `${pfx}: ${dispWithFlag}` ||
-        k === `${pfx} ${dispWithFlag}` ||
-        k === `[${pfx}] ${dispWithFlag}`
-      );
-    });
-    if (prefixedMatch) {
-      return (
-        String(prefixedMatch.code || '')
-          .trim()
-          .toLowerCase() === code
-      );
-    }
-
-    if (k.includes(': ') || k.startsWith('[')) {
-      return false;
-    }
-
-    const firstDispMatch = leaves.find((leaf) => {
-      const disp = String(leaf.displayName || '')
-        .trim()
-        .toLowerCase();
-      const dispWithFlag = ensureOutboundDisplayFlag(leaf).trim().toLowerCase();
-      return k === disp || k === dispWithFlag;
-    });
-    if (firstDispMatch) {
-      return (
-        String(firstDispMatch.code || '')
-          .trim()
-          .toLowerCase() === code
-      );
-    }
-    return false;
+  const domainsByCode = new Map<string, string[]>();
+  const rulesSig = entries.join('\n');
+  if (leaves.length === 0 || entries.length === 0) {
+    return { rulesSig, hasLeaves: leaves.length > 0, domainsByCode };
   }
 
-  return matchesSingleOutboundRuleKey(k, outbound);
+  const exactCodes = new Set<string>();
+  const byPrefixedKey = new Map<string, string>();
+  const byDisplayKey = new Map<string, string>();
+
+  for (const rootOb of section.outbounds || []) {
+    const rootCode = String(rootOb.code || '')
+      .trim()
+      .toLowerCase();
+    if (rootCode) {
+      exactCodes.add(rootCode);
+    }
+  }
+
+  for (const leaf of leaves) {
+    const leafCode = String(leaf.code || '')
+      .trim()
+      .toLowerCase();
+    if (!leafCode) continue;
+    exactCodes.add(leafCode);
+
+    const disp = String(leaf.displayName || '')
+      .trim()
+      .toLowerCase();
+    const dispWithFlag = ensureOutboundDisplayFlag(leaf).trim().toLowerCase();
+    const pfx = String(leaf.prefix || '')
+      .trim()
+      .toLowerCase();
+    if (pfx) {
+      const prefixedVariants = [
+        `${pfx}: ${disp}`,
+        `${pfx} ${disp}`,
+        `[${pfx}] ${disp}`,
+        `${pfx}: ${dispWithFlag}`,
+        `${pfx} ${dispWithFlag}`,
+        `[${pfx}] ${dispWithFlag}`,
+      ];
+      for (const variant of prefixedVariants) {
+        if (!byPrefixedKey.has(variant)) {
+          byPrefixedKey.set(variant, leafCode);
+        }
+      }
+    }
+    if (disp && !byDisplayKey.has(disp)) {
+      byDisplayKey.set(disp, leafCode);
+    }
+    if (dispWithFlag && !byDisplayKey.has(dispWithFlag)) {
+      byDisplayKey.set(dispWithFlag, leafCode);
+    }
+  }
+
+  for (const entry of entries) {
+    const eqIdx = entry.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const k = entry.slice(0, eqIdx).trim().toLowerCase();
+    const domPart = entry.slice(eqIdx + 1).trim();
+    if (!k || !domPart) continue;
+
+    let targetCode: string | undefined;
+    if (exactCodes.has(k)) {
+      targetCode = k;
+    } else if (byPrefixedKey.has(k)) {
+      targetCode = byPrefixedKey.get(k);
+    } else if (!k.includes(': ') && !k.startsWith('[')) {
+      targetCode = byDisplayKey.get(k);
+    }
+    if (!targetCode) continue;
+
+    let list = domainsByCode.get(targetCode);
+    if (!list) {
+      list = [];
+      domainsByCode.set(targetCode, list);
+    }
+    appendUniqueDomains(list, domPart);
+  }
+
+  return { rulesSig, hasLeaves: true, domainsByCode };
 }
 
 function getPinnedDomainsForOutbound(
@@ -219,19 +250,32 @@ function getPinnedDomainsForOutbound(
   section?: Tachyon.OutboundGroup,
 ): string[] {
   const entries = getSectionServerDomainRulesRaw(sectionName);
+  if (entries.length === 0) return [];
+
+  if (section) {
+    const rulesSig = entries.join('\n');
+    let cached = sectionPinnedRuleIndexCache.get(section);
+    if (!cached || cached.rulesSig !== rulesSig) {
+      cached = buildSectionPinnedRuleIndex(entries, section);
+      sectionPinnedRuleIndexCache.set(section, cached);
+    }
+    if (cached.hasLeaves) {
+      const code = String(outbound.code || '')
+        .trim()
+        .toLowerCase();
+      return [...(cached.domainsByCode.get(code) || [])];
+    }
+  }
+
   const domains: string[] = [];
   for (const entry of entries) {
     const eqIdx = entry.indexOf('=');
     if (eqIdx <= 0) continue;
     const srvKey = entry.slice(0, eqIdx).trim();
     const domPart = entry.slice(eqIdx + 1).trim();
-    if (!matchesServerRuleKey(srvKey, outbound, section)) continue;
-    for (const token of domPart.split(/[\s,;]+/)) {
-      const t = token.trim();
-      if (t && !domains.includes(t)) {
-        domains.push(t);
-      }
-    }
+    const k = srvKey.toLowerCase();
+    if (!k || !matchesSingleOutboundRuleKey(k, outbound)) continue;
+    appendUniqueDomains(domains, domPart);
   }
   return domains;
 }
