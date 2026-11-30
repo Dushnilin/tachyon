@@ -1844,14 +1844,54 @@ export function openSectionIconPickerModal(
                       );
                     }
                     if (typeof uciObj.save === 'function') {
-                      void Promise.resolve(uciObj.save()).then(() => {
-                        void fetch('/cgi-bin/luci/admin/uci/apply_unchecked', {
-                          method: 'POST',
-                        }).catch(() => {});
-                      });
+                      void Promise.resolve(uciObj.save())
+                        .then(() =>
+                          fetch('/cgi-bin/luci/admin/uci/apply_unchecked', {
+                            method: 'POST',
+                          }),
+                        )
+                        .then(async (res) => {
+                          if (!res || !res.ok) {
+                            const rawText = res
+                              ? await res.text().catch(() => '')
+                              : '';
+                            let msg = rawText;
+                            try {
+                              const parsed = rawText ? JSON.parse(rawText) : null;
+                              if (parsed && (parsed.error || parsed.message)) {
+                                msg = String(parsed.error || parsed.message);
+                              }
+                            } catch {
+                              // keep rawText
+                            }
+                            throw new Error(
+                              msg ||
+                                (res
+                                  ? `HTTP ${res.status}`
+                                  : tr('Ошибка применения', 'Apply failed')),
+                            );
+                          }
+                        })
+                        .catch((err: unknown) => {
+                          showToast(
+                            (err instanceof Error ? err.message : '') ||
+                              tr(
+                                'Не удалось применить оформление секции',
+                                'Failed to apply section appearance',
+                              ),
+                            'error',
+                          );
+                        });
                     }
-                  } catch {
-                    // ignore uci error
+                  } catch (err: unknown) {
+                    showToast(
+                      (err instanceof Error ? err.message : '') ||
+                        tr(
+                          'Не удалось сохранить оформление секции',
+                          'Failed to save section appearance',
+                        ),
+                      'error',
+                    );
                   }
                 };
                 try {

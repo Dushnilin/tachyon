@@ -22,9 +22,39 @@ export async function createBaseApiRequest<T>(
     const response = await wrappedFn();
 
     if (!response.ok) {
+      const rawBody =
+        typeof response.text === 'function'
+          ? await response.text().catch(() => '')
+          : '';
+      let parsedMsg = '';
+      if (rawBody) {
+        try {
+          const errJson = JSON.parse(rawBody) as {
+            error?: unknown;
+            message?: unknown;
+            detail?: unknown;
+          };
+          const candidate =
+            errJson?.error ?? errJson?.message ?? errJson?.detail;
+          if (typeof candidate === 'string' && candidate.trim()) {
+            parsedMsg = candidate.trim();
+          }
+        } catch {
+          parsedMsg = rawBody.trim();
+        }
+      }
       return {
         success: false as const,
-        message: `${_('HTTP error')} ${response.status}: ${response.statusText}`,
+        message:
+          parsedMsg ||
+          `${_('HTTP error')} ${response.status}: ${response.statusText}`,
+      };
+    }
+
+    if (response.status === 204) {
+      return {
+        success: true as const,
+        data: undefined as unknown as T,
       };
     }
 

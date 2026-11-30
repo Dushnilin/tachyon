@@ -1315,10 +1315,25 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
                 method: 'POST',
               },
             );
-            const applyPayload = await applyRes
-              .json()
-              .catch(() => null as { error?: string } | null);
-            if (!applyRes.ok) {
+            const rawApplyText = await applyRes.text().catch(() => '');
+            let applyPayload: {
+              ok?: boolean;
+              reload_ok?: boolean;
+              reload_error?: string;
+              error?: string;
+            } | null = null;
+            if (rawApplyText) {
+              try {
+                applyPayload = JSON.parse(rawApplyText);
+              } catch {
+                applyPayload = null;
+              }
+            }
+            if (
+              !applyRes.ok ||
+              applyPayload?.ok === false ||
+              applyPayload?.reload_ok === false
+            ) {
               if (
                 g.L?.uci?.unload &&
                 g.L?.uci?.load &&
@@ -1339,7 +1354,12 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
                   );
                 }
               }
-              throw new Error(applyPayload?.error || `HTTP ${applyRes.status}`);
+              throw new Error(
+                applyPayload?.error ||
+                  applyPayload?.reload_error ||
+                  rawApplyText.trim() ||
+                  `HTTP ${applyRes.status}`,
+              );
             }
             if (g.L?.ui?.changes) {
               g.L.ui.changes.changes = {};

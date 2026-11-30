@@ -910,6 +910,15 @@ function renderDiffRows(rev: ConfigRevisionSummary): HTMLElement {
   return E('div', { class: 'tachyon-history-diff-list' }, rows);
 }
 
+export function isRollbackWrittenReloadFailure(data: {
+  ok?: boolean;
+  success?: boolean;
+  rollback_written?: boolean;
+  reload_ok?: boolean;
+}): boolean {
+  return Boolean(data.rollback_written === true || data.reload_ok === false);
+}
+
 export function openConfigHistoryModal(
   options?: ConfigHistoryModalOptions,
 ): void {
@@ -982,8 +991,35 @@ export function openConfigHistoryModal(
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         success?: boolean;
+        rollback_written?: boolean;
+        reload_ok?: boolean;
+        reload_error?: string;
         error?: string;
       };
+      const rollbackWritten = isRollbackWrittenReloadFailure(data);
+      if (rollbackWritten && data.reload_ok === false) {
+        const uciObj = getLuciUci();
+        if (uciObj && typeof uciObj.unload === 'function') {
+          await Promise.resolve(uciObj.unload(UCI_PACKAGE)).catch(() => null);
+        }
+        clearLocalUciUiState();
+        captureFormBaseline(true);
+        hideActiveModal();
+        showToast(
+          data.error ||
+            data.reload_error ||
+            tr(
+              'Конфиг откачен на диске, но перезапуск сервиса не удался',
+              'Configuration rolled back on disk, but service reload failed',
+            ),
+          'error',
+        );
+        options?.onChangesUpdated?.();
+        if (options?.onReloadMap) {
+          await Promise.resolve(options.onReloadMap()).catch(() => null);
+        }
+        return;
+      }
       if (!res.ok || data.ok === false || data.success === false) {
         throw new Error(
           data.error ||

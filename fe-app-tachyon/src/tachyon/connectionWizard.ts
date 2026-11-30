@@ -1616,10 +1616,16 @@ export function openConnectionWizardModal(
   let dnsBenchPolling = false;
   let dnsBenchHydrated = false;
 
+  let onWizardModalHidden: (() => void) | null = null;
+
   function stopDnsBenchPollTimer() {
     if (dnsBenchPollTimer !== null) {
       clearInterval(dnsBenchPollTimer);
       dnsBenchPollTimer = null;
+    }
+    if (onWizardModalHidden && typeof document !== 'undefined') {
+      document.removeEventListener?.('tachyon-modal-hidden', onWizardModalHidden);
+      onWizardModalHidden = null;
     }
   }
 
@@ -5677,7 +5683,11 @@ export function openConnectionWizardModal(
 
     async function pollDnsBenchmarkOnce() {
       if (dnsBenchPolling) return;
-      if (!root.isConnected) {
+      const modalHidden =
+        typeof document !== 'undefined' &&
+        Boolean(root.closest?.('#modal_overlay')) &&
+        !document.body?.classList?.contains('modal-overlay-active');
+      if (!root.isConnected || modalHidden) {
         stopDnsBenchPollTimer();
         return;
       }
@@ -6796,6 +6806,7 @@ export function openConnectionWizardModal(
   ) {
     if (isSubmitting) return;
     isSubmitting = true;
+    let reloadFailedMsg = '';
     try {
       if (applyImmediately) {
         uciObj.set(TACHYON_UCI_PACKAGE, 'settings', 'enabled', '1');
@@ -6813,7 +6824,16 @@ export function openConnectionWizardModal(
       ) {
         await Promise.resolve(uiObj.changes.apply(true));
         try {
-          await TachyonShellMethods.serviceActionStart('reload');
+          const reloadRes =
+            await TachyonShellMethods.serviceActionStart('reload');
+          if (reloadRes && reloadRes.success === false) {
+            reloadFailedMsg =
+              reloadRes.error ||
+              tr(
+                'Настройки сохранены, но перезапуск сервиса не удался',
+                'Settings saved, but service reload failed',
+              );
+          }
           if (
             typeof window !== 'undefined' &&
             typeof window.setTimeout === 'function'
@@ -6826,30 +6846,45 @@ export function openConnectionWizardModal(
                 .catch(() => null);
             }, 600);
           }
-        } catch {
-          // ignore reload trigger error
+        } catch (reloadErr: unknown) {
+          reloadFailedMsg =
+            (reloadErr instanceof Error ? reloadErr.message : '') ||
+            tr(
+              'Настройки сохранены, но перезапуск сервиса не удался',
+              'Settings saved, but service reload failed',
+            );
         }
       }
-    } catch {
-      // ignore save error in mock environments
+    } catch (err: unknown) {
+      isSubmitting = false;
+      showToast(
+        (err instanceof Error ? err.message : '') ||
+          tr('Не удалось сохранить настройки', 'Failed to save configuration'),
+        'error',
+      );
+      return;
     } finally {
       isSubmitting = false;
     }
 
     stopDnsBenchPollTimer();
     uiObj.hideModal();
-    showToast(
-      applyImmediately
-        ? tr(
-            `«${displayLabel}» создано и применено!`,
-            `"${displayLabel}" created and applied!`,
-          )
-        : tr(
-            `«${displayLabel}» сохранено! Нажмите «Сохранить и применить» для запуска.`,
-            `"${displayLabel}" saved! Click "Save & Apply" to activate.`,
-          ),
-      'success',
-    );
+    if (reloadFailedMsg) {
+      showToast(reloadFailedMsg, 'error');
+    } else {
+      showToast(
+        applyImmediately
+          ? tr(
+              `«${displayLabel}» создано и применено!`,
+              `"${displayLabel}" created and applied!`,
+            )
+          : tr(
+              `«${displayLabel}» сохранено! Нажмите «Сохранить и применить» для запуска.`,
+              `"${displayLabel}" saved! Click "Save & Apply" to activate.`,
+            ),
+        'success',
+      );
+    }
     options.onComplete?.({ direction: dir, sectionId });
   }
 
@@ -9068,6 +9103,15 @@ export function openConnectionWizardModal(
     (dlg && typeof (dlg as any).classList?.add === 'function'
       ? (dlg as HTMLElement)
       : null) || (root.closest?.('.modal') as HTMLElement | null);
+  if (typeof document !== 'undefined') {
+    if (onWizardModalHidden) {
+      document.removeEventListener?.('tachyon-modal-hidden', onWizardModalHidden);
+    }
+    onWizardModalHidden = () => {
+      stopDnsBenchPollTimer();
+    };
+    document.addEventListener?.('tachyon-modal-hidden', onWizardModalHidden);
+  }
   if (modalEl) {
     modalEl.classList.add('cbi-modal', 'tachyon-wizard-modal');
     const emptyH4 = modalEl.querySelector?.(':scope > h4');
