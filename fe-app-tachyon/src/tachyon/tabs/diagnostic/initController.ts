@@ -674,6 +674,16 @@ async function refreshCoreTelemetryWidget() {
   }
 }
 
+let coreTelemetryVisibilityHandler: (() => void) | null = null;
+
+function isDiagnosticTabVisible(): boolean {
+  return (
+    typeof document === 'undefined' ||
+    (!document.hidden &&
+      (!document.visibilityState || document.visibilityState === 'visible'))
+  );
+}
+
 function startCoreTelemetryWatcher() {
   if (coreTelemetryTimer) {
     clearInterval(coreTelemetryTimer);
@@ -681,16 +691,39 @@ function startCoreTelemetryWatcher() {
   renderCoreTelemetryWidget();
   void refreshCoreTelemetryWidget();
   coreTelemetryTimer = setInterval(() => {
-    if (diagnosticMounted && !document.hidden) {
+    if (diagnosticMounted && isDiagnosticTabVisible()) {
       void refreshCoreTelemetryWidget();
     }
   }, 3000);
+  if (
+    typeof document !== 'undefined' &&
+    typeof document.addEventListener === 'function' &&
+    !coreTelemetryVisibilityHandler
+  ) {
+    coreTelemetryVisibilityHandler = () => {
+      if (diagnosticMounted && isDiagnosticTabVisible()) {
+        void refreshCoreTelemetryWidget();
+      }
+    };
+    document.addEventListener('visibilitychange', coreTelemetryVisibilityHandler);
+  }
 }
 
 function stopCoreTelemetryWatcher() {
   if (coreTelemetryTimer) {
     clearInterval(coreTelemetryTimer);
     coreTelemetryTimer = null;
+  }
+  if (
+    coreTelemetryVisibilityHandler &&
+    typeof document !== 'undefined' &&
+    typeof document.removeEventListener === 'function'
+  ) {
+    document.removeEventListener(
+      'visibilitychange',
+      coreTelemetryVisibilityHandler,
+    );
+    coreTelemetryVisibilityHandler = null;
   }
 }
 

@@ -1005,13 +1005,11 @@ function createWatchdogStatusWidget() {
   let wdInFlight = false;
   let wdHasMounted = false;
   let wdLoadedOnce = false;
+  let wdVisible = typeof IntersectionObserver === 'undefined';
 
   function refreshWdStatus(force) {
     if (wdInFlight) return Promise.resolve();
-    if (
-      !force &&
-      (!wrapper.isConnected || wrapper.offsetParent === null || document.hidden)
-    ) {
+    if (!force && (!wrapper.isConnected || !wdVisible || document.hidden)) {
       return Promise.resolve();
     }
     wdInFlight = true;
@@ -1072,7 +1070,8 @@ function createWatchdogStatusWidget() {
   let wdVisibilityObserver = null;
   if (typeof IntersectionObserver !== 'undefined') {
     wdVisibilityObserver = new IntersectionObserver(function (entries) {
-      if (entries.some((e) => e.isIntersecting) && !wdLoadedOnce) {
+      wdVisible = entries.some((e) => e.isIntersecting);
+      if (wdVisible && !wdLoadedOnce) {
         refreshWdStatus(true);
       }
     });
@@ -6051,10 +6050,25 @@ function createSettingsContent(section, capabilities) {
     ]);
 
     let checkInFlight = false;
+    let listModalSeenActive = false;
+
+    function isListModalActive() {
+      if (!modalBody.isConnected) return false;
+      const overlayActive =
+        typeof document === 'undefined' ||
+        !document.body ||
+        Boolean(document.body.classList?.contains?.('modal-overlay-active'));
+      if (overlayActive) {
+        listModalSeenActive = true;
+      } else if (listModalSeenActive) {
+        return false;
+      }
+      return true;
+    }
 
     function checkStatus() {
       if (checkInFlight) return;
-      if (!modalBody.isConnected) {
+      if (!isListModalActive()) {
         stopPolling();
         return;
       }
@@ -6063,7 +6077,7 @@ function createSettingsContent(section, capabilities) {
       return fs
         .exec('/usr/bin/tachyon', ['list_update_status'])
         .then(function (res) {
-          if (!modalBody.isConnected) {
+          if (!isListModalActive()) {
             stopPolling();
             return;
           }
@@ -7524,13 +7538,11 @@ function createTelegramStatusWidget() {
   let tgInFlight = false;
   let tgHasMounted = false;
   let tgLoadedOnce = false;
+  let tgVisible = typeof IntersectionObserver === 'undefined';
 
   function refreshStatus(force) {
     if (tgInFlight) return Promise.resolve();
-    if (
-      !force &&
-      (!wrapper.isConnected || wrapper.offsetParent === null || document.hidden)
-    ) {
+    if (!force && (!wrapper.isConnected || !tgVisible || document.hidden)) {
       return Promise.resolve();
     }
     tgInFlight = true;
@@ -7624,7 +7636,8 @@ function createTelegramStatusWidget() {
   let tgVisibilityObserver = null;
   if (typeof IntersectionObserver !== 'undefined') {
     tgVisibilityObserver = new IntersectionObserver(function (entries) {
-      if (entries.some((e) => e.isIntersecting) && !tgLoadedOnce) {
+      tgVisible = entries.some((e) => e.isIntersecting);
+      if (tgVisible && !tgLoadedOnce) {
         refreshStatus(true);
       }
     });

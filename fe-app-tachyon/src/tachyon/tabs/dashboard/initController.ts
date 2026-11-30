@@ -3474,10 +3474,36 @@ function attachModalLiveCheckTimer(
   const intervalSec = parseIntervalToSeconds(intervalRaw, 180);
   let remaining = intervalSec;
   let probing = false;
+  let seenOverlayActive = false;
+
+  const isOverlayActive = () =>
+    typeof document === 'undefined' ||
+    !document.body ||
+    Boolean(document.body.classList?.contains?.('modal-overlay-active'));
+
+  const stopTimer = () => {
+    window.clearInterval(timerId);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener?.('tachyon-modal-hidden', onHidden);
+    }
+  };
+
+  const onHidden = () => {
+    if (!body.isConnected || !isOverlayActive()) {
+      stopTimer();
+    }
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener?.('tachyon-modal-hidden', onHidden);
+  }
 
   const timerId = window.setInterval(() => {
-    if (!body.isConnected) {
-      window.clearInterval(timerId);
+    if (body.isConnected && isOverlayActive()) {
+      seenOverlayActive = true;
+    }
+    if (!body.isConnected || (seenOverlayActive && !isOverlayActive())) {
+      stopTimer();
       return;
     }
     const badge = body.querySelector<HTMLElement>(

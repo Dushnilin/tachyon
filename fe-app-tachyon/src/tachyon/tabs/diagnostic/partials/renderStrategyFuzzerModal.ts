@@ -2184,11 +2184,28 @@ export function renderStrategyFuzzerModal(
   let isDisposed = false;
   let hasMounted = false;
 
+  const isOverlayModalStillOpen = () => {
+    if (!modalContainer.isConnected) return false;
+    if (
+      typeof modalContainer.closest === 'function' &&
+      modalContainer.closest('#modal_overlay') &&
+      typeof document !== 'undefined' &&
+      document.body &&
+      document.body.classList &&
+      typeof document.body.classList.contains === 'function' &&
+      !document.body.classList.contains('modal-overlay-active')
+    ) {
+      return false;
+    }
+    return true;
+  };
+
   const pollStatus = async () => {
-    if (modalContainer.isConnected) {
+    if (isOverlayModalStillOpen()) {
       hasMounted = true;
     }
-    if (isDisposed || (hasMounted && !modalContainer.isConnected)) {
+    if (isDisposed || (hasMounted && !isOverlayModalStillOpen())) {
+      isDisposed = true;
       stopPolling();
       return;
     }
@@ -2200,7 +2217,8 @@ export function renderStrategyFuzzerModal(
       if (myEpoch !== pollEpoch) {
         return;
       }
-      if (isDisposed || (hasMounted && !modalContainer.isConnected)) {
+      if (isDisposed || (hasMounted && !isOverlayModalStillOpen())) {
+        isDisposed = true;
         stopPolling();
         return;
       }

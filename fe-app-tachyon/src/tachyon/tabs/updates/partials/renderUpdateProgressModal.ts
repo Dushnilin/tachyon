@@ -212,12 +212,47 @@ export function showUpdateProgressModal(
     timerTextEl.textContent = `${mins}:${secs}`;
   };
 
+  let seenOverlayActive = false;
+  const onModalHidden = () => {
+    if (
+      !modalBodyEl.isConnected ||
+      (typeof document !== 'undefined' &&
+        !document.body?.classList?.contains?.('modal-overlay-active'))
+    ) {
+      cleanupTimers();
+      stopLogTracking();
+      reloadProbeActive = false;
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener?.('tachyon-modal-hidden', onModalHidden);
+  }
   timerInterval = setInterval(() => {
+    if (
+      modalBodyEl.isConnected &&
+      typeof document !== 'undefined' &&
+      document.body?.classList?.contains?.('modal-overlay-active')
+    ) {
+      seenOverlayActive = true;
+    } else if (
+      seenOverlayActive &&
+      (!modalBodyEl.isConnected ||
+        (typeof document !== 'undefined' &&
+          !document.body?.classList?.contains?.('modal-overlay-active')))
+    ) {
+      cleanupTimers();
+      stopLogTracking();
+      reloadProbeActive = false;
+      return;
+    }
     elapsedSeconds += 1;
     updateTimerDisplay();
   }, 1000);
 
   function cleanupTimers() {
+    if (typeof document !== 'undefined') {
+      document.removeEventListener?.('tachyon-modal-hidden', onModalHidden);
+    }
     if (timerInterval) {
       clearInterval(timerInterval);
       timerInterval = null;

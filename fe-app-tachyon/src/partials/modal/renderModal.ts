@@ -1,6 +1,10 @@
 import { renderButton } from '../button/renderButton';
 import { copyToClipboard } from '../../helpers/copyToClipboard';
 import { downloadAsTxt } from '../../helpers/downloadAsTxt';
+import {
+  isModalElementActive,
+  registerModalCleanup,
+} from '../../tachyon/helpers/modalLifecycle';
 
 interface ModalTextContext {
   maskValues: boolean;
@@ -33,6 +37,9 @@ export function renderModal(
   let refreshSessionId = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   let observer: MutationObserver | undefined;
+  let disposeLifecycle: (() => void) | undefined;
+  let seenOverlayActive = false;
+  let hasEverBeenConnected = false;
   let autoRefreshEnabled =
     options?.initialAutoRefresh ?? Boolean(options?.getText);
   let maskValuesEnabled = options?.initialMaskValues ?? true;
@@ -70,6 +77,8 @@ export function renderModal(
 
     observer?.disconnect();
     observer = undefined;
+    disposeLifecycle?.();
+    disposeLifecycle = undefined;
   };
 
   const scrollToBottom = () => {
@@ -141,7 +150,20 @@ export function renderModal(
       return;
     }
 
-    if (!body.isConnected) {
+    if (body.isConnected) {
+      hasEverBeenConnected = true;
+    }
+    if (!hasEverBeenConnected) {
+      return;
+    }
+    if (
+      typeof document !== 'undefined' &&
+      document.body?.classList?.contains?.('modal-overlay-active')
+    ) {
+      seenOverlayActive = true;
+    }
+    if (!isModalElementActive(body, seenOverlayActive)) {
+      destroyLiveRefresh();
       return;
     }
 
@@ -339,24 +361,54 @@ export function renderModal(
     (options?.getText || options?.startAtEnd) &&
     typeof document !== 'undefined'
   ) {
+    disposeLifecycle = registerModalCleanup(body, destroyLiveRefresh);
+
     observer = new MutationObserver(() => {
-      if (!body.isConnected) {
+      if (body.isConnected) {
+        hasEverBeenConnected = true;
+      }
+      if (
+        hasEverBeenConnected &&
+        document.body?.classList?.contains?.('modal-overlay-active')
+      ) {
+        seenOverlayActive = true;
+      }
+      if (
+        hasEverBeenConnected &&
+        !isModalElementActive(body, seenOverlayActive)
+      ) {
         destroyLiveRefresh();
         return;
       }
 
-      scheduleInitialScrollToBottom();
+      if (shouldScrollToBottomOnMount && body.isConnected) {
+        scheduleInitialScrollToBottom();
+        if (!options?.getText) {
+          observer?.disconnect();
+          observer = undefined;
+        }
+      }
     });
 
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-    });
+    if (options?.startAtEnd && document.body) {
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+      });
+    } else {
+      observer.observe(body, {
+        childList: true,
+        subtree: true,
+      });
+    }
 
     scheduleInitialScrollToBottom();
   }
 
   if (options?.getText && typeof document !== 'undefined') {
+    if (!disposeLifecycle) {
+      disposeLifecycle = registerModalCleanup(body, destroyLiveRefresh);
+    }
     startRefreshTimer();
     requestRefresh();
   }
