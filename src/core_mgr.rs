@@ -2019,6 +2019,12 @@ impl CoreManager {
     async fn start_inner(&self) -> anyhow::Result<()> {
         self.set_manual_stop(false);
         let guard = self.reload_lock.lock().await;
+        // Adopt an externally changed selector selection while the old Core is
+        // still alive, otherwise the restart regenerates the config from the
+        // stale stored tag and reverts it.
+        if self.state.live.read().await.core_running {
+            Box::pin(self.sync_active_selectors_from_runtime()).await;
+        }
         let store_snapshot = Box::new(self.state.data.read().await.clone());
         let veto = Box::pin(net_stack::hold_kill_switch(&store_snapshot)).await;
         Box::pin(self.stop_locked()).await;
@@ -2413,17 +2419,14 @@ impl CoreManager {
             let Ok(meta) = std::fs::metadata(init_script) else {
                 return false;
             };
-            if !meta.is_file() {
-                return false;
-            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                meta.permissions().mode() & 0o111 != 0
+                meta.is_file() && meta.permissions().mode() & 0o111 != 0
             }
             #[cfg(not(unix))]
             {
-                true
+                meta.is_file()
             }
         } else {
             std::fs::read_dir(rc_d_dir).ok().is_some_and(|rd| {
@@ -2661,6 +2664,9 @@ impl CoreManager {
             drop(reload_guard);
             return self.start_boxed().await;
         }
+        // An external `PUT /proxies/sel-*` touches only the Core runtime: adopt
+        // its current selection before recompiling so apply does not revert it.
+        Box::pin(self.sync_active_selectors_from_runtime()).await;
         let store_snapshot = Box::new(self.state.data.read().await.clone());
         let reload_wan6 = crate::store::probe_wan6_runtime_state();
         Box::pin(self.ensure_server_tls_certs(&store_snapshot)).await;
@@ -3077,6 +3083,77 @@ impl CoreManager {
         let _ = crypto_gen::write_json_if_changed(path, &map);
     }
 
+    /// Adopt the runtime selector state (`GET /proxies` `now`) into the store.
+    /// External `PUT /proxies/sel-*` calls change only the Core runtime, so
+    /// without this sync the next apply would regenerate the config with the
+    /// stale stored `active_selected_tag` and revert the selection. Returns
+    /// the list of `(section_id, new_tag)` pairs that changed.
+    pub(crate) fn adopt_runtime_selector_state(
+        d: &mut crate::store::RouterStoreData,
+        proxies_resp: &Value,
+    ) -> Vec<(String, String)> {
+        let Some(map) = proxies_resp.get("proxies").and_then(Value::as_object) else {
+            return Vec::new();
+        };
+        let mut changed = Vec::new();
+        for sec in d.sections.iter_mut() {
+            if !sec.enabled {
+                continue;
+            }
+            let candidates = [
+                format!("sel-{}", sec.id),
+                sec.id.clone(),
+                format!("{}-out", sec.id),
+            ];
+            let now = candidates.iter().find_map(|name| {
+                map.get(name)
+                    .filter(|entry| {
+                        entry
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+                    })
+                    .and_then(|entry| entry.get("now"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+            if let Some(now) = now
+                && sec.active_selected_tag.trim() != now
+            {
+                sec.active_selected_tag = now.to_string();
+                changed.push((sec.id.clone(), now.to_string()));
+            }
+        }
+        changed
+    }
+
+    /// Read the live selector state from the running Core and persist it into
+    /// the store before recompiling (see [`Self::adopt_runtime_selector_state`]).
+    async fn sync_active_selectors_from_runtime(&self) {
+        // The sync must never slow down or fail an apply: if the Clash API does
+        // not answer within a short budget (stuck/half-dead engine), skip it.
+        let fetched = tokio::time::timeout(
+            Duration::from_millis(300),
+            self.clash_request("GET", "/proxies", None),
+        )
+        .await;
+        let Ok(Ok(resp)) = fetched else {
+            return;
+        };
+        let changed = {
+            let mut d = self.state.data.write().await;
+            Self::adopt_runtime_selector_state(&mut d, &resp)
+        };
+        if changed.is_empty() {
+            return;
+        }
+        for (sec_id, tag) in &changed {
+            Self::save_selector_choice(&format!("sel-{sec_id}"), tag);
+        }
+        let _ = self.state.save().await;
+    }
+
     /// Fetch an HTTP(S) URL via `curl` with optional local proxy and automatic DoH fallback
     async fn resolve_url_host_via_bootstrap_dns(&self, url: &str) -> Option<String> {
         let (host, port) = parse_http_url_host_port(url)?;
@@ -3176,6 +3253,20 @@ impl CoreManager {
             return head.trim();
         }
         trimmed
+    }
+
+    /// Resolve a non-remote subscription entry into its payload: a local file
+    /// path is read as the payload, any other entry (inline link list) passes
+    /// through unchanged.
+    fn subscription_entry_payload(entry: &str) -> std::borrow::Cow<'_, str> {
+        let trimmed = entry.trim();
+        if !trimmed.contains("://")
+            && std::path::Path::new(trimmed).is_file()
+            && let Ok(bytes) = std::fs::read(trimmed)
+        {
+            return std::borrow::Cow::Owned(decode_text_lossy_with_bom(&bytes));
+        }
+        std::borrow::Cow::Borrowed(entry)
     }
 
     pub(crate) fn is_remote_or_wrapper_sub_entry(raw: &str) -> bool {
@@ -4882,9 +4973,10 @@ impl CoreManager {
                         }
                     }
                 } else {
+                    let payload = Self::subscription_entry_payload(entry);
                     match self
                         .try_core_subscription_parse(
-                            entry.as_bytes(),
+                            payload.as_bytes(),
                             "",
                             src_hwid_val.as_deref(),
                             None,
@@ -4900,8 +4992,20 @@ impl CoreManager {
                             }
                         }
                         Err(err_str) => {
-                            if last_fetch_err.is_none() {
-                                last_fetch_err = Some(format!("{entry}: {err_str}"));
+                            // Local payloads must keep parsing when the core
+                            // binary is unavailable.
+                            let (fallback_nodes, _) =
+                                Self::parse_subscription_payload_with_stats(&payload);
+                            if fallback_nodes.is_empty() {
+                                if last_fetch_err.is_none() {
+                                    last_fetch_err = Some(format!("{entry}: {err_str}"));
+                                }
+                            } else {
+                                for n in fallback_nodes {
+                                    if !nodes.iter().any(|ex: &ParsedProxyNode| ex.tag == n.tag) {
+                                        nodes.push(n);
+                                    }
+                                }
                             }
                         }
                     }
@@ -7717,6 +7821,57 @@ mod core_mgr_tests {
         assert!(subscription_info_for_source(&json!({"providers": []}), "0").is_none());
     }
 
+    #[tokio::test]
+    async fn refresh_subscription_source_parses_single_node_local_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sub_local_file_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let sub_path = dir.join("one.txt");
+        std::fs::write(
+            &sub_path,
+            "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443?security=reality&sni=example.com&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&type=tcp&flow=xtls-rprx-vision#Denmark%20Node%201",
+        )
+        .expect("write subscription file");
+
+        let store_path = dir.join("store.json");
+        let state = AppState::load_or_create(&store_path).expect("load store");
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_config_path =
+                dir.join("core-config.json").to_string_lossy().into_owned();
+            d.settings.core_bin_path = dir.join("no-such-core").to_string_lossy().into_owned();
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "sub_local_file".to_string(),
+                enabled: true,
+                source_type: "subscription".to_string(),
+                subscription_urls: vec![sub_path.to_string_lossy().into_owned()],
+                ..Default::default()
+            });
+        }
+        let core = CoreManager::new(Arc::clone(&state));
+        core.refresh_subscription_source("sub_local_file")
+            .await
+            .expect("refresh");
+        {
+            let d = state.data.read().await;
+            let src = d
+                .outbound_sources
+                .iter()
+                .find(|s| s.id == "sub_local_file")
+                .expect("source present");
+            assert_eq!(
+                src.cached_nodes.len(),
+                1,
+                "single-node local subscription file must be cached, last_error={:?}",
+                src.sub_last_error
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn test_subscription_request_unchanged_rejects_source_edits() {
         let original = crate::store::OutboundSource {
@@ -9552,6 +9707,63 @@ mod core_mgr_tests {
             ),
             vec!["sel-Main".to_string(), "bal-Main-sel".to_string()]
         );
+    }
+
+    #[test]
+    fn adopt_runtime_selector_state_takes_selection_from_core_runtime() {
+        // External PUT /proxies/sel-* changed only the Core runtime; the store
+        // still holds the old tag. Apply must adopt the runtime value instead
+        // of regenerating the config with the stale one.
+        let mut d = crate::store::RouterStoreData::default();
+        d.sections.clear();
+        d.sections.push(crate::store::RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            active_selected_tag: "OldNode".to_string(),
+            ..Default::default()
+        });
+        d.sections.push(crate::store::RoutingSection {
+            id: "Off".to_string(),
+            enabled: false,
+            active_selected_tag: "KeepMe".to_string(),
+            ..Default::default()
+        });
+        let proxies = json!({
+            "proxies": {
+                "sel-Main": { "type": "Selector", "now": "NewNode", "all": ["NewNode", "OldNode"] },
+                "sel-Off": { "type": "Selector", "now": "OtherNode", "all": ["OtherNode"] }
+            }
+        });
+
+        let changed = CoreManager::adopt_runtime_selector_state(&mut d, &proxies);
+        assert_eq!(
+            changed,
+            vec![("Main".to_string(), "NewNode".to_string())],
+            "enabled section must adopt the runtime selection"
+        );
+        assert_eq!(d.sections[0].active_selected_tag, "NewNode");
+        assert_eq!(
+            d.sections[1].active_selected_tag, "KeepMe",
+            "disabled sections must not be touched"
+        );
+
+        // No divergence -> no changes, no writes.
+        let again = CoreManager::adopt_runtime_selector_state(&mut d, &proxies);
+        assert!(again.is_empty(), "idempotent sync must report no changes");
+
+        // Non-selector groups and missing entries are ignored.
+        let not_selector = json!({"proxies": {"Main": {"type": "Fallback", "now": "X"}}});
+        let mut d2 = crate::store::RouterStoreData::default();
+        d2.sections.clear();
+        d2.sections.push(crate::store::RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            active_selected_tag: "OldNode".to_string(),
+            ..Default::default()
+        });
+        let unchanged = CoreManager::adopt_runtime_selector_state(&mut d2, &not_selector);
+        assert!(unchanged.is_empty());
+        assert_eq!(d2.sections[0].active_selected_tag, "OldNode");
     }
 
     #[tokio::test]
