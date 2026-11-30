@@ -2452,8 +2452,8 @@ impl CoreManager {
     }
 
     async fn start_inner(&self) -> anyhow::Result<()> {
-        self.set_manual_stop(false);
         let guard = self.reload_lock.lock().await;
+        self.set_manual_stop(false);
         // Adopt an externally changed selector selection while the old Core is
         // still alive, otherwise the restart regenerates the config from the
         // stale stored tag and reverts it.
@@ -2925,6 +2925,11 @@ impl CoreManager {
             .is_some_and(|comm| comm.trim() == "tachyon-core")
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn should_sigkill_verified_pid<F: FnOnce(u32) -> bool>(pid: u32, verify: F) -> bool {
+        verify(pid)
+    }
+
     pub async fn stop(&self) -> anyhow::Result<()> {
         self.stop_inner(true).await
     }
@@ -2934,10 +2939,10 @@ impl CoreManager {
     }
 
     async fn stop_inner(&self, mark_manual_stop: bool) -> anyhow::Result<()> {
+        let _guard = self.reload_lock.lock().await;
         if mark_manual_stop {
             self.set_manual_stop(true);
         }
-        let _guard = self.reload_lock.lock().await;
         let store_snapshot = { self.state.data.read().await.clone() };
         let keep_fail_closed = if !Self::service_autostart_enabled() {
             net_stack::remove_kill_switch().await;
@@ -3007,7 +3012,7 @@ impl CoreManager {
             // so the new binary/config can bind `:1602`, `:53`, and `:9090` cleanly.
             let mut killed_pids = std::collections::HashSet::new();
             for _ in 0..4 {
-                let target_pid = {
+                let target_info = {
                     let live = self.state.live.read().await;
                     live.core_pid
                         .filter(|p| {
@@ -3017,15 +3022,17 @@ impl CoreManager {
                                     live.core_identity.as_ref(),
                                 )
                         })
+                        .map(|p| (p, live.core_identity.clone()))
                         .or_else(|| {
                             sys_info::find_running_process_by_name("tachyon-core")
                                 .map(|(p, _)| p)
                                 .filter(|p| {
                                     !killed_pids.contains(p) && Self::is_pid_running_non_zombie(*p)
                                 })
+                                .map(|p| (p, None))
                         })
                 };
-                let Some(ext_pid) = target_pid else {
+                let Some((ext_pid, target_identity)) = target_info else {
                     break;
                 };
                 killed_pids.insert(ext_pid);
@@ -3047,7 +3054,11 @@ impl CoreManager {
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                if !exited {
+                if !exited
+                    && Self::should_sigkill_verified_pid(ext_pid, |p| {
+                        Self::verify_external_tachyon_core_pid(p, target_identity.as_ref())
+                    })
+                {
                     let _ = tokio::time::timeout(
                         Duration::from_secs(1),
                         Command::new("kill")
@@ -11111,5 +11122,58 @@ mod core_mgr_tests {
         assert!(cur_body.contains("core1 stale trailing line"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_bug006_manual_stop_waits_for_reload_lock() {
+        let dir = std::env::temp_dir().join(format!("tachyon_bug006_lock_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.proxy_mode = "socks".to_string();
+            d.settings.core_bin_path = dir
+                .join("missing-tachyon-core")
+                .to_string_lossy()
+                .to_string();
+        }
+        let mgr = Arc::new(CoreManager::new(state));
+        mgr.set_manual_stop(true);
+
+        let guard = mgr.reload_lock.lock().await;
+        let mgr_start = Arc::clone(&mgr);
+        let start_handle = tokio::spawn(async move {
+            let _ = mgr_start.start().await;
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            mgr.is_manually_stopped(),
+            "start() cleared manual_stop before acquiring reload_lock"
+        );
+        start_handle.abort();
+        drop(guard);
+
+        mgr.set_manual_stop(false);
+        let guard2 = mgr.reload_lock.lock().await;
+        let mgr_stop = Arc::clone(&mgr);
+        let stop_handle = tokio::spawn(async move {
+            let _ = mgr_stop.stop().await;
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            !mgr.is_manually_stopped(),
+            "stop() set manual_stop before acquiring reload_lock"
+        );
+        drop(guard2);
+        let _ = stop_handle.await;
+        assert!(mgr.is_manually_stopped());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_bug006_should_sigkill_verified_pid_checks_identity() {
+        assert!(!CoreManager::should_sigkill_verified_pid(4242, |_| false));
+        assert!(CoreManager::should_sigkill_verified_pid(4242, |p| p == 4242));
     }
 }
