@@ -6419,6 +6419,8 @@ async fn handle_clash_get_switch_history(
         Ok(events) => {
             let store_snap = state.data.read().await;
             let tag_map = build_telemetry_tag_display_map(&store_snap);
+            let mut tag_cache: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
             let enriched: Vec<Value> = events
                 .into_iter()
                 .map(|ev| {
@@ -6439,10 +6441,11 @@ async fn handle_clash_get_switch_history(
                             {
                                 obj.insert(
                                     disp_key.to_string(),
-                                    json!(resolve_telemetry_tag_display_name(
+                                    json!(resolve_telemetry_tag_cached(
                                         &raw_val,
                                         &tag_map,
-                                        &store_snap
+                                        &store_snap,
+                                        &mut tag_cache
                                     )),
                                 );
                             }
@@ -7936,64 +7939,64 @@ pub(crate) fn resolve_telemetry_tag_display_name(
     tag.to_string()
 }
 
-async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
-    let store_snap = state.data.read().await.clone();
-    let tag_display_map = build_telemetry_tag_display_map(&store_snap);
-    let (
-        mem_res,
-        dev_res,
-        conn_res,
-        flight_res,
-        failover_res,
-        proxies_res,
-        leak_res,
-        health_res,
-        anomalies_res,
-    ) = tokio::join!(
-        core.clash_request("GET", "/tachyon/memory", None),
-        core.clash_request("GET", "/tachyon/devices", None),
-        core.clash_request("GET", "/connections", None),
-        core.clash_request("GET", "/tachyon/flight", None),
-        core.clash_request("GET", "/tachyon/failover", None),
-        core.clash_request("GET", "/proxies", None),
-        core.clash_request("GET", "/tachyon/leak", None),
-        core.clash_request("GET", "/tachyon/health", None),
-        core.clash_request("GET", "/tachyon/anomalies", None),
-    );
-    let live_logs_snap = { state.live.read().await.recent_logs.clone() };
-    let _ = crate::adguard_hosts::ingest_core_telemetry_payloads_in(
-        &crate::store::runtime_state_dir(),
-        &store_snap,
-        &live_logs_snap,
-        None,
-        flight_res.as_ref().ok(),
-        conn_res.as_ref().ok(),
-        crate::store::unix_now_secs(),
-    );
+fn truncate_telemetry_rule(raw_rule: &str) -> String {
+    if raw_rule.len() > 72 {
+        let mut end = 69;
+        while end > 0 && !raw_rule.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}...", &raw_rule[..end])
+    } else {
+        raw_rule.to_string()
+    }
+}
 
-    let memory = mem_res.unwrap_or_else(|_| {
-        json!({
-            "rss_bytes": 0,
-            "vm_bytes": 0,
-            "system_available_bytes": 0,
-            "total_ram_mb": 0,
-            "pressure_level": "normal",
-            "under_pressure": false,
-            "connections": {
-                "active_connections": 0,
-                "device_buckets": 0,
-                "inbound_buckets": 0,
-                "user_buckets": 0
-            },
-            "dns": {
-                "cache_entries": 0,
-                "reverse_entries": 0,
-                "fakeip_entries": 0
-            }
-        })
-    });
+/// Resolve a telemetry tag using a per-snapshot memoization map so repeated occurrences
+/// within `/connections`, `/tachyon/flight`, `/tachyon/failover`, and `/tachyon/leak`
+/// skip redundant linear scans and prefix parsing.
+fn resolve_telemetry_tag_cached(
+    tag: &str,
+    display_map: &std::collections::HashMap<String, String>,
+    d: &crate::store::RouterStoreData,
+    cache: &mut std::collections::HashMap<String, String>,
+) -> String {
+    if let Some(cached) = cache.get(tag) {
+        return cached.clone();
+    }
+    let resolved = resolve_telemetry_tag_display_name(tag, display_map, d);
+    cache.insert(tag.to_string(), resolved.clone());
+    resolved
+}
 
-    // Aggregate 60-sample bandwidth history across all devices
+/// Batch-resolve a slice of telemetry tags with per-call memoization.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn resolve_telemetry_tags_batch(
+    tags: &[String],
+    display_map: &std::collections::HashMap<String, String>,
+    d: &crate::store::RouterStoreData,
+) -> Vec<String> {
+    let mut cache: std::collections::HashMap<String, String> =
+        std::collections::HashMap::with_capacity(tags.len().min(64));
+    tags.iter()
+        .map(|t| resolve_telemetry_tag_cached(t.as_str(), display_map, d, &mut cache))
+        .collect()
+}
+
+struct DeviceTrafficStats {
+    upload_bps: u64,
+    download_bps: u64,
+    upload_total: u64,
+    download_total: u64,
+    proxied_upload: u64,
+    proxied_download: u64,
+    direct_upload: u64,
+    direct_download: u64,
+    total_devices: u64,
+    active_connections: u64,
+    history_points: Vec<Value>,
+}
+
+fn aggregate_device_traffic_and_history(dev_val: Option<&Value>) -> DeviceTrafficStats {
     let mut history_up = [0u64; 60];
     let mut history_down = [0u64; 60];
     let mut upload_bps = 0u64;
@@ -8007,7 +8010,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
     let mut total_devices = 0u64;
     let mut active_connections = 0u64;
 
-    if let Ok(ref dev_val) = dev_res {
+    if let Some(dev_val) = dev_val {
         if let Some(summary) = dev_val.get("summary") {
             upload_bps = summary
                 .get("upload_bps")
@@ -8067,14 +8070,46 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         .map(|i| json!([history_up[i], history_down[i]]))
         .collect();
 
-    // Aggregate outbounds & protocols from /connections and /tachyon/flight
+    DeviceTrafficStats {
+        upload_bps,
+        download_bps,
+        upload_total,
+        download_total,
+        proxied_upload,
+        proxied_download,
+        direct_upload,
+        direct_download,
+        total_devices,
+        active_connections,
+        history_points,
+    }
+}
+
+struct ConnFlightStats {
+    active_connections: u64,
+    tcp_count: u64,
+    udp_count: u64,
+    quic_count: u64,
+    outbounds_json: Vec<Value>,
+    flight_count: u64,
+    flight_entries: Vec<Value>,
+}
+
+fn aggregate_connection_and_flight_stats(
+    conn_val: Option<&Value>,
+    flight_val: Option<&Value>,
+    mut active_connections: u64,
+    tag_display_map: &std::collections::HashMap<String, String>,
+    store_snap: &crate::store::RouterStoreData,
+    tag_cache: &mut std::collections::HashMap<String, String>,
+) -> ConnFlightStats {
     let mut outbound_map: std::collections::HashMap<&str, (u64, u64, u64, u64)> =
         std::collections::HashMap::new();
     let mut tcp_count = 0u64;
     let mut udp_count = 0u64;
     let mut quic_count = 0u64;
 
-    if let Ok(ref conn_val) = conn_res
+    if let Some(conn_val) = conn_val
         && let Some(conns) = conn_val.get("connections").and_then(Value::as_array)
     {
         if active_connections == 0 {
@@ -8121,7 +8156,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
 
     let mut flight_entries = Vec::new();
     let mut flight_count = 0u64;
-    if let Ok(ref fl_val) = flight_res {
+    if let Some(fl_val) = flight_val {
         flight_count = fl_val.get("count").and_then(Value::as_u64).unwrap_or(0);
         if let Some(arr) = fl_val.get("entries").and_then(Value::as_array) {
             for e in arr.iter().take(24) {
@@ -8137,11 +8172,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
                 entry.3 += 1;
 
                 let raw_rule = e.get("rule").and_then(Value::as_str).unwrap_or("");
-                let short_rule = if raw_rule.len() > 72 {
-                    format!("{}...", &raw_rule[..69])
-                } else {
-                    raw_rule.to_string()
-                };
+                let short_rule = truncate_telemetry_rule(raw_rule);
                 flight_entries.push(json!({
                     "id": e.get("id").and_then(Value::as_u64).unwrap_or(0),
                     "timestamp_ms": e.get("timestamp_ms").and_then(Value::as_u64).unwrap_or(0),
@@ -8151,7 +8182,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
                     "host": e.get("host").and_then(Value::as_str).unwrap_or(""),
                     "destination": e.get("destination").and_then(Value::as_str).unwrap_or(""),
                     "outbound": outbound,
-                    "outbound_display_name": resolve_telemetry_tag_display_name(outbound, &tag_display_map, &store_snap),
+                    "outbound_display_name": resolve_telemetry_tag_cached(outbound, tag_display_map, store_snap, tag_cache),
                     "rule": short_rule,
                     "upload": up,
                     "download": down,
@@ -8172,7 +8203,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         .take(8)
         .map(|(tag, act, up, down, hits)| {
             let display_name =
-                resolve_telemetry_tag_display_name(tag, &tag_display_map, &store_snap);
+                resolve_telemetry_tag_cached(tag, tag_display_map, store_snap, tag_cache);
             json!({
                 "tag": tag,
                 "display_name": display_name,
@@ -8184,10 +8215,28 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         })
         .collect();
 
+    ConnFlightStats {
+        active_connections,
+        tcp_count,
+        udp_count,
+        quic_count,
+        outbounds_json,
+        flight_count,
+        flight_entries,
+    }
+}
+
+fn collect_failover_and_balancer_groups(
+    fo_val: Option<&Value>,
+    proxies_val: Option<&Value>,
+    store_snap: &crate::store::RouterStoreData,
+    tag_display_map: &std::collections::HashMap<String, String>,
+    tag_cache: &mut std::collections::HashMap<String, String>,
+) -> (bool, Vec<Value>) {
     let mut failover_any_backup = false;
     let mut failover_groups = Vec::new();
     let mut covered_tags: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if let Ok(ref fo_val) = failover_res {
+    if let Some(fo_val) = fo_val {
         failover_any_backup = fo_val
             .get("any_on_backup")
             .and_then(Value::as_bool)
@@ -8207,13 +8256,13 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
                 }
                 failover_groups.push(json!({
                     "tag": raw_tag,
-                    "display_name": resolve_telemetry_tag_display_name(raw_tag, &tag_display_map, &store_snap),
+                    "display_name": resolve_telemetry_tag_cached(raw_tag, tag_display_map, store_snap, tag_cache),
                     "type": g.get("type").and_then(Value::as_str).unwrap_or(""),
                     "mode": g.get("mode").and_then(Value::as_str).unwrap_or(""),
                     "primary": raw_primary,
-                    "primary_display_name": resolve_telemetry_tag_display_name(raw_primary, &tag_display_map, &store_snap),
+                    "primary_display_name": resolve_telemetry_tag_cached(raw_primary, tag_display_map, store_snap, tag_cache),
                     "current": raw_current,
-                    "current_display_name": resolve_telemetry_tag_display_name(raw_current, &tag_display_map, &store_snap),
+                    "current_display_name": resolve_telemetry_tag_cached(raw_current, tag_display_map, store_snap, tag_cache),
                     "on_backup": g.get("on_backup").and_then(Value::as_bool).unwrap_or(false),
                     "primary_healthy": g.get("primary_healthy").and_then(Value::as_bool).unwrap_or(true),
                     "primary_rtt_ms": g.get("primary_rtt_ms").and_then(Value::as_u64),
@@ -8225,12 +8274,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         }
     }
 
-    // Also include configured active balancers (urltest / sticky / priority / selector) from `/proxies`
-    // and store so Dashboard telemetry reflects live sticky/urltest groups even when `/tachyon/failover`
-    // only reports active-backup failover state.
-    let proxies_map = proxies_res
-        .as_ref()
-        .ok()
+    let proxies_map = proxies_val
         .and_then(|v| v.get("proxies"))
         .and_then(Value::as_object);
     for bal in &store_snap.balancers {
@@ -8292,13 +8336,13 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
                 });
                 failover_groups.push(json!({
                     "tag": ptag,
-                    "display_name": resolve_telemetry_tag_display_name(ptag, &tag_display_map, &store_snap),
+                    "display_name": resolve_telemetry_tag_cached(ptag, tag_display_map, store_snap, tag_cache),
                     "type": if ptype.eq_ignore_ascii_case("urltest") { "urltest" } else { ptype },
                     "mode": bal.mode,
                     "primary": raw_primary,
-                    "primary_display_name": resolve_telemetry_tag_display_name(raw_primary, &tag_display_map, &store_snap),
+                    "primary_display_name": resolve_telemetry_tag_cached(raw_primary, tag_display_map, store_snap, tag_cache),
                     "current": raw_current,
-                    "current_display_name": resolve_telemetry_tag_display_name(raw_current, &tag_display_map, &store_snap),
+                    "current_display_name": resolve_telemetry_tag_cached(raw_current, tag_display_map, store_snap, tag_cache),
                     "on_backup": ptype.eq_ignore_ascii_case("urltest"),
                     "primary_healthy": true,
                     "primary_rtt_ms": rtt_ms,
@@ -8352,7 +8396,16 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         }
     }
 
-    let mut leak = leak_res.unwrap_or_else(|_| {
+    (failover_any_backup, failover_groups)
+}
+
+fn enrich_leak_telemetry(
+    leak_val: Option<Value>,
+    tag_display_map: &std::collections::HashMap<String, String>,
+    store_snap: &crate::store::RouterStoreData,
+    tag_cache: &mut std::collections::HashMap<String, String>,
+) -> Value {
+    let mut leak = leak_val.unwrap_or_else(|| {
         json!({
             "status": "ok",
             "ipv4": { "outbound": "direct-out", "rule": "final", "is_direct": true },
@@ -8370,45 +8423,125 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         {
             obj.insert(
                 "outbound_display_name".to_string(),
-                json!(resolve_telemetry_tag_display_name(
+                json!(resolve_telemetry_tag_cached(
                     &ob_tag,
-                    &tag_display_map,
-                    &store_snap
+                    tag_display_map,
+                    store_snap,
+                    tag_cache
                 )),
             );
         }
     }
+    leak
+}
+
+async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
+    let store_snap = state.data.read().await.clone();
+    let tag_display_map = build_telemetry_tag_display_map(&store_snap);
+    let mut tag_cache: std::collections::HashMap<String, String> =
+        std::collections::HashMap::with_capacity(32);
+    let (
+        mem_res,
+        dev_res,
+        conn_res,
+        flight_res,
+        failover_res,
+        proxies_res,
+        leak_res,
+        health_res,
+        anomalies_res,
+    ) = tokio::join!(
+        core.clash_request("GET", "/tachyon/memory", None),
+        core.clash_request("GET", "/tachyon/devices", None),
+        core.clash_request("GET", "/connections", None),
+        core.clash_request("GET", "/tachyon/flight", None),
+        core.clash_request("GET", "/tachyon/failover", None),
+        core.clash_request("GET", "/proxies", None),
+        core.clash_request("GET", "/tachyon/leak", None),
+        core.clash_request("GET", "/tachyon/health", None),
+        core.clash_request("GET", "/tachyon/anomalies", None),
+    );
+    let live_logs_snap = { state.live.read().await.recent_logs.clone() };
+    let _ = crate::adguard_hosts::ingest_core_telemetry_payloads_in(
+        &crate::store::runtime_state_dir(),
+        &store_snap,
+        &live_logs_snap,
+        None,
+        flight_res.as_ref().ok(),
+        conn_res.as_ref().ok(),
+        crate::store::unix_now_secs(),
+    );
+
+    let memory = mem_res.unwrap_or_else(|_| {
+        json!({
+            "rss_bytes": 0,
+            "vm_bytes": 0,
+            "system_available_bytes": 0,
+            "total_ram_mb": 0,
+            "pressure_level": "normal",
+            "under_pressure": false,
+            "connections": {
+                "active_connections": 0,
+                "device_buckets": 0,
+                "inbound_buckets": 0,
+                "user_buckets": 0
+            },
+            "dns": {
+                "cache_entries": 0,
+                "reverse_entries": 0,
+                "fakeip_entries": 0
+            }
+        })
+    });
+
+    let dev_stats = aggregate_device_traffic_and_history(dev_res.as_ref().ok());
+    let cf_stats = aggregate_connection_and_flight_stats(
+        conn_res.as_ref().ok(),
+        flight_res.as_ref().ok(),
+        dev_stats.active_connections,
+        &tag_display_map,
+        &store_snap,
+        &mut tag_cache,
+    );
+    let (failover_any_backup, failover_groups) = collect_failover_and_balancer_groups(
+        failover_res.as_ref().ok(),
+        proxies_res.as_ref().ok(),
+        &store_snap,
+        &tag_display_map,
+        &mut tag_cache,
+    );
+    let leak = enrich_leak_telemetry(leak_res.ok(), &tag_display_map, &store_snap, &mut tag_cache);
 
     json!({
         "success": true,
         "memory": memory,
         "traffic": {
-            "upload_bps": upload_bps,
-            "download_bps": download_bps,
-            "upload_total": upload_total,
-            "download_total": download_total,
-            "proxied_upload": proxied_upload,
-            "proxied_download": proxied_download,
-            "direct_upload": direct_upload,
-            "direct_download": direct_download,
-            "total_devices": total_devices,
-            "active_connections": active_connections,
-            "history": history_points,
+            "upload_bps": dev_stats.upload_bps,
+            "download_bps": dev_stats.download_bps,
+            "upload_total": dev_stats.upload_total,
+            "download_total": dev_stats.download_total,
+            "proxied_upload": dev_stats.proxied_upload,
+            "proxied_download": dev_stats.proxied_download,
+            "direct_upload": dev_stats.direct_upload,
+            "direct_download": dev_stats.direct_download,
+            "total_devices": dev_stats.total_devices,
+            "active_connections": cf_stats.active_connections,
+            "history": dev_stats.history_points,
         },
         "protocols": {
-            "tcp": tcp_count,
-            "udp": udp_count,
-            "quic": quic_count,
+            "tcp": cf_stats.tcp_count,
+            "udp": cf_stats.udp_count,
+            "quic": cf_stats.quic_count,
         },
-        "outbounds": outbounds_json,
+        "outbounds": cf_stats.outbounds_json,
         "failover": {
             "any_on_backup": failover_any_backup,
             "groups": failover_groups,
         },
         "leak": leak,
         "flight": {
-            "count": flight_count,
-            "entries": flight_entries,
+            "count": cf_stats.flight_count,
+            "entries": cf_stats.flight_entries,
         },
         "health": health_res.unwrap_or_else(|_| json!({})),
         "anomalies": anomalies_res.unwrap_or_else(|_| json!({"count": 0, "hosts": []})),
@@ -18759,6 +18892,37 @@ ipv4 2 udp 17 120 src=192.168.1.50 dst=1.1.1.1 sport=60123 dport=443 packets=3 b
     }
 
     #[test]
+    fn truncate_telemetry_rule_handles_multibyte_utf8_boundaries_and_preserves_ascii() {
+        let ascii_72 = "a".repeat(72);
+        assert_eq!(truncate_telemetry_rule(&ascii_72), ascii_72);
+
+        let ascii_73 = "b".repeat(73);
+        assert_eq!(
+            truncate_telemetry_rule(&ascii_73),
+            format!("{}...", "b".repeat(69))
+        );
+
+        let cyr = format!("{}бвг", "a".repeat(68));
+        assert!(cyr.len() > 72);
+        assert!(!cyr.is_char_boundary(69));
+        let cyr_trunc = truncate_telemetry_rule(&cyr);
+        assert_eq!(cyr_trunc, format!("{}...", "a".repeat(68)));
+        assert!(cyr_trunc.len() <= 72);
+
+        let cjk = format!("{}中文规则", "a".repeat(67));
+        assert!(!cjk.is_char_boundary(69));
+        let cjk_trunc = truncate_telemetry_rule(&cjk);
+        assert_eq!(cjk_trunc, format!("{}...", "a".repeat(67)));
+        assert!(cjk_trunc.len() <= 72);
+
+        let emoji = format!("{}🛡tail", "a".repeat(68));
+        assert!(!emoji.is_char_boundary(69));
+        let emoji_trunc = truncate_telemetry_rule(&emoji);
+        assert_eq!(emoji_trunc, format!("{}...", "a".repeat(68)));
+        assert!(emoji_trunc.len() <= 72);
+    }
+
+    #[test]
     fn test_format_show_config_value_redacts_and_compacts_cached_nodes() {
         let mut data = crate::store::RouterStoreData::default();
         data.settings.clash_api_secret = "clash-secret-123".into();
@@ -20599,5 +20763,112 @@ tls=TLSv1.3
         assert_eq!(code, 0);
         let v: Value = serde_json::from_str(&out).unwrap();
         assert!(v.get("lite_mode").is_some());
+    }
+
+    #[test]
+    fn test_resolve_telemetry_tags_batch_and_aggregation_helpers() {
+        let store = crate::store::RouterStoreData {
+            balancers: vec![crate::store::BalancerConfig {
+                id: "bal_00".to_string(),
+                enabled: true,
+                name: "FastBal".to_string(),
+                balancer_type: "urltest".to_string(),
+                mode: "least_test".to_string(),
+                ..Default::default()
+            }],
+            sections: vec![crate::store::RoutingSection {
+                id: "sec_000".to_string(),
+                enabled: true,
+                label: "MainSec".to_string(),
+                connection_type: "proxy".to_string(),
+                action: "proxy".to_string(),
+                balancer_refs: vec!["bal_00".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let display_map = build_telemetry_tag_display_map(&store);
+
+        // Varied tag distributions: skewed (hot repeat), uniform mixed, and all-unique
+        let skewed: Vec<String> = (0..120)
+            .map(|i| {
+                if i % 10 == 0 {
+                    format!("bal-sec_000-bal_{i:02}")
+                } else {
+                    "sel-sec_000".to_string()
+                }
+            })
+            .collect();
+        let uniform: Vec<String> = [
+            "sel-sec_000",
+            "bal-sec_000-bal_00",
+            "awgconf-src_rtest-1",
+            "direct-out",
+        ]
+        .iter()
+        .cycle()
+        .take(80)
+        .map(|s| (*s).to_string())
+        .collect();
+        let all_unique: Vec<String> = (0..50).map(|i| format!("awgconf-src_u-{i}")).collect();
+
+        for batch_tags in [skewed, uniform, all_unique] {
+            let batch = resolve_telemetry_tags_batch(&batch_tags, &display_map, &store);
+            let direct: Vec<String> = batch_tags
+                .iter()
+                .map(|t| resolve_telemetry_tag_display_name(t, &display_map, &store))
+                .collect();
+            assert_eq!(batch, direct);
+        }
+
+        let dev_json = json!({
+            "summary": { "upload_bps": 100, "download_bps": 200, "active_connections": 2 },
+            "devices": [{ "history": [[10, 20], [30, 40]] }]
+        });
+        let dev_stats = aggregate_device_traffic_and_history(Some(&dev_json));
+        assert_eq!(dev_stats.upload_bps, 100);
+        assert_eq!(dev_stats.history_points.len(), 60);
+        assert_eq!(dev_stats.history_points[59], json!([30, 40]));
+
+        let conn_json = json!({
+            "connections": [
+                {"upload": 10, "download": 20, "chains": ["sel-sec_000"], "metadata": {"network": "tcp", "destinationPort": "443"}},
+                {"upload": 5, "download": 15, "chains": ["bal-sec_000-bal_00"], "metadata": {"network": "udp", "destinationPort": "443"}}
+            ]
+        });
+        let flight_json = json!({
+            "count": 1,
+            "entries": [{
+                "id": 1,
+                "timestamp_ms": 1700000000000u64,
+                "network": "tcp",
+                "inbound": "tproxy-in",
+                "source": "192.168.1.10",
+                "host": "example.com",
+                "destination": "198.51.100.1:443",
+                "outbound": "sel-sec_000",
+                "rule": format!("{}бвг", "a".repeat(68)),
+                "upload": 1,
+                "download": 2,
+                "duration_ms": 10,
+                "status": "ok"
+            }]
+        });
+        let mut cache = std::collections::HashMap::new();
+        let cf = aggregate_connection_and_flight_stats(
+            Some(&conn_json),
+            Some(&flight_json),
+            dev_stats.active_connections,
+            &display_map,
+            &store,
+            &mut cache,
+        );
+        assert_eq!(cf.tcp_count, 1);
+        assert_eq!(cf.quic_count, 1);
+        assert_eq!(cf.outbounds_json.len(), 2);
+        assert_eq!(
+            cf.flight_entries[0]["rule"].as_str(),
+            Some(format!("{}...", "a".repeat(68)).as_str())
+        );
     }
 }
