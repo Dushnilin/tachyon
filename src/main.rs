@@ -501,7 +501,7 @@ fn main() -> anyhow::Result<()> {
             "stop-shutdown" => core.stop_for_shutdown().await,
             "stop-and-restore-native" | "stop_and_restore_native" => {
                 core.stop().await?;
-                net_stack::teardown_network_stack_with_mode(false).await;
+                net_stack::restore_native_network_stack().await;
                 Ok(())
             }
             "doctor" => {

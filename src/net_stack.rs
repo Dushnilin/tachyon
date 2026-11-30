@@ -1045,32 +1045,33 @@ fn append_source_iface_guard_with_extra(
         let mut exact_quoted: Vec<String> = Vec::new();
         let mut wildcards: Vec<String> = Vec::new();
         for raw in &store.settings.source_network_interfaces {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() || trimmed == "lo" {
+            let Some(clean) = sanitize_iface_pattern(raw) else {
+                continue;
+            };
+            if clean == "lo" {
                 continue;
             }
-            if trimmed.contains('*') {
-                if !wildcards.iter().any(|w| w == trimmed) {
-                    wildcards.push(trimmed.to_string());
+            if clean.contains('*') {
+                if !wildcards.iter().any(|w| w == &clean) {
+                    wildcards.push(clean);
                 }
             } else {
-                let token = format!("\"{trimmed}\"");
+                let token = format!("\"{clean}\"");
                 if !exact_quoted.contains(&token) {
                     exact_quoted.push(token);
                 }
             }
         }
         for extra in extra_ifaces {
-            let trimmed = extra.trim();
-            if trimmed.is_empty() {
+            let Some(clean) = sanitize_iface_pattern(extra) else {
                 continue;
-            }
-            if trimmed.contains('*') {
-                if !wildcards.iter().any(|w| w == trimmed) {
-                    wildcards.push(trimmed.to_string());
+            };
+            if clean.contains('*') {
+                if !wildcards.iter().any(|w| w == &clean) {
+                    wildcards.push(clean);
                 }
             } else {
-                let token = format!("\"{trimmed}\"");
+                let token = format!("\"{clean}\"");
                 if !exact_quoted.contains(&token) {
                     exact_quoted.push(token);
                 }
@@ -2912,6 +2913,13 @@ fn compile_nftables_ruleset_full_with_opts(
     // Globally excluded LAN hosts / subnets / MACs (bypass TProxy & interception entirely)
     append_client_exclusion_returns(&mut out, &store.settings.excluded_ips);
 
+    // Paused / quota-exhausted parental control devices matched by L2 MAC address
+    // must be dropped BEFORE guest_guard accept rules can permit traffic.
+    let blocked_macs = collect_parental_blocked_macs(store);
+    for mac in &blocked_macs {
+        let _ = writeln!(out, "        ether saddr {mac} drop");
+    }
+
     // Guest mode LAN isolation, router admin protection, port allowlist & rate shaping (IPv4 + IPv6 + MAC)
     if guest_mode_has_active_rules(&store.guest_mode) {
         if is_guest_mode_zero_trust(&store.guest_mode) {
@@ -2926,12 +2934,6 @@ fn compile_nftables_ruleset_full_with_opts(
                 true,
             );
         }
-    }
-
-    // Paused / quota-exhausted parental control devices matched by L2 MAC address
-    let blocked_macs = collect_parental_blocked_macs(store);
-    for mac in &blocked_macs {
-        let _ = writeln!(out, "        ether saddr {mac} drop");
     }
 
     // Direct/bypass section `fully_routed_ips` devices specified by MAC bypass TProxy directly
@@ -6939,17 +6941,32 @@ const SQM_MARKER_PATH: &str = "/tmp/tachyon-sqm-iface";
 
 pub(crate) fn sanitize_iface_name(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 32 {
+    if trimmed.is_empty() || trimmed.len() > 15 || matches!(trimmed, "." | "..") {
         return None;
     }
     if trimmed
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '@' | '+' | '-'))
     {
         Some(trimmed.to_string())
     } else {
         None
     }
+}
+
+pub(crate) fn sanitize_iface_pattern(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if let Some(prefix) = trimmed.strip_suffix('*') {
+        if !prefix.is_empty()
+            && !trimmed.contains("**")
+            && trimmed.len() <= 15
+            && let Some(clean_prefix) = sanitize_iface_name(prefix)
+        {
+            return Some(format!("{clean_prefix}*"));
+        }
+        return None;
+    }
+    sanitize_iface_name(trimmed)
 }
 
 fn system_total_ram_mb() -> Option<u64> {
@@ -7127,6 +7144,17 @@ async fn teardown_sqm_qdisc() {
     }
 }
 
+#[inline]
+const fn magicdns_release_on_teardown(preserve_fail_closed_dns: bool) -> bool {
+    !preserve_fail_closed_dns
+}
+
+/// Remove `inet TachyonTable`, policy rules, dnsmasq overrides, Tailscale MagicDNS, and fail-closed kill-switch tables.
+pub async fn restore_native_network_stack() {
+    teardown_network_stack_with_mode(false).await;
+    remove_kill_switch().await;
+}
+
 /// Remove `inet TachyonTable` (or iptables `TACHYON_*` chains on Entware), policy routing rules and dnsmasq drop-in cleanly.
 pub async fn teardown_network_stack_with_mode(preserve_fail_closed_dns: bool) {
     if cfg!(not(target_os = "linux")) {
@@ -7170,7 +7198,12 @@ pub async fn teardown_network_stack_with_mode(preserve_fail_closed_dns: bool) {
             need_dnsmasq_restart = true;
         }
     }
-    let ts_dns_action = sync_tailscale_magicdns_with_apply(false, false, false).await;
+    let ts_dns_action = sync_tailscale_magicdns_with_apply(
+        false,
+        magicdns_release_on_teardown(preserve_fail_closed_dns),
+        false,
+    )
+    .await;
     if need_dnsmasq_restart || ts_dns_action == Some("restart") {
         run_dnsmasq_init("restart").await;
     } else if ts_dns_action == Some("reload") {
@@ -9755,5 +9788,55 @@ table inet TachyonTable {
             "missing override IPv4 162.159.135.233 in {:?}",
             targets.dst_v4
         );
+    }
+
+    #[test]
+    fn test_bug004_iface_sanitizer_and_blocked_mac_before_guest_guard() {
+        assert_eq!(sanitize_iface_name("eth0.100").as_deref(), Some("eth0.100"));
+        assert_eq!(sanitize_iface_name("br-lan:1").as_deref(), Some("br-lan:1"));
+        assert_eq!(sanitize_iface_name("tun@if2").as_deref(), Some("tun@if2"));
+        assert_eq!(sanitize_iface_name("ppp+").as_deref(), Some("ppp+"));
+        assert_eq!(sanitize_iface_name("a234567890123456"), None);
+        assert_eq!(sanitize_iface_name("."), None);
+        assert_eq!(sanitize_iface_name(".."), None);
+
+        let mut store = RouterStoreData::default();
+        store.settings.source_network_interfaces = vec![
+            "br-lan".to_string(),
+            "eth0;drop table".to_string(),
+            "br-lan\" }\n chain injected {".to_string(),
+            "a234567890123456".to_string(),
+            "wg*".to_string(),
+        ];
+        store.guest_mode.enabled = true;
+        store.guest_mode.mode = "inverted".to_string();
+        store.guest_mode.block_router_admin = true;
+        store.guest_mode.isolate_lan = true;
+        store.guest_mode.trusted_devices = vec!["192.168.1.50".to_string()];
+        store.profiles.push(crate::store::ParentalProfile {
+            id: "paused".to_string(),
+            enabled: true,
+            paused_until_unix: i64::MAX,
+            device_ips: vec!["AA:BB:CC:DD:EE:11".to_string()],
+            ..Default::default()
+        });
+
+        let nft = compile_nftables_ruleset(&store);
+        assert!(!nft.contains("drop table"));
+        assert!(!nft.contains("chain injected"));
+        assert!(!nft.contains("a234567890123456"));
+        assert!(nft.contains("\"wg*\""));
+        let pre_start = nft.find("chain prerouting").expect("prerouting");
+        let pre = &nft[pre_start..];
+        let blocked_pos = pre
+            .find("ether saddr aa:bb:cc:dd:ee:11 drop")
+            .expect("blocked mac drop");
+        let guest_pos = pre.find("jump guest_guard").expect("jump guest_guard");
+        assert!(
+            blocked_pos < guest_pos,
+            "blocked MAC drop must execute before guest_guard"
+        );
+        assert!(magicdns_release_on_teardown(false));
+        assert!(!magicdns_release_on_teardown(true));
     }
 }
