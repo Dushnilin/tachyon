@@ -991,7 +991,7 @@ function core_log_section(log_level, core_version_val) {
     return section;
 }
 
-function base_config(settings, service_address, runtime_context) {
+function base_config(settings, service_address, runtime_context, sections) {
     runtime_context = object_or_empty(runtime_context);
     let log_level = option(settings, "log_level", "warn");
     let rewrite_ttl = int_option(settings, "dns_rewrite_ttl", "15");
@@ -1036,6 +1036,22 @@ function base_config(settings, service_address, runtime_context) {
     if (raw_dns_hosts != null && raw_dns_hosts != "") {
         for (let line in split(as_string(raw_dns_hosts), "\n"))
             push(dns_hosts_entries, line);
+    }
+
+    // Manual records live on the Hosts section (action=hosts): the global
+    // tachyon.settings.dns_hosts option is migrated into it. Read both
+    // sources, otherwise the records never reach the generated config.
+    for (let section in array_or_empty(sections)) {
+        if (option(section, "action", "") != "hosts")
+            continue;
+        let section_dns_hosts = option(section, "dns_hosts", "");
+        if (type(section_dns_hosts) == "array") {
+            for (let line in section_dns_hosts)
+                push(dns_hosts_entries, as_string(line));
+        } else if (section_dns_hosts != null && section_dns_hosts != "") {
+            for (let line in split(as_string(section_dns_hosts), "\n"))
+                push(dns_hosts_entries, line);
+        }
     }
 
     let is_tachyon_core = is_tachyon_core_detected();
@@ -2442,7 +2458,7 @@ function generate_config_once(output_path, service_address, mwan3_active, suppor
         mwan3_active: cli_bool(mwan3_active),
         source_aware_dns: length(source_aware_dns) > 0,
         fail_closed: require("service.kill_switch").veto(settings, sections) != ""
-    });
+    }, sections);
     add_source_aware_dns_support(config, source_aware_dns);
     if (length(servers) > 0) {
         if (fs.stat("/sys/class/net/lo") != null || fixture_uci_data != null) {
