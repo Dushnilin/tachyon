@@ -1379,6 +1379,28 @@ pub fn active_component_job_ids() -> Vec<String> {
     ids
 }
 
+/// Full running component action payloads (`ComponentActionResult[]`) expected by UI state polling.
+pub fn active_component_jobs() -> Vec<Value> {
+    let mut entries: Vec<(String, Value)> = Vec::new();
+    let Ok(rd) = std::fs::read_dir(action_dir()) else {
+        return Vec::new();
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+            let status = read_job_status(stem);
+            if status.get("running").and_then(Value::as_bool) == Some(true) {
+                entries.push((stem.to_string(), status));
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.into_iter().map(|(_, v)| v).collect()
+}
+
 async fn resolve_component_proxy(core: &Arc<CoreManager>) -> Option<String> {
     let d = core.state.data.read().await;
     if !d.settings.download_components_via_proxy {

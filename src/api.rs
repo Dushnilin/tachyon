@@ -1370,6 +1370,7 @@ async fn dispatch_api(
                 if sec.outbound_group_ref == id {
                     sec.outbound_group_ref.clear();
                 }
+                sec.outbound_group_refs.retain(|r| r != id);
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
@@ -2358,7 +2359,11 @@ async fn dispatch_api(
             {
                 candidate.settings.sidebar_pos = pos.to_string();
             }
-            if let Some(acc) = val.get("theme_accent").and_then(Value::as_str) {
+            if let Some(acc) = val
+                .get("accent_theme")
+                .or_else(|| val.get("theme_accent"))
+                .and_then(Value::as_str)
+            {
                 candidate.settings.accent_theme = acc.trim().to_string();
             }
             let ui_mode = candidate.settings.ui_mode.clone();
@@ -3179,6 +3184,7 @@ async fn handle_login(
 
     let token = crypto_gen::generate_alnum(40);
     {
+        // Canonical lock order (`sessions` -> `session_users`) prevents AB-BA deadlocks under concurrent logins.
         let mut sessions = state.sessions.write().await;
         sessions.retain(|_, exp| *exp > now);
         if sessions.len() >= MAX_SESSIONS
@@ -3188,13 +3194,9 @@ async fn handle_login(
                 .map(|(k, _)| k.clone())
         {
             sessions.remove(&oldest);
-            state.session_users.write().await.remove(&oldest);
         }
         sessions.insert(token.clone(), now + session_ttl);
-    }
-    {
         let mut users = state.session_users.write().await;
-        let sessions = state.sessions.read().await;
         users.retain(|k, _| sessions.contains_key(k));
         users.insert(token.clone(), user.to_string());
     }
@@ -4163,11 +4165,14 @@ fn apply_section_save_payload(
     body: &[u8],
 ) -> Result<RoutingSection, String> {
     let raw_val: Value = serde_json::from_slice(body).map_err(|_| "invalid section".to_string())?;
-    let has_ipv6_support_key = raw_val
-        .as_object()
-        .is_some_and(|obj| obj.contains_key("ipv6_support"));
+    let obj = raw_val.as_object();
+    let has_ipv6_support_key = obj.is_some_and(|o| o.contains_key("ipv6_support"));
+    let has_active_selected_tag_key = obj.is_some_and(|o| o.contains_key("active_selected_tag"));
     let mut sec: RoutingSection =
         serde_json::from_value(raw_val).map_err(|_| "invalid section".to_string())?;
+    if !has_active_selected_tag_key && let Some(prev) = existing {
+        sec.active_selected_tag = prev.active_selected_tag.clone();
+    }
     if !has_ipv6_support_key && let Some(prev) = existing {
         sec.ipv6_support = prev.ipv6_support.clone();
     } else {
@@ -4384,16 +4389,51 @@ fn rollback_config_history_boxed<'a>(
             }
         }
 
-        (
-            200,
-            json!({
-                "ok": true,
-                "success": true,
-                "restored_id": if is_lkg { "lkg" } else { id },
-                "lkg": is_lkg,
-            }),
-        )
+        if reload_ok {
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "success": true,
+                    "reload_ok": true,
+                    "restored_id": if is_lkg { "lkg" } else { id },
+                    "lkg": is_lkg,
+                }),
+            )
+        } else {
+            (
+                500,
+                json!({
+                    "ok": false,
+                    "success": false,
+                    "reload_ok": false,
+                    "restored_id": if is_lkg { "lkg" } else { id },
+                    "lkg": is_lkg,
+                    "error": "Откат сохранён, но применение конфигурации ядром завершилось с ошибкой",
+                }),
+            )
+        }
     })
+}
+
+#[cfg(test)]
+mod p5_api_contract_tests {
+    use super::*;
+
+    #[test]
+    fn test_p5_e3_section_save_preserves_active_selected_tag_when_omitted() {
+        let prev = RoutingSection {
+            id: "sec_1".into(),
+            label: "Old".into(),
+            active_selected_tag: "NL-Fast-01".into(),
+            ..Default::default()
+        };
+        let updated =
+            apply_section_save_payload(Some(&prev), br#"{"id":"sec_1","label":"Renamed"}"#)
+                .expect("partial section save succeeds");
+        assert_eq!(updated.label, "Renamed");
+        assert_eq!(updated.active_selected_tag, "NL-Fast-01");
+    }
 }
 
 #[cfg(test)]
