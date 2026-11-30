@@ -8269,15 +8269,29 @@ mod core_mgr_tests {
             tokio::time::MissedTickBehavior::Skip
         );
 
-        let mut iv = telemetry_poll_interval_with(Duration::from_millis(80));
-        iv.tick().await;
-        // Miss >3 periods while busy: Skip must drop missed ticks instead of bursting.
+        let period = Duration::from_millis(80);
+        let mut iv = telemetry_poll_interval_with(period);
+        let t1 = iv.tick().await;
+        // Miss >3 periods while busy: the late poll falls back to the missed
+        // grid slot, and the next poll waits for a FUTURE boundary instead of
+        // replaying the remaining missed slots (no catch-up burst).
         tokio::time::sleep(Duration::from_millis(260)).await;
-        iv.tick().await;
-        let burst = tokio::time::timeout(Duration::from_millis(25), iv.tick()).await;
-        assert!(burst.is_err(), "expected Skip behavior to suppress burst");
-        let next = tokio::time::timeout(Duration::from_millis(160), iv.tick()).await;
-        assert!(next.is_ok(), "expected next tick after one period");
+        let t2 = iv.tick().await;
+        assert_eq!(
+            t2.duration_since(t1),
+            period,
+            "late poll must return exactly one missed slot"
+        );
+        let polled_at = tokio::time::Instant::now();
+        let t3 = iv.tick().await;
+        assert!(
+            t3.duration_since(t2).as_millis() % period.as_millis() == 0,
+            "ticks must stay on the grid"
+        );
+        assert!(
+            t3 >= polled_at,
+            "Skip must wait for a future boundary, not replay stale slots"
+        );
 
         assert_eq!(compute_rate_bps(1000, 7000, Duration::from_secs(6)), 1000);
         assert_eq!(compute_rate_bps(1000, 500, Duration::from_secs(3)), 0);
