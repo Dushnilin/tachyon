@@ -2604,7 +2604,10 @@ fn atomic_swap_binary(extracted_bin: &Path, target_bin: &Path) -> std::io::Resul
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&tmp_swap, std::fs::Permissions::from_mode(0o755));
         }
+        std::fs::File::open(&tmp_swap)?.sync_all()?;
         std::fs::rename(&tmp_swap, target_bin)?;
+        #[cfg(unix)]
+        crate::platform::sync_parent_dir(target_bin);
         Ok(())
     })();
     if res.is_err() {
@@ -5668,7 +5671,20 @@ arch mipsel-3.4_kn 20
         let missing = dir.join("missing.trs");
         assert!(!apply_list_fetch(&missing, &ListFetchResult::NotModified));
         assert!(!missing.exists());
+    }
 
+    #[test]
+    fn test_bug007_atomic_swap_binary_replaces_cleanly() {
+        let dir = std::env::temp_dir().join(format!("tachyon_bug007_up_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let staged = dir.join("tachyon-core.staged");
+        let target = dir.join("tachyon-core");
+        std::fs::write(&staged, b"new-elf-binary").unwrap();
+        std::fs::write(&target, b"old-elf-binary").unwrap();
+        atomic_swap_binary(&staged, &target).expect("atomic swap succeeds");
+        assert_eq!(std::fs::read(&target).unwrap(), b"new-elf-binary");
+        assert!(!dir.join("tachyon-core.new").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
