@@ -675,6 +675,32 @@ describe('searchableCheckboxMultiSelect', () => {
     ).toContain('Yandex DNS (77.88.8.8)');
   });
 
+  it('keeps open option rows in place when refreshChoices() receives identical choices', () => {
+    // DNS Servers opens a refresh on every mousedown inside the multiselect.
+    // Replacing the rows there drops the click target, so the checkbox never toggles.
+    const ms = createSearchableCheckboxMultiSelect({
+      choices: [
+        { value: '1.1.1.1', label: 'Cloudflare' },
+        { value: '8.8.8.8', label: 'Google' },
+      ],
+    });
+    domEnv.documentMock.body.appendChild(ms.element);
+    ms.open();
+
+    const row = ms.listElement.querySelector('[data-value="8.8.8.8"]') as any;
+    expect(row).toBeTruthy();
+
+    ms.refreshChoices([
+      { value: '1.1.1.1', label: 'Cloudflare' },
+      { value: '8.8.8.8', label: 'Google' },
+    ]);
+
+    expect(ms.listElement.querySelector('[data-value="8.8.8.8"]')).toBe(row);
+
+    row.click();
+    expect(ms.getValues()).toEqual(['8.8.8.8']);
+  });
+
   it('syncs cleanly with LuCI ui.DynamicList & form.DynamicList (hidden inputs, getValue, setValue, events, and non-DOM stubs)', () => {
     const doc = domEnv.documentMock;
     const dlNode = doc.createElement('div');

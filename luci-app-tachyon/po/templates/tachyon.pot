@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 17:43+0300\n"
-"PO-Revision-Date: 2026-11-29 17:43+0300\n"
+"POT-Creation-Date: 2026-11-30 09:54+0300\n"
+"PO-Revision-Date: 2026-11-30 09:54+0300\n"
 "Last-Translator: Dushnilin <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -73,7 +73,7 @@ msgstr ""
 msgid "-- Add tier from this section --"
 msgstr ""
 
-#: src/helpers/searchableCheckboxMultiSelect.ts:1778
+#: src/helpers/searchableCheckboxMultiSelect.ts:1790
 #: src/helpers/searchableCheckboxMultiSelect.ts:643
 #: src/helpers/searchableCheckboxMultiSelect.ts:820
 #: src/views/section.ts:16054

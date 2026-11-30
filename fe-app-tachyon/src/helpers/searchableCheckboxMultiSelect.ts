@@ -1470,11 +1470,23 @@ export function createSearchableCheckboxMultiSelect(
   const refreshChoicesFn = (
     nextChoices: SearchableCheckboxMultiSelectOptions['choices'],
   ) => {
-    choices = normalizeMultiSelectChoices(nextChoices);
+    const normalized = normalizeMultiSelectChoices(nextChoices);
+    // Rebuilding open rows replaces the mousedown target, so the browser never
+    // delivers the click to the row/checkbox. Identical choices need no rebuild.
+    const unchanged =
+      normalized.length === choices.length &&
+      normalized.every(
+        (choice, idx) =>
+          choice.value === choices[idx].value &&
+          choice.label === choices[idx].label &&
+          choice.badge === choices[idx].badge &&
+          choice.secondaryBadge === choices[idx].secondaryBadge,
+      );
+    choices = normalized;
     labelByValue = new Map(choices.map((c) => [c.value, c.label]));
     renderTriggerSummary();
     renderChips();
-    if (isOpenState) {
+    if (isOpenState && !unchanged) {
       renderPanelList();
     }
   };
