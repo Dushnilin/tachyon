@@ -2618,6 +2618,11 @@ impl CoreManager {
         *self.prev_totals.lock().await = None;
         *self.last_net_stack_fingerprint.lock().await = None;
         Self::invalidate_clash_cred_cache();
+        let _ = std::fs::remove_file(
+            crate::store::runtime_state_dir()
+                .join("ui-state")
+                .join("clash-connections.json"),
+        );
         let mut live = self.state.live.write().await;
         live.core_running = false;
         live.core_pid = None;

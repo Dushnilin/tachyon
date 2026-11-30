@@ -676,6 +676,7 @@ pub fn record_commit_revision_in(
     if source == "save"
         && let Some(newest) = collect_sorted_summaries_in(dir).into_iter().next()
         && newest.source == "save"
+        && newest.status == "checking"
         && now.saturating_sub(newest.timestamp) <= COALESCE_WINDOW_SECS
         && now >= newest.timestamp
     {
@@ -735,6 +736,38 @@ pub fn record_commit_revision_in(
     }
     prune_old_revisions_in(dir, MAX_CONFIG_HISTORY_ENTRIES);
     Some(summary)
+}
+
+#[cfg(test)]
+mod p5_bug010_coalesce_tests {
+    use super::*;
+
+    #[test]
+    fn test_p5_bug010_coalescing_never_clobbers_working_revision() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_p5_bug010_ch_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s0 = RouterStoreData::default();
+        let mut s1 = s0.clone();
+        s1.settings.tun_mtu = 1400;
+        let rev1 = record_commit_revision_in(&dir, &s0, &s1, "save").expect("rev1");
+        mark_revision_status_in(&dir, Some(&rev1.id), "working", "verified");
+
+        let mut s2 = s1.clone();
+        s2.settings.dns_type = "doh".to_string();
+        let rev2 = record_commit_revision_in(&dir, &s1, &s2, "save").expect("rev2");
+        assert_ne!(rev2.id, rev1.id);
+        let list = list_revisions_in(&dir);
+        assert_eq!(list.len(), 2);
+        assert_eq!(
+            list.iter().find(|r| r.id == rev1.id).unwrap().status,
+            "working"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 pub fn record_commit_revision(
