@@ -19,6 +19,15 @@ function jsonStableStringify<T, V>(obj: T): string {
 }
 
 function jsonEqual<A, B>(a: A, b: B): boolean {
+  if ((a as unknown) === (b as unknown)) return true;
+  if (
+    a === null ||
+    b === null ||
+    typeof a !== 'object' ||
+    typeof b !== 'object'
+  ) {
+    return false;
+  }
   try {
     return jsonStableStringify(a) === jsonStableStringify(b);
   } catch {
@@ -67,25 +76,26 @@ export class StoreService<T extends Record<string, any>> {
 
   reset<K extends keyof T>(keys?: K[]): void {
     const prev = this.value;
-    const next = structuredClone(this.value);
+    let next: T;
 
     if (keys && keys.length > 0) {
+      next = { ...prev };
       keys.forEach((key) => {
         next[key] = structuredClone(this.initial[key]);
       });
     } else {
-      Object.assign(next, structuredClone(this.initial));
+      next = structuredClone(this.initial);
     }
-
-    if (jsonEqual(prev, next)) return;
-
-    this.value = next;
 
     const diff: Partial<T> = {};
     for (const key in next) {
+      if (next[key] === prev[key]) continue;
       if (!jsonEqual(next[key], prev[key])) diff[key] = next[key];
     }
 
+    if (Object.keys(diff).length === 0) return;
+
+    this.value = next;
     this.listeners.forEach((cb) => cb(this.value, prev, diff));
   }
 
@@ -113,9 +123,11 @@ export class StoreService<T extends Record<string, any>> {
   ): () => void {
     let prev = this.value[key];
     const wrapper: Listener<T> = (val) => {
-      if (!jsonEqual(val[key], prev)) {
-        prev = val[key];
-        cb(val[key]);
+      const curr = val[key];
+      if (curr === prev) return;
+      if (!jsonEqual(curr, prev)) {
+        prev = curr;
+        cb(curr);
       }
     };
     this.listeners.add(wrapper);

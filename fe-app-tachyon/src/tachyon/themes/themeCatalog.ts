@@ -1209,6 +1209,7 @@ export function setActiveTheme(id: string): TachyonThemeDefinition {
       // ignore
     }
   }
+  syncAutoThemeTimer({ ...getThemeAutoConfig(), mode: 'manual' }, () => {});
   return applyThemeToDocument(theme, true);
 }
 
@@ -1255,13 +1256,31 @@ export function setThemeAutoConfig(
 }
 
 let autoWatcherInstalled = false;
+let autoWatcherTimer: number | null = null;
+
+function syncAutoThemeTimer(
+  cfg: ReturnType<typeof getThemeAutoConfig>,
+  syncIfNeeded: () => void,
+): void {
+  if (typeof window === 'undefined' || typeof window.setInterval !== 'function') {
+    return;
+  }
+  if (cfg.mode === 'manual') {
+    if (autoWatcherTimer !== null) {
+      window.clearInterval(autoWatcherTimer);
+      autoWatcherTimer = null;
+    }
+    return;
+  }
+  if (autoWatcherTimer === null) {
+    autoWatcherTimer = window.setInterval(syncIfNeeded, 30_000);
+  }
+}
 
 export function ensureAutoThemeWatcher(): void {
-  if (autoWatcherInstalled || typeof window === 'undefined') return;
-  autoWatcherInstalled = true;
-
   const syncIfNeeded = () => {
     const cfg = getThemeAutoConfig();
+    syncAutoThemeTimer(cfg, syncIfNeeded);
     if (cfg.mode === 'manual') return;
     const target = getThemeById(resolveEffectiveThemeId());
     const currentId =
@@ -1272,6 +1291,13 @@ export function ensureAutoThemeWatcher(): void {
       applyThemeToDocument(target, true);
     }
   };
+
+  if (typeof window !== 'undefined') {
+    syncAutoThemeTimer(getThemeAutoConfig(), syncIfNeeded);
+  }
+
+  if (autoWatcherInstalled || typeof window === 'undefined') return;
+  autoWatcherInstalled = true;
 
   try {
     if (typeof window.matchMedia === 'function') {
@@ -1295,10 +1321,6 @@ export function ensureAutoThemeWatcher(): void {
         syncIfNeeded();
       }
     });
-  }
-
-  if (typeof window.setInterval === 'function') {
-    window.setInterval(syncIfNeeded, 30_000);
   }
 }
 
