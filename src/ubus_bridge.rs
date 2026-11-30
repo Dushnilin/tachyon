@@ -14815,6 +14815,14 @@ async fn call_router_ubus_cli(object: &str, method: &str, args: &Value) -> Optio
 }
 
 async fn handle_fallback_system_ubus(object: &str, method: &str) -> Value {
+    let obj = object.to_string();
+    let meth = method.to_string();
+    tokio::task::spawn_blocking(move || handle_fallback_system_ubus_sync(&obj, &meth))
+        .await
+        .unwrap_or_else(|_| json!([0, {}]))
+}
+
+fn handle_fallback_system_ubus_sync(object: &str, method: &str) -> Value {
     match (object, method) {
         ("luci-rpc", "getHostHints") => {
             let mut map = Map::new();
