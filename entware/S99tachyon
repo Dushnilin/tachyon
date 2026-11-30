@@ -77,6 +77,8 @@ _check_runtime_tmpfs() {
 
 _load_kmod_quiet() {
     _mod="$1"
+    # Already loaded: sysfs entry exists, skip the modprobe/insmod scan entirely.
+    [ -d "/sys/module/${_mod}" ] && return 0
     if command -v modprobe >/dev/null 2>&1 && modprobe "$_mod" >/dev/null 2>&1; then
         return 0
     fi
@@ -137,14 +139,25 @@ _wait_for_network() {
     return 0
 }
 
-_read_pid() {
-    [ -r "$PID_FILE" ] || return 1
-    _p="$(head -n 1 "$PID_FILE" 2>/dev/null | tr -d ' \t\r\n')"
+_pid_from_file() {
+    [ -r "$1" ] || return 1
+    _p="$(head -n 1 "$1" 2>/dev/null | tr -d ' \t\r\n')"
     case "$_p" in
         ''|*[!0-9]*) return 1 ;;
     esac
     [ "$_p" -gt 1 ] 2>/dev/null || return 1
     printf '%s' "$_p"
+    return 0
+}
+
+_read_pid() {
+    # The daemon writes daemon.pid itself, the launcher writes tachyon.pid.
+    _rpid="$(_pid_from_file "$PID_FILE" 2>/dev/null || true)"
+    if [ -z "$_rpid" ]; then
+        _rpid="$(_pid_from_file "$DAEMON_PID_FILE" 2>/dev/null || true)"
+    fi
+    [ -n "$_rpid" ] || return 1
+    printf '%s' "$_rpid"
     return 0
 }
 
@@ -226,6 +239,16 @@ do_stop() {
     if [ "${TACHYON_CLEAN_SHUTDOWN:-0}" = "1" ]; then
         _subcmd="stop-shutdown"
     fi
+
+    if ! _is_running; then
+        rm -f "$PID_FILE" "$DAEMON_PID_FILE" 2>/dev/null || true
+        # A clean shutdown still has to remove rules a crashed daemon left over.
+        if [ "${TACHYON_CLEAN_SHUTDOWN:-0}" != "1" ]; then
+            _log_info "Already stopped"
+            return 0
+        fi
+    fi
+
     _to="$(_timeout_prefix)"
     if [ -x "$PROG" ]; then
         if [ -n "$_to" ]; then
@@ -285,6 +308,10 @@ do_reload() {
         _log_warn "Binary not found or not executable: ${PROG}"
         return 1
     fi
+    # `tachyon reload` on a stopped service starts the core instead of reloading.
+    if ! _is_running; then
+        return 0
+    fi
     "$PROG" reload
 }
 
@@ -292,6 +319,11 @@ do_reconcile() {
     if [ ! -x "$PROG" ]; then
         _log_warn "Binary not found or not executable: ${PROG}"
         return 1
+    fi
+    # Nothing to reconcile while the daemon is down; applying rules without it
+    # would install a network stack that nobody manages.
+    if ! _is_running; then
+        return 0
     fi
     "$PROG" reconcile-net
 }
