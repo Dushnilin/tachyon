@@ -1912,8 +1912,8 @@ async fn dispatch_api(
         }
         ("GET", "/api/diagnostics/config-plan") | ("POST", "/api/agent/v1/config/plan") => {
             let d = state.data.read().await;
-            let plan = transaction::analyze_config_plan(&d);
-            let core_cfg = config_gen::compile_core_config(&d).unwrap_or_else(|_| json!({}));
+            let (plan, compiled_core) = transaction::analyze_config_plan_with_compiled(&d);
+            let core_cfg = compiled_core.unwrap_or_else(|| json!({}));
             let nft_txt = net_stack::compile_nftables_ruleset(&d);
             send_json(
                 stream,
