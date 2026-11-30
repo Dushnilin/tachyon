@@ -2889,7 +2889,7 @@ body.dark-theme .tachyon_proto-popover__desc {
 .tachyon-inbound-clients-modal__table th {
     position: sticky;
     top: 0;
-    background: var(--background-color, #18181e);
+    background: var(--surface, var(--background-color, #18181e));
     z-index: 1;
     font-size: 11.5px;
     font-weight: 600;

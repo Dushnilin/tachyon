@@ -148,6 +148,11 @@ export function openCustomThemeModal(
     );
   };
 
+  const previouslyFocusedEl =
+    typeof document !== 'undefined'
+      ? (document.activeElement as HTMLElement | null)
+      : null;
+
   let closed = false;
   const closeModal = (revertPreview: boolean) => {
     if (closed) return;
@@ -162,12 +167,38 @@ export function openCustomThemeModal(
     ) {
       window.removeEventListener('keydown', onKeyDown);
     }
+    if (previouslyFocusedEl && previouslyFocusedEl.isConnected !== false) {
+      previouslyFocusedEl.focus?.();
+    }
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
     if (ev.key === 'Escape') {
       ev.preventDefault();
+      ev.stopPropagation?.();
       closeModal(true);
+      return;
+    }
+    if (ev.key === 'Tab' && typeof document !== 'undefined') {
+      const focusables = Array.from(
+        modal.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]):not([type="file"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      if (focusables.length > 0) {
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (ev.shiftKey && document.activeElement === first) {
+          ev.preventDefault();
+          last.focus?.();
+        } else if (
+          !ev.shiftKey &&
+          (document.activeElement === last || !modal.contains(document.activeElement))
+        ) {
+          ev.preventDefault();
+          first.focus?.();
+        }
+      }
     }
   };
   if (
@@ -191,6 +222,10 @@ export function openCustomThemeModal(
     class: 'tachyon-theme-modal',
     role: 'dialog',
     'aria-modal': 'true',
+    'aria-label': editingCustom
+      ? tr('Редактирование темы', 'Edit Custom Theme')
+      : tr('Конструктор своей темы', 'Custom Theme Builder'),
+    tabindex: '-1',
   });
 
   const renderModal = () => {
@@ -516,15 +551,19 @@ export function openCustomThemeModal(
       createEl('div', { class: 'tachyon-theme-modal__body' }, [
         createEl('div', { class: 'tachyon-theme-meta-row' }, [
           createEl('div', { class: 'tachyon-theme-meta-col' }, [
-            createEl('label', { class: 'tachyon-theme-meta-lbl' }, [
-              tr('Название темы', 'Theme name'),
-            ]),
+            createEl(
+              'label',
+              { class: 'tachyon-theme-meta-lbl', for: 'tachyon-theme-name-input' },
+              [tr('Название темы', 'Theme name')],
+            ),
             nameInput,
           ]),
           createEl('div', { class: 'tachyon-theme-meta-col' }, [
-            createEl('label', { class: 'tachyon-theme-meta-lbl' }, [
-              tr('Взять за основу', 'Base preset'),
-            ]),
+            createEl(
+              'label',
+              { class: 'tachyon-theme-meta-lbl', for: 'tachyon-theme-base-select' },
+              [tr('Взять за основу', 'Base preset')],
+            ),
             baseSelect,
           ]),
           createEl('div', { class: 'tachyon-theme-meta-col' }, [
@@ -604,6 +643,10 @@ export function openCustomThemeModal(
   applyLivePreview();
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
+  (
+    modal.querySelector?.<HTMLElement>('#tachyon-theme-name-input, button') ??
+    modal
+  ).focus?.();
 }
 
 export function createTopbarThemeDropdown(): HTMLElement {
@@ -1194,6 +1237,17 @@ export function renderThemeSettingsCard(): HTMLElement {
           {
             class: `tachyon-theme-card${isCurrent ? ' is-active' : ''}`,
             'data-theme-card-id': t.id,
+            role: 'button',
+            tabindex: '0',
+            'aria-label': t.name,
+            'aria-pressed': String(Boolean(isCurrent)),
+            keydown: (ev: KeyboardEvent) => {
+              if (ev.target !== ev.currentTarget) return;
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                setActiveTheme(t.id);
+              }
+            },
             click: () => setActiveTheme(t.id),
           },
           [
@@ -1263,6 +1317,7 @@ export function renderThemeSettingsCard(): HTMLElement {
                       {
                         type: 'button',
                         class: 'btn tachyon-theme-mini-btn',
+                        'aria-label': tr('Редактировать тему', 'Edit theme'),
                         title: tr('Редактировать тему', 'Edit theme'),
                         click: (ev: MouseEvent) => {
                           ev.stopPropagation();
@@ -1276,6 +1331,7 @@ export function renderThemeSettingsCard(): HTMLElement {
                       {
                         type: 'button',
                         class: 'btn tachyon-theme-mini-btn',
+                        'aria-label': tr('Удалить тему', 'Delete theme'),
                         title: tr('Удалить тему', 'Delete theme'),
                         click: (ev: MouseEvent) => {
                           ev.stopPropagation();

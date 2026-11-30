@@ -1550,6 +1550,10 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
             type: 'button',
             class:
               'tachyon-topbar__service-btn tachyon-topbar__service-btn--restart',
+            'aria-label': tr(
+              'Перезапустить службу Tachyon',
+              'Restart Tachyon service',
+            ),
             title: tr(
               'Перезапустить службу Tachyon',
               'Restart Tachyon service',
@@ -2723,6 +2727,16 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
         {
           type: 'button',
           class: 'tachyon-topbar__icon-btn tachyon-topbar__sidebar-pos-btn',
+          'aria-label':
+            sidebarPos === 'top'
+              ? tr(
+                  'Переключить на боковую панель',
+                  'Switch to left sidebar menu',
+                )
+              : tr(
+                  'Переключить на верхнее меню',
+                  'Switch to top horizontal menu',
+                ),
           title:
             sidebarPos === 'top'
               ? tr(
@@ -2915,9 +2929,27 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
           'div',
           {
             class: 'tachyon-sidebar__logo-wrap',
+            role: 'button',
+            tabindex: '0',
+            'aria-label': sidebarCollapsed
+              ? tr('Развернуть боковое меню', 'Expand sidebar')
+              : tr('Открыть панель мониторинга', 'Go to Dashboard'),
             title: sidebarCollapsed
               ? tr('Развернуть боковое меню', 'Expand sidebar')
               : 'Tachyon',
+            keydown: (ev: KeyboardEvent) => {
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                if (sidebarCollapsed) {
+                  sidebarCollapsed = false;
+                  setSidebarCollapsed(false);
+                  renderSidebarAndTopbar();
+                } else {
+                  const dash = NAV_ITEMS.find((i) => i.key === 'dashboard');
+                  if (dash) activateNavItem(dash);
+                }
+              }
+            },
             click: () => {
               if (sidebarCollapsed) {
                 sidebarCollapsed = false;
@@ -3007,6 +3039,10 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
           {
             type: 'button',
             class: 'tachyon-sidebar__collapse-btn',
+            'aria-label': sidebarCollapsed
+              ? tr('Развернуть меню', 'Expand menu')
+              : tr('Свернуть меню в значки', 'Collapse menu to icons'),
+            'aria-expanded': sidebarCollapsed ? 'false' : 'true',
             title: sidebarCollapsed
               ? tr('Развернуть меню', 'Expand menu')
               : tr('Свернуть меню в значки', 'Collapse menu to icons'),
@@ -3043,7 +3079,14 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
         ),
       ]),
 
-      E('nav', { class: 'tachyon-sidebar__nav' }, navElements),
+      E(
+        'nav',
+        {
+          class: 'tachyon-sidebar__nav',
+          'aria-label': tr('Навигация Tachyon', 'Tachyon navigation'),
+        },
+        navElements,
+      ),
 
       E(
         'div',
@@ -3249,6 +3292,10 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
             {
               type: 'button',
               class: 'tachyon-topbar__icon-btn tachyon-topbar__collapse-btn',
+              'aria-label': topbarCollapsed
+                ? tr('Развернуть панель инструментов', 'Expand top toolbar')
+                : tr('Свернуть панель инструментов', 'Collapse top toolbar'),
+              'aria-expanded': topbarCollapsed ? 'false' : 'true',
               title: topbarCollapsed
                 ? tr('Развернуть панель инструментов', 'Expand top toolbar')
                 : tr('Свернуть панель инструментов', 'Collapse top toolbar'),

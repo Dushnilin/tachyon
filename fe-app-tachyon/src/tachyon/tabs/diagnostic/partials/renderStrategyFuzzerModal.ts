@@ -903,7 +903,7 @@ export function renderStrategyFuzzerModal(
   // Results Table
   const resultsContainer = E('div', {
     style:
-      'max-height: 380px; overflow-y: auto; overflow-x: hidden; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 6px; width: 100%; box-sizing: border-box; background: #121215;',
+      'max-height: 380px; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border, rgba(128, 128, 128, 0.18)); border-radius: 6px; width: 100%; box-sizing: border-box; background: var(--bg, #121215);',
   });
 
   const tableEl = E(
@@ -919,7 +919,7 @@ export function renderStrategyFuzzerModal(
         {
           class: 'cbi-section-table-titles',
           style:
-            'background: #16161a; color: #a1a1aa; position: sticky; top: 0; z-index: 2; border-bottom: 1px solid rgba(255, 255, 255, 0.08);',
+            'background: var(--surface, #16161a); color: var(--text2, #a1a1aa); position: sticky; top: 0; z-index: 2; border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.18));',
         },
         [
           E('tr', { class: 'cbi-section-table-titles' }, [
@@ -1002,6 +1002,11 @@ export function renderStrategyFuzzerModal(
 
   let nestedOverlayEl: HTMLElement | null = null;
   let onEscKey: ((e: KeyboardEvent) => void) | null = null;
+  const prevFuzzerFocus =
+    typeof document !== 'undefined'
+      ? (document.activeElement as HTMLElement | null)
+      : null;
+  let restoredFuzzerFocus = false;
 
   const closeModal = () => {
     isDisposed = true;
@@ -1017,6 +1022,12 @@ export function renderStrategyFuzzerModal(
       }
     } else if (typeof ui?.hideModal === 'function') {
       ui.hideModal();
+    }
+    if (!restoredFuzzerFocus) {
+      restoredFuzzerFocus = true;
+      if (prevFuzzerFocus && prevFuzzerFocus.isConnected !== false) {
+        prevFuzzerFocus.focus?.();
+      }
     }
   };
 
@@ -2830,6 +2841,7 @@ export function renderStrategyFuzzerModal(
       {
         type: 'button',
         class: 'cbi-button cbi-button-neutral',
+        'aria-label': _('Close'),
         style:
           'padding: 2px 10px; font-size: 16px; line-height: 1.2; cursor: pointer;',
       },
@@ -2840,6 +2852,9 @@ export function renderStrategyFuzzerModal(
     const dialogCard = E(
       'div',
       {
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': _('Strategy Fuzzer & Auto-Tuner'),
         style:
           'max-width: 980px; width: 100%; background: var(--tachyon-bg-card, var(--background-color-high, #fff)); color: var(--tachyon-text-main, var(--text-color-high, inherit)); border-radius: 10px; padding: 18px 20px; border: 1px solid var(--tachyon-border-subtle, var(--border-color-medium, rgba(128,128,128,0.22))); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35); box-sizing: border-box; display: flex; flex-direction: column; gap: 12px;',
       },
@@ -2881,11 +2896,14 @@ export function renderStrategyFuzzerModal(
 
     onEscKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation?.();
         closeModal();
       }
     };
     document.addEventListener('keydown', onEscKey);
     document.body.appendChild(nestedOverlayEl);
+    setTimeout(() => closeIconBtn.focus?.(), 0);
     pollStatus();
   } else {
     pollStatus();
