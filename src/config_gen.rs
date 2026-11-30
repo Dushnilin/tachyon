@@ -5943,8 +5943,45 @@ fn build_desync_outbound_json(tag: &str, p: &DesyncParams<'_>, with_defaults: bo
     Value::Object(obj)
 }
 
+/// Service and display-metadata keys that parsers keep on `cached_nodes`
+/// entries (subscription JSON passthrough keeps the raw object) but the
+/// tachyon-core outbound schema rejects as unknown fields. Legacy pool files
+/// additionally carry `__tachyon_*` internal markers, matched by prefix below.
+const OUTBOUND_SERVICE_FIELDS: &[&str] =
+    &["share_link", "remark", "remarks", "ps", "extra", "link"];
+
+/// `name` / `id` are display metadata on regular outbounds but valid fields of
+/// the tachyon-core endpoint schema, so endpoint-bound types keep them.
+const ENDPOINT_BOUND_OUTBOUND_TYPES: &[&str] = &["wireguard", "awg", "tailscale"];
+
+/// Drop service/metadata fields the core schema does not know so the compiled
+/// config always passes `tachyon-core check`.
+fn strip_outbound_service_fields(v: &mut Value) {
+    let Some(obj) = v.as_object_mut() else {
+        return;
+    };
+    obj.retain(|key, _| {
+        !key.starts_with("__tachyon_") && !OUTBOUND_SERVICE_FIELDS.contains(&key.as_str())
+    });
+    let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    if !ENDPOINT_BOUND_OUTBOUND_TYPES.contains(&ty) {
+        obj.remove("name");
+        obj.remove("id");
+    }
+}
+
 /// Build outbound JSON objects for an `OutboundSource` and return `(tag, json, visible_in_selector)` tuples.
 pub(crate) fn build_source_outbounds(src: &OutboundSource) -> Vec<(String, Value, bool)> {
+    build_source_outbounds_inner(src)
+        .into_iter()
+        .map(|(tag, mut val, visible)| {
+            strip_outbound_service_fields(&mut val);
+            (tag, val, visible)
+        })
+        .collect()
+}
+
+fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, bool)> {
     let mut raw_out: Vec<(String, Value)> = Vec::new();
     if !src.enabled {
         return Vec::new();
@@ -11852,7 +11889,15 @@ pub(crate) fn subscription_keyword_passes(
     include: &[String],
     exclude: &[String],
 ) -> bool {
-    let name_lc = name.to_lowercase();
+    // Share-link fragments keep node names percent-encoded until the link is
+    // decoded; keywords must match the readable name in either form.
+    let decoded;
+    let name_lc = if name.contains('%') {
+        decoded = url_decode_percent(name);
+        decoded.to_lowercase()
+    } else {
+        name.to_lowercase()
+    };
     for kw in exclude {
         let k = kw.trim();
         if !k.is_empty() && name_lc.contains(&k.to_lowercase()) {
@@ -26913,6 +26958,94 @@ config timeserver 'ntp'
     }
 
     #[test]
+    fn build_source_outbounds_strips_subscription_service_fields() {
+        // Subscription JSON payloads (`json:standalone` nodes) keep link and
+        // display metadata on every outbound object; it must not reach the
+        // tachyon-core config, whose schema rejects unknown fields.
+        let src = OutboundSource {
+            id: "src_sub_meta".to_string(),
+            enabled: true,
+            source_type: "subscription".to_string(),
+            cached_nodes: vec![
+                ParsedProxyNode {
+                    tag: "DE-1".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "198.51.100.10".to_string(),
+                    server_port: 443,
+                    country: "DE".to_string(),
+                    raw_uri: "json:standalone".to_string(),
+                    outbound_json: json!({
+                        "type": "vless",
+                        "server": "198.51.100.10",
+                        "server_port": 443,
+                        "uuid": "11111111-1111-4111-8111-111111111111",
+                        "tls": { "enabled": true, "server_name": "198.51.100.10" },
+                        "share_link": "vless://11111111-1111-4111-8111-111111111111@198.51.100.10:443#DE-1",
+                        "link": "vless://11111111-1111-4111-8111-111111111111@198.51.100.10:443#DE-1",
+                        "remark": "DE-1",
+                        "remarks": "DE-1",
+                        "name": "DE-1",
+                        "id": "node-1",
+                        "ps": "DE-1",
+                        "extra": { "xPaddingBytes": "1-1000" },
+                        "__tachyon_hidden": false,
+                        "__tachyon_allow_group": "Main",
+                        "__tachyon_unsupported": false,
+                    }),
+                },
+                ParsedProxyNode {
+                    tag: "WG-1".to_string(),
+                    protocol: "wireguard".to_string(),
+                    server: "198.51.100.11".to_string(),
+                    server_port: 51820,
+                    country: String::new(),
+                    raw_uri: "json:standalone".to_string(),
+                    outbound_json: json!({
+                        "type": "wireguard",
+                        "server": "198.51.100.11",
+                        "server_port": 51820,
+                        "private_key": "cHJpdmF0ZV9rZXk=",
+                        "local_address": ["10.0.0.2/32"],
+                        "name": "wg-iface",
+                        "share_link": "wg://198.51.100.11:51820#WG-1",
+                    }),
+                },
+            ],
+            ..Default::default()
+        };
+        let built = build_source_outbounds(&src);
+        assert_eq!(built.len(), 2, "both nodes must be built: {built:?}");
+        let vless_ob = &built[0].1;
+        for key in [
+            "share_link",
+            "link",
+            "remark",
+            "remarks",
+            "name",
+            "id",
+            "ps",
+            "extra",
+            "__tachyon_hidden",
+            "__tachyon_allow_group",
+            "__tachyon_unsupported",
+        ] {
+            assert!(
+                vless_ob.get(key).is_none(),
+                "{key} must not reach the core config: {vless_ob}"
+            );
+        }
+        assert_eq!(vless_ob["type"], "vless");
+        assert_eq!(vless_ob["server"], "198.51.100.10");
+        assert_eq!(vless_ob["uuid"], "11111111-1111-4111-8111-111111111111");
+        assert!(vless_ob.get("tls").is_some());
+
+        // Endpoint-bound types keep `name`: it is a valid endpoint field.
+        let wg_ob = &built[1].1;
+        assert_eq!(wg_ob.get("name"), Some(&json!("wg-iface")));
+        assert!(wg_ob.get("share_link").is_none());
+    }
+
+    #[test]
     fn test_wireguard_sharing_full_tunnel_server_dns_excluded_protocol_and_metacubex() {
         let mut store = RouterStoreData::default();
         store.settings.routing_strategy = "full_tunnel".to_string();
@@ -31153,6 +31286,21 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
                 .any(|s| s["type"] == "udp" && s["server"] == "77.88.8.8"),
             "numeric fallback 77.88.8.8 must be injected alongside hostname DoT bootstrap"
         );
+    }
+
+    #[test]
+    fn test_subscription_keyword_passes_decodes_percent_encoded_names() {
+        // Share-link fragments keep node names percent-encoded until the link is
+        // decoded; keywords must match the readable name in either form.
+        let inc = vec!["Финляндия".to_string(), "Denmark".to_string()];
+        let exc = vec!["Estonia".to_string()];
+        let encoded_fi = "%D0%A4%D0%B8%D0%BD%D0%BB%D1%8F%D0%BD%D0%B4%D0%B8%D1%8F%201";
+        assert!(subscription_keyword_passes(encoded_fi, &inc, &[]));
+        let encoded_ee = "%F0%9F%87%AA%F0%9F%87%AA%20Estonia%20%5B%2ACIDR%5D";
+        assert!(!subscription_keyword_passes(encoded_ee, &[], &exc));
+        // Plain names keep the existing contract.
+        assert!(subscription_keyword_passes("🇫🇮 Финляндия Fast", &inc, &[]));
+        assert!(!subscription_keyword_passes("🇩🇪 Германия vip", &inc, &[]));
     }
 
     #[test]

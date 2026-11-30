@@ -11141,13 +11141,30 @@ fn validate_and_compile_store_sync(
     (errors, warnings, compiled)
 }
 
+/// Balancer outbounds actually materialized in the compiled core config
+/// (`bal-*` tags). Store-level balancer entries may be enabled while no
+/// section references them, so the store count diverges from the config.
+fn count_generated_balancer_outbounds(cfg: &Value) -> usize {
+    cfg.get("outbounds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|ob| {
+                    ob.get("tag")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| t.starts_with("bal-"))
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
 async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
     let d = Box::new(state.data.read().await.clone());
-    let (sections_len, outbounds_len, conditions_len, balancers_len) = (
+    let (sections_len, outbounds_len, conditions_len) = (
         d.sections.len(),
         d.outbound_sources.len(),
         d.conditions.len(),
-        d.balancers.len(),
     );
     let (mut errors, mut warnings, compiled) =
         tokio::task::spawn_blocking(move || validate_and_compile_store_sync(&d))
@@ -11160,6 +11177,9 @@ async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) 
                 )
             });
 
+    let balancers_len = compiled
+        .as_ref()
+        .map_or(0, count_generated_balancer_outbounds);
     if let Some(cfg) = compiled {
         let bin_path = core.resolve_bin_path().await;
         if cfg!(target_os = "linux") && !bin_path.is_empty() && Path::new(&bin_path).exists() {
@@ -19090,6 +19110,81 @@ config interface 'wg_peer'
         let ci_val: Value = serde_json::from_str(ci_out.trim()).expect("config_import JSON");
         assert_eq!(ci_val.get("success").and_then(Value::as_bool), Some(true));
         assert_eq!(state.data.read().await.settings.log_level, "info");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn config_validate_counts_only_generated_balancer_outbounds() {
+        let dir = std::env::temp_dir().join(format!("tachyon_cv_bal_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+        let core = CoreManager::new(Arc::clone(&state));
+
+        {
+            let mut d = state.data.write().await;
+            d.outbound_sources.clear();
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "src_1".to_string(),
+                enabled: true,
+                source_type: "proxy_links".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443#NodeA"
+                        .to_string(),
+                    "vless://22222222-2222-2222-2222-222222222222@198.51.100.11:443#NodeB"
+                        .to_string(),
+                ],
+                ..Default::default()
+            });
+            d.sections.clear();
+            d.sections.push(crate::store::RoutingSection {
+                id: "Sec".to_string(),
+                enabled: true,
+                outbound_source_refs: vec!["src_1".to_string()],
+                balancer_refs: vec!["bal_used".to_string()],
+                ..Default::default()
+            });
+            d.balancers.clear();
+            d.balancers.push(crate::store::BalancerConfig {
+                id: "bal_used".to_string(),
+                enabled: true,
+                ..Default::default()
+            });
+            // Enabled, but no section references it → no `bal-*` outbound in
+            // the generated core config.
+            d.balancers.push(crate::store::BalancerConfig {
+                id: "bal_unused".to_string(),
+                enabled: true,
+                ..Default::default()
+            });
+        }
+
+        let (cv_code, cv_out, _) = Box::pin(execute_tachyon_cli(
+            &["config_validate".to_string()],
+            &state,
+            &core,
+        ))
+        .await;
+        assert_eq!(cv_code, 0);
+        let cv_val: Value = serde_json::from_str(cv_out.trim()).expect("config_validate JSON");
+
+        let d = state.data.read().await.clone();
+        let compiled = crate::config_gen::compile_core_config(&d).expect("compile core config");
+        let expected = count_generated_balancer_outbounds(&compiled);
+        assert_eq!(
+            cv_val.get("balancers").and_then(Value::as_u64),
+            Some(expected as u64),
+            "balancers counter must match the generated core config (store has {})",
+            d.balancers.len()
+        );
+        // Fixture sanity: the unreferenced balancer inflates the store count,
+        // so a store-based counter would report a different number.
+        assert_eq!(d.balancers.len(), 2);
+        assert_ne!(
+            expected, 2,
+            "fixture must generate fewer bal-* outbounds than store balancers"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
