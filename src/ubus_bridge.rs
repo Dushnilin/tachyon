@@ -3240,9 +3240,10 @@ impl ExitCountryCache {
     }
 }
 
-static EXIT_COUNTRY_CACHE: OnceLock<tokio::sync::Mutex<Option<ExitCountryCache>>> = OnceLock::new();
+static EXIT_COUNTRY_CACHE: OnceLock<tokio::sync::Mutex<Option<(ExitCountryCache, u64, u64)>>> =
+    OnceLock::new();
 
-fn exit_country_cache_slot() -> &'static tokio::sync::Mutex<Option<ExitCountryCache>> {
+fn exit_country_cache_slot() -> &'static tokio::sync::Mutex<Option<(ExitCountryCache, u64, u64)>> {
     EXIT_COUNTRY_CACHE.get_or_init(|| tokio::sync::Mutex::new(None))
 }
 
@@ -3571,12 +3572,16 @@ pub async fn get_exit_country(
     refresh: bool,
     requested_node: Option<&str>,
 ) -> Value {
+    let store_gen = state.store_generation();
+    let cred_epoch = CoreManager::clash_cred_epoch();
     let active_node = resolve_active_exit_node_tag(state, core, requested_node).await;
     let ttl = Duration::from_secs(EXIT_COUNTRY_CACHE_TTL_SECS);
 
     {
         let guard = exit_country_cache_slot().lock().await;
-        if let Some(entry) = guard.as_ref()
+        if let Some((entry, cached_gen, cached_epoch)) = guard.as_ref()
+            && *cached_gen == store_gen
+            && *cached_epoch == cred_epoch
             && entry.is_valid_for(&active_node, refresh, ttl)
         {
             return json!({
@@ -3689,7 +3694,7 @@ pub async fn get_exit_country(
         };
         {
             let mut guard = exit_country_cache_slot().lock().await;
-            *guard = Some(entry);
+            *guard = Some((entry, store_gen, cred_epoch));
         }
         json!({
             "ok": true,
@@ -6316,6 +6321,7 @@ fn read_cached_clash_proxies(path: &Path) -> Option<String> {
 struct ClashProxiesMemCacheEntry {
     core_ptr: usize,
     cred_epoch: u64,
+    store_generation: u64,
     fetched_at: std::time::Instant,
     body_with_nl: Arc<str>,
 }
@@ -6346,11 +6352,13 @@ async fn fetch_clash_proxies_cached_raw(core: &Arc<CoreManager>) -> Option<Arc<s
 
     let core_ptr = Arc::as_ptr(core) as usize;
     let cred_epoch = CoreManager::clash_cred_epoch();
+    let store_gen = core.state.store_generation();
     let cache = CLASH_PROXIES_MEM_CACHE.get_or_init(|| RwLock::new(None));
     if let Ok(guard) = cache.read()
         && let Some(entry) = guard.as_ref()
         && entry.core_ptr == core_ptr
         && entry.cred_epoch == cred_epoch
+        && entry.store_generation == store_gen
         && entry.fetched_at.elapsed() < PROXIES_MEM_TTL
     {
         return Some(Arc::clone(&entry.body_with_nl));
@@ -6362,6 +6370,7 @@ async fn fetch_clash_proxies_cached_raw(core: &Arc<CoreManager>) -> Option<Arc<s
         *guard = Some(ClashProxiesMemCacheEntry {
             core_ptr,
             cred_epoch,
+            store_generation: store_gen,
             fetched_at: std::time::Instant::now(),
             body_with_nl: Arc::clone(&body_with_nl),
         });
@@ -14273,6 +14282,7 @@ pub async fn handle_uci_http_action(
                 .and_then(|g| g.as_ref().map(|(t, _, _)| t.clone()))
                 .unwrap_or_else(|| crypto_gen::generate_hex(16));
             if let Err(err) = Box::pin(sync_uci_to_rust_store(state, core)).await {
+                clear_uci_rollback_baseline();
                 return (400, Some(json!({ "error": err })));
             }
             (200, Some(json!({ "token": token })))
