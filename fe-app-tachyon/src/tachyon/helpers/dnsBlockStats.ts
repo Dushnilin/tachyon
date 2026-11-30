@@ -211,6 +211,8 @@ export function normalizeDnsBlockStatsResponse(
   };
 }
 
+const DNS_BLOCK_STATS_FETCH_TIMEOUT_MS = 8000;
+
 export async function fetchDnsBlockStats(
   period: DnsBlockPeriod,
   fetchImpl: typeof fetch | undefined = typeof fetch === 'function'
@@ -221,6 +223,11 @@ export async function fetchDnsBlockStats(
   if (!fetchImpl) {
     return createEmptyDnsBlockStats(normPeriod, 'Fetch unavailable');
   }
+  const controller =
+    typeof AbortController === 'function' ? new AbortController() : null;
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(), DNS_BLOCK_STATS_FETCH_TIMEOUT_MS)
+    : null;
   try {
     const res = await fetchImpl(
       `/api/dns/block-stats?period=${encodeURIComponent(normPeriod)}`,
@@ -228,6 +235,7 @@ export async function fetchDnsBlockStats(
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
+        signal: controller ? controller.signal : undefined,
       },
     );
     const payload = await res.json().catch(() => null);
@@ -245,6 +253,10 @@ export async function fetchDnsBlockStats(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err || 'Error');
     return createEmptyDnsBlockStats(normPeriod, msg);
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
   }
 }
 

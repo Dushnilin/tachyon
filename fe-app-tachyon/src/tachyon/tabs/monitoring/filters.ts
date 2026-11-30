@@ -231,6 +231,21 @@ export function setRouteDisplayNames(
   routeSections = sections;
 }
 
+const EXACT_EXCLUDED_ROUTING_NAMES = new Set([
+  'block',
+  'block-out',
+  'reject',
+  'bypass',
+  'bypass-out',
+  'direct',
+  'direct-out',
+  'dns',
+  'dns-out',
+  'wan',
+  'failover',
+  'tachyon-failover',
+]);
+
 export function isExcludedRoutingName(name: string, action = ''): boolean {
   const lower = normalizeString(name).toLowerCase();
   const act = normalizeString(action).toLowerCase();
@@ -257,19 +272,8 @@ export function isExcludedRoutingName(name: string, action = ''): boolean {
     act === 'bypass' ||
     act === 'direct' ||
     act === 'dns' ||
-    lower === 'block' ||
-    lower === 'reject' ||
-    lower === 'bypass' ||
-    lower === 'direct' ||
-    lower === 'dns' ||
-    lower === 'wan' ||
-    lower.includes('failover') ||
-    lower.includes('block') ||
-    lower.includes('reject') ||
-    lower.includes('bypass') ||
-    lower.includes('direct') ||
-    lower.includes('dns') ||
-    lower.includes('wan')
+    EXACT_EXCLUDED_ROUTING_NAMES.has(lower) ||
+    lower.includes('failover')
   );
 }
 

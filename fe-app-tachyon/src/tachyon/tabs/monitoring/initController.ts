@@ -57,9 +57,13 @@ interface MonitoringControllerDependencies {
   loadLocalDeviceChoices?: () => Promise<LocalDeviceChoices>;
 }
 
-const RENDER_INTERVAL_MS = 500;
+const RENDER_INTERVAL_MS = 1000;
 const CONNECTIONS_RPC_POLL_INTERVAL_MS = 3000;
 const CLOSED_CONNECTION_LIMIT = 300;
+const DEFAULT_VISIBLE_ROWS_LIMIT = 250;
+const HTTP_CONNECTIONS_TIMEOUT_MS = 9000;
+const UBUS_TRUNCATION_BYTE_THRESHOLD = 52_000;
+const TRUNCATED_GRACE_MS = 12_000;
 const ALL_FILTER_VALUE = 'all';
 
 let dependencies: MonitoringControllerDependencies = {};
@@ -68,7 +72,14 @@ let monitoringMountId = 0;
 let monitoringLifecycleRegistered = false;
 let monitoringControllerInitialized = false;
 let blockedTotalCount = 0;
+let lastConnectionsPayloadTruncated = false;
+let lastHttpConnectionsAvailable: boolean | null = null;
+let visibleRowsLimit = DEFAULT_VISIBLE_ROWS_LIMIT;
 const dnsBlockStatsController = createDnsBlockStatsController(undefined, {
+  isPanelActive: () => monitoringMounted && activeTab === 'blocked',
+  onError: (msg) => {
+    showToast(msg || tr('Не удалось очистить статистику DNS', 'Failed to clear DNS stats'), 'error');
+  },
   onData: (data) => {
     blockedTotalCount = data.total_blocked || 0;
     const blockedButton = document.getElementById(
@@ -326,6 +337,13 @@ function applyConnectionsPayload(payload: ClashConnectionsPayload) {
 
   Array.from(activeConnections.entries()).forEach(([id, connection]) => {
     if (!incomingIds.has(id)) {
+      if (
+        lastConnectionsPayloadTruncated &&
+        getConnectionDataSource(connection) === 'core' &&
+        now - connection.lastSeenAt < TRUNCATED_GRACE_MS
+      ) {
+        return;
+      }
       activeConnections.delete(id);
       moveConnectionToClosed(connection, now);
     }
@@ -347,6 +365,7 @@ function setTab(tab: MonitoringTabId) {
   }
 
   activeTab = tab;
+  visibleRowsLimit = DEFAULT_VISIBLE_ROWS_LIMIT;
   renderControls();
   if (tab === 'blocked') {
     void dnsBlockStatsController.refresh();
@@ -384,6 +403,11 @@ function getKnownSourceIps(): string[] {
   });
 }
 
+function isFilterableRouteName(name: string): boolean {
+  if (!name || name === '-') return false;
+  return name.toLowerCase() === 'direct' || !isExcludedRoutingName(name);
+}
+
 function getAvailableRoutes(): string[] {
   const uniqueRoutes = new Set<string>();
 
@@ -401,10 +425,12 @@ function getAvailableRoutes(): string[] {
     if (route && route !== '-') uniqueRoutes.add(route);
   });
 
+  selectedRouteFilters.forEach((route) => {
+    if (route && route !== '-') uniqueRoutes.add(route);
+  });
+
   return Array.from(uniqueRoutes)
-    .filter(
-      (name) => name.toLowerCase() === 'direct' || !isExcludedRoutingName(name),
-    )
+    .filter((name) => isFilterableRouteName(name))
     .sort((a, b) => {
       const aDirect = a.toLowerCase() === 'direct';
       const bDirect = b.toLowerCase() === 'direct';
@@ -527,12 +553,6 @@ function renderRouteFilterOptions() {
 
   const routes = getAvailableRoutes();
   const routeCounts = getRouteConnectionCounts();
-
-  Array.from(selectedRouteFilters).forEach((selected) => {
-    if (!routes.includes(selected)) {
-      selectedRouteFilters.delete(selected);
-    }
-  });
 
   if (selectedRouteFilters.size === 0) {
     labelEl.textContent = _('All Routes');
@@ -676,13 +696,12 @@ function renderDeviceFilterOptions() {
   }
 
   const sourceIps = getKnownSourceIps();
-  const deviceCounts = getDeviceConnectionCounts();
-
-  Array.from(selectedDeviceFilters).forEach((selected) => {
-    if (!sourceIps.includes(selected)) {
-      selectedDeviceFilters.delete(selected);
+  selectedDeviceFilters.forEach((ip) => {
+    if (ip && !sourceIps.includes(ip)) {
+      sourceIps.push(ip);
     }
   });
+  const deviceCounts = getDeviceConnectionCounts();
 
   if (selectedDeviceFilters.size === 0) {
     labelEl.textContent = _('All sources');
@@ -1149,7 +1168,7 @@ function renderConnectionRow(connection: MonitoredConnection) {
     networkBadge.setAttribute('data-filter-network', networkLower);
   }
   const routeBadge = renderValue(route, routeClass, routeTooltip);
-  if (route && route !== '-' && !isExcludedRoutingName(route)) {
+  if (isFilterableRouteName(route)) {
     routeBadge.setAttribute('data-filter-route', route);
   }
 
@@ -1205,6 +1224,140 @@ function renderStateRow(text: string, className = '') {
   ]);
 }
 
+export function sliceMonitoringWindowRows<T>(
+  rows: readonly T[],
+  limit: number,
+): T[] {
+  if (!Number.isFinite(limit) || limit < 0) {
+    return rows.slice();
+  }
+  return limit >= rows.length ? rows.slice() : rows.slice(0, limit);
+}
+
+export interface MonitoringWindowBarOptions {
+  totalCount: number;
+  displayedCount: number;
+  defaultLimit: number;
+  truncated: boolean;
+  onShowMore: () => void;
+  onShowAll: () => void;
+  onCollapse: () => void;
+}
+
+export function buildMonitoringWindowBar(
+  options: MonitoringWindowBarOptions,
+): HTMLElement | null {
+  const {
+    totalCount,
+    displayedCount,
+    defaultLimit,
+    truncated,
+    onShowMore,
+    onShowAll,
+    onCollapse,
+  } = options;
+  if (
+    !truncated &&
+    totalCount <= displayedCount &&
+    displayedCount <= defaultLimit
+  ) {
+    return null;
+  }
+  const parts: (HTMLElement | string)[] = [];
+  if (truncated) {
+    parts.push(
+      E(
+        'span',
+        {
+          class: 'tachyon_monitoring-page__trunc-warn',
+          style:
+            'font-size:12px;color:var(--orange,#ff9f0a);margin-right:auto;',
+        },
+        tr(
+          'Ответ UBUS ограничен 56 КБ — показана часть активных соединений.',
+          'UBUS response is capped at 56 KiB — showing a partial snapshot.',
+        ),
+      ),
+    );
+  }
+  if (totalCount > displayedCount || displayedCount > defaultLimit) {
+    parts.push(
+      E(
+        'span',
+        {
+          class: 'tachyon_monitoring-page__window-count',
+          style: 'font-size:12px;color:var(--text2,#a1a1a6);',
+        },
+        `${tr('Показано', 'Showing')} ${displayedCount} ${tr('из', 'of')} ${totalCount}`,
+      ),
+    );
+  }
+  if (totalCount > displayedCount) {
+    parts.push(
+      E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button tachyon_monitoring-page__tab',
+          click: onShowMore,
+        },
+        `+${defaultLimit}`,
+      ),
+      E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button tachyon_monitoring-page__tab',
+          click: onShowAll,
+        },
+        tr('Показать все', 'Show all'),
+      ),
+    );
+  } else if (displayedCount > defaultLimit) {
+    parts.push(
+      E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button tachyon_monitoring-page__tab',
+          click: onCollapse,
+        },
+        `${tr('Свернуть', 'Collapse')} (${defaultLimit})`,
+      ),
+    );
+  }
+  return E(
+    'div',
+    {
+      class: 'tachyon_monitoring-page__window-bar',
+      style:
+        'display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 4px;',
+    },
+    parts,
+  );
+}
+
+function renderWindowBar(totalCount: number, displayedCount: number) {
+  return buildMonitoringWindowBar({
+    totalCount,
+    displayedCount,
+    defaultLimit: DEFAULT_VISIBLE_ROWS_LIMIT,
+    truncated: lastConnectionsPayloadTruncated,
+    onShowMore: () => {
+      visibleRowsLimit += DEFAULT_VISIBLE_ROWS_LIMIT;
+      renderConnections({ force: true });
+    },
+    onShowAll: () => {
+      visibleRowsLimit = Number.MAX_SAFE_INTEGER;
+      renderConnections({ force: true });
+    },
+    onCollapse: () => {
+      visibleRowsLimit = DEFAULT_VISIBLE_ROWS_LIMIT;
+      renderConnections({ force: true });
+    },
+  });
+}
+
 function renderConnectionsTable(
   connections: MonitoredConnection[],
   state?: { text: string; className?: string },
@@ -1253,6 +1406,24 @@ function isTextSelectionInsideMonitoring(): boolean {
   );
 }
 
+function syncMonitoringWindowBar(
+  container: HTMLElement,
+  totalCount: number,
+  displayedCount: number,
+) {
+  const existing = container.querySelector('.tachyon_monitoring-page__window-bar');
+  const next = renderWindowBar(totalCount, displayedCount);
+  if (!next) {
+    existing?.remove();
+    return;
+  }
+  if (existing) {
+    existing.replaceWith(next);
+  } else {
+    container.appendChild(next);
+  }
+}
+
 function renderConnections(options: { force?: boolean } = {}) {
   if (activeTab === 'blocked') {
     return;
@@ -1268,7 +1439,15 @@ function renderConnections(options: { force?: boolean } = {}) {
   }
 
   renderSkippedForSelection = false;
-  const previousScrollLeft = container.scrollLeft;
+  const scrollWrapBefore = container.querySelector(
+    '.tachyon_monitoring-page__table-wrap',
+  ) as HTMLElement | null;
+  const previousScrollLeft = scrollWrapBefore
+    ? scrollWrapBefore.scrollLeft
+    : container.scrollLeft;
+  const previousScrollTop = scrollWrapBefore
+    ? scrollWrapBefore.scrollTop
+    : container.scrollTop;
 
   if (
     serviceAvailability === 'stopped' &&
@@ -1304,9 +1483,9 @@ function renderConnections(options: { force?: boolean } = {}) {
     return;
   }
 
-  const visibleConnections = getVisibleConnections();
+  const allVisible = getVisibleConnections();
 
-  if (visibleConnections.length === 0) {
+  if (allVisible.length === 0) {
     container.replaceChildren(
       renderConnectionsTable([], {
         text:
@@ -1315,11 +1494,23 @@ function renderConnections(options: { force?: boolean } = {}) {
             : _('No closed connections'),
       }),
     );
+    syncMonitoringWindowBar(container, 0, 0);
     return;
   }
 
-  patchConnectionRows(visibleConnections);
-  container.scrollLeft = previousScrollLeft;
+  const windowed = sliceMonitoringWindowRows(allVisible, visibleRowsLimit);
+  patchConnectionRows(windowed);
+  syncMonitoringWindowBar(container, allVisible.length, windowed.length);
+
+  const scrollWrapAfter = container.querySelector(
+    '.tachyon_monitoring-page__table-wrap',
+  ) as HTMLElement | null;
+  if (scrollWrapAfter) {
+    scrollWrapAfter.scrollLeft = previousScrollLeft;
+    scrollWrapAfter.scrollTop = previousScrollTop;
+  } else {
+    container.scrollLeft = previousScrollLeft;
+  }
 }
 
 // Structural parts of a row: when only duration/bytes change the row is
@@ -1639,7 +1830,6 @@ function bindControls() {
   if (pauseToggleButton) {
     pauseToggleButton.onclick = () => {
       setMonitoringPaused(!monitoringPaused);
-      pauseToggleButton.blur();
     };
   }
 
@@ -1700,7 +1890,7 @@ function bindControls() {
       const routeBadge = target?.closest<HTMLElement>('[data-filter-route]');
       if (routeBadge) {
         const routeValue = routeBadge.getAttribute('data-filter-route') || '';
-        if (routeValue && !isExcludedRoutingName(routeValue)) {
+        if (isFilterableRouteName(routeValue)) {
           if (selectedRouteFilters.has(routeValue)) {
             selectedRouteFilters.delete(routeValue);
           } else {
@@ -1779,8 +1969,7 @@ async function pollConntrackSupplement() {
       if (
         monitoringMounted &&
         !monitoringPaused &&
-        serviceAvailability === 'running' &&
-        connectionsSocketUrl
+        serviceAvailability === 'running'
       ) {
         applyConnectionsPayload({ connections: latestCoreConnections });
       }
@@ -1809,6 +1998,177 @@ function startConntrackSupplementPolling() {
   }, CONNECTIONS_RPC_POLL_INTERVAL_MS);
 }
 
+export function extractClashPayloadFromCoreConnections(
+  raw: unknown,
+): ClashConnectionsPayload | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = raw as Record<string, unknown>;
+  if ('clash' in rec) {
+    const clash = rec.clash;
+    if (
+      !clash ||
+      typeof clash !== 'object' ||
+      Array.isArray(clash) ||
+      !Array.isArray((clash as Record<string, unknown>).connections)
+    ) {
+      return null;
+    }
+    return clash as ClashConnectionsPayload;
+  }
+  if (!Array.isArray(rec.connections)) {
+    return null;
+  }
+  if (rec.connections.length === 0) {
+    return 'uploadTotal' in rec || 'downloadTotal' in rec
+      ? (rec as ClashConnectionsPayload)
+      : null;
+  }
+  const sample = rec.connections.find(
+    (item): item is Record<string, unknown> =>
+      Boolean(item && typeof item === 'object' && !Array.isArray(item)),
+  );
+  if (
+    sample &&
+    'metadata' in sample &&
+    typeof sample.metadata === 'object' &&
+    sample.metadata !== null
+  ) {
+    return rec as ClashConnectionsPayload;
+  }
+  return null;
+}
+
+export function extractConntrackFromCoreConnections(
+  raw: unknown,
+): ClashConnection[] | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = raw as Record<string, unknown>;
+  if (!Array.isArray(rec.conntrack)) {
+    return null;
+  }
+  const result: ClashConnection[] = [];
+  rec.conntrack.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return;
+    }
+    const item = entry as Record<string, unknown>;
+    if (
+      'metadata' in item &&
+      typeof item.metadata === 'object' &&
+      item.metadata !== null
+    ) {
+      result.push({
+        ...(item as ClashConnection),
+        dataSource: 'conntrack',
+      });
+      return;
+    }
+    const srcIp =
+      typeof item.client_ip === 'string'
+        ? item.client_ip
+        : typeof item.src === 'string'
+          ? item.src
+          : typeof item.src_ip === 'string'
+            ? item.src_ip
+            : '';
+    const dstIp =
+      typeof item.target_host === 'string'
+        ? item.target_host
+        : typeof item.dst === 'string'
+          ? item.dst
+          : typeof item.dst_ip === 'string'
+            ? item.dst_ip
+            : '';
+    const srcPort = item.client_port ?? item.sport ?? '';
+    const dstPort = item.target_port ?? item.dport ?? item.dst_port ?? '';
+    const network =
+      typeof item.network === 'string'
+        ? item.network
+        : typeof item.proto === 'string'
+          ? item.proto
+          : 'tcp';
+    const chain =
+      typeof item.chain === 'string' && item.chain
+        ? item.chain
+        : typeof item.state === 'string' && item.state
+          ? item.state
+          : 'kernel-conntrack';
+    const srcPortStr = srcPort != null ? String(srcPort) : '';
+    const dstPortStr = dstPort != null ? String(dstPort) : '';
+    const stableId =
+      srcIp && dstIp
+        ? `ct:${network}:${srcIp}:${srcPortStr}:${dstIp}:${dstPortStr}`
+        : typeof item.id === 'string' && item.id
+          ? item.id
+          : `ct:${idx}`;
+    result.push({
+      id: stableId,
+      dataSource: 'conntrack',
+      metadata: {
+        network,
+        type: 'conntrack',
+        sourceIP: srcIp,
+        sourcePort: srcPortStr,
+        destinationIP: dstIp,
+        destinationPort: dstPortStr,
+        host: dstIp,
+      },
+      upload: typeof item.upload === 'number' ? item.upload : 0,
+      download: typeof item.download === 'number' ? item.download : 0,
+      chains: [chain],
+      rule: typeof item.rule === 'string' ? item.rule : 'nf_conntrack',
+    });
+  });
+  return result;
+}
+
+async function fetchHttpCoreConnections(): Promise<{
+  clash: ClashConnectionsPayload;
+  conntrack: ClashConnection[] | null;
+} | null> {
+  if (typeof fetch !== 'function' || lastHttpConnectionsAvailable === false) {
+    return null;
+  }
+  const controller =
+    typeof AbortController === 'function' ? new AbortController() : null;
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(), HTTP_CONNECTIONS_TIMEOUT_MS)
+    : null;
+  try {
+    const res = await fetch('/api/core/connections', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: controller ? controller.signal : undefined,
+    });
+    if (res.status === 404 || res.status === 405 || res.status === 501) {
+      lastHttpConnectionsAvailable = false;
+      return null;
+    }
+    if (!res.ok) {
+      return null;
+    }
+    const rawJson = (await res.json().catch(() => null)) as unknown;
+    const clash = extractClashPayloadFromCoreConnections(rawJson);
+    if (!clash) {
+      return null;
+    }
+    const conntrack = extractConntrackFromCoreConnections(rawJson);
+    lastHttpConnectionsAvailable = true;
+    return { clash, conntrack };
+  } catch {
+    return null;
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+  }
+}
+
 async function pollConnectionsSnapshot() {
   if (
     pollingConnections ||
@@ -1825,6 +2185,32 @@ async function pollConnectionsSnapshot() {
   lastConnectionsPollAt = pollStartedAt;
 
   try {
+    if (serviceAvailability === 'running') {
+      const httpResult = await fetchHttpCoreConnections();
+      if (
+        !monitoringMounted ||
+        mountId !== monitoringMountId ||
+        serviceAvailability !== 'running'
+      ) {
+        return;
+      }
+      if (httpResult) {
+        lastConnectionsPayloadTruncated = false;
+        if (httpResult.conntrack !== null) {
+          latestConntrackConnections = httpResult.conntrack;
+        }
+        applyConnectionsPayload(normalizeConnectionsPayload(httpResult.clash));
+        if (
+          httpResult.conntrack === null &&
+          selectedDataSourceFilter !== 'core' &&
+          !conntrackSupplementTimer
+        ) {
+          startConntrackSupplementPolling();
+        }
+        return;
+      }
+    }
+
     const response =
       serviceAvailability === 'stopped'
         ? await TachyonShellMethods.getConntrackConnections()
@@ -1845,7 +2231,32 @@ async function pollConnectionsSnapshot() {
       return;
     }
 
-    latestConntrackConnections = [];
+    if (serviceAvailability === 'stopped') {
+      lastConnectionsPayloadTruncated = false;
+      latestConntrackConnections = [];
+    } else {
+      const rawData = response.data as Record<string, unknown> | undefined;
+      const connsArr = Array.isArray(rawData?.connections)
+        ? rawData.connections
+        : [];
+      let approxBytes = 0;
+      if (connsArr.length >= 25) {
+        try {
+          approxBytes = JSON.stringify(rawData).length;
+        } catch {
+          approxBytes = 0;
+        }
+      }
+      lastConnectionsPayloadTruncated =
+        Boolean(rawData?.truncated) ||
+        approxBytes >= UBUS_TRUNCATION_BYTE_THRESHOLD;
+      if (
+        selectedDataSourceFilter !== 'core' &&
+        !conntrackSupplementTimer
+      ) {
+        startConntrackSupplementPolling();
+      }
+    }
     applyConnectionsPayload(normalizeConnectionsPayload(response.data));
   } catch (error) {
     if (
@@ -2041,6 +2452,9 @@ function watchServiceState() {
 function resetMonitoringState() {
   activeTab = 'active';
   selectedDataSourceFilter = 'all';
+  visibleRowsLimit = DEFAULT_VISIBLE_ROWS_LIMIT;
+  lastConnectionsPayloadTruncated = false;
+  lastHttpConnectionsAvailable = null;
   latestConntrackConnections = [];
   selectedDeviceFilters.clear();
   selectedRouteFilters.clear();
@@ -2110,7 +2524,12 @@ async function onPageMount() {
   document.addEventListener('keydown', handleDocumentKeyDown);
 
   renderTimer = setInterval(() => {
-    if (monitoringPaused) {
+    if (
+      monitoringPaused ||
+      activeTab !== 'active' ||
+      activeConnections.size === 0 ||
+      (typeof document !== 'undefined' && document.hidden)
+    ) {
       return;
     }
 
@@ -2138,7 +2557,12 @@ function resumeMonitoringUpdates() {
   }
   if (!renderTimer) {
     renderTimer = setInterval(() => {
-      if (monitoringPaused) {
+      if (
+        monitoringPaused ||
+        activeTab !== 'active' ||
+        activeConnections.size === 0 ||
+        (typeof document !== 'undefined' && document.hidden)
+      ) {
         return;
       }
       renderConnections();

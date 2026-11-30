@@ -302,7 +302,12 @@ function renderTopDomainsTable(
     E(
       'div',
       { class: 'tachyon_monitoring-page__dns-subtitle' },
-      tr('Топ заблокированных доменов и IP', 'Top Blocked Domains & IPs'),
+      domains.length > sliced.length
+        ? `${tr('Топ заблокированных доменов / IP', 'Top blocked domains / IPs')} (${sliced.length} ${tr('из', 'of')} ${domains.length})`
+        : tr(
+            'Топ заблокированных доменов / IP',
+            'Top blocked domains / IPs',
+          ),
     ),
     E('div', { class: 'tachyon_monitoring-page__table-wrap' }, [
       E('table', { class: 'tachyon_monitoring-page__table' }, [
@@ -328,7 +333,8 @@ function renderRecentEventsTable(events: DnsBlockEventItem[]) {
   if (!events.length) {
     return null;
   }
-  const rows = events.slice(0, 50).map((ev) => {
+  const sliced = events.slice(0, 50);
+  const rows = sliced.map((ev) => {
     const clientLabel = ev.client_name
       ? `${ev.client_name} (${ev.client_ip})`
       : ev.client_ip;
@@ -374,7 +380,9 @@ function renderRecentEventsTable(events: DnsBlockEventItem[]) {
     E(
       'div',
       { class: 'tachyon_monitoring-page__dns-subtitle' },
-      tr('Журнал последних блокировок', 'Recent Blocked Log'),
+      events.length > sliced.length
+        ? `${tr('Журнал последних блокировок', 'Recent Blocked Log')} (${sliced.length} ${tr('из', 'of')} ${events.length})`
+        : tr('Журнал последних блокировок', 'Recent Blocked Log'),
     ),
     E('div', { class: 'tachyon_monitoring-page__table-wrap' }, [
       E('table', { class: 'tachyon_monitoring-page__table' }, [
@@ -597,6 +605,8 @@ export function renderDnsBlockStatsPanel(): HTMLElement {
 
 export interface DnsBlockStatsControllerOptions {
   onData?: (data: DnsBlockStatsResponse) => void;
+  onError?: (error: string) => void;
+  isPanelActive?: () => boolean;
 }
 
 export interface DnsBlockStatsController {
@@ -644,11 +654,23 @@ export function createDnsBlockStatsController(
     chip.textContent = `${tr('Клиент:', 'Client:')} ${selectedClientIp} ×`;
   }
 
+  function hasActiveSelectionInPanel(body: HTMLElement): boolean {
+    if (typeof window === 'undefined' || typeof window.getSelection !== 'function') {
+      return false;
+    }
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return false;
+    return (
+      (sel.anchorNode != null && body.contains(sel.anchorNode)) ||
+      (sel.focusNode != null && body.contains(sel.focusNode))
+    );
+  }
+
   function renderData(data: DnsBlockStatsResponse, loading: boolean) {
     latestData = data;
     syncClientChip();
     const body = document.getElementById('monitoring-dns-block-stats-body');
-    if (!body) return;
+    if (!body || hasActiveSelectionInPanel(body)) return;
     body.replaceChildren(
       renderDnsBlockStatsBody(data, loading, {
         searchQuery,
@@ -675,7 +697,7 @@ export function createDnsBlockStatsController(
   async function setPeriod(period: DnsBlockPeriod) {
     currentPeriod = period;
     syncPeriodTabs();
-    renderData(createEmptyDnsBlockStats(currentPeriod), true);
+    renderData(latestData, true);
     await refresh();
   }
 
@@ -685,8 +707,18 @@ export function createDnsBlockStatsController(
     if (res.ok) {
       selectedClientIp = '';
       await refresh();
+    } else {
+      controllerOptions.onError?.(
+        res.error ||
+          tr(
+            'Не удалось очистить статистику DNS-блокировок',
+            'Failed to clear DNS block stats',
+          ),
+      );
     }
   }
+
+  let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   function bindEvents() {
     for (const p of DNS_BLOCK_PERIODS) {
@@ -722,7 +754,13 @@ export function createDnsBlockStatsController(
     if (searchInput) {
       searchInput.oninput = () => {
         searchQuery = String(searchInput.value || '');
-        renderData(latestData, false);
+        if (searchDebounceTimer) {
+          clearTimeout(searchDebounceTimer);
+        }
+        searchDebounceTimer = setTimeout(() => {
+          searchDebounceTimer = null;
+          renderData(latestData, false);
+        }, 150);
       };
     }
   }
@@ -732,9 +770,15 @@ export function createDnsBlockStatsController(
     mounted = true;
     syncPeriodTabs();
     bindEvents();
-    void refresh();
+    if (!controllerOptions.isPanelActive || controllerOptions.isPanelActive()) {
+      void refresh();
+    }
     timer = setInterval(() => {
-      if (mounted && !(typeof document !== 'undefined' && document.hidden)) {
+      if (
+        mounted &&
+        !(typeof document !== 'undefined' && document.hidden) &&
+        (!controllerOptions.isPanelActive || controllerOptions.isPanelActive())
+      ) {
         void refresh();
       }
     }, 10_000);
@@ -743,6 +787,10 @@ export function createDnsBlockStatsController(
   function unmount() {
     mounted = false;
     reqSeq += 1;
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
     if (timer) {
       clearInterval(timer);
       timer = null;
