@@ -394,7 +394,7 @@ fn is_sinkhole_ip(ip: &IpAddr) -> bool {
             let oct = v4.octets();
             oct == [0, 0, 0, 0] || oct == [127, 0, 0, 1]
         }
-        IpAddr::V6(v6) => v6.is_unspecified(),
+        IpAddr::V6(v6) => v6.is_unspecified() || v6.is_loopback(),
     }
 }
 
@@ -1820,7 +1820,7 @@ pub fn clear_dns_block_stats_at_in(rt_dir: &Path, clear_unix: i64) -> anyhow::Re
         .map_err(|_| anyhow::anyhow!("stats lock poisoned"))?;
     let mut store = load_stats_store_locked(rt_dir);
     store.events.clear();
-    store.cleared_after_unix = store.cleared_after_unix.max(clear_unix);
+    store.cleared_after_unix = clear_unix;
     let _ = save_stats_store_locked(rt_dir, &store)?;
     Ok(())
 }
@@ -3259,6 +3259,47 @@ example.com#%#//scriptlet('noop')
         ));
         assert!(!rt_dir.join(format!("{TAG_BLOCK}.trs")).exists());
 
+        let _ = std::fs::remove_dir_all(&rt_dir);
+    }
+
+    #[test]
+    fn test_bug007_sinkhole_ipv6_loopback_and_ntp_clock_rollback() {
+        assert!(is_sinkhole_ip(&std::net::IpAddr::V6(
+            std::net::Ipv6Addr::LOCALHOST
+        )));
+
+        let rt_dir = temp_rt_dir("bug007_clock_rollback");
+        let store = RouterStoreData::default();
+        // Simulate pre-NTP clock jump into the future when user cleared stats
+        clear_dns_block_stats_at_in(&rt_dir, 2_000_000_000).unwrap();
+        // Simulate clearing again after NTP stepped clock back to normal time
+        clear_dns_block_stats_at_in(&rt_dir, 1_700_000_000).unwrap();
+
+        let flight_json = json!({
+            "entries": [
+                {
+                    "id": 9001,
+                    "timestamp_ms": 1_700_000_005_i64 * 1000,
+                    "source": "192.168.1.55:50000",
+                    "host": "ads.example.org",
+                    "destination": "0.0.0.0:443",
+                    "outbound": "block",
+                    "error_detail": "blocked",
+                    "rule": "rule_set=[trs-ads_hagezi_pro] => route(block)"
+                }
+            ]
+        });
+        let added = ingest_core_telemetry_payloads_in(
+            &rt_dir,
+            &store,
+            &[],
+            None,
+            Some(&flight_json),
+            None,
+            1_700_000_010,
+        )
+        .unwrap();
+        assert_eq!(added, 1, "clock rollback must not latch future cutoff");
         let _ = std::fs::remove_dir_all(&rt_dir);
     }
 }

@@ -446,10 +446,12 @@ pub fn write_bytes_with_mode_if_changed(
         .file_name()
         .map(|s| s.to_string_lossy())
         .unwrap_or_else(|| "file".into());
-    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_path = path.with_file_name(format!(".{base_name}.tmp.{}.{seq}", std::process::id()));
-    let write_res = (|| -> anyhow::Result<()> {
-        use std::io::Write as _;
+    let mut created: Option<(std::path::PathBuf, std::fs::File)> = None;
+    let mut last_exists_err: Option<std::io::Error> = None;
+    for _ in 0..32 {
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let candidate =
+            path.with_file_name(format!(".{base_name}.tmp.{}.{seq}", std::process::id()));
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -457,7 +459,32 @@ pub fn write_bytes_with_mode_if_changed(
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(mode);
         }
-        let mut file = opts.open(&tmp_path)?;
+        match opts.open(&candidate) {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_exists_err = Some(err);
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let (tmp_path, mut file) = match created {
+        Some(pair) => pair,
+        None => {
+            return Err(last_exists_err
+                .unwrap_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        "temp file collision limit exceeded",
+                    )
+                })
+                .into());
+        }
+    };
+    let write_res = (|| -> anyhow::Result<()> {
+        use std::io::Write as _;
         file.write_all(new_bytes)?;
         file.sync_all()?;
         #[cfg(unix)]
@@ -1144,6 +1171,27 @@ mod tests {
         assert!(!content_unchanged(&target, &modified));
         assert!(!content_unchanged(&target, &data[..data.len() - 1]));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_bug007_write_bytes_retries_on_stale_tmp_collision() {
+        let dir = std::env::temp_dir().join(format!("tachyon_bug007_cg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("blob.bin");
+        for seq in 0..24 {
+            let stale = dir.join(format!(".blob.bin.tmp.{}.{seq}", std::process::id()));
+            std::fs::write(stale, b"stale").unwrap();
+        }
+        let changed = write_bytes_with_mode_if_changed(&target, b"fresh-data", 0o644)
+            .expect("must retry past stale tmp collision");
+        assert!(changed);
+        assert_eq!(std::fs::read(&target).unwrap(), b"fresh-data");
+        assert_eq!(
+            std::fs::read(dir.join(format!(".blob.bin.tmp.{}.0", std::process::id()))).unwrap(),
+            b"stale"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
