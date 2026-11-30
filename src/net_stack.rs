@@ -38,6 +38,8 @@ pub const KILL_SWITCH_GATE_SET: &str = "open";
 const DEFAULT_FW4_INCLUDE_ROOT: &str = "/usr/share/nftables.d";
 const KILL_SWITCH_INCLUDE_FILE: &str = "90-tachyon-kill-switch.nft";
 const FLOW_OFFLOAD_INCLUDE_FILE: &str = "10-tachyon-offload.nft";
+const TPROXY_INPUT_INCLUDE_FILE: &str = "20-tachyon-tproxy-input.nft";
+const TPROXY_INPUT_COMMENT: &str = "Tachyon: tproxy local delivery";
 const DEFAULT_SYSCTL_BBR_CONF: &str = "/etc/sysctl.d/99-tachyon-bbr.conf";
 const DEFAULT_PROC_TCP_AVAIL_CC: &str = "/proc/sys/net/ipv4/tcp_available_congestion_control";
 
@@ -5534,34 +5536,37 @@ add rule inet {KILL_SWITCH_TABLE} input iifname {set} meta l4proto {{ tcp, udp }
     )
 }
 
-fn fw4_include_paths() -> (PathBuf, PathBuf) {
-    let root = std::env::var("TACHYON_FW4_INCLUDE_ROOT")
+fn fw4_include_root() -> PathBuf {
+    std::env::var("TACHYON_FW4_INCLUDE_ROOT")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_FW4_INCLUDE_ROOT));
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_FW4_INCLUDE_ROOT))
+}
+
+fn fw4_include_paths() -> (PathBuf, PathBuf) {
+    let root = fw4_include_root();
     let file = root.join("ruleset-post").join(KILL_SWITCH_INCLUDE_FILE);
     (root, file)
 }
 
 pub fn fw4_flow_offload_include_path() -> PathBuf {
-    let root = std::env::var("TACHYON_FW4_INCLUDE_ROOT")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_FW4_INCLUDE_ROOT));
-    root.join("ruleset-post").join(FLOW_OFFLOAD_INCLUDE_FILE)
+    fw4_include_root()
+        .join("ruleset-post")
+        .join(FLOW_OFFLOAD_INCLUDE_FILE)
 }
 
 pub fn fw4_flow_offload_legacy_include_path() -> PathBuf {
-    let root = std::env::var("TACHYON_FW4_INCLUDE_ROOT")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_FW4_INCLUDE_ROOT));
-    root.join("chain-pre")
+    fw4_include_root()
+        .join("chain-pre")
         .join("forward")
         .join(FLOW_OFFLOAD_INCLUDE_FILE)
+}
+
+pub fn fw4_tproxy_input_include_path() -> PathBuf {
+    fw4_include_root()
+        .join("ruleset-post")
+        .join(TPROXY_INPUT_INCLUDE_FILE)
 }
 
 fn compile_fw4_flow_offload_guard_rules(store: &RouterStoreData, ipv6_active: bool) -> Vec<String> {
@@ -5641,6 +5646,48 @@ pub fn compile_fw4_flow_offload_guard(store: &RouterStoreData, ipv6_active: bool
     out
 }
 
+/// TPROXY keeps `TPROXY_FWMARK` on locally delivered packets, so they also traverse fw4's
+/// `input` chain where `input_guest` / `input_iot` apply the zone `reject` policy and drop
+/// the flow before the local tproxy listener sees it. An accept in our own table does not
+/// help: `accept` in an earlier base chain does not stop later base chains at the same hook.
+/// Inserting at index 0 of `inet fw4 input` runs before the zone jumps.
+fn fw4_tproxy_input_guard_rule(store: &RouterStoreData) -> Option<String> {
+    if store.settings.proxy_mode != "tproxy" {
+        return None;
+    }
+    Some(format!(
+        "meta mark & {TPROXY_FWMARK} == {TPROXY_FWMARK} meta l4proto {{ tcp, udp }} counter accept comment \"{TPROXY_INPUT_COMMENT}\""
+    ))
+}
+
+pub fn compile_fw4_tproxy_input_guard(store: &RouterStoreData) -> String {
+    let mut out = String::from("# Managed by Tachyon - do not edit manually\n");
+    if let Some(rule) = fw4_tproxy_input_guard_rule(store) {
+        let _ = writeln!(out, "insert rule inet fw4 input {rule}");
+    }
+    out
+}
+
+pub fn fw4_tproxy_input_guard_leads_input_chain(listing: &str) -> bool {
+    let guard = format!("comment \"{TPROXY_INPUT_COMMENT}\"");
+    let mut in_chain = false;
+    for line in listing.lines() {
+        let line = line.trim();
+        if line.starts_with("chain input {") {
+            in_chain = true;
+            continue;
+        }
+        if !in_chain || line.is_empty() || line.starts_with("type ") || line.starts_with('#') {
+            continue;
+        }
+        if line == "}" {
+            return false;
+        }
+        return line.contains(&guard);
+    }
+    false
+}
+
 pub fn fw4_forward_guard_ordered_before_offload(
     listing: &str,
     store: &RouterStoreData,
@@ -5703,10 +5750,10 @@ pub fn fw4_forward_guard_ordered_before_offload(
     guards.is_empty()
 }
 
-fn collect_fw4_flow_offload_handles(listing: &str) -> Vec<String> {
+fn collect_fw4_rule_handles(listing: &str, comment: &str) -> Vec<String> {
     let mut handles = Vec::new();
     for line in listing.lines() {
-        if !line.contains("Tachyon: skip flow offload") {
+        if !line.contains(comment) {
             continue;
         }
         if let Some((_, rest)) = line.split_once("# handle ") {
@@ -5723,14 +5770,18 @@ fn collect_fw4_flow_offload_handles(listing: &str) -> Vec<String> {
     handles
 }
 
-pub(crate) async fn read_fw4_forward_chain_listing() -> Option<String> {
+fn collect_fw4_flow_offload_handles(listing: &str) -> Vec<String> {
+    collect_fw4_rule_handles(listing, "Tachyon: skip flow offload")
+}
+
+async fn read_fw4_chain_listing(chain: &str) -> Option<String> {
     if cfg!(not(target_os = "linux")) {
         return None;
     }
     let out = tokio::time::timeout(
         Duration::from_secs(3),
         Command::new("nft")
-            .args(["-a", "list", "chain", "inet", "fw4", "forward"])
+            .args(["-a", "list", "chain", "inet", "fw4", chain])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
@@ -5743,11 +5794,19 @@ pub(crate) async fn read_fw4_forward_chain_listing() -> Option<String> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    if text.contains("chain forward") {
+    if text.contains(&format!("chain {chain} {{")) {
         Some(text)
     } else {
         None
     }
+}
+
+pub(crate) async fn read_fw4_forward_chain_listing() -> Option<String> {
+    read_fw4_chain_listing("forward").await
+}
+
+async fn read_fw4_input_chain_listing() -> Option<String> {
+    read_fw4_chain_listing("input").await
 }
 
 pub async fn sync_fw4_flow_offload_guard(store: &RouterStoreData) {
@@ -5796,6 +5855,61 @@ pub async fn remove_fw4_flow_offload_guard() {
         let mut batch = String::new();
         for h in collect_fw4_flow_offload_handles(&listing) {
             let _ = writeln!(batch, "delete rule inet fw4 forward handle {h}");
+        }
+        if !batch.is_empty() {
+            let _ = run_nft_quiet(&["-f", "-"], Some(&batch)).await;
+        }
+    }
+}
+
+pub async fn sync_fw4_tproxy_input_guard(store: &RouterStoreData) {
+    if cfg!(not(target_os = "linux")) {
+        return;
+    }
+    let rule = fw4_tproxy_input_guard_rule(store);
+    let include_path = fw4_tproxy_input_include_path();
+    let root_configured = std::env::var("TACHYON_FW4_INCLUDE_ROOT")
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty());
+    if root_configured || Path::new(DEFAULT_FW4_INCLUDE_ROOT).exists() {
+        if rule.is_some() {
+            if let Some(parent) = include_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let content = compile_fw4_tproxy_input_guard(store);
+            if let Err(e) = crypto_gen::write_file_if_changed(&include_path, content.as_bytes()) {
+                eprintln!("[tachyon] failed to persist tproxy input guard include: {e:#}");
+            }
+        } else {
+            let _ = std::fs::remove_file(&include_path);
+        }
+    }
+    let Some(listing) = read_fw4_input_chain_listing().await else {
+        return;
+    };
+    let handles = collect_fw4_rule_handles(&listing, TPROXY_INPUT_COMMENT);
+    if rule.is_some() && handles.len() == 1 && fw4_tproxy_input_guard_leads_input_chain(&listing) {
+        return;
+    }
+    if rule.is_none() && handles.is_empty() {
+        return;
+    }
+    let mut batch = String::new();
+    for h in handles {
+        let _ = writeln!(batch, "delete rule inet fw4 input handle {h}");
+    }
+    if let Some(rule) = rule {
+        let _ = writeln!(batch, "insert rule inet fw4 input {rule}");
+    }
+    let _ = run_nft_quiet(&["-f", "-"], Some(&batch)).await;
+}
+
+pub async fn remove_fw4_tproxy_input_guard() {
+    let _ = std::fs::remove_file(fw4_tproxy_input_include_path());
+    if let Some(listing) = read_fw4_input_chain_listing().await {
+        let mut batch = String::new();
+        for h in collect_fw4_rule_handles(&listing, TPROXY_INPUT_COMMENT) {
+            let _ = writeln!(batch, "delete rule inet fw4 input handle {h}");
         }
         if !batch.is_empty() {
             let _ = run_nft_quiet(&["-f", "-"], Some(&batch)).await;
@@ -6728,14 +6842,16 @@ async fn sync_openwrt_firewall_rules(store: &RouterStoreData) {
             Command::new("/etc/init.d/firewall").arg("reload").status(),
         )
         .await;
-        // Re-apply fw4 flow-offload guard after firewall reload flushes runtime chains
+        // Re-apply fw4 guards after firewall reload flushes runtime chains
         sync_fw4_flow_offload_guard(store).await;
+        sync_fw4_tproxy_input_guard(store).await;
     }
 }
 
 async fn sync_openwrt_firewall_rules_and_guard(store: &RouterStoreData) {
     sync_openwrt_firewall_rules(store).await;
     sync_fw4_flow_offload_guard(store).await;
+    sync_fw4_tproxy_input_guard(store).await;
 }
 
 fn tcp_available_cc_has(content: &str, algo: &str) -> bool {
@@ -7210,6 +7326,7 @@ pub async fn teardown_network_stack_with_mode(preserve_fail_closed_dns: bool) {
         run_dnsmasq_init("reload").await;
     }
     remove_fw4_flow_offload_guard().await;
+    remove_fw4_tproxy_input_guard().await;
     restore_odhcpd_lan_ipv6().await;
     teardown_sqm_qdisc().await;
 }
@@ -7398,6 +7515,69 @@ mod tests {
         assert!(nft.contains("th dport != 53 drop"));
         assert!(nft.contains("th dport != { 53, 80, 443 } drop"));
         assert!(nft.contains("limit rate over 1000 kbytes/second drop"));
+    }
+
+    #[test]
+    fn test_fw4_tproxy_input_guard_precedes_guest_iot_zone_reject() {
+        let mut store = RouterStoreData::default();
+        store.guest_mode.enabled = true;
+        store.settings.source_network_interfaces = vec![
+            "br-lan".to_string(),
+            "br-guest".to_string(),
+            "br-iot".to_string(),
+        ];
+
+        assert_eq!(
+            compile_fw4_tproxy_input_guard(&store),
+            "# Managed by Tachyon - do not edit manually\n\
+             insert rule inet fw4 input meta mark & 0x04000000 == 0x04000000 \
+             meta l4proto { tcp, udp } counter accept comment \"Tachyon: tproxy local delivery\"\n"
+        );
+
+        // fw4's zone policies reject the redirected, locally delivered flow unless the
+        // accept is the first rule of `inet fw4 input`, before the zone jumps.
+        let rejected = "table inet fw4 {\n\
+             \tchain input { # handle 2\n\
+             \t\ttype filter hook input priority filter; policy accept;\n\
+             \t\tiifname \"br-guest\" jump input_guest\n\
+             \t\tiifname \"br-iot\" jump input_iot\n\
+             \t}\n\
+             \tchain input_guest {\n\
+             \t\ttype filter hook input priority filter; policy accept;\n\
+             \t\tmeta nfproto ipv4 reject\n\
+             \t}\n\
+             }\n";
+        assert!(!fw4_tproxy_input_guard_leads_input_chain(rejected));
+        assert!(!fw4_tproxy_input_guard_leads_input_chain(
+            "table inet fw4 {\n\tchain input {\n\
+             \t\ttype filter hook input priority filter; policy accept;\n\t}\n}\n"
+        ));
+
+        let accepted = rejected.replacen(
+            "type filter hook input priority filter; policy accept;\n\t\t",
+            "type filter hook input priority filter; policy accept;\n\t\t\
+             meta mark & 0x04000000 == 0x04000000 meta l4proto { tcp, udp } counter accept \
+             comment \"Tachyon: tproxy local delivery\"\n\t\t",
+            1,
+        );
+        assert!(fw4_tproxy_input_guard_leads_input_chain(&accepted));
+        assert_eq!(
+            collect_fw4_rule_handles(
+                "add rule inet fw4 input meta mark & 0x04000000 != 0 accept \
+                 comment \"Tachyon: tproxy local delivery\" # handle 42",
+                TPROXY_INPUT_COMMENT
+            ),
+            vec!["42".to_string()]
+        );
+
+        for mode in ["tun", "socks"] {
+            let mut other = RouterStoreData::default();
+            other.settings.proxy_mode = mode.to_string();
+            assert!(
+                !compile_fw4_tproxy_input_guard(&other).contains("insert rule"),
+                "{mode} mode must not install the tproxy input guard"
+            );
+        }
     }
 
     #[test]
