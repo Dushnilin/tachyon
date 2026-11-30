@@ -1403,6 +1403,12 @@ fn compile_tproxy_family_ruleset(
                 );
             }
         }
+        if store.settings.route_router_traffic {
+            let _ = writeln!(
+                out,
+                "-A {target_pre_chain} -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -j MARK --set-xmark 0x0/{ROUTER_TPROXY_FWMARK}"
+            );
+        }
     } else if ipv6 && crate::net_stack::selective_tproxy_active(store) {
         let targets = crate::net_stack::collect_selective_tproxy_targets(store);
         for dst in &targets.dst_v6 {
@@ -1423,6 +1429,12 @@ fn compile_tproxy_family_ruleset(
             let _ = writeln!(
                 out,
                 "-A {target_pre_chain} -p udp -s {src} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+            );
+        }
+        if store.settings.route_router_traffic {
+            let _ = writeln!(
+                out,
+                "-A {target_pre_chain} -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -j MARK --set-xmark 0x0/{ROUTER_TPROXY_FWMARK}"
             );
         }
     } else {
@@ -1532,14 +1544,43 @@ fn compile_tproxy_family_ruleset(
     }
     append_local_dst_returns(&mut out, "TACHYON_OUTPUT", ipv6, caps);
     if store.settings.route_router_traffic {
-        let _ = writeln!(
-            out,
-            "-A TACHYON_OUTPUT -p tcp -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
-        );
-        let _ = writeln!(
-            out,
-            "-A TACHYON_OUTPUT -p udp -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
-        );
+        if crate::net_stack::selective_tproxy_active(store) {
+            let targets = crate::net_stack::collect_selective_tproxy_targets(store);
+            let dsts = if ipv6 {
+                &targets.dst_v6
+            } else {
+                &targets.dst_v4
+            };
+            for dst in dsts {
+                let _ = writeln!(
+                    out,
+                    "-A TACHYON_OUTPUT -p tcp -d {dst} -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
+                );
+                let _ = writeln!(
+                    out,
+                    "-A TACHYON_OUTPUT -p udp -d {dst} -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
+                );
+            }
+            if !targets.scoped_rules.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "-A TACHYON_OUTPUT -p tcp -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
+                );
+                let _ = writeln!(
+                    out,
+                    "-A TACHYON_OUTPUT -p udp -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
+                );
+            }
+        } else {
+            let _ = writeln!(
+                out,
+                "-A TACHYON_OUTPUT -p tcp -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
+            );
+            let _ = writeln!(
+                out,
+                "-A TACHYON_OUTPUT -p udp -j MARK --set-mark {ROUTER_TPROXY_FWMARK}"
+            );
+        }
     }
     let _ = writeln!(out, "COMMIT");
 
@@ -1623,6 +1664,31 @@ pub fn compile_iptables_tproxy_ruleset(
         dns_port,
         &EntwareNetCaps::full_for_preview(),
     )
+}
+
+#[cfg(test)]
+mod p5_bug011_iptables_tests {
+    use super::*;
+    use crate::store::RoutingSection;
+
+    #[test]
+    fn test_bug011_iptables_selective_tproxy_clears_router_mark() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.route_router_traffic = true;
+        store.settings.selective_tproxy = true;
+        store.sections.push(RoutingSection {
+            id: "sec_ipt".into(),
+            enabled: true,
+            action: "connection".into(),
+            connection_type: "proxy".into(),
+            user_subnets: vec!["203.0.113.5/32".into()],
+            ..Default::default()
+        });
+        let (v4, _) = compile_iptables_tproxy_ruleset(&store, false, 1053);
+        assert!(v4.contains("-j MARK --set-xmark 0x0/0x10000000"));
+        assert!(!v4.contains("\n-A TACHYON_OUTPUT -p tcp -j MARK --set-mark 0x10000000"));
+    }
 }
 
 fn compile_tun_family_ruleset(
@@ -1997,6 +2063,20 @@ async fn apply_tproxy_policy_routes(
     .await?;
 
     if ipv6_active {
+        let _ = run_checked_ip(&[
+            "-6",
+            "rule",
+            "add",
+            "iif",
+            "lo",
+            "fwmark",
+            TPROXY_FWMARK_MASKED,
+            "table",
+            "main",
+            "pref",
+            "99",
+        ])
+        .await;
         let _ = run_checked_ip(&[
             "-6",
             "rule",
