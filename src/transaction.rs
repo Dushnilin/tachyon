@@ -325,8 +325,11 @@ pub struct ConfigPlanReport {
 }
 
 /// Validate semantic integrity of `RouterStoreData` (port collisions, dangling references,
-/// rule shadowing, and server section cascade invariants).
-pub fn analyze_config_plan(candidate: &RouterStoreData) -> ConfigPlanReport {
+/// rule shadowing, and server section cascade invariants) and return the compiled core JSON
+/// when compilation succeeds so callers do not have to recompile the identical snapshot.
+pub(crate) fn analyze_config_plan_with_compiled(
+    candidate: &RouterStoreData,
+) -> (ConfigPlanReport, Option<Value>) {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
@@ -614,11 +617,15 @@ pub fn analyze_config_plan(candidate: &RouterStoreData) -> ConfigPlanReport {
     }
 
     // Validate compiled `tachyon-core` JSON generation
-    if let Err(e) = config_gen::compile_core_config(candidate) {
-        errors.push(format!("Core config compilation error: {e}"));
-    }
+    let compiled_core = match config_gen::compile_core_config(candidate) {
+        Ok(cfg) => Some(cfg),
+        Err(e) => {
+            errors.push(format!("Core config compilation error: {e}"));
+            None
+        }
+    };
 
-    ConfigPlanReport {
+    let report = ConfigPlanReport {
         valid: errors.is_empty(),
         restart_impact: "hot_reload".to_string(),
         errors,
@@ -633,7 +640,14 @@ pub fn analyze_config_plan(candidate: &RouterStoreData) -> ConfigPlanReport {
             "profiles_enabled": candidate.profiles.iter().filter(|p| p.enabled).count(),
             "schedules_enabled": candidate.schedules.iter().filter(|s| s.enabled).count(),
         }),
-    }
+    };
+    (report, compiled_core)
+}
+
+/// Validate semantic integrity of `RouterStoreData` (port collisions, dangling references,
+/// rule shadowing, and server section cascade invariants).
+pub fn analyze_config_plan(candidate: &RouterStoreData) -> ConfigPlanReport {
+    analyze_config_plan_with_compiled(candidate).0
 }
 
 /// Enforce the server-section cascade rule from `08_UCI_CONFIGURATION_SCHEMA.md`:
@@ -702,11 +716,14 @@ pub fn commit_transaction_boxed_in_history_dir<'a>(
             candidate.deduplicate_cloned_conditions();
             enforce_section_server_cascade(&mut candidate);
 
-            let plan = analyze_config_plan(&candidate);
+            let (plan, compiled_core) = analyze_config_plan_with_compiled(&candidate);
             if !plan.valid {
                 anyhow::bail!("Transaction validation failed: {}", plan.errors.join("; "));
             }
-            let core_cfg = config_gen::compile_core_config(&candidate)?;
+            let core_cfg = match compiled_core {
+                Some(cfg) => cfg,
+                None => config_gen::compile_core_config(&candidate)?,
+            };
             Ok::<_, anyhow::Error>((candidate, plan, core_cfg))
         })
         .await
@@ -1611,5 +1628,103 @@ mod tests {
             "expected empty pool warning, got {:?}",
             report.warnings
         );
+    }
+
+    #[test]
+    fn test_analyze_config_plan_with_compiled_matches_compile_core_config() {
+        let data = RouterStoreData::default();
+        let (plan, compiled) = analyze_config_plan_with_compiled(&data);
+        let standalone_plan = analyze_config_plan(&data);
+        assert_eq!(plan.valid, standalone_plan.valid);
+        assert_eq!(plan.errors, standalone_plan.errors);
+        assert_eq!(plan.warnings, standalone_plan.warnings);
+        assert_eq!(plan.summary, standalone_plan.summary);
+        let direct_core = config_gen::compile_core_config(&data).expect("compile core");
+        assert_eq!(compiled.expect("compiled core present"), direct_core);
+
+        let mut tdns_data = RouterStoreData::default();
+        tdns_data.settings.dns_servers = vec![
+            "tdns://0123456789abcdef:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@203.0.113.53:853"
+                .into(),
+        ];
+        let (tdns_plan, tdns_compiled) = analyze_config_plan_with_compiled(&tdns_data);
+        assert!(tdns_plan.valid);
+        assert_eq!(
+            tdns_compiled.expect("tdns compiled core present"),
+            config_gen::compile_core_config(&tdns_data).expect("compile tdns core")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_commit_transaction_reuses_compiled_config_and_aborts_on_invalid() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "tachyon_tx_reuse_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let store_path = tmp_dir.join("store.json");
+        let core_path = tmp_dir.join("core.json");
+        let history_dir = tmp_dir.join("history");
+
+        let state = AppState::load_or_create(&store_path).expect("load store");
+        let mut candidate = {
+            let current = state.data.read().await;
+            clone_store_boxed(&current)
+        };
+        candidate.settings.core_config_path = core_path.to_string_lossy().into_owned();
+        candidate.settings.tun_inet4 = "172.19.0.1/30".into();
+        candidate.settings.fakeip_inet4_range = "198.18.0.0/15".into();
+        candidate.settings.tun_inet6 = "fdfe:dcba:9876::1/126".into();
+        candidate.settings.fakeip_inet6_range = "fc00::/18".into();
+        candidate.sections[0].label = "Committed Reuse".into();
+
+        let report = commit_transaction_boxed_in_history_dir(
+            &state,
+            candidate,
+            "save",
+            Some(history_dir.clone()),
+        )
+        .await
+        .expect("commit should succeed");
+        assert!(report.valid);
+        let written_core: Value =
+            serde_json::from_slice(&std::fs::read(&core_path).expect("read written core"))
+                .expect("valid core json");
+        let expected_core = {
+            let committed = state.data.read().await;
+            config_gen::compile_core_config(&committed).expect("compile committed")
+        };
+        assert_eq!(written_core, expected_core);
+
+        let rev_count = crate::config_history::list_revisions_in(&history_dir).len();
+        assert_eq!(rev_count, 1);
+
+        let before_store = std::fs::read(&store_path).expect("read store");
+        let before_core = std::fs::read(&core_path).expect("read core");
+
+        let mut bad_candidate = {
+            let current = state.data.read().await;
+            clone_store_boxed(&current)
+        };
+        bad_candidate.settings.fakeip_inet4_range = "not-a-cidr".into();
+        bad_candidate.sections[0].label = "Must Abort".into();
+        let err = commit_transaction_boxed_in_history_dir(
+            &state,
+            bad_candidate,
+            "save",
+            Some(history_dir.clone()),
+        )
+        .await
+        .expect_err("invalid candidate must abort");
+        assert!(err.to_string().contains("Transaction validation failed"));
+        assert_eq!(std::fs::read(&store_path).expect("store"), before_store);
+        assert_eq!(std::fs::read(&core_path).expect("core"), before_core);
+        assert_eq!(
+            crate::config_history::list_revisions_in(&history_dir).len(),
+            1
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
