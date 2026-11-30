@@ -4782,7 +4782,7 @@ async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
         "actions": {
             "service": [],
             "latency": [],
-            "component": crate::updater::active_component_job_ids(),
+            "component": crate::updater::active_component_jobs(),
             "subscription": collect_active_subscription_jobs()
         }
     })
