@@ -33,6 +33,255 @@ use crate::transaction;
 
 const TELEMETRY_ACTIVE_WINDOW_SECS: u64 = 15;
 
+struct U64LossyZero(u64);
+
+impl<'de> serde::Deserialize<'de> for U64LossyZero {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct LossyVisitor;
+        impl<'de> serde::de::Visitor<'de> for LossyVisitor {
+            type Value = U64LossyZero;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value representing optional u64")
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(u64::try_from(v).unwrap_or(0)))
+            }
+            fn visit_f64<E>(self, _v: f64) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(0))
+            }
+            fn visit_bool<E>(self, _v: bool) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(0))
+            }
+            fn visit_str<E>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(0))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(0))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(0))
+            }
+            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                serde::Deserialize::deserialize(deserializer)
+            }
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(U64LossyZero(0))
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(U64LossyZero(0))
+            }
+        }
+        deserializer.deserialize_any(LossyVisitor)
+    }
+}
+
+struct ConnectionsArrayCounter(usize);
+
+impl<'de> serde::Deserialize<'de> for ConnectionsArrayCounter {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct CountVisitor;
+        impl<'de> serde::de::Visitor<'de> for CountVisitor {
+            type Value = ConnectionsArrayCounter;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value representing optional connections array")
+            }
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut count = 0usize;
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    count += 1;
+                }
+                Ok(ConnectionsArrayCounter(count))
+            }
+            fn visit_u64<E>(self, _v: u64) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_i64<E>(self, _v: i64) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_f64<E>(self, _v: f64) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_bool<E>(self, _v: bool) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_str<E>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(ConnectionsArrayCounter(0))
+            }
+        }
+        deserializer.deserialize_any(CountVisitor)
+    }
+}
+
+struct ConnectionsSummaryEnvelope {
+    upload_total: u64,
+    download_total: u64,
+    active_connections: usize,
+}
+
+impl<'de> serde::Deserialize<'de> for ConnectionsSummaryEnvelope {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct SummaryVisitor;
+        impl<'de> serde::de::Visitor<'de> for SummaryVisitor {
+            type Value = ConnectionsSummaryEnvelope;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON value from /connections")
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut out = ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                };
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "uploadTotal" => {
+                            out.upload_total = map.next_value::<U64LossyZero>()?.0;
+                        }
+                        "downloadTotal" => {
+                            out.download_total = map.next_value::<U64LossyZero>()?.0;
+                        }
+                        "connections" => {
+                            out.active_connections = map.next_value::<ConnectionsArrayCounter>()?.0;
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_u64<E>(self, _v: u64) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_i64<E>(self, _v: i64) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_f64<E>(self, _v: f64) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_bool<E>(self, _v: bool) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_str<E>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+        }
+        deserializer.deserialize_any(SummaryVisitor)
+    }
+}
+
+/// Stream-parse Clash `/connections` JSON into `(uploadTotal, downloadTotal, connections.len())`
+/// without allocating a full `serde_json::Value` DOM or individual connection records.
+pub(crate) fn try_parse_connections_summary_json(
+    raw: &str,
+) -> serde_json::Result<(u64, u64, usize)> {
+    let parsed: ConnectionsSummaryEnvelope = serde_json::from_str(raw)?;
+    Ok((
+        parsed.upload_total,
+        parsed.download_total,
+        parsed.active_connections,
+    ))
+}
+
+/// Fault-tolerant `/connections` summary helper returning `(0, 0, 0)` on malformed or empty bodies.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn parse_connections_summary_json(raw: &str) -> (u64, u64, usize) {
+    try_parse_connections_summary_json(raw).unwrap_or((0, 0, 0))
+}
+
 #[derive(Debug, Clone, Copy)]
 struct TrafficSampleBaseline {
     pid: Option<u32>,
@@ -62,6 +311,23 @@ fn telemetry_poll_interval_with(period: Duration) -> tokio::time::Interval {
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     interval
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectionsSample {
+    Stopped,
+    PollOk {
+        total_up: u64,
+        total_down: u64,
+        active_conns: usize,
+        up_bps: u64,
+        down_bps: u64,
+    },
+    PollErr,
+    IdleSkipped,
+    BusySkipped {
+        preserve_recent_bps: bool,
+    },
 }
 
 pub struct CoreManager {
@@ -6730,23 +6996,139 @@ impl CoreManager {
         });
     }
 
-    pub async fn poll_telemetry_and_reconcile(&self, tick_count: u64) {
-        enum ConnectionsSample {
-            Stopped,
-            PollOk {
-                total_up: u64,
-                total_down: u64,
-                active_conns: usize,
-                up_bps: u64,
-                down_bps: u64,
+    fn build_connections_sample_from_raw(
+        raw_res: anyhow::Result<String>,
+        prev: &mut Option<TrafficSampleBaseline>,
+        pid_opt: Option<u32>,
+        sampled_at: TokioInstant,
+    ) -> ConnectionsSample {
+        match raw_res {
+            Ok(raw_conns) => match try_parse_connections_summary_json(&raw_conns) {
+                Ok((total_up, total_down, active_conns)) => {
+                    let (up_bps, down_bps) = if let Some(base) = prev.as_ref()
+                        && base.pid == pid_opt
+                    {
+                        let elapsed = sampled_at.saturating_duration_since(base.sampled_at);
+                        (
+                            compute_rate_bps(base.total_up, total_up, elapsed),
+                            compute_rate_bps(base.total_down, total_down, elapsed),
+                        )
+                    } else {
+                        (0, 0)
+                    };
+                    *prev = Some(TrafficSampleBaseline {
+                        pid: pid_opt,
+                        total_up,
+                        total_down,
+                        sampled_at,
+                    });
+                    ConnectionsSample::PollOk {
+                        total_up,
+                        total_down,
+                        active_conns,
+                        up_bps,
+                        down_bps,
+                    }
+                }
+                Err(_) => ConnectionsSample::PollErr,
             },
-            PollErr,
-            IdleSkipped,
-            BusySkipped {
-                preserve_recent_bps: bool,
-            },
+            Err(_) => ConnectionsSample::PollErr,
         }
+    }
 
+    fn apply_connections_sample(
+        live: &mut crate::store::LiveTelemetry,
+        sample: ConnectionsSample,
+        pid_changed: bool,
+    ) -> (u64, u64) {
+        match sample {
+            ConnectionsSample::Stopped => {
+                live.core_identity = None;
+                live.total_up_bps = 0;
+                live.total_down_bps = 0;
+                live.total_up_bytes = 0;
+                live.total_down_bytes = 0;
+                live.active_connections = 0;
+                for dev in &mut live.lan_devices {
+                    dev.upload_bps = 0;
+                    dev.download_bps = 0;
+                    dev.active_sessions = 0;
+                }
+                (0, 0)
+            }
+            ConnectionsSample::PollOk {
+                total_up,
+                total_down,
+                active_conns,
+                up_bps,
+                down_bps,
+            } => {
+                live.total_up_bps = up_bps;
+                live.total_down_bps = down_bps;
+                live.total_up_bytes = total_up;
+                live.total_down_bytes = total_down;
+                live.active_connections = active_conns;
+                (up_bps, down_bps)
+            }
+            ConnectionsSample::PollErr => {
+                if pid_changed {
+                    live.total_up_bytes = 0;
+                    live.total_down_bytes = 0;
+                }
+                live.total_up_bps = 0;
+                live.total_down_bps = 0;
+                live.active_connections = 0;
+                for dev in &mut live.lan_devices {
+                    dev.upload_bps = 0;
+                    dev.download_bps = 0;
+                    if pid_changed {
+                        dev.active_sessions = 0;
+                    }
+                }
+                (0, 0)
+            }
+            ConnectionsSample::IdleSkipped => {
+                if pid_changed {
+                    live.total_up_bytes = 0;
+                    live.total_down_bytes = 0;
+                    live.active_connections = 0;
+                }
+                live.total_up_bps = 0;
+                live.total_down_bps = 0;
+                for dev in &mut live.lan_devices {
+                    dev.upload_bps = 0;
+                    dev.download_bps = 0;
+                    if pid_changed {
+                        dev.active_sessions = 0;
+                    }
+                }
+                (0, 0)
+            }
+            ConnectionsSample::BusySkipped {
+                preserve_recent_bps,
+            } => {
+                if pid_changed {
+                    live.total_up_bytes = 0;
+                    live.total_down_bytes = 0;
+                    live.active_connections = 0;
+                }
+                if !preserve_recent_bps {
+                    live.total_up_bps = 0;
+                    live.total_down_bps = 0;
+                    for dev in &mut live.lan_devices {
+                        dev.upload_bps = 0;
+                        dev.download_bps = 0;
+                        if pid_changed {
+                            dev.active_sessions = 0;
+                        }
+                    }
+                }
+                (live.total_up_bps, live.total_down_bps)
+            }
+        }
+    }
+
+    pub async fn poll_telemetry_and_reconcile(&self, tick_count: u64) {
         let now = unix_now_secs();
         let mut core_alive = false;
         let mut pid_opt = None;
@@ -6827,51 +7209,10 @@ impl CoreManager {
             if pid_changed {
                 *self.prev_totals.lock().await = None;
             }
-            match self.clash_request("GET", "/connections", None).await {
-                Ok(conns_val) => {
-                    let sampled_at = TokioInstant::now();
-                    let total_up = conns_val
-                        .get("uploadTotal")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let total_down = conns_val
-                        .get("downloadTotal")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let active_conns = conns_val
-                        .get("connections")
-                        .and_then(Value::as_array)
-                        .map(Vec::len)
-                        .unwrap_or(0);
-
-                    let mut prev = self.prev_totals.lock().await;
-                    let (up_bps, down_bps) = if let Some(base) = prev.as_ref()
-                        && base.pid == pid_opt
-                    {
-                        let elapsed = sampled_at.saturating_duration_since(base.sampled_at);
-                        (
-                            compute_rate_bps(base.total_up, total_up, elapsed),
-                            compute_rate_bps(base.total_down, total_down, elapsed),
-                        )
-                    } else {
-                        (0, 0)
-                    };
-                    *prev = Some(TrafficSampleBaseline {
-                        pid: pid_opt,
-                        total_up,
-                        total_down,
-                        sampled_at,
-                    });
-                    ConnectionsSample::PollOk {
-                        total_up,
-                        total_down,
-                        active_conns,
-                        up_bps,
-                        down_bps,
-                    }
-                }
-                Err(_) => ConnectionsSample::PollErr,
-            }
+            let raw_res = self.clash_request_raw("GET", "/connections", None).await;
+            let sampled_at = TokioInstant::now();
+            let mut prev = self.prev_totals.lock().await;
+            Self::build_connections_sample_from_raw(raw_res, &mut prev, pid_opt, sampled_at)
         };
 
         let rss_bytes = pid_opt.map(sys_info::process_rss_bytes).unwrap_or(0);
@@ -6886,91 +7227,8 @@ impl CoreManager {
             live.core_uptime_secs = uptime_secs;
             live.core_rss_bytes = rss_bytes;
 
-            let (pt_up_bps, pt_down_bps) = match sample {
-                ConnectionsSample::Stopped => {
-                    live.core_identity = None;
-                    live.total_up_bps = 0;
-                    live.total_down_bps = 0;
-                    live.total_up_bytes = 0;
-                    live.total_down_bytes = 0;
-                    live.active_connections = 0;
-                    for dev in &mut live.lan_devices {
-                        dev.upload_bps = 0;
-                        dev.download_bps = 0;
-                        dev.active_sessions = 0;
-                    }
-                    (0, 0)
-                }
-                ConnectionsSample::PollOk {
-                    total_up,
-                    total_down,
-                    active_conns,
-                    up_bps,
-                    down_bps,
-                } => {
-                    live.total_up_bps = up_bps;
-                    live.total_down_bps = down_bps;
-                    live.total_up_bytes = total_up;
-                    live.total_down_bytes = total_down;
-                    live.active_connections = active_conns;
-                    (up_bps, down_bps)
-                }
-                ConnectionsSample::PollErr => {
-                    if pid_changed {
-                        live.total_up_bytes = 0;
-                        live.total_down_bytes = 0;
-                    }
-                    live.total_up_bps = 0;
-                    live.total_down_bps = 0;
-                    live.active_connections = 0;
-                    for dev in &mut live.lan_devices {
-                        dev.upload_bps = 0;
-                        dev.download_bps = 0;
-                        if pid_changed {
-                            dev.active_sessions = 0;
-                        }
-                    }
-                    (0, 0)
-                }
-                ConnectionsSample::IdleSkipped => {
-                    if pid_changed {
-                        live.total_up_bytes = 0;
-                        live.total_down_bytes = 0;
-                        live.active_connections = 0;
-                    }
-                    live.total_up_bps = 0;
-                    live.total_down_bps = 0;
-                    for dev in &mut live.lan_devices {
-                        dev.upload_bps = 0;
-                        dev.download_bps = 0;
-                        if pid_changed {
-                            dev.active_sessions = 0;
-                        }
-                    }
-                    (0, 0)
-                }
-                ConnectionsSample::BusySkipped {
-                    preserve_recent_bps,
-                } => {
-                    if pid_changed {
-                        live.total_up_bytes = 0;
-                        live.total_down_bytes = 0;
-                        live.active_connections = 0;
-                    }
-                    if !preserve_recent_bps {
-                        live.total_up_bps = 0;
-                        live.total_down_bps = 0;
-                        for dev in &mut live.lan_devices {
-                            dev.upload_bps = 0;
-                            dev.download_bps = 0;
-                            if pid_changed {
-                                dev.active_sessions = 0;
-                            }
-                        }
-                    }
-                    (live.total_up_bps, live.total_down_bps)
-                }
-            };
+            let (pt_up_bps, pt_down_bps) =
+                Self::apply_connections_sample(&mut live, sample, pid_changed);
 
             if live.throughput_history.len() >= MAX_THROUGHPUT_POINTS {
                 live.throughput_history.remove(0);
@@ -10239,5 +10497,250 @@ mod core_mgr_tests {
             "desired-old",
             "desired-new",
         ));
+    }
+
+    #[test]
+    fn test_parse_connections_summary_json_matches_value_dom_across_edge_cases() {
+        let reference = |raw: &str| -> Result<(u64, u64, usize), ()> {
+            let v: Value = serde_json::from_str(raw).map_err(|_| ())?;
+            Ok((
+                v.get("uploadTotal").and_then(Value::as_u64).unwrap_or(0),
+                v.get("downloadTotal").and_then(Value::as_u64).unwrap_or(0),
+                v.get("connections")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0),
+            ))
+        };
+
+        let samples = [
+            "",
+            "{",
+            "{\"uploadTotal\":12",
+            "null",
+            "[]",
+            "\"str\"",
+            "42",
+            "{}",
+            "{\"uploadTotal\":null,\"downloadTotal\":null,\"connections\":null}",
+            "{\"uploadTotal\":\"bad\",\"downloadTotal\":true,\"connections\":123}",
+            "{\"uploadTotal\":-5,\"downloadTotal\":12.5,\"connections\":{\"a\":1},\"extra\":[1,2]}",
+            "{\"uploadTotal\":100,\"uploadTotal\":555,\"downloadTotal\":200,\"downloadTotal\":777,\"connections\":[{\"id\":\"1\"},{\"id\":\"2\"}]}",
+            "{\"connections\":[{\"rule\":\"Кириллица 🛡️ \\\"quoted\\\" [brackets]\"}],\"downloadTotal\":999,\"uploadTotal\":111}",
+        ];
+        for raw in samples {
+            let got = try_parse_connections_summary_json(raw).map_err(|_| ());
+            let exp = reference(raw);
+            assert_eq!(got, exp, "differential mismatch on input: {raw}");
+            assert_eq!(
+                parse_connections_summary_json(raw),
+                exp.unwrap_or((0, 0, 0))
+            );
+        }
+
+        // Large 1000-connection synthetic payload differential check
+        let mut big = String::from(
+            "{\"uploadTotal\":123456789,\"downloadTotal\":987654321,\"connections\":[",
+        );
+        for i in 0..1000 {
+            if i > 0 {
+                big.push(',');
+            }
+            big.push_str(&format!(
+                "{{\"id\":\"c-{i}\",\"chains\":[\"sec_000\"],\"metadata\":{{\"host\":\"h-{i}.example\",\"port\":\"443\"}}}}"
+            ));
+        }
+        big.push_str("]}");
+        assert_eq!(
+            try_parse_connections_summary_json(&big).expect("1000-conn parse"),
+            reference(&big).expect("1000-conn reference")
+        );
+    }
+
+    #[test]
+    fn test_malformed_connections_json_triggers_poll_err_and_preserves_totals_downstream() {
+        let t0 = TokioInstant::now();
+        let mut prev = None;
+        let mut live = crate::store::LiveTelemetry::default();
+        live.lan_devices.push(crate::sys_info::LanDevice {
+            ip: "192.168.1.10".into(),
+            upload_bps: 111,
+            download_bps: 222,
+            active_sessions: 3,
+            ..Default::default()
+        });
+
+        let ok1 = CoreManager::build_connections_sample_from_raw(
+            Ok(
+                "{\"uploadTotal\":1000,\"downloadTotal\":2000,\"connections\":[{\"id\":\"1\"}]}"
+                    .into(),
+            ),
+            &mut prev,
+            Some(42),
+            t0,
+        );
+        CoreManager::apply_connections_sample(&mut live, ok1, false);
+        assert_eq!(live.total_up_bytes, 1000);
+        assert_eq!(live.total_down_bytes, 2000);
+        assert_eq!(live.active_connections, 1);
+
+        // Malformed or empty 200 OK body must produce PollErr, zero instantaneous bps, and retain
+        // cumulative counters & prev_totals baseline for the next valid sample.
+        for bad in ["", "{\"uploadTotal\":12"] {
+            let err_sample = CoreManager::build_connections_sample_from_raw(
+                Ok(bad.to_string()),
+                &mut prev,
+                Some(42),
+                t0 + Duration::from_secs(1),
+            );
+            assert_eq!(err_sample, ConnectionsSample::PollErr);
+            let pts = CoreManager::apply_connections_sample(&mut live, err_sample, false);
+            assert_eq!(pts, (0, 0));
+            assert_eq!(live.total_up_bytes, 1000);
+            assert_eq!(live.total_down_bytes, 2000);
+            assert_eq!(live.total_up_bps, 0);
+            assert_eq!(live.total_down_bps, 0);
+            assert_eq!(live.active_connections, 0);
+            assert_eq!(live.lan_devices[0].upload_bps, 0);
+            assert_eq!(live.lan_devices[0].download_bps, 0);
+            assert_eq!(live.lan_devices[0].active_sessions, 3);
+        }
+
+        // Next valid sample resumes delta calculation from t0 baseline cleanly.
+        let ok2 = CoreManager::build_connections_sample_from_raw(
+            Ok("{\"uploadTotal\":3000,\"downloadTotal\":6000,\"connections\":[{\"id\":\"1\"},{\"id\":\"2\"}]}".into()),
+            &mut prev,
+            Some(42),
+            t0 + Duration::from_secs(2),
+        );
+        let (up_bps, down_bps) = CoreManager::apply_connections_sample(&mut live, ok2, false);
+        assert_eq!(up_bps, 1000);
+        assert_eq!(down_bps, 2000);
+        assert_eq!(live.total_up_bytes, 3000);
+        assert_eq!(live.total_down_bytes, 6000);
+        assert_eq!(live.active_connections, 2);
+
+        // When pid_changed is true on PollErr, cumulative totals and active_sessions reset.
+        let err_pid_changed = CoreManager::build_connections_sample_from_raw(
+            Ok("truncated".into()),
+            &mut prev,
+            Some(99),
+            t0 + Duration::from_secs(3),
+        );
+        CoreManager::apply_connections_sample(&mut live, err_pid_changed, true);
+        assert_eq!(live.total_up_bytes, 0);
+        assert_eq!(live.total_down_bytes, 0);
+        assert_eq!(live.lan_devices[0].active_sessions, 0);
+    }
+
+    #[test]
+    fn test_parse_connections_summary_json_generative_10000_differential() {
+        let reference = |raw: &str| -> Result<(u64, u64, usize), ()> {
+            let v: Value = serde_json::from_str(raw).map_err(|_| ())?;
+            Ok((
+                v.get("uploadTotal").and_then(Value::as_u64).unwrap_or(0),
+                v.get("downloadTotal").and_then(Value::as_u64).unwrap_or(0),
+                v.get("connections")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0),
+            ))
+        };
+
+        let gen_val = |seed: &mut u64, depth: usize| -> String {
+            let mut next = || -> u64 {
+                *seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                *seed >> 16
+            };
+            match next() % if depth >= 3 { 9 } else { 13 } {
+                0 => "null".to_string(),
+                1 => "true".to_string(),
+                2 => "false".to_string(),
+                3 => format!("{}", next() % 10_000_000),
+                4 => format!("-{}", 1 + (next() % 1000)),
+                5 => format!("{}.{}", next() % 500, 1 + (next() % 9)),
+                6 => format!("{}", u64::MAX - (next() % 3)),
+                7 => "18446744073709551616".to_string(),
+                8 => "\"тест-\\u0020-\\\"q\\\"\"".to_string(),
+                9 => {
+                    let len = (next() % 5) as usize;
+                    let elems: Vec<String> = (0..len)
+                        .map(|j| format!("{{\"id\":\"{j}\",\"ok\":true}}"))
+                        .collect();
+                    format!("[{}]", elems.join(","))
+                }
+                10 => "[]".to_string(),
+                11 => format!("{{\"k\":{},\"nested\":[1,false,null]}}", next() % 99),
+                _ => "{}".to_string(),
+            }
+        };
+
+        let keys = [
+            "uploadTotal",
+            "downloadTotal",
+            "connections",
+            "extra",
+            "memory",
+            "dup\\nkey",
+        ];
+
+        let next_rng = |s: &mut u64| -> u64 {
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            *s >> 16
+        };
+
+        for case_idx in 0..10_500u64 {
+            let mut rng = case_idx.wrapping_add(0x9e37_79b9_7f4a_7c15);
+
+            let mut raw = if case_idx % 25 == 0 {
+                gen_val(&mut rng, 0)
+            } else {
+                let n_fields = (next_rng(&mut rng) % 8) as usize;
+                let mut pairs = Vec::with_capacity(n_fields);
+                for _ in 0..n_fields {
+                    let k = keys[(next_rng(&mut rng) % keys.len() as u64) as usize];
+                    let v = gen_val(&mut rng, 0);
+                    pairs.push(format!("\"{k}\":{v}"));
+                }
+                format!("{{{}}}", pairs.join(","))
+            };
+
+            // Inject controlled mutations (truncation, trailing garbage, nesting, whitespace)
+            match case_idx % 10 {
+                0 if raw.len() > 2 => {
+                    let cut = 1 + ((next_rng(&mut rng) as usize) % (raw.len() - 1));
+                    let mut c = cut;
+                    while c > 0 && !raw.is_char_boundary(c) {
+                        c -= 1;
+                    }
+                    raw.truncate(c);
+                }
+                1 => raw.push_str(",}"),
+                2 => raw = format!("  \n\t{raw}  "),
+                3 if case_idx % 30 == 3 => {
+                    // Nesting near (within) serde_json::Value's 128-frame recursion cap
+                    let depth = 100 + ((next_rng(&mut rng) % 24) as usize);
+                    raw = format!(
+                        "{{\"uploadTotal\":77,\"extra\":{}{},\"downloadTotal\":88}}",
+                        "[".repeat(depth),
+                        "]".repeat(depth)
+                    );
+                }
+                _ => {}
+            }
+
+            let got = try_parse_connections_summary_json(&raw).map_err(|_| ());
+            let exp = reference(&raw);
+            assert_eq!(got, exp, "generative mismatch at case {case_idx}: {raw}");
+            assert_eq!(
+                parse_connections_summary_json(&raw),
+                exp.unwrap_or((0, 0, 0)),
+                "lossy mismatch at case {case_idx}: {raw}"
+            );
+        }
     }
 }
