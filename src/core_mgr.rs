@@ -2023,11 +2023,11 @@ impl CoreManager {
         // still alive, otherwise the restart regenerates the config from the
         // stale stored tag and reverts it.
         if self.state.live.read().await.core_running {
-            Box::pin(self.sync_active_selectors_from_runtime()).await;
+            boxed_fut(|| self.sync_active_selectors_from_runtime()).await;
         }
         let store_snapshot = Box::new(self.state.data.read().await.clone());
-        let veto = Box::pin(net_stack::hold_kill_switch(&store_snapshot)).await;
-        Box::pin(self.stop_locked()).await;
+        let veto = boxed_fut(|| net_stack::hold_kill_switch(&store_snapshot)).await;
+        boxed_fut(|| self.stop_locked()).await;
 
         let cleanup_failed_start = |veto_active: bool, msg: String| {
             let state = Arc::clone(&self.state);
@@ -2048,16 +2048,17 @@ impl CoreManager {
             startup_wan6.wan6_available,
         );
         Self::ensure_runtime_cache_dir(&store_snapshot.settings.cache_path);
-        Box::pin(self.ensure_server_tls_certs(&store_snapshot)).await;
-        let (cfg_val, seed_errors) =
-            Box::pin(self.compile_or_safe_minimal_with_wan6(
+        boxed_fut(|| self.ensure_server_tls_certs(&store_snapshot)).await;
+        let (cfg_val, seed_errors) = boxed_fut(|| {
+            self.compile_or_safe_minimal_with_wan6(
                 &store_snapshot,
                 Some(startup_wan6.wan6_available),
-            ))
-            .await;
-        let (cfg_path, prepared_cfg, mut quarantined) = match Box::pin(
-            self.prepare_and_write_validated_core_config(&store_snapshot, cfg_val, seed_errors),
-        )
+            )
+        })
+        .await;
+        let (cfg_path, prepared_cfg, mut quarantined) = match boxed_fut(|| {
+            self.prepare_and_write_validated_core_config(&store_snapshot, cfg_val, seed_errors)
+        })
         .await
         {
             Ok(v) => v,
@@ -2074,7 +2075,7 @@ impl CoreManager {
             && !self.auto_rollback_in_flight.load(Ordering::Acquire)
         {
             drop(reload_guard_opt.take());
-            match Box::pin(self.auto_rollback_to_working_config(
+            match boxed_fut(|| self.auto_rollback_to_working_config(
                 "Конфиг приведён к минимальному режиму при старте; выполнен автооткат на рабочий конфиг",
                 None,
             ))
@@ -2120,8 +2121,10 @@ impl CoreManager {
         };
         let core_log_path = Self::rotate_core_log_on_start(&core_log_dir);
         let mem_limit = store_snapshot.settings.memory_limit_mb;
-        let mut child = match Box::pin(Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit))
-            .await
+        let mut child = match boxed_fut(|| {
+            Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit)
+        })
+        .await
         {
             Ok(c) => c,
             Err(first_err) if !quarantined.contains_key("_core_runtime") => {
@@ -2147,11 +2150,10 @@ impl CoreManager {
                     && !self.auto_rollback_in_flight.load(Ordering::Acquire)
                 {
                     drop(reload_guard_opt.take());
-                    match Box::pin(self.auto_rollback_to_working_config(
-                        &format!("Ранний сбой запуска tachyon-core ({pretty}); выполнен автооткат"),
-                        None,
-                    ))
-                    .await
+                    let early_reason =
+                        format!("Ранний сбой запуска tachyon-core ({pretty}); выполнен автооткат");
+                    match boxed_fut(|| self.auto_rollback_to_working_config(&early_reason, None))
+                        .await
                     {
                         Ok(true) => return Ok(()),
                         Ok(false) => {
@@ -2194,7 +2196,9 @@ impl CoreManager {
                     .await;
                     return Err(e);
                 }
-                match Box::pin(Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit)).await {
+                match boxed_fut(|| Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit))
+                    .await
+                {
                     Ok(c) => c,
                     Err(second_err) => {
                         cleanup_failed_start(veto.is_some(), second_err.clone()).await;
@@ -2230,9 +2234,9 @@ impl CoreManager {
 
         *self.proc.lock().await = Some((child, Instant::now()));
         let net_res = if safe_minimal_active {
-            Box::pin(net_stack::apply_network_stack_safe_minimal(&store_snapshot)).await
+            boxed_fut(|| net_stack::apply_network_stack_safe_minimal(&store_snapshot)).await
         } else {
-            Box::pin(net_stack::apply_network_stack(&store_snapshot)).await
+            boxed_fut(|| net_stack::apply_network_stack(&store_snapshot)).await
         };
         let post_net_wan6 = crate::store::probe_wan6_runtime_state();
         let applied_net_fp = if net_res.is_ok() {
@@ -2247,7 +2251,7 @@ impl CoreManager {
             *self.last_net_stack_fingerprint.lock().await = None;
             None
         };
-        let _ = Box::pin(self.refresh_core_version()).await;
+        let _ = boxed_fut(|| self.refresh_core_version()).await;
         let nft_ok = net_stack::check_nft_table_active().await;
 
         {
@@ -2271,7 +2275,7 @@ impl CoreManager {
                 );
             }
         }
-        Box::pin(self.restore_saved_selectors(&store_snapshot)).await;
+        boxed_fut(|| self.restore_saved_selectors(&store_snapshot)).await;
         self.record_watchdog_applied_config(
             &store_snapshot,
             &prepared_cfg,
@@ -2297,18 +2301,21 @@ impl CoreManager {
                     post_ipv6_state.as_str(),
                 ),
             );
-            let (re_cfg_val, re_seed_errors) = Box::pin(self.compile_or_safe_minimal_with_wan6(
-                &store_snapshot,
-                Some(post_net_wan6.wan6_available),
-            ))
+            let (re_cfg_val, re_seed_errors) = boxed_fut(|| {
+                self.compile_or_safe_minimal_with_wan6(
+                    &store_snapshot,
+                    Some(post_net_wan6.wan6_available),
+                )
+            })
             .await;
-            if let Ok((re_cfg_path, re_prepared_cfg, re_quarantined)) =
-                Box::pin(self.prepare_and_write_validated_core_config(
+            if let Ok((re_cfg_path, re_prepared_cfg, re_quarantined)) = boxed_fut(|| {
+                self.prepare_and_write_validated_core_config(
                     &store_snapshot,
                     re_cfg_val,
                     re_seed_errors,
-                ))
-                .await
+                )
+            })
+            .await
             {
                 let re_safe_minimal = re_quarantined.contains_key("_core_runtime");
                 self.state.live.write().await.safe_minimal_active = re_safe_minimal;
@@ -2319,20 +2326,21 @@ impl CoreManager {
                 );
                 if applied_net_fp.as_deref() != Some(desired_fp.as_str()) {
                     let re_net_res = if re_safe_minimal {
-                        Box::pin(net_stack::apply_network_stack_safe_minimal(&store_snapshot)).await
+                        boxed_fut(|| net_stack::apply_network_stack_safe_minimal(&store_snapshot))
+                            .await
                     } else {
-                        Box::pin(net_stack::apply_network_stack(&store_snapshot)).await
+                        boxed_fut(|| net_stack::apply_network_stack(&store_snapshot)).await
                     };
                     if re_net_res.is_ok() {
                         *self.last_net_stack_fingerprint.lock().await = Some(desired_fp);
                     }
                 }
                 let payload = json!({ "path": re_cfg_path, "payload": "" }).to_string();
-                if Box::pin(self.clash_request("PUT", "/configs?force=true", Some(&payload)))
+                if boxed_fut(|| self.clash_request("PUT", "/configs?force=true", Some(&payload)))
                     .await
                     .is_ok()
                 {
-                    Box::pin(self.restore_saved_selectors(&store_snapshot)).await;
+                    boxed_fut(|| self.restore_saved_selectors(&store_snapshot)).await;
                     self.record_watchdog_applied_config(
                         &store_snapshot,
                         &re_prepared_cfg,
@@ -2666,19 +2674,20 @@ impl CoreManager {
         }
         // An external `PUT /proxies/sel-*` touches only the Core runtime: adopt
         // its current selection before recompiling so apply does not revert it.
-        Box::pin(self.sync_active_selectors_from_runtime()).await;
+        boxed_fut(|| self.sync_active_selectors_from_runtime()).await;
         let store_snapshot = Box::new(self.state.data.read().await.clone());
         let reload_wan6 = crate::store::probe_wan6_runtime_state();
-        Box::pin(self.ensure_server_tls_certs(&store_snapshot)).await;
-        let (cfg_val, seed_errors) =
-            Box::pin(self.compile_or_safe_minimal_with_wan6(
+        boxed_fut(|| self.ensure_server_tls_certs(&store_snapshot)).await;
+        let (cfg_val, seed_errors) = boxed_fut(|| {
+            self.compile_or_safe_minimal_with_wan6(
                 &store_snapshot,
                 Some(reload_wan6.wan6_available),
-            ))
-            .await;
-        let (cfg_path_buf, prepared_cfg, quarantined) = Box::pin(
-            self.prepare_and_write_validated_core_config(&store_snapshot, cfg_val, seed_errors),
-        )
+            )
+        })
+        .await;
+        let (cfg_path_buf, prepared_cfg, quarantined) = boxed_fut(|| {
+            self.prepare_and_write_validated_core_config(&store_snapshot, cfg_val, seed_errors)
+        })
         .await?;
         let safe_minimal_active = quarantined.contains_key("_core_runtime");
         if safe_minimal_active
@@ -2704,9 +2713,9 @@ impl CoreManager {
         };
         if !nft_already_ok {
             let net_res = if safe_minimal_active {
-                Box::pin(net_stack::apply_network_stack_safe_minimal(&store_snapshot)).await
+                boxed_fut(|| net_stack::apply_network_stack_safe_minimal(&store_snapshot)).await
             } else {
-                Box::pin(net_stack::apply_network_stack(&store_snapshot)).await
+                boxed_fut(|| net_stack::apply_network_stack(&store_snapshot)).await
             };
             if let Err(e) = net_res {
                 *self.last_net_stack_fingerprint.lock().await = None;
@@ -2737,7 +2746,7 @@ impl CoreManager {
             crate::watchdog::compute_desired_digest(&store_snapshot)
         };
         let body = json!({ "path": cfg_path }).to_string();
-        if Box::pin(self.clash_request("PUT", "/configs?force=true", Some(&body)))
+        if boxed_fut(|| self.clash_request("PUT", "/configs?force=true", Some(&body)))
             .await
             .is_err()
         {
@@ -2764,7 +2773,7 @@ impl CoreManager {
             drop(reload_guard);
             return self.start_boxed().await;
         }
-        Box::pin(self.restore_saved_selectors(&store_snapshot)).await;
+        boxed_fut(|| self.restore_saved_selectors(&store_snapshot)).await;
         self.record_watchdog_applied_config(
             &store_snapshot,
             &prepared_cfg,
@@ -4788,9 +4797,8 @@ impl CoreManager {
         let target_ids = resolve_subscription_target_ids(&snapshot, source_id);
         let now = unix_now_secs();
 
-        // Trigger native `tachyon-core` provider refresh if running
-        let providers_map = self
-            .clash_request("GET", "/providers/proxies", None)
+        // Trigger native `tachyon-core` provider refresh if running.
+        let providers_map = boxed_fut(|| self.clash_request("GET", "/providers/proxies", None))
             .await
             .ok();
 
@@ -4837,12 +4845,12 @@ impl CoreManager {
             }
             let mut src = orig_src.clone();
             let enc_src_id = crate::store::url_encode_component(&src.id);
-            let put_ok = self
-                .clash_request("PUT", &format!("/providers/proxies/{enc_src_id}"), None)
+            let put_path = format!("/providers/proxies/{enc_src_id}");
+            let put_ok = boxed_fut(|| self.clash_request("PUT", &put_path, None))
                 .await
                 .is_ok();
             let fresh_providers = if put_ok {
-                self.clash_request("GET", "/providers/proxies", None)
+                boxed_fut(|| self.clash_request("GET", "/providers/proxies", None))
                     .await
                     .ok()
             } else {
@@ -4921,8 +4929,8 @@ impl CoreManager {
 
             for entry in &entries {
                 if Self::is_remote_or_wrapper_sub_entry(entry) {
-                    let mut res = self
-                        .try_core_subscription_fetch(
+                    let mut res = boxed_fut(|| {
+                        self.try_core_subscription_fetch(
                             entry,
                             ua_opt.as_deref(),
                             send_hwid,
@@ -4931,14 +4939,15 @@ impl CoreManager {
                             explicit_proxy_opt.as_deref(),
                             &custom_headers,
                         )
-                        .await;
+                    })
+                    .await;
                     if let Err(ref first_err) = res
                         && explicit_proxy_opt.is_none()
                         && let Some(fb_px) = auto_fallback_proxy_opt.as_deref()
                         && !is_terminal_subscription_fetch_error(first_err)
                     {
-                        let retry_res = self
-                            .try_core_subscription_fetch(
+                        let retry_res = boxed_fut(|| {
+                            self.try_core_subscription_fetch(
                                 entry,
                                 ua_opt.as_deref(),
                                 send_hwid,
@@ -4947,7 +4956,8 @@ impl CoreManager {
                                 Some(fb_px),
                                 &custom_headers,
                             )
-                            .await;
+                        })
+                        .await;
                         if retry_res.is_ok() {
                             res = retry_res;
                         }
@@ -4974,14 +4984,15 @@ impl CoreManager {
                     }
                 } else {
                     let payload = Self::subscription_entry_payload(entry);
-                    match self
-                        .try_core_subscription_parse(
+                    match boxed_fut(|| {
+                        self.try_core_subscription_parse(
                             payload.as_bytes(),
                             "",
                             src_hwid_val.as_deref(),
                             None,
                         )
-                        .await
+                    })
+                    .await
                     {
                         Ok((core_nodes, _stubs, core_meta)) => {
                             merge_sub_source_metadata(&mut final_src, &core_meta);
@@ -7212,6 +7223,19 @@ fn encode_query_component(raw: &str) -> String {
     out
 }
 
+/// Build an awaited future inside this helper's own frame. Debug builds keep a
+/// permanent stack slot for every temporary of the calling poll frame, so a
+/// direct `.await` of the subscription/CLASH sub-futures would add ~210 KB to
+/// `refresh_subscription_source` — more than the 512 KB stacks CI test threads
+/// get via `RUST_MIN_STACK=524288`.
+fn boxed_fut<F, Fut>(make: F) -> std::pin::Pin<Box<Fut>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future,
+{
+    Box::pin(make())
+}
+
 fn merge_sub_source_metadata(
     dst: &mut crate::store::OutboundSource,
     meta: &crate::store::OutboundSource,
@@ -7852,7 +7876,7 @@ mod core_mgr_tests {
             });
         }
         let core = CoreManager::new(Arc::clone(&state));
-        core.refresh_subscription_source("sub_local_file")
+        boxed_fut(|| core.refresh_subscription_source("sub_local_file"))
             .await
             .expect("refresh");
         {
