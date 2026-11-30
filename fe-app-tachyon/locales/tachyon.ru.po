@@ -429,7 +429,7 @@ msgid "Active theme:"
 msgstr "Активная тема:"
 
 msgid "Active tunnel configurations in this source. Pasting or uploading replaces the list unless append mode is enabled."
-msgstr ""
+msgstr "Активные конфигурации туннелей в этом источнике. Вставка или загрузка заменяет список, если не включён режим добавления."
 
 msgid "Actual exit"
 msgstr "Фактический выход"
@@ -954,7 +954,7 @@ msgid "AnyTLS protocol with session multiplexing"
 msgstr "Протокол AnyTLS с поддержкой сессий и мультиплексирования"
 
 msgid "Anycast IP Overrides (domain=IP)"
-msgstr ""
+msgstr "Переопределения Anycast IP (домен=IP)"
 
 msgid "App Version"
 msgstr "Версия приложения"
@@ -1077,7 +1077,7 @@ msgid "Auto (Default)"
 msgstr "Авто (по умолчанию)"
 
 msgid "Auto (HTTP/3 → HTTP/2 fallback)"
-msgstr ""
+msgstr "Авто (HTTP/3 → откат на HTTP/2)"
 
 msgid "Auto (TCP/UDP)"
 msgstr "Авто (TCP/UDP)"
@@ -1479,7 +1479,7 @@ msgid "Bind individual servers inside this subscription or share-link pool to sp
 msgstr "Привязать отдельные серверы внутри этой подписки или пула ссылок к конкретным сетевым интерфейсам (формат: ИмяСервера=интерфейс, например NL-1=eth1 или DE=wg0). Переопределяет интерфейс по умолчанию для совпавших узлов."
 
 msgid "Bind specific domains to target IP addresses (format: domain=IP or IP domain). Applied via local hosts DNS with route priority and selective capture, without excluding these domains from section routing."
-msgstr ""
+msgstr "Привязать конкретные домены к целевым IP-адресам (формат: domain=IP или IP domain). Применяется через локальный hosts DNS с приоритетом маршрутизации и выборочным перехватом без исключения этих доменов из маршрутизации секции."
 
 msgid "BitTorrent / P2P"
 msgstr "BitTorrent / P2P"
@@ -2082,7 +2082,7 @@ msgid "Client Private Key (<key>)"
 msgstr "Приватный ключ клиента (<key>)"
 
 msgid "Client Private Key (Base64 DER / PEM)"
-msgstr ""
+msgstr "Приватный ключ клиента (Base64 DER / PEM)"
 
 msgid "Client Private Key (Base64)"
 msgstr "Приватный ключ клиента (Private Key)"
@@ -3135,10 +3135,10 @@ msgid "Destination IP / CIDR Subnets"
 msgstr "IP-адреса и подсети назначения (CIDR)"
 
 msgid "Destination IP addresses or CIDR blocks (ip_cidr, e.g. 141.0.184.86/32) excluded from this condition even if matched by rule-sets."
-msgstr ""
+msgstr "IP-адреса или подсети назначения (ip_cidr, напр. 141.0.184.86/32), исключённые из этого условия, даже если они совпали со списками правил."
 
 msgid "Destination IP addresses or CIDR blocks (ip_cidr, e.g. 141.0.184.86/32) excluded from this section even if matched by domain lists or rules."
-msgstr ""
+msgstr "IP-адреса или подсети назначения (ip_cidr, напр. 141.0.184.86/32), исключённые из этой секции, даже если они совпали со списками доменов или правил."
 
 msgid "Destination Port (dest_port)"
 msgstr "Порт назначения (dest_port)"
@@ -4002,13 +4002,13 @@ msgid "Excluded"
 msgstr "Исключено"
 
 msgid "Excluded Destination Subnets (CIDR)"
-msgstr ""
+msgstr "Исключённые подсети назначения (CIDR)"
 
 msgid "Excluded Domains"
 msgstr "Исключённые домены"
 
 msgid "Excluded Source Devices (Client IP / MAC)"
-msgstr ""
+msgstr "Исключённые устройства-источники (IP / MAC клиента)"
 
 msgid "Excluded domains from Smart Detect"
 msgstr "Исключенные из Smart Detect домены"
@@ -4332,7 +4332,7 @@ msgid "Failed to parse target list."
 msgstr "Ошибка обработки списка целей."
 
 msgid "Failed to parse usque config.json"
-msgstr ""
+msgstr "Не удалось разобрать usque config.json"
 
 msgid "Failed to read operation log"
 msgstr "Не удалось прочитать лог операции"
@@ -4647,7 +4647,7 @@ msgid "Firewall"
 msgstr "Фаервол"
 
 msgid "Firewall (iptables)"
-msgstr ""
+msgstr "Фаервол (iptables)"
 
 msgid "Firewall (nftables)"
 msgstr "Межсетевой экран (nftables)"
@@ -4986,7 +4986,7 @@ msgid "HTTP"
 msgstr "HTTP"
 
 msgid "HTTP Carrier (vHTTP)"
-msgstr ""
+msgstr "HTTP-носитель (vHTTP)"
 
 msgid "HTTP Mask Host"
 msgstr "Хост HTTP-маскировки"
@@ -5475,13 +5475,13 @@ msgid "Import subscription URLTest groups"
 msgstr "Импортировать группы URLTest подписки"
 
 msgid "Import usque config.json"
-msgstr ""
+msgstr "Импорт usque config.json"
 
 msgid "Imported URLTest Idle Timeout"
 msgstr "Таймаут простоя импортированных групп URLTest"
 
 msgid "Imported usque config.json"
-msgstr ""
+msgstr "Импортирован usque config.json"
 
 msgid "In Outbound Group"
 msgstr "В группе серверов"
@@ -5898,7 +5898,7 @@ msgid "Invalid IPv6 CIDR format (expected prefix, e.g. fc00::/18)"
 msgstr "Неверный формат IPv6 CIDR (ожидается префикс, например fc00::/18)"
 
 msgid "Invalid JSON config"
-msgstr ""
+msgstr "Некорректный JSON-конфиг"
 
 msgid "Invalid JSON format"
 msgstr "Неверный формат JSON"
@@ -6282,7 +6282,7 @@ msgid "LAN client IP addresses or subnets (e.g. 192.168.1.50/32)."
 msgstr "IP-адреса или подсети устройств в локальной сети (например, 192.168.1.50/32)."
 
 msgid "LAN client IP addresses, CIDRs, or MACs (source_ip_cidr) excluded from this condition. To exclude destination IPs/subnets, use \"Excluded Destination Subnets (CIDR)\" below."
-msgstr ""
+msgstr "IP-адреса, подсети CIDR или MAC-адреса клиентов ЛВС (source_ip_cidr), исключённые из этого условия. Чтобы исключить IP/подсети назначения, используйте «Исключённые подсети назначения (CIDR)» ниже."
 
 msgid "LAN client MAC addresses (e.g. AA:BB:CC:DD:EE:FF). Resolved automatically via DHCP leases and ARP."
 msgstr "MAC-адреса устройств в локальной сети (например, AA:BB:CC:DD:EE:FF). Автоматически сопоставляются с IP через DHCP и ARP."
@@ -6480,7 +6480,7 @@ msgid "Load .conf config"
 msgstr "Загрузить конфигурацию .conf"
 
 msgid "Load .conf file(s) from your computer into this source."
-msgstr ""
+msgstr "Загрузить файл(ы) .conf с компьютера в этот источник."
 
 msgid "Load .json file"
 msgstr "Загрузить файл .json"
@@ -6495,13 +6495,13 @@ msgid "Load Current Records"
 msgstr "Загрузить текущие записи"
 
 msgid "Load a Cloudflare WARP / usque config.json file to auto-fill endpoint, client private key, server public key, tunnel IPs, and MTU."
-msgstr ""
+msgstr "Загрузить файл Cloudflare WARP / usque config.json для автозаполнения адреса сервера, приватного и публичного ключей, IP туннеля и MTU."
 
 msgid "Load an AmneziaWG or WireGuard .conf file to auto-fill all tunnel and obfuscation parameters."
 msgstr "Загрузите файл .conf AmneziaWG или WireGuard для автоматического заполнения всех параметров туннеля и обфускации."
 
 msgid "Load config.json"
-msgstr ""
+msgstr "Загрузить config.json"
 
 msgid "Load from File (.json)"
 msgstr "Загрузить из файла (.json)"
@@ -6645,13 +6645,13 @@ msgid "MASQUE Private Key"
 msgstr "Приватный ключ MASQUE"
 
 msgid "MASQUE Profile"
-msgstr ""
+msgstr "Профиль MASQUE"
 
 msgid "MASQUE Server Public Key (Base64)"
 msgstr "Публичный ключ сервера MASQUE (Base64 ECDSA)"
 
 msgid "MASQUE TLS SNI"
-msgstr ""
+msgstr "TLS SNI для MASQUE"
 
 msgid "MASQUE URI"
 msgstr "URI для MASQUE"
@@ -8790,7 +8790,7 @@ msgid "Recommended Quick Fixes:"
 msgstr "Рекомендуемые исправления:"
 
 msgid "Reconcile firewall rules"
-msgstr ""
+msgstr "Синхронизировать правила фаервола"
 
 msgid "Reconcile nftables rules"
 msgstr "Синхронизировать правила nftables"
@@ -8988,7 +8988,7 @@ msgid "Resilient multi-port protocol (2012-2022) with AEAD obfuscation and multi
 msgstr "Устойчивый мультипортовый протокол (2012-2022) с обфускацией и мультиплексированием"
 
 msgid "Resolve and match real IP addresses instead of FakeIP for this section. Warning: on proxy/desync sections with domain rules, disabling FakeIP makes domain matching rely on TLS SNI sniffing and DNS reverse_mapping; ECH, QUIC, or cached client IPs may miss domain rules."
-msgstr ""
+msgstr "Разрешать и сопоставлять реальные IP-адреса вместо FakeIP для этой секции. Внимание: при отключении FakeIP в секциях прокси/desync сопоставление доменов опирается на перехват TLS SNI и DNS reverse_mapping; трафик ECH, QUIC и кэшированные IP клиентов могут не попасть под доменные правила."
 
 msgid "Resolve domain names before routing so Tachyon Core can use real destination IPs."
 msgstr "Разрешать доменные имена до маршрутизации, чтобы Tachyon Core мог использовать реальные IP-адреса назначения."
@@ -11019,7 +11019,7 @@ msgid "TTL value cannot be empty"
 msgstr "Значение TTL не может быть пустым"
 
 msgid "TUN"
-msgstr ""
+msgstr "TUN-туннель"
 
 msgid "TURN Password (optional)"
 msgstr "Пароль TURN (необязательно)"
@@ -11367,7 +11367,7 @@ msgid "Theme:"
 msgstr "Тема:"
 
 msgid "These sections route DNS queries to a specific resolver and add a direct routing rule for their domains, so traffic goes straight to the destination instead of being captured by a catch-all proxy section."
-msgstr ""
+msgstr "Эти секции направляют DNS-запросы в указанный резолвер и добавляют правило прямого маршрута для своих доменов, чтобы трафик шёл напрямую к назначению и не перехватывался общей прокси-секцией."
 
 msgid "Thinking..."
 msgstr "Думаю..."
@@ -11580,7 +11580,7 @@ msgid "Traffic for this level goes directly."
 msgstr "Трафик этого уровня идёт напрямую."
 
 msgid "Traffic from these client IP addresses, CIDRs, or MAC addresses (source_ip_cidr) will never be routed through this section. To exclude destination IPs/subnets, use \"Excluded Destination Subnets (CIDR)\" below."
-msgstr ""
+msgstr "Трафик с этих IP-адресов, подсетей CIDR или MAC-адресов клиентов (source_ip_cidr) никогда не будет направляться через эту секцию. Чтобы исключить IP/подсети назначения, используйте «Исключённые подсети назначения (CIDR)» ниже."
 
 msgid "Traffic of specified protocols (e.g. BitTorrent, QUIC, STUN) will bypass this section."
 msgstr "Трафик указанных протоколов (например BitTorrent, QUIC, STUN) будет обходить эту секцию."
@@ -12639,7 +12639,7 @@ msgid "domains"
 msgstr "доменов"
 
 msgid "down"
-msgstr ""
+msgstr "откл."
 
 msgid "e.g. 443, 8443, 2000-3000"
 msgstr "например: 443, 8443, 2000-3000"
