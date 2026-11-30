@@ -371,25 +371,66 @@ export function stripDynamicServerTelemetry(value: unknown): string {
   return result || raw;
 }
 
+const LEADING_SOURCE_PREFIX_RE =
+  /^\[(?:sub:\d+|[A-Za-z0-9_.-]{1,24})\]\s+/;
+
+function stripTrailingUiBadges(raw: string): string {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  // Strip legacy UI duplicate counter suffix (#N) and compound [PROTO(+TRANS)] badge.
+  s = s.replace(/\s+\(#\d+\)\s*$/, '').trim();
+  s = s
+    .replace(
+      /\s+\[(?:VLESS|VMESS|TROJAN|SS|SHADOWSOCKS|HY2|HYSTERIA2?|TUIC|WG|WIREGUARD|AWG|WARP|ANYTLS|NAIVE|MIERU|SNELL|SUDOKU|MASQUE|TRUSTTUNNEL|TEWFAI|SHADOWTLS|OPENCONNECT|OPENVPN|FPTN|TOR|TAILSCALE|SOCKS|HTTP|SSH)(?:\+[A-Z0-9_-]+)?\]\s*$/i,
+      '',
+    )
+    .trim();
+  s = s.replace(/\s+\(#\d+\)\s*$/, '').trim();
+  return s;
+}
+
+function stripLeadingSourcePrefix(raw: string): string {
+  return String(raw || '').trim().replace(LEADING_SOURCE_PREFIX_RE, '').trim();
+}
+
 export function serverFilterNameMatches(
   filterEntry: unknown,
   candidateNames: readonly unknown[],
 ): boolean {
   const rawFilter = String(filterEntry || '').trim();
   if (!rawFilter) return false;
-  const canonFilter = stripDynamicServerTelemetry(rawFilter);
+  const filterNoTrailing = stripTrailingUiBadges(rawFilter) || rawFilter;
+  const canonFilter = stripDynamicServerTelemetry(filterNoTrailing);
+  const filterHasPrefix = LEADING_SOURCE_PREFIX_RE.test(filterNoTrailing);
 
   for (let i = 0; i < candidateNames.length; i += 1) {
     const rawCandidate = String(candidateNames[i] || '').trim();
     if (!rawCandidate) continue;
-    if (rawFilter === rawCandidate) {
+    const candNoTrailing = stripTrailingUiBadges(rawCandidate) || rawCandidate;
+    if (rawFilter === rawCandidate || filterNoTrailing === candNoTrailing) {
       return true;
     }
-    if (
-      canonFilter &&
-      canonFilter === stripDynamicServerTelemetry(rawCandidate)
-    ) {
+    const canonCand = stripDynamicServerTelemetry(candNoTrailing);
+    if (canonFilter && canonFilter === canonCand) {
       return true;
+    }
+    const candHasPrefix = LEADING_SOURCE_PREFIX_RE.test(candNoTrailing);
+    if (filterHasPrefix !== candHasPrefix) {
+      const effFilter = filterHasPrefix
+        ? stripLeadingSourcePrefix(filterNoTrailing)
+        : filterNoTrailing;
+      const effCand = candHasPrefix
+        ? stripLeadingSourcePrefix(candNoTrailing)
+        : candNoTrailing;
+      if (
+        effFilter &&
+        effCand &&
+        (effFilter === effCand ||
+          stripDynamicServerTelemetry(effFilter) ===
+            stripDynamicServerTelemetry(effCand))
+      ) {
+        return true;
+      }
     }
   }
 
