@@ -57,7 +57,7 @@ interface MonitoringControllerDependencies {
   loadLocalDeviceChoices?: () => Promise<LocalDeviceChoices>;
 }
 
-const RENDER_INTERVAL_MS = 500;
+export const RENDER_INTERVAL_MS = 1000;
 const CONNECTIONS_RPC_POLL_INTERVAL_MS = 3000;
 const CLOSED_CONNECTION_LIMIT = 300;
 const ALL_FILTER_VALUE = 'all';
@@ -70,7 +70,11 @@ let monitoringControllerInitialized = false;
 let blockedTotalCount = 0;
 const dnsBlockStatsController = createDnsBlockStatsController(undefined, {
   onData: (data) => {
-    blockedTotalCount = data.total_blocked || 0;
+    const nextBlockedTotal = data.total_blocked || 0;
+    if (nextBlockedTotal === blockedTotalCount) {
+      return;
+    }
+    blockedTotalCount = nextBlockedTotal;
     const blockedButton = document.getElementById(
       'monitoring-tab-blocked',
     ) as HTMLButtonElement | null;
@@ -156,6 +160,8 @@ let searchQuery = '';
 let localDeviceChoices: LocalDeviceChoices = {};
 let lastDeviceFilterSignature = '';
 let lastRouteFilterSignature = '';
+let lastControlsSignature = '';
+let lastDataSourceFilterSignature = '';
 let loading = true;
 let failed = false;
 let closingAll = false;
@@ -895,24 +901,37 @@ function renderDataSourceFilterControls() {
     }
   });
 
-  if (allBtn) {
-    allBtn.replaceChildren(
-      ...renderTabButtonContent(_('All'), allTabList.length),
-    );
-    setButtonActive(allBtn, selectedDataSourceFilter === 'all');
+  const signature = [
+    activeTab,
+    selectedDataSourceFilter,
+    allTabList.length,
+    coreCount,
+    ctCount,
+  ].join('|');
+
+  if (signature !== lastDataSourceFilterSignature) {
+    lastDataSourceFilterSignature = signature;
+
+    if (allBtn) {
+      allBtn.replaceChildren(
+        ...renderTabButtonContent(_('All'), allTabList.length),
+      );
+    }
+    if (coreBtn) {
+      coreBtn.replaceChildren(
+        ...renderTabButtonContent(_('Tachyon Core'), coreCount),
+      );
+    }
+    if (ctBtn) {
+      ctBtn.replaceChildren(
+        ...renderTabButtonContent(_('Router Conntrack'), ctCount),
+      );
+    }
   }
-  if (coreBtn) {
-    coreBtn.replaceChildren(
-      ...renderTabButtonContent(_('Tachyon Core'), coreCount),
-    );
-    setButtonActive(coreBtn, selectedDataSourceFilter === 'core');
-  }
-  if (ctBtn) {
-    ctBtn.replaceChildren(
-      ...renderTabButtonContent(_('Router Conntrack'), ctCount),
-    );
-    setButtonActive(ctBtn, selectedDataSourceFilter === 'conntrack');
-  }
+
+  setButtonActive(allBtn, selectedDataSourceFilter === 'all');
+  setButtonActive(coreBtn, selectedDataSourceFilter === 'core');
+  setButtonActive(ctBtn, selectedDataSourceFilter === 'conntrack');
 }
 
 function renderControls() {
@@ -937,28 +956,67 @@ function renderControls() {
   const isBlockedTab = activeTab === 'blocked';
   const isCoreOnlyStopped =
     serviceAvailability === 'stopped' && selectedDataSourceFilter === 'core';
+  const hasActiveCoreConnections = Array.from(activeConnections.values()).some(
+    (c) => getConnectionDataSource(c) === 'core',
+  );
+  const controlsSignature = [
+    activeTab,
+    activeConnections.size,
+    closedConnections.size,
+    blockedTotalCount,
+    monitoringPaused ? '1' : '0',
+    serviceAvailability,
+    selectedDataSourceFilter,
+    closingAll ? '1' : '0',
+    hasActiveCoreConnections ? '1' : '0',
+    isCoreOnlyStopped ? '1' : '0',
+  ].join('|');
+  const shouldRewriteControls = controlsSignature !== lastControlsSignature;
+
+  if (shouldRewriteControls) {
+    lastControlsSignature = controlsSignature;
+
+    if (activeButton) {
+      activeButton.replaceChildren(
+        ...renderTabButtonContent(_('Active'), activeConnections.size),
+      );
+    }
+
+    if (closedButton) {
+      closedButton.replaceChildren(
+        ...renderTabButtonContent(_('Closed'), closedConnections.size),
+      );
+    }
+
+    if (blockedButton) {
+      blockedButton.replaceChildren(
+        ...renderTabButtonContent(
+          tr('Заблокированные', 'Blocked'),
+          blockedTotalCount,
+        ),
+      );
+    }
+
+    if (closeAllButton) {
+      closeAllButton.replaceChildren(renderXIcon24());
+    }
+
+    if (pauseToggleButton) {
+      pauseToggleButton.replaceChildren(
+        monitoringPaused ? renderPlayIcon24() : renderPauseIcon24(),
+      );
+    }
+  }
 
   if (activeButton) {
-    activeButton.replaceChildren(
-      ...renderTabButtonContent(_('Active'), activeConnections.size),
-    );
     activeButton.disabled = isCoreOnlyStopped;
   }
 
   if (closedButton) {
-    closedButton.replaceChildren(
-      ...renderTabButtonContent(_('Closed'), closedConnections.size),
-    );
     closedButton.disabled = isCoreOnlyStopped;
   }
 
   if (blockedButton) {
-    blockedButton.replaceChildren(
-      ...renderTabButtonContent(
-        tr('Заблокированные', 'Blocked'),
-        blockedTotalCount,
-      ),
-    );
     blockedButton.disabled = false;
   }
 
@@ -988,12 +1046,7 @@ function renderControls() {
       !isBlockedTab,
     );
 
-  const hasActiveCoreConnections = Array.from(activeConnections.values()).some(
-    (c) => getConnectionDataSource(c) === 'core',
-  );
-
   if (closeAllButton) {
-    closeAllButton.replaceChildren(renderXIcon24());
     closeAllButton.disabled =
       serviceAvailability === 'stopped' ||
       !hasActiveCoreConnections ||
@@ -1002,9 +1055,6 @@ function renderControls() {
 
   if (pauseToggleButton) {
     const title = monitoringPaused ? _('Resume updates') : _('Pause updates');
-    pauseToggleButton.replaceChildren(
-      monitoringPaused ? renderPlayIcon24() : renderPauseIcon24(),
-    );
     pauseToggleButton.title = title;
     pauseToggleButton.setAttribute('aria-label', title);
     pauseToggleButton.disabled = isCoreOnlyStopped;
@@ -1584,6 +1634,10 @@ function handleDocumentKeyDown(event: KeyboardEvent) {
 }
 
 function bindControls() {
+  // A fresh DOM has template button contents, so the next render must not be
+  // skipped by a signature that was computed for the previous DOM.
+  lastControlsSignature = '';
+  lastDataSourceFilterSignature = '';
   const activeButton = document.getElementById('monitoring-tab-active');
   const closedButton = document.getElementById('monitoring-tab-closed');
   const blockedButton = document.getElementById('monitoring-tab-blocked');
@@ -2049,6 +2103,8 @@ function resetMonitoringState() {
   searchQuery = '';
   lastDeviceFilterSignature = '';
   lastRouteFilterSignature = '';
+  lastControlsSignature = '';
+  lastDataSourceFilterSignature = '';
   loading = true;
   failed = false;
   closingAll = false;
@@ -2251,4 +2307,9 @@ export async function initController(
     });
 }
 
-export { buildRouteDisplayNames, getRouteDisplayNameByTag, getRoute };
+export {
+  buildRouteDisplayNames,
+  getRouteDisplayNameByTag,
+  getRoute,
+  renderControls,
+};

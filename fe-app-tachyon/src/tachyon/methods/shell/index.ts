@@ -23,6 +23,28 @@ const COMPONENT_ACTION_STATE_DIR = '/var/run/tachyon/component-actions';
 // discarded healthy responses and left the UI showing its initial stopped state.
 const GET_UI_STATE_RPC_TIMEOUT_MS = 15000;
 
+// Read-only Clash snapshots are requested by dashboard, monitoring and the
+// inbounds tab from separate timers. Without coalescing, a tab switch or a
+// poll boundary that lands on two callers at once runs the same router command
+// twice and parses two multi-hundred-KB payloads. Dedupe is in-flight only, so
+// the next poll still gets fresh data.
+const inflightReads = new Map<string, Promise<unknown>>();
+
+function dedupeRead<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const pending = inflightReads.get(key) as Promise<T> | undefined;
+  if (pending) return pending;
+
+  const task = Promise.resolve().then(run);
+  inflightReads.set(key, task);
+  const clear = () => {
+    if (inflightReads.get(key) === task) {
+      inflightReads.delete(key);
+    }
+  };
+  task.then(clear, clear);
+  return task;
+}
+
 function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
@@ -444,53 +466,57 @@ export const TachyonShellMethods = {
       [],
       { allowNonZeroWithStdout: true },
     ),
-  getClashApiProxies: async () => {
-    const res = await callBaseMethod<ClashAPI.Proxies>(
-      Tachyon.AvailableMethods.CLASH_API,
-      [Tachyon.AvailableClashAPIMethods.GET_PROXIES],
-    );
-    if (res.success && res.data?.proxies) {
+  getClashApiProxies: () =>
+    dedupeRead('clash-proxies', async () => {
+      const res = await callBaseMethod<ClashAPI.Proxies>(
+        Tachyon.AvailableMethods.CLASH_API,
+        [Tachyon.AvailableClashAPIMethods.GET_PROXIES],
+      );
+      if (res.success && res.data?.proxies) {
+        return res;
+      }
+      const raw = await readFirstUiStateFile('clash-proxies.json');
+      const parsed = parseJsonObjectOutput<ClashAPI.Proxies>(raw);
+      if (
+        parsed?.proxies &&
+        typeof parsed.proxies === 'object' &&
+        !Array.isArray(parsed.proxies)
+      ) {
+        return {
+          success: true as const,
+          data: { ...parsed, tachyon_cached: true },
+        };
+      }
       return res;
-    }
-    const raw = await readFirstUiStateFile('clash-proxies.json');
-    const parsed = parseJsonObjectOutput<ClashAPI.Proxies>(raw);
-    if (
-      parsed?.proxies &&
-      typeof parsed.proxies === 'object' &&
-      !Array.isArray(parsed.proxies)
-    ) {
-      return {
-        success: true as const,
-        data: { ...parsed, tachyon_cached: true },
-      };
-    }
-    return res;
-  },
-  getClashApiConnections: async () => {
-    const res = await callBaseMethod<unknown>(
-      Tachyon.AvailableMethods.CLASH_API,
-      [Tachyon.AvailableClashAPIMethods.GET_CONNECTIONS],
-    );
-    if (
-      res.success &&
-      res.data &&
-      typeof res.data === 'object' &&
-      Array.isArray((res.data as { connections?: unknown }).connections)
-    ) {
+    }),
+  getClashApiConnections: () =>
+    dedupeRead('clash-connections', async () => {
+      const res = await callBaseMethod<unknown>(
+        Tachyon.AvailableMethods.CLASH_API,
+        [Tachyon.AvailableClashAPIMethods.GET_CONNECTIONS],
+      );
+      if (
+        res.success &&
+        res.data &&
+        typeof res.data === 'object' &&
+        Array.isArray((res.data as { connections?: unknown }).connections)
+      ) {
+        return res;
+      }
+      const raw = await readFirstUiStateFile('clash-connections.json');
+      const parsed = parseJsonObjectOutput<{ connections?: unknown[] }>(raw);
+      if (parsed && Array.isArray(parsed.connections)) {
+        return { success: true as const, data: parsed };
+      }
       return res;
-    }
-    const raw = await readFirstUiStateFile('clash-connections.json');
-    const parsed = parseJsonObjectOutput<{ connections?: unknown[] }>(raw);
-    if (parsed && Array.isArray(parsed.connections)) {
-      return { success: true as const, data: parsed };
-    }
-    return res;
-  },
-  getConntrackConnections: async () =>
-    callBaseMethod<unknown>(Tachyon.AvailableMethods.CLASH_API, [
-      Tachyon.AvailableClashAPIMethods.GET_CONNECTIONS,
-      'conntrack',
-    ]),
+    }),
+  getConntrackConnections: () =>
+    dedupeRead('clash-connections-conntrack', () =>
+      callBaseMethod<unknown>(Tachyon.AvailableMethods.CLASH_API, [
+        Tachyon.AvailableClashAPIMethods.GET_CONNECTIONS,
+        'conntrack',
+      ]),
+    ),
   getClashApiProxyLatency: async (
     tag: string,
     timeout = '8000',

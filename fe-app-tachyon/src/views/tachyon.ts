@@ -2635,29 +2635,10 @@ const EntryPoint = {
         : 'dashboard';
 
     const isTabVisible = (id) => {
-      if (id === 'settings' || id === 'settings:navigation') return true;
-      if (id === 'server') {
-        return (
-          uci.get(UCI_PACKAGE, 'settings', 'show_tab_servers') !== '0' &&
-          uci.get(UCI_PACKAGE, 'settings', 'show_tab_server') !== '0'
-        );
-      }
-      if (id === 'profile') {
-        return (
-          uci.get(UCI_PACKAGE, 'settings', 'show_tab_profiles') !== '0' &&
-          uci.get(UCI_PACKAGE, 'settings', 'show_tab_profile') !== '0'
-        );
-      }
-      if (id === 'schedule') {
-        return (
-          uci.get(UCI_PACKAGE, 'settings', 'show_tab_parental') !== '0' &&
-          uci.get(UCI_PACKAGE, 'settings', 'show_tab_schedule') !== '0'
-        );
-      }
-      if (id === 'outbounds' || id === 'conditions' || id === 'balancers') {
-        if (uci.get(UCI_PACKAGE, 'settings', 'show_tab_section') === '0') {
-          return false;
-        }
+      if (typeof main.isTabVisibleInUci === 'function') {
+        return main.isTabVisibleInUci(id, function (opt) {
+          return uci.get(UCI_PACKAGE, 'settings', opt);
+        });
       }
       return uci.get(UCI_PACKAGE, 'settings', 'show_tab_' + id) !== '0';
     };

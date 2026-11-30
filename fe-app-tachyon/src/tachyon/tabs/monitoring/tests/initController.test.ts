@@ -56,6 +56,11 @@ describe('monitoring initController', () => {
     expect(typeof initController).toBe('function');
   });
 
+  it('renders connection durations on the one-second display resolution', async () => {
+    const { RENDER_INTERVAL_MS } = await import('../initController');
+    expect(RENDER_INTERVAL_MS).toBe(1000);
+  });
+
   it('should resolve route display names correctly for built-in and section tags', async () => {
     const { buildRouteDisplayNames, getRouteDisplayNameByTag, getRoute } =
       await import('../initController');

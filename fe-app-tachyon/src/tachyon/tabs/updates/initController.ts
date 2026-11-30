@@ -23,6 +23,7 @@ import {
   shouldPreserveCompletedCheckResultOnNextMount,
   shouldExposeCheckResults,
   shouldRefreshComponentStateBeforeRender,
+  shouldRefreshRuntimeStateAfterMount,
   shouldResetCheckResultsOnMount,
 } from './checkResultLifecycle';
 import { getReleaseForNotes } from './releaseNotes';
@@ -2049,7 +2050,12 @@ async function onPageMount() {
   }
 
   renderUpdatesComponents();
-  if (hasRuntimeSnapshot) {
+  if (
+    shouldRefreshRuntimeStateAfterMount({
+      hasRuntimeSnapshot,
+      refreshInFlight: Boolean(runtimeStateRefreshPromise),
+    })
+  ) {
     void refreshRuntimeUiState({ force: true });
   }
 }
