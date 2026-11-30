@@ -4429,10 +4429,15 @@ fn build_core_service_json(live: &crate::store::LiveTelemetry) -> Value {
     })
 }
 
-fn build_capabilities_json(d: &crate::store::RouterStoreData, ui_prefs: Value) -> Value {
+fn build_capabilities_json_from_parts(
+    lang: &str,
+    server_inbounds_enabled_count: usize,
+    embedded_tailscale: bool,
+    ui_prefs: Value,
+) -> Value {
     let installed = i32::from(tachyon_core_binary_installed());
-    let ext_tailscaled_running = net_stack::embedded_tailscale_enabled(d)
-        && sys_info::find_running_process_by_name("tailscaled").is_some();
+    let ext_tailscaled_running =
+        embedded_tailscale && sys_info::find_running_process_by_name("tailscaled").is_some();
     json!({
         "tachyon_core_installed": installed,
         "tachyon_core_fptn": 0,
@@ -4450,15 +4455,26 @@ fn build_capabilities_json(d: &crate::store::RouterStoreData, ui_prefs: Value) -
         "sing_box_cert_pin": 1,
         "sing_box_profile": "tachyon-core",
         "i18n_ru_installed": 1,
-        "luci_lang": d.settings.lang,
+        "luci_lang": lang,
         "ui_prefs": ui_prefs,
-        "server_inbounds_enabled_count": d.servers.iter().filter(|i| i.enabled).count(),
+        "server_inbounds_enabled_count": server_inbounds_enabled_count,
         "zapret_installed": 0,
         "zapret2_installed": 0,
         "byedpi_installed": 0,
         "wdtt_installed": 0,
         "olcrtc_installed": 0,
     })
+}
+
+fn build_capabilities_json(d: &crate::store::RouterStoreData, ui_prefs: Value) -> Value {
+    let enabled_servers = d.servers.iter().filter(|i| i.enabled).count();
+    let tailscale_enabled = net_stack::embedded_tailscale_enabled(d);
+    build_capabilities_json_from_parts(
+        &d.settings.lang,
+        enabled_servers,
+        tailscale_enabled,
+        ui_prefs,
+    )
 }
 
 fn entware_has_conflicting_core_init(init_dir: &Path) -> bool {
@@ -4714,16 +4730,26 @@ fn collect_active_subscription_jobs() -> Vec<Value> {
     collect_active_subscription_jobs_in_dir(&jobs_dir, crate::store::unix_now_u64())
 }
 
-async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
+struct UiStateSnapshot {
+    default_ui_mode: String,
+    lite_mode: bool,
+    watchdog_running: bool,
+    lang: String,
+    server_inbounds_enabled_count: usize,
+    embedded_tailscale_enabled: bool,
+    core_running: bool,
+    dns_healthy: bool,
+    core_service: Value,
+}
+
+fn build_pure_rust_ui_state_blocking(snap: UiStateSnapshot) -> Value {
     let sys = sys_info::collect_host_info();
-    let d = state.data.read().await;
-    let live = state.live.read().await;
     let mut ui_prefs = read_uci_ui_prefs();
     let ui_mode = crate::store::normalize_ui_mode(
         ui_prefs
             .get("ui_mode")
             .and_then(Value::as_str)
-            .unwrap_or(&d.settings.ui_mode),
+            .unwrap_or(&snap.default_ui_mode),
     );
     let sidebar_pos = ui_prefs
         .get("sidebar_pos")
@@ -4753,17 +4779,22 @@ async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
         })
     };
     let panel_mb = ((sys.panel_rss_bytes + 512 * 1024) / (1024 * 1024)).max(1);
-    let core_service = build_core_service_json(&live);
+    let capabilities = build_capabilities_json_from_parts(
+        &snap.lang,
+        snap.server_inbounds_enabled_count,
+        snap.embedded_tailscale_enabled,
+        ui_prefs.clone(),
+    );
 
     json!({
         "active_engine": "tachyon-core",
         "service": {
             "tachyon": {
-                "running": i32::from(live.core_running),
+                "running": i32::from(snap.core_running),
                 "enabled": 1,
-                "status": if live.core_running { "running & enabled" } else { "stopped" },
-                "dns_configured": i32::from(live.dns_healthy),
-                "lite_mode": i32::from(d.settings.lite_mode),
+                "status": if snap.core_running { "running & enabled" } else { "stopped" },
+                "dns_configured": i32::from(snap.dns_healthy),
+                "lite_mode": i32::from(snap.lite_mode),
                 "pid": std::process::id(),
                 "memory_rss_mb": panel_mb,
                 "uptime_seconds": daemon_uptime,
@@ -4771,18 +4802,15 @@ async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
                 "cpu_load_percent": cpu_pct,
                 "cpu_temp_c": if sys.cpu_temp_c > 0.0 { json!(sys.cpu_temp_c) } else { Value::Null },
             },
-            "tachyon_core": core_service.clone(),
-            "sing_box": core_service,
+            "tachyon_core": snap.core_service.clone(),
+            "sing_box": snap.core_service,
             "dnsmasq": dnsmasq_json,
             "watchdog": {
-                "running": i32::from(
-                    d.settings.enable_watchdog && !crate::core_mgr::CoreManager::is_manual_stop_active(state)
-                ),
-                "pid": (d.settings.enable_watchdog && !crate::core_mgr::CoreManager::is_manual_stop_active(state))
-                    .then(std::process::id),
+                "running": i32::from(snap.watchdog_running),
+                "pid": snap.watchdog_running.then(std::process::id),
             }
         },
-        "capabilities": build_capabilities_json(&d, ui_prefs.clone()),
+        "capabilities": capabilities,
         "ui_prefs": ui_prefs,
         "actions": {
             "service": [],
@@ -4791,6 +4819,30 @@ async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
             "subscription": collect_active_subscription_jobs()
         }
     })
+}
+
+async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
+    let manual_stop = crate::core_mgr::CoreManager::is_manual_stop_active(state);
+    let snap = {
+        // Canonical lock order (`data` -> `live`, matching `/api/bootstrap` and `check_core`)
+        // yields a mutually consistent snapshot while holding both read guards only for microseconds.
+        let d = state.data.read().await;
+        let live = state.live.read().await;
+        UiStateSnapshot {
+            default_ui_mode: d.settings.ui_mode.clone(),
+            lite_mode: d.settings.lite_mode,
+            watchdog_running: d.settings.enable_watchdog && !manual_stop,
+            lang: d.settings.lang.clone(),
+            server_inbounds_enabled_count: d.servers.iter().filter(|i| i.enabled).count(),
+            embedded_tailscale_enabled: net_stack::embedded_tailscale_enabled(&d),
+            core_running: live.core_running,
+            dns_healthy: live.dns_healthy,
+            core_service: build_core_service_json(&live),
+        }
+    };
+    tokio::task::spawn_blocking(move || build_pure_rust_ui_state_blocking(snap))
+        .await
+        .unwrap_or_else(|_| json!({}))
 }
 
 fn tachyon_core_binary_installed() -> bool {
@@ -20870,5 +20922,95 @@ tls=TLSv1.3
             cf.flight_entries[0]["rule"].as_str(),
             Some(format!("{}...", "a".repeat(68)).as_str())
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_build_pure_rust_ui_state_schema_and_blocking_offload() {
+        let tmp = std::env::temp_dir().join(format!("tachyon_ui_state_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let state = crate::store::AppState::load_or_create(tmp.join("tachyon.json")).unwrap();
+        {
+            let mut d = state.data.write().await;
+            d.settings.lite_mode = true;
+            d.settings.lang = "ru".into();
+        }
+        {
+            let mut live = state.live.write().await;
+            live.core_running = true;
+            live.core_pid = Some(12345);
+            live.core_version = "0.6.9".into();
+            live.dns_healthy = true;
+        }
+
+        let ui = build_pure_rust_ui_state(&state).await;
+        assert_eq!(ui["active_engine"], "tachyon-core");
+        assert_eq!(ui["service"]["tachyon"]["running"], 1);
+        assert_eq!(ui["service"]["tachyon"]["lite_mode"], 1);
+        assert_eq!(ui["service"]["tachyon"]["dns_configured"], 1);
+        assert_eq!(ui["service"]["tachyon_core"]["pid"], 12345);
+        assert_eq!(ui["service"]["tachyon_core"], ui["service"]["sing_box"]);
+        assert_eq!(ui["capabilities"]["luci_lang"], "ru");
+        assert!(ui["ui_prefs"].is_object());
+        assert!(ui["actions"]["component"].is_array());
+        assert!(ui["actions"]["subscription"].is_array());
+
+        let direct_caps = {
+            let d = state.data.read().await;
+            build_capabilities_json(&d, ui["ui_prefs"].clone())
+        };
+        assert_eq!(ui["capabilities"], direct_caps);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_build_pure_rust_ui_state_concurrent_snapshot_consistency() {
+        let tmp = std::env::temp_dir().join(format!("tachyon_ui_conc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let state = crate::store::AppState::load_or_create(tmp.join("tachyon.json")).unwrap();
+
+        let st_writer = Arc::clone(&state);
+        let writer = tokio::spawn(async move {
+            for round in 0..40u32 {
+                let active = round % 2 == 0;
+                {
+                    let mut d = st_writer.data.write().await;
+                    let mut live = st_writer.live.write().await;
+                    d.settings.lite_mode = active;
+                    d.settings.enable_watchdog = active;
+                    live.core_running = active;
+                    live.dns_healthy = active;
+                    live.core_pid = active.then_some(10_000 + round);
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+
+        let mut reader_futs = Vec::new();
+        for _ in 0..8 {
+            let st_reader = Arc::clone(&state);
+            reader_futs.push(tokio::spawn(async move {
+                for _ in 0..10 {
+                    let ui = build_pure_rust_ui_state(&st_reader).await;
+                    let running = ui["service"]["tachyon"]["running"].as_i64().unwrap_or(-1);
+                    let wd = ui["service"]["watchdog"]["running"].as_i64().unwrap_or(-1);
+                    let lite = ui["service"]["tachyon"]["lite_mode"].as_i64().unwrap_or(-1);
+                    let core_running = ui["service"]["tachyon_core"]["running"]
+                        .as_i64()
+                        .unwrap_or(-1);
+                    assert_eq!(running, wd);
+                    assert_eq!(running, lite);
+                    assert_eq!(running, core_running);
+                }
+            }));
+        }
+
+        writer.await.unwrap();
+        for rf in reader_futs {
+            rf.await.unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
