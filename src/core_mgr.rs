@@ -10930,6 +10930,7 @@ mod core_mgr_tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_core_log_rotating_writer_rotates_recovers_deletion_and_handles_errors() {
         let dir = std::env::temp_dir().join(format!(
@@ -11047,6 +11048,7 @@ mod core_mgr_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn test_core_log_concurrent_stdout_stderr_and_restart_stale_drain_tasks() {
         let dir = std::env::temp_dir().join(format!(

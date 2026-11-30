@@ -2604,7 +2604,11 @@ fn atomic_swap_binary(extracted_bin: &Path, target_bin: &Path) -> std::io::Resul
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&tmp_swap, std::fs::Permissions::from_mode(0o755));
         }
-        std::fs::File::open(&tmp_swap)?.sync_all()?;
+        // Windows FlushFileBuffers needs a writable handle, not a read-only one.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp_swap)?
+            .sync_all()?;
         std::fs::rename(&tmp_swap, target_bin)?;
         #[cfg(unix)]
         crate::platform::sync_parent_dir(target_bin);
