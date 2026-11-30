@@ -735,7 +735,7 @@ pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
 <html lang="{lang}" data-darkmode="true">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Tachyon v{version}</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v={version}">
   <style>
@@ -772,6 +772,7 @@ pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
     html, body {{
       margin: 0;
       min-height: 100vh;
+      min-height: 100dvh;
       background-color: var(--bg);
       color: var(--text);
       font-family: var(--sans);
@@ -791,10 +792,11 @@ pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
       position: relative;
       z-index: 1;
       min-height: 100vh;
+      min-height: 100dvh;
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 20px 16px;
+      padding: max(20px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
     }}
     .auth-card {{
       width: 100%;
@@ -872,6 +874,11 @@ pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
     .auth-input:focus {{
       border-color: var(--accent);
       box-shadow: 0 0 0 3px var(--accent-soft);
+    }}
+    @media (max-width: 640px) {{
+      .auth-input {{
+        font-size: 16px;
+      }}
     }}
     .auth-eye {{
       position: absolute;
@@ -1063,11 +1070,11 @@ pub fn serve_luci_shell(subview: Option<&str>, ui_lang: &str) -> String {
 <html lang="{lang}" data-darkmode="true">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Tachyon v{version}</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v={version}">
   <link rel="stylesheet" href="/luci-static/bootstrap/cascade.css?v={rev}">
-  <link rel="stylesheet" media="only screen and (max-device-width: 854px)" href="/luci-static/bootstrap/mobile.css?v={rev}">
+  <link rel="stylesheet" media="only screen and (max-width: 854px)" href="/luci-static/bootstrap/mobile.css?v={rev}">
   <link rel="preload" href="/luci-static/resources/view/tachyon/tachyon.js?v={rev}" as="script">
   <link rel="preload" href="/luci-static/resources/view/tachyon/main.js?v={rev}" as="script">
   <style>
@@ -1194,6 +1201,14 @@ pub fn serve_luci_shell(subview: Option<&str>, ui_lang: &str) -> String {
       flex-direction: column !important;
       gap: 8px !important;
       pointer-events: none !important;
+    }}
+    @media (max-width: 640px) {{
+      .toast-container {{
+        left: 12px !important;
+        right: 12px !important;
+        bottom: max(14px, env(safe-area-inset-bottom)) !important;
+        max-width: calc(100vw - 24px) !important;
+      }}
     }}
     .toast {{
       pointer-events: auto !important;
@@ -17767,6 +17782,15 @@ mod tests {
         assert!(html_ru.contains("<html lang=\"ru\""));
         assert!(html_ru.contains("lang: \"ru\","));
         assert!(!html_ru.contains("window.TR = {}; window.TR_RAW = {};"));
+    }
+
+    #[test]
+    fn serve_luci_shell_uses_viewport_fit_cover_and_modern_mobile_media_query() {
+        let html = serve_luci_shell(None, "ru");
+        assert!(html.contains("viewport-fit=cover"));
+        assert!(html.contains("media=\"only screen and (max-width: 854px)\""));
+        assert!(!html.contains("max-device-width"));
+        assert!(html.contains("env(safe-area-inset-bottom)"));
     }
 
     #[test]

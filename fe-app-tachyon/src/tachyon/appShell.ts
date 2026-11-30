@@ -2559,6 +2559,14 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
       'Tachyon Lite eco mode for low-power routers: lower proxy priority (nice 15), ct mark Short-Circuit + connlimit and background check hibernation under load',
     );
 
+    const closeMobileDrawerIfOpen = () => {
+      if (sidebarEl.classList.contains('is-mobile-open')) {
+        sidebarEl.classList.remove('is-mobile-open');
+        mapEl.setAttribute('data-mobile-menu-open', 'false');
+        renderSidebarAndTopbar();
+      }
+    };
+
     const buildSearchBtn = () =>
       E(
         'button',
@@ -2573,6 +2581,7 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
           click: (ev: MouseEvent) => {
             ev.preventDefault();
             ev.stopPropagation();
+            closeMobileDrawerIfOpen();
             openCommandPalette();
           },
         } as any,
@@ -2610,6 +2619,7 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
             'Add Connection (Setup Wizard)',
           ),
           click: () => {
+            closeMobileDrawerIfOpen();
             openConnectionWizardModal({
               onComplete: ({ direction }) => {
                 if (direction === 'inbound') {
@@ -3633,7 +3643,12 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
       );
       if (item) activateNavItem(item);
     },
-    openWizard: () =>
+    openWizard: () => {
+      if (sidebarEl.classList.contains('is-mobile-open')) {
+        sidebarEl.classList.remove('is-mobile-open');
+        mapEl.setAttribute('data-mobile-menu-open', 'false');
+        renderSidebarAndTopbar();
+      }
       openConnectionWizardModal({
         onComplete: ({ direction }) => {
           const targetKey =
@@ -3642,7 +3657,8 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
           if (targetNav) activateNavItem(targetNav);
           options.onReloadMap?.();
         },
-      }),
+      });
+    },
     openHistory: () =>
       openConfigHistoryModal({
         onReloadMap: options.onReloadMap,

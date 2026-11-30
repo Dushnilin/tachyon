@@ -8,6 +8,7 @@ export const styles = `
 
 .tachyon-partial-modal__content {
     max-height: 75vh;
+    max-height: 75dvh;
     overflow-y: auto;
     /* Log lines, stack traces and long single-token output have no spaces to wrap
        at. Under the default pre formatting combined with overflow-x: hidden the
@@ -59,14 +60,18 @@ export const styles = `
 @media (max-width: 640px) {
     .tachyon-partial-modal__content {
         max-height: 82vh;
+        max-height: 82dvh;
     }
     .tachyon-partial-modal__footer {
         flex-direction: column-reverse;
         align-items: stretch;
+        padding-bottom: env(safe-area-inset-bottom, 0px);
     }
-    .tachyon-partial-modal__footer button {
-        width: 100%;
-        min-height: 38px;
+    .tachyon-partial-modal__footer button,
+    .cbi-modal .tachyon-partial-modal__footer .btn,
+    .cbi-modal .tachyon-partial-modal__footer .cbi-button {
+        width: 100% !important;
+        min-height: 40px !important;
     }
     .tachyon-partial-modal__checkbox {
         margin-right: 0;

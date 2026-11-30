@@ -526,4 +526,26 @@ export const styles = `
     font-weight: 500;
     color: var(--text-color-medium, #6c757d);
 }
+
+@media (max-width: 640px) {
+    .tachyon_updates-page__component__title {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+    .tachyon_updates-page__component__header-version {
+        max-width: 100%;
+    }
+    .tachyon_updates-page__component__actions-main {
+        flex-wrap: wrap;
+    }
+    .tachyon_updates-page__component__actions-main > .btn,
+    .tachyon_updates-page__component__actions-main > .cbi-button,
+    .tachyon_updates-page__component__actions-main > .tachyon-partial-button {
+        white-space: normal !important;
+        max-width: 100%;
+    }
+    .tachyon-version-picker__custom {
+        flex-wrap: wrap;
+    }
+}
 `;

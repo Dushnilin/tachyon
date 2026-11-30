@@ -1473,4 +1473,48 @@ describe('Tachyon App Shell & SVG Developer Duck Mascot', () => {
       (globalThis as any).window.requestAnimationFrame = origRaf;
     }
   });
+
+  it('auto-closes open mobile drawer before opening Connection Wizard modal', () => {
+    const E = (globalThis as any).E;
+    const showModal = vi.fn();
+    (globalThis as any).ui = {
+      showModal,
+      hideModal: vi.fn(),
+      changes: {
+        init: vi.fn().mockResolvedValue(undefined),
+        apply: vi.fn().mockResolvedValue(undefined),
+      },
+    };
+    (globalThis as any).uci = {
+      sections: () => [],
+      get: () => undefined,
+      add: () => 'sec_new',
+      set: () => {},
+      save: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const mapEl = E('div', { id: 'cbi-tachyon' }, [E('div', { class: 'cbi-map-descr' }, '')]);
+    (globalThis as any).document.body.appendChild(mapEl);
+    mountTachyonAppShell({
+      mapEl,
+      defaultNavKey: 'dashboard',
+    });
+
+    const sidebarEl = mapEl.querySelector('.tachyon-sidebar');
+    const mobileToggle = mapEl.querySelector('.tachyon-sidebar__mobile-toggle');
+    expect(sidebarEl).toBeTruthy();
+    expect(mobileToggle).toBeTruthy();
+
+    mobileToggle.click();
+    expect(sidebarEl.className).toContain('is-mobile-open');
+    expect(mapEl.getAttribute('data-mobile-menu-open')).toBe('true');
+
+    const wizardBtn = mapEl.querySelector('.tachyon-topbar__wizard-btn');
+    expect(wizardBtn).toBeTruthy();
+    wizardBtn.click();
+
+    expect(sidebarEl.className).not.toContain('is-mobile-open');
+    expect(mapEl.getAttribute('data-mobile-menu-open')).toBe('false');
+    expect(showModal).toHaveBeenCalledTimes(1);
+  });
 });

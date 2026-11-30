@@ -2,7 +2,7 @@ header h3 a, header .brand {
 	display:none !important;
 }
 
-@media screen and (max-device-width: 600px) {
+@media screen and (max-width: 600px) {
 	.modal {
 		margin: 1.5em auto;
 	}
@@ -347,10 +347,13 @@ header h3 a, header .brand {
 	}
 }
 
-@media screen and (max-device-width: 375px) {
+@media screen and (max-width: 375px) {
 	.cbi-page-actions {
 		display: flex;
+		flex-wrap: wrap;
 		justify-content: space-between;
+		gap: 4px;
+		max-width: 100%;
 		margin: 0 -1px;
 		padding: 0;
 	}
