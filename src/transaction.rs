@@ -598,6 +598,21 @@ pub fn analyze_config_plan(candidate: &RouterStoreData) -> ConfigPlanReport {
 
     validate_local_ruleset_paths(candidate, &mut errors);
 
+    let quic_mode = candidate
+        .settings
+        .disable_quic_mode
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        quic_mode.as_str(),
+        "" | "off" | "tunneled" | "proxied" | "all"
+    ) {
+        errors.push(format!(
+            "Invalid disable_quic_mode '{}' (expected off, tunneled, or all)",
+            candidate.settings.disable_quic_mode
+        ));
+    }
+
     // Validate compiled `tachyon-core` JSON generation
     if let Err(e) = config_gen::compile_core_config(candidate) {
         errors.push(format!("Core config compilation error: {e}"));
@@ -922,6 +937,45 @@ mod tests {
         let core: Value = serde_json::from_slice(&std::fs::read(&core_path).expect("read core"))
             .expect("parse compiled core");
         assert!(core.is_object());
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_commit_rejects_invalid_disable_quic_mode_and_keeps_store() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "tachyon_tx_quic_mode_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let store_path = tmp_dir.join("store.json");
+        let core_path = tmp_dir.join("tachyon-core-config.json");
+        let state = AppState::load_or_create(&store_path).expect("load store");
+        let mut candidate = {
+            let current = state.data.read().await;
+            clone_store_boxed(&current)
+        };
+        candidate.settings.core_config_path = core_path.to_string_lossy().into_owned();
+        candidate.settings.tun_inet4 = "172.19.0.1/30".into();
+        candidate.settings.fakeip_inet4_range = "198.18.0.0/15".into();
+        candidate.settings.tun_inet6 = "fdfe:dcba:9876::1/126".into();
+        candidate.settings.fakeip_inet6_range = "fc00::/18".into();
+        candidate.settings.disable_quic_mode = "banana".into();
+        let original_bytes = std::fs::read(&store_path).expect("read original store");
+
+        let err = commit_transaction(&state, *candidate)
+            .await
+            .expect_err("invalid disable_quic_mode must be rejected before commit");
+        assert!(
+            err.to_string().contains("disable_quic_mode"),
+            "error must name the field: {err}"
+        );
+        assert_eq!(state.data.read().await.settings.disable_quic_mode, "off");
+        assert_eq!(
+            std::fs::read(&store_path).unwrap(),
+            original_bytes,
+            "store file must stay untouched"
+        );
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 

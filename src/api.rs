@@ -4000,6 +4000,33 @@ fn apply_settings_save_payload(
         None
     };
 
+    // The UI writes `disable_quic` as the off/tunneled/all enum while the store keeps
+    // a boolean flag plus `disable_quic_mode`: map the enum instead of failing the whole
+    // settings schema, and reject unknown values naming the offending field.
+    let quic_pair = match src.get("disable_quic") {
+        None | Some(Value::Bool(_)) => None,
+        Some(Value::String(s)) => {
+            let Some(pair) = crate::store::disable_quic_pair_from_raw(s) else {
+                return Err(format!(
+                    "Unsupported disable_quic '{s}'. Expected off, tunneled, or all."
+                ));
+            };
+            Some(pair)
+        }
+        Some(_) => {
+            return Err(
+                "Invalid disable_quic: expected off, tunneled, all, or a boolean.".to_string(),
+            );
+        }
+    };
+    if let Some(mode_val) = src.get("disable_quic_mode")
+        && !mode_val.is_string()
+    {
+        return Err(
+            "Invalid disable_quic_mode: expected a string (off, tunneled, or all).".to_string(),
+        );
+    }
+
     let mut cur_json = serde_json::to_value(current).map_err(|e| e.to_string())?;
     let sent_ipv6_mode = src.contains_key("ipv6_mode");
     let sent_enable_ipv6 = src.contains_key("enable_ipv6");
@@ -4028,6 +4055,9 @@ fn apply_settings_save_payload(
                 if let Some(p) = parsed_entware_dns_port {
                     dst.insert("entware_dns_port".to_string(), json!(p));
                 }
+            } else if k == "disable_quic" && quic_pair.is_some() {
+                // Normalized after the merge: the explicit enum wins over a stale mode.
+                continue;
             } else if BLOCKED_SETTINGS_KEYS.contains(&k.as_str())
                 || (k == "ai_doctor_api_key"
                     && v.as_str().is_some_and(|s| s.trim() == "[REDACTED]"))
@@ -4036,6 +4066,20 @@ fn apply_settings_save_payload(
             } else {
                 dst.insert(k.clone(), v.clone());
             }
+        }
+        if let Some((flag, mode)) = quic_pair {
+            dst.insert("disable_quic".to_string(), json!(flag));
+            let eff_mode = match mode {
+                Some(m) => m.to_string(),
+                None => {
+                    let cur = dst
+                        .get("disable_quic_mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    crate::store::disable_quic_effective_mode(cur)
+                }
+            };
+            dst.insert("disable_quic_mode".to_string(), json!(eff_mode));
         }
     }
     let mut updated: crate::store::GlobalSettings =
@@ -4486,6 +4530,41 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn test_settings_save_maps_ui_disable_quic_enum_and_rejects_unknown_value() {
+        let base = crate::store::GlobalSettings::default();
+
+        // The UI enum is the canonical value for this key; it must map onto the
+        // boolean flag plus `disable_quic_mode` instead of failing the whole schema.
+        let tunneled = apply_settings_save_payload(&base, &json!({"disable_quic": "tunneled"}))
+            .expect("UI enum value must be accepted");
+        assert!(tunneled.disable_quic);
+        assert_eq!(tunneled.disable_quic_mode, "tunneled");
+
+        let off = apply_settings_save_payload(&base, &json!({"disable_quic": "off"}))
+            .expect("UI off value must be accepted");
+        assert!(!off.disable_quic);
+        assert_eq!(off.disable_quic_mode, "off");
+
+        // Point rejection: the error names the offending field and no value is written.
+        let err = apply_settings_save_payload(&base, &json!({"disable_quic": "sometimes"}))
+            .expect_err("unknown enum value must be rejected");
+        assert!(
+            err.contains("disable_quic"),
+            "error must name the field: {err}"
+        );
+
+        let err = apply_settings_save_payload(&base, &json!({"disable_quic_mode": 5}))
+            .expect_err("non-string mode must be rejected");
+        assert!(
+            err.contains("disable_quic_mode"),
+            "error must name the field: {err}"
+        );
+
+        assert!(!base.disable_quic, "current settings must stay unchanged");
+        assert_eq!(base.disable_quic_mode, "off");
     }
 
     #[test]

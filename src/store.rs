@@ -10803,6 +10803,60 @@ pub fn sanitize_duplicate_alias_keys(val: &mut Value) -> usize {
     fixed
 }
 
+/// Map a raw `disable_quic` spelling onto the stored pair (`disable_quic` flag plus
+/// `disable_quic_mode`). The UI/UCI representation is the `off` / `tunneled` / `all`
+/// enum written under the `disable_quic` key, while the store keeps a boolean flag
+/// and a separate mode field. `None` marks a spelling neither the UI enum nor the
+/// legacy flag form produces.
+pub(crate) fn disable_quic_pair_from_raw(raw: &str) -> Option<(bool, Option<&'static str>)> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" | "0" | "false" | "no" => Some((false, Some("off"))),
+        "tunneled" | "proxied" => Some((true, Some("tunneled"))),
+        "all" => Some((true, Some("all"))),
+        "1" | "true" | "on" | "yes" => Some((true, None)),
+        _ => None,
+    }
+}
+
+/// Resolve the effective `disable_quic_mode` for a flag-only `disable_quic` spelling:
+/// mirror the UCI import precedence where a flag with an empty/`off` mode means `all`.
+pub(crate) fn disable_quic_effective_mode(cur_mode: &str) -> String {
+    let cur = cur_mode.trim().to_ascii_lowercase();
+    if matches!(cur.as_str(), "" | "off") {
+        "all".to_string()
+    } else {
+        cur
+    }
+}
+
+/// Normalize a UI/UCI `disable_quic` enum string (`off` / `tunneled` / `all`) stored
+/// under the boolean `settings.disable_quic` field into the flag + mode pair, so a
+/// value the UI legitimately produces never fails store parsing (and never triggers
+/// a known_good rollback). Returns true when the JSON value changed.
+fn normalize_disable_quic_json(val: &mut Value) -> bool {
+    let Some(settings) = val.get_mut("settings").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let Some(Value::String(raw)) = settings.get("disable_quic") else {
+        return false;
+    };
+    let raw = raw.clone();
+    let (flag, mode) = disable_quic_pair_from_raw(&raw).unwrap_or((true, None));
+    let eff_mode = match mode {
+        Some(m) => m.to_string(),
+        None => {
+            let cur = settings
+                .get("disable_quic_mode")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            disable_quic_effective_mode(cur)
+        }
+    };
+    settings.insert("disable_quic".to_string(), Value::Bool(flag));
+    settings.insert("disable_quic_mode".to_string(), Value::String(eff_mode));
+    true
+}
+
 /// Parse `RouterStoreData` strictly first; if that fails due to duplicate keys or
 /// canonical+alias collisions, normalize via `serde_json::Value` and retry.
 /// Returns `(parsed_store, normalized_count)` where `normalized_count > 0` indicates
@@ -10812,7 +10866,8 @@ pub fn parse_store_from_str_tolerant(raw: &str) -> anyhow::Result<(RouterStoreDa
         Ok(parsed) => Ok((parsed, 0)),
         Err(strict_err) => {
             let mut val = serde_json::from_str::<Value>(raw).map_err(|_| strict_err)?;
-            let fixed = sanitize_duplicate_alias_keys(&mut val);
+            let mut fixed = sanitize_duplicate_alias_keys(&mut val);
+            fixed += usize::from(normalize_disable_quic_json(&mut val));
             let parsed = serde_json::from_value::<RouterStoreData>(val)?;
             Ok((parsed, fixed.max(1)))
         }
@@ -14049,6 +14104,79 @@ config outbound_source 'awg31_src'
         let cleaned_raw = std::fs::read_to_string(&store_path).expect("read normalized file");
         serde_json::from_str::<RouterStoreData>(&cleaned_raw)
             .expect("rewritten store must parse cleanly in strict mode");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_load_or_create_heals_ui_disable_quic_enum_without_lkg_rollback() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_dir =
+            std::env::temp_dir().join(format!("tachyon-quic-heal-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+        let store_path = tmp_dir.join("tachyon.json");
+        let lkg_path = tmp_dir.join("tachyon.known_good.json");
+
+        // known_good is older and differs from the primary store; the primary carries
+        // the UI enum string under the boolean `disable_quic` field.
+        let mut lkg_store = RouterStoreData::default();
+        lkg_store.sections[0].label = "stale known_good".to_string();
+        std::fs::write(&lkg_path, serde_json::to_string_pretty(&lkg_store).unwrap())
+            .expect("write known_good");
+
+        let mut primary_val = serde_json::to_value(RouterStoreData::default()).unwrap();
+        primary_val["sections"][0]["label"] = json!("primary edit kept");
+        primary_val["settings"]["disable_quic"] = json!("tunneled");
+        std::fs::write(&store_path, serde_json::to_string(&primary_val).unwrap())
+            .expect("write primary store");
+        let lkg_before = std::fs::read(&lkg_path).unwrap();
+
+        let state = AppState::load_or_create(&store_path)
+            .expect("store with UI disable_quic enum must load");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let d = state.data.read().await;
+            assert_eq!(
+                d.sections[0].label, "primary edit kept",
+                "UI enum value must not trigger a known_good rollback"
+            );
+            assert!(d.settings.disable_quic);
+            assert_eq!(d.settings.disable_quic_mode, "tunneled");
+            let live = state.live.read().await;
+            assert!(live.last_store_recovery_warning.is_none());
+        });
+        assert_eq!(
+            std::fs::read(&lkg_path).unwrap(),
+            lkg_before,
+            "known_good must stay untouched"
+        );
+        let healed = std::fs::read_to_string(&store_path).expect("read healed store");
+        let typed: RouterStoreData =
+            serde_json::from_str(&healed).expect("healed store must parse strictly");
+        assert!(typed.settings.disable_quic);
+        assert_eq!(typed.settings.disable_quic_mode, "tunneled");
+
+        // Same heal without any known_good at all: startup must not fail.
+        let store_only = tmp_dir.join("no-lkg").join("tachyon.json");
+        std::fs::create_dir_all(store_only.parent().unwrap()).expect("create dir");
+        let mut off_val = serde_json::to_value(RouterStoreData::default()).unwrap();
+        off_val["settings"]["disable_quic"] = json!("off");
+        std::fs::write(&store_only, serde_json::to_string(&off_val).unwrap())
+            .expect("write store without lkg");
+        let state2 =
+            AppState::load_or_create(&store_only).expect("enum store without known_good must load");
+        let rt2 = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt2.block_on(async {
+            let d = state2.data.read().await;
+            assert!(!d.settings.disable_quic);
+            assert_eq!(d.settings.disable_quic_mode, "off");
+        });
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
