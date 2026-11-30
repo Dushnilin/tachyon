@@ -677,8 +677,53 @@ pub fn commit_transaction_boxed_in_history_dir<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = anyhow::Result<ConfigPlanReport>> + Send + 'a>,
 > {
+    commit_transaction_checked(state, candidate, source, hist_dir, None)
+}
+
+/// Exact in-process state used to construct an optimistic candidate.
+/// Generation detects revision changes; serialized equality also catches
+/// direct writers which did not bump the generation.
+pub(crate) struct ExpectedStore {
+    generation: u64,
+    data: Value,
+}
+
+impl ExpectedStore {
+    pub(crate) fn capture(state: &AppState, data: &RouterStoreData) -> anyhow::Result<Self> {
+        Ok(Self {
+            generation: state.store_generation(),
+            data: serde_json::to_value(data)?,
+        })
+    }
+
+    pub(crate) fn ensure_current(
+        &self,
+        state: &AppState,
+        data: &RouterStoreData,
+    ) -> anyhow::Result<()> {
+        if self.generation != state.store_generation() || self.data != serde_json::to_value(data)? {
+            anyhow::bail!("Transaction conflict: store changed while preparing candidate");
+        }
+        Ok(())
+    }
+}
+
+#[inline(never)]
+pub(crate) fn commit_transaction_checked<'a>(
+    state: &'a Arc<AppState>,
+    candidate: Box<RouterStoreData>,
+    source: &'a str,
+    hist_dir: Option<std::path::PathBuf>,
+    expected: Option<ExpectedStore>,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = anyhow::Result<ConfigPlanReport>> + Send + 'a>,
+> {
     Box::pin(async move {
         let _commit_guard = commit_lock().lock().await;
+        if let Some(ref expected) = expected {
+            let current = state.data.read().await;
+            expected.ensure_current(state, &current)?;
+        }
 
         // Phase 1: PLAN (deduplicate cloned conditions and enforce cascade invariants)
         // Phase 2: PREFLIGHT & Phase 5: VALIDATE (offloaded so single-thread Tokio runtime stays responsive)
@@ -701,6 +746,9 @@ pub fn commit_transaction_boxed_in_history_dir<'a>(
         // in-process writer may interleave with publication of these two files.
         let recorded_id = {
             let mut committed = state.data.write().await;
+            if let Some(expected) = expected {
+                expected.ensure_current(state, &committed)?;
+            }
             if !state.lkg_path.exists() {
                 let _ = promote_to_known_good(&state.lkg_path, &committed);
             }
@@ -825,6 +873,60 @@ pub async fn commit_transaction(
 mod tests {
     use super::*;
     use crate::store::{InboundServer, OutboundSource};
+
+    #[tokio::test]
+    async fn test_optimistic_transaction_rejects_stale_store_without_publishing() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "tachyon_tx_stale_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let store_path = tmp_dir.join("store.json");
+        let state = AppState::load_or_create(&store_path).expect("load store");
+        let (expected, candidate) = {
+            let current = state.data.read().await;
+            (
+                ExpectedStore::capture(&state, &current).expect("capture"),
+                clone_store_boxed(&current),
+            )
+        };
+        let original_bytes = std::fs::read(&store_path).expect("read store");
+        let original_label = candidate.sections[0].label.clone();
+        let original_generation = state.store_generation();
+        // Direct writer without a generation bump must still invalidate the candidate.
+        state.data.write().await.sections[0].label = "concurrent edit".into();
+        assert_eq!(state.store_generation(), original_generation);
+        let error = commit_transaction_checked(
+            &state,
+            candidate,
+            "subscription",
+            Some(tmp_dir.join("history")),
+            Some(expected),
+        )
+        .await
+        .expect_err("stale transaction must fail");
+        assert!(error.to_string().contains("Transaction conflict"));
+        assert_eq!(state.data.read().await.sections[0].label, "concurrent edit");
+        assert_eq!(std::fs::read(&store_path).unwrap(), original_bytes);
+        assert!(!state.lkg_path.exists());
+        assert!(!tmp_dir.join("history").exists());
+
+        // Generation catches an ABA change even when the data has returned to its prior value.
+        let expected = {
+            let current = state.data.read().await;
+            ExpectedStore::capture(&state, &current).expect("capture")
+        };
+        {
+            let mut current = state.data.write().await;
+            current.sections[0].label = original_label;
+            state.bump_generation();
+            current.sections[0].label = "concurrent edit".into();
+            state.bump_generation();
+            assert!(expected.ensure_current(&state, &current).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 
     #[tokio::test]
     async fn test_locked_transaction_core_write_failure_rolls_back_store() {
