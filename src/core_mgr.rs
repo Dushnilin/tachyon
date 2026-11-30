@@ -4793,6 +4793,12 @@ impl CoreManager {
     /// Syncs both via `tachyon-core` `/providers/proxies` and HTTP headers (`Subscription-Userinfo`).
     pub async fn refresh_subscription_source(&self, source_id: &str) -> anyhow::Result<usize> {
         let _sub_guard = self.sub_refresh_lock.lock().await;
+        self.refresh_subscription_source_locked(source_id).await
+    }
+
+    /// Body of [`Self::refresh_subscription_source`] for callers that already
+    /// hold `sub_refresh_lock` and re-checked due-ness under it.
+    async fn refresh_subscription_source_locked(&self, source_id: &str) -> anyhow::Result<usize> {
         let snapshot = self.state.data.read().await.clone();
         let target_ids = resolve_subscription_target_ids(&snapshot, source_id);
         let now = unix_now_secs();
@@ -5192,33 +5198,13 @@ impl CoreManager {
         let now = unix_now_secs();
         let mut due_ids: Vec<String> = Vec::new();
         for src in &candidate.outbound_sources {
-            if !src.enabled
-                || src.source_type != "subscription"
-                || src.subscription_urls.is_empty()
-                || !src.subscription_update_enabled
-            {
-                continue;
-            }
             if let Some(ref ids) = target_ids
                 && !ids.contains(&src.id)
             {
                 continue;
             }
-            let base_interval = parse_subscription_interval_secs(&src.subscription_update_interval);
-            let jitter_offset = compute_subscription_jitter_offset(
-                base_interval,
-                &src.subscription_update_jitter,
-                &src.id,
-            );
-            let interval_secs = (base_interval as i64 + jitter_offset).max(300);
             let last_attempt = last_attempts.get(&src.id).copied().unwrap_or(0);
-            let effective_last = src.last_updated_unix.max(last_attempt);
-            let is_due = if src.cached_nodes.is_empty() {
-                effective_last <= 0 || now.saturating_sub(effective_last) >= interval_secs.min(900)
-            } else {
-                effective_last <= 0 || now.saturating_sub(effective_last) >= interval_secs
-            };
-            if is_due {
+            if subscription_source_is_due(src, last_attempt, now) {
                 due_ids.push(src.id.clone());
             }
         }
@@ -5226,7 +5212,29 @@ impl CoreManager {
 
         let mut total_updated = 0usize;
         for id in due_ids {
-            if let Ok(cnt) = self.refresh_subscription_source(&id).await {
+            let _guard = self.sub_refresh_lock.lock().await;
+            // A previous tick may have refreshed this source while this tick
+            // waited for the lock; only the first one should go to the network.
+            let last_attempt = self
+                .sub_last_attempt
+                .lock()
+                .await
+                .get(&id)
+                .copied()
+                .unwrap_or(0);
+            let still_due = {
+                let d = self.state.data.read().await;
+                d.outbound_sources
+                    .iter()
+                    .find(|s| s.id == id)
+                    .is_some_and(|src| {
+                        subscription_source_is_due(src, last_attempt, unix_now_secs())
+                    })
+            };
+            if !still_due {
+                continue;
+            }
+            if let Ok(cnt) = self.refresh_subscription_source_locked(&id).await {
                 total_updated += cnt;
             }
         }
@@ -6276,6 +6284,7 @@ impl CoreManager {
                 };
                 let mut any_changed = false;
                 let mut dead_hosts = std::collections::HashSet::new();
+                let mut validators = crate::updater::read_list_validators();
                 let _ = std::fs::create_dir_all(&rulesets_dir);
                 for clean in &list_names {
                     let canonical =
@@ -6285,28 +6294,34 @@ impl CoreManager {
                     );
                     let candidates =
                         crate::updater::build_ruleset_fetch_candidates(&base_url, &github_mirror);
-                    let mut fetched = None;
-                    for cand in &candidates {
-                        match self
-                            .curl_fetch_with_doh_fallback(cand, false, 15, proxy_opt.as_deref())
-                            .await
-                        {
-                            Ok(bytes) if Self::bytes_have_valid_trs_magic(&bytes) => {
-                                fetched = Some(bytes);
-                                break;
-                            }
-                            Ok(_) | Err(_) => {}
-                        }
-                    }
                     let dst = rulesets_dir.join(format!("{clean}.trs"));
                     let stale_srs = rulesets_dir.join(format!("{clean}.srs"));
                     let _ = std::fs::remove_file(&stale_srs);
-                    if let Some(bytes) = fetched {
-                        if matches!(crypto_gen::write_file_if_changed(&dst, &bytes), Ok(true)) {
-                            any_changed = true;
+                    let existing_ok = Self::file_has_valid_trs_magic(&dst);
+                    match crate::updater::fetch_list_conditionally(
+                        self,
+                        &candidates,
+                        &dst,
+                        existing_ok,
+                        proxy_opt.as_deref(),
+                        &mut dead_hosts,
+                        &mut validators,
+                        ".trs",
+                        Self::bytes_have_valid_trs_magic,
+                    )
+                    .await
+                    {
+                        Ok(result @ crate::updater::ListFetchResult::Changed(_)) => {
+                            if crate::updater::apply_list_fetch(&dst, &result) {
+                                any_changed = true;
+                            }
                         }
-                    } else if !Self::file_has_valid_trs_magic(&dst) {
-                        let _ = std::fs::remove_file(&dst);
+                        Ok(_) => {}
+                        Err(_) => {
+                            if !Self::file_has_valid_trs_magic(&dst) {
+                                let _ = std::fs::remove_file(&dst);
+                            }
+                        }
                     }
                 }
                 let sub_outcome = crate::updater::sync_community_subnet_lists(
@@ -6316,8 +6331,10 @@ impl CoreManager {
                     proxy_opt.as_deref(),
                     &subnet_services,
                     &mut dead_hosts,
+                    &mut validators,
                 )
                 .await;
+                crate::updater::write_list_validators(&validators);
                 if sub_outcome.any_changed {
                     any_changed = true;
                 }
@@ -7395,7 +7412,7 @@ fn is_terminal_subscription_fetch_error(msg: &str) -> bool {
         || lower.contains("тариф истек")
 }
 
-fn split_http_response_bytes(raw: &[u8]) -> (String, &[u8], u16) {
+pub(crate) fn split_http_response_bytes(raw: &[u8]) -> (String, &[u8], u16) {
     let mut rest = raw;
     let mut last_headers: &[u8] = &[];
     let find_subslice = |hay: &[u8], needle: &[u8]| -> Option<usize> {
@@ -7761,6 +7778,33 @@ fn compute_subscription_jitter_offset(interval_secs: u64, raw_jitter: &str, seed
     (hash % span) as i64 - max_jitter as i64
 }
 
+/// Whether an enabled subscription source is due for its next network check.
+/// `last_attempt` is the in-memory timestamp of the previous attempt, which
+/// keeps an unchanged body from being fetched again before the interval ends.
+fn subscription_source_is_due(
+    src: &crate::store::OutboundSource,
+    last_attempt: i64,
+    now: i64,
+) -> bool {
+    if !src.enabled
+        || src.source_type != "subscription"
+        || src.subscription_urls.is_empty()
+        || !src.subscription_update_enabled
+    {
+        return false;
+    }
+    let base_interval = parse_subscription_interval_secs(&src.subscription_update_interval);
+    let jitter_offset =
+        compute_subscription_jitter_offset(base_interval, &src.subscription_update_jitter, &src.id);
+    let interval_secs = (base_interval as i64 + jitter_offset).max(300);
+    let effective_last = src.last_updated_unix.max(last_attempt);
+    if src.cached_nodes.is_empty() {
+        effective_last <= 0 || now.saturating_sub(effective_last) >= interval_secs.min(900)
+    } else {
+        effective_last <= 0 || now.saturating_sub(effective_last) >= interval_secs
+    }
+}
+
 fn read_inbound_port_from_config(config_path: &str, tag: &str) -> Option<u16> {
     let raw = std::fs::read_to_string(config_path).ok()?;
     let val: Value = serde_json::from_str(&raw).ok()?;
@@ -7893,6 +7937,99 @@ mod core_mgr_tests {
                 src.sub_last_error
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subscription_due_respects_interval_and_empty_cache_retry() {
+        let mut src = crate::store::OutboundSource {
+            id: "sub_due".to_string(),
+            enabled: true,
+            source_type: "subscription".to_string(),
+            subscription_urls: vec!["https://example.org/sub".to_string()],
+            subscription_update_enabled: true,
+            subscription_update_interval: "1h".to_string(),
+            last_updated_unix: 1_000,
+            ..Default::default()
+        };
+        // No cached nodes: the retry window is capped at 15 minutes.
+        assert!(!subscription_source_is_due(&src, 0, 1_899));
+        assert!(subscription_source_is_due(&src, 0, 1_900));
+
+        src.cached_nodes.push(ParsedProxyNode {
+            tag: "node".to_string(),
+            ..Default::default()
+        });
+        assert!(!subscription_source_is_due(&src, 0, 4_599));
+        assert!(subscription_source_is_due(&src, 0, 4_600));
+        // A completed attempt brings the source back under the interval even
+        // when the body did not change.
+        assert!(!subscription_source_is_due(&src, 4_600, 4_601));
+
+        src.subscription_update_enabled = false;
+        assert!(!subscription_source_is_due(&src, 0, 100_000));
+    }
+
+    #[tokio::test]
+    async fn refresh_due_subscriptions_skips_source_refreshed_while_waiting_for_lock() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sub_due_lock_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let sub_path = dir.join("one.txt");
+        std::fs::write(
+            &sub_path,
+            "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443?security=reality&sni=example.com&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&type=tcp&flow=xtls-rprx-vision#Denmark%20Node%201",
+        )
+        .expect("write subscription file");
+
+        let store_path = dir.join("store.json");
+        let state = AppState::load_or_create(&store_path).expect("load store");
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_config_path =
+                dir.join("core-config.json").to_string_lossy().into_owned();
+            d.settings.core_bin_path = dir.join("no-such-core").to_string_lossy().into_owned();
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "sub_wait".to_string(),
+                enabled: true,
+                source_type: "subscription".to_string(),
+                subscription_urls: vec![sub_path.to_string_lossy().into_owned()],
+                subscription_update_enabled: true,
+                subscription_update_interval: "1h".to_string(),
+                last_updated_unix: unix_now_secs().saturating_sub(7_200),
+                cached_nodes: vec![ParsedProxyNode {
+                    tag: "cached".to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+        let core = CoreManager::new(Arc::clone(&state));
+
+        let guard = core.sub_refresh_lock.lock().await;
+        let task = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.refresh_due_subscriptions(None).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Simulate a concurrent tick that finished its refresh while this one
+        // was waiting for the lock.
+        {
+            let mut d = state.data.write().await;
+            if let Some(src) = d.outbound_sources.iter_mut().find(|s| s.id == "sub_wait") {
+                src.last_updated_unix = unix_now_secs();
+            }
+        }
+        drop(guard);
+
+        let updated = task.await.expect("join").expect("refresh_due");
+        assert_eq!(
+            updated, 0,
+            "a source refreshed while another tick waited for the lock must not be fetched twice"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -779,10 +779,26 @@ pub fn probe_wan6_runtime_state() -> RuntimeIpv6Cache {
         cache.wan_ipv6 = wan_addrs;
         cache.lan_ipv6 = lan_addrs;
         cache.wan6_prefixes = prefixes;
-        let path = runtime_state_dir().join("ipv6-state.json");
-        let _ = crate::crypto_gen::write_json_if_changed(path, &cache);
+        persist_wan6_runtime_cache(&runtime_state_dir().join("ipv6-state.json"), &mut cache);
     }
     cache
+}
+
+/// Write the IPv6 probe result only when the observed addresses changed. The
+/// watchdog calls this every 15 s; a fresh `updated_at` must not turn an
+/// otherwise identical snapshot into a write.
+#[cfg(any(test, all(target_os = "linux", not(test))))]
+fn persist_wan6_runtime_cache(path: &std::path::Path, cache: &mut RuntimeIpv6Cache) {
+    if let Ok(raw) = std::fs::read_to_string(path)
+        && let Ok(prev) = serde_json::from_str::<RuntimeIpv6Cache>(&raw)
+        && prev.wan6_available == cache.wan6_available
+        && prev.wan_ipv6 == cache.wan_ipv6
+        && prev.lan_ipv6 == cache.lan_ipv6
+        && prev.wan6_prefixes == cache.wan6_prefixes
+    {
+        cache.updated_at = prev.updated_at;
+    }
+    let _ = crate::crypto_gen::write_json_if_changed(path, cache);
 }
 
 pub fn load_cached_wan6_runtime_state() -> RuntimeIpv6Cache {
@@ -5481,19 +5497,13 @@ impl RouterStoreData {
                     {
                         self.settings.show_tab_section = parse_bool(v);
                     }
-                    if let Some(v) = b
-                        .opt("show_tab_server")
-                        .or_else(|| b.opt("show_tab_servers"))
-                    {
+                    if let Some(v) = b.opt_any(&["show_tab_servers", "show_tab_server"]) {
                         self.settings.show_tab_server = parse_bool(v);
                     }
-                    if let Some(v) = b
-                        .opt("show_tab_profile")
-                        .or_else(|| b.opt("show_tab_profiles"))
-                    {
+                    if let Some(v) = b.opt_any(&["show_tab_profiles", "show_tab_profile"]) {
                         self.settings.show_tab_profile = parse_bool(v);
                     }
-                    if let Some(v) = b.opt("show_tab_schedule") {
+                    if let Some(v) = b.opt_any(&["show_tab_parental", "show_tab_schedule"]) {
                         self.settings.show_tab_schedule = parse_bool(v);
                     }
                     if let Some(v) = b.opt("show_tab_guest_mode") {
@@ -8679,6 +8689,9 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 ("dns_servers", "dns_server"),
                 ("bootstrap_dns_servers", "bootstrap_dns_server"),
                 ("dns_fallback_servers", "dns_fallback_server"),
+                ("show_tab_server", "show_tab_servers"),
+                ("show_tab_profile", "show_tab_profiles"),
+                ("show_tab_schedule", "show_tab_parental"),
             ],
             &settings_skip,
             &[],
@@ -11915,6 +11928,54 @@ config schedule 'Nahui'
     }
 
     #[test]
+    fn test_wan6_cache_file_skips_identical_probe_results() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-wan6-cache-{}-{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("ipv6-state.json");
+
+        let mut first = RuntimeIpv6Cache {
+            wan6_available: true,
+            wan_ipv6: vec!["2001:db8::5".to_string()],
+            lan_ipv6: vec!["2001:db8:1::1".to_string()],
+            wan6_prefixes: vec!["2001:db8:1::/64".to_string()],
+            updated_at: 1_700_000_000,
+        };
+        persist_wan6_runtime_cache(&path, &mut first);
+        let stored = std::fs::read_to_string(&path).expect("state written");
+
+        let mut second = RuntimeIpv6Cache {
+            updated_at: 1_700_000_015,
+            ..first.clone()
+        };
+        persist_wan6_runtime_cache(&path, &mut second);
+        assert_eq!(second.updated_at, 1_700_000_000, "timestamp is kept");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("state readable"),
+            stored,
+            "identical probe results must not rewrite the state file"
+        );
+
+        let mut changed = RuntimeIpv6Cache {
+            wan6_prefixes: vec!["2001:db8:2::/64".to_string()],
+            updated_at: 1_700_000_030,
+            ..second.clone()
+        };
+        persist_wan6_runtime_cache(&path, &mut changed);
+        assert_eq!(changed.updated_at, 1_700_000_030);
+        assert_ne!(
+            std::fs::read_to_string(&path).expect("state readable"),
+            stored,
+            "changed addresses must be persisted"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_guest_mode_defaults_and_uci_import() {
         let gm = GuestModeConfig::default();
         assert_eq!(gm.mode, "selected");
@@ -12422,6 +12483,88 @@ config section 'sec_user'
                 .any(|m| m == LEGACY_UCI_IMPORTED_MIGRATION)
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_show_tab_options_prefer_plural_over_legacy_singular() {
+        let sections = serde_json::json!({
+            "settings": {
+                ".type": "settings",
+                ".name": "settings",
+                ".index": 0,
+                "show_tab_servers": "1",
+                "show_tab_server": "0",
+                "show_tab_profiles": "1",
+                "show_tab_profile": "0",
+                "show_tab_parental": "1",
+                "show_tab_schedule": "0"
+            }
+        });
+        let mut store = RouterStoreData::default();
+        store.import_from_json_sections(sections.as_object().unwrap());
+        assert!(store.settings.show_tab_server);
+        assert!(store.settings.show_tab_profile);
+        assert!(store.settings.show_tab_schedule);
+
+        // Export writes only the canonical plural option, so the core stops
+        // recreating a stale legacy value next to the settings page's one.
+        let exported = sync_store_to_json_sections(&store, Some(&sections));
+        let settings = exported
+            .get("settings")
+            .and_then(Value::as_object)
+            .expect("settings section");
+        assert_eq!(
+            settings.get("show_tab_servers").and_then(Value::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            settings.get("show_tab_profiles").and_then(Value::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            settings.get("show_tab_parental").and_then(Value::as_str),
+            Some("1")
+        );
+        assert!(settings.get("show_tab_server").is_none());
+        assert!(settings.get("show_tab_profile").is_none());
+        assert!(settings.get("show_tab_schedule").is_none());
+
+        // Singular-only configs (older builds) keep working.
+        let mut legacy = RouterStoreData::default();
+        legacy.import_from_json_sections(
+            serde_json::json!({
+                "settings": {
+                    ".type": "settings",
+                    ".name": "settings",
+                    ".index": 0,
+                    "show_tab_server": "0",
+                    "show_tab_profile": "0",
+                    "show_tab_schedule": "0"
+                }
+            })
+            .as_object()
+            .unwrap(),
+        );
+        assert!(!legacy.settings.show_tab_server);
+        assert!(!legacy.settings.show_tab_profile);
+        assert!(!legacy.settings.show_tab_schedule);
+
+        // An explicit plural "0" wins over a stale singular "1".
+        let mut disabled = RouterStoreData::default();
+        disabled.import_from_json_sections(
+            serde_json::json!({
+                "settings": {
+                    ".type": "settings",
+                    ".name": "settings",
+                    ".index": 0,
+                    "show_tab_servers": "0",
+                    "show_tab_server": "1"
+                }
+            })
+            .as_object()
+            .unwrap(),
+        );
+        assert!(!disabled.settings.show_tab_server);
     }
 
     #[test]
