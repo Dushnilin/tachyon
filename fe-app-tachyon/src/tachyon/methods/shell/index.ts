@@ -265,6 +265,87 @@ async function readFirstUiStateFile(filename: string): Promise<string> {
   return '';
 }
 
+const LOG_TAIL_CHARS = 96 * 1024;
+const CORE_LOG_PATHS = [
+  '/tmp/tachyon-core/tachyon-core.log',
+  '/tmp/tachyon-core/tachyon-core.log.prev',
+];
+const PANEL_LOG_PATHS = [
+  '/var/run/tachyon/daemon.log',
+  '/tmp/tachyon-rs/daemon.log',
+];
+
+async function readLogFilesTail(paths: string[]): Promise<string> {
+  if (typeof fs === 'undefined' || typeof fs.read !== 'function') {
+    return '';
+  }
+
+  const parts: string[] = [];
+  for (const path of paths) {
+    try {
+      const raw = await fs.read(path);
+      if (typeof raw === 'string' && raw.trim()) {
+        parts.push(`--- ${path} ---\n${raw.slice(-LOG_TAIL_CHARS).trimEnd()}`);
+      }
+    } catch (_error) {
+      // Log rotation removed this file; keep trying the rest.
+    }
+  }
+
+  return parts.join('\n\n');
+}
+
+// Logs are files, not live core RPC: when the panel method fails (core
+// stopped, method missing on an older binary, rpcd exec denied) read the
+// on-disk files directly so the diagnostics tab can always show something.
+async function readLogsFallback(coreOnly: boolean): Promise<string> {
+  const parts = [
+    await readLogFilesTail(
+      coreOnly ? CORE_LOG_PATHS : [...CORE_LOG_PATHS, ...PANEL_LOG_PATHS],
+    ),
+  ];
+
+  if (!coreOnly) {
+    for (const command of ['/sbin/logread', '/usr/sbin/logread']) {
+      const response = await executeShellCommand({
+        command,
+        args: ['-e', 'tachyon', '-l', '500'],
+        timeout: 5000,
+      });
+      if ((response.code ?? 1) === 0 && response.stdout.trim()) {
+        parts.push(
+          `--- ${command} -e tachyon ---\n${response.stdout.trimEnd()}`,
+        );
+        break;
+      }
+    }
+  }
+
+  return parts.filter(Boolean).join('\n\n');
+}
+
+async function checkLogsWithFileFallback(coreOnly: boolean) {
+  const method = coreOnly
+    ? Tachyon.AvailableMethods.CHECK_TACHYON_CORE_LOGS
+    : Tachyon.AvailableMethods.CHECK_LOGS;
+  const response = await callBaseMethod<unknown>(method);
+
+  if (
+    response.success &&
+    typeof response.data === 'string' &&
+    response.data.trim()
+  ) {
+    return response;
+  }
+
+  const fallback = await readLogsFallback(coreOnly);
+  if (fallback) {
+    return { success: true as const, data: fallback };
+  }
+
+  return response;
+}
+
 export const TachyonShellMethods = {
   checkDNSAvailable: async () =>
     callBaseMethod<Tachyon.DnsCheckResult>(
@@ -571,10 +652,8 @@ export const TachyonShellMethods = {
     callBaseMethod<unknown>(Tachyon.AvailableMethods.SHOW_TACHYON_CORE_CONFIG, [
       masked ? 'masked' : 'raw',
     ]),
-  checkLogs: async () =>
-    callBaseMethod<unknown>(Tachyon.AvailableMethods.CHECK_LOGS),
-  checkTachyonCoreLogs: async () =>
-    callBaseMethod<unknown>(Tachyon.AvailableMethods.CHECK_TACHYON_CORE_LOGS),
+  checkLogs: async () => checkLogsWithFileFallback(false),
+  checkTachyonCoreLogs: async () => checkLogsWithFileFallback(true),
   getSystemInfo: async () =>
     callBaseMethod<Tachyon.GetSystemInfo>(
       Tachyon.AvailableMethods.GET_SYSTEM_INFO,

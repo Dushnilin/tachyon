@@ -1341,8 +1341,9 @@ const EntryPoint = {
       main.TachyonShellMethods &&
       typeof main.TachyonShellMethods.getUiCapabilities === 'function'
     ) {
-      preloadedUiCapabilitiesResponsePromise =
-        main.TachyonShellMethods.getUiCapabilities();
+      preloadedUiCapabilitiesResponsePromise = Promise.resolve(
+        main.TachyonShellMethods.getUiCapabilities(),
+      ).catch(() => null);
     }
     if (typeof network !== 'undefined') {
       if (typeof network.getDevices === 'function') {
@@ -3168,12 +3169,28 @@ const EntryPoint = {
       selectSubTab(activeSectionSubTab, false);
     };
 
+    // Shell/decoration mounting is cosmetic: a throw here must not reject
+    // map.render(), because LuCI then leaves the boot loader on screen and the
+    // whole panel is unusable even though the form itself rendered fine.
+    const mountAfterMapRender = (mapEl) => {
+      const mounts = [
+        ['section sub-tabs', mountSectionSubTabs],
+        ['studio decks', mountAllStudioDecks],
+        ['app shell', mountShellOnMap],
+      ];
+      for (const [label, mount] of mounts) {
+        try {
+          mount(mapEl);
+        } catch (error) {
+          console.error(`[tachyon] ${label} mount failed:`, error);
+        }
+      }
+    };
+
     const origMapRender = tachyonMap.render;
     tachyonMap.render = function () {
       return origMapRender.apply(this, arguments).then((mapEl) => {
-        mountSectionSubTabs(mapEl);
-        mountAllStudioDecks(mapEl);
-        mountShellOnMap(mapEl);
+        mountAfterMapRender(mapEl);
         return mapEl;
       });
     };
@@ -3186,9 +3203,7 @@ const EntryPoint = {
         }
         return origRenderContents.apply(this, arguments).then(
           (mapEl) => {
-            mountSectionSubTabs(mapEl);
-            mountAllStudioDecks(mapEl);
-            mountShellOnMap(mapEl);
+            mountAfterMapRender(mapEl);
             if (
               typeof main.mountTachyonAppShell !== 'function' &&
               typeof main.setShellRestoringTab === 'function'
@@ -3521,10 +3536,15 @@ const EntryPoint = {
         main.mountLanguageSelector(uiCapabilities, langSlot || undefined);
       });
     }
-    main.coreService({
-      waitForLogWatcherStart: loadUiCapabilities,
-      logWatcherStartDelayMs: 5000,
-    });
+    try {
+      main.coreService({
+        waitForLogWatcherStart: loadUiCapabilities,
+        logWatcherStartDelayMs: 5000,
+      });
+    } catch (error) {
+      // Background watchers are optional; never fail the first paint over them.
+      console.error('[tachyon] core service init failed:', error);
+    }
 
     if (
       (!window.location.hash || window.location.hash === '#') &&

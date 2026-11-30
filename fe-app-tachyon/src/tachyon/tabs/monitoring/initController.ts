@@ -2221,26 +2221,34 @@ export async function initController(
   registerLifecycleListeners();
 
   if (monitoringControllerInitialized) {
-    onMount('monitoring-status').then(() => {
-      if (monitoringMounted) {
-        bindControls();
-        renderControls();
-        renderConnections();
-      }
-    });
+    onMount('monitoring-status')
+      .then(() => {
+        if (monitoringMounted) {
+          bindControls();
+          renderControls();
+          renderConnections();
+        }
+      })
+      .catch((error) => {
+        logger.error('[MONITORING]', 'initController refresh failed', error);
+      });
     return;
   }
 
   monitoringControllerInitialized = true;
 
-  onMount('monitoring-status').then(() => {
-    if (
-      store.get().tabService.current === 'monitoring' ||
-      isActiveLuciTab('monitoring')
-    ) {
-      onPageMount();
-    }
-  });
+  onMount('monitoring-status')
+    .then(() => {
+      if (
+        store.get().tabService.current === 'monitoring' ||
+        isActiveLuciTab('monitoring')
+      ) {
+        return onPageMount();
+      }
+    })
+    .catch((error) => {
+      logger.error('[MONITORING]', 'initController failed', error);
+    });
 }
 
 export { buildRouteDisplayNames, getRouteDisplayNameByTag, getRoute };

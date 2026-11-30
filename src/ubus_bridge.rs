@@ -10274,6 +10274,139 @@ fn execute_cli_part_routes_state_boxed<'a>(
     ))
 }
 
+fn read_log_tail(path: &Path, max_bytes: u64) -> String {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    let Ok(meta) = std::fs::metadata(path) else {
+        return String::new();
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return String::new();
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let start = meta.len().saturating_sub(max_bytes);
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    if file.take(max_bytes).read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    let mut text = String::from_utf8_lossy(&buf).into_owned();
+    // The first line is usually cut mid-way when starting from an offset.
+    if start > 0
+        && let Some(pos) = text.find('\n')
+    {
+        text.drain(..=pos);
+    }
+    text
+}
+
+fn core_log_file_path(state: &Arc<AppState>) -> PathBuf {
+    if cfg!(all(target_os = "linux", not(test))) {
+        PathBuf::from("/tmp/tachyon-core/tachyon-core.log")
+    } else {
+        state
+            .path
+            .parent()
+            .unwrap_or_else(|| Path::new("data"))
+            .join("logs/tachyon-core.log")
+    }
+}
+
+fn panel_log_file_path() -> PathBuf {
+    crate::store::runtime_state_dir().join("daemon.log")
+}
+
+const UI_LOG_TAIL_BYTES: u64 = 96 * 1024;
+
+/// Logs are plain files and syslog, not live core state: they must stay
+/// readable while tachyon-core is stopped, crashing or still starting.
+fn build_ui_logs_text(
+    state: &Arc<AppState>,
+    live: &crate::store::LiveTelemetry,
+    core_only: bool,
+) -> String {
+    let mut out = String::new();
+    let core_state = if live.core_running {
+        match live.core_pid {
+            Some(pid) => format!("running (pid {pid}, v{})", live.core_version),
+            None => format!("running (v{})", live.core_version),
+        }
+    } else {
+        "not running".to_string()
+    };
+
+    if core_only {
+        out.push_str(&format!("=== tachyon-core: {core_state} ===\n"));
+    } else {
+        out.push_str(&format!(
+            "=== Tachyon logs ===\ntachyon-core: {core_state}\n"
+        ));
+    }
+
+    let core_log_path = core_log_file_path(state);
+    let core_log = read_log_tail(&core_log_path, UI_LOG_TAIL_BYTES);
+    if !core_log.trim().is_empty() {
+        out.push_str(&format!("\n--- {} ---\n", core_log_path.display()));
+        out.push_str(core_log.trim_end());
+        out.push('\n');
+    }
+
+    if core_only {
+        if core_log.trim().is_empty() {
+            if !live.recent_logs.is_empty() {
+                out.push_str("\n--- recent tachyon-core output ---\n");
+                out.push_str(&live.recent_logs.join("\n"));
+                out.push('\n');
+            } else {
+                out.push_str("\nNo tachyon-core log entries yet.\n");
+            }
+        }
+        return out;
+    }
+
+    let panel_log_path = panel_log_file_path();
+    let panel_log = read_log_tail(&panel_log_path, UI_LOG_TAIL_BYTES);
+    if !panel_log.trim().is_empty() {
+        out.push_str(&format!("\n--- {} ---\n", panel_log_path.display()));
+        out.push_str(panel_log.trim_end());
+        out.push('\n');
+    }
+
+    if !live.recent_logs.is_empty() {
+        out.push_str("\n--- recent tachyon-core output ---\n");
+        out.push_str(&live.recent_logs.join("\n"));
+        out.push('\n');
+    }
+
+    out
+}
+
+/// `logread` is part of the router image but is absent on dev hosts; call it
+/// through a short timeout so a hung syslog never blocks the UI.
+async fn read_syslog_tachyon_lines() -> String {
+    let bin = if Path::new("/sbin/logread").exists() {
+        "/sbin/logread"
+    } else if Path::new("/usr/sbin/logread").exists() {
+        "/usr/sbin/logread"
+    } else {
+        return String::new();
+    };
+    let args = ["-e", "tachyon", "-l", "500"];
+    match tokio::time::timeout(
+        Duration::from_secs(2),
+        Command::new(bin).args(args).output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ => String::new(),
+    }
+}
+
 async fn execute_cli_part_early(
     method: &str,
     rest: &[String],
@@ -10289,14 +10422,19 @@ async fn execute_cli_part_early(
             return Some((code, text, String::new()));
         }
         "check_logs" | "check_sing_box_logs" | "check_tachyon_core_logs" => {
-            let text = if live.recent_logs.is_empty() {
-                format!(
-                    "[INFO] tachyon-core {} active on 127.0.0.1:9090\n[INFO] nftables inet TachyonTable active\n",
-                    live.core_version
-                )
-            } else {
-                format!("{}\n", live.recent_logs.join("\n"))
-            };
+            let core_only = method != "check_logs";
+            let mut text = build_ui_logs_text(state, live, core_only);
+            if !core_only {
+                let syslog = read_syslog_tachyon_lines().await;
+                if !syslog.trim().is_empty() {
+                    text.push_str("\n--- syslog (tachyon) ---\n");
+                    text.push_str(syslog.trim_end());
+                    text.push('\n');
+                }
+            }
+            if text.trim_end().lines().count() <= 2 {
+                text.push_str("\nNo log entries yet.\n");
+            }
             return Some((0, text, String::new()));
         }
         "component_action_log" => {
@@ -17178,6 +17316,33 @@ async fn run_full_ubus_leak_check(state: &Arc<AppState>, core: &Arc<CoreManager>
 mod tests {
     use super::*;
     use crate::store::{OutboundSource, RoutingSection};
+
+    #[test]
+    fn read_log_tail_returns_last_lines_even_when_file_is_large() {
+        let path = std::env::temp_dir().join(format!(
+            "tachyon-log-tail-{}-{}.log",
+            std::process::id(),
+            crate::store::unix_now_u64()
+        ));
+        let mut body = String::from("old-line-that-must-be-skipped\n");
+        body.push_str(&"x".repeat(4096));
+        body.push('\n');
+        body.push_str("kept-tail-line\n");
+        std::fs::write(&path, body).unwrap();
+
+        let tail = read_log_tail(&path, 128);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(tail.contains("kept-tail-line"));
+        assert!(!tail.contains("old-line-that-must-be-skipped"));
+    }
+
+    #[test]
+    fn read_log_tail_handles_missing_file() {
+        let path = std::env::temp_dir().join("tachyon-log-tail-missing-file.log");
+        let _ = std::fs::remove_file(&path);
+        assert!(read_log_tail(&path, 4096).is_empty());
+    }
 
     #[test]
     fn service_health_targets_skip_block_sections_and_detect_desync() {
