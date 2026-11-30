@@ -79,6 +79,7 @@ pub struct CoreManager {
     last_boot_recovery_ts: PortableAtomicU64,
     pub watchdog: Mutex<crate::watchdog::WatchdogState>,
     switch_history: std::sync::OnceLock<Arc<SwitchRecorder>>,
+    log_writer: std::sync::Mutex<Option<(PathBuf, Arc<std::sync::Mutex<CoreLogRotatingWriter>>)>>,
 }
 
 static CLASH_CRED_EPOCH: crate::store::PortableAtomicU64 = crate::store::PortableAtomicU64::new(0);
@@ -134,7 +135,28 @@ impl CoreManager {
             last_boot_recovery_ts: PortableAtomicU64::new(0),
             watchdog: Mutex::new(crate::watchdog::WatchdogState::default()),
             switch_history: std::sync::OnceLock::new(),
+            log_writer: std::sync::Mutex::new(None),
         })
+    }
+
+    pub(crate) fn shared_log_writer_for(
+        &self,
+        log_path: PathBuf,
+    ) -> Arc<std::sync::Mutex<CoreLogRotatingWriter>> {
+        let mut guard = match self.log_writer.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some((ref existing_path, ref existing_writer)) = *guard
+            && existing_path == &log_path
+        {
+            return Arc::clone(existing_writer);
+        }
+        let writer = Arc::new(std::sync::Mutex::new(CoreLogRotatingWriter::new(
+            log_path.clone(),
+        )));
+        *guard = Some((log_path, Arc::clone(&writer)));
+        writer
     }
 
     pub fn manual_stop_marker_path(&self) -> PathBuf {
@@ -199,26 +221,169 @@ impl CoreManager {
         log_path
     }
 
-    fn append_core_log_line(path: &Path, line: &str) {
-        use std::io::Write as _;
-        const MAX_CORE_LOG_BYTES: u64 = 512 * 1024;
-        if std::fs::metadata(path).is_ok_and(|m| m.len() >= MAX_CORE_LOG_BYTES) {
-            let prev_path = path.with_file_name("tachyon-core.log.prev");
-            let _ = std::fs::rename(path, &prev_path);
-        }
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = writeln!(file, "{line}");
+    const MAX_CORE_LOG_BYTES: u64 = 512 * 1024;
+}
+
+pub(crate) struct CoreLogRotatingWriter {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+    #[cfg(unix)]
+    open_dev_ino: Option<(u64, u64)>,
+    written_bytes: u64,
+    #[cfg(test)]
+    open_count: usize,
+}
+
+impl CoreLogRotatingWriter {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        let written_bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+        Self {
+            path,
+            file: None,
+            #[cfg(unix)]
+            open_dev_ino: None,
+            written_bytes,
+            #[cfg(test)]
+            open_count: 0,
         }
     }
 
+    pub(crate) fn append_line(&mut self, line: &str) {
+        use std::io::Write as _;
+
+        if self.file.is_some() {
+            match std::fs::metadata(&self.path) {
+                Ok(meta) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt as _;
+                        let cur_id = (meta.dev(), meta.ino());
+                        if self.open_dev_ino != Some(cur_id) {
+                            self.file = None;
+                            self.open_dev_ino = None;
+                            self.written_bytes = meta.len();
+                        } else if meta.len() != self.written_bytes {
+                            // Detect external truncation or concurrent external appends on same inode.
+                            self.written_bytes = meta.len();
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        if meta.len() != self.written_bytes {
+                            self.written_bytes = meta.len();
+                        }
+                    }
+                }
+                Err(_) => {
+                    // External unlink or external rename removed path; drop stale fd.
+                    self.file = None;
+                    #[cfg(unix)]
+                    {
+                        self.open_dev_ino = None;
+                    }
+                    self.written_bytes = 0;
+                }
+            }
+        }
+
+        if self.written_bytes >= CoreManager::MAX_CORE_LOG_BYTES {
+            self.file = None;
+            #[cfg(unix)]
+            {
+                self.open_dev_ino = None;
+            }
+            let prev_path = self.path.with_file_name("tachyon-core.log.prev");
+            let _ = std::fs::rename(&self.path, &prev_path);
+            self.written_bytes = 0;
+        }
+
+        if self.file.is_none() {
+            match std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+            {
+                Ok(f) => {
+                    if let Ok(meta) = f.metadata() {
+                        self.written_bytes = meta.len();
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::MetadataExt as _;
+                            self.open_dev_ino = Some((meta.dev(), meta.ino()));
+                        }
+                    }
+                    #[cfg(test)]
+                    {
+                        self.open_count += 1;
+                    }
+                    self.file = Some(f);
+                }
+                Err(_) => return,
+            }
+        }
+
+        let mut payload = Vec::with_capacity(line.len() + 1);
+        payload.extend_from_slice(line.as_bytes());
+        payload.push(b'\n');
+
+        if let Some(ref mut f) = self.file {
+            if f.write_all(&payload).is_ok() {
+                self.written_bytes = self.written_bytes.saturating_add(payload.len() as u64);
+                return;
+            }
+            // Drop broken handle (e.g. EIO/ENOSPC/stale fd) and attempt one clean reopen recovery.
+            self.file = None;
+            #[cfg(unix)]
+            {
+                self.open_dev_ino = None;
+            }
+            self.written_bytes = 0;
+        }
+
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
+            #[cfg(test)]
+            {
+                self.open_count += 1;
+            }
+            if f.write_all(&payload).is_ok() {
+                if let Ok(meta) = f.metadata() {
+                    self.written_bytes = meta.len();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt as _;
+                        self.open_dev_ino = Some((meta.dev(), meta.ino()));
+                    }
+                } else {
+                    self.written_bytes = payload.len() as u64;
+                }
+                self.file = Some(f);
+            }
+        }
+    }
+}
+
+impl CoreManager {
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn drain_core_log_stream_to_file<R>(
         stream: R,
         st: Arc<AppState>,
         log_file_path: Option<PathBuf>,
+    ) where
+        R: tokio::io::AsyncRead + Unpin,
+    {
+        let writer =
+            log_file_path.map(|p| Arc::new(std::sync::Mutex::new(CoreLogRotatingWriter::new(p))));
+        Self::drain_core_log_stream_to_writer(stream, st, writer).await;
+    }
+
+    async fn drain_core_log_stream_to_writer<R>(
+        stream: R,
+        st: Arc<AppState>,
+        log_writer: Option<Arc<std::sync::Mutex<CoreLogRotatingWriter>>>,
     ) where
         R: tokio::io::AsyncRead + Unpin,
     {
@@ -258,8 +423,10 @@ impl CoreManager {
                     } else {
                         msg.into_owned()
                     };
-                    if let Some(ref p) = log_file_path {
-                        Self::append_core_log_line(p, &clean);
+                    if let Some(ref w) = log_writer
+                        && let Ok(mut guard) = w.lock()
+                    {
+                        guard.append_line(&clean);
                     }
                     st.live.write().await.push_log(&clean);
                     line_buf.clear();
@@ -269,8 +436,10 @@ impl CoreManager {
         }
         if !line_buf.is_empty() {
             let msg = String::from_utf8_lossy(&line_buf);
-            if let Some(ref p) = log_file_path {
-                Self::append_core_log_line(p, &msg);
+            if let Some(ref w) = log_writer
+                && let Ok(mut guard) = w.lock()
+            {
+                guard.append_line(&msg);
             }
             st.live.write().await.push_log(&msg);
         }
@@ -2205,20 +2374,21 @@ impl CoreManager {
         let pid = child.id().unwrap_or(0);
         let identity = sys_info::capture_process_identity(pid);
 
+        let shared_log_writer = self.shared_log_writer_for(core_log_path);
         if let Some(stdout) = child.stdout.take() {
             let st = Arc::clone(&self.state);
-            tokio::spawn(Self::drain_core_log_stream_to_file(
+            tokio::spawn(Self::drain_core_log_stream_to_writer(
                 stdout,
                 st,
-                Some(core_log_path.clone()),
+                Some(Arc::clone(&shared_log_writer)),
             ));
         }
         if let Some(stderr) = child.stderr.take() {
             let st = Arc::clone(&self.state);
-            tokio::spawn(Self::drain_core_log_stream_to_file(
+            tokio::spawn(Self::drain_core_log_stream_to_writer(
                 stderr,
                 st,
-                Some(core_log_path),
+                Some(shared_log_writer),
             ));
         }
 
@@ -9852,5 +10022,199 @@ mod core_mgr_tests {
             "desired-old",
             "desired-new",
         ));
+    }
+
+    #[test]
+    fn test_core_log_rotating_writer_rotates_recovers_deletion_and_handles_errors() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_log_rot_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("tachyon-core.log");
+        let prev_path = dir.join("tachyon-core.log.prev");
+
+        let mut writer = CoreLogRotatingWriter::new(log_path.clone());
+        let line = "x".repeat(1023); // + '\n' == 1024 bytes
+
+        // Write 512 KiB using a single open handle (open_count == 1)
+        for _ in 0..512 {
+            writer.append_line(&line);
+        }
+        assert_eq!(writer.open_count, 1);
+        assert_eq!(
+            std::fs::metadata(&log_path).unwrap().len(),
+            CoreManager::MAX_CORE_LOG_BYTES
+        );
+        assert!(!prev_path.exists());
+
+        // Next write triggers rotation into .prev and opens new file (open_count == 2)
+        writer.append_line("after-first-rot");
+        assert_eq!(writer.open_count, 2);
+        assert!(prev_path.exists());
+        assert_eq!(
+            std::fs::metadata(&prev_path).unwrap().len(),
+            CoreManager::MAX_CORE_LOG_BYTES
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "after-first-rot\n"
+        );
+
+        // Overwrite .prev on second rotation
+        for _ in 0..512 {
+            writer.append_line(&line);
+        }
+        writer.append_line("after-second-rot");
+        assert!(std::fs::metadata(&prev_path).unwrap().len() >= CoreManager::MAX_CORE_LOG_BYTES);
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "after-second-rot\n"
+        );
+
+        // External deletion during runtime triggers clean reopen on next append
+        std::fs::remove_file(&log_path).unwrap();
+        assert!(!log_path.exists());
+        writer.append_line("recovered-after-delete");
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "recovered-after-delete\n"
+        );
+
+        // External rename (e.g. mv log log.ext) must reopen new file at original path rather than writing into moved inode
+        let moved_path = dir.join("tachyon-core.log.moved");
+        std::fs::rename(&log_path, &moved_path).unwrap();
+        writer.append_line("written-after-external-rename");
+        assert_eq!(
+            std::fs::read_to_string(&moved_path).unwrap(),
+            "recovered-after-delete\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "written-after-external-rename\n"
+        );
+
+        // External atomic replace (same path, new inode, nlink==1 on both old and new!) must switch to new inode
+        let replace_tmp = dir.join("replace.tmp");
+        std::fs::write(&replace_tmp, "replaced-header\n").unwrap();
+        std::fs::rename(&replace_tmp, &log_path).unwrap();
+        writer.append_line("appended-to-replaced-inode");
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "replaced-header\nappended-to-replaced-inode\n"
+        );
+
+        // External truncate (same inode, smaller len) syncs written_bytes cleanly without premature rotation
+        {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&log_path)
+                .unwrap();
+            f.set_len(0).unwrap();
+        }
+        writer.append_line("after-external-truncate");
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "after-external-truncate\n"
+        );
+        assert!(writer.written_bytes < CoreManager::MAX_CORE_LOG_BYTES);
+
+        // Recreated full-size file followed by one more append still rotates cleanly into .prev
+        std::fs::write(
+            &log_path,
+            "y".repeat(CoreManager::MAX_CORE_LOG_BYTES as usize),
+        )
+        .unwrap();
+        writer.append_line("triggers-rotation-from-external-size");
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "triggers-rotation-from-external-size\n"
+        );
+
+        // Unwritable directory path does not panic
+        let bad_path = dir.join("nonexistent_subdir").join("tachyon-core.log");
+        let mut bad_writer = CoreLogRotatingWriter::new(bad_path.clone());
+        bad_writer.append_line("should-not-panic");
+        assert!(!bad_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_core_log_concurrent_stdout_stderr_and_restart_stale_drain_tasks() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_log_restart_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store_path = dir.join("tachyon.json");
+        let state = crate::store::AppState::load_or_create(store_path).unwrap();
+        let core_mgr = CoreManager::new(Arc::clone(&state));
+        let log_dir = dir.join("logs");
+
+        // Instance 1: start log + shared writer + concurrent stdout/stderr streams
+        let log_path_1 = CoreManager::rotate_core_log_on_start(&log_dir);
+        let writer_1 = core_mgr.shared_log_writer_for(log_path_1.clone());
+        let (tx_out_1, rx_out_1) = tokio::io::duplex(4096);
+        let (tx_err_1, rx_err_1) = tokio::io::duplex(4096);
+        let h_out_1 = tokio::spawn(CoreManager::drain_core_log_stream_to_writer(
+            rx_out_1,
+            Arc::clone(&state),
+            Some(Arc::clone(&writer_1)),
+        ));
+        let h_err_1 = tokio::spawn(CoreManager::drain_core_log_stream_to_writer(
+            rx_err_1,
+            Arc::clone(&state),
+            Some(Arc::clone(&writer_1)),
+        ));
+
+        use tokio::io::AsyncWriteExt as _;
+        let mut tx_out_1 = tx_out_1;
+        let mut tx_err_1 = tx_err_1;
+        tx_out_1.write_all(b"core1 stdout line 1\n").await.unwrap();
+        tx_err_1.write_all(b"core1 stderr line 1\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Simulate Core restart BEFORE old drain tasks finish: rotate creates a NEW inode at log_path
+        let log_path_2 = CoreManager::rotate_core_log_on_start(&log_dir);
+        let writer_2 = core_mgr.shared_log_writer_for(log_path_2.clone());
+        assert!(Arc::ptr_eq(&writer_1, &writer_2));
+
+        let (mut tx_out_2, rx_out_2) = tokio::io::duplex(4096);
+        let h_out_2 = tokio::spawn(CoreManager::drain_core_log_stream_to_writer(
+            rx_out_2,
+            Arc::clone(&state),
+            Some(writer_2),
+        ));
+
+        // Now BOTH stale core1 drain tasks and new core2 drain task flush lines after restart
+        tx_out_1
+            .write_all(b"core1 stale trailing line\n")
+            .await
+            .unwrap();
+        drop(tx_out_1);
+        drop(tx_err_1);
+        tx_out_2
+            .write_all(b"core2 fresh stdout line\n")
+            .await
+            .unwrap();
+        drop(tx_out_2);
+
+        h_out_1.await.unwrap();
+        h_err_1.await.unwrap();
+        h_out_2.await.unwrap();
+
+        let prev_body = std::fs::read_to_string(log_dir.join("tachyon-core.log.prev")).unwrap();
+        assert!(prev_body.contains("core1 stdout line 1"));
+        assert!(prev_body.contains("core1 stderr line 1"));
+
+        let cur_body = std::fs::read_to_string(&log_path_2).unwrap();
+        assert!(cur_body.contains("tachyon-core started"));
+        assert!(cur_body.contains("core2 fresh stdout line"));
+        assert!(cur_body.contains("core1 stale trailing line"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
