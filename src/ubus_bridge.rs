@@ -3818,8 +3818,8 @@ async fn try_fast_ui_and_settings(
         }
         "get_sing_box_status" | "get_tachyon_core_status" | "get_engine_status" => {
             state.touch_telemetry_access();
-            let live = state.live.read().await;
             let d = state.data.read().await;
+            let live = state.live.read().await;
             let mut val = build_core_service_json(&live);
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("dns_configured".to_string(), json!(1));
@@ -20530,5 +20530,56 @@ tls=TLSv1.3
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_get_tachyon_core_status_canonical_lock_order_no_deadlock() {
+        let dir = std::env::temp_dir().join(format!("tachyon-bug001-{}", std::process::id()));
+        let state = Arc::new(AppState {
+            path: dir.join("tachyon.json"),
+            lkg_path: dir.join("tachyon.known_good.json"),
+            data: tokio::sync::RwLock::new(crate::store::RouterStoreData::factory_defaults()),
+            live: tokio::sync::RwLock::new(crate::store::LiveTelemetry::default()),
+            sessions: tokio::sync::RwLock::new(std::collections::HashMap::new()),
+            session_users: tokio::sync::RwLock::new(std::collections::HashMap::new()),
+            local_ipc_token: "test-ipc-token".to_string(),
+            dirty: std::sync::atomic::AtomicBool::new(false),
+            last_telemetry_access_ts: crate::store::PortableAtomicU64::new(0),
+            last_disk_mtime_ns: crate::store::PortableAtomicU64::new(0),
+            last_disk_sha256: std::sync::RwLock::new(String::new()),
+            store_generation: crate::store::PortableAtomicU64::new(1),
+        });
+        let core = CoreManager::new(Arc::clone(&state));
+
+        // Hold canonical first lock (`data.write`) while `get_tachyon_core_status` starts
+        let data_write = state.data.write().await;
+        let st_task = Arc::clone(&state);
+        let core_task = Arc::clone(&core);
+        let cli_fut = tokio::spawn(async move {
+            execute_tachyon_cli(
+                &["get_tachyon_core_status".to_string()],
+                &st_task,
+                &core_task,
+            )
+            .await
+        });
+
+        // Let `get_tachyon_core_status` reach its first lock acquisition
+        tokio::task::yield_now().await;
+
+        // Canonical second lock (`live.write`): deadlocks if `get_tachyon_core_status` holds `live.read` before `data.read`
+        let live_write = tokio::time::timeout(Duration::from_millis(250), state.live.write())
+            .await
+            .expect("BUG-001 AB-BA deadlock: get_tachyon_core_status acquired live before data");
+        drop(live_write);
+        drop(data_write);
+
+        let (code, out, _) = tokio::time::timeout(Duration::from_millis(500), cli_fut)
+            .await
+            .expect("get_tachyon_core_status timed out after releasing locks")
+            .unwrap();
+        assert_eq!(code, 0);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert!(v.get("lite_mode").is_some());
     }
 }
