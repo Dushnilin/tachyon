@@ -505,7 +505,8 @@ if (
   });
 }
 
-const probedPriorityMemberTags = new Set<string>();
+const probedPriorityMemberTags = new Map<string, number>();
+const PRIORITY_PROBED_FAILED_RETRY_MS = 30_000;
 let warmingPriorityLatencies = false;
 
 function warmPrioritySectionLatencies(
@@ -516,6 +517,7 @@ function warmPrioritySectionLatencies(
     return;
   }
 
+  const now = Date.now();
   const pendingGroups: Array<{
     healthUrl?: string;
     members: Tachyon.PriorityMember[];
@@ -528,16 +530,23 @@ function warmPrioritySectionLatencies(
       if (!info?.outbounds?.length) continue;
       const missingMembers = info.outbounds.filter((member) => {
         const code = String(member.code || '').trim();
-        if (!code || code === 'direct-out') return false;
-        if (probedPriorityMemberTags.has(code)) return false;
-        if (customProxyLatencies.has(code)) return false;
+        if (!code || code === 'direct-out' || code === 'direct') return false;
+        const cachedDelay = customProxyLatencies.get(code);
+        const lastProbedAt = probedPriorityMemberTags.get(code);
+        if (cachedDelay !== undefined && cachedDelay > 0) return false;
+        if (lastProbedAt !== undefined) {
+          if (cachedDelay !== -1 || now - lastProbedAt < PRIORITY_PROBED_FAILED_RETRY_MS) {
+            return false;
+          }
+          customProxyLatencies.delete(code);
+        }
         return !member.latency || member.latency === 0;
       });
       if (missingMembers.length > 0) {
         for (const m of missingMembers) {
-          probedPriorityMemberTags.add(String(m.code || '').trim());
+          probedPriorityMemberTags.set(String(m.code || '').trim(), now);
         }
-        capSetSize(probedPriorityMemberTags);
+        capMapSize(probedPriorityMemberTags);
         pendingGroups.push({
           healthUrl: info.healthUrl,
           members: missingMembers,
@@ -565,8 +574,8 @@ function warmPrioritySectionLatencies(
         const measured = await measurePriorityLatencies(group.members, {
           healthUrl: group.healthUrl,
           existing: customProxyLatencies,
-          probe: (tag, timeout) =>
-            TachyonShellMethods.getClashApiProxyLatency(tag, timeout),
+          probe: (tag, timeout, healthUrl) =>
+            TachyonShellMethods.getClashApiProxyLatency(tag, timeout, healthUrl),
         });
         if (measured.size > 0) {
           anyMeasured = true;
@@ -3969,8 +3978,8 @@ function handleShowPriorityInfo(
   void measurePriorityLatencies(info.outbounds || [], {
     healthUrl: info.healthUrl,
     existing: customProxyLatencies,
-    probe: (tag, timeout) =>
-      TachyonShellMethods.getClashApiProxyLatency(tag, timeout),
+    probe: (tag, timeout, healthUrl) =>
+      TachyonShellMethods.getClashApiProxyLatency(tag, timeout, healthUrl),
     // The core says what failed: the dial, the tls handshake, the status the
     // server answered with. "An error occurred in the delay test" on its own
     // leaves the user with nothing to act on.
@@ -4456,6 +4465,15 @@ function getSectionsWithCustomLatencies(): Tachyon.OutboundGroup[] {
             })),
           }
         : undefined;
+      if (priorityInfo && (!latency || latency === 0)) {
+        const activePriorityMember =
+          priorityInfo.outbounds.find(
+            (m) => m.code === priorityInfo!.selectedCode,
+          ) || priorityInfo.outbounds.find((m) => m.selected);
+        if (activePriorityMember && activePriorityMember.latency !== 0) {
+          latency = activePriorityMember.latency;
+        }
+      }
 
       return {
         ...outbound,

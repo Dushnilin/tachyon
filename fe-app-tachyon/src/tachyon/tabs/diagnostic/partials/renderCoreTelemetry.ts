@@ -864,7 +864,7 @@ export function renderCoreTelemetry(
         ? E(
             'div',
             { class: 'tachyon_diag-telemetry__failover-list' },
-            failoverGroups.slice(0, 4).map((g) => {
+            failoverGroups.map((g) => {
               const rtt =
                 g.primary_rtt_ms != null ? `${g.primary_rtt_ms} ms` : '—';
               const rawTarget = g.current || g.primary || '';
@@ -874,6 +874,8 @@ export function renderCoreTelemetry(
                     g.current ? g.current_display_name : g.primary_display_name,
                   )
                 : '—';
+              const quarantineRemS = Number(g.primary_quarantine_rem_s || 0);
+              const failuresCount = Number(g.primary_failures || 0);
               return E(
                 'div',
                 { class: 'tachyon_diag-telemetry__failover-item' },
@@ -905,6 +907,33 @@ export function renderCoreTelemetry(
                         { class: 'tachyon_diag-telemetry__rtt-pill' },
                         rtt,
                       ),
+                      ...(quarantineRemS > 0
+                        ? [
+                            E(
+                              'span',
+                              {
+                                class:
+                                  'tachyon_diag-telemetry__backup-pill is-warn',
+                              },
+                              tr(
+                                `Карантин ${quarantineRemS}с`,
+                                `Quarantine ${quarantineRemS}s`,
+                              ),
+                            ),
+                          ]
+                        : []),
+                      ...(failuresCount > 0
+                        ? [
+                            E(
+                              'span',
+                              { class: 'tachyon_diag-telemetry__rtt-pill' },
+                              tr(
+                                `Сбои: ${failuresCount}`,
+                                `Fails: ${failuresCount}`,
+                              ),
+                            ),
+                          ]
+                        : []),
                       E(
                         'span',
                         {

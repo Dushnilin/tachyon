@@ -311,13 +311,39 @@ export function humanizeRuntimeTag(
       );
       return knownBal ? knownBal.name : cleanBalancerTagId(bestSecId, balPart);
     }
+    const lowerRest = rest.toLowerCase();
+    let bestBalBySuffix: (typeof ctx.balancers)[number] | undefined;
+    for (const b of ctx.balancers) {
+      if (
+        b.id &&
+        lowerRest.endsWith(`-${b.id.toLowerCase()}`) &&
+        (!bestBalBySuffix || b.id.length > bestBalBySuffix.id.length)
+      ) {
+        bestBalBySuffix = b;
+      }
+    }
+    if (bestBalBySuffix) {
+      const secPart = rest.slice(
+        0,
+        rest.length - bestBalBySuffix.id.length - 1,
+      );
+      if (secPart) {
+        return (
+          bestBalBySuffix.name ||
+          cleanBalancerTagId(secPart, bestBalBySuffix.id)
+        );
+      }
+    }
     const balStructured = raw.match(/^bal-(.+?)-(bal_(?:prio_)?.*)$/i);
     if (balStructured) {
       return cleanBalancerTagId(balStructured[1], balStructured[2]);
     }
-    const balSimple = raw.match(/^bal-([^-]+)-(.+)$/i);
-    if (balSimple) {
-      return cleanBalancerTagId(balSimple[1], balSimple[2]);
+    const lastDashIdx = rest.lastIndexOf('-');
+    if (lastDashIdx > 0) {
+      return cleanBalancerTagId(
+        rest.slice(0, lastDashIdx),
+        rest.slice(lastDashIdx + 1),
+      );
     }
   }
 
