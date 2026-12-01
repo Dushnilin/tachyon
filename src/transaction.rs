@@ -401,7 +401,8 @@ pub(crate) fn analyze_config_plan_with_compiled(
         }
     }
 
-    let group_tag_map = crate::config_gen::resolve_outbound_group_member_tags(candidate);
+    let prepared_sources = crate::config_gen::PreparedSources::build(candidate);
+    let group_tag_map = &prepared_sources.raw_group_tag_map;
     let src_by_id: std::collections::HashMap<&str, &crate::store::OutboundSource> = candidate
         .outbound_sources
         .iter()
@@ -435,7 +436,10 @@ pub(crate) fn analyze_config_plan_with_compiled(
                     total_candidates += 1;
                     continue;
                 }
-                let cnt = crate::config_gen::build_source_outbounds(src).len();
+                let cnt = prepared_sources.all_built.get(&src.id).map_or_else(
+                    || crate::config_gen::build_source_outbounds(src).len(),
+                    Vec::len,
+                );
                 if cnt == 0 {
                     warnings.push(format!(
                         "Section '{}': source '{}' contributes 0 candidates",
@@ -474,8 +478,12 @@ pub(crate) fn analyze_config_plan_with_compiled(
         }
         if has_refs {
             let effective_empty =
-                crate::config_gen::resolve_section_allowed_member_tags(candidate, sec)
-                    .map_or(total_candidates == 0, |set| set.is_empty());
+                crate::config_gen::resolve_section_allowed_member_tags_with_prepared(
+                    candidate,
+                    sec,
+                    &prepared_sources,
+                )
+                .map_or(total_candidates == 0, |set| set.is_empty());
             if effective_empty {
                 warnings.push(format!(
                     "Section '{}': effective outbound pool is empty (0 candidates)",
@@ -484,6 +492,7 @@ pub(crate) fn analyze_config_plan_with_compiled(
             }
         }
     }
+    drop(prepared_sources);
 
     // Check inbound server port collisions and Tailscale network options
     let mut used_ports: HashSet<u16> = HashSet::new();
@@ -1726,5 +1735,78 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_analyze_config_plan_warnings_and_errors_with_prepared_sources() {
+        let mut store = RouterStoreData::default();
+        store.outbound_sources = vec![
+            crate::store::OutboundSource {
+                id: "src_empty".into(),
+                enabled: true,
+                name: "EmptySrc".into(),
+                source_type: "proxy_links".into(),
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "src_nonempty".into(),
+                enabled: true,
+                name: "FilledSrc".into(),
+                source_type: "proxy_links".into(),
+                proxy_links: vec![
+                    "vless://11111111-2222-4333-8444-555555555555@203.0.113.10:443?encryption=none#DE-N1".into(),
+                ],
+                ..Default::default()
+            },
+        ];
+        store.conditions = vec![crate::store::TrafficCondition {
+            id: "cond_1".into(),
+            enabled: true,
+            name: "Cond1".into(),
+            condition_type: "atomic".into(),
+            domains: vec!["example.org".into()],
+            ..Default::default()
+        }];
+        store.sections = vec![crate::store::RoutingSection {
+            id: "sec_empty_warn".into(),
+            enabled: true,
+            label: "WarnSec".into(),
+            connection_type: "proxy".into(),
+            action: "proxy".into(),
+            condition_refs: vec!["cond_1".into()],
+            outbound_source_refs: vec!["src_empty".into()],
+            ..Default::default()
+        }];
+        let plan = analyze_config_plan(&store);
+        assert!(plan.valid, "empty source produces warnings, not errors");
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("contributes 0 candidates")),
+            "expected zero-candidates warning, got {:?}",
+            plan.warnings
+        );
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("effective outbound pool is empty")),
+            "expected empty effective pool warning, got {:?}",
+            plan.warnings
+        );
+
+        // Switching ref to a populated source eliminates both empty-pool warnings
+        store.sections[0].outbound_source_refs = vec!["src_nonempty".into()];
+        let (clean_plan, compiled) = analyze_config_plan_with_compiled(&store);
+        assert!(clean_plan.valid);
+        assert!(
+            !clean_plan
+                .warnings
+                .iter()
+                .any(|w| w.contains("contributes 0 candidates")
+                    || w.contains("effective outbound pool is empty")),
+            "unexpected empty warnings: {:?}",
+            clean_plan.warnings
+        );
+        assert!(compiled.is_some());
     }
 }
