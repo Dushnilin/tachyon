@@ -15,6 +15,52 @@ export interface RouterUiPrefs {
 let pendingPatch: RouterUiPrefs = {};
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
+function valuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+// Every UI preference is written through here, including settings that a
+// component re-applies on each render. Dropping the keys whose value already
+// matches keeps an idle page from flushing identical prefs to the router.
+function pickChangedPrefs(
+  current: RouterUiPrefs,
+  patch: RouterUiPrefs,
+): RouterUiPrefs {
+  const changed: RouterUiPrefs = {};
+  for (const key of Object.keys(patch)) {
+    if (
+      key === 'studio_views' &&
+      patch.studio_views &&
+      typeof patch.studio_views === 'object'
+    ) {
+      const currentViews = (current.studio_views || {}) as Record<
+        string,
+        'cards' | 'pipeline'
+      >;
+      const changedViews: Record<string, 'cards' | 'pipeline'> = {};
+      for (const [type, mode] of Object.entries(patch.studio_views)) {
+        if (currentViews[type] !== mode) {
+          changedViews[type] = mode;
+        }
+      }
+      if (Object.keys(changedViews).length > 0) {
+        changed.studio_views = changedViews;
+      }
+      continue;
+    }
+    if (!valuesEqual(current[key], patch[key])) {
+      changed[key] = patch[key];
+    }
+  }
+  return changed;
+}
+
 export function getRouterUiPrefs(): RouterUiPrefs {
   const g = globalThis as any;
   if (g.__tachyonUiPrefs && typeof g.__tachyonUiPrefs === 'object') {
@@ -62,16 +108,32 @@ export function setRouterUiPrefs(patch: RouterUiPrefs): void {
     Boolean(g.__tachyonUiPrefs) ||
     typeof g.fs?.exec === 'function' ||
     typeof g.uci?.get === 'function';
+  const hasFsExec = typeof g.fs?.exec === 'function';
+  const current = getRouterUiPrefs();
+  const changed = pickChangedPrefs(
+    {
+      ...current,
+      ...pendingPatch,
+      studio_views: {
+        ...(current.studio_views || {}),
+        ...(pendingPatch.studio_views || {}),
+      },
+    },
+    patch,
+  );
+  if (Object.keys(changed).length === 0) {
+    return;
+  }
+
   if (hasRouterBackend) {
-    const current = getRouterUiPrefs();
     const next: RouterUiPrefs = {
       ...current,
-      ...patch,
+      ...changed,
     };
-    if (patch.studio_views && typeof patch.studio_views === 'object') {
+    if (changed.studio_views && typeof changed.studio_views === 'object') {
       next.studio_views = {
         ...(current.studio_views || {}),
-        ...patch.studio_views,
+        ...changed.studio_views,
       };
     }
     g.__tachyonUiPrefs = next;
@@ -79,13 +141,19 @@ export function setRouterUiPrefs(patch: RouterUiPrefs): void {
 
   pendingPatch = {
     ...pendingPatch,
-    ...patch,
+    ...changed,
   };
-  if (patch.studio_views && typeof patch.studio_views === 'object') {
+  if (changed.studio_views && typeof changed.studio_views === 'object') {
     pendingPatch.studio_views = {
       ...(pendingPatch.studio_views || {}),
-      ...patch.studio_views,
+      ...changed.studio_views,
     };
+  }
+
+  // Without the router-side exec there is nowhere to flush a patch, so do not
+  // keep a timer alive just to drop it.
+  if (!hasFsExec) {
+    return;
   }
 
   if (saveTimer) {
@@ -96,15 +164,9 @@ export function setRouterUiPrefs(patch: RouterUiPrefs): void {
     const toSend = pendingPatch;
     pendingPatch = {};
     try {
-      const fsObj = g.fs;
-      if (fsObj && typeof fsObj.exec === 'function') {
-        void Promise.resolve(
-          fsObj.exec('/usr/bin/tachyon', [
-            'set_ui_prefs',
-            JSON.stringify(toSend),
-          ]),
-        ).catch(() => null);
-      }
+      void Promise.resolve(
+        g.fs.exec('/usr/bin/tachyon', ['set_ui_prefs', JSON.stringify(toSend)]),
+      ).catch(() => null);
     } catch {
       // ignore exec errors
     }

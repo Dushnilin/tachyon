@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 01:28+0300\n"
-"PO-Revision-Date: 2026-11-29 01:28+0300\n"
+"POT-Creation-Date: 2026-12-01 07:38+0300\n"
+"PO-Revision-Date: 2026-12-01 07:38+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -6452,6 +6452,12 @@ msgstr "Обновление списков всё ещё выполняется
 msgid "Lite Eco Mode"
 msgstr "Эко-режим Lite"
 
+msgid "Lite: Off"
+msgstr "Эко: Выкл"
+
+msgid "Lite: On"
+msgstr "Эко: Вкл"
+
 msgid "Live 60-second traffic telemetry and route distribution"
 msgstr "Живая телеметрия потока данных за 60 секунд и распределение маршрутов"
 
@@ -6607,6 +6613,9 @@ msgstr "Местоположение"
 
 msgid "Log Level"
 msgstr "Уровень логирования"
+
+msgid "Logs are unavailable"
+msgstr "Логи недоступны"
 
 msgid "Logs, Config & Reports"
 msgstr "Логи, конфигурация и отчёты"
@@ -7007,6 +7016,9 @@ msgstr "Только мои пользовательские стратегии"
 msgid "My Strategies"
 msgstr "Мои стратегии"
 
+msgid "NOT (INVERTED)"
+msgstr "NOT (ИНВЕРСИЯ)"
+
 msgid "NOT (invert selected conditions)"
 msgstr "НЕ (NOT — инвертировать выбранные условия)"
 
@@ -7237,6 +7249,9 @@ msgstr "Проблем не обнаружено. Система работае�
 
 msgid "No issues found"
 msgstr "Проблем не обнаружено"
+
+msgid "No log entries yet"
+msgstr "Записей в логах пока нет"
 
 msgid "No matchers set"
 msgstr "Критерии не заданы"
@@ -11051,6 +11066,9 @@ msgstr "Таблица существует"
 msgid "Tachyon"
 msgstr "Tachyon"
 
+msgid "Tachyon Command Palette"
+msgstr "Палитра команд Tachyon"
+
 msgid "Tachyon Connection Wizard"
 msgstr "Мастер подключения Tachyon"
 
@@ -12296,9 +12314,6 @@ msgstr "Видеостриминг и сервисы Google"
 msgid "View logs"
 msgstr "Посмотреть логи"
 
-msgid "View logs failed"
-msgstr "Не удалось открыть логи"
-
 msgid "View:"
 msgstr "Вид:"
 
@@ -13177,6 +13192,9 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "View logs failed"
+msgstr "Не удалось открыть логи"
 
 msgid "Included in Group (all sources)"
 msgstr "Доступен в группе (все источники)"

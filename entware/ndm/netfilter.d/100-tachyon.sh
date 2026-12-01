@@ -2,6 +2,10 @@
 # shellcheck shell=dash
 # Keenetic NDM netfilter.d hook: re-applies Tachyon iptables/ipset/policy rules
 # after firmware netfilter reloads.
+#
+# NDMS calls the hook once per table/family, often several times per reload. The
+# fingerprint of Tachyon's own chains tells whether the rules were really
+# flushed: unchanged rules mean nothing to rebuild.
 
 set -u
 
@@ -13,10 +17,15 @@ PROG="${TACHYON_ROOT}/bin/tachyon"
 RUN_DIR="/tmp/tachyon-rs"
 LOCK_DIR="${RUN_DIR}/ndm-netfilter.lock"
 PENDING_FLAG="${RUN_DIR}/ndm-netfilter.pending"
+FINGERPRINT_FILE="${RUN_DIR}/ndm-netfilter.fingerprint"
+
+PATH="${TACHYON_ROOT}/sbin:${TACHYON_ROOT}/bin:/opt/sbin:/opt/bin:${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
+export PATH TACHYON_ROOT TACHYON_DATA_DIR
 
 [ -x "$PROG" ] || exit 0
 [ -e "${RUN_DIR}/manual_stop" ] || [ -e /var/run/tachyon/manual_stop ] && exit 0
 
+# A pid file alone is not proof: verify the process is still Tachyon.
 _daemon_running() {
     for _pf in "${RUN_DIR}/tachyon.pid" "${RUN_DIR}/daemon.pid" /var/run/tachyon/daemon.pid /var/run/tachyon/tachyon.pid; do
         [ -r "$_pf" ] || continue
@@ -24,16 +33,40 @@ _daemon_running() {
         case "$_p" in
             ''|*[!0-9]*) continue ;;
         esac
-        if [ -d "/proc/${_p}" ]; then
-            return 0
-        fi
+        _cmd="$(tr '\0' ' ' <"/proc/${_p}/cmdline" 2>/dev/null || true)"
+        case "$_cmd" in
+            *"${PROG}"*|*"/tachyon daemon"*) return 0 ;;
+        esac
     done
     return 1
+}
+
+# Only Tachyon's chains and jumps: firmware rules changing on their own must not
+# trigger a rebuild. Empty output means the ruleset cannot be inspected, and then
+# the hook keeps rebuilding on every event like before.
+_rules_fingerprint() {
+    if ! command -v iptables >/dev/null 2>&1 && ! command -v ip6tables >/dev/null 2>&1 && ! command -v nft >/dev/null 2>&1; then
+        return 0
+    fi
+    {
+        for _ipt in iptables ip6tables; do
+            command -v "$_ipt" >/dev/null 2>&1 || continue
+            for _tbl in mangle nat filter; do
+                "$_ipt" -w 2 -t "$_tbl" -S 2>/dev/null | grep -E 'TACHYON_|Tachyon' || true
+            done
+        done
+        command -v nft >/dev/null 2>&1 && nft list table inet TachyonTable 2>/dev/null
+    } | md5sum 2>/dev/null | cut -d' ' -f1
 }
 
 _daemon_running || exit 0
 
 mkdir -p "$RUN_DIR" 2>/dev/null || exit 0
+
+_fp="$(_rules_fingerprint)"
+if [ -n "$_fp" ] && [ "$_fp" = "$(cat "$FINGERPRINT_FILE" 2>/dev/null || true)" ]; then
+    exit 0
+fi
 
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
     _now="$(date +%s 2>/dev/null || echo 0)"
@@ -52,17 +85,25 @@ fi
 date +%s >"${LOCK_DIR}/ts" 2>/dev/null || true
 trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
 
-PATH="${TACHYON_ROOT}/sbin:${TACHYON_ROOT}/bin:/opt/sbin:/opt/bin:${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
-export PATH TACHYON_ROOT TACHYON_DATA_DIR
-
-"$PROG" reconcile-net >/dev/null 2>&1 || true
+if "$PROG" reconcile-net >/dev/null 2>&1; then
+    _post="$(_rules_fingerprint)"
+    [ -n "$_post" ] && printf '%s\n' "$_post" >"$FINGERPRINT_FILE" 2>/dev/null
+else
+    # Unknown ruleset state: let the next event retry instead of trusting a marker.
+    rm -f "$FINGERPRINT_FILE" 2>/dev/null || true
+fi
 
 # Run one follow-up pass if NDMS invoked subsequent tables while lock was held
 _pass=0
 while [ -f "$PENDING_FLAG" ] && [ "$_pass" -lt 2 ]; do
     rm -f "$PENDING_FLAG" 2>/dev/null || true
     sleep 1
-    "$PROG" reconcile-net >/dev/null 2>&1 || true
+    if "$PROG" reconcile-net >/dev/null 2>&1; then
+        _post="$(_rules_fingerprint)"
+        [ -n "$_post" ] && printf '%s\n' "$_post" >"$FINGERPRINT_FILE" 2>/dev/null
+    else
+        rm -f "$FINGERPRINT_FILE" 2>/dev/null || true
+    fi
     _pass=$((_pass + 1))
 done
 

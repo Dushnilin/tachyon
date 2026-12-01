@@ -697,14 +697,40 @@ pub fn write_file_if_changed_durable(path: &Path, content: &[u8]) -> std::io::Re
         .file_name()
         .map(|s| s.to_string_lossy())
         .unwrap_or_else(|| "file".into());
-    let seq = DURABLE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = path.with_file_name(format!(".{base_name}.tmp.{}.{seq}", std::process::id()));
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new()
+    let mut created: Option<(std::path::PathBuf, File)> = None;
+    let mut last_exists_err: Option<std::io::Error> = None;
+    for _ in 0..32 {
+        let seq = DURABLE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate =
+            path.with_file_name(format!(".{base_name}.tmp.{}.{seq}", std::process::id()));
+        match OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp_path)?;
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_exists_err = Some(err);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    let (tmp_path, mut file) = match created {
+        Some(pair) => pair,
+        None => {
+            return Err(last_exists_err.unwrap_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "durable temp file collision limit exceeded",
+                )
+            }));
+        }
+    };
+
+    let write_res = (|| -> std::io::Result<()> {
         file.write_all(content)?;
         file.sync_all()?;
         drop(file);
@@ -1057,6 +1083,23 @@ tmpfs /tmp tmpfs rw 0 0
         assert!(write_file_if_changed_durable(&target, b"{\"v\":2}\n").unwrap());
         assert_eq!(std::fs::read(&target).unwrap(), b"{\"v\":2}\n");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_bug007_write_durable_retries_on_stale_tmp_collision() {
+        let dir = std::env::temp_dir().join(format!("tachyon_bug007_pf_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("config.json");
+        for seq in 0..24 {
+            let stale = dir.join(format!(".config.json.tmp.{}.{seq}", std::process::id()));
+            std::fs::write(stale, b"stale").unwrap();
+        }
+        let changed = write_file_if_changed_durable(&target, b"{\"ok\":true}\n")
+            .expect("must retry past stale tmp collision");
+        assert!(changed);
+        assert_eq!(std::fs::read(&target).unwrap(), b"{\"ok\":true}\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

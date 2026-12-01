@@ -1,10 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
@@ -29,6 +30,10 @@ fn releases_cache_dir() -> PathBuf {
 
 fn list_status_path() -> PathBuf {
     store::runtime_state_dir().join("list-update-status.json")
+}
+
+fn list_validators_path() -> PathBuf {
+    store::runtime_state_dir().join("list-update-validators.json")
 }
 const TACHYON_CORE_REPO: &str = "Dushnilin/tachyon-core";
 const TACHYON_LISTS_REPO: &str = "Dushnilin/tachyon-lists";
@@ -189,8 +194,22 @@ pub fn is_valid_commit_sha(raw: &str) -> bool {
 
 fn short_sha(sha: &str) -> &str {
     let trimmed = sha.trim();
-    let n = trimmed.len().min(8);
-    &trimmed[..n]
+    trimmed
+        .char_indices()
+        .nth(8)
+        .map_or(trimmed, |(idx, _)| &trimmed[..idx])
+}
+
+#[cfg(test)]
+mod bug002_updater_tests {
+    use super::short_sha;
+
+    #[test]
+    fn test_short_sha_multibyte_utf8_no_panic() {
+        assert_eq!(short_sha("aaaaaaaю"), "aaaaaaaю");
+        assert_eq!(short_sha("ю".repeat(10).as_str()), "ю".repeat(8));
+        assert_eq!(short_sha("abcdef0123456789"), "abcdef01");
+    }
 }
 
 fn attach_build_metadata(
@@ -1358,6 +1377,28 @@ pub fn active_component_job_ids() -> Vec<String> {
     }
     ids.sort();
     ids
+}
+
+/// Full running component action payloads (`ComponentActionResult[]`) expected by UI state polling.
+pub fn active_component_jobs() -> Vec<Value> {
+    let mut entries: Vec<(String, Value)> = Vec::new();
+    let Ok(rd) = std::fs::read_dir(action_dir()) else {
+        return Vec::new();
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+            let status = read_job_status(stem);
+            if status.get("running").and_then(Value::as_bool) == Some(true) {
+                entries.push((stem.to_string(), status));
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.into_iter().map(|(_, v)| v).collect()
 }
 
 async fn resolve_component_proxy(core: &Arc<CoreManager>) -> Option<String> {
@@ -2563,7 +2604,14 @@ fn atomic_swap_binary(extracted_bin: &Path, target_bin: &Path) -> std::io::Resul
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&tmp_swap, std::fs::Permissions::from_mode(0o755));
         }
+        // Windows FlushFileBuffers needs a writable handle, not a read-only one.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp_swap)?
+            .sync_all()?;
         std::fs::rename(&tmp_swap, target_bin)?;
+        #[cfg(unix)]
+        crate::platform::sync_parent_dir(target_bin);
         Ok(())
     })();
     if res.is_err() {
@@ -3570,9 +3618,191 @@ pub(crate) fn extract_url_host(url: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// HTTP validators cached per list URL, so repeat checks can answer 304 instead of
+/// transferring the ruleset again. Lives in tmpfs next to the list update status.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct ListValidator {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub etag: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_modified: String,
+    #[serde(default)]
+    pub checked_at: i64,
+}
+
+pub(crate) type ListValidatorMap = HashMap<String, ListValidator>;
+
+pub(crate) fn read_list_validators() -> ListValidatorMap {
+    std::fs::read_to_string(list_validators_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn write_list_validators(map: &ListValidatorMap) {
+    let Ok(raw) = serde_json::to_string(map) else {
+        return;
+    };
+    let _ = crypto_gen::write_file_if_changed(list_validators_path(), raw.as_bytes());
+}
+
+fn list_condition_headers(
+    existing_ok: bool,
+    prev: Option<&ListValidator>,
+) -> Vec<(String, String)> {
+    let Some(v) = prev.filter(|_| existing_ok) else {
+        return Vec::new();
+    };
+    let mut headers = Vec::new();
+    if !v.etag.trim().is_empty() {
+        headers.push(("If-None-Match".to_string(), v.etag.clone()));
+    }
+    if !v.last_modified.trim().is_empty() {
+        headers.push(("If-Modified-Since".to_string(), v.last_modified.clone()));
+    }
+    headers
+}
+
+fn header_value(head: &str, name: &str) -> String {
+    head.lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Split a `curl -i` response into status, body and the cache validators the
+/// server returned. A 304 arrives with headers only and an empty body.
+fn parse_list_response(raw: &[u8]) -> (u16, &[u8], String, String) {
+    let (head, body, status) = crate::core_mgr::split_http_response_bytes(raw);
+    (
+        status,
+        body,
+        header_value(&head, "etag"),
+        header_value(&head, "last-modified"),
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ListFetchResult {
+    /// Server confirmed the local copy (HTTP 304 or an identical body).
+    NotModified,
+    /// Full body received, but it matches the file already on disk.
+    Unchanged(Vec<u8>),
+    /// Full body received and it differs from the local file.
+    Changed(Vec<u8>),
+}
+
+fn classify_list_response(status: u16, body: &[u8], dst: &Path) -> ListFetchResult {
+    if status == 304 {
+        return ListFetchResult::NotModified;
+    }
+    if crypto_gen::content_unchanged(dst, body) {
+        ListFetchResult::Unchanged(body.to_vec())
+    } else {
+        ListFetchResult::Changed(body.to_vec())
+    }
+}
+
+/// Persist a fetched list only when its bytes actually changed. Returns true
+/// when the file on disk was rewritten.
+pub(crate) fn apply_list_fetch(dst: &Path, result: &ListFetchResult) -> bool {
+    match result {
+        ListFetchResult::Changed(bytes) => {
+            matches!(crypto_gen::write_file_if_changed(dst, bytes), Ok(true))
+        }
+        _ => false,
+    }
+}
+
+/// Fetch a community list through its mirror candidates, sending conditional
+/// request headers when a previous check stored validators for the candidate
+/// URL and the local file is still usable. 304 from any candidate means the
+/// list is current; a 200 whose bytes match the file is reported as unchanged.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn fetch_list_conditionally(
+    core: &CoreManager,
+    candidates: &[String],
+    dst: &Path,
+    existing_ok: bool,
+    proxy_opt: Option<&str>,
+    dead_hosts: &mut HashSet<String>,
+    validators: &mut ListValidatorMap,
+    label: &str,
+    validate: impl Fn(&[u8]) -> bool,
+) -> Result<ListFetchResult, String> {
+    let mut last_err: Option<String> = None;
+    for cand in candidates {
+        let host = extract_url_host(cand);
+        if !host.is_empty() && dead_hosts.contains(&host) {
+            continue;
+        }
+        let headers = list_condition_headers(existing_ok, validators.get(cand));
+        match core
+            .curl_fetch_detailed(cand, true, 15, proxy_opt, None, None, &headers, false)
+            .await
+        {
+            Ok(res) => {
+                let (status, body, etag, last_modified) = parse_list_response(&res.raw);
+                let status = if status == 0 { res.status_code } else { status };
+                if status == 304 {
+                    let Some(v) = validators.get_mut(cand) else {
+                        last_err = Some(format!("HTTP 304 without stored validator from {cand}"));
+                        continue;
+                    };
+                    v.checked_at = store::unix_now_secs();
+                    return Ok(ListFetchResult::NotModified);
+                }
+                if status >= 400 {
+                    last_err = Some(format!("HTTP {status} for {cand}"));
+                    continue;
+                }
+                if !validate(body) {
+                    last_err = Some(format!("invalid {label} payload from {cand}"));
+                    continue;
+                }
+                // A body from another mirror replaces what the stored validators of the
+                // remaining candidates were captured for; do not let them answer 304
+                // for content that is no longer on disk.
+                let result = classify_list_response(status, body, dst);
+                if matches!(result, ListFetchResult::Changed(_)) {
+                    for other in candidates {
+                        if other != cand {
+                            validators.remove(other);
+                        }
+                    }
+                }
+                validators.insert(
+                    cand.to_string(),
+                    ListValidator {
+                        etag,
+                        last_modified,
+                        checked_at: store::unix_now_secs(),
+                    },
+                );
+                return Ok(result);
+            }
+            Err(e) => {
+                let msg = e.message;
+                if !host.is_empty()
+                    && !msg.contains("HTTP 404")
+                    && !msg.contains("HTTP 400")
+                    && !msg.contains("HTTP 410")
+                {
+                    dead_hosts.insert(host);
+                }
+                last_err = Some(msg);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| format!("all sources unreachable for {label}")))
+}
+
 pub(crate) struct SubnetSyncOutcome {
     pub any_changed: bool,
     pub downloaded: u64,
+    pub not_modified: u64,
+    pub unchanged: u64,
     pub cached: u64,
     pub failed: u64,
     pub last_error: Option<String>,
@@ -3669,10 +3899,13 @@ pub(crate) async fn sync_community_subnet_lists(
     proxy_opt: Option<&str>,
     subnet_services: &[String],
     dead_hosts: &mut HashSet<String>,
+    validators: &mut ListValidatorMap,
 ) -> SubnetSyncOutcome {
     let mut outcome = SubnetSyncOutcome {
         any_changed: false,
         downloaded: 0,
+        not_modified: 0,
+        unchanged: 0,
         cached: 0,
         failed: 0,
         last_error: None,
@@ -3692,79 +3925,88 @@ pub(crate) async fn sync_community_subnet_lists(
             continue;
         };
         let candidates = build_ruleset_fetch_candidates(&base_url, github_mirror);
-        let mut fetched: Option<Vec<u8>> = None;
-        let mut last_err: Option<String> = None;
-        for cand in &candidates {
-            let host = extract_url_host(cand);
-            if !host.is_empty() && dead_hosts.contains(&host) {
-                continue;
-            }
-            match core
-                .curl_fetch_with_doh_fallback(cand, false, 15, proxy_opt)
-                .await
-            {
-                Ok(bytes) => {
-                    if let Ok(text) = std::str::from_utf8(&bytes)
-                        && !crate::config_gen::parse_valid_cidr_list(text).is_empty()
-                    {
-                        fetched = Some(bytes);
-                        break;
-                    }
-                    last_err = Some(format!("invalid CIDR payload from {cand}"));
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    if !host.is_empty()
-                        && !msg.contains("HTTP 404")
-                        && !msg.contains("HTTP 400")
-                        && !msg.contains("HTTP 410")
-                    {
-                        dead_hosts.insert(host);
-                    }
-                    last_err = Some(msg);
-                }
-            }
-        }
-
         let file_name = format!("community-subnets-{canonical}.lst");
         let persist_dst = rulesets_dir.join(&file_name);
-        if let Some(bytes) = fetched {
-            if use_tmp_dir
-                && matches!(
-                    crypto_gen::write_file_if_changed(tmp_dir.join(&file_name), &bytes),
-                    Ok(true)
-                )
-            {
-                outcome.any_changed = true;
-            }
-            if bytes.len() <= 524_288 {
-                if matches!(
-                    crypto_gen::write_file_if_changed(&persist_dst, &bytes),
-                    Ok(true)
-                ) {
+        let existing_ok = std::fs::read_to_string(&persist_dst)
+            .is_ok_and(|text| !crate::config_gen::parse_valid_cidr_list(&text).is_empty());
+        let fetched = fetch_list_conditionally(
+            core,
+            &candidates,
+            &persist_dst,
+            existing_ok,
+            proxy_opt,
+            dead_hosts,
+            validators,
+            "CIDR",
+            |bytes| {
+                std::str::from_utf8(bytes)
+                    .is_ok_and(|text| !crate::config_gen::parse_valid_cidr_list(text).is_empty())
+            },
+        )
+        .await;
+
+        match fetched {
+            Ok(ListFetchResult::Changed(bytes)) => {
+                if use_tmp_dir
+                    && matches!(
+                        crypto_gen::write_file_if_changed(tmp_dir.join(&file_name), &bytes),
+                        Ok(true)
+                    )
+                {
                     outcome.any_changed = true;
                 }
-            } else {
-                let _ = std::fs::remove_file(&persist_dst);
-            }
-            outcome.downloaded += 1;
-        } else {
-            outcome.failed += 1;
-            if outcome.last_error.is_none() {
-                outcome.last_error = last_err;
-            }
-            if persist_dst.exists() {
-                if use_tmp_dir
-                    && let Ok(existing) = std::fs::read(&persist_dst)
-                    && !existing.is_empty()
-                {
-                    let _ = crypto_gen::write_file_if_changed(tmp_dir.join(&file_name), &existing);
+                if bytes.len() <= 524_288 {
+                    if matches!(
+                        crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                        Ok(true)
+                    ) {
+                        outcome.any_changed = true;
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&persist_dst);
                 }
-                outcome.cached += 1;
+                outcome.downloaded += 1;
+            }
+            Ok(ListFetchResult::NotModified) => {
+                if use_tmp_dir {
+                    sync_cached_subnet_copy(&persist_dst, &tmp_dir.join(&file_name));
+                }
+                outcome.not_modified += 1;
+            }
+            Ok(ListFetchResult::Unchanged(bytes)) => {
+                if use_tmp_dir
+                    && matches!(
+                        crypto_gen::write_file_if_changed(tmp_dir.join(&file_name), &bytes),
+                        Ok(true)
+                    )
+                {
+                    outcome.any_changed = true;
+                }
+                outcome.unchanged += 1;
+            }
+            Err(last_err) => {
+                outcome.failed += 1;
+                if outcome.last_error.is_none() {
+                    outcome.last_error = Some(last_err);
+                }
+                if persist_dst.exists() {
+                    if use_tmp_dir {
+                        sync_cached_subnet_copy(&persist_dst, &tmp_dir.join(&file_name));
+                    }
+                    outcome.cached += 1;
+                }
             }
         }
     }
     outcome
+}
+
+fn sync_cached_subnet_copy(persist_dst: &Path, tmp_dst: &Path) {
+    if let Ok(existing) = std::fs::read(persist_dst)
+        && !existing.is_empty()
+    {
+        let _ = crypto_gen::write_file_if_changed(tmp_dst, &existing);
+    }
 }
 
 async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
@@ -3800,10 +4042,13 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
     };
     let mut any_changed = false;
     let mut downloaded_fresh = 0u64;
+    let mut unchanged_count = 0u64;
+    let mut not_modified_count = 0u64;
     let mut kept_cached = 0u64;
     let mut failed_count = 0u64;
     let mut last_error: Option<String> = None;
     let mut dead_hosts: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut validators = read_list_validators();
     let attempted_lists = (list_names.len() + subnet_services.len()) as u64;
     if !list_names.is_empty() {
         let _ = std::fs::create_dir_all(&rulesets_dir);
@@ -3813,55 +4058,47 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
                 "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/tachyon/{canonical}.trs"
             );
             let candidates = build_ruleset_fetch_candidates(&base_url, &github_mirror);
-            let mut fetched: Option<Vec<u8>> = None;
-            let mut item_err: Option<String> = None;
-            for cand in &candidates {
-                let host = extract_url_host(cand);
-                if !host.is_empty() && dead_hosts.contains(&host) {
-                    continue;
-                }
-                match core
-                    .curl_fetch_with_doh_fallback(cand, false, 15, proxy_opt.as_deref())
-                    .await
-                {
-                    Ok(bytes) if CoreManager::bytes_have_valid_trs_magic(&bytes) => {
-                        fetched = Some(bytes);
-                        break;
-                    }
-                    Ok(_) => {
-                        item_err = Some(format!("invalid .trs header from {cand}"));
-                    }
-                    Err(e) => {
-                        let msg = e.to_string();
-                        if !host.is_empty()
-                            && !msg.contains("HTTP 404")
-                            && !msg.contains("HTTP 400")
-                            && !msg.contains("HTTP 410")
-                        {
-                            dead_hosts.insert(host);
-                        }
-                        item_err = Some(msg);
-                    }
-                }
-            }
             let dst = rulesets_dir.join(format!("{clean}.trs"));
             let stale_srs = rulesets_dir.join(format!("{clean}.srs"));
             let _ = std::fs::remove_file(&stale_srs);
-            if let Some(bytes) = fetched {
-                if matches!(crypto_gen::write_file_if_changed(&dst, &bytes), Ok(true)) {
-                    any_changed = true;
+            let existing_ok = CoreManager::file_has_valid_trs_magic(&dst);
+            match fetch_list_conditionally(
+                core.as_ref(),
+                &candidates,
+                &dst,
+                existing_ok,
+                proxy_opt.as_deref(),
+                &mut dead_hosts,
+                &mut validators,
+                ".trs",
+                CoreManager::bytes_have_valid_trs_magic,
+            )
+            .await
+            {
+                Ok(result @ ListFetchResult::Changed(_)) => {
+                    if apply_list_fetch(&dst, &result) {
+                        any_changed = true;
+                    }
+                    downloaded_fresh += 1;
                 }
-                downloaded_fresh += 1;
-            } else {
-                failed_count += 1;
-                if last_error.is_none() {
-                    last_error = item_err
-                        .or_else(|| Some(format!("все источники недоступны для {canonical}.trs")));
+                Ok(ListFetchResult::NotModified) => {
+                    not_modified_count += 1;
                 }
-                if CoreManager::file_has_valid_trs_magic(&dst) {
-                    kept_cached += 1;
-                } else if dst.exists() {
-                    let _ = std::fs::remove_file(&dst);
+                Ok(ListFetchResult::Unchanged(_)) => {
+                    unchanged_count += 1;
+                }
+                Err(item_err) => {
+                    failed_count += 1;
+                    if last_error.is_none() {
+                        last_error = Some(format!(
+                            "{item_err} (все источники недоступны для {canonical}.trs)"
+                        ));
+                    }
+                    if CoreManager::file_has_valid_trs_magic(&dst) {
+                        kept_cached += 1;
+                    } else if dst.exists() {
+                        let _ = std::fs::remove_file(&dst);
+                    }
                 }
             }
         }
@@ -3873,12 +4110,16 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         proxy_opt.as_deref(),
         &subnet_services,
         &mut dead_hosts,
+        &mut validators,
     )
     .await;
+    write_list_validators(&validators);
     if sub_outcome.any_changed {
         any_changed = true;
     }
     downloaded_fresh += sub_outcome.downloaded;
+    unchanged_count += sub_outcome.unchanged;
+    not_modified_count += sub_outcome.not_modified;
     kept_cached += sub_outcome.cached;
     failed_count += sub_outcome.failed;
     if last_error.is_none() {
@@ -3887,7 +4128,7 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
     if any_changed && !core.is_manually_stopped() {
         let _ = core.apply_or_reload().await;
     }
-    let synced_total = downloaded_fresh + kept_cached;
+    let synced_total = downloaded_fresh + unchanged_count + not_modified_count + kept_cached;
     let cnt = if synced_total > 0 {
         synced_total
     } else {
@@ -3904,7 +4145,8 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
             })
             .unwrap_or(0)
     };
-    if attempted_lists > 0 && downloaded_fresh == 0 && failed_count > 0 {
+    let checked_ok = downloaded_fresh + unchanged_count + not_modified_count;
+    if attempted_lists > 0 && checked_ok == 0 && failed_count > 0 {
         let err_tail = last_error
             .as_deref()
             .filter(|s| !s.trim().is_empty())
@@ -3919,6 +4161,8 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
             "result": {
                 "lists_count": cnt,
                 "downloaded_count": downloaded_fresh,
+                "not_modified": not_modified_count,
+                "unchanged": unchanged_count,
                 "cached_count": kept_cached,
                 "failed_count": failed_count,
                 "changed": any_changed,
@@ -3934,13 +4178,15 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
             "result": {
                 "lists_count": cnt,
                 "downloaded_count": downloaded_fresh,
+                "not_modified": not_modified_count,
+                "unchanged": unchanged_count,
                 "cached_count": kept_cached,
                 "failed_count": failed_count,
                 "partial": true,
                 "changed": any_changed,
                 "last_error": last_error,
                 "rulesets_dir": rulesets_dir.to_string_lossy(),
-                "message": format!("Обновлено списков: {downloaded_fresh}, из кеша: {kept_cached}, ошибок загрузки: {failed_count}")
+                "message": format!("Обновлено списков: {downloaded_fresh}, без изменений: {}, из кеша: {kept_cached}, ошибок загрузки: {failed_count}", unchanged_count + not_modified_count)
             }
         });
     }
@@ -3949,11 +4195,13 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         "result": {
             "lists_count": cnt,
             "downloaded_count": downloaded_fresh,
+            "not_modified": not_modified_count,
+            "unchanged": unchanged_count,
             "cached_count": kept_cached,
             "failed_count": 0,
             "changed": any_changed,
             "rulesets_dir": rulesets_dir.to_string_lossy(),
-            "message": format!("Синхронизировано наборов правил (.trs/.srs): {cnt}")
+            "message": format!("Списки проверены: обновлено {downloaded_fresh}, без изменений {}", unchanged_count + not_modified_count)
         }
     })
 }
@@ -3998,6 +4246,18 @@ pub async fn start_list_update_async(core: &Arc<CoreManager>) -> Value {
             .pointer("/result/lists_count")
             .and_then(Value::as_u64)
             .unwrap_or(0);
+        let downloaded = res
+            .pointer("/result/downloaded_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let not_modified = res
+            .pointer("/result/not_modified")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let unchanged = res
+            .pointer("/result/unchanged")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         write_list_update_status(&json!({
             "success": ok,
             "job_id": job_id,
@@ -4007,6 +4267,9 @@ pub async fn start_list_update_async(core: &Arc<CoreManager>) -> Value {
             "progress": "applying",
             "message": msg,
             "updated": cnt,
+            "downloaded": downloaded,
+            "not_modified": not_modified,
+            "unchanged": unchanged,
             "updated_at": store::unix_now_secs(),
             "exit_code": if ok { 0 } else { 1 },
         }));
@@ -5341,5 +5604,91 @@ arch mipsel-3.4_kn 20
         assert!(lists.contains(&"ru_whitelist".to_string()));
         assert!(lists.contains(&"ru_domains".to_string()));
         assert!(lists.contains(&"telemetry_block".to_string()));
+    }
+
+    #[test]
+    fn test_list_condition_headers_require_validator_and_existing_file() {
+        let v = ListValidator {
+            etag: "\"abc123\"".to_string(),
+            last_modified: "Wed, 21 Oct 2015 07:28:00 GMT".to_string(),
+            checked_at: 1,
+        };
+        let headers = list_condition_headers(true, Some(&v));
+        assert!(headers.contains(&("If-None-Match".to_string(), "\"abc123\"".to_string())));
+        assert!(headers.contains(&(
+            "If-Modified-Since".to_string(),
+            "Wed, 21 Oct 2015 07:28:00 GMT".to_string()
+        )));
+        // No local copy means a 304 would leave nothing on disk: fetch unconditionally.
+        assert!(list_condition_headers(false, Some(&v)).is_empty());
+        assert!(list_condition_headers(true, None).is_empty());
+    }
+
+    #[test]
+    fn test_parse_list_response_304_and_redirected_200() {
+        let raw = b"HTTP/1.1 304 Not Modified\r\nETag: \"abc123\"\r\nLast-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n\r\n";
+        let (status, body, etag, last_modified) = parse_list_response(raw);
+        assert_eq!(status, 304);
+        assert!(body.is_empty());
+        assert_eq!(etag, "\"abc123\"");
+        assert_eq!(last_modified, "Wed, 21 Oct 2015 07:28:00 GMT");
+
+        let raw = b"HTTP/1.1 301 Moved Permanently\r\nLocation: https://example/x\r\n\r\nHTTP/2 200\r\netag: W/\"z\"\r\n\r\nTRS\x00body";
+        let (status, body, etag, last_modified) = parse_list_response(raw);
+        assert_eq!(status, 200);
+        assert_eq!(body, b"TRS\x00body");
+        assert_eq!(etag, "W/\"z\"");
+        assert!(last_modified.is_empty());
+    }
+
+    #[test]
+    fn test_list_fetch_304_keeps_file_and_identical_200_is_unchanged() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_list_cond_{}_{}",
+            std::process::id(),
+            store::unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dst = dir.join("ru_whitelist.trs");
+        std::fs::write(&dst, b"TRS-old-body").unwrap();
+
+        let not_modified = classify_list_response(304, b"", &dst);
+        assert_eq!(not_modified, ListFetchResult::NotModified);
+        assert!(!apply_list_fetch(&dst, &not_modified));
+        assert_eq!(std::fs::read(&dst).unwrap(), b"TRS-old-body");
+
+        let identical = classify_list_response(200, b"TRS-old-body", &dst);
+        assert_eq!(
+            identical,
+            ListFetchResult::Unchanged(b"TRS-old-body".to_vec())
+        );
+        assert!(!apply_list_fetch(&dst, &identical));
+        assert_eq!(std::fs::read(&dst).unwrap(), b"TRS-old-body");
+
+        let changed = classify_list_response(200, b"TRS-new-body", &dst);
+        assert_eq!(changed, ListFetchResult::Changed(b"TRS-new-body".to_vec()));
+        assert!(apply_list_fetch(&dst, &changed));
+        assert_eq!(std::fs::read(&dst).unwrap(), b"TRS-new-body");
+
+        // A 304 must never create a file when nothing was downloaded.
+        let missing = dir.join("missing.trs");
+        assert!(!apply_list_fetch(&missing, &ListFetchResult::NotModified));
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn test_bug007_atomic_swap_binary_replaces_cleanly() {
+        let dir = std::env::temp_dir().join(format!("tachyon_bug007_up_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let staged = dir.join("tachyon-core.staged");
+        let target = dir.join("tachyon-core");
+        std::fs::write(&staged, b"new-elf-binary").unwrap();
+        std::fs::write(&target, b"old-elf-binary").unwrap();
+        atomic_swap_binary(&staged, &target).expect("atomic swap succeeds");
+        assert_eq!(std::fs::read(&target).unwrap(), b"new-elf-binary");
+        assert!(!dir.join("tachyon-core.new").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

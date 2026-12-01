@@ -12,19 +12,11 @@ describe('getSubsumedCommunityLists', () => {
     expect(result.size).toBe(0);
   });
 
-  it('marks 100% included child lists when russia_inside is selected', () => {
+  it('does not subsume lists that only partially overlap russia_inside', () => {
     const result = getSubsumedCommunityLists(['russia_inside']);
-    expect(result.get('geoblock')).toEqual(['russia_inside']);
-    expect(result.get('block')).toEqual(['russia_inside']);
-    expect(result.get('xai')).toEqual(['russia_inside']);
-    expect(result.get('hdrezka')).toEqual(['russia_inside']);
-    expect(result.get('anime')).toEqual(['russia_inside']);
-    expect(result.get('news')).toEqual(['russia_inside']);
-    // Lists with extra IP subnets or independent domains must NOT be subsumed
-    expect(result.has('ru_blocked')).toBe(false);
-    expect(result.has('refilter')).toBe(false);
-    expect(result.has('antifilter')).toBe(false);
-    expect(result.has('youtube')).toBe(false);
+    // geoblock, block, hdrezka, anime, news and xai contain domains absent
+    // from russia_inside.trs, so selecting it must not disable them
+    expect(result.size).toBe(0);
   });
 
   it('marks openai, anthropic, and xai as subsumed when ai_all is selected, but not google_ai', () => {
@@ -35,17 +27,34 @@ describe('getSubsumedCommunityLists', () => {
     expect(result.has('google_ai')).toBe(false);
   });
 
-  it('accumulates multiple covering parent lists when both russia_inside and ai_all are selected', () => {
-    const result = getSubsumedCommunityLists(['russia_inside', 'ai_all']);
-    expect(result.get('xai')).toEqual(['russia_inside', 'ai_all']);
+  it('returns every covering parent only for children that are really covered', () => {
+    const result = getSubsumedCommunityLists(['ai_all', 'twitch']);
+    expect(result.get('xai')).toEqual(['ai_all']);
+    expect(result.get('twitch_ads')).toEqual(['twitch']);
   });
 
-  it('marks ru_only_inside and geosite_ru when ru_domains is selected', () => {
+  it('marks geosite_ru but not ru_only_inside when ru_domains is selected', () => {
     const result = getSubsumedCommunityLists(['ru_domains']);
     expect(result.get('geosite_ru')).toEqual(['ru_domains']);
-    expect(result.get('ru_only_inside')).toEqual(['ru_domains']);
+    // ru_only_inside has domains absent from ru_domains (e.g. showip.net)
+    expect(result.has('ru_only_inside')).toBe(false);
     expect(COMMUNITY_LIST_SUPERSETS.twitch).toEqual(['twitch_ads']);
     expect(COMMUNITY_LIST_SUPERSETS.ru_blocked_all).toEqual(['antifilter']);
+  });
+
+  it('keeps whatsapp selectable when meta is selected', () => {
+    // meta.trs has no WhatsApp domains: whatsapp.com, wa.me and the rest ship separately
+    expect(COMMUNITY_LIST_SUPERSETS.meta).toBeUndefined();
+    expect(getSubsumedCommunityLists(['meta']).has('whatsapp')).toBe(false);
+  });
+
+  it('still blocks children whose rules really are covered by the parent', () => {
+    expect(getSubsumedCommunityLists(['twitch']).get('twitch_ads')).toEqual([
+      'twitch',
+    ]);
+    expect(
+      getSubsumedCommunityLists(['ru_blocked_all']).get('antifilter'),
+    ).toEqual(['ru_blocked_all']);
   });
 
   it('includes google_services alongside ai_all and google_ai in AI preset and covers kimi/qwen under ai_all', () => {

@@ -618,6 +618,15 @@ export function createDnsBlockStatsController(
   let timer: ReturnType<typeof setInterval> | null = null;
   let mounted = false;
   let reqSeq = 0;
+  let lastRenderSignature = '';
+
+  function isPanelHidden(): boolean {
+    if (typeof document === 'undefined') return false;
+    const panel = document.getElementById('monitoring-dns-block-stats');
+    return Boolean(
+      panel?.classList?.contains('tachyon_monitoring-page__dns-panel--hidden'),
+    );
+  }
 
   function syncPeriodTabs() {
     for (const p of DNS_BLOCK_PERIODS) {
@@ -649,6 +658,16 @@ export function createDnsBlockStatsController(
     syncClientChip();
     const body = document.getElementById('monitoring-dns-block-stats-body');
     if (!body) return;
+    const signature = [
+      loading ? '1' : '0',
+      searchQuery,
+      selectedClientIp,
+      JSON.stringify(data),
+    ].join('|');
+    if (signature === lastRenderSignature) {
+      return;
+    }
+    lastRenderSignature = signature;
     body.replaceChildren(
       renderDnsBlockStatsBody(data, loading, {
         searchQuery,
@@ -662,7 +681,10 @@ export function createDnsBlockStatsController(
   }
 
   async function refresh() {
-    if (!document.getElementById('monitoring-dns-block-stats-body')) {
+    if (
+      !document.getElementById('monitoring-dns-block-stats-body') ||
+      isPanelHidden()
+    ) {
       return;
     }
     const seq = ++reqSeq;
@@ -730,11 +752,16 @@ export function createDnsBlockStatsController(
   function mount() {
     unmount();
     mounted = true;
+    lastRenderSignature = '';
     syncPeriodTabs();
     bindEvents();
     void refresh();
     timer = setInterval(() => {
-      if (mounted && !(typeof document !== 'undefined' && document.hidden)) {
+      if (
+        mounted &&
+        !(typeof document !== 'undefined' && document.hidden) &&
+        !isPanelHidden()
+      ) {
         void refresh();
       }
     }, 10_000);
