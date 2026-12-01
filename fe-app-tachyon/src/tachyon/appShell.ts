@@ -1512,6 +1512,10 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
             type: 'button',
             class:
               'tachyon-topbar__service-btn tachyon-topbar__service-btn--restart',
+            'aria-label': tr(
+              'Перезапустить службу Tachyon',
+              'Restart Tachyon service',
+            ),
             title: tr(
               'Перезапустить службу Tachyon',
               'Restart Tachyon service',
@@ -2695,6 +2699,16 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
         {
           type: 'button',
           class: 'tachyon-topbar__icon-btn tachyon-topbar__sidebar-pos-btn',
+          'aria-label':
+            sidebarPos === 'top'
+              ? tr(
+                  'Переключить на боковую панель',
+                  'Switch to left sidebar menu',
+                )
+              : tr(
+                  'Переключить на верхнее меню',
+                  'Switch to top horizontal menu',
+                ),
           title:
             sidebarPos === 'top'
               ? tr(
@@ -2881,28 +2895,94 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
         ],
       );
 
+    const logoWrapEl = E(
+      'div',
+      {
+        class: 'tachyon-sidebar__logo-wrap',
+        role: 'button',
+        tabIndex: 0,
+        'aria-label': sidebarCollapsed
+          ? tr('Развернуть боковое меню', 'Expand sidebar')
+          : tr('Открыть панель мониторинга', 'Go to Dashboard'),
+        title: sidebarCollapsed
+          ? tr('Развернуть боковое меню', 'Expand sidebar')
+          : 'Tachyon',
+        click: () => {
+          if (sidebarCollapsed) {
+            sidebarCollapsed = false;
+            setSidebarCollapsed(false);
+            renderSidebarAndTopbar();
+          } else {
+            const dash = NAV_ITEMS.find((i) => i.key === 'dashboard');
+            if (dash) activateNavItem(dash);
+          }
+        },
+      },
+      [renderTachyonUiMarkSvg(sidebarCollapsed ? 22 : 20)],
+    );
+    logoWrapEl.setAttribute('tabindex', '0');
+    logoWrapEl.addEventListener('keydown', (ev: KeyboardEvent) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        if (sidebarCollapsed) {
+          sidebarCollapsed = false;
+          setSidebarCollapsed(false);
+          renderSidebarAndTopbar();
+        } else {
+          const dash = NAV_ITEMS.find((i) => i.key === 'dashboard');
+          if (dash) activateNavItem(dash);
+        }
+      }
+    });
+
+    const sidebarCollapseBtn = E(
+      'button',
+      {
+        type: 'button',
+        class: 'tachyon-sidebar__collapse-btn',
+        'aria-label': sidebarCollapsed
+          ? tr('Развернуть меню', 'Expand menu')
+          : tr('Свернуть меню в значки', 'Collapse menu to icons'),
+        title: sidebarCollapsed
+          ? tr('Развернуть меню', 'Expand menu')
+          : tr('Свернуть меню в значки', 'Collapse menu to icons'),
+        click: (ev: MouseEvent) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sidebarCollapsed = !sidebarCollapsed;
+          setSidebarCollapsed(sidebarCollapsed);
+          renderSidebarAndTopbar();
+        },
+      },
+      [
+        svgEl(
+          'svg',
+          {
+            viewBox: '0 0 24 24',
+            width: '14',
+            height: '14',
+            fill: 'none',
+            stroke: 'currentColor',
+            'stroke-width': '1.85',
+            'stroke-linecap': 'round',
+            'stroke-linejoin': 'round',
+          },
+          [
+            svgEl('polyline', {
+              points: sidebarCollapsed ? '9 18 15 12 9 6' : '15 18 9 12 15 6',
+            }),
+          ],
+        ),
+      ],
+    );
+    sidebarCollapseBtn.setAttribute(
+      'aria-expanded',
+      sidebarCollapsed ? 'false' : 'true',
+    );
+
     sidebarEl.replaceChildren(
       E('div', { class: 'tachyon-sidebar__brand' }, [
-        E(
-          'div',
-          {
-            class: 'tachyon-sidebar__logo-wrap',
-            title: sidebarCollapsed
-              ? tr('Развернуть боковое меню', 'Expand sidebar')
-              : 'Tachyon',
-            click: () => {
-              if (sidebarCollapsed) {
-                sidebarCollapsed = false;
-                setSidebarCollapsed(false);
-                renderSidebarAndTopbar();
-              } else {
-                const dash = NAV_ITEMS.find((i) => i.key === 'dashboard');
-                if (dash) activateNavItem(dash);
-              }
-            },
-          },
-          [renderTachyonUiMarkSvg(sidebarCollapsed ? 22 : 20)],
-        ),
+        logoWrapEl,
         E('div', { class: 'tachyon-sidebar__brand-text' }, [
           E('div', { class: 'tachyon-sidebar__brand-title' }, 'Tachyon'),
           E(
@@ -2974,48 +3054,17 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
             ),
           ],
         ),
-        E(
-          'button',
-          {
-            type: 'button',
-            class: 'tachyon-sidebar__collapse-btn',
-            title: sidebarCollapsed
-              ? tr('Развернуть меню', 'Expand menu')
-              : tr('Свернуть меню в значки', 'Collapse menu to icons'),
-            click: (ev: MouseEvent) => {
-              ev.preventDefault();
-              ev.stopPropagation();
-              sidebarCollapsed = !sidebarCollapsed;
-              setSidebarCollapsed(sidebarCollapsed);
-              renderSidebarAndTopbar();
-            },
-          } as any,
-          [
-            svgEl(
-              'svg',
-              {
-                viewBox: '0 0 24 24',
-                width: '14',
-                height: '14',
-                fill: 'none',
-                stroke: 'currentColor',
-                'stroke-width': '1.85',
-                'stroke-linecap': 'round',
-                'stroke-linejoin': 'round',
-              },
-              [
-                svgEl('polyline', {
-                  points: sidebarCollapsed
-                    ? '9 18 15 12 9 6'
-                    : '15 18 9 12 15 6',
-                }),
-              ],
-            ),
-          ],
-        ),
+        sidebarCollapseBtn,
       ]),
 
-      E('nav', { class: 'tachyon-sidebar__nav' }, navElements),
+      E(
+        'nav',
+        {
+          class: 'tachyon-sidebar__nav',
+          'aria-label': tr('Навигация Tachyon', 'Tachyon navigation'),
+        },
+        navElements,
+      ),
 
       E(
         'div',
@@ -3216,43 +3265,53 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
           createTopbarThemeDropdown(),
           langSlot,
           ...(panelAuthEnabled ? [buildLogoutBtn()!] : []),
-          E(
-            'button',
-            {
-              type: 'button',
-              class: 'tachyon-topbar__icon-btn tachyon-topbar__collapse-btn',
-              title: topbarCollapsed
-                ? tr('Развернуть панель инструментов', 'Expand top toolbar')
-                : tr('Свернуть панель инструментов', 'Collapse top toolbar'),
-              click: () => {
-                topbarCollapsed = !topbarCollapsed;
-                setTopbarCollapsed(topbarCollapsed);
-                renderSidebarAndTopbar();
-              },
-            },
-            [
-              svgEl(
-                'svg',
-                {
-                  viewBox: '0 0 24 24',
-                  width: '14',
-                  height: '14',
-                  fill: 'none',
-                  stroke: 'currentColor',
-                  'stroke-width': '2',
-                  'stroke-linecap': 'round',
-                  'stroke-linejoin': 'round',
+          (() => {
+            const topbarCollapseBtn = E(
+              'button',
+              {
+                type: 'button',
+                class: 'tachyon-topbar__icon-btn tachyon-topbar__collapse-btn',
+                'aria-label': topbarCollapsed
+                  ? tr('Развернуть панель инструментов', 'Expand top toolbar')
+                  : tr('Свернуть панель инструментов', 'Collapse top toolbar'),
+                title: topbarCollapsed
+                  ? tr('Развернуть панель инструментов', 'Expand top toolbar')
+                  : tr('Свернуть панель инструментов', 'Collapse top toolbar'),
+                click: () => {
+                  topbarCollapsed = !topbarCollapsed;
+                  setTopbarCollapsed(topbarCollapsed);
+                  renderSidebarAndTopbar();
                 },
-                [
-                  svgEl('polyline', {
-                    points: topbarCollapsed
-                      ? '6 9 12 15 18 9'
-                      : '18 15 12 9 6 15',
-                  }),
-                ],
-              ),
-            ],
-          ),
+              },
+              [
+                svgEl(
+                  'svg',
+                  {
+                    viewBox: '0 0 24 24',
+                    width: '14',
+                    height: '14',
+                    fill: 'none',
+                    stroke: 'currentColor',
+                    'stroke-width': '2',
+                    'stroke-linecap': 'round',
+                    'stroke-linejoin': 'round',
+                  },
+                  [
+                    svgEl('polyline', {
+                      points: topbarCollapsed
+                        ? '6 9 12 15 18 9'
+                        : '18 15 12 9 6 15',
+                    }),
+                  ],
+                ),
+              ],
+            );
+            topbarCollapseBtn.setAttribute(
+              'aria-expanded',
+              topbarCollapsed ? 'false' : 'true',
+            );
+            return topbarCollapseBtn;
+          })(),
         ]),
       );
     }

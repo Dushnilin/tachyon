@@ -723,7 +723,7 @@ input[type="submit"].cbi-button,
     color: var(--text) !important;
     box-shadow: none !important;
     text-shadow: none !important;
-    outline: none !important;
+    outline: none;
     user-select: none;
     white-space: nowrap;
     flex-shrink: 0;
@@ -956,23 +956,32 @@ input.cbi-button-action:hover:not(:disabled),
 /* Override LuCI Bootstrap default cyan/blue button hover & focus border/shadow on custom Tachyon buttons */
 [id^="cbi-${TACHYON_CBI_PREFIX}"] button:not(.cbi-button),
 [id^="cbi-${TACHYON_CBI_PREFIX}"] button:not(.cbi-button):hover,
-[id^="cbi-${TACHYON_CBI_PREFIX}"] button:not(.cbi-button):focus,
+[id^="cbi-${TACHYON_CBI_PREFIX}"] button:not(.cbi-button):focus:not(:focus-visible),
 [id^="cbi-${TACHYON_CBI_PREFIX}"] button:not(.cbi-button):active,
 .tachyon-sidebar button,
 .tachyon-sidebar button:hover,
-.tachyon-sidebar button:focus,
+.tachyon-sidebar button:focus:not(:focus-visible),
 .tachyon-sidebar button:active,
 #modal_overlay button:not(.cbi-button),
 #modal_overlay button:not(.cbi-button):hover,
-#modal_overlay button:not(.cbi-button):focus,
+#modal_overlay button:not(.cbi-button):focus:not(:focus-visible),
 #modal_overlay button:not(.cbi-button):active,
 .cbi-modal button:not(.cbi-button),
 .cbi-modal button:not(.cbi-button):hover,
-.cbi-modal button:not(.cbi-button):focus,
+.cbi-modal button:not(.cbi-button):focus:not(:focus-visible),
 .cbi-modal button:not(.cbi-button):active {
-    
-    outline: none !important;
     box-shadow: none !important;
+}
+
+[id^="cbi-${TACHYON_CBI_PREFIX}"] button:not(.cbi-button):focus:not(:focus-visible),
+[id^="cbi-${TACHYON_CBI_PREFIX}"] button:not(.cbi-button):active:not(:focus-visible),
+.tachyon-sidebar button:focus:not(:focus-visible),
+.tachyon-sidebar button:active:not(:focus-visible),
+#modal_overlay button:not(.cbi-button):focus:not(:focus-visible),
+#modal_overlay button:not(.cbi-button):active:not(:focus-visible),
+.cbi-modal button:not(.cbi-button):focus:not(:focus-visible),
+.cbi-modal button:not(.cbi-button):active:not(:focus-visible) {
+    outline: none !important;
 }
 
 .tachyon-mode-switcher__btn:hover,
@@ -13131,7 +13140,12 @@ html[data-tachyon-theme-scheme="light"] body #modal_overlay .cbi-button-action:h
     box-shadow: var(--shadow-modal, 0 18px 42px rgba(15, 23, 42, 0.18)) !important;
 }
 
-[data-tachyon-theme-scheme="light"] :where(button, a, select, input):focus-visible {
+#cbi-tachyon :is(button, a, select, input, textarea, [tabindex]):focus-visible,
+#modal_overlay :is(button, a, select, input, textarea, [tabindex]):focus-visible,
+.tachyon-sidebar :is(button, a, select, input, textarea, [tabindex]):focus-visible,
+.tachyon-cmdk-overlay :is(button, a, select, input, textarea, [tabindex]):focus-visible,
+.tachyon-theme-modal-overlay :is(button, a, select, input, textarea, [tabindex]):focus-visible,
+.tachyon-nested-fuzzer-overlay :is(button, a, select, input, textarea, [tabindex]):focus-visible {
     outline: 2px solid var(--accent, #0a84ff) !important;
     outline-offset: 2px !important;
 }
@@ -13545,10 +13559,14 @@ html[data-tachyon-theme-scheme="light"] body #modal_overlay .cbi-button-action:h
     box-sizing: border-box;
 }
 
-.tachyon-ms__option:hover,
+.tachyon-ms__option:hover {
+    background: var(--hover, #1c1c1f);
+}
+
 .tachyon-ms__option:focus-visible {
     background: var(--hover, #1c1c1f);
-    outline: none;
+    outline: 2px solid var(--accent, #0a84ff);
+    outline-offset: -2px;
 }
 
 .tachyon-ms__option.is-selected {

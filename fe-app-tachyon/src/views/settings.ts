@@ -3205,6 +3205,12 @@ function createMenuTabsOrderWidget(option, section_id) {
 
     const toggleBtn = E('button', {
       type: 'button',
+      'aria-pressed': String(Boolean(isFixed || isVisible)),
+      'aria-label': isFixed
+        ? _('Always visible')
+        : isVisible
+          ? _('Click to hide')
+          : _('Click to show'),
       title: isFixed
         ? _('Always visible')
         : isVisible
@@ -3217,8 +3223,8 @@ function createMenuTabsOrderWidget(option, section_id) {
         isFixed ? 'default;' : 'pointer;',
         'flex-shrink:0;',
         isFixed || isVisible
-          ? 'border:1px solid rgba(10,132,255,0.45);background:rgba(10,132,255,0.2);color:#64d2ff;'
-          : 'border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.03);color:transparent;',
+          ? 'border:1px solid rgba(10,132,255,0.45);background:rgba(10,132,255,0.2);color:var(--accent, #64d2ff);'
+          : 'border:1px solid var(--border-strong, rgba(128,128,128,0.32));background:var(--hover, rgba(128,128,128,0.06));color:transparent;',
       ].join(''),
     });
     const checkIcon =

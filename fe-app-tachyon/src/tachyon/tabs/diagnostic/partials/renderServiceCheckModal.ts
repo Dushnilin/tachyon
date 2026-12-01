@@ -504,7 +504,7 @@ export function renderServiceCheckModal() {
               'thead',
               {
                 style:
-                  'position: sticky; top: 0; background: #16161a; z-index: 2; border-bottom: 1px solid rgba(255, 255, 255, 0.08);',
+                  'position: sticky; top: 0; background: var(--surface, #16161a); z-index: 2; border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.18));',
               },
               [tableHead],
             ),
@@ -516,7 +516,7 @@ export function renderServiceCheckModal() {
           'div',
           {
             style:
-              'max-height: 400px; overflow-y: auto; overflow-x: hidden; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 6px; width: 100%; box-sizing: border-box; background: #121215;',
+              'max-height: 400px; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border, rgba(128, 128, 128, 0.18)); border-radius: 6px; width: 100%; box-sizing: border-box; background: var(--bg, #121215);',
           },
           [table],
         );

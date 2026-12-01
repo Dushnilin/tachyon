@@ -2691,6 +2691,9 @@ function renderDefaultState({
                         type: 'button',
                         class:
                           'btn tachyon_dashboard-page__outbound-grid__item__copy-button',
+                        'aria-label': isRu
+                          ? 'Привязать отдельные сайты к этому серверу'
+                          : 'Pin specific sites to this server',
                         title:
                           pinnedDomains.length > 0
                             ? pinnedDomains.join(', ')
