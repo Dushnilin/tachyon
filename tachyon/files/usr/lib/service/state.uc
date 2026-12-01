@@ -1429,6 +1429,15 @@ function dnsmasq_signature_body(settings, dnsmasq, legacy_dnsmasq_present) {
     body = signature_add_value(body, "dhcp.@dnsmasq[0].tachyon_noresolv", option(dnsmasq, "tachyon_noresolv", ""));
     body = signature_add_value(body, "dhcp.@dnsmasq[0].tachyon_cachesize", option(dnsmasq, "tachyon_cachesize", ""));
     body = signature_add_value(body, "dhcp.tachyon.present", arg_bool(legacy_dnsmasq_present) ? "1" : "0");
+    // The cache size dnsmasq_configure writes (dns/apply.uc dnsmasq_target_cachesize).
+    // Only the size dnsmasq already had was signed, so changing "Local DNS cache" or
+    // its size in the UI logged "Reload skipped" and dnsmasq kept the old cache.
+    let target_cachesize = "0";
+    if (bool_option(settings, "dns_local_cache", false)) {
+        let size = trim(as_string(option(settings, "dns_cache_size", "")));
+        target_cachesize = size != "" ? size : "10000";
+    }
+    body = signature_add_value(body, "settings.dnsmasq_target_cachesize", target_cachesize);
     let eff = common.resolve_effective_ipv6_state(settings, null);
     if (eff.ipv6_mode != "auto")
         body = signature_add_value(body, "settings.ipv6_mode", eff.ipv6_mode);

@@ -363,6 +363,8 @@ cat >"$WORK_DIR/dnsmasq-signature.expected" <<'EOF_DNSMASQ_SIG'
 1500
 [dhcp.tachyon.present]
 1
+[settings.dnsmasq_target_cachesize]
+0
 EOF_DNSMASQ_SIG
 
 assert_eq "$(md5_file "$WORK_DIR/service-trigger.expected")" \
