@@ -5335,6 +5335,19 @@ function createSettingsContent(section, capabilities) {
 
   o = section.taboption(
     'network',
+    form.Flag,
+    'show_router_connections',
+    _tr('Показывать соединения самого роутера', 'Show Router Connections'),
+    _tr(
+      'Показывать в мониторинге исходящие соединения самого роутера, а не только клиентов LAN. Служебные сокеты ядра и панели остаются скрытыми.',
+      'Show outgoing router connections in monitoring, not only LAN clients. Core and panel service sockets stay hidden.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'network',
     widgets.NetworkSelect,
     'badwan_monitored_interfaces',
     _('Monitored Interfaces'),

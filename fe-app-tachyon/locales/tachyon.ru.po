@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-01 07:35+0300\n"
-"PO-Revision-Date: 2026-12-01 07:35+0300\n"
+"POT-Creation-Date: 2026-12-01 09:13+0300\n"
+"PO-Revision-Date: 2026-12-01 09:13+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -11930,6 +11930,9 @@ msgstr "Неуказанный IP-адрес не разрешён"
 msgid "Unstable"
 msgstr "Нестабильно"
 
+msgid "Unsupported by the routing engine"
+msgstr ""
+
 msgid "Unsupported security mode for this protocol"
 msgstr "Неподдерживаемый режим безопасности для этого протокола"
 
@@ -12614,6 +12617,12 @@ msgstr "активен"
 msgid "allocated dynamically on demand, not upfront"
 msgstr "выделяется динамически по мере запросов, а не сразу"
 
+msgid "atomic group (?>...)"
+msgstr ""
+
+msgid "back-reference"
+msgstr ""
+
 msgid "chars"
 msgstr "симв."
 
@@ -12622,6 +12631,9 @@ msgstr "проверка..."
 
 msgid "checks"
 msgstr "проверки"
+
+msgid "conditional or recursive group"
+msgstr ""
 
 msgid "confidence"
 msgstr "уверенность"
@@ -12815,6 +12827,12 @@ msgstr "прослушивается"
 msgid "is unavailable"
 msgstr "недоступно"
 
+msgid "lookahead (?=...)"
+msgstr ""
+
+msgid "lookbehind (?<=...)"
+msgstr ""
+
 msgid "m"
 msgstr "м"
 
@@ -12847,6 +12865,15 @@ msgstr "multi_disorder (TLSRec + фейк + 3-частная нарезка в �
 
 msgid "multi_split (3-way TLS Record + SNI + MidSLD)"
 msgstr "multi_split (3-частная нарезка TLS Record + SNI + MidSLD)"
+
+msgid "named back-reference (?P=name)"
+msgstr ""
+
+msgid "negative lookahead (?!...)"
+msgstr ""
+
+msgid "negative lookbehind (?<!...)"
+msgstr ""
 
 msgid "new build"
 msgstr "новая сборка"
