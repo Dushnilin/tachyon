@@ -910,13 +910,21 @@ function renderDiffRows(rev: ConfigRevisionSummary): HTMLElement {
   return E('div', { class: 'tachyon-history-diff-list' }, rows);
 }
 
-export function isRollbackWrittenReloadFailure(data: {
+export interface ConfigHistoryRollbackResponse {
   ok?: boolean;
   success?: boolean;
-  rollback_written?: boolean;
   reload_ok?: boolean;
-}): boolean {
-  return Boolean(data.rollback_written === true || data.reload_ok === false);
+  restored_id?: string;
+  lkg?: boolean;
+  error?: string;
+  rollback_written?: boolean;
+  reload_error?: string;
+}
+
+export function isRollbackWrittenReloadFailure(
+  data: ConfigHistoryRollbackResponse,
+): boolean {
+  return Boolean(data.reload_ok === false || data.rollback_written === true);
 }
 
 export function openConfigHistoryModal(
@@ -988,16 +996,10 @@ export function openConfigHistoryModal(
         },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        success?: boolean;
-        rollback_written?: boolean;
-        reload_ok?: boolean;
-        reload_error?: string;
-        error?: string;
-      };
-      const rollbackWritten = isRollbackWrittenReloadFailure(data);
-      if (rollbackWritten && data.reload_ok === false) {
+      const data = (await res
+        .json()
+        .catch(() => ({}))) as ConfigHistoryRollbackResponse;
+      if (isRollbackWrittenReloadFailure(data)) {
         const uciObj = getLuciUci();
         if (uciObj && typeof uciObj.unload === 'function') {
           await Promise.resolve(uciObj.unload(UCI_PACKAGE)).catch(() => null);

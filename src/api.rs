@@ -1370,6 +1370,7 @@ async fn dispatch_api(
                 if sec.outbound_group_ref == id {
                     sec.outbound_group_ref.clear();
                 }
+                sec.outbound_group_refs.retain(|r| r != id);
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
@@ -1912,8 +1913,8 @@ async fn dispatch_api(
         }
         ("GET", "/api/diagnostics/config-plan") | ("POST", "/api/agent/v1/config/plan") => {
             let d = state.data.read().await;
-            let plan = transaction::analyze_config_plan(&d);
-            let core_cfg = config_gen::compile_core_config(&d).unwrap_or_else(|_| json!({}));
+            let (plan, compiled_core) = transaction::analyze_config_plan_with_compiled(&d);
+            let core_cfg = compiled_core.unwrap_or_else(|| json!({}));
             let nft_txt = net_stack::compile_nftables_ruleset(&d);
             send_json(
                 stream,
@@ -2358,7 +2359,11 @@ async fn dispatch_api(
             {
                 candidate.settings.sidebar_pos = pos.to_string();
             }
-            if let Some(acc) = val.get("theme_accent").and_then(Value::as_str) {
+            if let Some(acc) = val
+                .get("accent_theme")
+                .or_else(|| val.get("theme_accent"))
+                .and_then(Value::as_str)
+            {
                 candidate.settings.accent_theme = acc.trim().to_string();
             }
             let ui_mode = candidate.settings.ui_mode.clone();
@@ -3179,6 +3184,7 @@ async fn handle_login(
 
     let token = crypto_gen::generate_alnum(40);
     {
+        // Canonical lock order (`sessions` -> `session_users`) prevents AB-BA deadlocks under concurrent logins.
         let mut sessions = state.sessions.write().await;
         sessions.retain(|_, exp| *exp > now);
         if sessions.len() >= MAX_SESSIONS
@@ -3188,13 +3194,9 @@ async fn handle_login(
                 .map(|(k, _)| k.clone())
         {
             sessions.remove(&oldest);
-            state.session_users.write().await.remove(&oldest);
         }
         sessions.insert(token.clone(), now + session_ttl);
-    }
-    {
         let mut users = state.session_users.write().await;
-        let sessions = state.sessions.read().await;
         users.retain(|k, _| sessions.contains_key(k));
         users.insert(token.clone(), user.to_string());
     }
@@ -4000,6 +4002,33 @@ fn apply_settings_save_payload(
         None
     };
 
+    // The UI writes `disable_quic` as the off/tunneled/all enum while the store keeps
+    // a boolean flag plus `disable_quic_mode`: map the enum instead of failing the whole
+    // settings schema, and reject unknown values naming the offending field.
+    let quic_pair = match src.get("disable_quic") {
+        None | Some(Value::Bool(_)) => None,
+        Some(Value::String(s)) => {
+            let Some(pair) = crate::store::disable_quic_pair_from_raw(s) else {
+                return Err(format!(
+                    "Unsupported disable_quic '{s}'. Expected off, tunneled, or all."
+                ));
+            };
+            Some(pair)
+        }
+        Some(_) => {
+            return Err(
+                "Invalid disable_quic: expected off, tunneled, all, or a boolean.".to_string(),
+            );
+        }
+    };
+    if let Some(mode_val) = src.get("disable_quic_mode")
+        && !mode_val.is_string()
+    {
+        return Err(
+            "Invalid disable_quic_mode: expected a string (off, tunneled, or all).".to_string(),
+        );
+    }
+
     let mut cur_json = serde_json::to_value(current).map_err(|e| e.to_string())?;
     let sent_ipv6_mode = src.contains_key("ipv6_mode");
     let sent_enable_ipv6 = src.contains_key("enable_ipv6");
@@ -4028,6 +4057,9 @@ fn apply_settings_save_payload(
                 if let Some(p) = parsed_entware_dns_port {
                     dst.insert("entware_dns_port".to_string(), json!(p));
                 }
+            } else if k == "disable_quic" && quic_pair.is_some() {
+                // Normalized after the merge: the explicit enum wins over a stale mode.
+                continue;
             } else if BLOCKED_SETTINGS_KEYS.contains(&k.as_str())
                 || (k == "ai_doctor_api_key"
                     && v.as_str().is_some_and(|s| s.trim() == "[REDACTED]"))
@@ -4036,6 +4068,20 @@ fn apply_settings_save_payload(
             } else {
                 dst.insert(k.clone(), v.clone());
             }
+        }
+        if let Some((flag, mode)) = quic_pair {
+            dst.insert("disable_quic".to_string(), json!(flag));
+            let eff_mode = match mode {
+                Some(m) => m.to_string(),
+                None => {
+                    let cur = dst
+                        .get("disable_quic_mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    crate::store::disable_quic_effective_mode(cur)
+                }
+            };
+            dst.insert("disable_quic_mode".to_string(), json!(eff_mode));
         }
     }
     let mut updated: crate::store::GlobalSettings =
@@ -4119,11 +4165,14 @@ fn apply_section_save_payload(
     body: &[u8],
 ) -> Result<RoutingSection, String> {
     let raw_val: Value = serde_json::from_slice(body).map_err(|_| "invalid section".to_string())?;
-    let has_ipv6_support_key = raw_val
-        .as_object()
-        .is_some_and(|obj| obj.contains_key("ipv6_support"));
+    let obj = raw_val.as_object();
+    let has_ipv6_support_key = obj.is_some_and(|o| o.contains_key("ipv6_support"));
+    let has_active_selected_tag_key = obj.is_some_and(|o| o.contains_key("active_selected_tag"));
     let mut sec: RoutingSection =
         serde_json::from_value(raw_val).map_err(|_| "invalid section".to_string())?;
+    if !has_active_selected_tag_key && let Some(prev) = existing {
+        sec.active_selected_tag = prev.active_selected_tag.clone();
+    }
     if !has_ipv6_support_key && let Some(prev) = existing {
         sec.ipv6_support = prev.ipv6_support.clone();
     } else {
@@ -4340,16 +4389,51 @@ fn rollback_config_history_boxed<'a>(
             }
         }
 
-        (
-            200,
-            json!({
-                "ok": true,
-                "success": true,
-                "restored_id": if is_lkg { "lkg" } else { id },
-                "lkg": is_lkg,
-            }),
-        )
+        if reload_ok {
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "success": true,
+                    "reload_ok": true,
+                    "restored_id": if is_lkg { "lkg" } else { id },
+                    "lkg": is_lkg,
+                }),
+            )
+        } else {
+            (
+                500,
+                json!({
+                    "ok": false,
+                    "success": false,
+                    "reload_ok": false,
+                    "restored_id": if is_lkg { "lkg" } else { id },
+                    "lkg": is_lkg,
+                    "error": "Откат сохранён, но применение конфигурации ядром завершилось с ошибкой",
+                }),
+            )
+        }
     })
+}
+
+#[cfg(test)]
+mod p5_api_contract_tests {
+    use super::*;
+
+    #[test]
+    fn test_p5_e3_section_save_preserves_active_selected_tag_when_omitted() {
+        let prev = RoutingSection {
+            id: "sec_1".into(),
+            label: "Old".into(),
+            active_selected_tag: "NL-Fast-01".into(),
+            ..Default::default()
+        };
+        let updated =
+            apply_section_save_payload(Some(&prev), br#"{"id":"sec_1","label":"Renamed"}"#)
+                .expect("partial section save succeeds");
+        assert_eq!(updated.label, "Renamed");
+        assert_eq!(updated.active_selected_tag, "NL-Fast-01");
+    }
 }
 
 #[cfg(test)]
@@ -4486,6 +4570,41 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn test_settings_save_maps_ui_disable_quic_enum_and_rejects_unknown_value() {
+        let base = crate::store::GlobalSettings::default();
+
+        // The UI enum is the canonical value for this key; it must map onto the
+        // boolean flag plus `disable_quic_mode` instead of failing the whole schema.
+        let tunneled = apply_settings_save_payload(&base, &json!({"disable_quic": "tunneled"}))
+            .expect("UI enum value must be accepted");
+        assert!(tunneled.disable_quic);
+        assert_eq!(tunneled.disable_quic_mode, "tunneled");
+
+        let off = apply_settings_save_payload(&base, &json!({"disable_quic": "off"}))
+            .expect("UI off value must be accepted");
+        assert!(!off.disable_quic);
+        assert_eq!(off.disable_quic_mode, "off");
+
+        // Point rejection: the error names the offending field and no value is written.
+        let err = apply_settings_save_payload(&base, &json!({"disable_quic": "sometimes"}))
+            .expect_err("unknown enum value must be rejected");
+        assert!(
+            err.contains("disable_quic"),
+            "error must name the field: {err}"
+        );
+
+        let err = apply_settings_save_payload(&base, &json!({"disable_quic_mode": 5}))
+            .expect_err("non-string mode must be rejected");
+        assert!(
+            err.contains("disable_quic_mode"),
+            "error must name the field: {err}"
+        );
+
+        assert!(!base.disable_quic, "current settings must stay unchanged");
+        assert_eq!(base.disable_quic_mode, "off");
     }
 
     #[test]

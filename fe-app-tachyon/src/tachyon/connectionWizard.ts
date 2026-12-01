@@ -1624,7 +1624,10 @@ export function openConnectionWizardModal(
       dnsBenchPollTimer = null;
     }
     if (onWizardModalHidden && typeof document !== 'undefined') {
-      document.removeEventListener?.('tachyon-modal-hidden', onWizardModalHidden);
+      document.removeEventListener?.(
+        'tachyon-modal-hidden',
+        onWizardModalHidden,
+      );
       onWizardModalHidden = null;
     }
   }
@@ -9105,7 +9108,10 @@ export function openConnectionWizardModal(
       : null) || (root.closest?.('.modal') as HTMLElement | null);
   if (typeof document !== 'undefined') {
     if (onWizardModalHidden) {
-      document.removeEventListener?.('tachyon-modal-hidden', onWizardModalHidden);
+      document.removeEventListener?.(
+        'tachyon-modal-hidden',
+        onWizardModalHidden,
+      );
     }
     onWizardModalHidden = () => {
       stopDnsBenchPollTimer();

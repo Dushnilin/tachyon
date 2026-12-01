@@ -1857,7 +1857,9 @@ export function openSectionIconPickerModal(
                               : '';
                             let msg = rawText;
                             try {
-                              const parsed = rawText ? JSON.parse(rawText) : null;
+                              const parsed = rawText
+                                ? JSON.parse(rawText)
+                                : null;
                               if (parsed && (parsed.error || parsed.message)) {
                                 msg = String(parsed.error || parsed.message);
                               }

@@ -23,6 +23,7 @@ import {
   shouldPreserveCompletedCheckResultOnNextMount,
   shouldExposeCheckResults,
   shouldRefreshComponentStateBeforeRender,
+  shouldRefreshRuntimeStateAfterMount,
   shouldResetCheckResultsOnMount,
 } from './checkResultLifecycle';
 import { getReleaseForNotes } from './releaseNotes';
@@ -2049,7 +2050,12 @@ async function onPageMount() {
   }
 
   renderUpdatesComponents();
-  if (hasRuntimeSnapshot) {
+  if (
+    shouldRefreshRuntimeStateAfterMount({
+      hasRuntimeSnapshot,
+      refreshInFlight: Boolean(runtimeStateRefreshPromise),
+    })
+  ) {
     void refreshRuntimeUiState({ force: true });
   }
 }
@@ -2094,14 +2100,18 @@ export async function initController(): Promise<void> {
 
   updatesControllerInitialized = true;
 
-  onMount('updates-status').then(() => {
-    logger.debug('[UPDATES]', 'initController', 'onMount');
-    registerLifecycleListeners();
-    if (
-      store.get().tabService.current === 'updates' ||
-      isActiveLuciTab('updates')
-    ) {
-      onPageMount();
-    }
-  });
+  onMount('updates-status')
+    .then(() => {
+      logger.debug('[UPDATES]', 'initController', 'onMount');
+      registerLifecycleListeners();
+      if (
+        store.get().tabService.current === 'updates' ||
+        isActiveLuciTab('updates')
+      ) {
+        return onPageMount();
+      }
+    })
+    .catch((error) => {
+      logger.error('[UPDATES]', 'initController failed', error);
+    });
 }

@@ -500,3 +500,80 @@ describe('tachyonMap main form no-op save guard', () => {
     expect(restoringCalls).toEqual([true]);
   });
 });
+
+describe('panel bootstrap without a running core', () => {
+  function createUciMock() {
+    return createLuciLikeUci({
+      settings: { '.type': 'settings' },
+      Main: { '.type': 'section', enabled: '1' },
+    });
+  }
+
+  it('renders the shell when every core-facing capability method fails', async () => {
+    const uciMock = createUciMock();
+    const formMock = createLuciLikeForm(uciMock);
+    let shellMounted = false;
+
+    const { EntryPoint } = loadEntryPoint(
+      uciMock,
+      formMock,
+      {},
+      {
+        TachyonShellMethods: {
+          getUiCapabilities: () => Promise.reject(new Error('core is down')),
+          getUiState: () => Promise.reject(new Error('core is down')),
+          getServerCapabilities: () =>
+            Promise.reject(new Error('core is down')),
+          checkInboundsConfig: () => Promise.reject(new Error('core is down')),
+        },
+        mountTachyonAppShell: () => {
+          shellMounted = true;
+        },
+        coreService: () => {},
+      },
+    );
+
+    await expect(EntryPoint.render()).resolves.toBeTruthy();
+    expect(shellMounted).toBe(true);
+  });
+
+  it('keeps the form rendered when shell decoration throws', async () => {
+    const uciMock = createUciMock();
+    const formMock = createLuciLikeForm(uciMock);
+
+    const { EntryPoint } = loadEntryPoint(
+      uciMock,
+      formMock,
+      {},
+      {
+        mountTachyonAppShell: () => {
+          throw new Error('shell setup failed');
+        },
+        mountTachyonStudioDeck: () => {
+          throw new Error('deck setup failed');
+        },
+        coreService: () => {},
+      },
+    );
+
+    await expect(EntryPoint.render()).resolves.toBeTruthy();
+  });
+
+  it('keeps the form rendered when the background core service throws', async () => {
+    const uciMock = createUciMock();
+    const formMock = createLuciLikeForm(uciMock);
+
+    const { EntryPoint } = loadEntryPoint(
+      uciMock,
+      formMock,
+      {},
+      {
+        coreService: () => {
+          throw new Error('log watcher init failed');
+        },
+      },
+    );
+
+    await expect(EntryPoint.render()).resolves.toBeTruthy();
+  });
+});

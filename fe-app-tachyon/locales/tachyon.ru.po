@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 01:28+0300\n"
-"PO-Revision-Date: 2026-11-29 01:28+0300\n"
+"POT-Creation-Date: 2026-12-01 07:36+0300\n"
+"PO-Revision-Date: 2026-12-01 07:36+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -982,6 +982,9 @@ msgstr "Применить рекомендованный DNS"
 
 msgid "Apply Strategy To"
 msgstr "Применить стратегию к"
+
+msgid "Apply failed"
+msgstr "Ошибка применения"
 
 msgid "Apply rules of this section only to selected protocols."
 msgstr "Применять правила этой секции только к выбранным протоколам."
@@ -2320,6 +2323,9 @@ msgstr "Конфигурация должна содержать секцию [I
 
 msgid "Configuration rolled back and applied"
 msgstr "Настройки откачены и применены"
+
+msgid "Configuration rolled back on disk, but service reload failed"
+msgstr "Конфиг откачен на диске, но перезапуск сервиса не удался"
 
 msgid "Configure"
 msgstr "Изменить"
@@ -4199,6 +4205,9 @@ msgstr "Не удалось применить конфигурацию"
 msgid "Failed to apply fix"
 msgstr "Не удалось применить исправление"
 
+msgid "Failed to apply section appearance"
+msgstr "Не удалось применить оформление секции"
+
 msgid "Failed to apply strategy"
 msgstr "Не удалось применить стратегию"
 
@@ -4210,6 +4219,9 @@ msgstr "Не удалось автоматически применить стр
 
 msgid "Failed to change language"
 msgstr "Не удалось сменить язык"
+
+msgid "Failed to clear flight recorder"
+msgstr "Не удалось очистить бортовой самописец"
 
 msgid "Failed to clear fuzzer history"
 msgstr "Не удалось очистить историю фаззера"
@@ -4340,6 +4352,9 @@ msgstr "Не удалось прочитать лог операции"
 msgid "Failed to receive response from AI service."
 msgstr "Не удалось получить ответ от ИИ-сервиса."
 
+msgid "Failed to reload Tachyon service"
+msgstr ""
+
 msgid "Failed to reorder sections"
 msgstr "Не удалось изменить порядок секций"
 
@@ -4367,6 +4382,9 @@ msgstr "Не удалось запустить диагностику — уст
 msgid "Failed to save changes."
 msgstr "Не удалось сохранить изменения."
 
+msgid "Failed to save configuration"
+msgstr "Не удалось сохранить настройки"
+
 msgid "Failed to save configuration changes."
 msgstr "Не удалось сохранить изменения конфигурации."
 
@@ -4378,6 +4396,9 @@ msgstr "Не удалось сохранить паттерны фаззера"
 
 msgid "Failed to save patterns"
 msgstr "Не удалось сохранить паттерны"
+
+msgid "Failed to save section appearance"
+msgstr "Не удалось сохранить оформление секции"
 
 msgid "Failed to save settings"
 msgstr "Ошибка сохранения настроек"
@@ -6608,6 +6629,9 @@ msgstr "Местоположение"
 msgid "Log Level"
 msgstr "Уровень логирования"
 
+msgid "Logs are unavailable"
+msgstr ""
+
 msgid "Logs, Config & Reports"
 msgstr "Логи, конфигурация и отчёты"
 
@@ -7237,6 +7261,9 @@ msgstr "Проблем не обнаружено. Система работае�
 
 msgid "No issues found"
 msgstr "Проблем не обнаружено"
+
+msgid "No log entries yet"
+msgstr ""
 
 msgid "No matchers set"
 msgstr "Критерии не заданы"
@@ -10175,6 +10202,9 @@ msgstr "Настройки сброшены к значениям по умол�
 msgid "Settings saved and applied"
 msgstr "Настройки сохранены и применены"
 
+msgid "Settings saved, but service reload failed"
+msgstr "Настройки сохранены, но перезапуск сервиса не удался"
+
 msgid "Setup Wizard"
 msgstr "Быстрый мастер настройки"
 
@@ -12296,9 +12326,6 @@ msgstr "Видеостриминг и сервисы Google"
 msgid "View logs"
 msgstr "Посмотреть логи"
 
-msgid "View logs failed"
-msgstr "Не удалось открыть логи"
-
 msgid "View:"
 msgstr "Вид:"
 
@@ -13177,6 +13204,9 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "View logs failed"
+msgstr "Не удалось открыть логи"
 
 msgid "Included in Group (all sources)"
 msgstr "Доступен в группе (все источники)"

@@ -1024,36 +1024,37 @@ async function handleRunDoctor(fixParam: boolean | unknown = false) {
 async function handleViewLogs() {
   setDiagnosticActionLoading('viewLogs', true);
 
-  try {
-    const viewLogs = await TachyonShellMethods.checkLogs();
-
-    if (viewLogs.success) {
-      const getLatestLogs = async () => {
-        const latestLogs = await TachyonShellMethods.checkLogs();
-
-        if (!latestLogs.success) {
-          throw latestLogs;
-        }
-
-        return (latestLogs.data as string) ?? '';
-      };
-
-      ui.showModal(
-        _('View logs'),
-        renderModal(viewLogs.data as string, 'view_logs', {
-          getText: getLatestLogs,
-          refreshMs: 2000,
-          initialAutoRefresh: true,
-          showAutoRefreshToggle: true,
-          startAtEnd: true,
-        }),
-      );
-    } else {
-      notifyActionFailure('handleViewLogs', viewLogs, _('View logs failed'));
+  const unavailableText = _('Logs are unavailable');
+  const readLogs = async () => {
+    try {
+      const response = await TachyonShellMethods.checkLogs();
+      return response.success ? String(response.data ?? '') : unavailableText;
+    } catch (error) {
+      logger.error('[DIAGNOSTIC]', 'checkLogs failed', error);
+      return unavailableText;
     }
+  };
+
+  let initialText = '';
+  try {
+    initialText = await readLogs();
   } finally {
     setDiagnosticActionLoading('viewLogs', false);
   }
+
+  // The log source is independent from tachyon-core, so the modal always
+  // opens: an empty or failed read is shown as text instead of silently
+  // doing nothing.
+  ui.showModal(
+    _('View logs'),
+    renderModal(initialText || _('No log entries yet'), 'view_logs', {
+      getText: readLogs,
+      refreshMs: 2000,
+      initialAutoRefresh: true,
+      showAutoRefreshToggle: true,
+      startAtEnd: true,
+    }),
+  );
 }
 
 async function handleRunAiDoctor() {
@@ -2405,14 +2406,18 @@ export async function initController(): Promise<void> {
 
   diagnosticControllerInitialized = true;
 
-  onMount('diagnostic-status').then(() => {
-    logger.debug('[DIAGNOSTIC]', 'initController', 'onMount');
-    registerLifecycleListeners();
-    if (
-      store.get().tabService.current === 'diagnostic' ||
-      isActiveLuciTab('diagnostic')
-    ) {
-      onPageMount();
-    }
-  });
+  onMount('diagnostic-status')
+    .then(() => {
+      logger.debug('[DIAGNOSTIC]', 'initController', 'onMount');
+      registerLifecycleListeners();
+      if (
+        store.get().tabService.current === 'diagnostic' ||
+        isActiveLuciTab('diagnostic')
+      ) {
+        return onPageMount();
+      }
+    })
+    .catch((error) => {
+      logger.error('[DIAGNOSTIC]', 'initController failed', error);
+    });
 }
