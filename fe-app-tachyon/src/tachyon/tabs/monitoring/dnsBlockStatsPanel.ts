@@ -304,10 +304,7 @@ function renderTopDomainsTable(
       { class: 'tachyon_monitoring-page__dns-subtitle' },
       domains.length > sliced.length
         ? `${tr('Топ заблокированных доменов / IP', 'Top blocked domains / IPs')} (${sliced.length} ${tr('из', 'of')} ${domains.length})`
-        : tr(
-            'Топ заблокированных доменов / IP',
-            'Top blocked domains / IPs',
-          ),
+        : tr('Топ заблокированных доменов / IP', 'Top blocked domains / IPs'),
     ),
     E('div', { class: 'tachyon_monitoring-page__table-wrap' }, [
       E('table', { class: 'tachyon_monitoring-page__table' }, [
@@ -628,6 +625,18 @@ export function createDnsBlockStatsController(
   let timer: ReturnType<typeof setInterval> | null = null;
   let mounted = false;
   let reqSeq = 0;
+  let lastRenderSignature = '';
+
+  function isPanelHidden(): boolean {
+    if (controllerOptions.isPanelActive && !controllerOptions.isPanelActive()) {
+      return true;
+    }
+    if (typeof document === 'undefined') return false;
+    const panel = document.getElementById('monitoring-dns-block-stats');
+    return Boolean(
+      panel?.classList?.contains('tachyon_monitoring-page__dns-panel--hidden'),
+    );
+  }
 
   function syncPeriodTabs() {
     for (const p of DNS_BLOCK_PERIODS) {
@@ -655,7 +664,10 @@ export function createDnsBlockStatsController(
   }
 
   function hasActiveSelectionInPanel(body: HTMLElement): boolean {
-    if (typeof window === 'undefined' || typeof window.getSelection !== 'function') {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.getSelection !== 'function'
+    ) {
       return false;
     }
     const sel = window.getSelection();
@@ -671,6 +683,16 @@ export function createDnsBlockStatsController(
     syncClientChip();
     const body = document.getElementById('monitoring-dns-block-stats-body');
     if (!body || hasActiveSelectionInPanel(body)) return;
+    const signature = [
+      loading ? '1' : '0',
+      searchQuery,
+      selectedClientIp,
+      JSON.stringify(data),
+    ].join('|');
+    if (signature === lastRenderSignature) {
+      return;
+    }
+    lastRenderSignature = signature;
     body.replaceChildren(
       renderDnsBlockStatsBody(data, loading, {
         searchQuery,
@@ -684,7 +706,10 @@ export function createDnsBlockStatsController(
   }
 
   async function refresh() {
-    if (!document.getElementById('monitoring-dns-block-stats-body')) {
+    if (
+      !document.getElementById('monitoring-dns-block-stats-body') ||
+      isPanelHidden()
+    ) {
       return;
     }
     const seq = ++reqSeq;
@@ -768,16 +793,15 @@ export function createDnsBlockStatsController(
   function mount() {
     unmount();
     mounted = true;
+    lastRenderSignature = '';
     syncPeriodTabs();
     bindEvents();
-    if (!controllerOptions.isPanelActive || controllerOptions.isPanelActive()) {
-      void refresh();
-    }
+    void refresh();
     timer = setInterval(() => {
       if (
         mounted &&
         !(typeof document !== 'undefined' && document.hidden) &&
-        (!controllerOptions.isPanelActive || controllerOptions.isPanelActive())
+        !isPanelHidden()
       ) {
         void refresh();
       }

@@ -4,6 +4,7 @@ import {
   shouldPreserveCompletedCheckResultOnNextMount,
   shouldExposeCheckResults,
   shouldRefreshComponentStateBeforeRender,
+  shouldRefreshRuntimeStateAfterMount,
   shouldResetCheckResultsOnMount,
 } from '../checkResultLifecycle';
 
@@ -75,6 +76,38 @@ describe('updates check result lifecycle', () => {
         },
       }),
     ).toBe(true);
+  });
+
+  it('does not schedule a second forced refresh after awaiting the first one', () => {
+    expect(
+      shouldRefreshRuntimeStateAfterMount({
+        hasRuntimeSnapshot: true,
+        refreshInFlight: true,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldRefreshRuntimeStateAfterMount({
+        hasRuntimeSnapshot: false,
+        refreshInFlight: true,
+      }),
+    ).toBe(false);
+
+    // A cached snapshot with no refresh in flight still needs one background
+    // refresh to pick up state that changed while the tab was hidden.
+    expect(
+      shouldRefreshRuntimeStateAfterMount({
+        hasRuntimeSnapshot: true,
+        refreshInFlight: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldRefreshRuntimeStateAfterMount({
+        hasRuntimeSnapshot: false,
+        refreshInFlight: false,
+      }),
+    ).toBe(false);
   });
 
   it('exposes check results immediately on remount once cache state is resolved', () => {

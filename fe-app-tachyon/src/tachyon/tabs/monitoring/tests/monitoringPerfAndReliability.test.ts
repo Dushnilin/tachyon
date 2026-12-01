@@ -136,7 +136,10 @@ describe('Monitoring Performance & Reliability fixes', () => {
     expect(conntrack?.[0]?.metadata?.sourceIP).toBe('192.168.1.25');
     expect(conntrack?.[0]?.metadata?.destinationIP).toBe('8.8.8.8');
     expect(
-      extractConntrackFromCoreConnections({ clash: { connections: [] }, conntrack: [] }),
+      extractConntrackFromCoreConnections({
+        clash: { connections: [] },
+        conntrack: [],
+      }),
     ).toEqual([]);
 
     expect(
@@ -199,9 +202,7 @@ describe('Monitoring Performance & Reliability fixes', () => {
       };
       node.className = typeof attrs?.class === 'string' ? attrs.class : '';
       node.onclick =
-        typeof attrs?.click === 'function'
-          ? (attrs.click as () => void)
-          : null;
+        typeof attrs?.click === 'function' ? (attrs.click as () => void) : null;
       const list = Array.isArray(children)
         ? children
         : children !== undefined && children !== null
@@ -227,7 +228,8 @@ describe('Monitoring Performance & Reliability fixes', () => {
           dataSource: 'core',
           metadata: {
             network: idx % 2 === 0 ? 'tcp' : 'udp',
-            sourceIP: idx === 9500 ? '192.168.1.99' : `192.168.1.${(idx % 50) + 1}`,
+            sourceIP:
+              idx === 9500 ? '192.168.1.99' : `192.168.1.${(idx % 50) + 1}`,
             sourcePort: String(40000 + (idx % 2000)),
             destinationIP: '93.184.216.34',
             destinationPort: '443',
@@ -290,7 +292,13 @@ describe('Monitoring Performance & Reliability fixes', () => {
       onCollapse: () => {
         limit = 250;
       },
-    }) as unknown as { children: Array<{ className: string; textContent: string; onclick: (() => void) | null }> } | null;
+    }) as unknown as {
+      children: Array<{
+        className: string;
+        textContent: string;
+        onclick: (() => void) | null;
+      }>;
+    } | null;
     expect(bar250).not.toBeNull();
     const btns = bar250!.children.filter((c) => c.onclick);
     expect(btns.map((b) => b.textContent)).toEqual(['+250', 'Show all']);
@@ -313,11 +321,17 @@ describe('Monitoring Performance & Reliability fixes', () => {
       onCollapse: () => {
         limit = 250;
       },
-    }) as unknown as { children: Array<{ className: string; textContent: string; onclick: (() => void) | null }> } | null;
+    }) as unknown as {
+      children: Array<{
+        className: string;
+        textContent: string;
+        onclick: (() => void) | null;
+      }>;
+    } | null;
     expect(barExpanded).not.toBeNull();
-    expect(barExpanded!.children.some((c) => c.textContent.includes('1010'))).toBe(
-      true,
-    );
+    expect(
+      barExpanded!.children.some((c) => c.textContent.includes('1010')),
+    ).toBe(true);
     barExpanded!.children.find((c) => c.onclick)?.onclick?.();
     expect(limit).toBe(250);
 
@@ -330,7 +344,9 @@ describe('Monitoring Performance & Reliability fixes', () => {
       onShowMore: () => {},
       onShowAll: () => {},
       onCollapse: () => {},
-    }) as unknown as { children: Array<{ className: string; textContent: string }> } | null;
+    }) as unknown as {
+      children: Array<{ className: string; textContent: string }>;
+    } | null;
     expect(truncatedBar).not.toBeNull();
     expect(
       truncatedBar!.children.some((c) =>

@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 01:28+0300\n"
-"PO-Revision-Date: 2026-11-29 01:28+0300\n"
+"POT-Creation-Date: 2026-12-01 07:35+0300\n"
+"PO-Revision-Date: 2026-12-01 07:35+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -2189,6 +2189,9 @@ msgstr "Аккаунт / ID устройства Cloudflare"
 msgid "Code type"
 msgstr "Тип кода"
 
+msgid "Collapse"
+msgstr "Свернуть"
+
 msgid "Collapse menu to icons"
 msgstr "Свернуть меню в значки"
 
@@ -4210,6 +4213,12 @@ msgstr "Не удалось автоматически применить стр
 
 msgid "Failed to change language"
 msgstr "Не удалось сменить язык"
+
+msgid "Failed to clear DNS block stats"
+msgstr "Не удалось очистить статистику DNS-блокировок"
+
+msgid "Failed to clear DNS stats"
+msgstr "Не удалось очистить статистику DNS"
 
 msgid "Failed to clear fuzzer history"
 msgstr "Не удалось очистить историю фаззера"
@@ -6608,6 +6617,9 @@ msgstr "Местоположение"
 msgid "Log Level"
 msgstr "Уровень логирования"
 
+msgid "Logs are unavailable"
+msgstr ""
+
 msgid "Logs, Config & Reports"
 msgstr "Логи, конфигурация и отчёты"
 
@@ -7237,6 +7249,9 @@ msgstr "Проблем не обнаружено. Система работае�
 
 msgid "No issues found"
 msgstr "Проблем не обнаружено"
+
+msgid "No log entries yet"
+msgstr ""
 
 msgid "No matchers set"
 msgstr "Критерии не заданы"
@@ -10220,6 +10235,9 @@ msgstr "Показать Tachyon Core конфигурацию"
 msgid "Show Tachyon Core config failed"
 msgstr "Не удалось показать конфигурацию Tachyon Core"
 
+msgid "Show all"
+msgstr "Показать все"
+
 msgid "Show hidden"
 msgstr "Показать скрытые"
 
@@ -10273,6 +10291,9 @@ msgstr "Показывать метаданные подписки для это
 
 msgid "Show widget on dashboard"
 msgstr "Показать виджет на дашборде"
+
+msgid "Showing"
+msgstr "Показано"
 
 msgid "Showing a cached proxy snapshot. The current state may differ."
 msgstr "Показан сохранённый снимок узлов. Текущее состояние может отличаться."
@@ -11483,11 +11504,11 @@ msgstr "Допуск"
 msgid "Tolerance (ms)"
 msgstr "Допуск задержки (мс)"
 
-msgid "Top Blocked Domains & IPs"
-msgstr "Топ заблокированных доменов и IP"
-
 msgid "Top bar"
 msgstr "Верхнее"
+
+msgid "Top blocked domains / IPs"
+msgstr "Топ заблокированных доменов / IP"
 
 msgid "Top domain / IP"
 msgstr "Частый домен / IP"
@@ -11692,6 +11713,9 @@ msgstr "Двухбуквенный ISO-код страны (например: RU
 
 msgid "Type"
 msgstr "Тип"
+
+msgid "UBUS response is capped at 56 KiB — showing a partial snapshot."
+msgstr "Ответ UBUS ограничен 56 КБ — показана часть активных соединений."
 
 msgid "UDP"
 msgstr "UDP"
@@ -12296,9 +12320,6 @@ msgstr "Видеостриминг и сервисы Google"
 msgid "View logs"
 msgstr "Посмотреть логи"
 
-msgid "View logs failed"
-msgstr "Не удалось открыть логи"
-
 msgid "View:"
 msgstr "Вид:"
 
@@ -12842,6 +12863,9 @@ msgstr "none (только UDP desync, TCP без изменений)"
 msgid "not detected"
 msgstr "не обнаружен"
 
+msgid "of"
+msgstr "из"
+
 msgid "off"
 msgstr "выкл"
 
@@ -13177,6 +13201,12 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Top Blocked Domains & IPs"
+msgstr "Топ заблокированных доменов и IP"
+
+msgid "View logs failed"
+msgstr "Не удалось открыть логи"
 
 msgid "Included in Group (all sources)"
 msgstr "Доступен в группе (все источники)"
@@ -14095,9 +14125,6 @@ msgstr "Скрыть карточки"
 
 msgid "Show cards"
 msgstr "Показать карточки"
-
-msgid "of"
-msgstr "из"
 
 msgid "Collapse healthy"
 msgstr "Свернуть исправные"

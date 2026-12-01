@@ -764,6 +764,27 @@ where
     }
 }
 
+fn l5_binary_rollback_outcome(
+    start_res: &anyhow::Result<()>,
+) -> (Option<&'static str>, Option<&'static str>) {
+    if start_res.is_ok() {
+        (
+            Some("L5_binary_rollback"),
+            Some("recovered_binary_rollback"),
+        )
+    } else {
+        (None, None)
+    }
+}
+
+fn l4_dns_rollback_action(res: &anyhow::Result<bool>) -> Option<&'static str> {
+    if matches!(res, Ok(true)) {
+        Some("L4_dns_lkg_rollback")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn watchdog_dns_probe_target_for(
     platform: crate::platform::PlatformKind,
     settings: &crate::store::GlobalSettings,
@@ -1175,9 +1196,17 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
                 })
                 .await;
                 if matches!(res, Ok(Ok(_))) {
-                    let _ = boxed_core_start(core).await;
-                    action_taken = Some("L5_binary_rollback");
-                    wd_state_label = "recovered_binary_rollback".to_string();
+                    let start_res = boxed_core_start(core).await;
+                    if let (Some(act), Some(lbl)) = l5_binary_rollback_outcome(&start_res) {
+                        action_taken = Some(act);
+                        wd_state_label = lbl.to_string();
+                    } else if let Err(err) = start_res {
+                        core.state.live.write().await.push_event(
+                            "warn",
+                            "watchdog",
+                            &format!("L5 binary rollback core start failed: {err}"),
+                        );
+                    }
                 }
             }
         } else if (lkg_observing
@@ -1337,15 +1366,15 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
                         .lock()
                         .await
                         .cooldown_ready("l4_dns_lkg_rollback", now, 60);
-                if allow
-                    && boxed_rollback_lkg(
+                if allow {
+                    let rb_res = boxed_rollback_lkg(
                         core,
                         "Автооткат watchdog: сбой DNS после изменения конфига",
                     )
-                    .await
-                    .is_ok()
-                {
-                    action_taken = Some("L4_dns_lkg_rollback");
+                    .await;
+                    if let Some(act) = l4_dns_rollback_action(&rb_res) {
+                        action_taken = Some(act);
+                    }
                 }
             } else {
                 let allow =
@@ -2057,5 +2086,29 @@ mod tests {
         );
         assert_eq!(wd.cached_digest_if_valid(7, true), None);
         assert_eq!(wd.cached_digest_if_valid(8, false), None);
+    }
+
+    #[test]
+    fn test_bug006_l5_and_l4_dns_rollback_require_success() {
+        assert_eq!(
+            l5_binary_rollback_outcome(&Err(anyhow::anyhow!("exec failed"))),
+            (None, None)
+        );
+        assert_eq!(
+            l5_binary_rollback_outcome(&Ok(())),
+            (
+                Some("L5_binary_rollback"),
+                Some("recovered_binary_rollback")
+            )
+        );
+        assert_eq!(l4_dns_rollback_action(&Ok(false)), None);
+        assert_eq!(
+            l4_dns_rollback_action(&Err(anyhow::anyhow!("io err"))),
+            None
+        );
+        assert_eq!(
+            l4_dns_rollback_action(&Ok(true)),
+            Some("L4_dns_lkg_rollback")
+        );
     }
 }

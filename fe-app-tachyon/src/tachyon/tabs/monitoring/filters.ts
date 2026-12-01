@@ -770,11 +770,33 @@ export function getRoute(connection: MonitoredConnection): string {
       return fallbackDisplay;
     }
   }
-  const routeTag = [...chains].reverse().find(getRouteDisplayNameByTag);
+  const routeTag = [...chains]
+    .reverse()
+    .find((tag) => Boolean(getRouteDisplayNameByTag(tag)));
+  const rawChainTag = [...chains]
+    .map((tag) => normalizeString(tag))
+    .reverse()
+    .find((clean) => {
+      if (!clean) return false;
+      const lower = clean.toLowerCase();
+      return (
+        !GENERIC_ROUTE_TAGS.has(lower) &&
+        !lower.endsWith('-in') &&
+        !getServerDisplayNameByInboundTag(clean)
+      );
+    });
+  const cleanFallback =
+    fallbackRouteTag &&
+    !GENERIC_ROUTE_TAGS.has(fallbackRouteTag.toLowerCase()) &&
+    !fallbackRouteTag.toLowerCase().endsWith('-in')
+      ? normalizeString(fallbackRouteTag)
+      : '';
   const route =
     getRouteDisplayNameByTag(routeTag || '') ||
     getRouteDisplayNameByTag(fallbackRouteTag) ||
     normalizeString(routeTag) ||
+    cleanFallback ||
+    rawChainTag ||
     normalizeString(fallbackRouteTag);
 
   return route || '-';
