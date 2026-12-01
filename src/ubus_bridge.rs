@@ -5678,6 +5678,16 @@ fn build_outbound_metadata_and_links(
     section: &str,
     include_links: bool,
 ) -> (Value, Map<String, Value>, Map<String, Value>) {
+    let prepared = crate::config_gen::PreparedSources::build(store);
+    build_outbound_metadata_and_links_with_prepared(store, section, include_links, &prepared)
+}
+
+fn build_outbound_metadata_and_links_with_prepared(
+    store: &crate::store::RouterStoreData,
+    section: &str,
+    include_links: bool,
+    prepared: &crate::config_gen::PreparedSources,
+) -> (Value, Map<String, Value>, Map<String, Value>) {
     let mut names = Map::new();
     let mut countries = Map::new();
     let mut transports = Map::new();
@@ -5692,7 +5702,7 @@ fn build_outbound_metadata_and_links(
     let mut internal_hidden = Map::new();
     let mut links = Map::new();
 
-    let all_built = crate::config_gen::build_all_source_outbounds(store);
+    let all_built = &prepared.all_built;
     let mut sub_idx_by_sec: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
     let allowed_tags = if !section.is_empty() && section != "all" && section != "_sources" {
@@ -5700,7 +5710,11 @@ fn build_outbound_metadata_and_links(
             .sections
             .iter()
             .find(|s| s.id == section)
-            .and_then(|sec| crate::config_gen::resolve_section_allowed_member_tags(store, sec))
+            .and_then(|sec| {
+                crate::config_gen::resolve_section_allowed_member_tags_with_prepared(
+                    store, sec, prepared,
+                )
+            })
     } else {
         None
     };
@@ -5993,6 +6007,14 @@ fn read_pure_rust_subscription_metadata(
     store: &crate::store::RouterStoreData,
     section: &str,
 ) -> Value {
+    read_pure_rust_subscription_metadata_with_prepared(store, section, None)
+}
+
+fn read_pure_rust_subscription_metadata_with_prepared(
+    store: &crate::store::RouterStoreData,
+    section: &str,
+    prepared: Option<&crate::config_gen::PreparedSources>,
+) -> Value {
     if section.contains("..") || section.contains('/') {
         return json!([]);
     }
@@ -6034,7 +6056,15 @@ fn read_pure_rust_subscription_metadata(
             obj.insert("url".into(), json!(u));
         }
         obj.insert("urls".into(), json!(src.subscription_urls));
-        let built = crate::config_gen::build_source_outbounds(src);
+        let owned_built;
+        let built = if let Some(prep) = prepared
+            && let Some(cached) = prep.all_built.get(&src.id)
+        {
+            cached.as_slice()
+        } else {
+            owned_built = crate::config_gen::build_source_outbounds(src);
+            owned_built.as_slice()
+        };
         let visible_count = built.iter().filter(|(_, _, vis)| *vis).count();
         let effective_node_count =
             if !src.enabled && built.is_empty() && !src.cached_nodes.is_empty() {
@@ -6105,7 +6135,9 @@ fn read_pure_rust_subscription_metadata(
 pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
     let cache_dir = crate::store::runtime_state_dir().join("section-cache");
     let _ = std::fs::create_dir_all(&cache_dir);
-    let mut balancer_caches = crate::config_gen::build_all_section_balancer_caches(store);
+    let prepared = crate::config_gen::PreparedSources::build(store);
+    let mut balancer_caches =
+        crate::config_gen::build_all_section_balancer_caches_with_prepared(store, &prepared);
 
     let mut active_files = std::collections::HashSet::new();
     for sec in &store.sections {
@@ -6115,8 +6147,9 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
         let fname = format!("{}.json", sec.id);
         active_files.insert(fname.clone());
         let (outbound_meta, links, hidden) =
-            build_outbound_metadata_and_links(store, &sec.id, true);
-        let sub_meta = read_pure_rust_subscription_metadata(store, &sec.id);
+            build_outbound_metadata_and_links_with_prepared(store, &sec.id, true, &prepared);
+        let sub_meta =
+            read_pure_rust_subscription_metadata_with_prepared(store, &sec.id, Some(&prepared));
         let (urltest_groups, priority_groups) = balancer_caches
             .remove(&sec.id)
             .unwrap_or_else(|| (json!({}), json!({})));
@@ -6135,8 +6168,9 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
     // Aggregate all sources (including unassigned subscriptions/nodes) in `_sources.json`
     active_files.insert("_sources.json".to_string());
     let (all_outbound_meta, all_links, all_hidden) =
-        build_outbound_metadata_and_links(store, "_sources", true);
-    let all_sub_meta = read_pure_rust_subscription_metadata(store, "_sources");
+        build_outbound_metadata_and_links_with_prepared(store, "_sources", true, &prepared);
+    let all_sub_meta =
+        read_pure_rust_subscription_metadata_with_prepared(store, "_sources", Some(&prepared));
     let sources_payload = json!({
         "section": "_sources",
         "outboundMetadata": all_outbound_meta,
@@ -6161,7 +6195,7 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
     }
 
     // Materialize tmpfs Pool_<sid>-subscription-1.* files for UI views without touching flash
-    let all_built = crate::config_gen::build_all_source_outbounds(store);
+    let all_built = &prepared.all_built;
     let sub_dir = virtual_sub_cache_dir();
     let _ = std::fs::create_dir_all(&sub_dir);
     let mut active_pool_files = std::collections::HashSet::new();
@@ -21070,5 +21104,61 @@ tls=TLSv1.3
             rf.await.unwrap();
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_sync_section_cache_with_prepared_matches_individual_builders() {
+        let store = crate::store::RouterStoreData {
+            outbound_sources: vec![crate::store::OutboundSource {
+                id: "sub_prep".to_string(),
+                enabled: true,
+                name: "Prep Sub".to_string(),
+                source_type: "subscription".to_string(),
+                subscription_urls: vec!["https://example.invalid/prep.txt".to_string()],
+                cached_nodes: vec![crate::store::ParsedProxyNode {
+                    tag: "DE-Sub1".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "203.0.113.50".to_string(),
+                    server_port: 443,
+                    country: "DE".to_string(),
+                    raw_uri: "vless://11111111-2222-4333-8444-555555555555@203.0.113.50:443?encryption=none#DE-Sub1".to_string(),
+                    outbound_json: json!({"type":"vless","tag":"DE-Sub1","server":"203.0.113.50","server_port":443,"uuid":"11111111-2222-4333-8444-555555555555"}),
+                }],
+                ..Default::default()
+            }],
+            balancers: vec![crate::store::BalancerConfig {
+                id: "bal_p".to_string(),
+                enabled: true,
+                name: "BalP".to_string(),
+                balancer_type: "urltest".to_string(),
+                mode: "least_test".to_string(),
+                ..Default::default()
+            }],
+            sections: vec![crate::store::RoutingSection {
+                id: "MainPrep".to_string(),
+                enabled: true,
+                label: "MainPrep".to_string(),
+                connection_type: "proxy".to_string(),
+                action: "proxy".to_string(),
+                outbound_source_refs: vec!["sub_prep".to_string()],
+                balancer_refs: vec!["bal_p".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let prepared = crate::config_gen::PreparedSources::build(&store);
+        assert_eq!(
+            build_outbound_metadata_and_links(&store, "MainPrep", true),
+            build_outbound_metadata_and_links_with_prepared(&store, "MainPrep", true, &prepared)
+        );
+        assert_eq!(
+            build_outbound_metadata_and_links(&store, "_sources", true),
+            build_outbound_metadata_and_links_with_prepared(&store, "_sources", true, &prepared)
+        );
+        assert_eq!(
+            read_pure_rust_subscription_metadata(&store, "MainPrep"),
+            read_pure_rust_subscription_metadata_with_prepared(&store, "MainPrep", Some(&prepared))
+        );
     }
 }

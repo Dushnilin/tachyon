@@ -13797,29 +13797,167 @@ pub(crate) fn is_usable_external_sub_host(raw: &str) -> bool {
     true
 }
 
-pub fn resolve_outbound_group_member_tags(store: &RouterStoreData) -> HashMap<String, Vec<String>> {
-    let mut all_built = build_all_source_outbounds(store);
-    let mut source_tag_map: HashMap<String, Vec<String>> = HashMap::new();
-    let mut outbounds: Vec<Value> = Vec::new();
-    for src in &store.outbound_sources {
-        let pairs = all_built.remove(&src.id).unwrap_or_default();
-        let mut tags = Vec::new();
-        for (tag, obj, visible) in pairs {
-            if visible {
-                tags.push(tag.clone());
-                outbounds.push(obj);
-            }
-        }
-        source_tag_map.insert(src.id.clone(), tags);
-    }
-    build_outbound_group_map_with_outbounds(
-        &store.outbound_groups,
-        &store.outbound_sources,
-        &source_tag_map,
-        &outbounds,
-    )
+/// Precomputed per-call snapshot of expanded source outbounds and raw selector/group tag maps.
+///
+/// Built once per planning or cache-sync pass (`PreparedSources::build`) so callers avoid
+/// repeatedly rebuilding `build_all_source_outbounds` across sections, filters, and balancers.
+pub(crate) struct PreparedSources {
+    pub(crate) all_built: HashMap<String, Vec<(String, Value, bool)>>,
+    pub(crate) raw_source_tag_map: HashMap<String, Vec<String>>,
+    pub(crate) raw_group_tag_map: HashMap<String, Vec<String>>,
 }
 
+impl PreparedSources {
+    pub(crate) fn build(store: &RouterStoreData) -> Self {
+        let all_built = build_all_source_outbounds(store);
+        let mut raw_source_tag_map: HashMap<String, Vec<String>> =
+            HashMap::with_capacity(store.outbound_sources.len());
+        let mut raw_outbounds: Vec<&Value> = Vec::new();
+        let mut seen_source_ids: HashSet<&str> =
+            HashSet::with_capacity(store.outbound_sources.len());
+        for src in &store.outbound_sources {
+            if !seen_source_ids.insert(src.id.as_str()) {
+                continue;
+            }
+            let pairs = all_built.get(&src.id).map(Vec::as_slice).unwrap_or(&[]);
+            let mut tags = Vec::new();
+            for (tag, obj, visible) in pairs {
+                if *visible {
+                    tags.push(tag.clone());
+                    raw_outbounds.push(obj);
+                }
+            }
+            raw_source_tag_map.insert(src.id.clone(), tags);
+        }
+        let raw_group_tag_map = build_outbound_group_map_with_outbounds(
+            &store.outbound_groups,
+            &store.outbound_sources,
+            &raw_source_tag_map,
+            &raw_outbounds,
+        );
+        Self {
+            all_built,
+            raw_source_tag_map,
+            raw_group_tag_map,
+        }
+    }
+
+    pub(crate) fn visible_outbound_refs(&self, store: &RouterStoreData) -> Vec<&Value> {
+        let mut out: Vec<&Value> = Vec::new();
+        let mut seen_source_ids: HashSet<&str> =
+            HashSet::with_capacity(store.outbound_sources.len());
+        for src in &store.outbound_sources {
+            if !seen_source_ids.insert(src.id.as_str()) {
+                continue;
+            }
+            if let Some(pairs) = self.all_built.get(&src.id) {
+                for (_, obj, visible) in pairs {
+                    if *visible {
+                        out.push(obj);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+pub(crate) fn collect_section_direct_candidate_tags(
+    sec: &RoutingSection,
+    source_tag_map: &HashMap<String, Vec<String>>,
+    group_tag_map: &HashMap<String, Vec<String>>,
+    out: &mut Vec<String>,
+) {
+    let mut push_list = |tags: Option<&Vec<String>>| {
+        if let Some(tags) = tags {
+            for t in tags {
+                if !out.contains(t) {
+                    out.push(t.clone());
+                }
+            }
+        }
+    };
+    for sref in &sec.outbound_source_refs {
+        push_list(source_tag_map.get(sref));
+    }
+    if !sec.outbound_group_ref.is_empty() {
+        push_list(group_tag_map.get(&sec.outbound_group_ref));
+    }
+    for gref in &sec.outbound_group_refs {
+        push_list(group_tag_map.get(gref));
+    }
+}
+
+pub fn resolve_outbound_group_member_tags(store: &RouterStoreData) -> HashMap<String, Vec<String>> {
+    PreparedSources::build(store).raw_group_tag_map
+}
+
+pub(crate) fn resolve_section_allowed_member_tags_with_prepared(
+    store: &RouterStoreData,
+    sec: &RoutingSection,
+    prepared: &PreparedSources,
+) -> Option<std::collections::HashSet<String>> {
+    let sec_filter = matches!(
+        sec.section_filter_mode.trim().to_ascii_lowercase().as_str(),
+        "include" | "exclude" | "mixed"
+    );
+    let dash_filter = matches!(
+        sec.dashboard_filter_mode
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "include" | "exclude" | "mixed"
+    );
+    if sec.outbound_group_ref.trim().is_empty()
+        && sec.outbound_group_refs.is_empty()
+        && !sec_filter
+        && !dash_filter
+    {
+        return None;
+    }
+
+    let mut candidate_tags: Vec<String> = Vec::new();
+    collect_section_direct_candidate_tags(
+        sec,
+        &prepared.raw_source_tag_map,
+        &prepared.raw_group_tag_map,
+        &mut candidate_tags,
+    );
+
+    let raw_outbounds = prepared.visible_outbound_refs(store);
+    candidate_tags = filter_section_subscription_keywords(
+        candidate_tags,
+        sec,
+        &store.outbound_sources,
+        &prepared.raw_source_tag_map,
+        &raw_outbounds,
+    );
+    if let Some(sec_spec) = resolve_section_filter_spec(sec) {
+        candidate_tags = apply_server_filter_spec(
+            &candidate_tags,
+            &sec_spec,
+            &store.outbound_sources,
+            &prepared.raw_source_tag_map,
+            &raw_outbounds,
+        );
+    }
+    if let Some(dash_spec) = resolve_section_dashboard_filter_spec(sec) {
+        let narrowed = apply_server_filter_spec(
+            &candidate_tags,
+            &dash_spec,
+            &store.outbound_sources,
+            &prepared.raw_source_tag_map,
+            &raw_outbounds,
+        );
+        if !narrowed.is_empty() {
+            candidate_tags = narrowed;
+        }
+    }
+
+    Some(candidate_tags.into_iter().collect())
+}
+
+#[allow(dead_code)]
 pub fn resolve_section_allowed_member_tags(
     store: &RouterStoreData,
     sec: &RoutingSection,
@@ -13842,87 +13980,8 @@ pub fn resolve_section_allowed_member_tags(
     {
         return None;
     }
-
-    let mut all_built = build_all_source_outbounds(store);
-    let mut source_tag_map: HashMap<String, Vec<String>> = HashMap::new();
-    let mut outbounds: Vec<Value> = Vec::new();
-    for src in &store.outbound_sources {
-        let pairs = all_built.remove(&src.id).unwrap_or_default();
-        let mut tags = Vec::new();
-        for (tag, obj, visible) in pairs {
-            if visible {
-                tags.push(tag.clone());
-                outbounds.push(obj);
-            }
-        }
-        source_tag_map.insert(src.id.clone(), tags);
-    }
-    let group_tag_map = build_outbound_group_map_with_outbounds(
-        &store.outbound_groups,
-        &store.outbound_sources,
-        &source_tag_map,
-        &outbounds,
-    );
-
-    let mut candidate_tags: Vec<String> = Vec::new();
-    for sref in &sec.outbound_source_refs {
-        if let Some(tags) = source_tag_map.get(sref) {
-            for t in tags {
-                if !candidate_tags.contains(t) {
-                    candidate_tags.push(t.clone());
-                }
-            }
-        }
-    }
-    if !sec.outbound_group_ref.is_empty()
-        && let Some(tags) = group_tag_map.get(&sec.outbound_group_ref)
-    {
-        for t in tags {
-            if !candidate_tags.contains(t) {
-                candidate_tags.push(t.clone());
-            }
-        }
-    }
-    for gref in &sec.outbound_group_refs {
-        if let Some(tags) = group_tag_map.get(gref) {
-            for t in tags {
-                if !candidate_tags.contains(t) {
-                    candidate_tags.push(t.clone());
-                }
-            }
-        }
-    }
-
-    candidate_tags = filter_section_subscription_keywords(
-        candidate_tags,
-        sec,
-        &store.outbound_sources,
-        &source_tag_map,
-        &outbounds,
-    );
-    if let Some(sec_spec) = resolve_section_filter_spec(sec) {
-        candidate_tags = apply_server_filter_spec(
-            &candidate_tags,
-            &sec_spec,
-            &store.outbound_sources,
-            &source_tag_map,
-            &outbounds,
-        );
-    }
-    if let Some(dash_spec) = resolve_section_dashboard_filter_spec(sec) {
-        let narrowed = apply_server_filter_spec(
-            &candidate_tags,
-            &dash_spec,
-            &store.outbound_sources,
-            &source_tag_map,
-            &outbounds,
-        );
-        if !narrowed.is_empty() {
-            candidate_tags = narrowed;
-        }
-    }
-
-    Some(candidate_tags.into_iter().collect())
+    let prepared = PreparedSources::build(store);
+    resolve_section_allowed_member_tags_with_prepared(store, sec, &prepared)
 }
 
 pub fn compile_core_config(store: &RouterStoreData) -> anyhow::Result<Value> {
@@ -19508,9 +19567,12 @@ fn port_matches_filter_condition(port: u16, cond: &str) -> bool {
     clean.parse::<u16>().is_ok_and(|exact| exact == port)
 }
 
-fn build_outbound_filter_meta_map(outbounds: &[Value]) -> HashMap<&str, OutboundFilterMeta> {
+fn build_outbound_filter_meta_map<O: std::borrow::Borrow<Value>>(
+    outbounds: &[O],
+) -> HashMap<&str, OutboundFilterMeta> {
     let mut map = HashMap::with_capacity(outbounds.len());
-    for ob in outbounds {
+    for ob_ref in outbounds {
+        let ob = ob_ref.borrow();
         let Some(tag) = ob.get("tag").and_then(Value::as_str) else {
             continue;
         };
@@ -19694,12 +19756,12 @@ fn candidate_matches_criteria(
     eff_base && all_params
 }
 
-fn apply_server_filter_spec(
+fn apply_server_filter_spec<O: std::borrow::Borrow<Value>>(
     tags: &[String],
     spec: &ServerFilterSpec,
     sources: &[OutboundSource],
     source_tag_map: &HashMap<String, Vec<String>>,
-    outbounds: &[Value],
+    outbounds: &[O],
 ) -> Vec<String> {
     let mode = spec.filter_mode.trim().to_ascii_lowercase();
     if matches!(mode.as_str(), "disabled" | "all") || !spec.has_any_rule() {
@@ -19929,7 +19991,7 @@ fn resolve_priority_tier_levels(sec: &RoutingSection, bal: &BalancerConfig) -> V
 }
 
 #[allow(clippy::too_many_arguments)]
-fn resolve_priority_balancer_named_tiers(
+fn resolve_priority_balancer_named_tiers<O: std::borrow::Borrow<Value>>(
     levels: &[String],
     bal_candidates: &[String],
     bal_spec: Option<&ServerFilterSpec>,
@@ -19937,7 +19999,7 @@ fn resolve_priority_balancer_named_tiers(
     group_tag_map: &HashMap<String, Vec<String>>,
     source_tag_map: &HashMap<String, Vec<String>>,
     sources: &[OutboundSource],
-    outbounds: &[Value],
+    outbounds: &[O],
 ) -> (Vec<String>, Vec<(String, Vec<String>)>) {
     if levels.is_empty() {
         return (bal_candidates.to_vec(), Vec::new());
@@ -20154,12 +20216,12 @@ fn push_legacy_pipe_or_regex(target: &mut Vec<String>, raw: &str) {
     }
 }
 
-fn filter_section_subscription_keywords(
+fn filter_section_subscription_keywords<O: std::borrow::Borrow<Value>>(
     candidate_tags: Vec<String>,
     sec: &RoutingSection,
     sources: &[OutboundSource],
     source_tag_map: &HashMap<String, Vec<String>>,
-    outbounds: &[Value],
+    outbounds: &[O],
 ) -> Vec<String> {
     if sec.subscription_filter_include_keywords.is_empty()
         && sec.subscription_filter_exclude_keywords.is_empty()
@@ -20178,7 +20240,8 @@ fn filter_section_subscription_keywords(
     }
     let urltest_tags: HashSet<&str> = outbounds
         .iter()
-        .filter_map(|ob| {
+        .filter_map(|ob_ref| {
+            let ob = ob_ref.borrow();
             let is_ut = ob.get("type").and_then(Value::as_str) == Some("urltest");
             let tag = ob.get("tag").and_then(Value::as_str)?;
             is_ut.then_some(tag)
@@ -20325,14 +20388,14 @@ fn build_outbound_group_map(
     sources: &[OutboundSource],
     source_tag_map: &HashMap<String, Vec<String>>,
 ) -> HashMap<String, Vec<String>> {
-    build_outbound_group_map_with_outbounds(groups, sources, source_tag_map, &[])
+    build_outbound_group_map_with_outbounds(groups, sources, source_tag_map, &([] as [Value; 0]))
 }
 
-fn build_outbound_group_map_with_outbounds(
+fn build_outbound_group_map_with_outbounds<O: std::borrow::Borrow<Value>>(
     groups: &[OutboundGroup],
     sources: &[OutboundSource],
     source_tag_map: &HashMap<String, Vec<String>>,
-    outbounds: &[Value],
+    outbounds: &[O],
 ) -> HashMap<String, Vec<String>> {
     let mut map = HashMap::new();
     for grp in groups.iter().filter(|g| g.enabled) {
@@ -20449,33 +20512,7 @@ fn resolve_section_outbound(
     visited.push(sec.id.clone());
 
     let mut candidate_tags: Vec<String> = Vec::new();
-    for sref in &sec.outbound_source_refs {
-        if let Some(tags) = source_tag_map.get(sref) {
-            for t in tags {
-                if !candidate_tags.contains(t) {
-                    candidate_tags.push(t.clone());
-                }
-            }
-        }
-    }
-    if !sec.outbound_group_ref.is_empty()
-        && let Some(tags) = group_tag_map.get(&sec.outbound_group_ref)
-    {
-        for t in tags {
-            if !candidate_tags.contains(t) {
-                candidate_tags.push(t.clone());
-            }
-        }
-    }
-    for gref in &sec.outbound_group_refs {
-        if let Some(tags) = group_tag_map.get(gref) {
-            for t in tags {
-                if !candidate_tags.contains(t) {
-                    candidate_tags.push(t.clone());
-                }
-            }
-        }
-    }
+    collect_section_direct_candidate_tags(sec, source_tag_map, group_tag_map, &mut candidate_tags);
     for child_sec_id in &sec.section_refs {
         if let Some(child_sec) = sec_map.get(child_sec_id.as_str()).copied()
             && child_sec.enabled
@@ -21234,62 +21271,97 @@ fn resolve_priority_level_display_name(
 pub fn build_all_section_balancer_caches(
     store: &RouterStoreData,
 ) -> HashMap<String, (Value, Value)> {
-    let mut source_tag_map: HashMap<String, Vec<String>> = HashMap::new();
-    let mut outbounds: Vec<Value> = Vec::new();
-    let mut seen_tags: HashMap<String, bool> = HashMap::new();
+    let prepared = PreparedSources::build(store);
+    build_all_section_balancer_caches_with_prepared(store, &prepared)
+}
 
-    let mut all_built = build_all_source_outbounds(store);
-    for src in &store.outbound_sources {
-        let pairs = all_built.remove(&src.id).unwrap_or_default();
-        let mut tags = Vec::new();
-        for (tag, obj, visible) in pairs {
-            let eff_tag = if obj.get("type").and_then(Value::as_str) == Some("tailscale") {
-                format!("ep-{tag}")
-            } else {
-                tag
-            };
-            if visible {
-                tags.push(eff_tag.clone());
+pub(crate) fn build_all_section_balancer_caches_with_prepared(
+    store: &RouterStoreData,
+    prepared: &PreparedSources,
+) -> HashMap<String, (Value, Value)> {
+    let can_borrow_raw = {
+        let mut ok = true;
+        let mut seen_ids: HashSet<&str> = HashSet::with_capacity(store.outbound_sources.len());
+        let mut seen_eff: HashSet<&str> = HashSet::new();
+        for src in &store.outbound_sources {
+            if !seen_ids.insert(src.id.as_str()) {
+                ok = false;
+                break;
             }
-            if seen_tags.insert(eff_tag, true).is_none() {
-                outbounds.push(obj);
+            if let Some(pairs) = prepared.all_built.get(&src.id) {
+                for (tag, obj, visible) in pairs {
+                    if !*visible
+                        || obj.get("type").and_then(Value::as_str) == Some("tailscale")
+                        || !seen_eff.insert(tag.as_str())
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if !ok {
+                break;
             }
         }
-        source_tag_map.insert(src.id.clone(), tags);
-    }
+        ok
+    };
 
-    let group_tag_map = build_outbound_group_map_with_outbounds(
-        &store.outbound_groups,
-        &store.outbound_sources,
-        &source_tag_map,
-        &outbounds,
-    );
+    let mut owned_source_map: Option<HashMap<String, Vec<String>>> = None;
+    let mut owned_group_map: Option<HashMap<String, Vec<String>>> = None;
+    let outbounds: Vec<&Value> = if can_borrow_raw {
+        prepared.visible_outbound_refs(store)
+    } else {
+        let mut built_source_map: HashMap<String, Vec<String>> = HashMap::new();
+        let mut built_outbounds: Vec<&Value> = Vec::new();
+        let mut seen_tags: HashMap<String, bool> = HashMap::new();
+        for src in &store.outbound_sources {
+            let pairs = prepared
+                .all_built
+                .get(&src.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let mut tags = Vec::new();
+            for (tag, obj, visible) in pairs {
+                let eff_tag = if obj.get("type").and_then(Value::as_str) == Some("tailscale") {
+                    format!("ep-{tag}")
+                } else {
+                    tag.clone()
+                };
+                if *visible {
+                    tags.push(eff_tag.clone());
+                }
+                if seen_tags.insert(eff_tag, true).is_none() {
+                    built_outbounds.push(obj);
+                }
+            }
+            built_source_map.insert(src.id.clone(), tags);
+        }
+        let built_group_map = build_outbound_group_map_with_outbounds(
+            &store.outbound_groups,
+            &store.outbound_sources,
+            &built_source_map,
+            &built_outbounds,
+        );
+        owned_source_map = Some(built_source_map);
+        owned_group_map = Some(built_group_map);
+        built_outbounds
+    };
+    let source_tag_map = owned_source_map
+        .as_ref()
+        .unwrap_or(&prepared.raw_source_tag_map);
+    let group_tag_map = owned_group_map
+        .as_ref()
+        .unwrap_or(&prepared.raw_group_tag_map);
     let sec_map: HashMap<&str, &RoutingSection> =
         store.sections.iter().map(|s| (s.id.as_str(), s)).collect();
     let bal_map: HashMap<&str, &BalancerConfig> =
         store.balancers.iter().map(|b| (b.id.as_str(), b)).collect();
 
     let push_direct_refs = |sec: &RoutingSection, cands: &mut Vec<String>| {
-        for sref in &sec.outbound_source_refs {
-            if let Some(tags) = source_tag_map.get(sref) {
-                for t in tags {
-                    push_unique_str(cands, t);
-                }
-            }
-        }
-        if !sec.outbound_group_ref.is_empty()
-            && let Some(tags) = group_tag_map.get(&sec.outbound_group_ref)
-        {
-            for t in tags {
-                push_unique_str(cands, t);
-            }
-        }
-        for gref in &sec.outbound_group_refs {
-            if let Some(tags) = group_tag_map.get(gref) {
-                for t in tags {
-                    push_unique_str(cands, t);
-                }
-            }
+        let mut raw = Vec::new();
+        collect_section_direct_candidate_tags(sec, source_tag_map, group_tag_map, &mut raw);
+        for t in raw {
+            push_unique_str(cands, &t);
         }
     };
 
@@ -21357,7 +21429,7 @@ pub fn build_all_section_balancer_caches(
             candidate_tags,
             sec,
             &store.outbound_sources,
-            &source_tag_map,
+            source_tag_map,
             &outbounds,
         );
         if let Some(sec_spec) = resolve_section_filter_spec(sec) {
@@ -21365,7 +21437,7 @@ pub fn build_all_section_balancer_caches(
                 &candidate_tags,
                 &sec_spec,
                 &store.outbound_sources,
-                &source_tag_map,
+                source_tag_map,
                 &outbounds,
             );
         }
@@ -21374,7 +21446,7 @@ pub fn build_all_section_balancer_caches(
                 &candidate_tags,
                 &dash_spec,
                 &store.outbound_sources,
-                &source_tag_map,
+                source_tag_map,
                 &outbounds,
             );
             if !narrowed.is_empty() {
@@ -21406,7 +21478,7 @@ pub fn build_all_section_balancer_caches(
                         &candidate_tags,
                         spec,
                         &store.outbound_sources,
-                        &source_tag_map,
+                        source_tag_map,
                         &outbounds,
                     );
                     if filtered.is_empty() {
@@ -21446,8 +21518,8 @@ pub fn build_all_section_balancer_caches(
                         &bal_candidates,
                         bal_spec.as_ref(),
                         &built_tags_by_id,
-                        &group_tag_map,
-                        &source_tag_map,
+                        group_tag_map,
+                        source_tag_map,
                         &store.outbound_sources,
                         &outbounds,
                     );
@@ -35205,5 +35277,167 @@ proxies:
             })
             .expect("ip_cidr override route rule");
         assert!(resolve_idx < domain_idx && domain_idx < cidr_idx);
+    }
+    #[test]
+    fn test_prepared_sources_and_direct_candidate_helper_match_public_resolvers() {
+        let store = RouterStoreData {
+            outbound_sources: vec![
+                OutboundSource {
+                    id: "src_manual".into(),
+                    enabled: true,
+                    name: "Manual".into(),
+                    source_type: "proxy_links".into(),
+                    proxy_links: vec![
+                        "vless://11111111-2222-4333-8444-555555555555@203.0.113.10:443?encryption=none#DE-Node1".into(),
+                        "vless://11111111-2222-4333-8444-555555555555@203.0.113.11:443?encryption=none#US-Node2".into(),
+                    ],
+                    ..Default::default()
+                },
+                OutboundSource {
+                    id: "src_ts".into(),
+                    enabled: true,
+                    name: "Tailnet".into(),
+                    source_type: "tailscale".into(),
+                    tailscale_auth_key: "tskey-auth-synth".into(),
+                    ..Default::default()
+                },
+            ],
+            outbound_groups: vec![OutboundGroup {
+                id: "grp_mix".into(),
+                enabled: true,
+                name: "Mixed".into(),
+                primary_refs: vec!["src_manual".into()],
+                backup_refs: vec!["src_ts".into()],
+                ..Default::default()
+            }],
+            balancers: vec![BalancerConfig {
+                id: "bal_main".into(),
+                enabled: true,
+                name: "Bal".into(),
+                balancer_type: "urltest".into(),
+                mode: "least_test".into(),
+                ..Default::default()
+            }],
+            sections: vec![RoutingSection {
+                id: "sec_p2".into(),
+                enabled: true,
+                label: "Phase2".into(),
+                connection_type: "proxy".into(),
+                action: "proxy".into(),
+                outbound_source_refs: vec!["src_manual".into()],
+                outbound_group_ref: "grp_mix".into(),
+                balancer_refs: vec!["bal_main".into()],
+                section_filter_mode: "include".into(),
+                section_include_prefixes: vec!["DE-".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let prepared = PreparedSources::build(&store);
+        assert_eq!(
+            prepared.raw_group_tag_map,
+            resolve_outbound_group_member_tags(&store)
+        );
+
+        let sec = &store.sections[0];
+        let allowed_prepared =
+            resolve_section_allowed_member_tags_with_prepared(&store, sec, &prepared);
+        let allowed_pub = resolve_section_allowed_member_tags(&store, sec);
+        assert_eq!(allowed_prepared, allowed_pub);
+
+        let mut direct_tags = Vec::new();
+        collect_section_direct_candidate_tags(
+            sec,
+            &prepared.raw_source_tag_map,
+            &prepared.raw_group_tag_map,
+            &mut direct_tags,
+        );
+        assert!(direct_tags.iter().any(|t| t == "DE-Node1"));
+        assert!(direct_tags.iter().any(|t| t == "US-Node2"));
+
+        let bal_prepared = build_all_section_balancer_caches_with_prepared(&store, &prepared);
+        let bal_pub = build_all_section_balancer_caches(&store);
+        assert_eq!(bal_prepared, bal_pub);
+
+        // Also verify fast-borrow path (no tailscale / hidden / duplicate source IDs) matches.
+        let mut store_fast = store;
+        store_fast.outbound_sources.retain(|s| s.id != "src_ts");
+        store_fast.outbound_groups[0]
+            .backup_refs
+            .retain(|id| id != "src_ts");
+        let prep_fast = PreparedSources::build(&store_fast);
+        assert_eq!(
+            build_all_section_balancer_caches_with_prepared(&store_fast, &prep_fast),
+            build_all_section_balancer_caches(&store_fast)
+        );
+    }
+
+    #[test]
+    fn test_prepared_sources_deduplicates_duplicate_source_ids() {
+        let store = RouterStoreData {
+            outbound_sources: vec![
+                OutboundSource {
+                    id: "src_dup".into(),
+                    enabled: true,
+                    name: "DupFirst".into(),
+                    source_type: "proxy_links".into(),
+                    proxy_links: vec![
+                        "vless://11111111-2222-4333-8444-555555555555@203.0.113.10:443?encryption=none#DE-DupFirst".into(),
+                    ],
+                    ..Default::default()
+                },
+                OutboundSource {
+                    id: "src_dup".into(),
+                    enabled: true,
+                    name: "DupSecond".into(),
+                    source_type: "proxy_links".into(),
+                    proxy_links: vec![
+                        "vless://11111111-2222-4333-8444-555555555555@203.0.113.22:443?encryption=none#NL-DupSecond".into(),
+                    ],
+                    ..Default::default()
+                },
+            ],
+            outbound_groups: vec![OutboundGroup {
+                id: "grp_dup".into(),
+                enabled: true,
+                name: "DupGrp".into(),
+                primary_refs: vec!["src_dup".into()],
+                ..Default::default()
+            }],
+            sections: vec![RoutingSection {
+                id: "sec_dup".into(),
+                enabled: true,
+                label: "DupSec".into(),
+                connection_type: "proxy".into(),
+                action: "proxy".into(),
+                outbound_source_refs: vec!["src_dup".into()],
+                outbound_group_ref: "grp_dup".into(),
+                section_filter_mode: "include".into(),
+                section_include_countries: vec!["NL".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let prepared = PreparedSources::build(&store);
+        assert_eq!(prepared.visible_outbound_refs(&store).len(), 1);
+        assert_eq!(
+            prepared
+                .raw_source_tag_map
+                .get("src_dup")
+                .map(Vec::as_slice),
+            Some(&["NL-DupSecond".to_string()][..])
+        );
+        assert_eq!(
+            prepared.raw_group_tag_map,
+            resolve_outbound_group_member_tags(&store)
+        );
+        let allowed = resolve_section_allowed_member_tags_with_prepared(
+            &store,
+            &store.sections[0],
+            &prepared,
+        );
+        assert!(allowed.is_some_and(|set| set.contains("NL-DupSecond")));
     }
 }
