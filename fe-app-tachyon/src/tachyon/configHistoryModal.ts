@@ -910,6 +910,23 @@ function renderDiffRows(rev: ConfigRevisionSummary): HTMLElement {
   return E('div', { class: 'tachyon-history-diff-list' }, rows);
 }
 
+export interface ConfigHistoryRollbackResponse {
+  ok?: boolean;
+  success?: boolean;
+  reload_ok?: boolean;
+  restored_id?: string;
+  lkg?: boolean;
+  error?: string;
+  rollback_written?: boolean;
+  reload_error?: string;
+}
+
+export function isRollbackWrittenReloadFailure(
+  data: ConfigHistoryRollbackResponse,
+): boolean {
+  return Boolean(data.reload_ok === false || data.rollback_written === true);
+}
+
 export function openConfigHistoryModal(
   options?: ConfigHistoryModalOptions,
 ): void {
@@ -979,11 +996,32 @@ export function openConfigHistoryModal(
         },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        success?: boolean;
-        error?: string;
-      };
+      const data = (await res
+        .json()
+        .catch(() => ({}))) as ConfigHistoryRollbackResponse;
+      if (isRollbackWrittenReloadFailure(data)) {
+        const uciObj = getLuciUci();
+        if (uciObj && typeof uciObj.unload === 'function') {
+          await Promise.resolve(uciObj.unload(UCI_PACKAGE)).catch(() => null);
+        }
+        clearLocalUciUiState();
+        captureFormBaseline(true);
+        hideActiveModal();
+        showToast(
+          data.error ||
+            data.reload_error ||
+            tr(
+              'Конфиг откачен на диске, но перезапуск сервиса не удался',
+              'Configuration rolled back on disk, but service reload failed',
+            ),
+          'error',
+        );
+        options?.onChangesUpdated?.();
+        if (options?.onReloadMap) {
+          await Promise.resolve(options.onReloadMap()).catch(() => null);
+        }
+        return;
+      }
       if (!res.ok || data.ok === false || data.success === false) {
         throw new Error(
           data.error ||

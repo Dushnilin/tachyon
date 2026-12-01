@@ -1550,6 +1550,11 @@ function createGuestModeContent(section) {
   o.placeholder = '192.168.1.150 or AA:BB:CC:DD:EE:FF';
   o.validate = validateGuestDevice;
   o.depends('mode', 'selected');
+  o.remove = function (sectionId) {
+    if (typeof this.isActive === 'function' && this.isActive(sectionId)) {
+      uci.unset(UCI_PACKAGE, sectionId, this.option);
+    }
+  };
   o.renderWidget = function (sectionId, optionIndex, cfgvalue) {
     return local_devices.createLocalDeviceDynamicListWidget(
       this,
@@ -1571,6 +1576,11 @@ function createGuestModeContent(section) {
   o.placeholder = '192.168.1.100 or AA:BB:CC:DD:EE:FF';
   o.validate = validateGuestDevice;
   o.depends('mode', 'inverted');
+  o.remove = function (sectionId) {
+    if (typeof this.isActive === 'function' && this.isActive(sectionId)) {
+      uci.unset(UCI_PACKAGE, sectionId, this.option);
+    }
+  };
   o.renderWidget = function (sectionId, optionIndex, cfgvalue) {
     return local_devices.createLocalDeviceDynamicListWidget(
       this,

@@ -625,9 +625,26 @@ async function handleClearCoreFlight() {
         'success',
       );
       void refreshCoreTelemetryWidget();
+    } else {
+      showToast(
+        res.error ||
+          tr(
+            'Не удалось очистить бортовой самописец',
+            'Failed to clear flight recorder',
+          ),
+        'error',
+      );
     }
-  } catch {
-    // ignore
+  } catch (e: unknown) {
+    showToast(
+      e instanceof Error
+        ? e.message
+        : tr(
+            'Не удалось очистить бортовой самописец',
+            'Failed to clear flight recorder',
+          ),
+      'error',
+    );
   }
 }
 
@@ -804,6 +821,12 @@ async function handleServiceRuntimeAction({
     await waitForTachyonRunningState(expectedRunning);
   } catch (e) {
     logger.error('[DIAGNOSTIC]', `handleServiceRuntimeAction(${action})`, e);
+    showToast(
+      e instanceof Error && e.message
+        ? e.message
+        : tr('Ошибка управления сервисом', 'Service action failed'),
+      'error',
+    );
   } finally {
     if (!delegatedToWatcher) {
       if (ownsJobFollow) {
@@ -814,7 +837,6 @@ async function handleServiceRuntimeAction({
       await refreshDiagnosticServicesInfo({ force: true, allowInactive: true });
       if (jobId) {
         handledServiceActionJobs.add(jobId);
-        capSetSize(handledServiceActionJobs);
         capSetSize(handledServiceActionJobs);
         void TachyonShellMethods.uiActionAck('service', jobId);
       }

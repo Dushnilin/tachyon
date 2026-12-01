@@ -652,6 +652,7 @@ function createBalancersContent(section) {
   o.value('round_robin', _('Round-Robin Pool'));
   o.value('failover', _('Failover (Pin Current Until Failure)'));
   o.depends('balancer_type', 'urltest');
+  o.remove = function () {};
 
   o = section.option(
     form.DynamicList,

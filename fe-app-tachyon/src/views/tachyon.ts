@@ -3594,12 +3594,42 @@ const EntryPoint = {
           typeof main.TachyonShellMethods.serviceActionStart === 'function'
         ) {
           return main.TachyonShellMethods.serviceActionStart('reload')
-            .then(() => {
+            .then((reloadRes) => {
+              if (reloadRes && reloadRes.success === false) {
+                if (
+                  typeof ui !== 'undefined' &&
+                  typeof ui.addNotification === 'function'
+                ) {
+                  ui.addNotification(
+                    null,
+                    E(
+                      'p',
+                      {},
+                      reloadRes.error || _('Failed to reload Tachyon service'),
+                    ),
+                    'warning',
+                  );
+                }
+              }
               window.setTimeout(refreshUiState, 500);
               return result;
             })
-            .catch(() => {
-              window.setTimeout(refreshUiState, 500);
+            .catch((reloadErr) => {
+              if (
+                typeof ui !== 'undefined' &&
+                typeof ui.addNotification === 'function'
+              ) {
+                ui.addNotification(
+                  null,
+                  E(
+                    'p',
+                    {},
+                    reloadErr?.message || _('Failed to reload Tachyon service'),
+                  ),
+                  'warning',
+                );
+              }
+              refreshUiState();
               return result;
             });
         }

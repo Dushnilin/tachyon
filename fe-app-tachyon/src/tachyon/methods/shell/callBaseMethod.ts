@@ -59,9 +59,24 @@ export async function callBaseMethod<T>(
         });
 
     if (!useReadBinary && isAccessDenied(response)) {
-      useReadBinary = true;
-      response = await executeShellCommand({
+      const readResponse = await executeShellCommand({
         command: TACHYON_READ_BIN,
+        args: callArgs,
+        timeout,
+      });
+      const readCode = readResponse.code ?? 0;
+      if (
+        !isAccessDenied(readResponse) &&
+        (readCode === 0 ||
+          (options.allowNonZeroWithStdout && Boolean(readResponse.stdout)))
+      ) {
+        useReadBinary = true;
+      }
+      response = readResponse;
+    } else if (useReadBinary && isAccessDenied(response)) {
+      useReadBinary = false;
+      response = await executeShellCommand({
+        command: TACHYON_BIN,
         args: callArgs,
         timeout,
       });
@@ -80,17 +95,24 @@ export async function callBaseMethod<T>(
     }
 
     if (response.stdout) {
+      const text = response.stdout.trim();
       try {
-        let text = response.stdout.trim();
-        const jsonMatch = text.match(/(\{[\s\S]*\}|\[[\s\S]*\])/);
-        if (jsonMatch) {
-          text = jsonMatch[0];
-        }
         return {
           success: true,
           data: JSON.parse(text) as T,
         };
-      } catch (_e) {
+      } catch (_directErr) {
+        try {
+          const jsonMatch = text.match(/(\{[\s\S]*\}|\[[\s\S]*\])/);
+          if (jsonMatch) {
+            return {
+              success: true,
+              data: JSON.parse(jsonMatch[0]) as T,
+            };
+          }
+        } catch (_regexErr) {
+          // fall through to plain-text return
+        }
         return {
           success: true,
           data: response.stdout as T,
