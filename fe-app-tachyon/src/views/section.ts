@@ -4984,8 +4984,8 @@ function addSubscriptionUrlItemOptions(itemSection, options = {}) {
   const isRu =
     _('Add prefix to nodes') !== 'Add prefix to nodes' ||
     (typeof document !== 'undefined' &&
-      document.documentElement &&
-      document.documentElement.lang === 'ru');
+      Boolean(document.documentElement) &&
+      (document.documentElement.lang || '').toLowerCase().startsWith('ru'));
   const tr = (en, ru) => (isRu ? ru : _(en));
 
   const prefixTextOption = itemSection.option(
@@ -5086,7 +5086,7 @@ function addSubscriptionUrlItemOptions(itemSection, options = {}) {
         style:
           'display:inline-flex;align-items:center;padding:3px 9px;border-radius:6px;font-size:11px;font-weight: 600;letter-spacing:0.03em;border:1px solid rgba(147,197,253,0.45);background:#1e3a8a;color:#93c5fd;box-shadow:0 1px 2px rgba(0,0,0,0.2);',
       },
-      'Префикс',
+      tr('Prefix', 'Префикс'),
     );
 
     const bgColorInput = E('input', {

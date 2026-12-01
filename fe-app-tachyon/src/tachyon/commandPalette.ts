@@ -191,7 +191,10 @@ export function buildCommandPaletteItems(
         'Переключение детализации параметров в формах и настройках',
         'Toggle detailed form parameters',
       ),
-      badge: nextMode === 'advanced' ? 'Advanced' : 'Simple',
+      badge:
+        nextMode === 'advanced'
+          ? tr('Расшир.', 'Advanced')
+          : tr('Обычный', 'Simple'),
       keywords: 'mode simple advanced режим yacd',
       run: () => {
         deps.setUiMode?.(nextMode);
@@ -236,7 +239,7 @@ export function buildCommandPaletteItems(
         'Режим экономии ресурсов для маршрутизаторов с небольшим объёмом ОЗУ',
         'Resource-saving mode for constrained routers',
       ),
-      badge: liteOn ? 'Lite: On' : 'Lite: Off',
+      badge: liteOn ? tr('Эко: Вкл', 'Lite: On') : tr('Эко: Выкл', 'Lite: Off'),
       keywords: 'eco lite память cpu',
       run: () => deps.toggleLiteMode?.(),
     });
@@ -637,7 +640,9 @@ export function openCommandPalette(deps?: CommandPaletteDeps): void {
             'Arrows navigate · Enter execute · Esc close',
           ),
         ]),
-        createEl('span', {}, ['Tachyon Command Palette']),
+        createEl('span', {}, [
+          tr('Палитра команд Tachyon', 'Tachyon Command Palette'),
+        ]),
       ]),
     ],
   );

@@ -5583,7 +5583,7 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                           class:
                             'tachyon-studio-badge tachyon-studio-badge--block',
                         },
-                        'NOT (ИНВЕРСИЯ)',
+                        tr('NOT (ИНВЕРСИЯ)', 'NOT (INVERTED)'),
                       )
                     : E('span'),
                   condIssueParts.length > 0

@@ -2314,7 +2314,13 @@ function renderDefaultState({
                                 .startsWith('ru')
                             ? 'Привязать отдельные сайты к этому серверу'
                             : 'Pin specific sites to this server',
-                      'aria-label': 'Pin sites to server',
+                      'aria-label':
+                        typeof document !== 'undefined' &&
+                        (document.documentElement?.lang || '')
+                          .toLowerCase()
+                          .startsWith('ru')
+                          ? 'Привязать отдельные сайты к этому серверу'
+                          : 'Pin specific sites to this server',
                       style:
                         pinnedDomains.length > 0
                           ? 'color: #38bdf8;'
