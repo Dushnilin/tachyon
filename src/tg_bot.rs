@@ -382,16 +382,122 @@ pub(crate) fn is_in_quiet_hours_at(now_secs: i64, start: &str, end: &str) -> boo
     }
 }
 
-fn local_secs_for_quiet_check() -> i64 {
-    if let Ok(out) = std::process::Command::new("date").arg("+%H:%M").output()
-        && out.status.success()
-    {
-        let s = String::from_utf8_lossy(&out.stdout);
-        if let Some(mins) = parse_hhmm(&s) {
-            return i64::from(mins) * 60;
-        }
+fn parse_posix_fixed_tz_offset_secs(tz: &str) -> Option<i64> {
+    let t = tz.trim();
+    if t.is_empty() {
+        return None;
     }
-    unix_now_secs()
+    let after_name = if let Some(rest) = t.strip_prefix('<') {
+        rest.split_once('>')?.1
+    } else {
+        t.trim_start_matches(|c: char| c.is_ascii_alphabetic())
+    };
+    if after_name.is_empty() {
+        return None;
+    }
+    // POSIX TZ format appends optional DST suffix after the fixed offset (e.g. `EST5EDT`).
+    // If alphabetical DST characters remain, fall back to cached OS `date +%z` resolution.
+    let mut sign = 1i64;
+    let digits_part = if let Some(r) = after_name.strip_prefix('-') {
+        sign = -1;
+        r
+    } else if let Some(r) = after_name.strip_prefix('+') {
+        r
+    } else {
+        after_name
+    };
+    if digits_part.is_empty() || !digits_part.bytes().all(|b| b.is_ascii_digit() || b == b':') {
+        return None;
+    }
+    let mut parts = digits_part.split(':');
+    let h: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = match parts.next() {
+        Some(v) => v.parse().ok()?,
+        None => 0,
+    };
+    let s: i64 = match parts.next() {
+        Some(v) => v.parse().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some()
+        || !(0..=24).contains(&h)
+        || !(0..=59).contains(&m)
+        || !(0..=59).contains(&s)
+    {
+        return None;
+    }
+    // POSIX TZ sign is inverted relative to UTC (`MSK-3` means UTC+3).
+    Some(-sign * (h * 3600 + m * 60 + s))
+}
+
+fn parse_utc_numeric_offset_secs(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.len() < 5 {
+        return None;
+    }
+    let sign = match s.as_bytes()[0] {
+        b'+' => 1i64,
+        b'-' => -1i64,
+        _ => return None,
+    };
+    let h: i64 = s.get(1..3)?.parse().ok()?;
+    let m: i64 = s.get(3..5)?.parse().ok()?;
+    if !(0..=23).contains(&h) || !(0..=59).contains(&m) {
+        return None;
+    }
+    Some(sign * (h * 3600 + m * 60))
+}
+
+fn local_secs_for_quiet_check() -> i64 {
+    static CACHED_TZ_OFFSET: std::sync::OnceLock<std::sync::Mutex<Option<(i64, i64)>>> =
+        std::sync::OnceLock::new();
+    let now_unix = unix_now_secs();
+    if let Ok(tz_env) = std::env::var("TZ")
+        && let Some(off) = parse_posix_fixed_tz_offset_secs(&tz_env)
+    {
+        return now_unix.saturating_add(off);
+    }
+    if let Ok(etc_tz) = std::fs::read_to_string("/etc/TZ")
+        && let Some(off) = parse_posix_fixed_tz_offset_secs(&etc_tz)
+    {
+        return now_unix.saturating_add(off);
+    }
+    let slot = CACHED_TZ_OFFSET.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = slot.lock()
+        && let Some((cached_at, off)) = *guard
+        && now_unix >= cached_at
+        && now_unix.saturating_sub(cached_at) < 3600
+    {
+        return now_unix.saturating_add(off);
+    }
+    if let Ok(out) = std::process::Command::new("date").arg("+%z").output()
+        && out.status.success()
+        && let Some(off) = parse_utc_numeric_offset_secs(&String::from_utf8_lossy(&out.stdout))
+    {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some((now_unix, off));
+        }
+        return now_unix.saturating_add(off);
+    }
+    now_unix
+}
+
+#[cfg(test)]
+mod p5_bug012_tz_tests {
+    use super::{parse_posix_fixed_tz_offset_secs, parse_utc_numeric_offset_secs};
+
+    #[test]
+    fn test_p5_bug012_posix_tz_fixed_offsets_avoid_date_subprocess() {
+        assert_eq!(parse_posix_fixed_tz_offset_secs("MSK-3"), Some(3 * 3600));
+        assert_eq!(parse_posix_fixed_tz_offset_secs("UTC0"), Some(0));
+        assert_eq!(
+            parse_posix_fixed_tz_offset_secs("<+0530>-5:30"),
+            Some(5 * 3600 + 30 * 60)
+        );
+        assert_eq!(parse_posix_fixed_tz_offset_secs("EST5EDT"), None);
+        assert_eq!(parse_utc_numeric_offset_secs("+0300"), Some(3 * 3600));
+        assert_eq!(parse_utc_numeric_offset_secs("-0500"), Some(-5 * 3600));
+    }
 }
 
 pub(crate) fn is_quiet_hours_now(tg: &crate::store::TgBotConfig) -> bool {

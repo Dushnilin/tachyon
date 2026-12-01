@@ -805,6 +805,22 @@ fn persist_cooldowns_tmpfs(cooldowns: &HashMap<String, i64>) {
     }
 }
 
+fn record_cooldown_bounded(st: &mut SmartDetectRuntimeState, host: &str, now_ts: i64) {
+    st.streaks.remove(host);
+    st.cooldowns.insert(host.to_string(), now_ts);
+    while st.cooldowns.len() > MAX_COOLDOWNS {
+        let Some(oldest) = st
+            .cooldowns
+            .iter()
+            .min_by_key(|(_, ts)| *ts)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        st.cooldowns.remove(&oldest);
+    }
+}
+
 fn record_event(st: &mut SmartDetectRuntimeState, ev: SmartDetectEvent) {
     st.recent_events.push(ev);
     if st.recent_events.len() > MAX_RECENT_EVENTS {
@@ -1234,23 +1250,20 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
                         );
                     }
                 }
-                let mut rt = runtime_state().write().await;
-                rt.streaks.remove(&host);
-                rt.cooldowns.insert(host.clone(), unix_now_secs());
-                if rt.cooldowns.len() > MAX_COOLDOWNS
-                    && let Some(oldest) = rt
-                        .cooldowns
-                        .iter()
-                        .min_by_key(|(_, ts)| *ts)
-                        .map(|(k, _)| k.clone())
-                {
-                    rt.cooldowns.remove(&oldest);
-                }
-                persist_cooldowns_tmpfs(&rt.cooldowns);
+                let snap = {
+                    let mut rt = runtime_state().write().await;
+                    record_cooldown_bounded(&mut rt, &host, unix_now_secs());
+                    rt.cooldowns.clone()
+                };
+                persist_cooldowns_tmpfs(&snap);
             }
             Err(_) => {
-                let mut rt = runtime_state().write().await;
-                rt.cooldowns.insert(host, unix_now_secs());
+                let snap = {
+                    let mut rt = runtime_state().write().await;
+                    record_cooldown_bounded(&mut rt, &host, unix_now_secs());
+                    rt.cooldowns.clone()
+                };
+                persist_cooldowns_tmpfs(&snap);
             }
         }
     }

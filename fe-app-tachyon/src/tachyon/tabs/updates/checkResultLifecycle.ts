@@ -32,6 +32,16 @@ export function shouldRefreshComponentStateBeforeRender(
   return Boolean(uiState?.actions.component.some((state) => state.running));
 }
 
+export function shouldRefreshRuntimeStateAfterMount({
+  hasRuntimeSnapshot,
+  refreshInFlight,
+}: {
+  hasRuntimeSnapshot: boolean;
+  refreshInFlight: boolean;
+}) {
+  return hasRuntimeSnapshot && !refreshInFlight;
+}
+
 export function shouldExposeCheckResults({
   mounted,
   cacheResolved,
