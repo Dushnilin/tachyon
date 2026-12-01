@@ -817,7 +817,14 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
         let wd = core.watchdog.lock().await;
         wd.cached_digest_if_valid(store_gen, wan6_available)
     };
-    let (desired_digest, enable_watchdog, core_config_path, dns_target, recomputed) = {
+    let (
+        desired_digest,
+        enable_watchdog,
+        core_config_path,
+        dns_target,
+        memory_limit_mb,
+        recomputed,
+    ) = {
         let store_guard = core.state.data.read().await;
         let enable = store_guard.settings.enable_watchdog;
         let (digest, did_recompute) = if core_alive && enable {
@@ -838,6 +845,7 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
             enable,
             store_guard.settings.core_config_path.clone(),
             target,
+            store_guard.settings.memory_limit_mb,
             did_recompute,
         )
     };
@@ -1306,8 +1314,20 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
             }
         }
 
+        let core_rss_bytes = core.state.live.read().await.core_rss_bytes;
+        let rss_over_configured = core_rss_bytes > 0
+            && memory_limit_mb > 0
+            && core_rss_bytes >= u64::from(memory_limit_mb) * 1024 * 1024 * 80 / 100;
+        let rss_over_sys = if !rss_over_configured && core_rss_bytes >= 24 * 1024 * 1024 {
+            let sys = Box::pin(crate::sys_info::collect_system_info()).await;
+            sys.mem_total_bytes > 0 && sys.mem_used_bytes * 100 >= sys.mem_total_bytes * 85
+        } else {
+            false
+        };
+        let rss_over_limit = rss_over_configured || rss_over_sys;
         if pressure_level == "critical"
             || (pressure_level == "elevated" && (dns_cache_entries > 4096 || fakeip_v4_used > 3000))
+            || rss_over_limit
         {
             let allow = core
                 .watchdog
@@ -1320,6 +1340,15 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
                     .is_ok()
             {
                 action_taken = Some("L1_memory_trim");
+                core.state.live.write().await.push_event(
+                    "info",
+                    "watchdog",
+                    &format!(
+                        "Сжатие памяти ядра (pressure={pressure_level}, core_rss={} МБ, limit={} МБ)",
+                        core_rss_bytes / (1024 * 1024),
+                        memory_limit_mb
+                    ),
+                );
             }
         }
 

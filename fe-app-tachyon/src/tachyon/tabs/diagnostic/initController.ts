@@ -50,6 +50,8 @@ import {
   renderStabilityModal,
   renderAiDoctorModal,
   renderAddressesModal,
+  renderSpeedtestModal,
+  renderMtuScanModal,
   saveAiDoctorHistory,
   updateDiagnosticsModalIfOpen,
 } from './partials';
@@ -1723,6 +1725,20 @@ function renderDiagnosticAvailableActionsWidget() {
       onClick: () => {
         void renderStabilityModal();
       },
+    },
+    speedtest: {
+      visible: true,
+      loading: false,
+      disabled: false,
+      text: _('Speedtest (10–100 MB)'),
+      onClick: () => renderSpeedtestModal(),
+    },
+    mtuScan: {
+      visible: true,
+      loading: false,
+      disabled: false,
+      text: _('MtuAutoScan (1460..1280)'),
+      onClick: () => renderMtuScanModal(),
     },
     viewLogs: {
       loading: diagnosticsActions.viewLogs.loading,

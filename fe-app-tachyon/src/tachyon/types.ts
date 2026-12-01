@@ -257,6 +257,17 @@ export namespace Tachyon {
     RESET_SETTINGS = 'reset_settings',
     // resolve
     RESOLVE_DOMAIN = 'resolve_domain',
+    // fuzzer
+    DESYNC_SCOREBOARD = 'desync_scoreboard',
+    // mtu
+    MTU_AUTO_SCAN = 'mtu_auto_scan',
+    // speedtest
+    SPEEDTEST_CANCEL = 'speedtest_cancel',
+    SPEEDTEST_START = 'speedtest_start',
+    SPEEDTEST_STATUS = 'speedtest_status',
+    // ticket
+    TICKET_EXPORT = 'ticket_export',
+    TICKET_IMPORT = 'ticket_import',
     // restart
     RESTART = 'restart',
     // restore

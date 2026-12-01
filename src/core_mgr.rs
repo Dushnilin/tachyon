@@ -4981,7 +4981,7 @@ impl CoreManager {
                         }));
             let keep = !is_client_stub_tag
                 && !is_bad_reality_or_flow
-                && (srv.is_empty() || config_gen::is_usable_external_sub_host(srv));
+                && config_gen::is_usable_sub_node(node);
             if !keep
                 && (is_client_stub_tag
                     || is_bad_reality_or_flow
@@ -5041,7 +5041,33 @@ impl CoreManager {
             .get("outbounds")
             .and_then(Value::as_array)
             .ok_or_else(|| "Ответ tachyon-core не содержит outbounds".to_string())?;
-        let raw_nodes = config_gen::normalize_singbox_json_outbounds(outbounds);
+        let primary_tags: HashSet<String> = parsed_json
+            .get("primary_tags")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut raw_nodes = config_gen::normalize_singbox_json_outbounds(outbounds);
+        let has_hierarchy = !primary_tags.is_empty()
+            && raw_nodes
+                .iter()
+                .any(|n| n.protocol == "urltest" || n.outbound_json.get("detour").is_some());
+        if has_hierarchy {
+            for node in &mut raw_nodes {
+                if node.protocol != "urltest"
+                    && !primary_tags.contains(&node.tag)
+                    && node.raw_uri == "json:standalone"
+                {
+                    node.raw_uri = "json:hidden|".to_string();
+                }
+            }
+        }
         let mut meta_src = crate::store::OutboundSource::default();
         if let Some(ui) = parsed_json.get("user_info").and_then(Value::as_object) {
             if let Some(u) = ui.get("Upload").and_then(Value::as_u64) {
@@ -5101,7 +5127,7 @@ impl CoreManager {
                 .trim_end_matches(']')
                 .trim_end_matches('.')
                 .to_ascii_lowercase();
-            let keep = srv.is_empty() || config_gen::is_usable_external_sub_host(&srv);
+            let keep = config_gen::is_usable_sub_node(&node);
             if !keep {
                 if bare == "invalid"
                     || bare.ends_with(".invalid")
@@ -5252,7 +5278,7 @@ impl CoreManager {
             args.push("-H".to_string());
             args.push(format!("{k}: {v}"));
         }
-        self.try_core_subscription_cli(&args, None, Duration::from_secs(45))
+        self.try_core_subscription_cli(&args, None, Duration::from_secs(125))
             .await
     }
 
@@ -5387,18 +5413,45 @@ impl CoreManager {
             let allow_insecure_tls = src.subscription_insecure;
             let ua_opt = if !src.auto_user_agent {
                 let explicit_ua = Self::normalize_subscription_user_agent(&src.user_agent);
-                Some(if explicit_ua.is_empty() {
-                    "tachyon-core/2.0 (compatible; sing-box 1.14.3)".to_string()
-                } else {
-                    explicit_ua
-                })
+                (!explicit_ua.is_empty()).then_some(explicit_ua)
             } else {
                 None
             };
 
             let mut final_src = src.clone();
             let mut nodes: Vec<ParsedProxyNode> = Vec::new();
+            let mut seen_node_keys: HashSet<String> = HashSet::new();
+            let mut taken_tags: HashSet<String> = HashSet::new();
             let mut last_fetch_err: Option<String> = None;
+
+            if !src.merged_subscription_ids.is_empty() && entries.is_empty() {
+                let src_map: HashMap<&str, &crate::store::OutboundSource> = snapshot
+                    .outbound_sources
+                    .iter()
+                    .map(|s| (s.id.as_str(), s))
+                    .collect();
+                let mut seen_ids = HashSet::from([src.id.clone()]);
+                for dep_id in &src.merged_subscription_ids {
+                    let mut stack = vec![dep_id.as_str()];
+                    while let Some(cur_id) = stack.pop() {
+                        if !seen_ids.insert(cur_id.to_string()) {
+                            continue;
+                        }
+                        if let Some(dep_src) = src_map.get(cur_id) {
+                            for child in &dep_src.merged_subscription_ids {
+                                stack.push(child.as_str());
+                            }
+                            for mut n in dep_src.cached_nodes.clone() {
+                                let dkey = config_gen::outbound_dedup_key_pub(&n);
+                                if dkey.is_empty() || seen_node_keys.insert(dkey) {
+                                    config_gen::assign_unique_node_tag(&mut n, &mut taken_tags);
+                                    nodes.push(n);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             for entry in &entries {
                 if Self::is_remote_or_wrapper_sub_entry(entry) {
@@ -5443,8 +5496,10 @@ impl CoreManager {
                             } else if let Some(ref explicit) = ua_opt {
                                 final_src.sub_preferred_user_agent = explicit.clone();
                             }
-                            for n in core_nodes {
-                                if !nodes.iter().any(|ex: &ParsedProxyNode| ex.tag == n.tag) {
+                            for mut n in core_nodes {
+                                let dkey = config_gen::outbound_dedup_key_pub(&n);
+                                if dkey.is_empty() || seen_node_keys.insert(dkey) {
+                                    config_gen::assign_unique_node_tag(&mut n, &mut taken_tags);
                                     nodes.push(n);
                                 }
                             }
@@ -5469,8 +5524,10 @@ impl CoreManager {
                     {
                         Ok((core_nodes, _stubs, core_meta)) => {
                             merge_sub_source_metadata(&mut final_src, &core_meta);
-                            for n in core_nodes {
-                                if !nodes.iter().any(|ex: &ParsedProxyNode| ex.tag == n.tag) {
+                            for mut n in core_nodes {
+                                let dkey = config_gen::outbound_dedup_key_pub(&n);
+                                if dkey.is_empty() || seen_node_keys.insert(dkey) {
+                                    config_gen::assign_unique_node_tag(&mut n, &mut taken_tags);
                                     nodes.push(n);
                                 }
                             }
@@ -5485,8 +5542,10 @@ impl CoreManager {
                                     last_fetch_err = Some(format!("{entry}: {err_str}"));
                                 }
                             } else {
-                                for n in fallback_nodes {
-                                    if !nodes.iter().any(|ex: &ParsedProxyNode| ex.tag == n.tag) {
+                                for mut n in fallback_nodes {
+                                    let dkey = config_gen::outbound_dedup_key_pub(&n);
+                                    if dkey.is_empty() || seen_node_keys.insert(dkey) {
+                                        config_gen::assign_unique_node_tag(&mut n, &mut taken_tags);
                                         nodes.push(n);
                                     }
                                 }
@@ -7962,6 +8021,7 @@ fn subscription_request_unchanged(
         && original.source_type == current.source_type
         && original.enabled == current.enabled
         && original.subscription_urls == current.subscription_urls
+        && original.merged_subscription_ids == current.merged_subscription_ids
         && original.subscription_update_interval == current.subscription_update_interval
         && original.subscription_update_jitter == current.subscription_update_jitter
         && original.subscription_update_enabled == current.subscription_update_enabled
@@ -8178,15 +8238,23 @@ fn resolve_subscription_target_ids(
     if t.is_empty() || t.eq_ignore_ascii_case("all") || t == "*" {
         return None;
     }
-    if candidate.outbound_sources.iter().any(|s| s.id == t) {
-        return Some(HashSet::from([t.to_string()]));
+    if let Some(src) = candidate.outbound_sources.iter().find(|s| s.id == t) {
+        let mut ids = HashSet::from([src.id.clone()]);
+        for dep in &src.merged_subscription_ids {
+            ids.insert(dep.clone());
+        }
+        return Some(ids);
     }
     if let Some(src_ci) = candidate
         .outbound_sources
         .iter()
         .find(|s| s.id.eq_ignore_ascii_case(t))
     {
-        return Some(HashSet::from([src_ci.id.clone()]));
+        let mut ids = HashSet::from([src_ci.id.clone()]);
+        for dep in &src_ci.merged_subscription_ids {
+            ids.insert(dep.clone());
+        }
+        return Some(ids);
     }
     if let Some(sec) = candidate
         .sections
@@ -8247,7 +8315,7 @@ fn subscription_source_is_due(
 ) -> bool {
     if !src.enabled
         || src.source_type != "subscription"
-        || src.subscription_urls.is_empty()
+        || (src.subscription_urls.is_empty() && src.merged_subscription_ids.is_empty())
         || !src.subscription_update_enabled
     {
         return false;

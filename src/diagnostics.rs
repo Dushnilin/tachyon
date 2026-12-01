@@ -8861,6 +8861,471 @@ pub async fn run_fakeip_probe(state: &Arc<AppState>, via_proxy: bool) -> Value {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SpeedtestStatusSnapshot {
+    pub running: bool,
+    pub done: bool,
+    pub cancelled: bool,
+    pub size_mb: u64,
+    pub total_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub elapsed_ms: u64,
+    pub mbps: f64,
+    pub mode: String,
+    pub section: String,
+    pub mirror: String,
+    pub error: String,
+}
+
+static SPEEDTEST_STATE: std::sync::OnceLock<std::sync::Mutex<SpeedtestStatusSnapshot>> =
+    std::sync::OnceLock::new();
+static SPEEDTEST_CANCEL: std::sync::OnceLock<
+    std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
+> = std::sync::OnceLock::new();
+
+fn speedtest_state() -> &'static std::sync::Mutex<SpeedtestStatusSnapshot> {
+    SPEEDTEST_STATE.get_or_init(|| std::sync::Mutex::new(SpeedtestStatusSnapshot::default()))
+}
+
+fn speedtest_cancel_slot() -> &'static std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>
+{
+    SPEEDTEST_CANCEL.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+pub fn get_speedtest_status() -> Value {
+    let snap = speedtest_state()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    serde_json::to_value(snap).unwrap_or_else(|_| json!({}))
+}
+
+pub fn cancel_speedtest_job() -> Value {
+    if let Ok(guard) = speedtest_cancel_slot().lock()
+        && let Some(flag) = guard.as_ref()
+    {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    if let Ok(mut st) = speedtest_state().lock()
+        && st.running
+    {
+        st.cancelled = true;
+    }
+    json!({ "ok": true })
+}
+
+pub fn speedtest_mirror_url(mirror: &str, bytes: u64) -> String {
+    match mirror.trim().to_ascii_lowercase().as_str() {
+        "hetzner" => "https://speed.hetzner.de/100MB.bin".to_string(),
+        "tele2" => "https://speedtest.tele2.net/100MB.zip".to_string(),
+        _ => format!("https://speed.cloudflare.com/__down?bytes={bytes}"),
+    }
+}
+
+pub async fn start_speedtest_job(
+    state: &Arc<AppState>,
+    size_mb: u64,
+    section: &str,
+    mirror: &str,
+) -> Value {
+    let clamped_mb = match size_mb {
+        0..=15 => 10,
+        16..=35 => 25,
+        36..=75 => 50,
+        _ => 100,
+    };
+    let total_bytes = clamped_mb * 1024 * 1024;
+    let sec_trimmed = section.trim().to_string();
+    let is_direct = sec_trimmed.is_empty() || sec_trimmed.eq_ignore_ascii_case("direct");
+    let mirror_name = if mirror.trim().is_empty() {
+        "cloudflare"
+    } else {
+        mirror.trim()
+    }
+    .to_string();
+
+    let (proxy_port, mode_label) = if is_direct {
+        (None, "direct".to_string())
+    } else {
+        let d = state.data.read().await;
+        let sec_port = d
+            .sections
+            .iter()
+            .find(|s| s.id == sec_trimmed || s.label.eq_ignore_ascii_case(&sec_trimmed))
+            .filter(|s| s.enabled && s.mixed_proxy_enabled && s.mixed_proxy_port > 0)
+            .map(|s| s.mixed_proxy_port);
+        let fallback_port = read_fakeip_probe_proxy_port(&d.settings.core_config_path);
+        (Some(sec_port.unwrap_or(fallback_port)), "proxy".to_string())
+    };
+
+    // Cancel any previous running job
+    let _ = cancel_speedtest_job();
+
+    let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Ok(mut slot) = speedtest_cancel_slot().lock() {
+        *slot = Some(Arc::clone(&cancel_flag));
+    }
+    if let Ok(mut st) = speedtest_state().lock() {
+        *st = SpeedtestStatusSnapshot {
+            running: true,
+            done: false,
+            cancelled: false,
+            size_mb: clamped_mb,
+            total_bytes,
+            downloaded_bytes: 0,
+            elapsed_ms: 0,
+            mbps: 0.0,
+            mode: mode_label.clone(),
+            section: sec_trimmed.clone(),
+            mirror: mirror_name.clone(),
+            error: String::new(),
+        };
+    }
+
+    let url = speedtest_mirror_url(&mirror_name, total_bytes);
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt as _;
+
+        let started = Instant::now();
+        let mut cmd = Command::new("curl");
+        cmd.args([
+            "-fsSL",
+            "--connect-timeout",
+            "8",
+            "--max-time",
+            "120",
+            "--range",
+            &format!("0-{}", total_bytes.saturating_sub(1)),
+        ]);
+        if let Some(p) = proxy_port {
+            cmd.args(["-x", &format!("http://127.0.0.1:{p}")]);
+        } else {
+            cmd.args(["--noproxy", "*"]);
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt as _;
+                cmd.as_std_mut().gid(net_stack::DIRECT_PROBE_SKGID);
+            }
+        }
+        cmd.arg(&url);
+        cmd.stdout(std::process::Stdio::piped());
+        cmd.stderr(std::process::Stdio::piped());
+        cmd.kill_on_drop(true);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                if let Ok(mut st) = speedtest_state().lock() {
+                    st.running = false;
+                    st.done = true;
+                    st.error = format!("Ошибка запуска curl: {e}");
+                }
+                return;
+            }
+        };
+
+        let mut stdout = child.stdout.take();
+        let mut buf = vec![0u8; 32 * 1024];
+        let mut downloaded = 0u64;
+        let mut err_msg = String::new();
+
+        if let Some(ref mut reader) = stdout {
+            loop {
+                if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = child.kill().await;
+                    break;
+                }
+                match tokio::time::timeout(Duration::from_secs(15), reader.read(&mut buf)).await {
+                    Ok(Ok(0)) => break,
+                    Ok(Ok(n)) => {
+                        downloaded = downloaded.saturating_add(n as u64).min(total_bytes);
+                        let elapsed_ms = started.elapsed().as_millis().max(1) as u64;
+                        let mbps = (downloaded as f64 * 8.0) / (elapsed_ms as f64 * 1000.0);
+                        if let Ok(mut st) = speedtest_state().lock() {
+                            st.downloaded_bytes = downloaded;
+                            st.elapsed_ms = elapsed_ms;
+                            st.mbps = (mbps * 100.0).round() / 100.0;
+                        }
+                        if downloaded >= total_bytes {
+                            let _ = child.kill().await;
+                            break;
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        err_msg = format!("Ошибка чтения потока: {e}");
+                        break;
+                    }
+                    Err(_) => {
+                        err_msg = "Таймаут чтения потока".to_string();
+                        let _ = child.kill().await;
+                        break;
+                    }
+                }
+            }
+        }
+
+        let cancelled = cancel_flag.load(std::sync::atomic::Ordering::SeqCst);
+        let status = tokio::time::timeout(Duration::from_secs(2), child.wait())
+            .await
+            .ok()
+            .and_then(|r| r.ok());
+        if !cancelled && err_msg.is_empty() && downloaded == 0 {
+            err_msg = match status {
+                Some(s) if !s.success() => format!("Сервер вернул код выхода {}", s),
+                _ => "Не удалось получить данные от зеркала".to_string(),
+            };
+        }
+        let elapsed_ms = started.elapsed().as_millis().max(1) as u64;
+        let mbps = (downloaded as f64 * 8.0) / (elapsed_ms as f64 * 1000.0);
+        if let Ok(mut st) = speedtest_state().lock() {
+            st.running = false;
+            st.done = true;
+            st.cancelled = cancelled;
+            st.downloaded_bytes = downloaded;
+            st.elapsed_ms = elapsed_ms;
+            st.mbps = (mbps * 100.0).round() / 100.0;
+            st.error = if cancelled { String::new() } else { err_msg };
+        }
+    });
+
+    get_speedtest_status()
+}
+
+pub const MTU_SCAN_SIZES: &[u16] = &[1460, 1452, 1440, 1420, 1400, 1380, 1360, 1320, 1280];
+
+pub async fn run_mtu_auto_scan(target_host: Option<&str>) -> Value {
+    let raw_target = target_host
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("1.1.1.1");
+    let target: String = raw_target
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+        .collect();
+    let target = if target.is_empty() {
+        "1.1.1.1".to_string()
+    } else {
+        target
+    };
+
+    let mut results: Vec<Value> = Vec::with_capacity(MTU_SCAN_SIZES.len());
+    let mut best_mtu: Option<u16> = None;
+
+    for &mtu in MTU_SCAN_SIZES {
+        let payload = mtu.saturating_sub(28);
+        let started = Instant::now();
+        let mut cmd = Command::new("ping");
+        #[cfg(target_os = "windows")]
+        cmd.args([
+            "-n",
+            "1",
+            "-w",
+            "1000",
+            "-f",
+            "-l",
+            &payload.to_string(),
+            &target,
+        ]);
+        #[cfg(not(target_os = "windows"))]
+        cmd.args([
+            "-c",
+            "1",
+            "-W",
+            "1",
+            "-M",
+            "do",
+            "-s",
+            &payload.to_string(),
+            &target,
+        ]);
+        cmd.kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(2), cmd.output())
+            .await
+            .ok()
+            .and_then(|r| r.ok());
+        let elapsed_ms = started.elapsed().as_millis().min(2000) as u32;
+        let ok = output.as_ref().is_some_and(|o| o.status.success());
+        let rtt_ms = output
+            .as_ref()
+            .and_then(|o| extract_ping_rtt_ms(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or(if ok { elapsed_ms } else { 0 });
+        if ok && best_mtu.is_none() {
+            best_mtu = Some(mtu);
+        }
+        results.push(json!({
+            "mtu": mtu,
+            "payload_bytes": payload,
+            "ok": ok,
+            "latency_ms": rtt_ms,
+        }));
+    }
+
+    let recommended_mtu = best_mtu.unwrap_or(1280);
+    let recommended_wg_mtu = recommended_mtu.saturating_sub(60).max(1280);
+    json!({
+        "ok": true,
+        "target": target,
+        "recommended_mtu": recommended_mtu,
+        "recommended_wg_mtu": recommended_wg_mtu,
+        "results": results,
+    })
+}
+
+fn extract_ping_rtt_ms(stdout: &str) -> Option<u32> {
+    for tok in stdout.split_whitespace() {
+        if let Some(val) = tok
+            .strip_prefix("time=")
+            .or_else(|| tok.strip_prefix("time<"))
+        {
+            let num = val.trim_end_matches("ms");
+            if let Ok(f) = num.parse::<f64>() {
+                return Some(f.round().max(1.0) as u32);
+            }
+        }
+    }
+    None
+}
+
+pub async fn build_desync_scoreboard(core: &Arc<CoreManager>) -> Value {
+    let (domains_res, addrs_res, health_res) = tokio::join!(
+        Box::pin(core.clash_request("GET", "/tachyon/desync/domains", None)),
+        Box::pin(core.clash_request("GET", "/tachyon/addresses", None)),
+        Box::pin(core.clash_request("GET", "/tachyon/health", None)),
+    );
+    let fuzzer = crate::fuzzer::get_status();
+
+    let mut rows: Vec<Value> = Vec::new();
+    if let Ok(dom_val) = &domains_res
+        && let Some(items) = dom_val
+            .get("domains")
+            .or_else(|| dom_val.get("items"))
+            .and_then(Value::as_array)
+            .or_else(|| dom_val.as_array())
+    {
+        for item in items {
+            let host = item
+                .get("domain")
+                .or_else(|| item.get("host"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if host.is_empty() {
+                continue;
+            }
+            let recipe = item
+                .get("strategy")
+                .or_else(|| item.get("recipe"))
+                .or_else(|| item.get("preset"))
+                .and_then(Value::as_str)
+                .unwrap_or("auto")
+                .to_string();
+            let wins = item
+                .get("wins")
+                .or_else(|| item.get("successes"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let fails = item
+                .get("fails")
+                .or_else(|| item.get("failures"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let rtt_ms = item
+                .get("rtt_ms")
+                .or_else(|| item.get("latency_ms"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let pinned = item.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+            rows.push(json!({
+                "source": "adaptive",
+                "target": host,
+                "recipe": recipe,
+                "wins": wins,
+                "fails": fails,
+                "latency_ms": rtt_ms,
+                "pinned": pinned,
+                "healthy": fails == 0 || wins >= fails,
+            }));
+        }
+    }
+
+    if let Ok(addr_val) = &addrs_res
+        && let Some(items) = addr_val
+            .get("addresses")
+            .or_else(|| addr_val.get("items"))
+            .and_then(Value::as_array)
+            .or_else(|| addr_val.as_array())
+    {
+        for item in items {
+            let addr = item
+                .get("addr")
+                .or_else(|| item.get("address"))
+                .or_else(|| item.get("ip"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if addr.is_empty() {
+                continue;
+            }
+            let fails = item
+                .get("failures")
+                .or_else(|| item.get("fail_count"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let quarantined = item
+                .get("quarantined")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            rows.push(json!({
+                "source": "address_health",
+                "target": addr,
+                "recipe": if quarantined { "quarantine" } else { "healthy" },
+                "wins": item.get("successes").and_then(Value::as_u64).unwrap_or(0),
+                "fails": fails,
+                "latency_ms": item.get("rtt_ms").and_then(Value::as_u64).unwrap_or(0),
+                "pinned": false,
+                "healthy": !quarantined,
+            }));
+        }
+    }
+
+    if let Some(f_rows) = fuzzer.get("results").and_then(Value::as_array) {
+        for r in f_rows.iter().take(24) {
+            let name = r
+                .get("name")
+                .or_else(|| r.get("preset"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let ok = r.get("success").and_then(Value::as_bool).unwrap_or(false);
+            rows.push(json!({
+                "source": "fuzzer",
+                "target": fuzzer.get("target").and_then(Value::as_str).unwrap_or("probe"),
+                "recipe": name,
+                "wins": u64::from(ok),
+                "fails": u64::from(!ok),
+                "latency_ms": r.get("avg_ttfb_ms").or_else(|| r.get("latency_ms")).and_then(Value::as_u64).unwrap_or(0),
+                "pinned": false,
+                "healthy": ok,
+            }));
+        }
+    }
+
+    json!({
+        "ok": true,
+        "rows": rows,
+        "adaptive_domains": domains_res.ok().unwrap_or_else(|| json!({})),
+        "address_health": addrs_res.ok().unwrap_or_else(|| json!({})),
+        "core_health": health_res.ok().unwrap_or_else(|| json!({})),
+        "fuzzer_summary": {
+            "running": fuzzer.get("running").and_then(Value::as_bool).unwrap_or(false),
+            "best_strategy": fuzzer.get("best_strategy").cloned().unwrap_or(Value::Null),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -11042,5 +11507,29 @@ IP address       HW type     Flags       HW address            Mask     Device
             normalize_route_target("https://0.рф/путь", 443),
             ("0.рф".to_string(), 443)
         );
+    }
+
+    #[test]
+    fn test_speedtest_and_mtu_helpers() {
+        assert_eq!(
+            speedtest_mirror_url("cloudflare", 1024),
+            "https://speed.cloudflare.com/__down?bytes=1024"
+        );
+        assert_eq!(
+            speedtest_mirror_url("hetzner", 1024),
+            "https://speed.hetzner.de/100MB.bin"
+        );
+        assert_eq!(
+            extract_ping_rtt_ms("64 bytes from 1.1.1.1: icmp_seq=1 ttl=57 time=14.6 ms"),
+            Some(15)
+        );
+        assert_eq!(
+            extract_ping_rtt_ms("Reply from 1.1.1.1: bytes=1400 time<1ms TTL=57"),
+            Some(1)
+        );
+        assert_eq!(MTU_SCAN_SIZES.first().copied(), Some(1460));
+        assert_eq!(MTU_SCAN_SIZES.last().copied(), Some(1280));
+        let st = get_speedtest_status();
+        assert!(st.get("running").is_some());
     }
 }

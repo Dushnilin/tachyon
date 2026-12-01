@@ -1244,6 +1244,10 @@ pub struct GlobalSettings {
     #[serde(default)]
     pub dns_cache_size: u32,
     #[serde(default = "default_true")]
+    pub dns_strip_svcb_hints: bool,
+    #[serde(default)]
+    pub dns_desync_doh_dot: bool,
+    #[serde(default = "default_true")]
     pub fakeip_enabled: bool,
     #[serde(default = "default_fakeip_v4")]
     pub fakeip_inet4_range: String,
@@ -1624,6 +1628,8 @@ impl Default for GlobalSettings {
             dns_local_cache: true,
             dns_turbo_cache: true,
             dns_cache_size: 10000,
+            dns_strip_svcb_hints: true,
+            dns_desync_doh_dot: false,
             fakeip_enabled: true,
             fakeip_inet4_range: "198.18.0.0/15".to_string(),
             fakeip_inet6_range: "fc00::/18".to_string(),
@@ -2351,6 +2357,8 @@ pub struct OutboundSource {
     pub source_type: String,
     #[serde(default)]
     pub subscription_urls: Vec<String>,
+    #[serde(default)]
+    pub merged_subscription_ids: Vec<String>,
     #[serde(default)]
     pub subscription_update_interval: String,
     #[serde(default)]
@@ -5466,6 +5474,12 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("dns_doq_ech") {
                         self.settings.dns_doq_ech = parse_bool(v);
                     }
+                    if let Some(v) = b.opt("dns_strip_svcb_hints") {
+                        self.settings.dns_strip_svcb_hints = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("dns_desync_doh_dot") {
+                        self.settings.dns_desync_doh_dot = parse_bool(v);
+                    }
                     if let Some(v) = b.opt("fakeip_enabled") {
                         self.settings.fakeip_enabled = parse_bool(v);
                     }
@@ -6405,6 +6419,7 @@ impl RouterStoreData {
                         name: b.opt("name").unwrap_or(&b.name).to_string(),
                         source_type: stype.clone(),
                         subscription_urls: urls,
+                        merged_subscription_ids: b.list("merged_subscription_ids"),
                         subscription_update_enabled: b
                             .opt("subscription_update_enabled")
                             .is_none_or(parse_bool),

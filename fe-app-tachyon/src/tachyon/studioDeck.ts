@@ -11,6 +11,9 @@ import { tr } from './helpers/i18n';
 import { getRouterUiPrefs, setRouterUiPrefs } from './helpers/uiPrefs';
 import { ensureOutboundDisplayFlag } from './helpers/country';
 import { renderFlagEmojis } from './tabs/dashboard/partials/renderFlagEmojis';
+import { TachyonShellMethods } from './methods';
+import { qrSvgDataUri } from '../helpers/qr';
+import { showToast } from '../helpers/showToast';
 import {
   openServerInfoModalForSection,
   openServerSubscriptionModal,
@@ -3401,6 +3404,242 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
           [
             renderWandIcon(14),
             E('span', {}, tr('Быстрый мастер настройки', 'Setup Wizard')),
+          ],
+        ),
+      );
+    }
+    if (type === 'section') {
+      const acId = 'sec_anticheat_bypass';
+      const acExisting = uci.get(UCI_PACKAGE, acId);
+      const acEnabled = acExisting && String(acExisting.enabled ?? '1') !== '0';
+      extraButtons.push(
+        E(
+          'button',
+          {
+            type: 'button',
+            class: 'tachyon-studio-btn tachyon-studio-btn--ghost',
+            click: () => {
+              if (!uci.get(UCI_PACKAGE, acId)) {
+                uci.add(UCI_PACKAGE, sectionRef.sectiontype || 'section', acId);
+              }
+              sanitizeStaleUciDeletes(acId);
+              if (acEnabled) {
+                uci.set(UCI_PACKAGE, acId, 'enabled', '0');
+                showToast(
+                  tr(
+                    'Исключение игровых античитов отключено',
+                    'Gaming anti-cheat bypass disabled',
+                  ),
+                );
+              } else {
+                uci.set(UCI_PACKAGE, acId, 'enabled', '1');
+                uci.set(
+                  UCI_PACKAGE,
+                  acId,
+                  'label',
+                  tr('Исключить игровые античиты', 'Bypass Gaming Anti-Cheat'),
+                );
+                uci.set(UCI_PACKAGE, acId, 'action', 'bypass');
+                uci.set(UCI_PACKAGE, acId, 'community_lists', [
+                  'gaming_mods_stats',
+                  'faceit',
+                  'epicgames',
+                  'riot',
+                  'cs2_dota2',
+                ]);
+                showToast(
+                  tr(
+                    'Добавлено правило Direct для игровых античитов',
+                    'Gaming anti-cheat direct bypass enabled',
+                  ),
+                );
+              }
+              void notifyUciChanged();
+              renderDeck();
+            },
+          },
+          [
+            renderGamepad2Icon(14),
+            E(
+              'span',
+              {},
+              acEnabled
+                ? tr('Античиты: Direct вкл.', 'Anti-Cheat: Direct On')
+                : tr('Исключить игровые античиты', 'Bypass Gaming Anti-Cheat'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (type === 'section' || type === 'outbound_source') {
+      extraButtons.push(
+        E(
+          'button',
+          {
+            type: 'button',
+            class: 'tachyon-studio-btn tachyon-studio-btn--ghost',
+            click: async () => {
+              const statusEl = E(
+                'div',
+                { style: 'font-size: 12px; opacity: 0.75;' },
+                tr(
+                  'Формирование билета переноса...',
+                  'Generating transfer ticket...',
+                ),
+              );
+              const qrWrap = E('div', {
+                style:
+                  'display: flex; justify-content: center; padding: 8px 0;',
+              });
+              const exportTextarea = E('textarea', {
+                readOnly: true,
+                rows: 4,
+                style:
+                  'width: 100%; font-family: monospace; font-size: 11px; padding: 8px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box;',
+              }) as HTMLTextAreaElement;
+              const importTextarea = E('textarea', {
+                rows: 3,
+                placeholder: 'tachyon://ticket/...',
+                style:
+                  'width: 100%; font-family: monospace; font-size: 11px; padding: 8px; border-radius: 6px; border: 1px solid var(--border-color-medium, rgba(128,128,128,0.25)); box-sizing: border-box;',
+              }) as HTMLTextAreaElement;
+
+              ui.showModal(
+                tr(
+                  'Билет переноса (QR / tachyon://)',
+                  'Transfer Ticket (QR / tachyon://)',
+                ),
+                [
+                  E('div', { class: 'tachyon-studio-create' }, [
+                    statusEl,
+                    qrWrap,
+                    E('div', { class: 'tachyon-studio-create__field' }, [
+                      E(
+                        'label',
+                        { class: 'tachyon-studio-create__label' },
+                        tr(
+                          'Экспорт конфигурации (URI)',
+                          'Export Configuration URI',
+                        ),
+                      ),
+                      exportTextarea,
+                    ]),
+                    E(
+                      'div',
+                      { style: 'display: flex; gap: 8px; flex-wrap: wrap;' },
+                      [
+                        E(
+                          'button',
+                          {
+                            type: 'button',
+                            class: 'btn cbi-button cbi-button-action',
+                            click: () => {
+                              if (exportTextarea.value) {
+                                void navigator.clipboard?.writeText(
+                                  exportTextarea.value,
+                                );
+                                showToast(
+                                  tr('Билет скопирован', 'Ticket copied'),
+                                );
+                              }
+                            },
+                          },
+                          tr('Копировать URI', 'Copy URI'),
+                        ),
+                      ],
+                    ),
+                    E('div', { class: 'tachyon-studio-create__field' }, [
+                      E(
+                        'label',
+                        { class: 'tachyon-studio-create__label' },
+                        tr('Импорт билета переноса', 'Import Transfer Ticket'),
+                      ),
+                      importTextarea,
+                    ]),
+                    E('div', { class: 'tachyon-studio-create__footer' }, [
+                      E(
+                        'button',
+                        {
+                          type: 'button',
+                          class: 'btn cbi-button cbi-button-positive',
+                          click: async () => {
+                            const val = importTextarea.value.trim();
+                            if (!val) return;
+                            const imp =
+                              await TachyonShellMethods.importTransferTicket(
+                                val,
+                              );
+                            if (imp.success) {
+                              showToast(
+                                tr(
+                                  'Билет импортирован, перезагрузите страницу',
+                                  'Transfer ticket imported',
+                                ),
+                              );
+                              ui.hideModal();
+                              window.location.reload();
+                            } else {
+                              showToast(
+                                imp.error ||
+                                  tr('Ошибка импорта билета', 'Import failed'),
+                                'error',
+                              );
+                            }
+                          },
+                        },
+                        tr('Импортировать', 'Import'),
+                      ),
+                      E(
+                        'button',
+                        {
+                          type: 'button',
+                          class: 'btn cbi-button',
+                          click: () => ui.hideModal(),
+                        },
+                        tr('Закрыть', 'Close'),
+                      ),
+                    ]),
+                  ]),
+                ],
+              );
+
+              const res = await TachyonShellMethods.exportTransferTicket();
+              if (!res.success || !res.data?.ticket) {
+                statusEl.textContent =
+                  res.error ||
+                  tr('Не удалось экспортировать билет', 'Export failed');
+                return;
+              }
+              const ticket = String(res.data.ticket);
+              exportTextarea.value = ticket;
+              const counts = (res.data.counts as Record<string, unknown>) || {};
+              statusEl.textContent = tr(
+                `Подписок: ${Number(counts.subscriptions || 0)}, узлов: ${Number(counts.nodes || 0)}, списков: ${Number(counts.trs_lists || 0)}`,
+                `Subscriptions: ${Number(counts.subscriptions || 0)}, nodes: ${Number(counts.nodes || 0)}, lists: ${Number(counts.trs_lists || 0)}`,
+              );
+              try {
+                const svgUri = qrSvgDataUri(ticket);
+                qrWrap.replaceChildren(
+                  E('img', {
+                    src: svgUri,
+                    alt: 'QR',
+                    width: 220,
+                    height: 220,
+                    style:
+                      'background: #ffffff; padding: 8px; border-radius: 8px;',
+                  }),
+                );
+              } catch {
+                qrWrap.textContent = tr(
+                  'Билет слишком большой для QR — используйте текстовый URI ниже.',
+                  'Ticket too large for QR — copy URI below.',
+                );
+              }
+            },
+          },
+          [
+            renderQrCodeIcon(14),
+            E('span', {}, tr('Билет переноса (QR / URI)', 'Transfer Ticket')),
           ],
         ),
       );

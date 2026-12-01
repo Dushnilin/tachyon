@@ -2045,6 +2045,377 @@ pub fn rollback_binary(
     Ok(meta)
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TransferTicketSub {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub interval_min: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TransferTicketDns {
+    #[serde(default)]
+    pub upstream: String,
+    #[serde(default)]
+    pub fakeip: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TransferTicketRouterLan {
+    #[serde(default)]
+    pub ip: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub ssid: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ClientTransferTicket {
+    pub v: u8,
+    pub source: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub subscriptions: Vec<TransferTicketSub>,
+    #[serde(default)]
+    pub nodes: Vec<String>,
+    #[serde(default)]
+    pub trs_lists: Vec<String>,
+    #[serde(default)]
+    pub custom_domains: Vec<String>,
+    #[serde(default)]
+    pub bypass_domains: Vec<String>,
+    #[serde(default)]
+    pub dns: TransferTicketDns,
+    #[serde(default)]
+    pub router_lan: TransferTicketRouterLan,
+}
+
+fn parse_sub_interval_mins(raw: &str) -> u64 {
+    let s = raw.trim().to_ascii_lowercase();
+    if let Some(h) = s.strip_suffix('h') {
+        return h.trim().parse::<u64>().unwrap_or(6).saturating_mul(60);
+    }
+    if let Some(m) = s.strip_suffix('m') {
+        return m.trim().parse::<u64>().unwrap_or(360);
+    }
+    360
+}
+
+pub fn encode_client_transfer_ticket(ticket: &ClientTransferTicket) -> anyhow::Result<String> {
+    let bytes = serde_json::to_vec(ticket)?;
+    Ok(format!("tachyon://ticket/{}", B64_URL.encode(bytes)))
+}
+
+pub fn decode_client_transfer_ticket(raw: &str) -> anyhow::Result<ClientTransferTicket> {
+    let trimmed = raw.trim();
+    let payload_bytes = if let Some(b64) = trimmed.strip_prefix("tachyon://ticket/") {
+        let token = b64.split(['#', '?']).next().unwrap_or(b64).trim();
+        B64_URL
+            .decode(token)
+            .or_else(|_| B64_STD.decode(token))
+            .map_err(|_| anyhow::anyhow!("Некорректный Base64 в билете переноса"))?
+    } else if trimmed.starts_with('{') {
+        trimmed.as_bytes().to_vec()
+    } else {
+        anyhow::bail!("Ожидается код формата tachyon://ticket/...");
+    };
+    if payload_bytes.len() > MAX_IMPORT_BYTES {
+        anyhow::bail!("Превышен допустимый размер билета переноса");
+    }
+    let ticket: ClientTransferTicket = serde_json::from_slice(&payload_bytes)?;
+    if ticket.v != 1 {
+        anyhow::bail!("Неподдерживаемая версия билета переноса: {}", ticket.v);
+    }
+    Ok(ticket)
+}
+
+pub async fn build_client_transfer_ticket(state: &AppState) -> Value {
+    let d = state.data.read().await.clone();
+    let mut subscriptions = Vec::new();
+    let mut nodes = Vec::new();
+
+    for src in &d.outbound_sources {
+        if !src.enabled {
+            continue;
+        }
+        if src.source_type == "subscription" {
+            let interval_min = parse_sub_interval_mins(&src.subscription_update_interval);
+            for raw_url in &src.subscription_urls {
+                let url = raw_url.split(" | ").next().unwrap_or(raw_url).trim();
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    subscriptions.push(TransferTicketSub {
+                        name: src.name.clone(),
+                        url: url.to_string(),
+                        interval_min,
+                    });
+                }
+            }
+        }
+        for link in &src.proxy_links {
+            let trimmed = link.trim();
+            if !trimmed.is_empty() {
+                nodes.push(trimmed.to_string());
+            }
+        }
+    }
+
+    let mut trs_lists: Vec<String> = Vec::new();
+    let mut custom_domains: Vec<String> = Vec::new();
+    let mut bypass_domains: Vec<String> = Vec::new();
+
+    let mut bypass_cond_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for sec in &d.sections {
+        let is_bypass = sec.action == "bypass" || sec.action == "direct";
+        for list_id in &sec.community_lists {
+            let clean = list_id
+                .trim()
+                .trim_end_matches(".trs")
+                .trim_end_matches(".srs");
+            let name = clean.rsplit('/').next().unwrap_or(clean).trim().to_string();
+            if !name.is_empty() && !trs_lists.contains(&name) {
+                trs_lists.push(name);
+            }
+        }
+        for dom in sec.domains.iter().chain(sec.user_domains.iter()) {
+            let clean = dom.trim().to_string();
+            if clean.is_empty() {
+                continue;
+            }
+            if is_bypass {
+                if !bypass_domains.contains(&clean) {
+                    bypass_domains.push(clean);
+                }
+            } else if !custom_domains.contains(&clean) {
+                custom_domains.push(clean);
+            }
+        }
+        if is_bypass {
+            for cid in &sec.condition_refs {
+                bypass_cond_ids.insert(cid.as_str());
+            }
+        }
+    }
+
+    for cond in &d.conditions {
+        if !cond.enabled {
+            continue;
+        }
+        let is_bypass = bypass_cond_ids.contains(cond.id.as_str());
+        for list_id in cond
+            .remote_domain_lists
+            .iter()
+            .chain(cond.community_lists.iter())
+        {
+            let clean = list_id
+                .trim()
+                .trim_end_matches(".trs")
+                .trim_end_matches(".srs");
+            let name = clean.rsplit('/').next().unwrap_or(clean).trim().to_string();
+            if !name.is_empty() && !trs_lists.contains(&name) {
+                trs_lists.push(name);
+            }
+        }
+        for dom in cond.domains.iter().chain(cond.user_domains.iter()) {
+            let clean = dom.trim().to_string();
+            if clean.is_empty() {
+                continue;
+            }
+            if is_bypass {
+                if !bypass_domains.contains(&clean) {
+                    bypass_domains.push(clean);
+                }
+            } else if !custom_domains.contains(&clean) {
+                custom_domains.push(clean);
+            }
+        }
+    }
+
+    let (lan_ip, _) = crate::sys_info::detect_router_ips();
+    let router_name = if !d.telegram.router_name.trim().is_empty() {
+        d.telegram.router_name.trim().to_string()
+    } else if !d.settings.server_subscription_title.trim().is_empty() {
+        d.settings.server_subscription_title.trim().to_string()
+    } else {
+        "Tachyon Router".to_string()
+    };
+
+    let ticket = ClientTransferTicket {
+        v: 1,
+        source: "router".to_string(),
+        name: router_name,
+        subscriptions,
+        nodes,
+        trs_lists,
+        custom_domains,
+        bypass_domains,
+        dns: TransferTicketDns {
+            upstream: d.settings.dns_servers.first().cloned().unwrap_or_default(),
+            fakeip: d.settings.fakeip_enabled,
+        },
+        router_lan: TransferTicketRouterLan {
+            ip: lan_ip,
+            port: d.settings.listen_port,
+            ssid: String::new(),
+        },
+    };
+
+    match encode_client_transfer_ticket(&ticket) {
+        Ok(uri) => json!({
+            "success": true,
+            "ticket": uri,
+            "payload": ticket,
+            "counts": {
+                "subscriptions": ticket.subscriptions.len(),
+                "nodes": ticket.nodes.len(),
+                "trs_lists": ticket.trs_lists.len(),
+                "custom_domains": ticket.custom_domains.len(),
+                "bypass_domains": ticket.bypass_domains.len(),
+            }
+        }),
+        Err(e) => json!({
+            "success": false,
+            "error": e.to_string(),
+        }),
+    }
+}
+
+pub async fn import_client_transfer_ticket(
+    state: &std::sync::Arc<AppState>,
+    current_sections: &Map<String, Value>,
+    raw_ticket: &str,
+) -> ImportOutcome {
+    let ticket = match decode_client_transfer_ticket(raw_ticket) {
+        Ok(t) => t,
+        Err(e) => {
+            return ImportOutcome::ResponseOnly(json!({
+                "success": false,
+                "error": e.to_string(),
+            }));
+        }
+    };
+
+    let mut next_store = state.data.read().await.clone();
+    let mut added_subs = 0usize;
+    let mut added_nodes = 0usize;
+
+    for (i, sub) in ticket.subscriptions.iter().enumerate() {
+        let url = sub.url.trim();
+        if url.is_empty() {
+            continue;
+        }
+        let exists = next_store.outbound_sources.iter().any(|s| {
+            s.subscription_urls
+                .iter()
+                .any(|u| u.split(" | ").next().unwrap_or(u).trim() == url)
+        });
+        if !exists {
+            let id = format!(
+                "ticket_sub_{}_{}",
+                unix_now_secs(),
+                i + next_store.outbound_sources.len()
+            );
+            let interval = if sub.interval_min >= 60 {
+                format!("{}h", (sub.interval_min / 60).max(1))
+            } else {
+                format!("{}m", sub.interval_min.max(15))
+            };
+            let name = if sub.name.trim().is_empty() {
+                format!("Ticket Sub {}", i + 1)
+            } else {
+                sub.name.trim().to_string()
+            };
+            next_store
+                .outbound_sources
+                .push(crate::store::OutboundSource {
+                    id,
+                    enabled: true,
+                    name,
+                    source_type: "subscription".to_string(),
+                    subscription_urls: vec![url.to_string()],
+                    subscription_update_enabled: true,
+                    subscription_update_interval: interval,
+                    auto_user_agent: true,
+                    auto_hwid: true,
+                    ..Default::default()
+                });
+            added_subs += 1;
+        }
+    }
+
+    if !ticket.nodes.is_empty() {
+        let links_src_id = "ticket_imported_links".to_string();
+        if let Some(existing) = next_store
+            .outbound_sources
+            .iter_mut()
+            .find(|s| s.id == links_src_id)
+        {
+            for link in &ticket.nodes {
+                let clean = link.trim();
+                if !clean.is_empty() && !existing.proxy_links.iter().any(|p| p.trim() == clean) {
+                    existing.proxy_links.push(clean.to_string());
+                    added_nodes += 1;
+                }
+            }
+        } else {
+            let clean_links: Vec<String> = ticket
+                .nodes
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            added_nodes = clean_links.len();
+            if !clean_links.is_empty() {
+                next_store
+                    .outbound_sources
+                    .push(crate::store::OutboundSource {
+                        id: links_src_id,
+                        enabled: true,
+                        name: "Импорт из билета".to_string(),
+                        source_type: "proxy_links".to_string(),
+                        proxy_links: clean_links,
+                        ..Default::default()
+                    });
+            }
+        }
+    }
+
+    if !ticket.dns.upstream.trim().is_empty() {
+        let up = ticket.dns.upstream.trim().to_string();
+        if !next_store.settings.dns_servers.contains(&up) {
+            next_store.settings.dns_servers.insert(0, up);
+        }
+    }
+
+    if let Err(e) =
+        transaction::commit_transaction_with_source(state, next_store, "ticket_import").await
+    {
+        return ImportOutcome::ResponseOnly(json!({
+            "success": false,
+            "error": e.to_string(),
+        }));
+    }
+
+    let committed = state.data.read().await.clone();
+    let existing_val = Value::Object(current_sections.clone());
+    let new_sections =
+        match crate::store::sync_store_to_json_sections(&committed, Some(&existing_val)) {
+            Value::Object(m) => m,
+            _ => current_sections.clone(),
+        };
+
+    ImportOutcome::AppliedState {
+        response: json!({
+            "success": true,
+            "added_subscriptions": added_subs,
+            "added_nodes": added_nodes,
+        }),
+        new_sections,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2317,5 +2688,61 @@ mod tests {
         assert!(!is_allowed_snapshot_import_path(Path::new(
             "/etc/tachyon/snapshots/../tachyon.json"
         )));
+    }
+
+    #[tokio::test]
+    async fn test_client_transfer_ticket_roundtrip_and_import() {
+        let tmp = std::env::temp_dir().join(format!("tachyon_ticket_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let state = make_test_state(&tmp);
+        {
+            let mut w = state.data.write().await;
+            w.outbound_sources.push(crate::store::OutboundSource {
+                id: "sub_src".to_string(),
+                enabled: true,
+                name: "Test Sub".to_string(),
+                source_type: "subscription".to_string(),
+                subscription_urls: vec!["https://example.invalid/sub".to_string()],
+                proxy_links: vec![
+                    "vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443#Node1".to_string(),
+                ],
+                ..Default::default()
+            });
+            w.settings.dns_servers = vec!["https://1.1.1.1/dns-query".to_string()];
+            w.settings.fakeip_enabled = true;
+        }
+        let exported = build_client_transfer_ticket(&state).await;
+        assert_eq!(exported.get("success").and_then(Value::as_bool), Some(true));
+        let ticket_uri = exported["ticket"].as_str().unwrap();
+        assert!(ticket_uri.starts_with("tachyon://ticket/"));
+
+        let decoded = decode_client_transfer_ticket(ticket_uri).unwrap();
+        assert_eq!(decoded.v, 1);
+        assert_eq!(decoded.source, "router");
+        assert_eq!(decoded.subscriptions.len(), 1);
+        assert_eq!(decoded.nodes.len(), 1);
+
+        let tmp2 = std::env::temp_dir().join(format!("tachyon_ticket_dst_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp2);
+        let dst_state = make_test_state(&tmp2);
+        {
+            let mut w = dst_state.data.write().await;
+            w.sections.clear();
+            w.outbound_sources.clear();
+        }
+        let outcome =
+            import_client_transfer_ticket(&dst_state, &serde_json::Map::new(), ticket_uri).await;
+        match outcome {
+            ImportOutcome::AppliedState { response, .. } => {
+                assert_eq!(response["success"], true);
+                assert_eq!(response["added_subscriptions"], 1);
+                assert_eq!(response["added_nodes"], 1);
+            }
+            ImportOutcome::ResponseOnly(v) => {
+                panic!("expected AppliedState, got ResponseOnly: {v}")
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::remove_dir_all(&tmp2);
     }
 }

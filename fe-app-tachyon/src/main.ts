@@ -111,9 +111,13 @@ export {
 export { DiagnosticTab } from './tachyon/tabs/diagnostic';
 export { MonitoringTab } from './tachyon/tabs/monitoring';
 export { UpdatesTab } from './tachyon/tabs/updates';
+export { qrMakeMatrix, qrPenaltyScore, qrSvgDataUri } from './helpers/qr';
+export { renderClientHelloSliceVisualizer } from './helpers/clientHelloVisualizer';
 export {
   renderDnsBenchmarkModal,
   renderStrategyFuzzerModal,
+  renderSpeedtestModal,
+  renderMtuScanModal,
 } from './tachyon/tabs/diagnostic/partials';
 export { renderPanelAuthSettingsCard } from './tachyon/panelAuthCard';
 export {

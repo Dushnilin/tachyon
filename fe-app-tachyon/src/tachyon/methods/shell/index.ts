@@ -2161,4 +2161,138 @@ export const TachyonShellMethods = {
       data: parsed,
     };
   },
+
+  startSpeedtest: async (
+    sizeMb = 25,
+    section = 'direct',
+    mirror = 'cloudflare',
+  ) => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [
+        Tachyon.AvailableMethods.SPEEDTEST_START,
+        String(sizeMb),
+        section,
+        mirror,
+      ],
+      timeout: COMPONENT_ACTION_RPC_TIMEOUT_MS,
+    });
+    const parsed = parseJsonObjectOutput<Record<string, unknown>>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed) {
+      return {
+        success: false,
+        error: response.stderr || _('Speedtest failed'),
+      };
+    }
+    return { success: true, data: parsed };
+  },
+
+  getSpeedtestStatus: async () => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.SPEEDTEST_STATUS],
+      timeout: 5000,
+    });
+    const parsed = parseJsonObjectOutput<Record<string, unknown>>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed) {
+      return {
+        success: false,
+        error: response.stderr || _('Speedtest status failed'),
+      };
+    }
+    return { success: true, data: parsed };
+  },
+
+  cancelSpeedtest: async () => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.SPEEDTEST_CANCEL],
+      timeout: 5000,
+    });
+    const parsed = parseJsonObjectOutput<Record<string, unknown>>(
+      response.stdout,
+    );
+    return { success: (response.code ?? 0) === 0, data: parsed || {} };
+  },
+
+  runMtuAutoScan: async (target = '1.1.1.1') => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.MTU_AUTO_SCAN, target],
+      timeout: 30000,
+    });
+    const parsed = parseJsonObjectOutput<Record<string, unknown>>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed) {
+      return { success: false, error: response.stderr || _('MTU scan failed') };
+    }
+    return { success: true, data: parsed };
+  },
+
+  getDesyncScoreboard: async () => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.DESYNC_SCOREBOARD],
+      timeout: COMPONENT_ACTION_RPC_TIMEOUT_MS,
+    });
+    const parsed = parseJsonObjectOutput<Record<string, unknown>>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed) {
+      return {
+        success: false,
+        error: response.stderr || _('Failed to load L3 scoreboard'),
+      };
+    }
+    return { success: true, data: parsed };
+  },
+
+  exportTransferTicket: async () => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.TICKET_EXPORT],
+      timeout: COMPONENT_ACTION_RPC_TIMEOUT_MS,
+    });
+    const parsed = parseJsonObjectOutput<Record<string, unknown>>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed?.success) {
+      return {
+        success: false,
+        error: String(
+          parsed?.error ||
+            response.stderr ||
+            _('Failed to export transfer ticket'),
+        ),
+      };
+    }
+    return { success: true, data: parsed };
+  },
+
+  importTransferTicket: async (ticket: string) => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.TICKET_IMPORT, ticket],
+      timeout: UI_ACTION_RPC_TIMEOUT_MS,
+    });
+    const parsed = parseJsonObjectOutput<Record<string, unknown>>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed?.success) {
+      return {
+        success: false,
+        error: String(
+          parsed?.error ||
+            response.stderr ||
+            _('Failed to import transfer ticket'),
+        ),
+      };
+    }
+    return { success: true, data: parsed };
+  },
 };

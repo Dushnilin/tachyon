@@ -14252,6 +14252,40 @@ function createSectionContent(section) {
 
   o = section.taboption(
     'settings',
+    form.DummyValue,
+    '_clienthello_preview',
+    _('ClientHello Slice Preview'),
+    _(
+      'Live preview of how TLS ClientHello and SNI bytes are segmented by the current parameters.',
+    ),
+  );
+  o.modalonly = true;
+  o.depends({ action: 'desync' });
+  o.cfgvalue = function (section_id: string) {
+    const mode = String(
+      uci.get(UCI_PACKAGE, section_id, 'desync_mode') || 'fake_split',
+    );
+    const splitPos = String(
+      uci.get(UCI_PACKAGE, section_id, 'desync_split_pos') || 'midsld',
+    );
+    const seqovl = Number(
+      uci.get(UCI_PACKAGE, section_id, 'desync_seqovl') || 0,
+    );
+    const tlsrecFirst =
+      uci.get(UCI_PACKAGE, section_id, 'desync_tlsrec') === '1';
+    if (typeof main.renderClientHelloSliceVisualizer === 'function') {
+      return main.renderClientHelloSliceVisualizer({
+        mode,
+        splitPos,
+        seqovl,
+        tlsrecFirst,
+      });
+    }
+    return E('span', {}, `${mode} (${splitPos})`);
+  };
+
+  o = section.taboption(
+    'settings',
     form.Flag,
     'desync_syndata',
     _('TCP Fast Open SYN Data (syndata)'),

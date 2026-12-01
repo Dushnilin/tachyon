@@ -3,14 +3,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { parse } from '@babel/parser';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { validateVpnUrl } from '../../validators/validateVpnUrl';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const serverTsPath = path.resolve(testDir, '../../views/server.ts');
+const qrTsPath = path.resolve(testDir, '../qr.ts');
 
 function loadServerHelpers(values) {
-  const source = fs.readFileSync(serverTsPath, 'utf8');
+  const sources = [
+    fs.readFileSync(serverTsPath, 'utf8'),
+    fs.readFileSync(qrTsPath, 'utf8'),
+  ];
   const requiredFunctions = [
     'encodeQuery',
     'normalizeHost',
@@ -52,25 +57,31 @@ function loadServerHelpers(values) {
     'DEFLATE_DIST_EXTRA',
   ];
 
-  const ast = parse(source, {
-    allowReturnOutsideFunction: true,
-    sourceType: 'module',
-    plugins: ['typescript'],
-  });
-
   const functionSources = new Map();
   const constSources = new Map();
 
-  for (const node of ast.program.body) {
-    if (node.type === 'FunctionDeclaration' && node.id) {
-      functionSources.set(node.id.name, source.slice(node.start, node.end));
-    } else if (node.type === 'VariableDeclaration') {
-      for (const decl of node.declarations) {
-        if (
-          decl.id.type === 'Identifier' &&
-          constDecls.includes(decl.id.name)
-        ) {
-          constSources.set(decl.id.name, source.slice(node.start, node.end));
+  for (const source of sources) {
+    const ast = parse(source, {
+      allowReturnOutsideFunction: true,
+      sourceType: 'module',
+      plugins: ['typescript'],
+    });
+
+    for (const rawNode of ast.program.body) {
+      const node =
+        rawNode.type === 'ExportNamedDeclaration' && rawNode.declaration
+          ? rawNode.declaration
+          : rawNode;
+      if (node.type === 'FunctionDeclaration' && node.id) {
+        functionSources.set(node.id.name, source.slice(node.start, node.end));
+      } else if (node.type === 'VariableDeclaration') {
+        for (const decl of node.declarations) {
+          if (
+            decl.id.type === 'Identifier' &&
+            constDecls.includes(decl.id.name)
+          ) {
+            constSources.set(decl.id.name, source.slice(node.start, node.end));
+          }
         }
       }
     }
@@ -95,11 +106,18 @@ function loadServerHelpers(values) {
     },
   };
 
+  const jsCode = ts.transpileModule(code, {
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.None,
+    },
+  }).outputText;
+
   const factory = new Function(
     'uci',
     'UCI_PACKAGE',
     'window',
-    `${code}; return { qrEncodeText, qrDataCodewords, qrBuildDataCodewords, qrMakeMatrix, qrPenaltyScore, qrSvgDataUri, zlibCompressQt, buildAwgClientConfig, buildAwgAmneziaVpnUri };`,
+    `${jsCode}; return { qrEncodeText, qrDataCodewords, qrBuildDataCodewords, qrMakeMatrix, qrPenaltyScore, qrSvgDataUri, zlibCompressQt, buildAwgClientConfig, buildAwgAmneziaVpnUri };`,
   );
 
   return factory(uci, 'tachyon', { location: { hostname: '198.51.100.10' } });

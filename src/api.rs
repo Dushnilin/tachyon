@@ -597,7 +597,33 @@ async fn handle_conn(
         return send_plain(&mut stream, &payload).await;
     }
 
-    // Public auth status, login, and logout endpoints
+    // Public discovery, auth status, login, and logout endpoints
+    if method == "GET" && path == "/api/discovery" {
+        let d = state.data.read().await.clone();
+        let (lan_ip, _) = crate::sys_info::detect_router_ips();
+        let router_name = if !d.telegram.router_name.trim().is_empty() {
+            d.telegram.router_name.trim().to_string()
+        } else if !d.settings.server_subscription_title.trim().is_empty() {
+            d.settings.server_subscription_title.trim().to_string()
+        } else {
+            crate::sys_info::read_router_model()
+        };
+        return send_json(
+            &mut stream,
+            200,
+            &json!({
+                "service": "tachyon-router",
+                "version": crate::store::TACHYON_VERSION,
+                "router_name": router_name,
+                "fakeip_enabled": d.settings.fakeip_enabled,
+                "fakeip_inet4_range": d.settings.fakeip_inet4_range,
+                "fakeip_inet6_range": d.settings.fakeip_inet6_range,
+                "lan_ip": lan_ip,
+                "listen_port": d.settings.listen_port,
+            }),
+        )
+        .await;
+    }
     if method == "GET" && path == "/api/auth/status" {
         return handle_auth_status(
             &mut stream,
@@ -1910,6 +1936,41 @@ async fn dispatch_api(
             let res = diagnostics::run_network_tool(tool, target).await;
             send_json(stream, 200, &res).await
         }
+        ("POST", "/api/diagnostics/speedtest/start") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let size_mb = val.get("size_mb").and_then(Value::as_u64).unwrap_or(25);
+            let section = val
+                .get("section")
+                .and_then(Value::as_str)
+                .unwrap_or("direct");
+            let mirror = val
+                .get("mirror")
+                .and_then(Value::as_str)
+                .unwrap_or("cloudflare");
+            let res = diagnostics::start_speedtest_job(state, size_mb, section, mirror).await;
+            send_json(stream, 200, &res).await
+        }
+        ("GET", "/api/diagnostics/speedtest/status") => {
+            let res = diagnostics::get_speedtest_status();
+            send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/diagnostics/speedtest/cancel") => {
+            let res = diagnostics::cancel_speedtest_job();
+            send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/diagnostics/mtu-scan") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let target = val
+                .get("target")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty());
+            let res = diagnostics::run_mtu_auto_scan(target).await;
+            send_json(stream, 200, &res).await
+        }
+        ("GET", "/api/diagnostics/desync/scoreboard") => {
+            let res = diagnostics::build_desync_scoreboard(core).await;
+            send_json(stream, 200, &res).await
+        }
         ("GET", "/api/diagnostics/flight") => {
             let res = core.get_core_flight_recorder().await;
             send_json(stream, 200, &res).await
@@ -2319,6 +2380,32 @@ async fn dispatch_api(
                 .and_then(Value::as_str);
             let cur_secs = ubus_bridge::get_json_sections_snapshot();
             match snapshots::snapshot_import(state, &cur_secs, spec).await {
+                snapshots::ImportOutcome::ResponseOnly(v) => send_json(stream, 200, &v).await,
+                snapshots::ImportOutcome::AppliedState {
+                    response,
+                    new_sections,
+                } => {
+                    ubus_bridge::set_json_sections_snapshot(new_sections);
+                    let cur = state.data.read().await.clone();
+                    ubus_bridge::sync_section_cache(&cur);
+                    let _ = core.apply_or_reload().await;
+                    send_json(stream, 200, &response).await
+                }
+            }
+        }
+        ("GET", "/api/ticket/export") | ("POST", "/api/ticket/export") => {
+            let res = snapshots::build_client_transfer_ticket(state).await;
+            send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/ticket/import") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let raw_ticket = val
+                .get("ticket")
+                .or_else(|| val.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let cur_secs = ubus_bridge::get_json_sections_snapshot();
+            match snapshots::import_client_transfer_ticket(state, &cur_secs, raw_ticket).await {
                 snapshots::ImportOutcome::ResponseOnly(v) => send_json(stream, 200, &v).await,
                 snapshots::ImportOutcome::AppliedState {
                     response,

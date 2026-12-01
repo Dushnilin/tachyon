@@ -4837,6 +4837,30 @@ function createSettingsContent(section, capabilities) {
   o = section.taboption(
     'dns',
     form.Flag,
+    'dns_strip_svcb_hints',
+    _('Strip HTTPS/SVCB DNS hints'),
+    _(
+      'Suppress ECH/ALPN hints in HTTPS and SVCB DNS responses so clients do not negotiate alternate QUIC/ECH endpoints.',
+    ),
+  );
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
+    'dns_desync_doh_dot',
+    _('DoH / DoT transport packet optimization'),
+    _(
+      'Route remote DoH and DoT upstream queries through the adaptive TCP fragmentation outbound instead of direct WAN.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
     'dns_detour_enabled',
     _('DNS through proxy'),
     _('Route main DNS requests through the selected section.'),

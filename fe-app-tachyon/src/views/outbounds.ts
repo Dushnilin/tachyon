@@ -4236,6 +4236,33 @@ function createOutboundsContent(section) {
 
   o = section.taboption(
     'general',
+    form.DynamicList,
+    'merged_subscription_ids',
+    _('Merged Subscriptions'),
+    _(
+      'Optional: combine nodes from additional subscription sources into this subscription.',
+    ),
+  );
+  o.modalonly = true;
+  o.depends('source_type', 'subscription');
+  o.load = function (sectionId: string) {
+    this.keylist = [];
+    this.vallist = [];
+    (uci.sections(UCI_PACKAGE, 'outbound_source') || []).forEach((s) => {
+      const sid = s['.name'];
+      if (!sid || sid === sectionId) return;
+      const stype = String(s.source_type || 'subscription').toLowerCase();
+      if (stype !== 'subscription') return;
+      this.value(sid, s.name || s.label || sid);
+    });
+    return asArray(uci.get(UCI_PACKAGE, sectionId, 'merged_subscription_ids'));
+  };
+  if (typeof main.attachSearchableMultiSelectToOption === 'function') {
+    main.attachSearchableMultiSelectToOption(o);
+  }
+
+  o = section.taboption(
+    'general',
     form.Flag,
     'prefix_nodes',
     _('Add Prefix to Server Names'),

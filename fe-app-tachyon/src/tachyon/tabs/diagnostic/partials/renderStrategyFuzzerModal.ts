@@ -15,6 +15,7 @@ import {
   renderGlobeIcon,
 } from '../../../../icons';
 import { showToast } from '../../../../helpers/showToast';
+import { renderClientHelloSliceVisualizer } from '../../../../helpers/clientHelloVisualizer';
 import { Tachyon } from '../../../types';
 
 export interface FuzzerRuleSection {
@@ -148,8 +149,13 @@ export function renderStrategyFuzzerModal(
   const isEngineAvailable = (): boolean => Boolean(availableEngines.desync);
 
   // Modal State
-  let activeTab: 'benchmark' | 'patterns' | 'custom' | 'ai' | 'history' =
-    'benchmark';
+  let activeTab:
+    | 'benchmark'
+    | 'patterns'
+    | 'custom'
+    | 'ai'
+    | 'history'
+    | 'scoreboard' = 'benchmark';
   const selectedEngine: Tachyon.FuzzerEngine = 'desync';
   const initialCustomList = (options.initialCustomDomains || [])
     .map((d) => String(d || '').trim())
@@ -196,7 +202,7 @@ export function renderStrategyFuzzerModal(
   const tabButtons: Record<string, HTMLElement> = {};
 
   const createTabButton = (
-    id: 'benchmark' | 'patterns' | 'custom' | 'ai' | 'history',
+    id: 'benchmark' | 'patterns' | 'custom' | 'ai' | 'history' | 'scoreboard',
     iconRenderer: (size?: number) => SVGElement,
     label: string,
   ) => {
@@ -230,6 +236,7 @@ export function renderStrategyFuzzerModal(
       createTabButton('custom', renderPlusIcon, _('My Strategies')),
       createTabButton('ai', renderBrainIcon, _('AI Doctor RAG')),
       createTabButton('history', renderFileTextIcon, _('History')),
+      createTabButton('scoreboard', renderShieldIcon, _('L3 Scoreboard')),
     ],
   );
 
@@ -248,6 +255,9 @@ export function renderStrategyFuzzerModal(
   const tabContentHistory = E('div', {
     style: 'display: none; flex-direction: column; gap: 14px;',
   });
+  const tabContentScoreboard = E('div', {
+    style: 'display: none; flex-direction: column; gap: 14px;',
+  });
 
   const updateTabVisibility = () => {
     for (const key in tabButtons) {
@@ -261,10 +271,13 @@ export function renderStrategyFuzzerModal(
     tabContentCustom.style.display = activeTab === 'custom' ? 'flex' : 'none';
     tabContentAi.style.display = activeTab === 'ai' ? 'flex' : 'none';
     tabContentHistory.style.display = activeTab === 'history' ? 'flex' : 'none';
+    tabContentScoreboard.style.display =
+      activeTab === 'scoreboard' ? 'flex' : 'none';
 
     if (activeTab === 'patterns') renderPatternsTab();
     if (activeTab === 'custom') renderCustomTab();
     if (activeTab === 'history') renderHistoryTab();
+    if (activeTab === 'scoreboard') renderScoreboardTab();
   };
 
   // ═════════════════════════════════════════════════════════════════════════════
@@ -1737,6 +1750,125 @@ export function renderStrategyFuzzerModal(
     tabContentHistory.append(historyHeader, historyContainer);
   };
 
+  // ── L3 Scoreboard Tab ─────────────────────────────────────────────────────
+  const renderScoreboardTab = async () => {
+    tabContentScoreboard.replaceChildren(
+      E(
+        'div',
+        { style: 'font-size: 12px; opacity: 0.7; padding: 12px 0;' },
+        _('Loading L3 packet telemetry...'),
+      ),
+    );
+    const res = await TachyonShellMethods.getDesyncScoreboard();
+    tabContentScoreboard.replaceChildren();
+
+    if (!res.success || !res.data) {
+      tabContentScoreboard.append(
+        E(
+          'div',
+          { class: 'alert-message warning', style: 'padding: 12px;' },
+          res.error || _('Failed to load L3 scoreboard'),
+        ),
+      );
+      return;
+    }
+
+    const headerRow = E(
+      'div',
+      {
+        style:
+          'display: flex; justify-content: space-between; align-items: center; gap: 8px;',
+      },
+      [
+        E(
+          'div',
+          { style: 'font-size: 13px; font-weight: 600;' },
+          _('Adaptive L3 Desync & Address Scoreboard'),
+        ),
+        renderButton({
+          text: _('Refresh'),
+          classNames: ['cbi-button-neutral'],
+          onClick: () => void renderScoreboardTab(),
+        }),
+      ],
+    );
+
+    const bestSummary =
+      (res.data.fuzzer_summary as Record<string, unknown>) || {};
+    const bestStrat =
+      (bestSummary.best_strategy as Record<string, unknown>) || null;
+    const previewMode = String(bestStrat?.preset || 'fake_split');
+    const previewSplit = String(bestStrat?.split_pos || 'midsld');
+    const previewSeqovl = Number(bestStrat?.seqovl || 0);
+
+    tabContentScoreboard.append(
+      headerRow,
+      renderClientHelloSliceVisualizer({
+        mode: previewMode,
+        splitPos: previewSplit,
+        seqovl: previewSeqovl,
+        tlsrecFirst: Boolean(bestStrat?.tlsrec),
+      }),
+    );
+
+    const rows = Array.isArray(res.data.rows)
+      ? (res.data.rows as Array<Record<string, unknown>>)
+      : [];
+
+    if (!rows.length) {
+      tabContentScoreboard.append(
+        E(
+          'div',
+          {
+            style:
+              'padding: 20px; text-align: center; opacity: 0.7; font-size: 12px;',
+          },
+          _('No active L3 domain/address observations yet.'),
+        ),
+      );
+      return;
+    }
+
+    const table = E('table', { class: 'table cbi-section-table' }, [
+      E('tr', { class: 'tr table-titles' }, [
+        E('th', { class: 'th' }, _('Source')),
+        E('th', { class: 'th' }, _('Target')),
+        E('th', { class: 'th' }, _('Strategy / State')),
+        E('th', { class: 'th' }, _('Wins / Fails')),
+        E('th', { class: 'th' }, _('Latency')),
+      ]),
+      ...rows.slice(0, 60).map((r) => {
+        const wins = Number(r.wins || 0);
+        const fails = Number(r.fails || 0);
+        const rtt = Number(r.latency_ms || 0);
+        const healthy = Boolean(r.healthy);
+        return E('tr', { class: 'tr' }, [
+          E('td', { class: 'td' }, String(r.source || '')),
+          E(
+            'td',
+            { class: 'td', style: 'font-family: monospace;' },
+            String(r.target || ''),
+          ),
+          E('td', { class: 'td' }, String(r.recipe || '')),
+          E(
+            'td',
+            {
+              class: 'td',
+              style: `font-variant-numeric: tabular-nums; color: ${healthy ? 'inherit' : 'var(--tachyon-danger, #c62828)'};`,
+            },
+            `${wins} / ${fails}`,
+          ),
+          E(
+            'td',
+            { class: 'td', style: 'font-variant-numeric: tabular-nums;' },
+            rtt > 0 ? `${rtt} ms` : '-',
+          ),
+        ]);
+      }),
+    ]);
+    tabContentScoreboard.append(table);
+  };
+
   // ── Results Rendering ─────────────────────────────────────────────────────
   const renderResults = (state: Tachyon.FuzzerState) => {
     const tbody = document.getElementById('tachyon-fuzzer-results-tbody');
@@ -2990,6 +3122,7 @@ export function renderStrategyFuzzerModal(
     tabContentCustom,
     tabContentAi,
     tabContentHistory,
+    tabContentScoreboard,
   );
 
   if (options.nestedModal && typeof document !== 'undefined' && document.body) {

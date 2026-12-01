@@ -451,7 +451,7 @@ fn parse_entware_release(raw: &str) -> Option<String> {
     None
 }
 
-fn read_router_model() -> String {
+pub fn read_router_model() -> String {
     if let Some(ver) = read_cached_keenetic_version()
         && let Some(model) = format_keenetic_model(&ver)
     {

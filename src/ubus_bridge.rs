@@ -13019,6 +13019,57 @@ async fn execute_cli_part_dns_fuzzer(
         }
         "fuzzer_status" => crate::fuzzer::get_status(),
         "fuzzer_stop" => crate::fuzzer::stop().await,
+        "desync_scoreboard" => Box::pin(crate::diagnostics::build_desync_scoreboard(core)).await,
+        "speedtest_start" => {
+            let size_mb = rest
+                .first()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(25);
+            let section = rest.get(1).map(String::as_str).unwrap_or("direct");
+            let mirror = rest.get(2).map(String::as_str).unwrap_or("cloudflare");
+            Box::pin(crate::diagnostics::start_speedtest_job(
+                state, size_mb, section, mirror,
+            ))
+            .await
+        }
+        "speedtest_status" => crate::diagnostics::get_speedtest_status(),
+        "speedtest_cancel" => crate::diagnostics::cancel_speedtest_job(),
+        "mtu_auto_scan" => {
+            let target = rest
+                .first()
+                .map(String::as_str)
+                .filter(|s| !s.trim().is_empty());
+            Box::pin(crate::diagnostics::run_mtu_auto_scan(target)).await
+        }
+        "ticket_export" => Box::pin(crate::snapshots::build_client_transfer_ticket(state)).await,
+        "ticket_import" => {
+            let cur_secs = get_json_sections_snapshot();
+            let raw_ticket = rest.first().map(String::as_str).unwrap_or("");
+            match Box::pin(crate::snapshots::import_client_transfer_ticket(
+                state, &cur_secs, raw_ticket,
+            ))
+            .await
+            {
+                crate::snapshots::ImportOutcome::ResponseOnly(v) => v,
+                crate::snapshots::ImportOutcome::AppliedState {
+                    response,
+                    new_sections,
+                } => {
+                    set_json_sections_snapshot(new_sections);
+                    {
+                        let cur = state.data.read().await;
+                        sync_section_cache(&cur);
+                    }
+                    let _ = Box::pin(core.apply_or_reload()).await;
+                    state.live.write().await.push_event(
+                        "info",
+                        "snapshots",
+                        "Применён клиентский билет переноса конфигурации",
+                    );
+                    response
+                }
+            }
+        }
         "fuzzer_apply" | "fuzzer_auto_apply" => {
             let bin_path = core.resolve_bin_path().await;
             if method == "fuzzer_apply" {
