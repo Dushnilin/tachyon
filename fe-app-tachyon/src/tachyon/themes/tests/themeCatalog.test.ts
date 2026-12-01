@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BUILTIN_THEMES,
   BG_ANIMATION_STORAGE_KEY,
@@ -56,6 +56,7 @@ describe('themeCatalog', () => {
       documentElement: {
         style: {
           setProperty: (k: string, v: string) => styleProps.set(k, v),
+          getPropertyValue: (k: string) => styleProps.get(k) ?? '',
         },
         setAttribute: (k: string, v: string) => {
           attrs[k] = String(v);
@@ -189,6 +190,33 @@ describe('themeCatalog', () => {
     expect(attrs['data-tachyon-theme-scheme']).toBe('light');
     expect(attrs['data-darkmode']).toBe('false');
     expect(exportThemeJson(applied)).toContain('"scheme": "light"');
+  });
+
+  it('skips CSS variables that already hold the requested value', () => {
+    const theme = getActiveTheme();
+    applyThemeToDocument(theme);
+
+    const setProperty = vi.spyOn(
+      (globalThis as any).document.documentElement.style,
+      'setProperty',
+    );
+    applyThemeToDocument(theme);
+
+    const themeVarKeys = new Set(Object.keys(computeThemeCssVars(theme)));
+    const rewrittenThemeVars = setProperty.mock.calls
+      .map((call) => String(call[0]))
+      .filter((key) => themeVarKeys.has(key));
+    expect(rewrittenThemeVars).toEqual([]);
+
+    applyThemeToDocument({
+      ...theme,
+      colors: { ...theme.colors, accent: '#ff00aa' },
+    });
+    const changedVars = new Set(
+      setProperty.mock.calls.map((call) => String(call[0])),
+    );
+    expect(changedVars.has('--accent')).toBe(true);
+    expect(changedVars.size).toBeLessThan(themeVarKeys.size);
   });
 
   it('toggles background animation state and persists to localStorage and document attributes', () => {
@@ -374,5 +402,30 @@ describe('themeCatalog', () => {
     storage.set(FONT_SANS_STORAGE_KEY, 'unknown-font');
     const applied = applyTypographyToDocument();
     expect(applied.sans).toBe('system');
+  });
+
+  it('skips localStorage writes when the theme preference is unchanged', () => {
+    const setItem = vi.fn((key: string, value: string) => {
+      storage.set(key, String(value));
+    });
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem,
+      removeItem: (k: string) => storage.delete(k),
+    };
+
+    setActiveTheme('tokyo-night');
+    expect(setItem).toHaveBeenCalledTimes(2);
+
+    setActiveTheme('tokyo-night');
+    expect(setItem).toHaveBeenCalledTimes(2);
+
+    setItem.mockClear();
+    setThemeAutoConfig({ mode: 'system' });
+    const writesForFirstConfig = setItem.mock.calls.length;
+    expect(writesForFirstConfig).toBeGreaterThan(0);
+
+    setThemeAutoConfig({ mode: 'system' });
+    expect(setItem).toHaveBeenCalledTimes(writesForFirstConfig);
   });
 });

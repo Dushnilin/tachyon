@@ -33,6 +33,255 @@ use crate::transaction;
 
 const TELEMETRY_ACTIVE_WINDOW_SECS: u64 = 15;
 
+struct U64LossyZero(u64);
+
+impl<'de> serde::Deserialize<'de> for U64LossyZero {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct LossyVisitor;
+        impl<'de> serde::de::Visitor<'de> for LossyVisitor {
+            type Value = U64LossyZero;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value representing optional u64")
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(u64::try_from(v).unwrap_or(0)))
+            }
+            fn visit_f64<E>(self, _v: f64) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(0))
+            }
+            fn visit_bool<E>(self, _v: bool) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(0))
+            }
+            fn visit_str<E>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(0))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(0))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(U64LossyZero(0))
+            }
+            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                serde::Deserialize::deserialize(deserializer)
+            }
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(U64LossyZero(0))
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(U64LossyZero(0))
+            }
+        }
+        deserializer.deserialize_any(LossyVisitor)
+    }
+}
+
+struct ConnectionsArrayCounter(usize);
+
+impl<'de> serde::Deserialize<'de> for ConnectionsArrayCounter {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct CountVisitor;
+        impl<'de> serde::de::Visitor<'de> for CountVisitor {
+            type Value = ConnectionsArrayCounter;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value representing optional connections array")
+            }
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut count = 0usize;
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    count += 1;
+                }
+                Ok(ConnectionsArrayCounter(count))
+            }
+            fn visit_u64<E>(self, _v: u64) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_i64<E>(self, _v: i64) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_f64<E>(self, _v: f64) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_bool<E>(self, _v: bool) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_str<E>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(ConnectionsArrayCounter(0))
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(ConnectionsArrayCounter(0))
+            }
+        }
+        deserializer.deserialize_any(CountVisitor)
+    }
+}
+
+struct ConnectionsSummaryEnvelope {
+    upload_total: u64,
+    download_total: u64,
+    active_connections: usize,
+}
+
+impl<'de> serde::Deserialize<'de> for ConnectionsSummaryEnvelope {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct SummaryVisitor;
+        impl<'de> serde::de::Visitor<'de> for SummaryVisitor {
+            type Value = ConnectionsSummaryEnvelope;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON value from /connections")
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut out = ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                };
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "uploadTotal" => {
+                            out.upload_total = map.next_value::<U64LossyZero>()?.0;
+                        }
+                        "downloadTotal" => {
+                            out.download_total = map.next_value::<U64LossyZero>()?.0;
+                        }
+                        "connections" => {
+                            out.active_connections = map.next_value::<ConnectionsArrayCounter>()?.0;
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_u64<E>(self, _v: u64) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_i64<E>(self, _v: i64) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_f64<E>(self, _v: f64) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_bool<E>(self, _v: bool) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_str<E>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(ConnectionsSummaryEnvelope {
+                    upload_total: 0,
+                    download_total: 0,
+                    active_connections: 0,
+                })
+            }
+        }
+        deserializer.deserialize_any(SummaryVisitor)
+    }
+}
+
+/// Stream-parse Clash `/connections` JSON into `(uploadTotal, downloadTotal, connections.len())`
+/// without allocating a full `serde_json::Value` DOM or individual connection records.
+pub(crate) fn try_parse_connections_summary_json(
+    raw: &str,
+) -> serde_json::Result<(u64, u64, usize)> {
+    let parsed: ConnectionsSummaryEnvelope = serde_json::from_str(raw)?;
+    Ok((
+        parsed.upload_total,
+        parsed.download_total,
+        parsed.active_connections,
+    ))
+}
+
+/// Fault-tolerant `/connections` summary helper returning `(0, 0, 0)` on malformed or empty bodies.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn parse_connections_summary_json(raw: &str) -> (u64, u64, usize) {
+    try_parse_connections_summary_json(raw).unwrap_or((0, 0, 0))
+}
+
 #[derive(Debug, Clone, Copy)]
 struct TrafficSampleBaseline {
     pid: Option<u32>,
@@ -64,6 +313,23 @@ fn telemetry_poll_interval_with(period: Duration) -> tokio::time::Interval {
     interval
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectionsSample {
+    Stopped,
+    PollOk {
+        total_up: u64,
+        total_down: u64,
+        active_conns: usize,
+        up_bps: u64,
+        down_bps: u64,
+    },
+    PollErr,
+    IdleSkipped,
+    BusySkipped {
+        preserve_recent_bps: bool,
+    },
+}
+
 pub struct CoreManager {
     pub state: Arc<AppState>,
     proc: Mutex<Option<(Child, Instant)>>,
@@ -79,6 +345,7 @@ pub struct CoreManager {
     last_boot_recovery_ts: PortableAtomicU64,
     pub watchdog: Mutex<crate::watchdog::WatchdogState>,
     switch_history: std::sync::OnceLock<Arc<SwitchRecorder>>,
+    log_writer: std::sync::Mutex<Option<(PathBuf, Arc<std::sync::Mutex<CoreLogRotatingWriter>>)>>,
 }
 
 static CLASH_CRED_EPOCH: crate::store::PortableAtomicU64 = crate::store::PortableAtomicU64::new(0);
@@ -134,7 +401,28 @@ impl CoreManager {
             last_boot_recovery_ts: PortableAtomicU64::new(0),
             watchdog: Mutex::new(crate::watchdog::WatchdogState::default()),
             switch_history: std::sync::OnceLock::new(),
+            log_writer: std::sync::Mutex::new(None),
         })
+    }
+
+    pub(crate) fn shared_log_writer_for(
+        &self,
+        log_path: PathBuf,
+    ) -> Arc<std::sync::Mutex<CoreLogRotatingWriter>> {
+        let mut guard = match self.log_writer.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some((ref existing_path, ref existing_writer)) = *guard
+            && existing_path == &log_path
+        {
+            return Arc::clone(existing_writer);
+        }
+        let writer = Arc::new(std::sync::Mutex::new(CoreLogRotatingWriter::new(
+            log_path.clone(),
+        )));
+        *guard = Some((log_path, Arc::clone(&writer)));
+        writer
     }
 
     pub fn manual_stop_marker_path(&self) -> PathBuf {
@@ -199,26 +487,169 @@ impl CoreManager {
         log_path
     }
 
-    fn append_core_log_line(path: &Path, line: &str) {
-        use std::io::Write as _;
-        const MAX_CORE_LOG_BYTES: u64 = 512 * 1024;
-        if std::fs::metadata(path).is_ok_and(|m| m.len() >= MAX_CORE_LOG_BYTES) {
-            let prev_path = path.with_file_name("tachyon-core.log.prev");
-            let _ = std::fs::rename(path, &prev_path);
-        }
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = writeln!(file, "{line}");
+    const MAX_CORE_LOG_BYTES: u64 = 512 * 1024;
+}
+
+pub(crate) struct CoreLogRotatingWriter {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+    #[cfg(unix)]
+    open_dev_ino: Option<(u64, u64)>,
+    written_bytes: u64,
+    #[cfg(test)]
+    open_count: usize,
+}
+
+impl CoreLogRotatingWriter {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        let written_bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+        Self {
+            path,
+            file: None,
+            #[cfg(unix)]
+            open_dev_ino: None,
+            written_bytes,
+            #[cfg(test)]
+            open_count: 0,
         }
     }
 
+    pub(crate) fn append_line(&mut self, line: &str) {
+        use std::io::Write as _;
+
+        if self.file.is_some() {
+            match std::fs::metadata(&self.path) {
+                Ok(meta) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt as _;
+                        let cur_id = (meta.dev(), meta.ino());
+                        if self.open_dev_ino != Some(cur_id) {
+                            self.file = None;
+                            self.open_dev_ino = None;
+                            self.written_bytes = meta.len();
+                        } else if meta.len() != self.written_bytes {
+                            // Detect external truncation or concurrent external appends on same inode.
+                            self.written_bytes = meta.len();
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        if meta.len() != self.written_bytes {
+                            self.written_bytes = meta.len();
+                        }
+                    }
+                }
+                Err(_) => {
+                    // External unlink or external rename removed path; drop stale fd.
+                    self.file = None;
+                    #[cfg(unix)]
+                    {
+                        self.open_dev_ino = None;
+                    }
+                    self.written_bytes = 0;
+                }
+            }
+        }
+
+        if self.written_bytes >= CoreManager::MAX_CORE_LOG_BYTES {
+            self.file = None;
+            #[cfg(unix)]
+            {
+                self.open_dev_ino = None;
+            }
+            let prev_path = self.path.with_file_name("tachyon-core.log.prev");
+            let _ = std::fs::rename(&self.path, &prev_path);
+            self.written_bytes = 0;
+        }
+
+        if self.file.is_none() {
+            match std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+            {
+                Ok(f) => {
+                    if let Ok(meta) = f.metadata() {
+                        self.written_bytes = meta.len();
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::MetadataExt as _;
+                            self.open_dev_ino = Some((meta.dev(), meta.ino()));
+                        }
+                    }
+                    #[cfg(test)]
+                    {
+                        self.open_count += 1;
+                    }
+                    self.file = Some(f);
+                }
+                Err(_) => return,
+            }
+        }
+
+        let mut payload = Vec::with_capacity(line.len() + 1);
+        payload.extend_from_slice(line.as_bytes());
+        payload.push(b'\n');
+
+        if let Some(ref mut f) = self.file {
+            if f.write_all(&payload).is_ok() {
+                self.written_bytes = self.written_bytes.saturating_add(payload.len() as u64);
+                return;
+            }
+            // Drop broken handle (e.g. EIO/ENOSPC/stale fd) and attempt one clean reopen recovery.
+            self.file = None;
+            #[cfg(unix)]
+            {
+                self.open_dev_ino = None;
+            }
+            self.written_bytes = 0;
+        }
+
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
+            #[cfg(test)]
+            {
+                self.open_count += 1;
+            }
+            if f.write_all(&payload).is_ok() {
+                if let Ok(meta) = f.metadata() {
+                    self.written_bytes = meta.len();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt as _;
+                        self.open_dev_ino = Some((meta.dev(), meta.ino()));
+                    }
+                } else {
+                    self.written_bytes = payload.len() as u64;
+                }
+                self.file = Some(f);
+            }
+        }
+    }
+}
+
+impl CoreManager {
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn drain_core_log_stream_to_file<R>(
         stream: R,
         st: Arc<AppState>,
         log_file_path: Option<PathBuf>,
+    ) where
+        R: tokio::io::AsyncRead + Unpin,
+    {
+        let writer =
+            log_file_path.map(|p| Arc::new(std::sync::Mutex::new(CoreLogRotatingWriter::new(p))));
+        Self::drain_core_log_stream_to_writer(stream, st, writer).await;
+    }
+
+    async fn drain_core_log_stream_to_writer<R>(
+        stream: R,
+        st: Arc<AppState>,
+        log_writer: Option<Arc<std::sync::Mutex<CoreLogRotatingWriter>>>,
     ) where
         R: tokio::io::AsyncRead + Unpin,
     {
@@ -258,8 +689,10 @@ impl CoreManager {
                     } else {
                         msg.into_owned()
                     };
-                    if let Some(ref p) = log_file_path {
-                        Self::append_core_log_line(p, &clean);
+                    if let Some(ref w) = log_writer
+                        && let Ok(mut guard) = w.lock()
+                    {
+                        guard.append_line(&clean);
                     }
                     st.live.write().await.push_log(&clean);
                     line_buf.clear();
@@ -269,8 +702,10 @@ impl CoreManager {
         }
         if !line_buf.is_empty() {
             let msg = String::from_utf8_lossy(&line_buf);
-            if let Some(ref p) = log_file_path {
-                Self::append_core_log_line(p, &msg);
+            if let Some(ref w) = log_writer
+                && let Ok(mut guard) = w.lock()
+            {
+                guard.append_line(&msg);
             }
             st.live.write().await.push_log(&msg);
         }
@@ -2017,11 +2452,17 @@ impl CoreManager {
     }
 
     async fn start_inner(&self) -> anyhow::Result<()> {
-        self.set_manual_stop(false);
         let guard = self.reload_lock.lock().await;
+        self.set_manual_stop(false);
+        // Adopt an externally changed selector selection while the old Core is
+        // still alive, otherwise the restart regenerates the config from the
+        // stale stored tag and reverts it.
+        if self.state.live.read().await.core_running {
+            boxed_fut(|| self.sync_active_selectors_from_runtime()).await;
+        }
         let store_snapshot = Box::new(self.state.data.read().await.clone());
-        let veto = Box::pin(net_stack::hold_kill_switch(&store_snapshot)).await;
-        Box::pin(self.stop_locked()).await;
+        let veto = boxed_fut(|| net_stack::hold_kill_switch(&store_snapshot)).await;
+        boxed_fut(|| self.stop_locked()).await;
 
         let cleanup_failed_start = |veto_active: bool, msg: String| {
             let state = Arc::clone(&self.state);
@@ -2042,16 +2483,17 @@ impl CoreManager {
             startup_wan6.wan6_available,
         );
         Self::ensure_runtime_cache_dir(&store_snapshot.settings.cache_path);
-        Box::pin(self.ensure_server_tls_certs(&store_snapshot)).await;
-        let (cfg_val, seed_errors) =
-            Box::pin(self.compile_or_safe_minimal_with_wan6(
+        boxed_fut(|| self.ensure_server_tls_certs(&store_snapshot)).await;
+        let (cfg_val, seed_errors) = boxed_fut(|| {
+            self.compile_or_safe_minimal_with_wan6(
                 &store_snapshot,
                 Some(startup_wan6.wan6_available),
-            ))
-            .await;
-        let (cfg_path, prepared_cfg, mut quarantined) = match Box::pin(
-            self.prepare_and_write_validated_core_config(&store_snapshot, cfg_val, seed_errors),
-        )
+            )
+        })
+        .await;
+        let (cfg_path, prepared_cfg, mut quarantined) = match boxed_fut(|| {
+            self.prepare_and_write_validated_core_config(&store_snapshot, cfg_val, seed_errors)
+        })
         .await
         {
             Ok(v) => v,
@@ -2068,7 +2510,7 @@ impl CoreManager {
             && !self.auto_rollback_in_flight.load(Ordering::Acquire)
         {
             drop(reload_guard_opt.take());
-            match Box::pin(self.auto_rollback_to_working_config(
+            match boxed_fut(|| self.auto_rollback_to_working_config(
                 "Конфиг приведён к минимальному режиму при старте; выполнен автооткат на рабочий конфиг",
                 None,
             ))
@@ -2114,8 +2556,10 @@ impl CoreManager {
         };
         let core_log_path = Self::rotate_core_log_on_start(&core_log_dir);
         let mem_limit = store_snapshot.settings.memory_limit_mb;
-        let mut child = match Box::pin(Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit))
-            .await
+        let mut child = match boxed_fut(|| {
+            Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit)
+        })
+        .await
         {
             Ok(c) => c,
             Err(first_err) if !quarantined.contains_key("_core_runtime") => {
@@ -2141,11 +2585,10 @@ impl CoreManager {
                     && !self.auto_rollback_in_flight.load(Ordering::Acquire)
                 {
                     drop(reload_guard_opt.take());
-                    match Box::pin(self.auto_rollback_to_working_config(
-                        &format!("Ранний сбой запуска tachyon-core ({pretty}); выполнен автооткат"),
-                        None,
-                    ))
-                    .await
+                    let early_reason =
+                        format!("Ранний сбой запуска tachyon-core ({pretty}); выполнен автооткат");
+                    match boxed_fut(|| self.auto_rollback_to_working_config(&early_reason, None))
+                        .await
                     {
                         Ok(true) => return Ok(()),
                         Ok(false) => {
@@ -2188,7 +2631,9 @@ impl CoreManager {
                     .await;
                     return Err(e);
                 }
-                match Box::pin(Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit)).await {
+                match boxed_fut(|| Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit))
+                    .await
+                {
                     Ok(c) => c,
                     Err(second_err) => {
                         cleanup_failed_start(veto.is_some(), second_err.clone()).await;
@@ -2205,28 +2650,29 @@ impl CoreManager {
         let pid = child.id().unwrap_or(0);
         let identity = sys_info::capture_process_identity(pid);
 
+        let shared_log_writer = self.shared_log_writer_for(core_log_path);
         if let Some(stdout) = child.stdout.take() {
             let st = Arc::clone(&self.state);
-            tokio::spawn(Self::drain_core_log_stream_to_file(
+            tokio::spawn(Self::drain_core_log_stream_to_writer(
                 stdout,
                 st,
-                Some(core_log_path.clone()),
+                Some(Arc::clone(&shared_log_writer)),
             ));
         }
         if let Some(stderr) = child.stderr.take() {
             let st = Arc::clone(&self.state);
-            tokio::spawn(Self::drain_core_log_stream_to_file(
+            tokio::spawn(Self::drain_core_log_stream_to_writer(
                 stderr,
                 st,
-                Some(core_log_path),
+                Some(shared_log_writer),
             ));
         }
 
         *self.proc.lock().await = Some((child, Instant::now()));
         let net_res = if safe_minimal_active {
-            Box::pin(net_stack::apply_network_stack_safe_minimal(&store_snapshot)).await
+            boxed_fut(|| net_stack::apply_network_stack_safe_minimal(&store_snapshot)).await
         } else {
-            Box::pin(net_stack::apply_network_stack(&store_snapshot)).await
+            boxed_fut(|| net_stack::apply_network_stack(&store_snapshot)).await
         };
         let post_net_wan6 = crate::store::probe_wan6_runtime_state();
         let applied_net_fp = if net_res.is_ok() {
@@ -2241,7 +2687,7 @@ impl CoreManager {
             *self.last_net_stack_fingerprint.lock().await = None;
             None
         };
-        let _ = Box::pin(self.refresh_core_version()).await;
+        let _ = boxed_fut(|| self.refresh_core_version()).await;
         let nft_ok = net_stack::check_nft_table_active().await;
 
         {
@@ -2265,7 +2711,7 @@ impl CoreManager {
                 );
             }
         }
-        Box::pin(self.restore_saved_selectors(&store_snapshot)).await;
+        boxed_fut(|| self.restore_saved_selectors(&store_snapshot)).await;
         self.record_watchdog_applied_config(
             &store_snapshot,
             &prepared_cfg,
@@ -2291,18 +2737,21 @@ impl CoreManager {
                     post_ipv6_state.as_str(),
                 ),
             );
-            let (re_cfg_val, re_seed_errors) = Box::pin(self.compile_or_safe_minimal_with_wan6(
-                &store_snapshot,
-                Some(post_net_wan6.wan6_available),
-            ))
+            let (re_cfg_val, re_seed_errors) = boxed_fut(|| {
+                self.compile_or_safe_minimal_with_wan6(
+                    &store_snapshot,
+                    Some(post_net_wan6.wan6_available),
+                )
+            })
             .await;
-            if let Ok((re_cfg_path, re_prepared_cfg, re_quarantined)) =
-                Box::pin(self.prepare_and_write_validated_core_config(
+            if let Ok((re_cfg_path, re_prepared_cfg, re_quarantined)) = boxed_fut(|| {
+                self.prepare_and_write_validated_core_config(
                     &store_snapshot,
                     re_cfg_val,
                     re_seed_errors,
-                ))
-                .await
+                )
+            })
+            .await
             {
                 let re_safe_minimal = re_quarantined.contains_key("_core_runtime");
                 self.state.live.write().await.safe_minimal_active = re_safe_minimal;
@@ -2313,20 +2762,21 @@ impl CoreManager {
                 );
                 if applied_net_fp.as_deref() != Some(desired_fp.as_str()) {
                     let re_net_res = if re_safe_minimal {
-                        Box::pin(net_stack::apply_network_stack_safe_minimal(&store_snapshot)).await
+                        boxed_fut(|| net_stack::apply_network_stack_safe_minimal(&store_snapshot))
+                            .await
                     } else {
-                        Box::pin(net_stack::apply_network_stack(&store_snapshot)).await
+                        boxed_fut(|| net_stack::apply_network_stack(&store_snapshot)).await
                     };
                     if re_net_res.is_ok() {
                         *self.last_net_stack_fingerprint.lock().await = Some(desired_fp);
                     }
                 }
                 let payload = json!({ "path": re_cfg_path, "payload": "" }).to_string();
-                if Box::pin(self.clash_request("PUT", "/configs?force=true", Some(&payload)))
+                if boxed_fut(|| self.clash_request("PUT", "/configs?force=true", Some(&payload)))
                     .await
                     .is_ok()
                 {
-                    Box::pin(self.restore_saved_selectors(&store_snapshot)).await;
+                    boxed_fut(|| self.restore_saved_selectors(&store_snapshot)).await;
                     self.record_watchdog_applied_config(
                         &store_snapshot,
                         &re_prepared_cfg,
@@ -2413,17 +2863,14 @@ impl CoreManager {
             let Ok(meta) = std::fs::metadata(init_script) else {
                 return false;
             };
-            if !meta.is_file() {
-                return false;
-            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                meta.permissions().mode() & 0o111 != 0
+                meta.is_file() && meta.permissions().mode() & 0o111 != 0
             }
             #[cfg(not(unix))]
             {
-                true
+                meta.is_file()
             }
         } else {
             std::fs::read_dir(rc_d_dir).ok().is_some_and(|rd| {
@@ -2478,6 +2925,11 @@ impl CoreManager {
             .is_some_and(|comm| comm.trim() == "tachyon-core")
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn should_sigkill_verified_pid<F: FnOnce(u32) -> bool>(pid: u32, verify: F) -> bool {
+        verify(pid)
+    }
+
     pub async fn stop(&self) -> anyhow::Result<()> {
         self.stop_inner(true).await
     }
@@ -2487,10 +2939,10 @@ impl CoreManager {
     }
 
     async fn stop_inner(&self, mark_manual_stop: bool) -> anyhow::Result<()> {
+        let _guard = self.reload_lock.lock().await;
         if mark_manual_stop {
             self.set_manual_stop(true);
         }
-        let _guard = self.reload_lock.lock().await;
         let store_snapshot = { self.state.data.read().await.clone() };
         let keep_fail_closed = if !Self::service_autostart_enabled() {
             net_stack::remove_kill_switch().await;
@@ -2560,7 +3012,7 @@ impl CoreManager {
             // so the new binary/config can bind `:1602`, `:53`, and `:9090` cleanly.
             let mut killed_pids = std::collections::HashSet::new();
             for _ in 0..4 {
-                let target_pid = {
+                let target_info = {
                     let live = self.state.live.read().await;
                     live.core_pid
                         .filter(|p| {
@@ -2570,15 +3022,17 @@ impl CoreManager {
                                     live.core_identity.as_ref(),
                                 )
                         })
+                        .map(|p| (p, live.core_identity.clone()))
                         .or_else(|| {
                             sys_info::find_running_process_by_name("tachyon-core")
                                 .map(|(p, _)| p)
                                 .filter(|p| {
                                     !killed_pids.contains(p) && Self::is_pid_running_non_zombie(*p)
                                 })
+                                .map(|p| (p, None))
                         })
                 };
-                let Some(ext_pid) = target_pid else {
+                let Some((ext_pid, target_identity)) = target_info else {
                     break;
                 };
                 killed_pids.insert(ext_pid);
@@ -2600,7 +3054,11 @@ impl CoreManager {
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                if !exited {
+                if !exited
+                    && Self::should_sigkill_verified_pid(ext_pid, |p| {
+                        Self::verify_external_tachyon_core_pid(p, target_identity.as_ref())
+                    })
+                {
                     let _ = tokio::time::timeout(
                         Duration::from_secs(1),
                         Command::new("kill")
@@ -2618,6 +3076,11 @@ impl CoreManager {
         *self.prev_totals.lock().await = None;
         *self.last_net_stack_fingerprint.lock().await = None;
         Self::invalidate_clash_cred_cache();
+        let _ = std::fs::remove_file(
+            crate::store::runtime_state_dir()
+                .join("ui-state")
+                .join("clash-connections.json"),
+        );
         let mut live = self.state.live.write().await;
         live.core_running = false;
         live.core_pid = None;
@@ -2661,18 +3124,22 @@ impl CoreManager {
             drop(reload_guard);
             return self.start_boxed().await;
         }
+        // An external `PUT /proxies/sel-*` touches only the Core runtime: adopt
+        // its current selection before recompiling so apply does not revert it.
+        boxed_fut(|| self.sync_active_selectors_from_runtime()).await;
         let store_snapshot = Box::new(self.state.data.read().await.clone());
         let reload_wan6 = crate::store::probe_wan6_runtime_state();
-        Box::pin(self.ensure_server_tls_certs(&store_snapshot)).await;
-        let (cfg_val, seed_errors) =
-            Box::pin(self.compile_or_safe_minimal_with_wan6(
+        boxed_fut(|| self.ensure_server_tls_certs(&store_snapshot)).await;
+        let (cfg_val, seed_errors) = boxed_fut(|| {
+            self.compile_or_safe_minimal_with_wan6(
                 &store_snapshot,
                 Some(reload_wan6.wan6_available),
-            ))
-            .await;
-        let (cfg_path_buf, prepared_cfg, quarantined) = Box::pin(
-            self.prepare_and_write_validated_core_config(&store_snapshot, cfg_val, seed_errors),
-        )
+            )
+        })
+        .await;
+        let (cfg_path_buf, prepared_cfg, quarantined) = boxed_fut(|| {
+            self.prepare_and_write_validated_core_config(&store_snapshot, cfg_val, seed_errors)
+        })
         .await?;
         let safe_minimal_active = quarantined.contains_key("_core_runtime");
         if safe_minimal_active
@@ -2698,9 +3165,9 @@ impl CoreManager {
         };
         if !nft_already_ok {
             let net_res = if safe_minimal_active {
-                Box::pin(net_stack::apply_network_stack_safe_minimal(&store_snapshot)).await
+                boxed_fut(|| net_stack::apply_network_stack_safe_minimal(&store_snapshot)).await
             } else {
-                Box::pin(net_stack::apply_network_stack(&store_snapshot)).await
+                boxed_fut(|| net_stack::apply_network_stack(&store_snapshot)).await
             };
             if let Err(e) = net_res {
                 *self.last_net_stack_fingerprint.lock().await = None;
@@ -2731,7 +3198,7 @@ impl CoreManager {
             crate::watchdog::compute_desired_digest(&store_snapshot)
         };
         let body = json!({ "path": cfg_path }).to_string();
-        if Box::pin(self.clash_request("PUT", "/configs?force=true", Some(&body)))
+        if boxed_fut(|| self.clash_request("PUT", "/configs?force=true", Some(&body)))
             .await
             .is_err()
         {
@@ -2758,7 +3225,7 @@ impl CoreManager {
             drop(reload_guard);
             return self.start_boxed().await;
         }
-        Box::pin(self.restore_saved_selectors(&store_snapshot)).await;
+        boxed_fut(|| self.restore_saved_selectors(&store_snapshot)).await;
         self.record_watchdog_applied_config(
             &store_snapshot,
             &prepared_cfg,
@@ -3077,6 +3544,77 @@ impl CoreManager {
         let _ = crypto_gen::write_json_if_changed(path, &map);
     }
 
+    /// Adopt the runtime selector state (`GET /proxies` `now`) into the store.
+    /// External `PUT /proxies/sel-*` calls change only the Core runtime, so
+    /// without this sync the next apply would regenerate the config with the
+    /// stale stored `active_selected_tag` and revert the selection. Returns
+    /// the list of `(section_id, new_tag)` pairs that changed.
+    pub(crate) fn adopt_runtime_selector_state(
+        d: &mut crate::store::RouterStoreData,
+        proxies_resp: &Value,
+    ) -> Vec<(String, String)> {
+        let Some(map) = proxies_resp.get("proxies").and_then(Value::as_object) else {
+            return Vec::new();
+        };
+        let mut changed = Vec::new();
+        for sec in d.sections.iter_mut() {
+            if !sec.enabled {
+                continue;
+            }
+            let candidates = [
+                format!("sel-{}", sec.id),
+                sec.id.clone(),
+                format!("{}-out", sec.id),
+            ];
+            let now = candidates.iter().find_map(|name| {
+                map.get(name)
+                    .filter(|entry| {
+                        entry
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+                    })
+                    .and_then(|entry| entry.get("now"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+            if let Some(now) = now
+                && sec.active_selected_tag.trim() != now
+            {
+                sec.active_selected_tag = now.to_string();
+                changed.push((sec.id.clone(), now.to_string()));
+            }
+        }
+        changed
+    }
+
+    /// Read the live selector state from the running Core and persist it into
+    /// the store before recompiling (see [`Self::adopt_runtime_selector_state`]).
+    async fn sync_active_selectors_from_runtime(&self) {
+        // The sync must never slow down or fail an apply: if the Clash API does
+        // not answer within a short budget (stuck/half-dead engine), skip it.
+        let fetched = tokio::time::timeout(
+            Duration::from_millis(300),
+            self.clash_request("GET", "/proxies", None),
+        )
+        .await;
+        let Ok(Ok(resp)) = fetched else {
+            return;
+        };
+        let changed = {
+            let mut d = self.state.data.write().await;
+            Self::adopt_runtime_selector_state(&mut d, &resp)
+        };
+        if changed.is_empty() {
+            return;
+        }
+        for (sec_id, tag) in &changed {
+            Self::save_selector_choice(&format!("sel-{sec_id}"), tag);
+        }
+        let _ = self.state.save().await;
+    }
+
     /// Fetch an HTTP(S) URL via `curl` with optional local proxy and automatic DoH fallback
     async fn resolve_url_host_via_bootstrap_dns(&self, url: &str) -> Option<String> {
         let (host, port) = parse_http_url_host_port(url)?;
@@ -3176,6 +3714,20 @@ impl CoreManager {
             return head.trim();
         }
         trimmed
+    }
+
+    /// Resolve a non-remote subscription entry into its payload: a local file
+    /// path is read as the payload, any other entry (inline link list) passes
+    /// through unchanged.
+    fn subscription_entry_payload(entry: &str) -> std::borrow::Cow<'_, str> {
+        let trimmed = entry.trim();
+        if !trimmed.contains("://")
+            && std::path::Path::new(trimmed).is_file()
+            && let Ok(bytes) = std::fs::read(trimmed)
+        {
+            return std::borrow::Cow::Owned(decode_text_lossy_with_bom(&bytes));
+        }
+        std::borrow::Cow::Borrowed(entry)
     }
 
     pub(crate) fn is_remote_or_wrapper_sub_entry(raw: &str) -> bool {
@@ -4693,13 +5245,18 @@ impl CoreManager {
     /// Syncs both via `tachyon-core` `/providers/proxies` and HTTP headers (`Subscription-Userinfo`).
     pub async fn refresh_subscription_source(&self, source_id: &str) -> anyhow::Result<usize> {
         let _sub_guard = self.sub_refresh_lock.lock().await;
+        self.refresh_subscription_source_locked(source_id).await
+    }
+
+    /// Body of [`Self::refresh_subscription_source`] for callers that already
+    /// hold `sub_refresh_lock` and re-checked due-ness under it.
+    async fn refresh_subscription_source_locked(&self, source_id: &str) -> anyhow::Result<usize> {
         let snapshot = self.state.data.read().await.clone();
         let target_ids = resolve_subscription_target_ids(&snapshot, source_id);
         let now = unix_now_secs();
 
-        // Trigger native `tachyon-core` provider refresh if running
-        let providers_map = self
-            .clash_request("GET", "/providers/proxies", None)
+        // Trigger native `tachyon-core` provider refresh if running.
+        let providers_map = boxed_fut(|| self.clash_request("GET", "/providers/proxies", None))
             .await
             .ok();
 
@@ -4746,12 +5303,12 @@ impl CoreManager {
             }
             let mut src = orig_src.clone();
             let enc_src_id = crate::store::url_encode_component(&src.id);
-            let put_ok = self
-                .clash_request("PUT", &format!("/providers/proxies/{enc_src_id}"), None)
+            let put_path = format!("/providers/proxies/{enc_src_id}");
+            let put_ok = boxed_fut(|| self.clash_request("PUT", &put_path, None))
                 .await
                 .is_ok();
             let fresh_providers = if put_ok {
-                self.clash_request("GET", "/providers/proxies", None)
+                boxed_fut(|| self.clash_request("GET", "/providers/proxies", None))
                     .await
                     .ok()
             } else {
@@ -4830,8 +5387,8 @@ impl CoreManager {
 
             for entry in &entries {
                 if Self::is_remote_or_wrapper_sub_entry(entry) {
-                    let mut res = self
-                        .try_core_subscription_fetch(
+                    let mut res = boxed_fut(|| {
+                        self.try_core_subscription_fetch(
                             entry,
                             ua_opt.as_deref(),
                             send_hwid,
@@ -4840,14 +5397,15 @@ impl CoreManager {
                             explicit_proxy_opt.as_deref(),
                             &custom_headers,
                         )
-                        .await;
+                    })
+                    .await;
                     if let Err(ref first_err) = res
                         && explicit_proxy_opt.is_none()
                         && let Some(fb_px) = auto_fallback_proxy_opt.as_deref()
                         && !is_terminal_subscription_fetch_error(first_err)
                     {
-                        let retry_res = self
-                            .try_core_subscription_fetch(
+                        let retry_res = boxed_fut(|| {
+                            self.try_core_subscription_fetch(
                                 entry,
                                 ua_opt.as_deref(),
                                 send_hwid,
@@ -4856,7 +5414,8 @@ impl CoreManager {
                                 Some(fb_px),
                                 &custom_headers,
                             )
-                            .await;
+                        })
+                        .await;
                         if retry_res.is_ok() {
                             res = retry_res;
                         }
@@ -4882,14 +5441,16 @@ impl CoreManager {
                         }
                     }
                 } else {
-                    match self
-                        .try_core_subscription_parse(
-                            entry.as_bytes(),
+                    let payload = Self::subscription_entry_payload(entry);
+                    match boxed_fut(|| {
+                        self.try_core_subscription_parse(
+                            payload.as_bytes(),
                             "",
                             src_hwid_val.as_deref(),
                             None,
                         )
-                        .await
+                    })
+                    .await
                     {
                         Ok((core_nodes, _stubs, core_meta)) => {
                             merge_sub_source_metadata(&mut final_src, &core_meta);
@@ -4900,8 +5461,20 @@ impl CoreManager {
                             }
                         }
                         Err(err_str) => {
-                            if last_fetch_err.is_none() {
-                                last_fetch_err = Some(format!("{entry}: {err_str}"));
+                            // Local payloads must keep parsing when the core
+                            // binary is unavailable.
+                            let (fallback_nodes, _) =
+                                Self::parse_subscription_payload_with_stats(&payload);
+                            if fallback_nodes.is_empty() {
+                                if last_fetch_err.is_none() {
+                                    last_fetch_err = Some(format!("{entry}: {err_str}"));
+                                }
+                            } else {
+                                for n in fallback_nodes {
+                                    if !nodes.iter().any(|ex: &ParsedProxyNode| ex.tag == n.tag) {
+                                        nodes.push(n);
+                                    }
+                                }
                             }
                         }
                     }
@@ -5077,33 +5650,13 @@ impl CoreManager {
         let now = unix_now_secs();
         let mut due_ids: Vec<String> = Vec::new();
         for src in &candidate.outbound_sources {
-            if !src.enabled
-                || src.source_type != "subscription"
-                || src.subscription_urls.is_empty()
-                || !src.subscription_update_enabled
-            {
-                continue;
-            }
             if let Some(ref ids) = target_ids
                 && !ids.contains(&src.id)
             {
                 continue;
             }
-            let base_interval = parse_subscription_interval_secs(&src.subscription_update_interval);
-            let jitter_offset = compute_subscription_jitter_offset(
-                base_interval,
-                &src.subscription_update_jitter,
-                &src.id,
-            );
-            let interval_secs = (base_interval as i64 + jitter_offset).max(300);
             let last_attempt = last_attempts.get(&src.id).copied().unwrap_or(0);
-            let effective_last = src.last_updated_unix.max(last_attempt);
-            let is_due = if src.cached_nodes.is_empty() {
-                effective_last <= 0 || now.saturating_sub(effective_last) >= interval_secs.min(900)
-            } else {
-                effective_last <= 0 || now.saturating_sub(effective_last) >= interval_secs
-            };
-            if is_due {
+            if subscription_source_is_due(src, last_attempt, now) {
                 due_ids.push(src.id.clone());
             }
         }
@@ -5111,7 +5664,29 @@ impl CoreManager {
 
         let mut total_updated = 0usize;
         for id in due_ids {
-            if let Ok(cnt) = self.refresh_subscription_source(&id).await {
+            let _guard = self.sub_refresh_lock.lock().await;
+            // A previous tick may have refreshed this source while this tick
+            // waited for the lock; only the first one should go to the network.
+            let last_attempt = self
+                .sub_last_attempt
+                .lock()
+                .await
+                .get(&id)
+                .copied()
+                .unwrap_or(0);
+            let still_due = {
+                let d = self.state.data.read().await;
+                d.outbound_sources
+                    .iter()
+                    .find(|s| s.id == id)
+                    .is_some_and(|src| {
+                        subscription_source_is_due(src, last_attempt, unix_now_secs())
+                    })
+            };
+            if !still_due {
+                continue;
+            }
+            if let Ok(cnt) = self.refresh_subscription_source_locked(&id).await {
                 total_updated += cnt;
             }
         }
@@ -6161,6 +6736,7 @@ impl CoreManager {
                 };
                 let mut any_changed = false;
                 let mut dead_hosts = std::collections::HashSet::new();
+                let mut validators = crate::updater::read_list_validators();
                 let _ = std::fs::create_dir_all(&rulesets_dir);
                 for clean in &list_names {
                     let canonical =
@@ -6170,28 +6746,34 @@ impl CoreManager {
                     );
                     let candidates =
                         crate::updater::build_ruleset_fetch_candidates(&base_url, &github_mirror);
-                    let mut fetched = None;
-                    for cand in &candidates {
-                        match self
-                            .curl_fetch_with_doh_fallback(cand, false, 15, proxy_opt.as_deref())
-                            .await
-                        {
-                            Ok(bytes) if Self::bytes_have_valid_trs_magic(&bytes) => {
-                                fetched = Some(bytes);
-                                break;
-                            }
-                            Ok(_) | Err(_) => {}
-                        }
-                    }
                     let dst = rulesets_dir.join(format!("{clean}.trs"));
                     let stale_srs = rulesets_dir.join(format!("{clean}.srs"));
                     let _ = std::fs::remove_file(&stale_srs);
-                    if let Some(bytes) = fetched {
-                        if matches!(crypto_gen::write_file_if_changed(&dst, &bytes), Ok(true)) {
-                            any_changed = true;
+                    let existing_ok = Self::file_has_valid_trs_magic(&dst);
+                    match crate::updater::fetch_list_conditionally(
+                        self,
+                        &candidates,
+                        &dst,
+                        existing_ok,
+                        proxy_opt.as_deref(),
+                        &mut dead_hosts,
+                        &mut validators,
+                        ".trs",
+                        Self::bytes_have_valid_trs_magic,
+                    )
+                    .await
+                    {
+                        Ok(result @ crate::updater::ListFetchResult::Changed(_)) => {
+                            if crate::updater::apply_list_fetch(&dst, &result) {
+                                any_changed = true;
+                            }
                         }
-                    } else if !Self::file_has_valid_trs_magic(&dst) {
-                        let _ = std::fs::remove_file(&dst);
+                        Ok(_) => {}
+                        Err(_) => {
+                            if !Self::file_has_valid_trs_magic(&dst) {
+                                let _ = std::fs::remove_file(&dst);
+                            }
+                        }
                     }
                 }
                 let sub_outcome = crate::updater::sync_community_subnet_lists(
@@ -6201,8 +6783,10 @@ impl CoreManager {
                     proxy_opt.as_deref(),
                     &subnet_services,
                     &mut dead_hosts,
+                    &mut validators,
                 )
                 .await;
+                crate::updater::write_list_validators(&validators);
                 if sub_outcome.any_changed {
                     any_changed = true;
                 }
@@ -6598,23 +7182,139 @@ impl CoreManager {
         });
     }
 
-    pub async fn poll_telemetry_and_reconcile(&self, tick_count: u64) {
-        enum ConnectionsSample {
-            Stopped,
-            PollOk {
-                total_up: u64,
-                total_down: u64,
-                active_conns: usize,
-                up_bps: u64,
-                down_bps: u64,
+    fn build_connections_sample_from_raw(
+        raw_res: anyhow::Result<String>,
+        prev: &mut Option<TrafficSampleBaseline>,
+        pid_opt: Option<u32>,
+        sampled_at: TokioInstant,
+    ) -> ConnectionsSample {
+        match raw_res {
+            Ok(raw_conns) => match try_parse_connections_summary_json(&raw_conns) {
+                Ok((total_up, total_down, active_conns)) => {
+                    let (up_bps, down_bps) = if let Some(base) = prev.as_ref()
+                        && base.pid == pid_opt
+                    {
+                        let elapsed = sampled_at.saturating_duration_since(base.sampled_at);
+                        (
+                            compute_rate_bps(base.total_up, total_up, elapsed),
+                            compute_rate_bps(base.total_down, total_down, elapsed),
+                        )
+                    } else {
+                        (0, 0)
+                    };
+                    *prev = Some(TrafficSampleBaseline {
+                        pid: pid_opt,
+                        total_up,
+                        total_down,
+                        sampled_at,
+                    });
+                    ConnectionsSample::PollOk {
+                        total_up,
+                        total_down,
+                        active_conns,
+                        up_bps,
+                        down_bps,
+                    }
+                }
+                Err(_) => ConnectionsSample::PollErr,
             },
-            PollErr,
-            IdleSkipped,
-            BusySkipped {
-                preserve_recent_bps: bool,
-            },
+            Err(_) => ConnectionsSample::PollErr,
         }
+    }
 
+    fn apply_connections_sample(
+        live: &mut crate::store::LiveTelemetry,
+        sample: ConnectionsSample,
+        pid_changed: bool,
+    ) -> (u64, u64) {
+        match sample {
+            ConnectionsSample::Stopped => {
+                live.core_identity = None;
+                live.total_up_bps = 0;
+                live.total_down_bps = 0;
+                live.total_up_bytes = 0;
+                live.total_down_bytes = 0;
+                live.active_connections = 0;
+                for dev in &mut live.lan_devices {
+                    dev.upload_bps = 0;
+                    dev.download_bps = 0;
+                    dev.active_sessions = 0;
+                }
+                (0, 0)
+            }
+            ConnectionsSample::PollOk {
+                total_up,
+                total_down,
+                active_conns,
+                up_bps,
+                down_bps,
+            } => {
+                live.total_up_bps = up_bps;
+                live.total_down_bps = down_bps;
+                live.total_up_bytes = total_up;
+                live.total_down_bytes = total_down;
+                live.active_connections = active_conns;
+                (up_bps, down_bps)
+            }
+            ConnectionsSample::PollErr => {
+                if pid_changed {
+                    live.total_up_bytes = 0;
+                    live.total_down_bytes = 0;
+                }
+                live.total_up_bps = 0;
+                live.total_down_bps = 0;
+                live.active_connections = 0;
+                for dev in &mut live.lan_devices {
+                    dev.upload_bps = 0;
+                    dev.download_bps = 0;
+                    if pid_changed {
+                        dev.active_sessions = 0;
+                    }
+                }
+                (0, 0)
+            }
+            ConnectionsSample::IdleSkipped => {
+                if pid_changed {
+                    live.total_up_bytes = 0;
+                    live.total_down_bytes = 0;
+                    live.active_connections = 0;
+                }
+                live.total_up_bps = 0;
+                live.total_down_bps = 0;
+                for dev in &mut live.lan_devices {
+                    dev.upload_bps = 0;
+                    dev.download_bps = 0;
+                    if pid_changed {
+                        dev.active_sessions = 0;
+                    }
+                }
+                (0, 0)
+            }
+            ConnectionsSample::BusySkipped {
+                preserve_recent_bps,
+            } => {
+                if pid_changed {
+                    live.total_up_bytes = 0;
+                    live.total_down_bytes = 0;
+                    live.active_connections = 0;
+                }
+                if !preserve_recent_bps {
+                    live.total_up_bps = 0;
+                    live.total_down_bps = 0;
+                    for dev in &mut live.lan_devices {
+                        dev.upload_bps = 0;
+                        dev.download_bps = 0;
+                        if pid_changed {
+                            dev.active_sessions = 0;
+                        }
+                    }
+                }
+                (live.total_up_bps, live.total_down_bps)
+            }
+        }
+    }
+
+    pub async fn poll_telemetry_and_reconcile(&self, tick_count: u64) {
         let now = unix_now_secs();
         let mut core_alive = false;
         let mut pid_opt = None;
@@ -6695,51 +7395,10 @@ impl CoreManager {
             if pid_changed {
                 *self.prev_totals.lock().await = None;
             }
-            match self.clash_request("GET", "/connections", None).await {
-                Ok(conns_val) => {
-                    let sampled_at = TokioInstant::now();
-                    let total_up = conns_val
-                        .get("uploadTotal")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let total_down = conns_val
-                        .get("downloadTotal")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let active_conns = conns_val
-                        .get("connections")
-                        .and_then(Value::as_array)
-                        .map(Vec::len)
-                        .unwrap_or(0);
-
-                    let mut prev = self.prev_totals.lock().await;
-                    let (up_bps, down_bps) = if let Some(base) = prev.as_ref()
-                        && base.pid == pid_opt
-                    {
-                        let elapsed = sampled_at.saturating_duration_since(base.sampled_at);
-                        (
-                            compute_rate_bps(base.total_up, total_up, elapsed),
-                            compute_rate_bps(base.total_down, total_down, elapsed),
-                        )
-                    } else {
-                        (0, 0)
-                    };
-                    *prev = Some(TrafficSampleBaseline {
-                        pid: pid_opt,
-                        total_up,
-                        total_down,
-                        sampled_at,
-                    });
-                    ConnectionsSample::PollOk {
-                        total_up,
-                        total_down,
-                        active_conns,
-                        up_bps,
-                        down_bps,
-                    }
-                }
-                Err(_) => ConnectionsSample::PollErr,
-            }
+            let raw_res = self.clash_request_raw("GET", "/connections", None).await;
+            let sampled_at = TokioInstant::now();
+            let mut prev = self.prev_totals.lock().await;
+            Self::build_connections_sample_from_raw(raw_res, &mut prev, pid_opt, sampled_at)
         };
 
         let rss_bytes = pid_opt.map(sys_info::process_rss_bytes).unwrap_or(0);
@@ -6754,91 +7413,8 @@ impl CoreManager {
             live.core_uptime_secs = uptime_secs;
             live.core_rss_bytes = rss_bytes;
 
-            let (pt_up_bps, pt_down_bps) = match sample {
-                ConnectionsSample::Stopped => {
-                    live.core_identity = None;
-                    live.total_up_bps = 0;
-                    live.total_down_bps = 0;
-                    live.total_up_bytes = 0;
-                    live.total_down_bytes = 0;
-                    live.active_connections = 0;
-                    for dev in &mut live.lan_devices {
-                        dev.upload_bps = 0;
-                        dev.download_bps = 0;
-                        dev.active_sessions = 0;
-                    }
-                    (0, 0)
-                }
-                ConnectionsSample::PollOk {
-                    total_up,
-                    total_down,
-                    active_conns,
-                    up_bps,
-                    down_bps,
-                } => {
-                    live.total_up_bps = up_bps;
-                    live.total_down_bps = down_bps;
-                    live.total_up_bytes = total_up;
-                    live.total_down_bytes = total_down;
-                    live.active_connections = active_conns;
-                    (up_bps, down_bps)
-                }
-                ConnectionsSample::PollErr => {
-                    if pid_changed {
-                        live.total_up_bytes = 0;
-                        live.total_down_bytes = 0;
-                    }
-                    live.total_up_bps = 0;
-                    live.total_down_bps = 0;
-                    live.active_connections = 0;
-                    for dev in &mut live.lan_devices {
-                        dev.upload_bps = 0;
-                        dev.download_bps = 0;
-                        if pid_changed {
-                            dev.active_sessions = 0;
-                        }
-                    }
-                    (0, 0)
-                }
-                ConnectionsSample::IdleSkipped => {
-                    if pid_changed {
-                        live.total_up_bytes = 0;
-                        live.total_down_bytes = 0;
-                        live.active_connections = 0;
-                    }
-                    live.total_up_bps = 0;
-                    live.total_down_bps = 0;
-                    for dev in &mut live.lan_devices {
-                        dev.upload_bps = 0;
-                        dev.download_bps = 0;
-                        if pid_changed {
-                            dev.active_sessions = 0;
-                        }
-                    }
-                    (0, 0)
-                }
-                ConnectionsSample::BusySkipped {
-                    preserve_recent_bps,
-                } => {
-                    if pid_changed {
-                        live.total_up_bytes = 0;
-                        live.total_down_bytes = 0;
-                        live.active_connections = 0;
-                    }
-                    if !preserve_recent_bps {
-                        live.total_up_bps = 0;
-                        live.total_down_bps = 0;
-                        for dev in &mut live.lan_devices {
-                            dev.upload_bps = 0;
-                            dev.download_bps = 0;
-                            if pid_changed {
-                                dev.active_sessions = 0;
-                            }
-                        }
-                    }
-                    (live.total_up_bps, live.total_down_bps)
-                }
-            };
+            let (pt_up_bps, pt_down_bps) =
+                Self::apply_connections_sample(&mut live, sample, pid_changed);
 
             if live.throughput_history.len() >= MAX_THROUGHPUT_POINTS {
                 live.throughput_history.remove(0);
@@ -7108,6 +7684,19 @@ fn encode_query_component(raw: &str) -> String {
     out
 }
 
+/// Build an awaited future inside this helper's own frame. Debug builds keep a
+/// permanent stack slot for every temporary of the calling poll frame, so a
+/// direct `.await` of the subscription/CLASH sub-futures would add ~210 KB to
+/// `refresh_subscription_source` — more than the 512 KB stacks CI test threads
+/// get via `RUST_MIN_STACK=524288`.
+fn boxed_fut<F, Fut>(make: F) -> std::pin::Pin<Box<Fut>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future,
+{
+    Box::pin(make())
+}
+
 fn merge_sub_source_metadata(
     dst: &mut crate::store::OutboundSource,
     meta: &crate::store::OutboundSource,
@@ -7267,7 +7856,7 @@ fn is_terminal_subscription_fetch_error(msg: &str) -> bool {
         || lower.contains("тариф истек")
 }
 
-fn split_http_response_bytes(raw: &[u8]) -> (String, &[u8], u16) {
+pub(crate) fn split_http_response_bytes(raw: &[u8]) -> (String, &[u8], u16) {
     let mut rest = raw;
     let mut last_headers: &[u8] = &[];
     let find_subslice = |hay: &[u8], needle: &[u8]| -> Option<usize> {
@@ -7633,6 +8222,33 @@ fn compute_subscription_jitter_offset(interval_secs: u64, raw_jitter: &str, seed
     (hash % span) as i64 - max_jitter as i64
 }
 
+/// Whether an enabled subscription source is due for its next network check.
+/// `last_attempt` is the in-memory timestamp of the previous attempt, which
+/// keeps an unchanged body from being fetched again before the interval ends.
+fn subscription_source_is_due(
+    src: &crate::store::OutboundSource,
+    last_attempt: i64,
+    now: i64,
+) -> bool {
+    if !src.enabled
+        || src.source_type != "subscription"
+        || src.subscription_urls.is_empty()
+        || !src.subscription_update_enabled
+    {
+        return false;
+    }
+    let base_interval = parse_subscription_interval_secs(&src.subscription_update_interval);
+    let jitter_offset =
+        compute_subscription_jitter_offset(base_interval, &src.subscription_update_jitter, &src.id);
+    let interval_secs = (base_interval as i64 + jitter_offset).max(300);
+    let effective_last = src.last_updated_unix.max(last_attempt);
+    if src.cached_nodes.is_empty() {
+        effective_last <= 0 || now.saturating_sub(effective_last) >= interval_secs.min(900)
+    } else {
+        effective_last <= 0 || now.saturating_sub(effective_last) >= interval_secs
+    }
+}
+
 fn read_inbound_port_from_config(config_path: &str, tag: &str) -> Option<u16> {
     let raw = std::fs::read_to_string(config_path).ok()?;
     let val: Value = serde_json::from_str(&raw).ok()?;
@@ -7715,6 +8331,150 @@ mod core_mgr_tests {
         assert!(subscription_info_for_source(&listing, "missing").is_none());
         assert!(subscription_info_for_source(&listing, "no_info").is_none());
         assert!(subscription_info_for_source(&json!({"providers": []}), "0").is_none());
+    }
+
+    #[tokio::test]
+    async fn refresh_subscription_source_parses_single_node_local_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sub_local_file_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let sub_path = dir.join("one.txt");
+        std::fs::write(
+            &sub_path,
+            "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443?security=reality&sni=example.com&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&type=tcp&flow=xtls-rprx-vision#Denmark%20Node%201",
+        )
+        .expect("write subscription file");
+
+        let store_path = dir.join("store.json");
+        let state = AppState::load_or_create(&store_path).expect("load store");
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_config_path =
+                dir.join("core-config.json").to_string_lossy().into_owned();
+            d.settings.core_bin_path = dir.join("no-such-core").to_string_lossy().into_owned();
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "sub_local_file".to_string(),
+                enabled: true,
+                source_type: "subscription".to_string(),
+                subscription_urls: vec![sub_path.to_string_lossy().into_owned()],
+                ..Default::default()
+            });
+        }
+        let core = CoreManager::new(Arc::clone(&state));
+        boxed_fut(|| core.refresh_subscription_source("sub_local_file"))
+            .await
+            .expect("refresh");
+        {
+            let d = state.data.read().await;
+            let src = d
+                .outbound_sources
+                .iter()
+                .find(|s| s.id == "sub_local_file")
+                .expect("source present");
+            assert_eq!(
+                src.cached_nodes.len(),
+                1,
+                "single-node local subscription file must be cached, last_error={:?}",
+                src.sub_last_error
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subscription_due_respects_interval_and_empty_cache_retry() {
+        let mut src = crate::store::OutboundSource {
+            id: "sub_due".to_string(),
+            enabled: true,
+            source_type: "subscription".to_string(),
+            subscription_urls: vec!["https://example.org/sub".to_string()],
+            subscription_update_enabled: true,
+            subscription_update_interval: "1h".to_string(),
+            last_updated_unix: 1_000,
+            ..Default::default()
+        };
+        // No cached nodes: the retry window is capped at 15 minutes.
+        assert!(!subscription_source_is_due(&src, 0, 1_899));
+        assert!(subscription_source_is_due(&src, 0, 1_900));
+
+        src.cached_nodes.push(ParsedProxyNode {
+            tag: "node".to_string(),
+            ..Default::default()
+        });
+        assert!(!subscription_source_is_due(&src, 0, 4_599));
+        assert!(subscription_source_is_due(&src, 0, 4_600));
+        // A completed attempt brings the source back under the interval even
+        // when the body did not change.
+        assert!(!subscription_source_is_due(&src, 4_600, 4_601));
+
+        src.subscription_update_enabled = false;
+        assert!(!subscription_source_is_due(&src, 0, 100_000));
+    }
+
+    #[tokio::test]
+    async fn refresh_due_subscriptions_skips_source_refreshed_while_waiting_for_lock() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sub_due_lock_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let sub_path = dir.join("one.txt");
+        std::fs::write(
+            &sub_path,
+            "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443?security=reality&sni=example.com&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&type=tcp&flow=xtls-rprx-vision#Denmark%20Node%201",
+        )
+        .expect("write subscription file");
+
+        let store_path = dir.join("store.json");
+        let state = AppState::load_or_create(&store_path).expect("load store");
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_config_path =
+                dir.join("core-config.json").to_string_lossy().into_owned();
+            d.settings.core_bin_path = dir.join("no-such-core").to_string_lossy().into_owned();
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "sub_wait".to_string(),
+                enabled: true,
+                source_type: "subscription".to_string(),
+                subscription_urls: vec![sub_path.to_string_lossy().into_owned()],
+                subscription_update_enabled: true,
+                subscription_update_interval: "1h".to_string(),
+                last_updated_unix: unix_now_secs().saturating_sub(7_200),
+                cached_nodes: vec![ParsedProxyNode {
+                    tag: "cached".to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+        let core = CoreManager::new(Arc::clone(&state));
+
+        let guard = core.sub_refresh_lock.lock().await;
+        let task = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.refresh_due_subscriptions(None).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Simulate a concurrent tick that finished its refresh while this one
+        // was waiting for the lock.
+        {
+            let mut d = state.data.write().await;
+            if let Some(src) = d.outbound_sources.iter_mut().find(|s| s.id == "sub_wait") {
+                src.last_updated_unix = unix_now_secs();
+            }
+        }
+        drop(guard);
+
+        let updated = task.await.expect("join").expect("refresh_due");
+        assert_eq!(
+            updated, 0,
+            "a source refreshed while another tick waited for the lock must not be fetched twice"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7953,15 +8713,29 @@ mod core_mgr_tests {
             tokio::time::MissedTickBehavior::Skip
         );
 
-        let mut iv = telemetry_poll_interval_with(Duration::from_millis(80));
-        iv.tick().await;
-        // Miss >3 periods while busy: Skip must drop missed ticks instead of bursting.
+        let period = Duration::from_millis(80);
+        let mut iv = telemetry_poll_interval_with(period);
+        let t1 = iv.tick().await;
+        // Miss >3 periods while busy: the late poll falls back to the missed
+        // grid slot, and the next poll waits for a FUTURE boundary instead of
+        // replaying the remaining missed slots (no catch-up burst).
         tokio::time::sleep(Duration::from_millis(260)).await;
-        iv.tick().await;
-        let burst = tokio::time::timeout(Duration::from_millis(25), iv.tick()).await;
-        assert!(burst.is_err(), "expected Skip behavior to suppress burst");
-        let next = tokio::time::timeout(Duration::from_millis(160), iv.tick()).await;
-        assert!(next.is_ok(), "expected next tick after one period");
+        let t2 = iv.tick().await;
+        assert_eq!(
+            t2.duration_since(t1),
+            period,
+            "late poll must return exactly one missed slot"
+        );
+        let polled_at = tokio::time::Instant::now();
+        let t3 = iv.tick().await;
+        assert!(
+            t3.duration_since(t2).as_millis() % period.as_millis() == 0,
+            "ticks must stay on the grid"
+        );
+        assert!(
+            t3 >= polled_at,
+            "Skip must wait for a future boundary, not replay stale slots"
+        );
 
         assert_eq!(compute_rate_bps(1000, 7000, Duration::from_secs(6)), 1000);
         assert_eq!(compute_rate_bps(1000, 500, Duration::from_secs(3)), 0);
@@ -9554,6 +10328,63 @@ mod core_mgr_tests {
         );
     }
 
+    #[test]
+    fn adopt_runtime_selector_state_takes_selection_from_core_runtime() {
+        // External PUT /proxies/sel-* changed only the Core runtime; the store
+        // still holds the old tag. Apply must adopt the runtime value instead
+        // of regenerating the config with the stale one.
+        let mut d = crate::store::RouterStoreData::default();
+        d.sections.clear();
+        d.sections.push(crate::store::RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            active_selected_tag: "OldNode".to_string(),
+            ..Default::default()
+        });
+        d.sections.push(crate::store::RoutingSection {
+            id: "Off".to_string(),
+            enabled: false,
+            active_selected_tag: "KeepMe".to_string(),
+            ..Default::default()
+        });
+        let proxies = json!({
+            "proxies": {
+                "sel-Main": { "type": "Selector", "now": "NewNode", "all": ["NewNode", "OldNode"] },
+                "sel-Off": { "type": "Selector", "now": "OtherNode", "all": ["OtherNode"] }
+            }
+        });
+
+        let changed = CoreManager::adopt_runtime_selector_state(&mut d, &proxies);
+        assert_eq!(
+            changed,
+            vec![("Main".to_string(), "NewNode".to_string())],
+            "enabled section must adopt the runtime selection"
+        );
+        assert_eq!(d.sections[0].active_selected_tag, "NewNode");
+        assert_eq!(
+            d.sections[1].active_selected_tag, "KeepMe",
+            "disabled sections must not be touched"
+        );
+
+        // No divergence -> no changes, no writes.
+        let again = CoreManager::adopt_runtime_selector_state(&mut d, &proxies);
+        assert!(again.is_empty(), "idempotent sync must report no changes");
+
+        // Non-selector groups and missing entries are ignored.
+        let not_selector = json!({"proxies": {"Main": {"type": "Fallback", "now": "X"}}});
+        let mut d2 = crate::store::RouterStoreData::default();
+        d2.sections.clear();
+        d2.sections.push(crate::store::RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            active_selected_tag: "OldNode".to_string(),
+            ..Default::default()
+        });
+        let unchanged = CoreManager::adopt_runtime_selector_state(&mut d2, &not_selector);
+        assert!(unchanged.is_empty());
+        assert_eq!(d2.sections[0].active_selected_tag, "OldNode");
+    }
+
     #[tokio::test]
     async fn test_clash_request_raw_and_restore_saved_selectors_skip_unready_or_unchanged() {
         let mock = Arc::new(MockClashState::default());
@@ -9852,5 +10683,499 @@ mod core_mgr_tests {
             "desired-old",
             "desired-new",
         ));
+    }
+
+    #[test]
+    fn test_parse_connections_summary_json_matches_value_dom_across_edge_cases() {
+        let reference = |raw: &str| -> Result<(u64, u64, usize), ()> {
+            let v: Value = serde_json::from_str(raw).map_err(|_| ())?;
+            Ok((
+                v.get("uploadTotal").and_then(Value::as_u64).unwrap_or(0),
+                v.get("downloadTotal").and_then(Value::as_u64).unwrap_or(0),
+                v.get("connections")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0),
+            ))
+        };
+
+        let samples = [
+            "",
+            "{",
+            "{\"uploadTotal\":12",
+            "null",
+            "[]",
+            "\"str\"",
+            "42",
+            "{}",
+            "{\"uploadTotal\":null,\"downloadTotal\":null,\"connections\":null}",
+            "{\"uploadTotal\":\"bad\",\"downloadTotal\":true,\"connections\":123}",
+            "{\"uploadTotal\":-5,\"downloadTotal\":12.5,\"connections\":{\"a\":1},\"extra\":[1,2]}",
+            "{\"uploadTotal\":100,\"uploadTotal\":555,\"downloadTotal\":200,\"downloadTotal\":777,\"connections\":[{\"id\":\"1\"},{\"id\":\"2\"}]}",
+            "{\"connections\":[{\"rule\":\"Кириллица 🛡️ \\\"quoted\\\" [brackets]\"}],\"downloadTotal\":999,\"uploadTotal\":111}",
+        ];
+        for raw in samples {
+            let got = try_parse_connections_summary_json(raw).map_err(|_| ());
+            let exp = reference(raw);
+            assert_eq!(got, exp, "differential mismatch on input: {raw}");
+            assert_eq!(
+                parse_connections_summary_json(raw),
+                exp.unwrap_or((0, 0, 0))
+            );
+        }
+
+        // Large 1000-connection synthetic payload differential check
+        let mut big = String::from(
+            "{\"uploadTotal\":123456789,\"downloadTotal\":987654321,\"connections\":[",
+        );
+        for i in 0..1000 {
+            if i > 0 {
+                big.push(',');
+            }
+            big.push_str(&format!(
+                "{{\"id\":\"c-{i}\",\"chains\":[\"sec_000\"],\"metadata\":{{\"host\":\"h-{i}.example\",\"port\":\"443\"}}}}"
+            ));
+        }
+        big.push_str("]}");
+        assert_eq!(
+            try_parse_connections_summary_json(&big).expect("1000-conn parse"),
+            reference(&big).expect("1000-conn reference")
+        );
+    }
+
+    #[test]
+    fn test_malformed_connections_json_triggers_poll_err_and_preserves_totals_downstream() {
+        let t0 = TokioInstant::now();
+        let mut prev = None;
+        let mut live = crate::store::LiveTelemetry::default();
+        live.lan_devices.push(crate::sys_info::LanDevice {
+            ip: "192.168.1.10".into(),
+            upload_bps: 111,
+            download_bps: 222,
+            active_sessions: 3,
+            ..Default::default()
+        });
+
+        let ok1 = CoreManager::build_connections_sample_from_raw(
+            Ok(
+                "{\"uploadTotal\":1000,\"downloadTotal\":2000,\"connections\":[{\"id\":\"1\"}]}"
+                    .into(),
+            ),
+            &mut prev,
+            Some(42),
+            t0,
+        );
+        CoreManager::apply_connections_sample(&mut live, ok1, false);
+        assert_eq!(live.total_up_bytes, 1000);
+        assert_eq!(live.total_down_bytes, 2000);
+        assert_eq!(live.active_connections, 1);
+
+        // Malformed or empty 200 OK body must produce PollErr, zero instantaneous bps, and retain
+        // cumulative counters & prev_totals baseline for the next valid sample.
+        for bad in ["", "{\"uploadTotal\":12"] {
+            let err_sample = CoreManager::build_connections_sample_from_raw(
+                Ok(bad.to_string()),
+                &mut prev,
+                Some(42),
+                t0 + Duration::from_secs(1),
+            );
+            assert_eq!(err_sample, ConnectionsSample::PollErr);
+            let pts = CoreManager::apply_connections_sample(&mut live, err_sample, false);
+            assert_eq!(pts, (0, 0));
+            assert_eq!(live.total_up_bytes, 1000);
+            assert_eq!(live.total_down_bytes, 2000);
+            assert_eq!(live.total_up_bps, 0);
+            assert_eq!(live.total_down_bps, 0);
+            assert_eq!(live.active_connections, 0);
+            assert_eq!(live.lan_devices[0].upload_bps, 0);
+            assert_eq!(live.lan_devices[0].download_bps, 0);
+            assert_eq!(live.lan_devices[0].active_sessions, 3);
+        }
+
+        // Next valid sample resumes delta calculation from t0 baseline cleanly.
+        let ok2 = CoreManager::build_connections_sample_from_raw(
+            Ok("{\"uploadTotal\":3000,\"downloadTotal\":6000,\"connections\":[{\"id\":\"1\"},{\"id\":\"2\"}]}".into()),
+            &mut prev,
+            Some(42),
+            t0 + Duration::from_secs(2),
+        );
+        let (up_bps, down_bps) = CoreManager::apply_connections_sample(&mut live, ok2, false);
+        assert_eq!(up_bps, 1000);
+        assert_eq!(down_bps, 2000);
+        assert_eq!(live.total_up_bytes, 3000);
+        assert_eq!(live.total_down_bytes, 6000);
+        assert_eq!(live.active_connections, 2);
+
+        // When pid_changed is true on PollErr, cumulative totals and active_sessions reset.
+        let err_pid_changed = CoreManager::build_connections_sample_from_raw(
+            Ok("truncated".into()),
+            &mut prev,
+            Some(99),
+            t0 + Duration::from_secs(3),
+        );
+        CoreManager::apply_connections_sample(&mut live, err_pid_changed, true);
+        assert_eq!(live.total_up_bytes, 0);
+        assert_eq!(live.total_down_bytes, 0);
+        assert_eq!(live.lan_devices[0].active_sessions, 0);
+    }
+
+    #[test]
+    fn test_parse_connections_summary_json_generative_10000_differential() {
+        let reference = |raw: &str| -> Result<(u64, u64, usize), ()> {
+            let v: Value = serde_json::from_str(raw).map_err(|_| ())?;
+            Ok((
+                v.get("uploadTotal").and_then(Value::as_u64).unwrap_or(0),
+                v.get("downloadTotal").and_then(Value::as_u64).unwrap_or(0),
+                v.get("connections")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0),
+            ))
+        };
+
+        let gen_val = |seed: &mut u64, depth: usize| -> String {
+            let mut next = || -> u64 {
+                *seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                *seed >> 16
+            };
+            match next() % if depth >= 3 { 9 } else { 13 } {
+                0 => "null".to_string(),
+                1 => "true".to_string(),
+                2 => "false".to_string(),
+                3 => format!("{}", next() % 10_000_000),
+                4 => format!("-{}", 1 + (next() % 1000)),
+                5 => format!("{}.{}", next() % 500, 1 + (next() % 9)),
+                6 => format!("{}", u64::MAX - (next() % 3)),
+                7 => "18446744073709551616".to_string(),
+                8 => "\"тест-\\u0020-\\\"q\\\"\"".to_string(),
+                9 => {
+                    let len = (next() % 5) as usize;
+                    let elems: Vec<String> = (0..len)
+                        .map(|j| format!("{{\"id\":\"{j}\",\"ok\":true}}"))
+                        .collect();
+                    format!("[{}]", elems.join(","))
+                }
+                10 => "[]".to_string(),
+                11 => format!("{{\"k\":{},\"nested\":[1,false,null]}}", next() % 99),
+                _ => "{}".to_string(),
+            }
+        };
+
+        let keys = [
+            "uploadTotal",
+            "downloadTotal",
+            "connections",
+            "extra",
+            "memory",
+            "dup\\nkey",
+        ];
+
+        let next_rng = |s: &mut u64| -> u64 {
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            *s >> 16
+        };
+
+        for case_idx in 0..10_500u64 {
+            let mut rng = case_idx.wrapping_add(0x9e37_79b9_7f4a_7c15);
+
+            let mut raw = if case_idx % 25 == 0 {
+                gen_val(&mut rng, 0)
+            } else {
+                let n_fields = (next_rng(&mut rng) % 8) as usize;
+                let mut pairs = Vec::with_capacity(n_fields);
+                for _ in 0..n_fields {
+                    let k = keys[(next_rng(&mut rng) % keys.len() as u64) as usize];
+                    let v = gen_val(&mut rng, 0);
+                    pairs.push(format!("\"{k}\":{v}"));
+                }
+                format!("{{{}}}", pairs.join(","))
+            };
+
+            // Inject controlled mutations (truncation, trailing garbage, nesting, whitespace)
+            match case_idx % 10 {
+                0 if raw.len() > 2 => {
+                    let cut = 1 + ((next_rng(&mut rng) as usize) % (raw.len() - 1));
+                    let mut c = cut;
+                    while c > 0 && !raw.is_char_boundary(c) {
+                        c -= 1;
+                    }
+                    raw.truncate(c);
+                }
+                1 => raw.push_str(",}"),
+                2 => raw = format!("  \n\t{raw}  "),
+                3 if case_idx % 30 == 3 => {
+                    // Nesting near (within) serde_json::Value's 128-frame recursion cap
+                    let depth = 100 + ((next_rng(&mut rng) % 24) as usize);
+                    raw = format!(
+                        "{{\"uploadTotal\":77,\"extra\":{}{},\"downloadTotal\":88}}",
+                        "[".repeat(depth),
+                        "]".repeat(depth)
+                    );
+                }
+                _ => {}
+            }
+
+            let got = try_parse_connections_summary_json(&raw).map_err(|_| ());
+            let exp = reference(&raw);
+            assert_eq!(got, exp, "generative mismatch at case {case_idx}: {raw}");
+            assert_eq!(
+                parse_connections_summary_json(&raw),
+                exp.unwrap_or((0, 0, 0)),
+                "lossy mismatch at case {case_idx}: {raw}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_core_log_rotating_writer_rotates_recovers_deletion_and_handles_errors() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_log_rot_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("tachyon-core.log");
+        let prev_path = dir.join("tachyon-core.log.prev");
+
+        let mut writer = CoreLogRotatingWriter::new(log_path.clone());
+        let line = "x".repeat(1023); // + '\n' == 1024 bytes
+
+        // Write 512 KiB using a single open handle (open_count == 1)
+        for _ in 0..512 {
+            writer.append_line(&line);
+        }
+        assert_eq!(writer.open_count, 1);
+        assert_eq!(
+            std::fs::metadata(&log_path).unwrap().len(),
+            CoreManager::MAX_CORE_LOG_BYTES
+        );
+        assert!(!prev_path.exists());
+
+        // Next write triggers rotation into .prev and opens new file (open_count == 2)
+        writer.append_line("after-first-rot");
+        assert_eq!(writer.open_count, 2);
+        assert!(prev_path.exists());
+        assert_eq!(
+            std::fs::metadata(&prev_path).unwrap().len(),
+            CoreManager::MAX_CORE_LOG_BYTES
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "after-first-rot\n"
+        );
+
+        // Overwrite .prev on second rotation
+        for _ in 0..512 {
+            writer.append_line(&line);
+        }
+        writer.append_line("after-second-rot");
+        assert!(std::fs::metadata(&prev_path).unwrap().len() >= CoreManager::MAX_CORE_LOG_BYTES);
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "after-second-rot\n"
+        );
+
+        // External deletion during runtime triggers clean reopen on next append
+        std::fs::remove_file(&log_path).unwrap();
+        assert!(!log_path.exists());
+        writer.append_line("recovered-after-delete");
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "recovered-after-delete\n"
+        );
+
+        // External rename (e.g. mv log log.ext) must reopen new file at original path rather than writing into moved inode
+        let moved_path = dir.join("tachyon-core.log.moved");
+        std::fs::rename(&log_path, &moved_path).unwrap();
+        writer.append_line("written-after-external-rename");
+        assert_eq!(
+            std::fs::read_to_string(&moved_path).unwrap(),
+            "recovered-after-delete\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "written-after-external-rename\n"
+        );
+
+        // External atomic replace (same path, new inode, nlink==1 on both old and new!) must switch to new inode
+        let replace_tmp = dir.join("replace.tmp");
+        std::fs::write(&replace_tmp, "replaced-header\n").unwrap();
+        std::fs::rename(&replace_tmp, &log_path).unwrap();
+        writer.append_line("appended-to-replaced-inode");
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "replaced-header\nappended-to-replaced-inode\n"
+        );
+
+        // External truncate (same inode, smaller len) syncs written_bytes cleanly without premature rotation
+        {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&log_path)
+                .unwrap();
+            f.set_len(0).unwrap();
+        }
+        writer.append_line("after-external-truncate");
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "after-external-truncate\n"
+        );
+        assert!(writer.written_bytes < CoreManager::MAX_CORE_LOG_BYTES);
+
+        // Recreated full-size file followed by one more append still rotates cleanly into .prev
+        std::fs::write(
+            &log_path,
+            "y".repeat(CoreManager::MAX_CORE_LOG_BYTES as usize),
+        )
+        .unwrap();
+        writer.append_line("triggers-rotation-from-external-size");
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "triggers-rotation-from-external-size\n"
+        );
+
+        // Unwritable directory path does not panic
+        let bad_path = dir.join("nonexistent_subdir").join("tachyon-core.log");
+        let mut bad_writer = CoreLogRotatingWriter::new(bad_path.clone());
+        bad_writer.append_line("should-not-panic");
+        assert!(!bad_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_core_log_concurrent_stdout_stderr_and_restart_stale_drain_tasks() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_log_restart_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store_path = dir.join("tachyon.json");
+        let state = crate::store::AppState::load_or_create(store_path).unwrap();
+        let core_mgr = CoreManager::new(Arc::clone(&state));
+        let log_dir = dir.join("logs");
+
+        // Instance 1: start log + shared writer + concurrent stdout/stderr streams
+        let log_path_1 = CoreManager::rotate_core_log_on_start(&log_dir);
+        let writer_1 = core_mgr.shared_log_writer_for(log_path_1.clone());
+        let (tx_out_1, rx_out_1) = tokio::io::duplex(4096);
+        let (tx_err_1, rx_err_1) = tokio::io::duplex(4096);
+        let h_out_1 = tokio::spawn(CoreManager::drain_core_log_stream_to_writer(
+            rx_out_1,
+            Arc::clone(&state),
+            Some(Arc::clone(&writer_1)),
+        ));
+        let h_err_1 = tokio::spawn(CoreManager::drain_core_log_stream_to_writer(
+            rx_err_1,
+            Arc::clone(&state),
+            Some(Arc::clone(&writer_1)),
+        ));
+
+        use tokio::io::AsyncWriteExt as _;
+        let mut tx_out_1 = tx_out_1;
+        let mut tx_err_1 = tx_err_1;
+        tx_out_1.write_all(b"core1 stdout line 1\n").await.unwrap();
+        tx_err_1.write_all(b"core1 stderr line 1\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Simulate Core restart BEFORE old drain tasks finish: rotate creates a NEW inode at log_path
+        let log_path_2 = CoreManager::rotate_core_log_on_start(&log_dir);
+        let writer_2 = core_mgr.shared_log_writer_for(log_path_2.clone());
+        assert!(Arc::ptr_eq(&writer_1, &writer_2));
+
+        let (mut tx_out_2, rx_out_2) = tokio::io::duplex(4096);
+        let h_out_2 = tokio::spawn(CoreManager::drain_core_log_stream_to_writer(
+            rx_out_2,
+            Arc::clone(&state),
+            Some(writer_2),
+        ));
+
+        // Now BOTH stale core1 drain tasks and new core2 drain task flush lines after restart
+        tx_out_1
+            .write_all(b"core1 stale trailing line\n")
+            .await
+            .unwrap();
+        drop(tx_out_1);
+        drop(tx_err_1);
+        tx_out_2
+            .write_all(b"core2 fresh stdout line\n")
+            .await
+            .unwrap();
+        drop(tx_out_2);
+
+        h_out_1.await.unwrap();
+        h_err_1.await.unwrap();
+        h_out_2.await.unwrap();
+
+        let prev_body = std::fs::read_to_string(log_dir.join("tachyon-core.log.prev")).unwrap();
+        assert!(prev_body.contains("core1 stdout line 1"));
+        assert!(prev_body.contains("core1 stderr line 1"));
+
+        let cur_body = std::fs::read_to_string(&log_path_2).unwrap();
+        assert!(cur_body.contains("tachyon-core started"));
+        assert!(cur_body.contains("core2 fresh stdout line"));
+        assert!(cur_body.contains("core1 stale trailing line"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_bug006_manual_stop_waits_for_reload_lock() {
+        let dir = std::env::temp_dir().join(format!("tachyon_bug006_lock_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.proxy_mode = "socks".to_string();
+            d.settings.core_bin_path = dir
+                .join("missing-tachyon-core")
+                .to_string_lossy()
+                .to_string();
+        }
+        let mgr = Arc::new(CoreManager::new(state));
+        mgr.set_manual_stop(true);
+
+        let guard = mgr.reload_lock.lock().await;
+        let mgr_start = Arc::clone(&mgr);
+        let start_handle = tokio::spawn(async move {
+            let _ = mgr_start.start().await;
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            mgr.is_manually_stopped(),
+            "start() cleared manual_stop before acquiring reload_lock"
+        );
+        start_handle.abort();
+        drop(guard);
+
+        mgr.set_manual_stop(false);
+        let guard2 = mgr.reload_lock.lock().await;
+        let mgr_stop = Arc::clone(&mgr);
+        let stop_handle = tokio::spawn(async move {
+            let _ = mgr_stop.stop().await;
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            !mgr.is_manually_stopped(),
+            "stop() set manual_stop before acquiring reload_lock"
+        );
+        drop(guard2);
+        let _ = stop_handle.await;
+        assert!(mgr.is_manually_stopped());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_bug006_should_sigkill_verified_pid_checks_identity() {
+        assert!(!CoreManager::should_sigkill_verified_pid(4242, |_| false));
+        assert!(CoreManager::should_sigkill_verified_pid(4242, |p| p == 4242));
     }
 }

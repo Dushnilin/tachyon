@@ -1,4 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { writeLocalStorageIfChanged } from '../../helpers/storage';
+
 export const THEME_ID_STORAGE_KEY = 'tachyon_ui_theme_id';
 export const THEME_MODE_STORAGE_KEY = 'tachyon_ui_theme_mode';
 export const THEME_LIGHT_ID_STORAGE_KEY = 'tachyon_ui_theme_light_id';
@@ -865,15 +867,9 @@ export function setTypographyConfig(
         ? patch.size
         : cur.size,
   };
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.setItem(FONT_SANS_STORAGE_KEY, next.sans);
-      localStorage.setItem(FONT_MONO_STORAGE_KEY, next.mono);
-      localStorage.setItem(FONT_SIZE_STORAGE_KEY, next.size);
-    } catch {
-      // ignore
-    }
-  }
+  writeLocalStorageIfChanged(FONT_SANS_STORAGE_KEY, next.sans);
+  writeLocalStorageIfChanged(FONT_MONO_STORAGE_KEY, next.mono);
+  writeLocalStorageIfChanged(FONT_SIZE_STORAGE_KEY, next.size);
   applyTypographyToDocument(next);
   if (
     typeof window !== 'undefined' &&
@@ -1100,16 +1096,10 @@ export function isBgAnimationEnabled(): boolean {
 }
 
 export function setBgAnimationEnabled(enabled: boolean): boolean {
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.setItem(
-        BG_ANIMATION_STORAGE_KEY,
-        enabled ? 'true' : 'false',
-      );
-    } catch {
-      // ignore
-    }
-  }
+  writeLocalStorageIfChanged(
+    BG_ANIMATION_STORAGE_KEY,
+    enabled ? 'true' : 'false',
+  );
   if (typeof document !== 'undefined' && document.documentElement) {
     document.documentElement.setAttribute(
       'data-tachyon-bg-animation',
@@ -1148,6 +1138,9 @@ export function applyThemeToDocument(
     const root = document.documentElement;
     const vars = computeThemeCssVars(theme);
     for (const [key, val] of Object.entries(vars)) {
+      if (root.style?.getPropertyValue?.(key) === val) {
+        continue;
+      }
       root.style?.setProperty?.(key, val);
     }
     applyTypographyToDocument();
@@ -1201,14 +1194,8 @@ export function applyThemeToDocument(
 
 export function setActiveTheme(id: string): TachyonThemeDefinition {
   const theme = getThemeById(id);
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.setItem(THEME_ID_STORAGE_KEY, theme.id);
-      localStorage.setItem(THEME_MODE_STORAGE_KEY, 'manual');
-    } catch {
-      // ignore
-    }
-  }
+  writeLocalStorageIfChanged(THEME_ID_STORAGE_KEY, theme.id);
+  writeLocalStorageIfChanged(THEME_MODE_STORAGE_KEY, 'manual');
   syncAutoThemeTimer({ ...getThemeAutoConfig(), mode: 'manual' }, () => {});
   return applyThemeToDocument(theme, true);
 }
@@ -1240,17 +1227,12 @@ export function setThemeAutoConfig(
       ? normalizeTimeHHMM(patch.scheduleEnd, cur.scheduleEnd)
       : cur.scheduleEnd;
 
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.setItem(THEME_MODE_STORAGE_KEY, nextMode);
-      localStorage.setItem(THEME_LIGHT_ID_STORAGE_KEY, nextLight);
-      localStorage.setItem(THEME_DARK_ID_STORAGE_KEY, nextDark);
-      localStorage.setItem(THEME_SCHEDULE_START_STORAGE_KEY, nextStart);
-      localStorage.setItem(THEME_SCHEDULE_END_STORAGE_KEY, nextEnd);
-    } catch {
-      // ignore
-    }
-  }
+  writeLocalStorageIfChanged(THEME_MODE_STORAGE_KEY, nextMode);
+  writeLocalStorageIfChanged(THEME_LIGHT_ID_STORAGE_KEY, nextLight);
+  writeLocalStorageIfChanged(THEME_DARK_ID_STORAGE_KEY, nextDark);
+  writeLocalStorageIfChanged(THEME_SCHEDULE_START_STORAGE_KEY, nextStart);
+  writeLocalStorageIfChanged(THEME_SCHEDULE_END_STORAGE_KEY, nextEnd);
+
   ensureAutoThemeWatcher();
   return applyThemeToDocument(getActiveTheme(), true);
 }
@@ -1262,7 +1244,10 @@ function syncAutoThemeTimer(
   cfg: ReturnType<typeof getThemeAutoConfig>,
   syncIfNeeded: () => void,
 ): void {
-  if (typeof window === 'undefined' || typeof window.setInterval !== 'function') {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.setInterval !== 'function'
+  ) {
     return;
   }
   if (cfg.mode === 'manual') {

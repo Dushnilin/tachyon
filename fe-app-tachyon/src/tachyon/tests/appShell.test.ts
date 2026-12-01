@@ -333,6 +333,7 @@ import {
   setUiMode,
 } from '../appShell';
 import { openConnectionWizardModal } from '../connectionWizard';
+import { collectUnsavedUciChanges } from '../configHistoryModal';
 import { store } from '../services/store.service';
 import { switchToServersTab } from '../tabs/dashboard/inboundServers';
 
@@ -1472,5 +1473,54 @@ describe('Tachyon App Shell & SVG Developer Duck Mascot', () => {
     } finally {
       (globalThis as any).window.requestAnimationFrame = origRaf;
     }
+  });
+
+  it('keeps an already captured form baseline across shell remounts', () => {
+    (globalThis as any).uci = undefined;
+    (globalThis as any).ui = undefined;
+    let tunMtu = '1500';
+    (globalThis as any).__tachyonMapInstance = {
+      children: [
+        {
+          section: 'settings',
+          addremove: false,
+          cfgsections: () => ['settings'],
+          children: [
+            {
+              option: 'tun_mtu',
+              title: 'MTU',
+              cfgvalue: () => '1500',
+              formvalue: () => tunMtu,
+              write: () => {},
+            },
+          ],
+        },
+      ],
+    };
+
+    const E = (globalThis as any).E;
+    const mapEl = E('div', { id: 'cbi-tachyon' }, [
+      E('ul', { class: 'cbi-tabmenu' }, [
+        E('li', { class: 'cbi-tab', 'data-tab': 'dashboard' }, [
+          E('a', { href: '#' }, 'Dashboard'),
+        ]),
+      ]),
+      E('div', { id: 'cbi-tachyon-dashboard', class: 'cbi-section cbi-tab' }),
+    ]);
+    (globalThis as any).document.body.appendChild(mapEl);
+
+    mountTachyonAppShell({ mapEl });
+    tunMtu = '1420';
+    mountTachyonAppShell({ mapEl });
+
+    expect(collectUnsavedUciChanges()).toEqual([
+      expect.objectContaining({
+        section: 'settings',
+        option: 'tun_mtu',
+        before: '1500',
+        after: '1420',
+      }),
+    ]);
+    delete (globalThis as any).__tachyonMapInstance;
   });
 });
