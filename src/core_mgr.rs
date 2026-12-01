@@ -366,6 +366,57 @@ fn should_force_restart_after_hot_reload(
         && prev_desired_digest != next_desired_digest
 }
 
+pub(crate) fn clash_request_read_timeout(method: &str, path: &str, body: Option<&str>) -> Duration {
+    if path.contains("/delay") {
+        let query_ms = path
+            .split_once('?')
+            .and_then(|(_, q)| {
+                q.split('&').find_map(|kv| {
+                    let (k, v) = kv.split_once('=')?;
+                    if k == "timeout" {
+                        v.parse::<u64>().ok()
+                    } else {
+                        None
+                    }
+                })
+            })
+            .or_else(|| {
+                body.and_then(|b| serde_json::from_str::<Value>(b).ok())
+                    .and_then(|v| v.get("timeout").and_then(Value::as_u64))
+            })
+            .unwrap_or(if path.contains("delay-batch") {
+                5000
+            } else {
+                8000
+            });
+        if path.contains("/group/") || path.contains("delay-batch") {
+            Duration::from_millis(
+                query_ms
+                    .saturating_mul(4)
+                    .max(query_ms.saturating_add(12_000))
+                    .clamp(15_000, 45_000),
+            )
+        } else {
+            Duration::from_millis(query_ms.saturating_add(6000).clamp(5000, 35_000))
+        }
+    } else if path.starts_with("/tachyon/address-check") {
+        let timeout_ms = body
+            .and_then(|b| serde_json::from_str::<Value>(b).ok())
+            .and_then(|v| v.get("timeout_ms").and_then(Value::as_u64))
+            .unwrap_or(2500);
+        Duration::from_millis(
+            timeout_ms
+                .saturating_mul(4)
+                .max(30_000)
+                .clamp(15_000, 60_000),
+        )
+    } else if method == "PUT" && path.starts_with("/configs") {
+        Duration::from_secs(20)
+    } else {
+        Duration::from_secs(2)
+    }
+}
+
 impl CoreManager {
     pub fn invalidate_clash_cred_cache() {
         CLASH_CRED_EPOCH.fetch_add(1, Ordering::AcqRel);
@@ -4309,43 +4360,7 @@ impl CoreManager {
             }
             Ok::<(), std::io::Error>(())
         };
-        let read_timeout = if path.contains("/delay") {
-            let query_ms = path
-                .split_once('?')
-                .and_then(|(_, q)| {
-                    q.split('&').find_map(|kv| {
-                        let (k, v) = kv.split_once('=')?;
-                        if k == "timeout" {
-                            v.parse::<u64>().ok()
-                        } else {
-                            None
-                        }
-                    })
-                })
-                .or_else(|| {
-                    body.and_then(|b| serde_json::from_str::<Value>(b).ok())
-                        .and_then(|v| v.get("timeout").and_then(Value::as_u64))
-                })
-                .unwrap_or(if path.contains("delay-batch") {
-                    5000
-                } else {
-                    8000
-                });
-            if path.contains("/group/") || path.contains("delay-batch") {
-                Duration::from_millis(
-                    query_ms
-                        .saturating_mul(4)
-                        .max(query_ms.saturating_add(12_000))
-                        .clamp(15_000, 45_000),
-                )
-            } else {
-                Duration::from_millis(query_ms.saturating_add(6000).clamp(5000, 35_000))
-            }
-        } else if method == "PUT" && path.starts_with("/configs") {
-            Duration::from_secs(20)
-        } else {
-            Duration::from_secs(2)
-        };
+        let read_timeout = clash_request_read_timeout(method, path, body);
         tokio::time::timeout(read_timeout, read_fut).await??;
         let raw = String::from_utf8_lossy(&buf);
         let (head_part, json_part) = raw.split_once("\r\n\r\n").unwrap_or(("", "{}"));
@@ -11177,5 +11192,29 @@ mod core_mgr_tests {
     fn test_bug006_should_sigkill_verified_pid_checks_identity() {
         assert!(!CoreManager::should_sigkill_verified_pid(4242, |_| false));
         assert!(CoreManager::should_sigkill_verified_pid(4242, |p| p == 4242));
+    }
+
+    #[test]
+    fn test_clash_request_read_timeout_address_check() {
+        assert_eq!(
+            clash_request_read_timeout("GET", "/tachyon/health", None),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            clash_request_read_timeout(
+                "POST",
+                "/tachyon/address-check",
+                Some("{\"host\":\"youtube.com\"}")
+            ),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            clash_request_read_timeout(
+                "POST",
+                "/tachyon/address-check",
+                Some("{\"host\":\"youtube.com\",\"timeout_ms\":10000}")
+            ),
+            Duration::from_secs(40)
+        );
     }
 }

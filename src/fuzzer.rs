@@ -167,6 +167,7 @@ struct ProbeEndpoint {
     target_name: String,
     probe_kind: String,
     allow_api_status: bool,
+    optional: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -174,6 +175,7 @@ struct SingleProbeMetrics {
     target_name: String,
     url: String,
     success: bool,
+    optional: bool,
     http_code: u16,
     handshake_ms: u32,
     ttfb_ms: u32,
@@ -352,7 +354,7 @@ pub fn get_status() -> Value {
 pub fn default_patterns_config() -> Value {
     json!({
         "zapret2": {
-            "splits": ["1", "2", "midsld", "sniext+4"],
+            "splits": ["1", "2", "midsld", "sniext+1"],
             "foolings": ["tcp_md5", "badsum"],
             "ttls": [4, 5, 6],
             "seqovls": ["1", "2"],
@@ -481,7 +483,7 @@ pub fn builtin_desync_strategies() -> Vec<StrategySpec> {
         (
             "ds_7point_multidisorder",
             "7-Point Multi-Disorder (ozon.ru, seqovl=6)",
-            "mode=fake_disorder split_pos=1,3,host,sni,midsld,endhost-1,sniext+4 fooling=md5_badack fake_sni=ozon.ru seqovl=6 repeats=3",
+            "mode=fake_disorder split_pos=1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1 fooling=md5_badack fake_sni=ozon.ru seqovl=6 repeats=3",
             "Семиточечная перестановка сегментов TCP с перекрытием последовательности",
         ),
         (
@@ -888,6 +890,20 @@ pub fn get_strategies_catalog_for_target(
     })
 }
 
+fn normalize_split_pos_token(token: &str) -> String {
+    let trimmed = token.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower
+        .strip_prefix("sniext+")
+        .or_else(|| lower.strip_prefix("sni+"))
+        && let Ok(n) = rest.parse::<usize>()
+        && n >= 1
+    {
+        return "sniext+1".to_string();
+    }
+    trimmed.to_string()
+}
+
 fn parse_split_pos_value(raw: &str) -> Value {
     let trimmed = raw.trim();
     if trimmed.contains(',') {
@@ -896,18 +912,22 @@ fn parse_split_pos_value(raw: &str) -> Value {
             .map(str::trim)
             .filter(|p| !p.is_empty())
             .map(|p| {
-                if let Ok(n) = p.parse::<i64>() {
+                let norm = normalize_split_pos_token(p);
+                if let Ok(n) = norm.parse::<i64>() {
                     json!(n)
                 } else {
-                    json!(p)
+                    json!(norm)
                 }
             })
             .collect();
         Value::Array(parts)
-    } else if let Ok(n) = trimmed.parse::<i64>() {
-        json!(n)
     } else {
-        json!(trimmed)
+        let norm = normalize_split_pos_token(trimmed);
+        if let Ok(n) = norm.parse::<i64>() {
+            json!(n)
+        } else {
+            json!(norm)
+        }
     }
 }
 
@@ -1464,12 +1484,13 @@ fn display_target_name(url: &str) -> String {
         .to_string()
 }
 
-fn push_unique_endpoint(
+fn push_endpoint_with_opts(
     endpoints: &mut Vec<ProbeEndpoint>,
     url: &str,
     target_name: Option<&str>,
     probe_kind: Option<&str>,
     allow_api: bool,
+    optional: bool,
 ) {
     if !endpoints.iter().any(|e| e.url == url) {
         let kind = probe_kind
@@ -1489,8 +1510,19 @@ fn push_unique_endpoint(
             target_name: name,
             probe_kind: kind,
             allow_api_status: allow_api,
+            optional,
         });
     }
+}
+
+fn push_unique_endpoint(
+    endpoints: &mut Vec<ProbeEndpoint>,
+    url: &str,
+    target_name: Option<&str>,
+    probe_kind: Option<&str>,
+    allow_api: bool,
+) {
+    push_endpoint_with_opts(endpoints, url, target_name, probe_kind, allow_api, false);
 }
 
 fn is_streaming_url(url: &str) -> bool {
@@ -1550,11 +1582,12 @@ fn resolve_suite_endpoints(target: &str, custom_url: &str) -> Vec<ProbeEndpoint>
                     Some("streaming"),
                     true,
                 );
-                push_unique_endpoint(
+                push_endpoint_with_opts(
                     &mut endpoints,
                     "quic://www.youtube.com:443",
                     Some("www.youtube.com (QUIC)"),
                     Some("udp_quic"),
+                    true,
                     true,
                 );
             }
@@ -2182,6 +2215,7 @@ async fn run_udp_datagram_via_socks(
         target_name: ep.target_name.clone(),
         url: ep.url.clone(),
         success: false,
+        optional: ep.optional,
         http_code: 0,
         handshake_ms: 0,
         ttfb_ms: 0,
@@ -2312,13 +2346,22 @@ async fn run_udp_datagram_via_socks(
     }
 
     let mut buf = [0u8; 2048];
-    match tokio::time::timeout(Duration::from_secs(3), udp.recv_from(&mut buf)).await {
+    let recv_res =
+        match tokio::time::timeout(Duration::from_millis(1300), udp.recv_from(&mut buf)).await {
+            Ok(res) => Ok(res),
+            Err(_) => {
+                let _ = udp.send_to(&pkt, relay_addr).await;
+                tokio::time::timeout(Duration::from_millis(1700), udp.recv_from(&mut buf)).await
+            }
+        };
+    match recv_res {
         Ok(Ok((n, _))) if validate_reply(&buf[..n]) => {
             let rtt_ms = started.elapsed().as_millis().max(1) as u32;
             SingleProbeMetrics {
                 target_name: ep.target_name.clone(),
                 url: ep.url.clone(),
                 success: true,
+                optional: ep.optional,
                 http_code: 200,
                 handshake_ms: rtt_ms,
                 ttfb_ms: rtt_ms,
@@ -2471,6 +2514,7 @@ fn classify_curl_output_with_stderr(
             target_name: ep.target_name.clone(),
             url: ep.url.clone(),
             success: false,
+            optional: ep.optional,
             http_code,
             handshake_ms,
             ttfb_ms,
@@ -2584,6 +2628,7 @@ fn classify_curl_output_with_stderr(
         target_name: ep.target_name.clone(),
         url: ep.url.clone(),
         success,
+        optional: ep.optional,
         http_code,
         handshake_ms,
         ttfb_ms,
@@ -2623,6 +2668,7 @@ async fn run_curl_cmd(
             target_name: ep.target_name.clone(),
             url: ep.url.clone(),
             success: false,
+            optional: ep.optional,
             http_code: 0,
             handshake_ms: 0,
             ttfb_ms: 0,
@@ -2778,6 +2824,7 @@ async fn probe_outbound_in_sandbox(
                 target_name: ep.target_name.clone(),
                 url: ep.url.clone(),
                 success: false,
+                optional: ep.optional,
                 http_code: 0,
                 handshake_ms: 0,
                 ttfb_ms: 0,
@@ -2815,6 +2862,7 @@ async fn probe_outbound_in_sandbox(
                 target_name: ep.target_name.clone(),
                 url: ep.url.clone(),
                 success: false,
+                optional: ep.optional,
                 http_code: 0,
                 handshake_ms: 0,
                 ttfb_ms: 0,
@@ -2827,18 +2875,18 @@ async fn probe_outbound_in_sandbox(
             });
         }
     } else {
-        let mut passed_so_far = 0usize;
+        let mut required_passed_so_far = 0usize;
         for ep in endpoints {
             if FUZZER_ABORT.load(Ordering::Relaxed) {
                 break;
             }
             let m = run_curl_via_socks(port, ep, dns_cache, endpoints.len()).await;
-            if m.success {
-                passed_so_far += 1;
+            if m.success && !ep.optional {
+                required_passed_so_far += 1;
             }
-            let failed = !m.success;
+            let failed_required = !m.success && !ep.optional;
             metrics.push(m);
-            if !is_custom && failed && passed_so_far == 0 && endpoints.len() > 6 {
+            if !is_custom && failed_required && required_passed_so_far == 0 && endpoints.len() > 6 {
                 break;
             }
         }
@@ -3166,6 +3214,7 @@ async fn detect_wan_filtering_with_cache(
             target_name: "www.youtube.com".to_string(),
             probe_kind: "tls_http".to_string(),
             allow_api_status: false,
+            optional: false,
         }]
     } else {
         endpoints.to_vec()
@@ -3321,11 +3370,30 @@ fn score_strategy_metrics(
             "Нет данных проверки".into(),
         );
     }
-    let passed = sub.iter().filter(|m| m.success).count();
-    let all_ok = passed == total_endpoints && passed > 0;
+    let has_required = sub.iter().any(|m| !m.optional);
+    let passed_eval = if has_required {
+        sub.iter().filter(|m| !m.optional && m.success).count()
+    } else {
+        sub.iter().filter(|m| m.success).count()
+    };
+    let required_target = if has_required {
+        let req_count = sub.iter().filter(|m| !m.optional).count();
+        if total_endpoints >= req_count && total_endpoints == sub.len() {
+            req_count
+        } else {
+            total_endpoints.max(req_count)
+        }
+    } else {
+        total_endpoints
+    };
+    let all_ok = passed_eval >= required_target && passed_eval > 0;
     let first = &sub[0];
     if !all_ok {
-        let failed = sub.iter().find(|m| !m.success).unwrap_or(first);
+        let failed = sub
+            .iter()
+            .find(|m| !m.success && !m.optional)
+            .or_else(|| sub.iter().find(|m| !m.success))
+            .unwrap_or(first);
         return (
             false,
             failed.http_code,
@@ -3340,15 +3408,19 @@ fn score_strategy_metrics(
         );
     }
 
-    let avg_hs = (sub.iter().map(|m| m.handshake_ms as u64).sum::<u64>() / passed as u64) as u32;
-    let avg_ttfb = (sub.iter().map(|m| m.ttfb_ms as u64).sum::<u64>() / passed as u64) as u32;
-    let avg_spd = (sub.iter().map(|m| m.speed_kbps as u64).sum::<u64>() / passed as u64) as u32;
-    let total_bytes = sub.iter().map(|m| m.data_bytes).sum::<u64>();
-    let verified_256k = sub
+    let ok_items: Vec<&SingleProbeMetrics> = sub.iter().filter(|m| m.success).collect();
+    let passed = ok_items.len().max(1);
+    let avg_hs =
+        (ok_items.iter().map(|m| m.handshake_ms as u64).sum::<u64>() / passed as u64) as u32;
+    let avg_ttfb = (ok_items.iter().map(|m| m.ttfb_ms as u64).sum::<u64>() / passed as u64) as u32;
+    let avg_spd =
+        (ok_items.iter().map(|m| m.speed_kbps as u64).sum::<u64>() / passed as u64) as u32;
+    let total_bytes = ok_items.iter().map(|m| m.data_bytes).sum::<u64>();
+    let verified_256k = ok_items
         .iter()
         .any(|m| m.data_verified && m.data_bytes >= 196_608);
-    let verified_32k = sub.iter().any(|m| m.data_verified);
-    let has_body_data = sub.iter().any(|m| m.data_bytes >= 1024);
+    let verified_32k = ok_items.iter().any(|m| m.data_verified);
+    let has_body_data = ok_items.iter().any(|m| m.data_bytes >= 1024);
 
     // Engineering composite score: rewards fast TTFB, verified payload depth, and throughput
     let latency_pts = 500i64 - (avg_ttfb as i64 / 3).min(380);
@@ -3363,7 +3435,9 @@ fn score_strategy_metrics(
         0
     };
     let suite_bonus = (passed as i64 - 1) * 60;
-    let total_score = (latency_pts + speed_pts + stream_bonus + suite_bonus).max(50) as i32;
+    let optional_bonus = (ok_items.iter().filter(|m| m.optional).count() as i64) * 80;
+    let total_score =
+        (latency_pts + speed_pts + stream_bonus + suite_bonus + optional_bonus).max(50) as i32;
     let verdict = if verified_256k {
         "verified_256k"
     } else if verified_32k {
@@ -4326,12 +4400,14 @@ mod tests {
             target_name: "GoogleVideo Stream CDN".to_string(),
             probe_kind: "streaming".to_string(),
             allow_api_status: true,
+            optional: false,
         };
         let ep_web = ProbeEndpoint {
             url: "https://www.youtube.com".to_string(),
             target_name: "www.youtube.com".to_string(),
             probe_kind: "tls_http".to_string(),
             allow_api_status: false,
+            optional: false,
         };
 
         assert_eq!(curl_timeouts_for_endpoint(&ep_stream, 4), (3, 6));
@@ -4364,12 +4440,14 @@ mod tests {
             target_name: "GoogleVideo Stream CDN".to_string(),
             probe_kind: "streaming".to_string(),
             allow_api_status: true,
+            optional: false,
         };
         let ep_web = ProbeEndpoint {
             url: "https://www.youtube.com".to_string(),
             target_name: "www.youtube.com".to_string(),
             probe_kind: "tls_http".to_string(),
             allow_api_status: false,
+            optional: false,
         };
 
         // 16 KiB stall keeps throttled_16k
@@ -4425,6 +4503,7 @@ mod tests {
             target_name: "GoogleVideo Stream CDN".to_string(),
             probe_kind: "streaming".to_string(),
             allow_api_status: true,
+            optional: false,
         };
 
         let m_404 = classify_curl_output(&ep_stream, 0, "404|0.02|0.06|0.07|0.07|0|0");
@@ -4897,5 +4976,126 @@ nameserver 213.180.193.3
         assert_eq!(nodes.len(), 2);
         assert_eq!(nodes[0].1, "173.194.186.10".parse::<IpAddr>().unwrap());
         assert_eq!(nodes[1].1, "173.194.186.11".parse::<IpAddr>().unwrap());
+    }
+
+    #[test]
+    fn test_builtin_desync_strategies_have_valid_split_pos() {
+        fn is_valid_token(val: &Value) -> bool {
+            if let Some(n) = val.as_i64() {
+                return n > 0;
+            }
+            let Some(s) = val.as_str() else {
+                return false;
+            };
+            matches!(
+                s.to_ascii_lowercase().as_str(),
+                "sni"
+                    | "sniext"
+                    | "sniext+1"
+                    | "sni+1"
+                    | "host+1"
+                    | "midsld-2"
+                    | "sld-2"
+                    | "midsld"
+                    | "sld"
+                    | "host"
+                    | "midsld+2"
+                    | "sld+2"
+                    | "endhost-1"
+                    | "endsld-1"
+                    | "endhost"
+                    | "extlen"
+            )
+        }
+
+        for spec in builtin_desync_strategies() {
+            let outbound = parse_desync_args_to_outbound(&spec.args, "desync-test", false);
+            if let Some(sp) = outbound.get("split_pos") {
+                if let Some(arr) = sp.as_array() {
+                    assert!(!arr.is_empty(), "{} has empty split_pos", spec.id);
+                    for item in arr {
+                        assert!(
+                            is_valid_token(item),
+                            "{} invalid split_pos item {:?}",
+                            spec.id,
+                            item
+                        );
+                    }
+                } else {
+                    assert!(is_valid_token(sp), "{} invalid split_pos {:?}", spec.id, sp);
+                }
+            }
+        }
+        // Legacy user-supplied sniext+4 normalizes cleanly to sniext+1
+        let legacy =
+            parse_desync_args_to_outbound("mode=fake_disorder split_pos=1,sniext+4", "t", false);
+        assert_eq!(legacy["split_pos"], json!([1, "sniext+1"]));
+    }
+
+    #[test]
+    fn test_score_strategy_metrics_optional_quic_does_not_fail_youtube_tcp() {
+        let ok_tcp = SingleProbeMetrics {
+            target_name: "www.youtube.com".to_string(),
+            url: "https://www.youtube.com".to_string(),
+            success: true,
+            optional: false,
+            http_code: 200,
+            handshake_ms: 40,
+            ttfb_ms: 90,
+            speed_kbps: 1500,
+            data_bytes: 65536,
+            data_verified: true,
+            dpi_verdict: "verified_32k",
+            exit_code: 0,
+            error: String::new(),
+        };
+        let fail_opt_quic = SingleProbeMetrics {
+            target_name: "www.youtube.com (QUIC)".to_string(),
+            url: "quic://www.youtube.com:443".to_string(),
+            success: false,
+            optional: true,
+            http_code: 0,
+            handshake_ms: 0,
+            ttfb_ms: 0,
+            speed_kbps: 0,
+            data_bytes: 0,
+            data_verified: false,
+            dpi_verdict: "timeout",
+            exit_code: 28,
+            error: "Таймаут UDP QUIC ответа (3с)".to_string(),
+        };
+        let ok_opt_quic = SingleProbeMetrics {
+            success: true,
+            http_code: 200,
+            handshake_ms: 25,
+            ttfb_ms: 25,
+            dpi_verdict: "ok",
+            exit_code: 0,
+            error: String::new(),
+            ..fail_opt_quic.clone()
+        };
+
+        let (ok_tcp_only, _, _, _, _, _, _, _, score_tcp_only, _) =
+            score_strategy_metrics(&[ok_tcp.clone(), fail_opt_quic], 2);
+        assert!(
+            ok_tcp_only,
+            "optional QUIC failure must not fail working YouTube TCP strategy"
+        );
+        assert!(score_tcp_only > 0);
+
+        let (ok_both, _, _, _, _, _, _, _, score_both, _) =
+            score_strategy_metrics(&[ok_tcp.clone(), ok_opt_quic], 2);
+        assert!(ok_both);
+        assert!(
+            score_both > score_tcp_only,
+            "working QUIC should outrank TCP-only"
+        );
+
+        let mut fail_req_quic = ok_tcp;
+        fail_req_quic.success = false;
+        fail_req_quic.optional = false;
+        fail_req_quic.dpi_verdict = "timeout";
+        let (ok_req_fail, _, _, _, _, _, _, _, _, _) = score_strategy_metrics(&[fail_req_quic], 1);
+        assert!(!ok_req_fail, "required endpoint failure must still fail");
     }
 }

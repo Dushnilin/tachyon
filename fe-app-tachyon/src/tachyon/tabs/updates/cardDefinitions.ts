@@ -148,7 +148,7 @@ export function getInstalledUpdateActions({
   checkKey,
   installKey,
   installed = true,
-  hasUpdate = false,
+  hasUpdate: _hasUpdate = false,
 }: {
   component: Tachyon.ComponentName;
   checkKey: UpdatesActionKey;
@@ -160,11 +160,10 @@ export function getInstalledUpdateActions({
     return [];
   }
 
-  const actions = [getCheckAction(component, checkKey)];
-  if (hasUpdate) {
-    actions.push(getInstallAction(component, installKey, true));
-  }
-  return actions;
+  return [
+    getCheckAction(component, checkKey),
+    getInstallAction(component, installKey, true),
+  ];
 }
 
 export const COMPONENT_REPO_URLS: Record<Tachyon.ComponentName, string> = {

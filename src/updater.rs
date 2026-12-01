@@ -2630,6 +2630,38 @@ struct StageReleaseSpec<'a> {
     tag_opt: Option<&'a str>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstallPrecheckDecision {
+    Proceed,
+    AlreadyLatest,
+    InstalledNewerDev,
+}
+
+pub(crate) fn evaluate_install_precheck(
+    action: &str,
+    current: &str,
+    target_ver: &str,
+    same_release_update: bool,
+) -> InstallPrecheckDecision {
+    if action == "reinstall" || action == "install_version" {
+        return InstallPrecheckDecision::Proceed;
+    }
+    let clean_current = current.trim();
+    let clean_target = target_ver.trim();
+    if clean_current.is_empty()
+        || clean_current.eq_ignore_ascii_case("not installed")
+        || clean_current.eq_ignore_ascii_case("unknown")
+        || clean_target.is_empty()
+    {
+        return InstallPrecheckDecision::Proceed;
+    }
+    match compare_versions(clean_current, clean_target) {
+        std::cmp::Ordering::Greater => InstallPrecheckDecision::InstalledNewerDev,
+        std::cmp::Ordering::Equal if !same_release_update => InstallPrecheckDecision::AlreadyLatest,
+        _ => InstallPrecheckDecision::Proceed,
+    }
+}
+
 async fn stage_release_binary(
     core: &Arc<CoreManager>,
     job_id: &str,
@@ -2699,34 +2731,40 @@ async fn stage_release_binary(
     let same_release_update = compare_versions(&current, &target_ver) == std::cmp::Ordering::Equal
         && same_release_build_differs(&local_sha, &remote_sha, &local_fp, &remote_fp);
 
-    if action != "reinstall"
-        && action != "install_version"
-        && compare_versions(&current, &target_ver) == std::cmp::Ordering::Equal
-        && !same_release_update
-    {
-        let msg = format!("{disp} уже обновлён до версии {target_ver}");
-        append_job_log(job_id, Some("completed"), &format!("[OK] {msg}"));
-        let mut ok = json!({
-            "success": true,
-            "running": false,
-            "completed": true,
-            "kind": "component",
-            "job_id": job_id,
-            "component": public_component_name(canon),
-            "action": action,
-            "message": msg,
-            "current_version": current,
-            "latest_version": target_ver,
-            "release_url": release_url,
-            "release_notes": release_notes,
-            "changed": false,
-            "status": "latest",
-            "exit_code": 0,
-            "updated_at": now,
-        });
-        attach_build_metadata(&mut ok, &local_sha, &remote_sha, "", "");
-        write_component_check_cache(canon, &ok);
-        return Err(ok);
+    match evaluate_install_precheck(action, &current, &target_ver, same_release_update) {
+        decision @ (InstallPrecheckDecision::AlreadyLatest
+        | InstallPrecheckDecision::InstalledNewerDev) => {
+            let is_dev = decision == InstallPrecheckDecision::InstalledNewerDev;
+            let status = if is_dev { "dev" } else { "latest" };
+            let msg = if is_dev {
+                format!("{disp}: установлена сборка {current} (новее релиза {target_ver})")
+            } else {
+                format!("{disp} уже обновлён до версии {target_ver}")
+            };
+            append_job_log(job_id, Some("completed"), &format!("[OK] {msg}"));
+            let mut ok = json!({
+                "success": true,
+                "running": false,
+                "completed": true,
+                "kind": "component",
+                "job_id": job_id,
+                "component": public_component_name(canon),
+                "action": action,
+                "message": msg,
+                "current_version": current,
+                "latest_version": target_ver,
+                "release_url": release_url,
+                "release_notes": release_notes,
+                "changed": false,
+                "status": status,
+                "exit_code": 0,
+                "updated_at": now,
+            });
+            attach_build_metadata(&mut ok, &local_sha, &remote_sha, &local_fp, &remote_fp);
+            write_component_check_cache(canon, &ok);
+            return Err(ok);
+        }
+        InstallPrecheckDecision::Proceed => {}
     }
 
     if same_release_update {
@@ -2735,6 +2773,14 @@ async fn stage_release_binary(
             Some("checking"),
             &format!(
                 "[INFO] Обнаружена новая сборка внутри релиза {target_ver}, выполняю обновление..."
+            ),
+        );
+    } else if action == "install" {
+        append_job_log(
+            job_id,
+            Some("checking"),
+            &format!(
+                "[INFO] Найдено обновление {disp}: {current} -> {target_ver}, начинаю установку..."
             ),
         );
     }
@@ -5690,5 +5736,37 @@ arch mipsel-3.4_kn 20
         assert_eq!(std::fs::read(&target).unwrap(), b"new-elf-binary");
         assert!(!dir.join("tachyon-core.new").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_evaluate_install_precheck_matrix() {
+        assert_eq!(
+            evaluate_install_precheck("install", "2.0.0-rc.6", "2.0.0-rc.6", false),
+            InstallPrecheckDecision::AlreadyLatest
+        );
+        assert_eq!(
+            evaluate_install_precheck("install", "2.0.0-rc.6", "2.0.0-rc.6", true),
+            InstallPrecheckDecision::Proceed
+        );
+        assert_eq!(
+            evaluate_install_precheck("install", "2.0.0-rc.7", "2.0.0-rc.6", false),
+            InstallPrecheckDecision::InstalledNewerDev
+        );
+        assert_eq!(
+            evaluate_install_precheck("install", "2.0.0-rc.5", "2.0.0-rc.6", false),
+            InstallPrecheckDecision::Proceed
+        );
+        assert_eq!(
+            evaluate_install_precheck("reinstall", "2.0.0-rc.6", "2.0.0-rc.6", false),
+            InstallPrecheckDecision::Proceed
+        );
+        assert_eq!(
+            evaluate_install_precheck("install_version", "2.0.0-rc.6", "2.0.0-rc.6", false),
+            InstallPrecheckDecision::Proceed
+        );
+        assert_eq!(
+            evaluate_install_precheck("install", "not installed", "2.0.0-rc.6", false),
+            InstallPrecheckDecision::Proceed
+        );
     }
 }
