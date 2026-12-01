@@ -231,6 +231,21 @@ export function setRouteDisplayNames(
   routeSections = sections;
 }
 
+const EXACT_EXCLUDED_ROUTING_NAMES = new Set([
+  'block',
+  'block-out',
+  'reject',
+  'bypass',
+  'bypass-out',
+  'direct',
+  'direct-out',
+  'dns',
+  'dns-out',
+  'wan',
+  'failover',
+  'tachyon-failover',
+]);
+
 export function isExcludedRoutingName(name: string, action = ''): boolean {
   const lower = normalizeString(name).toLowerCase();
   const act = normalizeString(action).toLowerCase();
@@ -257,19 +272,8 @@ export function isExcludedRoutingName(name: string, action = ''): boolean {
     act === 'bypass' ||
     act === 'direct' ||
     act === 'dns' ||
-    lower === 'block' ||
-    lower === 'reject' ||
-    lower === 'bypass' ||
-    lower === 'direct' ||
-    lower === 'dns' ||
-    lower === 'wan' ||
-    lower.includes('failover') ||
-    lower.includes('block') ||
-    lower.includes('reject') ||
-    lower.includes('bypass') ||
-    lower.includes('direct') ||
-    lower.includes('dns') ||
-    lower.includes('wan')
+    EXACT_EXCLUDED_ROUTING_NAMES.has(lower) ||
+    lower.includes('failover')
   );
 }
 
@@ -766,11 +770,33 @@ export function getRoute(connection: MonitoredConnection): string {
       return fallbackDisplay;
     }
   }
-  const routeTag = [...chains].reverse().find(getRouteDisplayNameByTag);
+  const routeTag = [...chains]
+    .reverse()
+    .find((tag) => Boolean(getRouteDisplayNameByTag(tag)));
+  const rawChainTag = [...chains]
+    .map((tag) => normalizeString(tag))
+    .reverse()
+    .find((clean) => {
+      if (!clean) return false;
+      const lower = clean.toLowerCase();
+      return (
+        !GENERIC_ROUTE_TAGS.has(lower) &&
+        !lower.endsWith('-in') &&
+        !getServerDisplayNameByInboundTag(clean)
+      );
+    });
+  const cleanFallback =
+    fallbackRouteTag &&
+    !GENERIC_ROUTE_TAGS.has(fallbackRouteTag.toLowerCase()) &&
+    !fallbackRouteTag.toLowerCase().endsWith('-in')
+      ? normalizeString(fallbackRouteTag)
+      : '';
   const route =
     getRouteDisplayNameByTag(routeTag || '') ||
     getRouteDisplayNameByTag(fallbackRouteTag) ||
     normalizeString(routeTag) ||
+    cleanFallback ||
+    rawChainTag ||
     normalizeString(fallbackRouteTag);
 
   return route || '-';
