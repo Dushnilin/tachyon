@@ -40,15 +40,19 @@ DOWNLOAD_MARKER="$WORK_DIR/download_attempted"
 cat >"$MOCK_BIN_DIR/curl" <<'SH'
 #!/usr/bin/env sh
 OUTPUT=""
+WRITE_OUT=""
 URL=""
-i=1
 while [ $# -gt 0 ]; do
   case "$1" in
     -o|--output)
       shift
       OUTPUT="$1"
       ;;
-    -w|-m|--connect-timeout|-x|-A|-H|-d|--data|-T)
+    -w)
+      shift
+      WRITE_OUT="$1"
+      ;;
+    -m|--connect-timeout|-x|-A|-H|-d|--data|-T|-y|-Y)
       shift
       ;;
     http://*|https://*)
@@ -58,22 +62,50 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$URL" in
-  *releases/latest*|*releases\?*|*releases/tags/*)
+  *releases/latest*|*releases\?*|*releases/tags/*|*/expanded_assets/*)
     if [ -n "$OUTPUT" ]; then
       cp "$MOCK_RELEASE_JSON" "$OUTPUT"
     else
       cat "$MOCK_RELEASE_JSON"
     fi
+    if [ -n "$WRITE_OUT" ]; then
+      printf "200"
+    fi
     exit 0
     ;;
-  *example.invalid*)
+  *example.invalid*|*.ipk|*.apk|*.tar.gz)
     : > "$DOWNLOAD_MARKER"
+    if [ -n "$WRITE_OUT" ]; then
+      printf "500"
+    fi
     exit 22
     ;;
 esac
+if [ -n "$WRITE_OUT" ]; then
+  printf "404"
+fi
 exit 22
 SH
 chmod 0755 "$MOCK_BIN_DIR/curl"
+
+cat >"$MOCK_BIN_DIR/wget" <<'SH'
+#!/usr/bin/env sh
+URL=""
+for arg in "$@"; do
+  case "$arg" in
+    http://*|https://*)
+      URL="$arg"
+      ;;
+  esac
+done
+case "$URL" in
+  *example.invalid*|*.ipk|*.apk|*.tar.gz)
+    : > "$DOWNLOAD_MARKER"
+    ;;
+esac
+exit 1
+SH
+chmod 0755 "$MOCK_BIN_DIR/wget"
 
 cat >"$WORK_DIR/uci.state" <<'EOF_UCI'
 tachyon.settings=settings
