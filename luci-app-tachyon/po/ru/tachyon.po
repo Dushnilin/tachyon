@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 01:28+0300\n"
-"PO-Revision-Date: 2026-11-29 01:28+0300\n"
+"POT-Creation-Date: 2026-11-30 21:30+0300\n"
+"PO-Revision-Date: 2026-11-30 21:30+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -6608,6 +6608,9 @@ msgstr "Местоположение"
 msgid "Log Level"
 msgstr "Уровень логирования"
 
+msgid "Logs are unavailable"
+msgstr ""
+
 msgid "Logs, Config & Reports"
 msgstr "Логи, конфигурация и отчёты"
 
@@ -7237,6 +7240,9 @@ msgstr "Проблем не обнаружено. Система работае�
 
 msgid "No issues found"
 msgstr "Проблем не обнаружено"
+
+msgid "No log entries yet"
+msgstr ""
 
 msgid "No matchers set"
 msgstr "Критерии не заданы"
@@ -12296,9 +12302,6 @@ msgstr "Видеостриминг и сервисы Google"
 msgid "View logs"
 msgstr "Посмотреть логи"
 
-msgid "View logs failed"
-msgstr "Не удалось открыть логи"
-
 msgid "View:"
 msgstr "Вид:"
 
@@ -13177,6 +13180,9 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "View logs failed"
+msgstr "Не удалось открыть логи"
 
 msgid "Included in Group (all sources)"
 msgstr "Доступен в группе (все источники)"

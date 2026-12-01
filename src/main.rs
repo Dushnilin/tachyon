@@ -144,16 +144,13 @@ fn daemon_pid_looks_alive() -> bool {
     let Ok(pid) = raw.trim().parse::<u32>() else {
         return false;
     };
-    if pid == 0 {
-        return false;
-    }
     #[cfg(target_os = "linux")]
     {
-        std::path::Path::new(&format!("/proc/{pid}")).exists()
+        pid != 0 && std::path::Path::new(&format!("/proc/{pid}")).exists()
     }
     #[cfg(not(target_os = "linux"))]
     {
-        true
+        pid != 0
     }
 }
 
@@ -504,7 +501,7 @@ fn main() -> anyhow::Result<()> {
             "stop-shutdown" => core.stop_for_shutdown().await,
             "stop-and-restore-native" | "stop_and_restore_native" => {
                 core.stop().await?;
-                net_stack::teardown_network_stack_with_mode(false).await;
+                net_stack::restore_native_network_stack().await;
                 Ok(())
             }
             "doctor" => {
