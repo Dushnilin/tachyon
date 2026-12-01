@@ -16,7 +16,9 @@ export function isModalElementActive(
   }
   if (seenActive && !hasActiveModalOverlay()) {
     const inOverlay =
-      typeof el.closest === 'function' ? Boolean(el.closest('#modal_overlay')) : true;
+      typeof el.closest === 'function'
+        ? Boolean(el.closest('#modal_overlay'))
+        : true;
     if (inOverlay) {
       return false;
     }

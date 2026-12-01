@@ -7973,14 +7973,18 @@ export async function initController(): Promise<void> {
 
   dashboardControllerInitialized = true;
 
-  onMount('dashboard-status').then(() => {
-    logger.debug('[DASHBOARD]', 'initController', 'onMount');
-    registerLifecycleListeners();
-    if (
-      store.get().tabService.current === 'dashboard' ||
-      isActiveLuciTab('dashboard')
-    ) {
-      onPageMount();
-    }
-  });
+  onMount('dashboard-status')
+    .then(() => {
+      logger.debug('[DASHBOARD]', 'initController', 'onMount');
+      registerLifecycleListeners();
+      if (
+        store.get().tabService.current === 'dashboard' ||
+        isActiveLuciTab('dashboard')
+      ) {
+        return onPageMount();
+      }
+    })
+    .catch((error) => {
+      logger.error('[DASHBOARD]', 'initController failed', error);
+    });
 }

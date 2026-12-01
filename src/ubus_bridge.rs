@@ -3240,9 +3240,10 @@ impl ExitCountryCache {
     }
 }
 
-static EXIT_COUNTRY_CACHE: OnceLock<tokio::sync::Mutex<Option<ExitCountryCache>>> = OnceLock::new();
+static EXIT_COUNTRY_CACHE: OnceLock<tokio::sync::Mutex<Option<(ExitCountryCache, u64, u64)>>> =
+    OnceLock::new();
 
-fn exit_country_cache_slot() -> &'static tokio::sync::Mutex<Option<ExitCountryCache>> {
+fn exit_country_cache_slot() -> &'static tokio::sync::Mutex<Option<(ExitCountryCache, u64, u64)>> {
     EXIT_COUNTRY_CACHE.get_or_init(|| tokio::sync::Mutex::new(None))
 }
 
@@ -3571,12 +3572,16 @@ pub async fn get_exit_country(
     refresh: bool,
     requested_node: Option<&str>,
 ) -> Value {
+    let store_gen = state.store_generation();
+    let cred_epoch = CoreManager::clash_cred_epoch();
     let active_node = resolve_active_exit_node_tag(state, core, requested_node).await;
     let ttl = Duration::from_secs(EXIT_COUNTRY_CACHE_TTL_SECS);
 
     {
         let guard = exit_country_cache_slot().lock().await;
-        if let Some(entry) = guard.as_ref()
+        if let Some((entry, cached_gen, cached_epoch)) = guard.as_ref()
+            && *cached_gen == store_gen
+            && *cached_epoch == cred_epoch
             && entry.is_valid_for(&active_node, refresh, ttl)
         {
             return json!({
@@ -3689,7 +3694,7 @@ pub async fn get_exit_country(
         };
         {
             let mut guard = exit_country_cache_slot().lock().await;
-            *guard = Some(entry);
+            *guard = Some((entry, store_gen, cred_epoch));
         }
         json!({
             "ok": true,
@@ -3818,8 +3823,8 @@ async fn try_fast_ui_and_settings(
         }
         "get_sing_box_status" | "get_tachyon_core_status" | "get_engine_status" => {
             state.touch_telemetry_access();
-            let live = state.live.read().await;
             let d = state.data.read().await;
+            let live = state.live.read().await;
             let mut val = build_core_service_json(&live);
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("dns_configured".to_string(), json!(1));
@@ -4424,10 +4429,15 @@ fn build_core_service_json(live: &crate::store::LiveTelemetry) -> Value {
     })
 }
 
-fn build_capabilities_json(d: &crate::store::RouterStoreData, ui_prefs: Value) -> Value {
+fn build_capabilities_json_from_parts(
+    lang: &str,
+    server_inbounds_enabled_count: usize,
+    embedded_tailscale: bool,
+    ui_prefs: Value,
+) -> Value {
     let installed = i32::from(tachyon_core_binary_installed());
-    let ext_tailscaled_running = net_stack::embedded_tailscale_enabled(d)
-        && sys_info::find_running_process_by_name("tailscaled").is_some();
+    let ext_tailscaled_running =
+        embedded_tailscale && sys_info::find_running_process_by_name("tailscaled").is_some();
     json!({
         "tachyon_core_installed": installed,
         "tachyon_core_fptn": 0,
@@ -4445,15 +4455,26 @@ fn build_capabilities_json(d: &crate::store::RouterStoreData, ui_prefs: Value) -
         "sing_box_cert_pin": 1,
         "sing_box_profile": "tachyon-core",
         "i18n_ru_installed": 1,
-        "luci_lang": d.settings.lang,
+        "luci_lang": lang,
         "ui_prefs": ui_prefs,
-        "server_inbounds_enabled_count": d.servers.iter().filter(|i| i.enabled).count(),
+        "server_inbounds_enabled_count": server_inbounds_enabled_count,
         "zapret_installed": 0,
         "zapret2_installed": 0,
         "byedpi_installed": 0,
         "wdtt_installed": 0,
         "olcrtc_installed": 0,
     })
+}
+
+fn build_capabilities_json(d: &crate::store::RouterStoreData, ui_prefs: Value) -> Value {
+    let enabled_servers = d.servers.iter().filter(|i| i.enabled).count();
+    let tailscale_enabled = net_stack::embedded_tailscale_enabled(d);
+    build_capabilities_json_from_parts(
+        &d.settings.lang,
+        enabled_servers,
+        tailscale_enabled,
+        ui_prefs,
+    )
 }
 
 fn entware_has_conflicting_core_init(init_dir: &Path) -> bool {
@@ -4709,16 +4730,26 @@ fn collect_active_subscription_jobs() -> Vec<Value> {
     collect_active_subscription_jobs_in_dir(&jobs_dir, crate::store::unix_now_u64())
 }
 
-async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
+struct UiStateSnapshot {
+    default_ui_mode: String,
+    lite_mode: bool,
+    watchdog_running: bool,
+    lang: String,
+    server_inbounds_enabled_count: usize,
+    embedded_tailscale_enabled: bool,
+    core_running: bool,
+    dns_healthy: bool,
+    core_service: Value,
+}
+
+fn build_pure_rust_ui_state_blocking(snap: UiStateSnapshot) -> Value {
     let sys = sys_info::collect_host_info();
-    let d = state.data.read().await;
-    let live = state.live.read().await;
     let mut ui_prefs = read_uci_ui_prefs();
     let ui_mode = crate::store::normalize_ui_mode(
         ui_prefs
             .get("ui_mode")
             .and_then(Value::as_str)
-            .unwrap_or(&d.settings.ui_mode),
+            .unwrap_or(&snap.default_ui_mode),
     );
     let sidebar_pos = ui_prefs
         .get("sidebar_pos")
@@ -4748,17 +4779,22 @@ async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
         })
     };
     let panel_mb = ((sys.panel_rss_bytes + 512 * 1024) / (1024 * 1024)).max(1);
-    let core_service = build_core_service_json(&live);
+    let capabilities = build_capabilities_json_from_parts(
+        &snap.lang,
+        snap.server_inbounds_enabled_count,
+        snap.embedded_tailscale_enabled,
+        ui_prefs.clone(),
+    );
 
     json!({
         "active_engine": "tachyon-core",
         "service": {
             "tachyon": {
-                "running": i32::from(live.core_running),
+                "running": i32::from(snap.core_running),
                 "enabled": 1,
-                "status": if live.core_running { "running & enabled" } else { "stopped" },
-                "dns_configured": i32::from(live.dns_healthy),
-                "lite_mode": i32::from(d.settings.lite_mode),
+                "status": if snap.core_running { "running & enabled" } else { "stopped" },
+                "dns_configured": i32::from(snap.dns_healthy),
+                "lite_mode": i32::from(snap.lite_mode),
                 "pid": std::process::id(),
                 "memory_rss_mb": panel_mb,
                 "uptime_seconds": daemon_uptime,
@@ -4766,26 +4802,47 @@ async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
                 "cpu_load_percent": cpu_pct,
                 "cpu_temp_c": if sys.cpu_temp_c > 0.0 { json!(sys.cpu_temp_c) } else { Value::Null },
             },
-            "tachyon_core": core_service.clone(),
-            "sing_box": core_service,
+            "tachyon_core": snap.core_service.clone(),
+            "sing_box": snap.core_service,
             "dnsmasq": dnsmasq_json,
             "watchdog": {
-                "running": i32::from(
-                    d.settings.enable_watchdog && !crate::core_mgr::CoreManager::is_manual_stop_active(state)
-                ),
-                "pid": (d.settings.enable_watchdog && !crate::core_mgr::CoreManager::is_manual_stop_active(state))
-                    .then(std::process::id),
+                "running": i32::from(snap.watchdog_running),
+                "pid": snap.watchdog_running.then(std::process::id),
             }
         },
-        "capabilities": build_capabilities_json(&d, ui_prefs.clone()),
+        "capabilities": capabilities,
         "ui_prefs": ui_prefs,
         "actions": {
             "service": [],
             "latency": [],
-            "component": crate::updater::active_component_job_ids(),
+            "component": crate::updater::active_component_jobs(),
             "subscription": collect_active_subscription_jobs()
         }
     })
+}
+
+async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
+    let manual_stop = crate::core_mgr::CoreManager::is_manual_stop_active(state);
+    let snap = {
+        // Canonical lock order (`data` -> `live`, matching `/api/bootstrap` and `check_core`)
+        // yields a mutually consistent snapshot while holding both read guards only for microseconds.
+        let d = state.data.read().await;
+        let live = state.live.read().await;
+        UiStateSnapshot {
+            default_ui_mode: d.settings.ui_mode.clone(),
+            lite_mode: d.settings.lite_mode,
+            watchdog_running: d.settings.enable_watchdog && !manual_stop,
+            lang: d.settings.lang.clone(),
+            server_inbounds_enabled_count: d.servers.iter().filter(|i| i.enabled).count(),
+            embedded_tailscale_enabled: net_stack::embedded_tailscale_enabled(&d),
+            core_running: live.core_running,
+            dns_healthy: live.dns_healthy,
+            core_service: build_core_service_json(&live),
+        }
+    };
+    tokio::task::spawn_blocking(move || build_pure_rust_ui_state_blocking(snap))
+        .await
+        .unwrap_or_else(|_| json!({}))
 }
 
 fn tachyon_core_binary_installed() -> bool {
@@ -6316,6 +6373,7 @@ fn read_cached_clash_proxies(path: &Path) -> Option<String> {
 struct ClashProxiesMemCacheEntry {
     core_ptr: usize,
     cred_epoch: u64,
+    store_generation: u64,
     fetched_at: std::time::Instant,
     body_with_nl: Arc<str>,
 }
@@ -6346,11 +6404,13 @@ async fn fetch_clash_proxies_cached_raw(core: &Arc<CoreManager>) -> Option<Arc<s
 
     let core_ptr = Arc::as_ptr(core) as usize;
     let cred_epoch = CoreManager::clash_cred_epoch();
+    let store_gen = core.state.store_generation();
     let cache = CLASH_PROXIES_MEM_CACHE.get_or_init(|| RwLock::new(None));
     if let Ok(guard) = cache.read()
         && let Some(entry) = guard.as_ref()
         && entry.core_ptr == core_ptr
         && entry.cred_epoch == cred_epoch
+        && entry.store_generation == store_gen
         && entry.fetched_at.elapsed() < PROXIES_MEM_TTL
     {
         return Some(Arc::clone(&entry.body_with_nl));
@@ -6362,6 +6422,7 @@ async fn fetch_clash_proxies_cached_raw(core: &Arc<CoreManager>) -> Option<Arc<s
         *guard = Some(ClashProxiesMemCacheEntry {
             core_ptr,
             cred_epoch,
+            store_generation: store_gen,
             fetched_at: std::time::Instant::now(),
             body_with_nl: Arc::clone(&body_with_nl),
         });
@@ -6410,6 +6471,8 @@ async fn handle_clash_get_switch_history(
         Ok(events) => {
             let store_snap = state.data.read().await;
             let tag_map = build_telemetry_tag_display_map(&store_snap);
+            let mut tag_cache: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
             let enriched: Vec<Value> = events
                 .into_iter()
                 .map(|ev| {
@@ -6430,10 +6493,11 @@ async fn handle_clash_get_switch_history(
                             {
                                 obj.insert(
                                     disp_key.to_string(),
-                                    json!(resolve_telemetry_tag_display_name(
+                                    json!(resolve_telemetry_tag_cached(
                                         &raw_val,
                                         &tag_map,
-                                        &store_snap
+                                        &store_snap,
+                                        &mut tag_cache
                                     )),
                                 );
                             }
@@ -7927,64 +7991,64 @@ pub(crate) fn resolve_telemetry_tag_display_name(
     tag.to_string()
 }
 
-async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
-    let store_snap = state.data.read().await.clone();
-    let tag_display_map = build_telemetry_tag_display_map(&store_snap);
-    let (
-        mem_res,
-        dev_res,
-        conn_res,
-        flight_res,
-        failover_res,
-        proxies_res,
-        leak_res,
-        health_res,
-        anomalies_res,
-    ) = tokio::join!(
-        core.clash_request("GET", "/tachyon/memory", None),
-        core.clash_request("GET", "/tachyon/devices", None),
-        core.clash_request("GET", "/connections", None),
-        core.clash_request("GET", "/tachyon/flight", None),
-        core.clash_request("GET", "/tachyon/failover", None),
-        core.clash_request("GET", "/proxies", None),
-        core.clash_request("GET", "/tachyon/leak", None),
-        core.clash_request("GET", "/tachyon/health", None),
-        core.clash_request("GET", "/tachyon/anomalies", None),
-    );
-    let live_logs_snap = { state.live.read().await.recent_logs.clone() };
-    let _ = crate::adguard_hosts::ingest_core_telemetry_payloads_in(
-        &crate::store::runtime_state_dir(),
-        &store_snap,
-        &live_logs_snap,
-        None,
-        flight_res.as_ref().ok(),
-        conn_res.as_ref().ok(),
-        crate::store::unix_now_secs(),
-    );
+fn truncate_telemetry_rule(raw_rule: &str) -> String {
+    if raw_rule.len() > 72 {
+        let mut end = 69;
+        while end > 0 && !raw_rule.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}...", &raw_rule[..end])
+    } else {
+        raw_rule.to_string()
+    }
+}
 
-    let memory = mem_res.unwrap_or_else(|_| {
-        json!({
-            "rss_bytes": 0,
-            "vm_bytes": 0,
-            "system_available_bytes": 0,
-            "total_ram_mb": 0,
-            "pressure_level": "normal",
-            "under_pressure": false,
-            "connections": {
-                "active_connections": 0,
-                "device_buckets": 0,
-                "inbound_buckets": 0,
-                "user_buckets": 0
-            },
-            "dns": {
-                "cache_entries": 0,
-                "reverse_entries": 0,
-                "fakeip_entries": 0
-            }
-        })
-    });
+/// Resolve a telemetry tag using a per-snapshot memoization map so repeated occurrences
+/// within `/connections`, `/tachyon/flight`, `/tachyon/failover`, and `/tachyon/leak`
+/// skip redundant linear scans and prefix parsing.
+fn resolve_telemetry_tag_cached(
+    tag: &str,
+    display_map: &std::collections::HashMap<String, String>,
+    d: &crate::store::RouterStoreData,
+    cache: &mut std::collections::HashMap<String, String>,
+) -> String {
+    if let Some(cached) = cache.get(tag) {
+        return cached.clone();
+    }
+    let resolved = resolve_telemetry_tag_display_name(tag, display_map, d);
+    cache.insert(tag.to_string(), resolved.clone());
+    resolved
+}
 
-    // Aggregate 60-sample bandwidth history across all devices
+/// Batch-resolve a slice of telemetry tags with per-call memoization.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn resolve_telemetry_tags_batch(
+    tags: &[String],
+    display_map: &std::collections::HashMap<String, String>,
+    d: &crate::store::RouterStoreData,
+) -> Vec<String> {
+    let mut cache: std::collections::HashMap<String, String> =
+        std::collections::HashMap::with_capacity(tags.len().min(64));
+    tags.iter()
+        .map(|t| resolve_telemetry_tag_cached(t.as_str(), display_map, d, &mut cache))
+        .collect()
+}
+
+struct DeviceTrafficStats {
+    upload_bps: u64,
+    download_bps: u64,
+    upload_total: u64,
+    download_total: u64,
+    proxied_upload: u64,
+    proxied_download: u64,
+    direct_upload: u64,
+    direct_download: u64,
+    total_devices: u64,
+    active_connections: u64,
+    history_points: Vec<Value>,
+}
+
+fn aggregate_device_traffic_and_history(dev_val: Option<&Value>) -> DeviceTrafficStats {
     let mut history_up = [0u64; 60];
     let mut history_down = [0u64; 60];
     let mut upload_bps = 0u64;
@@ -7998,7 +8062,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
     let mut total_devices = 0u64;
     let mut active_connections = 0u64;
 
-    if let Ok(ref dev_val) = dev_res {
+    if let Some(dev_val) = dev_val {
         if let Some(summary) = dev_val.get("summary") {
             upload_bps = summary
                 .get("upload_bps")
@@ -8058,14 +8122,46 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         .map(|i| json!([history_up[i], history_down[i]]))
         .collect();
 
-    // Aggregate outbounds & protocols from /connections and /tachyon/flight
+    DeviceTrafficStats {
+        upload_bps,
+        download_bps,
+        upload_total,
+        download_total,
+        proxied_upload,
+        proxied_download,
+        direct_upload,
+        direct_download,
+        total_devices,
+        active_connections,
+        history_points,
+    }
+}
+
+struct ConnFlightStats {
+    active_connections: u64,
+    tcp_count: u64,
+    udp_count: u64,
+    quic_count: u64,
+    outbounds_json: Vec<Value>,
+    flight_count: u64,
+    flight_entries: Vec<Value>,
+}
+
+fn aggregate_connection_and_flight_stats(
+    conn_val: Option<&Value>,
+    flight_val: Option<&Value>,
+    mut active_connections: u64,
+    tag_display_map: &std::collections::HashMap<String, String>,
+    store_snap: &crate::store::RouterStoreData,
+    tag_cache: &mut std::collections::HashMap<String, String>,
+) -> ConnFlightStats {
     let mut outbound_map: std::collections::HashMap<&str, (u64, u64, u64, u64)> =
         std::collections::HashMap::new();
     let mut tcp_count = 0u64;
     let mut udp_count = 0u64;
     let mut quic_count = 0u64;
 
-    if let Ok(ref conn_val) = conn_res
+    if let Some(conn_val) = conn_val
         && let Some(conns) = conn_val.get("connections").and_then(Value::as_array)
     {
         if active_connections == 0 {
@@ -8112,7 +8208,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
 
     let mut flight_entries = Vec::new();
     let mut flight_count = 0u64;
-    if let Ok(ref fl_val) = flight_res {
+    if let Some(fl_val) = flight_val {
         flight_count = fl_val.get("count").and_then(Value::as_u64).unwrap_or(0);
         if let Some(arr) = fl_val.get("entries").and_then(Value::as_array) {
             for e in arr.iter().take(24) {
@@ -8128,11 +8224,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
                 entry.3 += 1;
 
                 let raw_rule = e.get("rule").and_then(Value::as_str).unwrap_or("");
-                let short_rule = if raw_rule.len() > 72 {
-                    format!("{}...", &raw_rule[..69])
-                } else {
-                    raw_rule.to_string()
-                };
+                let short_rule = truncate_telemetry_rule(raw_rule);
                 flight_entries.push(json!({
                     "id": e.get("id").and_then(Value::as_u64).unwrap_or(0),
                     "timestamp_ms": e.get("timestamp_ms").and_then(Value::as_u64).unwrap_or(0),
@@ -8142,7 +8234,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
                     "host": e.get("host").and_then(Value::as_str).unwrap_or(""),
                     "destination": e.get("destination").and_then(Value::as_str).unwrap_or(""),
                     "outbound": outbound,
-                    "outbound_display_name": resolve_telemetry_tag_display_name(outbound, &tag_display_map, &store_snap),
+                    "outbound_display_name": resolve_telemetry_tag_cached(outbound, tag_display_map, store_snap, tag_cache),
                     "rule": short_rule,
                     "upload": up,
                     "download": down,
@@ -8163,7 +8255,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         .take(8)
         .map(|(tag, act, up, down, hits)| {
             let display_name =
-                resolve_telemetry_tag_display_name(tag, &tag_display_map, &store_snap);
+                resolve_telemetry_tag_cached(tag, tag_display_map, store_snap, tag_cache);
             json!({
                 "tag": tag,
                 "display_name": display_name,
@@ -8175,10 +8267,28 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         })
         .collect();
 
+    ConnFlightStats {
+        active_connections,
+        tcp_count,
+        udp_count,
+        quic_count,
+        outbounds_json,
+        flight_count,
+        flight_entries,
+    }
+}
+
+fn collect_failover_and_balancer_groups(
+    fo_val: Option<&Value>,
+    proxies_val: Option<&Value>,
+    store_snap: &crate::store::RouterStoreData,
+    tag_display_map: &std::collections::HashMap<String, String>,
+    tag_cache: &mut std::collections::HashMap<String, String>,
+) -> (bool, Vec<Value>) {
     let mut failover_any_backup = false;
     let mut failover_groups = Vec::new();
     let mut covered_tags: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if let Ok(ref fo_val) = failover_res {
+    if let Some(fo_val) = fo_val {
         failover_any_backup = fo_val
             .get("any_on_backup")
             .and_then(Value::as_bool)
@@ -8198,13 +8308,13 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
                 }
                 failover_groups.push(json!({
                     "tag": raw_tag,
-                    "display_name": resolve_telemetry_tag_display_name(raw_tag, &tag_display_map, &store_snap),
+                    "display_name": resolve_telemetry_tag_cached(raw_tag, tag_display_map, store_snap, tag_cache),
                     "type": g.get("type").and_then(Value::as_str).unwrap_or(""),
                     "mode": g.get("mode").and_then(Value::as_str).unwrap_or(""),
                     "primary": raw_primary,
-                    "primary_display_name": resolve_telemetry_tag_display_name(raw_primary, &tag_display_map, &store_snap),
+                    "primary_display_name": resolve_telemetry_tag_cached(raw_primary, tag_display_map, store_snap, tag_cache),
                     "current": raw_current,
-                    "current_display_name": resolve_telemetry_tag_display_name(raw_current, &tag_display_map, &store_snap),
+                    "current_display_name": resolve_telemetry_tag_cached(raw_current, tag_display_map, store_snap, tag_cache),
                     "on_backup": g.get("on_backup").and_then(Value::as_bool).unwrap_or(false),
                     "primary_healthy": g.get("primary_healthy").and_then(Value::as_bool).unwrap_or(true),
                     "primary_rtt_ms": g.get("primary_rtt_ms").and_then(Value::as_u64),
@@ -8216,12 +8326,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         }
     }
 
-    // Also include configured active balancers (urltest / sticky / priority / selector) from `/proxies`
-    // and store so Dashboard telemetry reflects live sticky/urltest groups even when `/tachyon/failover`
-    // only reports active-backup failover state.
-    let proxies_map = proxies_res
-        .as_ref()
-        .ok()
+    let proxies_map = proxies_val
         .and_then(|v| v.get("proxies"))
         .and_then(Value::as_object);
     for bal in &store_snap.balancers {
@@ -8283,13 +8388,13 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
                 });
                 failover_groups.push(json!({
                     "tag": ptag,
-                    "display_name": resolve_telemetry_tag_display_name(ptag, &tag_display_map, &store_snap),
+                    "display_name": resolve_telemetry_tag_cached(ptag, tag_display_map, store_snap, tag_cache),
                     "type": if ptype.eq_ignore_ascii_case("urltest") { "urltest" } else { ptype },
                     "mode": bal.mode,
                     "primary": raw_primary,
-                    "primary_display_name": resolve_telemetry_tag_display_name(raw_primary, &tag_display_map, &store_snap),
+                    "primary_display_name": resolve_telemetry_tag_cached(raw_primary, tag_display_map, store_snap, tag_cache),
                     "current": raw_current,
-                    "current_display_name": resolve_telemetry_tag_display_name(raw_current, &tag_display_map, &store_snap),
+                    "current_display_name": resolve_telemetry_tag_cached(raw_current, tag_display_map, store_snap, tag_cache),
                     "on_backup": ptype.eq_ignore_ascii_case("urltest"),
                     "primary_healthy": true,
                     "primary_rtt_ms": rtt_ms,
@@ -8343,7 +8448,16 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         }
     }
 
-    let mut leak = leak_res.unwrap_or_else(|_| {
+    (failover_any_backup, failover_groups)
+}
+
+fn enrich_leak_telemetry(
+    leak_val: Option<Value>,
+    tag_display_map: &std::collections::HashMap<String, String>,
+    store_snap: &crate::store::RouterStoreData,
+    tag_cache: &mut std::collections::HashMap<String, String>,
+) -> Value {
+    let mut leak = leak_val.unwrap_or_else(|| {
         json!({
             "status": "ok",
             "ipv4": { "outbound": "direct-out", "rule": "final", "is_direct": true },
@@ -8361,45 +8475,125 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         {
             obj.insert(
                 "outbound_display_name".to_string(),
-                json!(resolve_telemetry_tag_display_name(
+                json!(resolve_telemetry_tag_cached(
                     &ob_tag,
-                    &tag_display_map,
-                    &store_snap
+                    tag_display_map,
+                    store_snap,
+                    tag_cache
                 )),
             );
         }
     }
+    leak
+}
+
+async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
+    let store_snap = state.data.read().await.clone();
+    let tag_display_map = build_telemetry_tag_display_map(&store_snap);
+    let mut tag_cache: std::collections::HashMap<String, String> =
+        std::collections::HashMap::with_capacity(32);
+    let (
+        mem_res,
+        dev_res,
+        conn_res,
+        flight_res,
+        failover_res,
+        proxies_res,
+        leak_res,
+        health_res,
+        anomalies_res,
+    ) = tokio::join!(
+        core.clash_request("GET", "/tachyon/memory", None),
+        core.clash_request("GET", "/tachyon/devices", None),
+        core.clash_request("GET", "/connections", None),
+        core.clash_request("GET", "/tachyon/flight", None),
+        core.clash_request("GET", "/tachyon/failover", None),
+        core.clash_request("GET", "/proxies", None),
+        core.clash_request("GET", "/tachyon/leak", None),
+        core.clash_request("GET", "/tachyon/health", None),
+        core.clash_request("GET", "/tachyon/anomalies", None),
+    );
+    let live_logs_snap = { state.live.read().await.recent_logs.clone() };
+    let _ = crate::adguard_hosts::ingest_core_telemetry_payloads_in(
+        &crate::store::runtime_state_dir(),
+        &store_snap,
+        &live_logs_snap,
+        None,
+        flight_res.as_ref().ok(),
+        conn_res.as_ref().ok(),
+        crate::store::unix_now_secs(),
+    );
+
+    let memory = mem_res.unwrap_or_else(|_| {
+        json!({
+            "rss_bytes": 0,
+            "vm_bytes": 0,
+            "system_available_bytes": 0,
+            "total_ram_mb": 0,
+            "pressure_level": "normal",
+            "under_pressure": false,
+            "connections": {
+                "active_connections": 0,
+                "device_buckets": 0,
+                "inbound_buckets": 0,
+                "user_buckets": 0
+            },
+            "dns": {
+                "cache_entries": 0,
+                "reverse_entries": 0,
+                "fakeip_entries": 0
+            }
+        })
+    });
+
+    let dev_stats = aggregate_device_traffic_and_history(dev_res.as_ref().ok());
+    let cf_stats = aggregate_connection_and_flight_stats(
+        conn_res.as_ref().ok(),
+        flight_res.as_ref().ok(),
+        dev_stats.active_connections,
+        &tag_display_map,
+        &store_snap,
+        &mut tag_cache,
+    );
+    let (failover_any_backup, failover_groups) = collect_failover_and_balancer_groups(
+        failover_res.as_ref().ok(),
+        proxies_res.as_ref().ok(),
+        &store_snap,
+        &tag_display_map,
+        &mut tag_cache,
+    );
+    let leak = enrich_leak_telemetry(leak_res.ok(), &tag_display_map, &store_snap, &mut tag_cache);
 
     json!({
         "success": true,
         "memory": memory,
         "traffic": {
-            "upload_bps": upload_bps,
-            "download_bps": download_bps,
-            "upload_total": upload_total,
-            "download_total": download_total,
-            "proxied_upload": proxied_upload,
-            "proxied_download": proxied_download,
-            "direct_upload": direct_upload,
-            "direct_download": direct_download,
-            "total_devices": total_devices,
-            "active_connections": active_connections,
-            "history": history_points,
+            "upload_bps": dev_stats.upload_bps,
+            "download_bps": dev_stats.download_bps,
+            "upload_total": dev_stats.upload_total,
+            "download_total": dev_stats.download_total,
+            "proxied_upload": dev_stats.proxied_upload,
+            "proxied_download": dev_stats.proxied_download,
+            "direct_upload": dev_stats.direct_upload,
+            "direct_download": dev_stats.direct_download,
+            "total_devices": dev_stats.total_devices,
+            "active_connections": cf_stats.active_connections,
+            "history": dev_stats.history_points,
         },
         "protocols": {
-            "tcp": tcp_count,
-            "udp": udp_count,
-            "quic": quic_count,
+            "tcp": cf_stats.tcp_count,
+            "udp": cf_stats.udp_count,
+            "quic": cf_stats.quic_count,
         },
-        "outbounds": outbounds_json,
+        "outbounds": cf_stats.outbounds_json,
         "failover": {
             "any_on_backup": failover_any_backup,
             "groups": failover_groups,
         },
         "leak": leak,
         "flight": {
-            "count": flight_count,
-            "entries": flight_entries,
+            "count": cf_stats.flight_count,
+            "entries": cf_stats.flight_entries,
         },
         "health": health_res.unwrap_or_else(|_| json!({})),
         "anomalies": anomalies_res.unwrap_or_else(|_| json!({"count": 0, "hosts": []})),
@@ -10274,6 +10468,139 @@ fn execute_cli_part_routes_state_boxed<'a>(
     ))
 }
 
+fn read_log_tail(path: &Path, max_bytes: u64) -> String {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    let Ok(meta) = std::fs::metadata(path) else {
+        return String::new();
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return String::new();
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let start = meta.len().saturating_sub(max_bytes);
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    if file.take(max_bytes).read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    let mut text = String::from_utf8_lossy(&buf).into_owned();
+    // The first line is usually cut mid-way when starting from an offset.
+    if start > 0
+        && let Some(pos) = text.find('\n')
+    {
+        text.drain(..=pos);
+    }
+    text
+}
+
+fn core_log_file_path(state: &Arc<AppState>) -> PathBuf {
+    if cfg!(all(target_os = "linux", not(test))) {
+        PathBuf::from("/tmp/tachyon-core/tachyon-core.log")
+    } else {
+        state
+            .path
+            .parent()
+            .unwrap_or_else(|| Path::new("data"))
+            .join("logs/tachyon-core.log")
+    }
+}
+
+fn panel_log_file_path() -> PathBuf {
+    crate::store::runtime_state_dir().join("daemon.log")
+}
+
+const UI_LOG_TAIL_BYTES: u64 = 96 * 1024;
+
+/// Logs are plain files and syslog, not live core state: they must stay
+/// readable while tachyon-core is stopped, crashing or still starting.
+fn build_ui_logs_text(
+    state: &Arc<AppState>,
+    live: &crate::store::LiveTelemetry,
+    core_only: bool,
+) -> String {
+    let mut out = String::new();
+    let core_state = if live.core_running {
+        match live.core_pid {
+            Some(pid) => format!("running (pid {pid}, v{})", live.core_version),
+            None => format!("running (v{})", live.core_version),
+        }
+    } else {
+        "not running".to_string()
+    };
+
+    if core_only {
+        out.push_str(&format!("=== tachyon-core: {core_state} ===\n"));
+    } else {
+        out.push_str(&format!(
+            "=== Tachyon logs ===\ntachyon-core: {core_state}\n"
+        ));
+    }
+
+    let core_log_path = core_log_file_path(state);
+    let core_log = read_log_tail(&core_log_path, UI_LOG_TAIL_BYTES);
+    if !core_log.trim().is_empty() {
+        out.push_str(&format!("\n--- {} ---\n", core_log_path.display()));
+        out.push_str(core_log.trim_end());
+        out.push('\n');
+    }
+
+    if core_only {
+        if core_log.trim().is_empty() {
+            if !live.recent_logs.is_empty() {
+                out.push_str("\n--- recent tachyon-core output ---\n");
+                out.push_str(&live.recent_logs.join("\n"));
+                out.push('\n');
+            } else {
+                out.push_str("\nNo tachyon-core log entries yet.\n");
+            }
+        }
+        return out;
+    }
+
+    let panel_log_path = panel_log_file_path();
+    let panel_log = read_log_tail(&panel_log_path, UI_LOG_TAIL_BYTES);
+    if !panel_log.trim().is_empty() {
+        out.push_str(&format!("\n--- {} ---\n", panel_log_path.display()));
+        out.push_str(panel_log.trim_end());
+        out.push('\n');
+    }
+
+    if !live.recent_logs.is_empty() {
+        out.push_str("\n--- recent tachyon-core output ---\n");
+        out.push_str(&live.recent_logs.join("\n"));
+        out.push('\n');
+    }
+
+    out
+}
+
+/// `logread` is part of the router image but is absent on dev hosts; call it
+/// through a short timeout so a hung syslog never blocks the UI.
+async fn read_syslog_tachyon_lines() -> String {
+    let bin = if Path::new("/sbin/logread").exists() {
+        "/sbin/logread"
+    } else if Path::new("/usr/sbin/logread").exists() {
+        "/usr/sbin/logread"
+    } else {
+        return String::new();
+    };
+    let args = ["-e", "tachyon", "-l", "500"];
+    match tokio::time::timeout(
+        Duration::from_secs(2),
+        Command::new(bin).args(args).output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ => String::new(),
+    }
+}
+
 async fn execute_cli_part_early(
     method: &str,
     rest: &[String],
@@ -10289,14 +10616,19 @@ async fn execute_cli_part_early(
             return Some((code, text, String::new()));
         }
         "check_logs" | "check_sing_box_logs" | "check_tachyon_core_logs" => {
-            let text = if live.recent_logs.is_empty() {
-                format!(
-                    "[INFO] tachyon-core {} active on 127.0.0.1:9090\n[INFO] nftables inet TachyonTable active\n",
-                    live.core_version
-                )
-            } else {
-                format!("{}\n", live.recent_logs.join("\n"))
-            };
+            let core_only = method != "check_logs";
+            let mut text = build_ui_logs_text(state, live, core_only);
+            if !core_only {
+                let syslog = read_syslog_tachyon_lines().await;
+                if !syslog.trim().is_empty() {
+                    text.push_str("\n--- syslog (tachyon) ---\n");
+                    text.push_str(syslog.trim_end());
+                    text.push('\n');
+                }
+            }
+            if text.trim_end().lines().count() <= 2 {
+                text.push_str("\nNo log entries yet.\n");
+            }
             return Some((0, text, String::new()));
         }
         "component_action_log" => {
@@ -11141,13 +11473,30 @@ fn validate_and_compile_store_sync(
     (errors, warnings, compiled)
 }
 
+/// Balancer outbounds actually materialized in the compiled core config
+/// (`bal-*` tags). Store-level balancer entries may be enabled while no
+/// section references them, so the store count diverges from the config.
+fn count_generated_balancer_outbounds(cfg: &Value) -> usize {
+    cfg.get("outbounds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|ob| {
+                    ob.get("tag")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| t.starts_with("bal-"))
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
 async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
     let d = Box::new(state.data.read().await.clone());
-    let (sections_len, outbounds_len, conditions_len, balancers_len) = (
+    let (sections_len, outbounds_len, conditions_len) = (
         d.sections.len(),
         d.outbound_sources.len(),
         d.conditions.len(),
-        d.balancers.len(),
     );
     let (mut errors, mut warnings, compiled) =
         tokio::task::spawn_blocking(move || validate_and_compile_store_sync(&d))
@@ -11160,6 +11509,9 @@ async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) 
                 )
             });
 
+    let balancers_len = compiled
+        .as_ref()
+        .map_or(0, count_generated_balancer_outbounds);
     if let Some(cfg) = compiled {
         let bin_path = core.resolve_bin_path().await;
         if cfg!(target_os = "linux") && !bin_path.is_empty() && Path::new(&bin_path).exists() {
@@ -14115,6 +14467,7 @@ pub async fn handle_uci_http_action(
                 .and_then(|g| g.as_ref().map(|(t, _, _)| t.clone()))
                 .unwrap_or_else(|| crypto_gen::generate_hex(16));
             if let Err(err) = Box::pin(sync_uci_to_rust_store(state, core)).await {
+                clear_uci_rollback_baseline();
                 return (400, Some(json!({ "error": err })));
             }
             (200, Some(json!({ "token": token })))
@@ -14647,6 +15000,14 @@ async fn call_router_ubus_cli(object: &str, method: &str, args: &Value) -> Optio
 }
 
 async fn handle_fallback_system_ubus(object: &str, method: &str) -> Value {
+    let obj = object.to_string();
+    let meth = method.to_string();
+    tokio::task::spawn_blocking(move || handle_fallback_system_ubus_sync(&obj, &meth))
+        .await
+        .unwrap_or_else(|_| json!([0, {}]))
+}
+
+fn handle_fallback_system_ubus_sync(object: &str, method: &str) -> Value {
     match (object, method) {
         ("luci-rpc", "getHostHints") => {
             let mut map = Map::new();
@@ -17160,6 +17521,33 @@ mod tests {
     use crate::store::{OutboundSource, RoutingSection};
 
     #[test]
+    fn read_log_tail_returns_last_lines_even_when_file_is_large() {
+        let path = std::env::temp_dir().join(format!(
+            "tachyon-log-tail-{}-{}.log",
+            std::process::id(),
+            crate::store::unix_now_u64()
+        ));
+        let mut body = String::from("old-line-that-must-be-skipped\n");
+        body.push_str(&"x".repeat(4096));
+        body.push('\n');
+        body.push_str("kept-tail-line\n");
+        std::fs::write(&path, body).unwrap();
+
+        let tail = read_log_tail(&path, 128);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(tail.contains("kept-tail-line"));
+        assert!(!tail.contains("old-line-that-must-be-skipped"));
+    }
+
+    #[test]
+    fn read_log_tail_handles_missing_file() {
+        let path = std::env::temp_dir().join("tachyon-log-tail-missing-file.log");
+        let _ = std::fs::remove_file(&path);
+        assert!(read_log_tail(&path, 4096).is_empty());
+    }
+
+    #[test]
     fn service_health_targets_skip_block_sections_and_detect_desync() {
         let sections = vec![
             RoutingSection {
@@ -18556,6 +18944,37 @@ ipv4 2 udp 17 120 src=192.168.1.50 dst=1.1.1.1 sport=60123 dport=443 packets=3 b
     }
 
     #[test]
+    fn truncate_telemetry_rule_handles_multibyte_utf8_boundaries_and_preserves_ascii() {
+        let ascii_72 = "a".repeat(72);
+        assert_eq!(truncate_telemetry_rule(&ascii_72), ascii_72);
+
+        let ascii_73 = "b".repeat(73);
+        assert_eq!(
+            truncate_telemetry_rule(&ascii_73),
+            format!("{}...", "b".repeat(69))
+        );
+
+        let cyr = format!("{}бвг", "a".repeat(68));
+        assert!(cyr.len() > 72);
+        assert!(!cyr.is_char_boundary(69));
+        let cyr_trunc = truncate_telemetry_rule(&cyr);
+        assert_eq!(cyr_trunc, format!("{}...", "a".repeat(68)));
+        assert!(cyr_trunc.len() <= 72);
+
+        let cjk = format!("{}中文规则", "a".repeat(67));
+        assert!(!cjk.is_char_boundary(69));
+        let cjk_trunc = truncate_telemetry_rule(&cjk);
+        assert_eq!(cjk_trunc, format!("{}...", "a".repeat(67)));
+        assert!(cjk_trunc.len() <= 72);
+
+        let emoji = format!("{}🛡tail", "a".repeat(68));
+        assert!(!emoji.is_char_boundary(69));
+        let emoji_trunc = truncate_telemetry_rule(&emoji);
+        assert_eq!(emoji_trunc, format!("{}...", "a".repeat(68)));
+        assert!(emoji_trunc.len() <= 72);
+    }
+
+    #[test]
     fn test_format_show_config_value_redacts_and_compacts_cached_nodes() {
         let mut data = crate::store::RouterStoreData::default();
         data.settings.clash_api_secret = "clash-secret-123".into();
@@ -19090,6 +19509,81 @@ config interface 'wg_peer'
         let ci_val: Value = serde_json::from_str(ci_out.trim()).expect("config_import JSON");
         assert_eq!(ci_val.get("success").and_then(Value::as_bool), Some(true));
         assert_eq!(state.data.read().await.settings.log_level, "info");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn config_validate_counts_only_generated_balancer_outbounds() {
+        let dir = std::env::temp_dir().join(format!("tachyon_cv_bal_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+        let core = CoreManager::new(Arc::clone(&state));
+
+        {
+            let mut d = state.data.write().await;
+            d.outbound_sources.clear();
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "src_1".to_string(),
+                enabled: true,
+                source_type: "proxy_links".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443#NodeA"
+                        .to_string(),
+                    "vless://22222222-2222-2222-2222-222222222222@198.51.100.11:443#NodeB"
+                        .to_string(),
+                ],
+                ..Default::default()
+            });
+            d.sections.clear();
+            d.sections.push(crate::store::RoutingSection {
+                id: "Sec".to_string(),
+                enabled: true,
+                outbound_source_refs: vec!["src_1".to_string()],
+                balancer_refs: vec!["bal_used".to_string()],
+                ..Default::default()
+            });
+            d.balancers.clear();
+            d.balancers.push(crate::store::BalancerConfig {
+                id: "bal_used".to_string(),
+                enabled: true,
+                ..Default::default()
+            });
+            // Enabled, but no section references it → no `bal-*` outbound in
+            // the generated core config.
+            d.balancers.push(crate::store::BalancerConfig {
+                id: "bal_unused".to_string(),
+                enabled: true,
+                ..Default::default()
+            });
+        }
+
+        let (cv_code, cv_out, _) = Box::pin(execute_tachyon_cli(
+            &["config_validate".to_string()],
+            &state,
+            &core,
+        ))
+        .await;
+        assert_eq!(cv_code, 0);
+        let cv_val: Value = serde_json::from_str(cv_out.trim()).expect("config_validate JSON");
+
+        let d = state.data.read().await.clone();
+        let compiled = crate::config_gen::compile_core_config(&d).expect("compile core config");
+        let expected = count_generated_balancer_outbounds(&compiled);
+        assert_eq!(
+            cv_val.get("balancers").and_then(Value::as_u64),
+            Some(expected as u64),
+            "balancers counter must match the generated core config (store has {})",
+            d.balancers.len()
+        );
+        // Fixture sanity: the unreferenced balancer inflates the store count,
+        // so a store-based counter would report a different number.
+        assert_eq!(d.balancers.len(), 2);
+        assert_ne!(
+            expected, 2,
+            "fixture must generate fewer bal-* outbounds than store balancers"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -20270,5 +20764,253 @@ tls=TLSv1.3
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_get_tachyon_core_status_canonical_lock_order_no_deadlock() {
+        let dir = std::env::temp_dir().join(format!("tachyon-bug001-{}", std::process::id()));
+        let state = Arc::new(AppState {
+            path: dir.join("tachyon.json"),
+            lkg_path: dir.join("tachyon.known_good.json"),
+            data: tokio::sync::RwLock::new(crate::store::RouterStoreData::factory_defaults()),
+            live: tokio::sync::RwLock::new(crate::store::LiveTelemetry::default()),
+            sessions: tokio::sync::RwLock::new(std::collections::HashMap::new()),
+            session_users: tokio::sync::RwLock::new(std::collections::HashMap::new()),
+            local_ipc_token: "test-ipc-token".to_string(),
+            dirty: std::sync::atomic::AtomicBool::new(false),
+            last_telemetry_access_ts: crate::store::PortableAtomicU64::new(0),
+            last_disk_mtime_ns: crate::store::PortableAtomicU64::new(0),
+            last_disk_sha256: std::sync::RwLock::new(String::new()),
+            store_generation: crate::store::PortableAtomicU64::new(1),
+        });
+        let core = CoreManager::new(Arc::clone(&state));
+
+        // Hold canonical first lock (`data.write`) while `get_tachyon_core_status` starts
+        let data_write = state.data.write().await;
+        let st_task = Arc::clone(&state);
+        let core_task = Arc::clone(&core);
+        let cli_fut = tokio::spawn(async move {
+            execute_tachyon_cli(
+                &["get_tachyon_core_status".to_string()],
+                &st_task,
+                &core_task,
+            )
+            .await
+        });
+
+        // Let `get_tachyon_core_status` reach its first lock acquisition
+        tokio::task::yield_now().await;
+
+        // Canonical second lock (`live.write`): deadlocks if `get_tachyon_core_status` holds `live.read` before `data.read`
+        let live_write = tokio::time::timeout(Duration::from_millis(250), state.live.write())
+            .await
+            .expect("BUG-001 AB-BA deadlock: get_tachyon_core_status acquired live before data");
+        drop(live_write);
+        drop(data_write);
+
+        let (code, out, _) = tokio::time::timeout(Duration::from_millis(500), cli_fut)
+            .await
+            .expect("get_tachyon_core_status timed out after releasing locks")
+            .unwrap();
+        assert_eq!(code, 0);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert!(v.get("lite_mode").is_some());
+    }
+
+    #[test]
+    fn test_resolve_telemetry_tags_batch_and_aggregation_helpers() {
+        let store = crate::store::RouterStoreData {
+            balancers: vec![crate::store::BalancerConfig {
+                id: "bal_00".to_string(),
+                enabled: true,
+                name: "FastBal".to_string(),
+                balancer_type: "urltest".to_string(),
+                mode: "least_test".to_string(),
+                ..Default::default()
+            }],
+            sections: vec![crate::store::RoutingSection {
+                id: "sec_000".to_string(),
+                enabled: true,
+                label: "MainSec".to_string(),
+                connection_type: "proxy".to_string(),
+                action: "proxy".to_string(),
+                balancer_refs: vec!["bal_00".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let display_map = build_telemetry_tag_display_map(&store);
+
+        // Varied tag distributions: skewed (hot repeat), uniform mixed, and all-unique
+        let skewed: Vec<String> = (0..120)
+            .map(|i| {
+                if i % 10 == 0 {
+                    format!("bal-sec_000-bal_{i:02}")
+                } else {
+                    "sel-sec_000".to_string()
+                }
+            })
+            .collect();
+        let uniform: Vec<String> = [
+            "sel-sec_000",
+            "bal-sec_000-bal_00",
+            "awgconf-src_rtest-1",
+            "direct-out",
+        ]
+        .iter()
+        .cycle()
+        .take(80)
+        .map(|s| (*s).to_string())
+        .collect();
+        let all_unique: Vec<String> = (0..50).map(|i| format!("awgconf-src_u-{i}")).collect();
+
+        for batch_tags in [skewed, uniform, all_unique] {
+            let batch = resolve_telemetry_tags_batch(&batch_tags, &display_map, &store);
+            let direct: Vec<String> = batch_tags
+                .iter()
+                .map(|t| resolve_telemetry_tag_display_name(t, &display_map, &store))
+                .collect();
+            assert_eq!(batch, direct);
+        }
+
+        let dev_json = json!({
+            "summary": { "upload_bps": 100, "download_bps": 200, "active_connections": 2 },
+            "devices": [{ "history": [[10, 20], [30, 40]] }]
+        });
+        let dev_stats = aggregate_device_traffic_and_history(Some(&dev_json));
+        assert_eq!(dev_stats.upload_bps, 100);
+        assert_eq!(dev_stats.history_points.len(), 60);
+        assert_eq!(dev_stats.history_points[59], json!([30, 40]));
+
+        let conn_json = json!({
+            "connections": [
+                {"upload": 10, "download": 20, "chains": ["sel-sec_000"], "metadata": {"network": "tcp", "destinationPort": "443"}},
+                {"upload": 5, "download": 15, "chains": ["bal-sec_000-bal_00"], "metadata": {"network": "udp", "destinationPort": "443"}}
+            ]
+        });
+        let flight_json = json!({
+            "count": 1,
+            "entries": [{
+                "id": 1,
+                "timestamp_ms": 1700000000000u64,
+                "network": "tcp",
+                "inbound": "tproxy-in",
+                "source": "192.168.1.10",
+                "host": "example.com",
+                "destination": "198.51.100.1:443",
+                "outbound": "sel-sec_000",
+                "rule": format!("{}бвг", "a".repeat(68)),
+                "upload": 1,
+                "download": 2,
+                "duration_ms": 10,
+                "status": "ok"
+            }]
+        });
+        let mut cache = std::collections::HashMap::new();
+        let cf = aggregate_connection_and_flight_stats(
+            Some(&conn_json),
+            Some(&flight_json),
+            dev_stats.active_connections,
+            &display_map,
+            &store,
+            &mut cache,
+        );
+        assert_eq!(cf.tcp_count, 1);
+        assert_eq!(cf.quic_count, 1);
+        assert_eq!(cf.outbounds_json.len(), 2);
+        assert_eq!(
+            cf.flight_entries[0]["rule"].as_str(),
+            Some(format!("{}...", "a".repeat(68)).as_str())
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_build_pure_rust_ui_state_schema_and_blocking_offload() {
+        let tmp = std::env::temp_dir().join(format!("tachyon_ui_state_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let state = crate::store::AppState::load_or_create(tmp.join("tachyon.json")).unwrap();
+        {
+            let mut d = state.data.write().await;
+            d.settings.lite_mode = true;
+            d.settings.lang = "ru".into();
+        }
+        {
+            let mut live = state.live.write().await;
+            live.core_running = true;
+            live.core_pid = Some(12345);
+            live.core_version = "0.6.9".into();
+            live.dns_healthy = true;
+        }
+
+        let ui = build_pure_rust_ui_state(&state).await;
+        assert_eq!(ui["active_engine"], "tachyon-core");
+        assert_eq!(ui["service"]["tachyon"]["running"], 1);
+        assert_eq!(ui["service"]["tachyon"]["lite_mode"], 1);
+        assert_eq!(ui["service"]["tachyon"]["dns_configured"], 1);
+        assert_eq!(ui["service"]["tachyon_core"]["pid"], 12345);
+        assert_eq!(ui["service"]["tachyon_core"], ui["service"]["sing_box"]);
+        assert_eq!(ui["capabilities"]["luci_lang"], "ru");
+        assert!(ui["ui_prefs"].is_object());
+        assert!(ui["actions"]["component"].is_array());
+        assert!(ui["actions"]["subscription"].is_array());
+
+        let direct_caps = {
+            let d = state.data.read().await;
+            build_capabilities_json(&d, ui["ui_prefs"].clone())
+        };
+        assert_eq!(ui["capabilities"], direct_caps);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_build_pure_rust_ui_state_concurrent_snapshot_consistency() {
+        let tmp = std::env::temp_dir().join(format!("tachyon_ui_conc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let state = crate::store::AppState::load_or_create(tmp.join("tachyon.json")).unwrap();
+
+        let st_writer = Arc::clone(&state);
+        let writer = tokio::spawn(async move {
+            for round in 0..40u32 {
+                let active = round % 2 == 0;
+                {
+                    let mut d = st_writer.data.write().await;
+                    let mut live = st_writer.live.write().await;
+                    d.settings.lite_mode = active;
+                    d.settings.enable_watchdog = active;
+                    live.core_running = active;
+                    live.dns_healthy = active;
+                    live.core_pid = active.then_some(10_000 + round);
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+
+        let mut reader_futs = Vec::new();
+        for _ in 0..8 {
+            let st_reader = Arc::clone(&state);
+            reader_futs.push(tokio::spawn(async move {
+                for _ in 0..10 {
+                    let ui = build_pure_rust_ui_state(&st_reader).await;
+                    let running = ui["service"]["tachyon"]["running"].as_i64().unwrap_or(-1);
+                    let wd = ui["service"]["watchdog"]["running"].as_i64().unwrap_or(-1);
+                    let lite = ui["service"]["tachyon"]["lite_mode"].as_i64().unwrap_or(-1);
+                    let core_running = ui["service"]["tachyon_core"]["running"]
+                        .as_i64()
+                        .unwrap_or(-1);
+                    assert_eq!(running, wd);
+                    assert_eq!(running, lite);
+                    assert_eq!(running, core_running);
+                }
+            }));
+        }
+
+        writer.await.unwrap();
+        for rf in reader_futs {
+            rf.await.unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

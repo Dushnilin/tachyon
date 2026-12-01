@@ -339,7 +339,10 @@ export function renderDnsBenchmarkModal() {
     ) {
       hasMounted = true;
     }
-    if (isDisposed || (hasMounted && !isModalElementActive(statusLabel, true))) {
+    if (
+      isDisposed ||
+      (hasMounted && !isModalElementActive(statusLabel, true))
+    ) {
       disposeAndStop(false);
       return;
     }
@@ -347,7 +350,10 @@ export function renderDnsBenchmarkModal() {
     isPolling = true;
     try {
       const res = await TachyonShellMethods.getDnsBenchmarkStatus();
-      if (isDisposed || (hasMounted && !isModalElementActive(statusLabel, true))) {
+      if (
+        isDisposed ||
+        (hasMounted && !isModalElementActive(statusLabel, true))
+      ) {
         disposeAndStop(false);
         return;
       }
