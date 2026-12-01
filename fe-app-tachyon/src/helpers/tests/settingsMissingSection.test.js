@@ -5,15 +5,17 @@ import { describe, expect, it } from 'vitest';
 
 // The LuCI view cannot be imported, so the real functions are cut out of the
 // source and run against a stand-in for the LuCI form option.
-const testDir = path.dirname(fileURLToPath(import.meta.url));
+const testDirectory = path.dirname(fileURLToPath(import.meta.url));
 const settingsSource = fs.readFileSync(
-  path.resolve(testDir, '../../views/settings.ts'),
+  path.resolve(testDirectory, '../../views/settings.ts'),
   'utf8',
 );
 
 function extract(name) {
   const start = settingsSource.indexOf(`function ${name}(`);
-  if (start < 0) throw new Error(`${name} not found in settings.ts`);
+  if (start === -1) {
+    throw new Error(`${name} not found in settings.ts`);
+  }
   const end = settingsSource.indexOf('\n}\n', start);
   return settingsSource.slice(start, end + 2);
 }
@@ -35,16 +37,19 @@ function load(stored, offered) {
   );
   const configure = factory(
     {
-      get: (_pkg, sid, opt) => uciValues[sid]?.[opt],
-      set: () => {},
-      unset: () => {},
+      get: (_package, sectionId, optionName) =>
+        uciValues[sectionId]?.[optionName],
+      set: () => undefined,
+      unset: () => undefined,
     },
     'tachyon',
     (s) => s,
     (option) => {
       option.keylist = [];
       option.vallist = [];
-      for (const [key, label] of offered) option.value(key, label);
+      for (const [key, label] of offered) {
+        option.value(key, label);
+      }
     },
   );
   const option = {
