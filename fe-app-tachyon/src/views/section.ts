@@ -1916,15 +1916,15 @@ function loadOutboundNameChoices(section_id) {
         }
 
         const isDuplicateName = (nameCounts.get(name) || 0) > 1;
-        let choiceValue = name;
+        let choiceValue = isDuplicateName && tag ? tag : name;
         let choiceLabel = srcBadge ? `[${srcBadge}] ${name}` : name;
 
         if (typeLabel) {
           choiceLabel = `${choiceLabel} [${typeLabel}]`;
-          if (isDuplicateName) {
+          if (isDuplicateName && !tag) {
             choiceValue = choiceLabel;
           }
-        } else if (isDuplicateName && srcBadge) {
+        } else if (isDuplicateName && !tag && srcBadge) {
           choiceValue = choiceLabel;
         }
 
@@ -1932,7 +1932,9 @@ function loadOutboundNameChoices(section_id) {
           const count = seenLabels.get(choiceLabel) + 1;
           seenLabels.set(choiceLabel, count);
           choiceLabel = `${choiceLabel} (#${count})`;
-          choiceValue = choiceLabel;
+          if (!tag) {
+            choiceValue = choiceLabel;
+          }
         } else {
           seenLabels.set(choiceLabel, 1);
         }
@@ -16173,36 +16175,8 @@ function createSectionContent(section) {
             );
             nextMap[balId] = nextSettings || {};
             writeItemSettingsMap(targetSectionId, 'balancer_settings', nextMap);
-            if (balType === 'priority') {
-              const savedLevels = normalizeDynamicListItems(
-                (nextSettings && nextSettings.outbound_group_levels) || [],
-              );
-              if (!savedLevels.length) {
-                const prioRefs = normalizeOptionValues(
-                  uci.get(UCI_PACKAGE, targetSectionId, 'balancer_refs'),
-                ).filter(
-                  (id) =>
-                    String(
-                      uci.get(UCI_PACKAGE, id, 'balancer_type') || 'urltest',
-                    ).toLowerCase() === 'priority',
-                );
-                if (prioRefs.length <= 1) {
-                  unsetIfPresent(targetSectionId, 'outbound_group_levels');
-                }
-                const usingSecs = (
-                  uci.sections(UCI_PACKAGE, 'section') || []
-                ).filter((s) =>
-                  normalizeOptionValues(s && s.balancer_refs).includes(balId),
-                );
-                if (
-                  usingSecs.length <= 1 &&
-                  (!usingSecs.length ||
-                    usingSecs[0]['.name'] === targetSectionId)
-                ) {
-                  unsetIfPresent(balId, 'outbound_group_levels');
-                }
-              }
-            }
+            // Do not erase shared section/balancer outbound_group_levels when clearing
+            // only a section-specific balancer_settings override.
             if (itemNode && typeof itemNode.querySelector === 'function') {
               const summaryNode = itemNode.querySelector(
                 '.tachyon-balancer-item-summary',

@@ -399,15 +399,22 @@ function loadGlobalPoolChoices() {
           }
         }
 
-        let mapKey =
+        const baseMapKey =
           prefix &&
           !cleanName.startsWith(`${prefix}: `) &&
           !cleanName.startsWith(`[${prefix}]`)
             ? `[${prefix}] ${cleanName}`
             : cleanName;
+        let mapKey = baseMapKey;
         const canonKeyName = canonPoolServerName(mapKey);
+        const dProto = String(details.proto || '')
+          .trim()
+          .toLowerCase();
+        const dPort = String(details.port || '').trim();
+        const dLink = String(details.link || '').trim();
+        const dRawTag = String(details.rawTag || '').trim();
         const canonIndexKey = canonKeyName
-          ? `${prefix.toLowerCase()}|${String(details.proto || '').toLowerCase()}|${String(details.port || '')}|${canonKeyName}`
+          ? `${prefix.toLowerCase()}|${dProto}|${dPort}|${canonKeyName}`
           : '';
         if (details.fromSubCache && canonIndexKey) {
           if (!canonToMapKey.has(canonIndexKey)) {
@@ -420,6 +427,44 @@ function loadGlobalPoolChoices() {
           canonToMapKey.has(canonIndexKey)
         ) {
           mapKey = canonToMapKey.get(canonIndexKey);
+        }
+        const isSameServerEntry = (candidate) => {
+          if (!candidate) return true;
+          if (dLink && candidate.link) {
+            return dLink === candidate.link;
+          }
+          if (dProto && candidate.proto && dProto !== candidate.proto) {
+            return false;
+          }
+          if (dPort && candidate.port && dPort !== candidate.port) {
+            return false;
+          }
+          if (
+            !details.fromSectionCache &&
+            dRawTag &&
+            candidate.rawTag &&
+            dRawTag !== candidate.rawTag
+          ) {
+            return false;
+          }
+          return true;
+        };
+        if (
+          serverMap.has(mapKey) &&
+          !isSameServerEntry(serverMap.get(mapKey))
+        ) {
+          let dupIdx = 2;
+          while (dupIdx < 500) {
+            const altKey = `${baseMapKey} (#${dupIdx})`;
+            if (
+              !serverMap.has(altKey) ||
+              isSameServerEntry(serverMap.get(altKey))
+            ) {
+              mapKey = altKey;
+              break;
+            }
+            dupIdx += 1;
+          }
         }
         const existing = serverMap.get(mapKey);
         const proto = String(
@@ -462,9 +507,22 @@ function loadGlobalPoolChoices() {
         const label = badge ? `${mapKey} [${badge}]` : mapKey;
         const sourceIds = existing ? existing.sourceIds : new Set();
         if (details.sourceId) sourceIds.add(details.sourceId);
+        const resolvedRawTag = String(
+          details.rawTag || (existing && existing.rawTag) || '',
+        ).trim();
+        const entryValue =
+          details.fromSectionCache && existing && existing.value
+            ? existing.value
+            : mapKey !== baseMapKey &&
+                resolvedRawTag &&
+                resolvedRawTag !== baseMapKey &&
+                resolvedRawTag !== cleanName
+              ? resolvedRawTag
+              : baseMapKey;
 
         serverMap.set(mapKey, {
-          value: mapKey,
+          mapKey,
+          value: entryValue,
           rawName:
             details.fromSectionCache && existing && existing.rawName
               ? existing.rawName
@@ -479,6 +537,7 @@ function loadGlobalPoolChoices() {
           port,
           prefix: effPrefix,
           link,
+          rawTag: resolvedRawTag,
           country,
           sourceIds,
         });
@@ -603,15 +662,27 @@ function loadGlobalPoolChoices() {
         (sc.links || []).forEach((lnk) => {
           const hashIdx = lnk.indexOf('#');
           if (hashIdx >= 0) {
+            const pushTag = (key) => {
+              if (!key) return;
+              const arr = linkByTag.get(key) || [];
+              arr.push(lnk);
+              linkByTag.set(key, arr);
+            };
             try {
-              const dec = decodeURIComponent(lnk.slice(hashIdx + 1)).trim();
-              if (dec) linkByTag.set(dec, lnk);
+              pushTag(decodeURIComponent(lnk.slice(hashIdx + 1)).trim());
             } catch (_e) {
-              const rawFrag = lnk.slice(hashIdx + 1).trim();
-              if (rawFrag) linkByTag.set(rawFrag, lnk);
+              pushTag(lnk.slice(hashIdx + 1).trim());
             }
           }
         });
+        const linkCursorByTag = new Map();
+        const consumeLinkByTag = (key) => {
+          const list = linkByTag.get(key);
+          if (!list || !list.length) return '';
+          const pos = linkCursorByTag.get(key) || 0;
+          linkCursorByTag.set(key, pos + 1);
+          return list[pos] || list[0] || '';
+        };
         const leafOutbounds = (sc.outbounds || []).filter((ob) => {
           if (!ob || typeof ob !== 'object') return false;
           const rawTag = String(ob.remark || ob.tag || ob.name || '').trim();
@@ -623,6 +694,8 @@ function loadGlobalPoolChoices() {
             proto !== 'direct'
           );
         });
+        const positionalLinksAvailable =
+          Array.isArray(sc.links) && sc.links.length === leafOutbounds.length;
         leafOutbounds.forEach((ob, idx) => {
           const rawTag = String(ob.remark || ob.tag || ob.name || '').trim();
           const proto = String(ob.type || '').toLowerCase();
@@ -643,8 +716,11 @@ function loadGlobalPoolChoices() {
               ob.share_link ||
                 ob.__tachyon_link ||
                 ob.link ||
-                linkByTag.get(cleanName) ||
-                linkByTag.get(rawTag) ||
+                (positionalLinksAvailable && sc.links[idx]
+                  ? sc.links[idx]
+                  : '') ||
+                consumeLinkByTag(cleanName) ||
+                (rawTag !== cleanName ? consumeLinkByTag(rawTag) : '') ||
                 (Array.isArray(sc.links) &&
                 sc.links.length >= leafOutbounds.length &&
                 sc.links[idx]
@@ -660,6 +736,7 @@ function loadGlobalPoolChoices() {
               prefix: ms.prefix,
               link: resolvedLink,
               sourceId: ms.sid,
+              rawTag: String(ob.tag || rawTag || '').trim(),
               fromSubCache: true,
             });
           });
@@ -1067,6 +1144,7 @@ function createServerChecklistPicker(inputEl) {
     const cb = E('input', {
       type: 'checkbox',
       class: 'tachyon-ms__checkbox',
+      'data-srv-value': srv.mapKey || srv.value,
       style: 'margin: 0; cursor: pointer; flex-shrink: 0;',
     });
     cb.checked = active;
@@ -1131,7 +1209,7 @@ function createServerChecklistPicker(inputEl) {
                 style:
                   'font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
               },
-              srv.value,
+              srv.mapKey || srv.value,
             ),
           ],
         ),
@@ -1304,6 +1382,17 @@ function createServerChecklistPicker(inputEl) {
       selectedChipsBox.style.display = 'none';
     }
 
+    const prevScrollTop = listBox.scrollTop || 0;
+    const activeEl =
+      typeof document !== 'undefined' ? document.activeElement : null;
+    const focusedSrvValue =
+      activeEl &&
+      typeof listBox.contains === 'function' &&
+      listBox.contains(activeEl) &&
+      typeof activeEl.getAttribute === 'function'
+        ? activeEl.getAttribute('data-srv-value')
+        : null;
+
     listBox.innerHTML = '';
     if (!merged.length) {
       statsLabel.textContent = '0 / 0';
@@ -1356,6 +1445,25 @@ function createServerChecklistPicker(inputEl) {
     }
     listBox.appendChild(frag);
     appendMoreFooter(filtered, sliceEnd, selected);
+    listBox.scrollTop = prevScrollTop;
+    if (focusedSrvValue && typeof listBox.querySelectorAll === 'function') {
+      const candidates = listBox.querySelectorAll('[data-srv-value]');
+      for (let i = 0; i < candidates.length; i += 1) {
+        if (
+          candidates[i].getAttribute &&
+          candidates[i].getAttribute('data-srv-value') === focusedSrvValue
+        ) {
+          try {
+            candidates[i].focus({ preventScroll: true });
+          } catch (_e) {
+            if (typeof candidates[i].focus === 'function') {
+              candidates[i].focus();
+            }
+          }
+          break;
+        }
+      }
+    }
   };
 
   searchClearBtn.addEventListener('click', () => {
@@ -8366,14 +8474,18 @@ function createOutboundsContent(section) {
     return loadGlobalPoolChoices()
       .then((pool) => {
         const servers = (pool && pool.servers) || [];
-        const matched = servers.filter(
-          (srv) =>
-            srv &&
-            srv.rawName &&
-            (!srv.sourceIds ||
-              srv.sourceIds.size === 0 ||
-              srv.sourceIds.has(sectionId)),
-        );
+        const matched = servers.filter((srv) => {
+          if (!srv || !srv.rawName) return false;
+          const sids = srv.sourceIds;
+          if (!sids) return true;
+          if (sids instanceof Set) {
+            return sids.size === 0 || sids.has(sectionId);
+          }
+          if (Array.isArray(sids)) {
+            return sids.length === 0 || sids.includes(sectionId);
+          }
+          return true;
+        });
         const listToUse = matched.length > 0 ? matched : servers.slice(0, 30);
         listToUse.slice(0, 40).forEach((srv) => {
           const sname = String(srv.rawName || '').trim();
