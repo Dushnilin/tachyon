@@ -6572,7 +6572,13 @@ async fn handle_clash_get_connections(
             }
         }
     }
-    let fakeip_cidr_owned = state.data.read().await.settings.fakeip_inet4_range.clone();
+    let (fakeip_cidr_owned, show_router_connections) = {
+        let d = state.data.read().await;
+        (
+            d.settings.fakeip_inet4_range.clone(),
+            d.settings.show_router_connections,
+        )
+    };
     let fakeip_cidr = (!fakeip_cidr_owned.trim().is_empty()).then_some(fakeip_cidr_owned.trim());
     if conntrack_only {
         let ct_conns = read_pure_rust_conntrack_connections(
@@ -6580,6 +6586,7 @@ async fn handle_clash_get_connections(
             &std::collections::HashSet::new(),
             &std::collections::HashSet::new(),
             fakeip_cidr,
+            show_router_connections,
             150,
         );
         let out = json!({ "connections": ct_conns });
@@ -6666,6 +6673,7 @@ async fn handle_clash_get_connections(
                 &seen_tuples,
                 &seen_client_sockets,
                 fakeip_cidr,
+                show_router_connections,
                 120,
             );
             conns.extend(ct_conns);
@@ -6726,6 +6734,7 @@ async fn handle_clash_get_connections(
         &std::collections::HashSet::new(),
         &std::collections::HashSet::new(),
         fakeip_cidr,
+        show_router_connections,
         120,
     );
     let fallback = json!({
@@ -10009,188 +10018,185 @@ fn parse_conntrack_connections_text(
     seen_tuples: &std::collections::HashSet<String>,
     seen_client_sockets: &std::collections::HashSet<String>,
     fakeip_cidr: Option<&str>,
+    show_router_connections: bool,
     max_entries: usize,
 ) -> Vec<Value> {
     let fakeip_cidr = fakeip_cidr.map(str::trim).filter(|c| !c.is_empty());
-    for allow_self_src in [false, true] {
-        let mut result = Vec::new();
-        let mut local_seen = seen_tuples.clone();
+    let mut result = Vec::new();
+    let mut local_seen = seen_tuples.clone();
 
-        for line in raw.lines() {
-            let mut proto = "";
-            let mut tcp_closed = false;
-            let mut in_meta = false;
-            let mut orig_src = "";
-            let mut orig_dst = "";
-            let mut orig_sport = "";
-            let mut orig_dport = "";
-            let mut orig_bytes = 0u64;
-            let mut reply_dst = "";
-            let mut reply_bytes = 0u64;
-            let mut src_seen = 0usize;
-            let mut dst_seen = 0usize;
-            let mut sport_seen = 0usize;
-            let mut dport_seen = 0usize;
-            let mut bytes_seen = 0usize;
-            let mut mark_val = 0u32;
+    for line in raw.lines() {
+        let mut proto = "";
+        let mut tcp_closed = false;
+        let mut in_meta = false;
+        let mut orig_src = "";
+        let mut orig_dst = "";
+        let mut orig_sport = "";
+        let mut orig_dport = "";
+        let mut orig_bytes = 0u64;
+        let mut reply_dst = "";
+        let mut reply_bytes = 0u64;
+        let mut src_seen = 0usize;
+        let mut dst_seen = 0usize;
+        let mut sport_seen = 0usize;
+        let mut dport_seen = 0usize;
+        let mut bytes_seen = 0usize;
+        let mut mark_val = 0u32;
 
-            for (idx, tok) in line.split_ascii_whitespace().enumerate() {
-                if idx == 2 {
-                    proto = tok;
-                    if !proto.eq_ignore_ascii_case("tcp") && !proto.eq_ignore_ascii_case("udp") {
+        for (idx, tok) in line.split_ascii_whitespace().enumerate() {
+            if idx == 2 {
+                proto = tok;
+                if !proto.eq_ignore_ascii_case("tcp") && !proto.eq_ignore_ascii_case("udp") {
+                    break;
+                }
+            } else if idx >= 3 {
+                if !in_meta {
+                    if tok.starts_with("src=") {
+                        in_meta = true;
+                    } else if proto.eq_ignore_ascii_case("tcp")
+                        && matches!(
+                            tok,
+                            "TIME_WAIT"
+                                | "CLOSE"
+                                | "CLOSE_WAIT"
+                                | "LAST_ACK"
+                                | "FIN_WAIT"
+                                | "FIN_WAIT2"
+                        )
+                    {
+                        tcp_closed = true;
                         break;
                     }
-                } else if idx >= 3 {
-                    if !in_meta {
-                        if tok.starts_with("src=") {
-                            in_meta = true;
-                        } else if proto.eq_ignore_ascii_case("tcp")
-                            && matches!(
-                                tok,
-                                "TIME_WAIT"
-                                    | "CLOSE"
-                                    | "CLOSE_WAIT"
-                                    | "LAST_ACK"
-                                    | "FIN_WAIT"
-                                    | "FIN_WAIT2"
-                            )
-                        {
-                            tcp_closed = true;
-                            break;
+                }
+                if in_meta {
+                    if let Some(v) = tok.strip_prefix("src=") {
+                        src_seen += 1;
+                        if src_seen == 1 {
+                            orig_src = v;
                         }
-                    }
-                    if in_meta {
-                        if let Some(v) = tok.strip_prefix("src=") {
-                            src_seen += 1;
-                            if src_seen == 1 {
-                                orig_src = v;
-                            }
-                        } else if let Some(v) = tok.strip_prefix("dst=") {
-                            dst_seen += 1;
-                            if dst_seen == 1 {
-                                orig_dst = v;
-                            } else if dst_seen == 2 {
-                                reply_dst = v;
-                            }
-                        } else if let Some(v) = tok.strip_prefix("sport=") {
-                            sport_seen += 1;
-                            if sport_seen == 1 {
-                                orig_sport = v;
-                            }
-                        } else if let Some(v) = tok.strip_prefix("dport=") {
-                            dport_seen += 1;
-                            if dport_seen == 1 {
-                                orig_dport = v;
-                            }
-                        } else if let Some(v) = tok.strip_prefix("bytes=") {
-                            bytes_seen += 1;
-                            if bytes_seen == 1 {
-                                orig_bytes = v.parse::<u64>().unwrap_or(0);
-                            } else if bytes_seen == 2 {
-                                reply_bytes = v.parse::<u64>().unwrap_or(0);
-                            }
-                        } else if let Some(v) = tok.strip_prefix("mark=") {
-                            mark_val = if let Some(hex) = v.strip_prefix("0x") {
-                                u32::from_str_radix(hex, 16).unwrap_or(0)
-                            } else {
-                                v.parse::<u32>().unwrap_or(0)
-                            };
+                    } else if let Some(v) = tok.strip_prefix("dst=") {
+                        dst_seen += 1;
+                        if dst_seen == 1 {
+                            orig_dst = v;
+                        } else if dst_seen == 2 {
+                            reply_dst = v;
                         }
+                    } else if let Some(v) = tok.strip_prefix("sport=") {
+                        sport_seen += 1;
+                        if sport_seen == 1 {
+                            orig_sport = v;
+                        }
+                    } else if let Some(v) = tok.strip_prefix("dport=") {
+                        dport_seen += 1;
+                        if dport_seen == 1 {
+                            orig_dport = v;
+                        }
+                    } else if let Some(v) = tok.strip_prefix("bytes=") {
+                        bytes_seen += 1;
+                        if bytes_seen == 1 {
+                            orig_bytes = v.parse::<u64>().unwrap_or(0);
+                        } else if bytes_seen == 2 {
+                            reply_bytes = v.parse::<u64>().unwrap_or(0);
+                        }
+                    } else if let Some(v) = tok.strip_prefix("mark=") {
+                        mark_val = if let Some(hex) = v.strip_prefix("0x") {
+                            u32::from_str_radix(hex, 16).unwrap_or(0)
+                        } else {
+                            v.parse::<u32>().unwrap_or(0)
+                        };
                     }
                 }
-            }
-            if tcp_closed
-                || (!proto.eq_ignore_ascii_case("tcp") && !proto.eq_ignore_ascii_case("udp"))
-            {
-                continue;
-            }
-            let proto = if proto.eq_ignore_ascii_case("tcp") {
-                "tcp"
-            } else {
-                "udp"
-            };
-            if orig_src.is_empty()
-                || orig_dst.is_empty()
-                || orig_sport.is_empty()
-                || orig_dport.is_empty()
-            {
-                continue;
-            }
-            if let Some(cidr) = fakeip_cidr
-                && crate::store::ip_in_cidr(orig_dst, cidr)
-            {
-                continue;
-            }
-            let src_is_ts = is_tailscale_ip(orig_src);
-            let dst_is_ts = is_tailscale_ip(orig_dst);
-            let any_ts = src_is_ts || dst_is_ts;
-            if (!is_public_routable_ip(orig_dst) && !any_ts)
-                || is_public_routable_ip(orig_src)
-                || orig_src.starts_with("127.")
-                || orig_src == "::1"
-            {
-                continue;
-            }
-            if (mark_val & 0x5c00_0000) != 0 {
-                continue;
-            }
-            if !allow_self_src && !reply_dst.is_empty() && reply_dst == orig_src {
-                continue;
-            }
-            let tkey = format!("{proto}|{orig_src}|{orig_sport}|{orig_dst}|{orig_dport}");
-            if !local_seen.insert(tkey) {
-                continue;
-            }
-            let skey = format!("{proto}|{orig_src}|{orig_sport}|{orig_dport}");
-            if seen_client_sockets.contains(&skey) {
-                continue;
-            }
-            let route_tag = if any_ts {
-                if dst_is_ts {
-                    "tailscale-out"
-                } else {
-                    "tailscale-in"
-                }
-            } else if orig_dport == "53" {
-                "dns-out"
-            } else {
-                "direct-out"
-            };
-            let rule_str = format!("conntrack => {route_tag}");
-            let resolved_host = ip_host_map.get(orig_dst).cloned().unwrap_or_default();
-            let mut meta = serde_json::Map::new();
-            meta.insert("network".into(), json!(proto));
-            meta.insert(
-                "type".into(),
-                json!(if any_ts { "tailscale" } else { "conntrack" }),
-            );
-            if any_ts {
-                meta.insert("inbound".into(), json!("tailscale-ep"));
-            }
-            meta.insert("sourceIP".into(), json!(orig_src));
-            meta.insert("sourcePort".into(), json!(orig_sport));
-            meta.insert("destinationIP".into(), json!(orig_dst));
-            meta.insert("destinationPort".into(), json!(orig_dport));
-            meta.insert("host".into(), json!(resolved_host));
-            result.push(json!({
-                "id": format!("ct:{proto}:{orig_src}:{orig_sport}:{orig_dst}:{orig_dport}"),
-                "dataSource": "conntrack",
-                "upload": orig_bytes,
-                "download": reply_bytes,
-                "chains": [route_tag],
-                "rule": rule_str,
-                "rulePayload": "",
-                "metadata": Value::Object(meta)
-            }));
-            if result.len() >= max_entries {
-                break;
             }
         }
-        if allow_self_src || !result.is_empty() {
-            return result;
+        if tcp_closed || (!proto.eq_ignore_ascii_case("tcp") && !proto.eq_ignore_ascii_case("udp"))
+        {
+            continue;
+        }
+        let proto = if proto.eq_ignore_ascii_case("tcp") {
+            "tcp"
+        } else {
+            "udp"
+        };
+        if orig_src.is_empty()
+            || orig_dst.is_empty()
+            || orig_sport.is_empty()
+            || orig_dport.is_empty()
+        {
+            continue;
+        }
+        if let Some(cidr) = fakeip_cidr
+            && crate::store::ip_in_cidr(orig_dst, cidr)
+        {
+            continue;
+        }
+        let src_is_ts = is_tailscale_ip(orig_src);
+        let dst_is_ts = is_tailscale_ip(orig_dst);
+        let any_ts = src_is_ts || dst_is_ts;
+        // Locally originated traffic is SNATed, so the reply destination equals the
+        // original source. Such flows belong to the router itself and stay hidden
+        // unless the user opted in.
+        let router_origin = !reply_dst.is_empty() && reply_dst == orig_src;
+        if (!is_public_routable_ip(orig_dst) && !any_ts)
+            || (is_public_routable_ip(orig_src) && !router_origin)
+            || orig_src.starts_with("127.")
+            || orig_src == "::1"
+            || (router_origin && !show_router_connections)
+        {
+            continue;
+        }
+        if (mark_val & 0x5c00_0000) != 0 {
+            continue;
+        }
+        let tkey = format!("{proto}|{orig_src}|{orig_sport}|{orig_dst}|{orig_dport}");
+        if !local_seen.insert(tkey) {
+            continue;
+        }
+        let skey = format!("{proto}|{orig_src}|{orig_sport}|{orig_dport}");
+        if seen_client_sockets.contains(&skey) {
+            continue;
+        }
+        let route_tag = if any_ts {
+            if dst_is_ts {
+                "tailscale-out"
+            } else {
+                "tailscale-in"
+            }
+        } else if orig_dport == "53" {
+            "dns-out"
+        } else {
+            "direct-out"
+        };
+        let rule_str = format!("conntrack => {route_tag}");
+        let resolved_host = ip_host_map.get(orig_dst).cloned().unwrap_or_default();
+        let mut meta = serde_json::Map::new();
+        meta.insert("network".into(), json!(proto));
+        meta.insert(
+            "type".into(),
+            json!(if any_ts { "tailscale" } else { "conntrack" }),
+        );
+        if any_ts {
+            meta.insert("inbound".into(), json!("tailscale-ep"));
+        }
+        meta.insert("sourceIP".into(), json!(orig_src));
+        meta.insert("sourcePort".into(), json!(orig_sport));
+        meta.insert("destinationIP".into(), json!(orig_dst));
+        meta.insert("destinationPort".into(), json!(orig_dport));
+        meta.insert("host".into(), json!(resolved_host));
+        result.push(json!({
+            "id": format!("ct:{proto}:{orig_src}:{orig_sport}:{orig_dst}:{orig_dport}"),
+            "dataSource": "conntrack",
+            "upload": orig_bytes,
+            "download": reply_bytes,
+            "chains": [route_tag],
+            "rule": rule_str,
+            "rulePayload": "",
+            "metadata": Value::Object(meta)
+        }));
+        if result.len() >= max_entries {
+            break;
         }
     }
-    Vec::new()
+    result
 }
 
 fn read_pure_rust_conntrack_connections(
@@ -10198,6 +10204,7 @@ fn read_pure_rust_conntrack_connections(
     seen_tuples: &std::collections::HashSet<String>,
     seen_client_sockets: &std::collections::HashSet<String>,
     fakeip_cidr: Option<&str>,
+    show_router_connections: bool,
     max_entries: usize,
 ) -> Vec<Value> {
     let Ok(raw) = std::fs::read_to_string("/proc/net/nf_conntrack") else {
@@ -10209,6 +10216,7 @@ fn read_pure_rust_conntrack_connections(
         seen_tuples,
         seen_client_sockets,
         fakeip_cidr,
+        show_router_connections,
         max_entries,
     )
 }
@@ -18624,6 +18632,7 @@ ipv4 2 udp 17 120 src=192.168.1.50 dst=1.1.1.1 sport=60123 dport=443 packets=3 b
             &seen_tuples,
             &seen_client_sockets,
             Some("198.18.0.0/15"),
+            false,
             50,
         );
         assert_eq!(conns.len(), 1, "unexpected conntrack entries: {conns:?}");
@@ -18644,10 +18653,59 @@ ipv4 2 udp 17 120 src=192.168.1.50 dst=1.1.1.1 sport=60123 dport=443 packets=3 b
             &seen_tuples_multi,
             &seen_client_sockets_multi,
             Some("198.18.0.0/15"),
+            false,
             50,
         );
         assert_eq!(udp_conns.len(), 1);
         assert_eq!(udp_conns[0]["id"], "ct:udp:192.168.1.50:60123:1.1.1.1:443");
+    }
+
+    #[test]
+    fn conntrack_parser_shows_router_flows_only_when_enabled() {
+        let raw = "\
+ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.34 sport=41000 dport=443 packets=5 bytes=100 src=93.184.216.34 dst=203.0.113.5 sport=443 dport=41000 packets=5 bytes=200 [ASSURED] mark=0 use=1
+ipv4 2 tcp 6 431999 ESTABLISHED src=203.0.113.5 dst=93.184.216.35 sport=41001 dport=443 packets=5 bytes=100 src=93.184.216.35 dst=203.0.113.5 sport=443 dport=41001 packets=5 bytes=200 [ASSURED] mark=0 use=1
+ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.1 dst=93.184.216.36 sport=41002 dport=443 packets=5 bytes=100 src=93.184.216.36 dst=192.168.1.1 sport=443 dport=41002 packets=5 bytes=200 [ASSURED] mark=0 use=1
+ipv4 2 tcp 6 431999 ESTABLISHED src=203.0.113.5 dst=8.8.8.8 sport=41003 dport=443 packets=5 bytes=100 src=8.8.8.8 dst=203.0.113.5 sport=443 dport=41003 packets=5 bytes=200 [ASSURED] mark=0x04000000 use=1
+ipv4 2 tcp 6 431999 ESTABLISHED src=203.0.113.5 dst=1.1.1.1 sport=41004 dport=443 packets=5 bytes=100 src=1.1.1.1 dst=203.0.113.5 sport=443 dport=41004 packets=5 bytes=200 [ASSURED] mark=0 use=1
+";
+        let ip_host_map = std::collections::HashMap::new();
+        let seen_tuples = std::collections::HashSet::new();
+        let mut seen_client_sockets = std::collections::HashSet::new();
+        seen_client_sockets.insert("tcp|203.0.113.5|41004|443".to_string());
+
+        let ids = |show_router: bool| -> Vec<String> {
+            parse_conntrack_connections_text(
+                raw,
+                &ip_host_map,
+                &seen_tuples,
+                &seen_client_sockets,
+                None,
+                show_router,
+                50,
+            )
+            .iter()
+            .map(|c| c["id"].as_str().unwrap_or_default().to_string())
+            .collect()
+        };
+
+        let hidden = ids(false);
+        assert_eq!(
+            hidden,
+            vec!["ct:tcp:192.168.1.50:41000:93.184.216.34:443".to_string()],
+            "router-origin flows must stay hidden by default"
+        );
+
+        let shown = ids(true);
+        assert_eq!(
+            shown,
+            vec![
+                "ct:tcp:192.168.1.50:41000:93.184.216.34:443".to_string(),
+                "ct:tcp:203.0.113.5:41001:93.184.216.35:443".to_string(),
+                "ct:tcp:192.168.1.1:41002:93.184.216.36:443".to_string(),
+            ],
+            "only user router flows appear; marked and core-owned sockets stay hidden"
+        );
     }
 
     #[tokio::test]
