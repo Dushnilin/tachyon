@@ -271,5 +271,137 @@ if grep -q '"detour": "mieru_sec-out"' "$output_mieru_v14"; then
   fail "mieru outbound must never be assigned as http_clients detour"
 fi
 
+# 6. Verify explicit interface-based (AWG/WG) proxy section selection is preserved (#625)
+cat >"$WORK_DIR/fixture_iface_vs_sub.json" <<'JSON'
+{
+  "settings": {
+    ".name": "settings",
+    ".type": "settings",
+    "enabled": "1",
+    "dns_type": "udp",
+    "dns_server": "1.1.1.1",
+    "download_lists_via_proxy": "1",
+    "download_lists_via_proxy_section": "awg_iface",
+    "download_components_via_proxy": "1",
+    "download_components_via_proxy_section": "awg_iface",
+    "service_listen_address": "127.0.0.1"
+  },
+  "outbound_source": [
+    {
+      ".name": "src_sub",
+      ".type": "outbound_source",
+      "enabled": "1",
+      "source_type": "subscription",
+      "name": "Sub",
+      "url": "https://example.com/sub.txt"
+    },
+    {
+      ".name": "src_awg",
+      ".type": "outbound_source",
+      "enabled": "1",
+      "source_type": "interface",
+      "name": "AWG",
+      "interface": "awg0"
+    }
+  ],
+  "section": [
+    {
+      ".name": "sub_proxy",
+      ".type": "section",
+      "enabled": "1",
+      "action": "connection",
+      "connection_urls": [ "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443#SubNode" ],
+      "community_lists": [ "youtube" ]
+    },
+    {
+      ".name": "awg_iface",
+      ".type": "section",
+      "enabled": "1",
+      "action": "connection",
+      "outbound_source_refs": [ "src_awg" ],
+      "interfaces": [ "awg0" ],
+      "community_lists": [ "google_ai" ]
+    }
+  ]
+}
+JSON
+
+output_iface="$WORK_DIR/out_iface.json"
+mkdir -p "$output_iface.section-cache" "$output_iface.rulesets"
+ucode -L "$TACHYON_LIB" "$GENERATOR_UC" generate-config-fixture \
+  "$WORK_DIR/fixture_iface_vs_sub.json" "$output_iface" "127.0.0.1" "0" "1"
+
+ucode - "$output_iface" <<'UCODE'
+let fs = require("fs");
+let cfg = json(fs.readfile(ARGV[0]));
+let rules = cfg.route?.rules || [];
+let svc_lists = null;
+let svc_comp = null;
+for (let r in rules) {
+    if (r.inbound == "service-mixed-in") svc_lists = r.outbound;
+    if (r.inbound == "service-components-in") svc_comp = r.outbound;
+}
+if (svc_lists != "awg_iface-out")
+    die("service-mixed-in must route via explicitly selected awg_iface-out, got " + svc_lists + "\n");
+if (svc_comp != "awg_iface-out")
+    die("service-components-in must route via explicitly selected awg_iface-out, got " + svc_comp + "\n");
+let clients = cfg.http_clients || [];
+let found_detour = null;
+for (let c in clients) {
+    if (c.tag == "ruleset-http") found_detour = c.detour;
+}
+if (found_detour != "awg_iface-out")
+    die("ruleset-http detour must stay awg_iface-out, got " + found_detour + "\n");
+UCODE
+
+cat >"$WORK_DIR/fixture_iface_auto.json" <<'JSON'
+{
+  "settings": {
+    ".name": "settings",
+    ".type": "settings",
+    "enabled": "1",
+    "dns_type": "udp",
+    "dns_server": "1.1.1.1",
+    "download_lists_via_proxy": "1",
+    "service_listen_address": "127.0.0.1"
+  },
+  "section": [
+    {
+      ".name": "awg_iface",
+      ".type": "section",
+      "enabled": "1",
+      "action": "connection",
+      "interfaces": [ "awg0" ],
+      "community_lists": [ "google_ai" ]
+    },
+    {
+      ".name": "sub_proxy",
+      ".type": "section",
+      "enabled": "1",
+      "action": "connection",
+      "connection_urls": [ "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443#SubNode" ],
+      "community_lists": [ "youtube" ]
+    }
+  ]
+}
+JSON
+
+output_auto="$WORK_DIR/out_iface_auto.json"
+mkdir -p "$output_auto.section-cache" "$output_auto.rulesets"
+ucode -L "$TACHYON_LIB" "$GENERATOR_UC" generate-config-fixture \
+  "$WORK_DIR/fixture_iface_auto.json" "$output_auto" "127.0.0.1" "0" "1"
+
+ucode - "$output_auto" <<'UCODE'
+let fs = require("fs");
+let cfg = json(fs.readfile(ARGV[0]));
+let rules = cfg.route?.rules || [];
+let svc_lists = null;
+for (let r in rules) {
+    if (r.inbound == "service-mixed-in") svc_lists = r.outbound;
+}
+if (svc_lists != "sub_proxy-out")
+    die("auto selection without configured section must still prefer remote sub_proxy-out, got " + svc_lists + "\n");
+UCODE
+
 printf "ruleset download detour checks passed\n"
 

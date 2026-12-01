@@ -504,7 +504,6 @@ function download_via_proxy_section(settings, purpose) {
 
     let all_enabled = type(enabled_sections) == "function" ? enabled_sections() : [];
     let valid_proxy_sections = {};
-    let preferred_proxy_sections = {};
     let first_preferred = "";
     for (let s in all_enabled) {
         if (ctx.deferred_sections && ctx.deferred_sections[s[".name"]])
@@ -518,28 +517,19 @@ function download_via_proxy_section(settings, purpose) {
                 length(connections.subscription_urls(s)) > 0 ||
                 length(connections.outbound_jsons(s)) > 0 ||
                 trim(option(s, "outbound_json", "")) != "";
-            if (has_remote_proxy || length(connections.interfaces(s)) == 0) {
-                preferred_proxy_sections[s[".name"]] = true;
-                if (first_preferred == "")
-                    first_preferred = s[".name"];
-            }
+            if ((has_remote_proxy || length(connections.interfaces(s)) == 0) && first_preferred == "")
+                first_preferred = s[".name"];
         }
     }
 
     let section_option = download_via_proxy_section_option_for_purpose(purpose);
     let configured = section_option != "" ? option(settings, section_option, "") : "";
-    if (configured != "" && valid_proxy_sections[configured]) {
-        if (preferred_proxy_sections[configured] || first_preferred == "")
-            return configured;
-        return first_preferred;
-    }
+    if (configured != "" && valid_proxy_sections[configured])
+        return configured;
 
     let fallback_configured = option(settings, "download_lists_via_proxy_section", "");
-    if (fallback_configured != "" && valid_proxy_sections[fallback_configured]) {
-        if (preferred_proxy_sections[fallback_configured] || first_preferred == "")
-            return fallback_configured;
-        return first_preferred;
-    }
+    if (fallback_configured != "" && valid_proxy_sections[fallback_configured])
+        return fallback_configured;
 
     if (first_preferred != "")
         return first_preferred;
