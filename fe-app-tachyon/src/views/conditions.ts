@@ -361,9 +361,13 @@ function createTwoModeTracerWidget() {
       type: 'button',
       class: 'btn cbi-button cbi-button-action',
       click: async () => {
+        const rawSearch = searchInput.value.trim();
         const payload = {
           mode: modeSelect.value,
-          search: searchInput.value.trim(),
+          search:
+            typeof main.toAsciiDomain === 'function'
+              ? main.toAsciiDomain(rawSearch)
+              : rawSearch,
           source_ip: srcIpInput.value.trim(),
           source_mac: srcMacInput.value.trim(),
           port: portInput.value.trim(),
@@ -1039,6 +1043,10 @@ function validateRegexValue(value) {
   if (!normalized.length) {
     return _('Value cannot be empty');
   }
+  if (typeof main.validateCoreRegex === 'function') {
+    const validation = main.validateCoreRegex(normalized);
+    return validation.valid ? true : validation.message;
+  }
   try {
     new RegExp(normalized);
     return true;
@@ -1047,6 +1055,12 @@ function validateRegexValue(value) {
       err && err.message ? err.message : normalized,
     );
   }
+}
+
+function normalizeDomainText(value) {
+  return typeof main.normalizeDomainRuleText === 'function'
+    ? main.normalizeDomainRuleText(value)
+    : value;
 }
 
 function analyzeDomainSuffixText(value) {
@@ -2038,7 +2052,7 @@ function createConditionsContent(section) {
     return loadCombinedDomainText(sectionId);
   };
   o.write = function (sectionId, value) {
-    const text = String(value || '').trim();
+    const text = normalizeDomainText(String(value || '').trim());
     if (text) {
       if (
         loadCombinedDomainText(sectionId).trim() !== text ||
@@ -2107,7 +2121,7 @@ function createConditionsContent(section) {
     return loadMultilineText(sectionId, 'user_domains', 'user_domains_text');
   };
   o.write = function (sectionId, value) {
-    const lines = asArray(value);
+    const lines = asArray(normalizeDomainText(value));
     setArrayIfChanged(sectionId, 'user_domains', lines);
     unsetIfPresent(sectionId, 'user_domains_text');
     syncConditionOptionToParentSection(sectionId, 'user_domains', lines);
@@ -2204,7 +2218,7 @@ function createConditionsContent(section) {
     return _('Enter a valid IP, CIDR subnet, or hostname');
   };
   o.write = function (sectionId, value) {
-    const arr = Array.from(new Set(asArray(value)));
+    const arr = Array.from(new Set(asArray(normalizeDomainText(value))));
     setArrayIfChanged(sectionId, 'fully_routed_ips', arr);
     syncConditionOptionToParentSection(sectionId, 'fully_routed_ips', arr);
   };
@@ -2315,10 +2329,13 @@ function createConditionsContent(section) {
   o.write = function (sectionId, value) {
     const arr = Array.from(new Set(asArray(value)));
     setArrayIfChanged(sectionId, 'source_ip_cidr', arr);
+    // Older builds mirrored this list into the store-only `client_ips` UCI key.
+    unsetIfPresent(sectionId, 'client_ips');
     syncConditionOptionToParentSection(sectionId, 'source_ip_cidr', arr);
   };
   o.remove = function (sectionId) {
     unsetIfPresent(sectionId, 'source_ip_cidr');
+    unsetIfPresent(sectionId, 'client_ips');
     syncConditionOptionToParentSection(sectionId, 'source_ip_cidr', null);
   };
   if (
