@@ -1615,6 +1615,27 @@ pub enum ImportOutcome {
     },
 }
 
+async fn offload_import_blocking<T, F>(f: F) -> anyhow::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> anyhow::Result<T> + Send + 'static,
+{
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        tokio::task::spawn_blocking(f),
+    )
+    .await
+    {
+        Ok(Ok(res)) => res,
+        Ok(Err(join_err)) => Err(anyhow::anyhow!(
+            "Фоновая задача импорта прервана: {join_err}"
+        )),
+        Err(_) => Err(anyhow::anyhow!(
+            "Превышен таймаут распаковки/чтения архива снапшота (15s)"
+        )),
+    }
+}
+
 pub async fn snapshot_import(
     state: &std::sync::Arc<AppState>,
     current_sections: &Map<String, Value>,
@@ -1675,7 +1696,12 @@ pub async fn snapshot_import(
     }
 
     if let Some(target) = raw_arg.strip_prefix("code-inspect:") {
-        let res = read_import_target_text(target).and_then(|txt| decode_transfer_payload(&txt));
+        let target_owned = target.to_string();
+        let res = offload_import_blocking(move || {
+            let txt = read_import_target_text(&target_owned)?;
+            decode_transfer_payload(&txt)
+        })
+        .await;
         return match res {
             Ok(prof) => ImportOutcome::ResponseOnly(json!({
                 "success": true,
@@ -1700,16 +1726,21 @@ pub async fn snapshot_import(
         } else {
             ("replace", rest)
         };
-        let prof =
-            match read_import_target_text(target).and_then(|txt| decode_transfer_payload(&txt)) {
-                Ok(p) => p,
-                Err(e) => {
-                    return ImportOutcome::ResponseOnly(json!({
-                        "success": false,
-                        "message": format!("{e}")
-                    }));
-                }
-            };
+        let target_owned = target.to_string();
+        let prof = match offload_import_blocking(move || {
+            let txt = read_import_target_text(&target_owned)?;
+            decode_transfer_payload(&txt)
+        })
+        .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                return ImportOutcome::ResponseOnly(json!({
+                    "success": false,
+                    "message": format!("{e}")
+                }));
+            }
+        };
 
         // Save automatic pre-transfer snapshot first
         let _ = snapshot_save(state, current_sections, "pre-transfer").await;
@@ -1745,15 +1776,17 @@ pub async fn snapshot_import(
     }
 
     // Profile JSON import into the snapshots list (used by "Import Profile" button in settings.ts)
-    let raw_text = match read_import_target_text(raw_arg) {
-        Ok(t) => t,
-        Err(e) => {
-            return ImportOutcome::ResponseOnly(json!({
-                "success": false,
-                "message": format!("Не удалось прочитать профиль: {e}")
-            }));
-        }
-    };
+    let raw_arg_owned = raw_arg.to_string();
+    let raw_text =
+        match offload_import_blocking(move || read_import_target_text(&raw_arg_owned)).await {
+            Ok(t) => t,
+            Err(e) => {
+                return ImportOutcome::ResponseOnly(json!({
+                    "success": false,
+                    "message": format!("Не удалось прочитать профиль: {e}")
+                }));
+            }
+        };
     if let Ok(mut guard) = import_buffer().lock() {
         guard.clear();
         guard.shrink_to_fit();

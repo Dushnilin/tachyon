@@ -38,12 +38,14 @@ const MAX_UPDATE_INTERVAL_SECS: u64 = 30 * 86_400;
 static STATS_FILE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static UPDATE_RUN_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
 static TELEMETRY_SYNC_STATE: OnceLock<Mutex<TelemetrySyncState>> = OnceLock::new();
+static TELEMETRY_INGEST_EXEC_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[derive(Default)]
 struct TelemetrySyncState {
     last_poll_secs: i64,
     seen_order: VecDeque<String>,
-    seen_keys: HashSet<String>,
+    seen_keys: HashMap<String, u64>,
+    next_seq: u64,
 }
 
 fn stats_lock() -> &'static Mutex<()> {
@@ -56,6 +58,10 @@ fn update_lock() -> &'static AsyncMutex<()> {
 
 fn telemetry_sync_state() -> &'static Mutex<TelemetrySyncState> {
     TELEMETRY_SYNC_STATE.get_or_init(|| Mutex::new(TelemetrySyncState::default()))
+}
+
+fn ingest_exec_lock() -> &'static Mutex<()> {
+    TELEMETRY_INGEST_EXEC_LOCK.get_or_init(|| Mutex::new(()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -394,7 +400,7 @@ fn is_sinkhole_ip(ip: &IpAddr) -> bool {
             let oct = v4.octets();
             oct == [0, 0, 0, 0] || oct == [127, 0, 0, 1]
         }
-        IpAddr::V6(v6) => v6.is_unspecified(),
+        IpAddr::V6(v6) => v6.is_unspecified() || v6.is_loopback(),
     }
 }
 
@@ -1342,6 +1348,44 @@ pub fn load_compiled_index_in(rt_dir: &Path) -> Option<CompiledAdguardIndex> {
     serde_json::from_str::<CompiledAdguardIndex>(&raw).ok()
 }
 
+struct LazyCompiledIndex<'a> {
+    rt_dir: &'a Path,
+    loaded: Option<Option<CompiledAdguardIndex>>,
+    load_count: usize,
+}
+
+impl<'a> LazyCompiledIndex<'a> {
+    fn new(rt_dir: &'a Path) -> Self {
+        Self {
+            rt_dir,
+            loaded: None,
+            load_count: 0,
+        }
+    }
+
+    fn get(&mut self) -> Option<&CompiledAdguardIndex> {
+        if self.loaded.is_none() {
+            self.load_count += 1;
+            self.loaded = Some(load_compiled_index_in(self.rt_dir));
+        }
+        self.loaded.as_ref().and_then(Option::as_ref)
+    }
+}
+
+enum CompiledIndexSource<'a, 'b> {
+    Borrowed(Option<&'a CompiledAdguardIndex>),
+    Lazy(&'b mut LazyCompiledIndex<'a>),
+}
+
+impl CompiledIndexSource<'_, '_> {
+    fn get(&mut self) -> Option<&CompiledAdguardIndex> {
+        match self {
+            Self::Borrowed(idx) => *idx,
+            Self::Lazy(lazy) => lazy.get(),
+        }
+    }
+}
+
 pub fn ruleset_file_has_entries(path: &Path) -> bool {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return false;
@@ -1624,56 +1668,52 @@ fn find_compiled_match(
     None
 }
 
-/// Resolve the winning block/allow rule and source list for a domain across inline and
-/// compiled remote lists respecting tier priority:
-/// Tier 1: `@@...$important` -> Tier 2: `...$important` -> Tier 3: `@@...` -> Tier 4: block.
-pub fn resolve_rule_for_domain(
+fn resolve_rule_for_domain_with_inline(
     domain: &str,
     client_ip: &str,
-    store: &RouterStoreData,
-    index: Option<&CompiledAdguardIndex>,
+    inline: &ParsedInlineRules,
+    index: &mut CompiledIndexSource<'_, '_>,
 ) -> Option<RuleMatchInfo> {
     let norm = domain.trim().trim_end_matches('.').to_ascii_lowercase();
     if norm.is_empty() {
         return None;
     }
-    let inline = collect_inline_rules(store);
 
     // Tier 1: @@$important
-    if let Some(m) = find_inline_match(&inline, &norm, client_ip, RuleKind::Allow, true) {
+    if let Some(m) = find_inline_match(inline, &norm, client_ip, RuleKind::Allow, true) {
         return Some(m);
     }
-    if let Some(idx) = index
+    if let Some(idx) = index.get()
         && let Some(m) = find_compiled_match(idx, &norm, client_ip, RuleKind::Allow, true)
     {
         return Some(m);
     }
 
     // Tier 2: block$important
-    if let Some(m) = find_inline_match(&inline, &norm, client_ip, RuleKind::Block, true) {
+    if let Some(m) = find_inline_match(inline, &norm, client_ip, RuleKind::Block, true) {
         return Some(m);
     }
-    if let Some(idx) = index
+    if let Some(idx) = index.get()
         && let Some(m) = find_compiled_match(idx, &norm, client_ip, RuleKind::Block, true)
     {
         return Some(m);
     }
 
     // Tier 3: @@ normal
-    if let Some(m) = find_inline_match(&inline, &norm, client_ip, RuleKind::Allow, false) {
+    if let Some(m) = find_inline_match(inline, &norm, client_ip, RuleKind::Allow, false) {
         return Some(m);
     }
-    if let Some(idx) = index
+    if let Some(idx) = index.get()
         && let Some(m) = find_compiled_match(idx, &norm, client_ip, RuleKind::Allow, false)
     {
         return Some(m);
     }
 
     // Tier 4: normal block
-    if let Some(m) = find_inline_match(&inline, &norm, client_ip, RuleKind::Block, false) {
+    if let Some(m) = find_inline_match(inline, &norm, client_ip, RuleKind::Block, false) {
         return Some(m);
     }
-    if let Some(idx) = index
+    if let Some(idx) = index.get()
         && let Some(m) = find_compiled_match(idx, &norm, client_ip, RuleKind::Block, false)
     {
         return Some(m);
@@ -1682,22 +1722,36 @@ pub fn resolve_rule_for_domain(
     None
 }
 
-fn resolve_block_attribution(
+/// Resolve the winning block/allow rule and source list for a domain across inline and
+/// compiled remote lists respecting tier priority:
+/// Tier 1: `@@...$important` -> Tier 2: `...$important` -> Tier 3: `@@...` -> Tier 4: block.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn resolve_rule_for_domain(
+    domain: &str,
+    client_ip: &str,
+    store: &RouterStoreData,
+    index: Option<&CompiledAdguardIndex>,
+) -> Option<RuleMatchInfo> {
+    let inline = collect_inline_rules(store);
+    let mut source = CompiledIndexSource::Borrowed(index);
+    resolve_rule_for_domain_with_inline(domain, client_ip, &inline, &mut source)
+}
+
+fn resolve_block_attribution_with_inline(
     domain: &str,
     client_ip: &str,
     rule_hint: &str,
     list_hint: &str,
-    store: &RouterStoreData,
-    index: Option<&CompiledAdguardIndex>,
+    inline: &ParsedInlineRules,
+    index: &mut CompiledIndexSource<'_, '_>,
 ) -> (String, String) {
     let norm = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-    let inline = collect_inline_rules(store);
 
     for important in [true, false] {
-        if let Some(m) = find_inline_match(&inline, &norm, client_ip, RuleKind::Block, important) {
+        if let Some(m) = find_inline_match(inline, &norm, client_ip, RuleKind::Block, important) {
             return (m.matched_rule, m.list_source);
         }
-        if let Some(idx) = index
+        if let Some(idx) = index.get()
             && let Some(m) = find_compiled_match(idx, &norm, client_ip, RuleKind::Block, important)
         {
             return (m.matched_rule, m.list_source);
@@ -1820,7 +1874,7 @@ pub fn clear_dns_block_stats_at_in(rt_dir: &Path, clear_unix: i64) -> anyhow::Re
         .map_err(|_| anyhow::anyhow!("stats lock poisoned"))?;
     let mut store = load_stats_store_locked(rt_dir);
     store.events.clear();
-    store.cleared_after_unix = store.cleared_after_unix.max(clear_unix);
+    store.cleared_after_unix = clear_unix;
     let _ = save_stats_store_locked(rt_dir, &store)?;
     Ok(())
 }
@@ -1909,59 +1963,59 @@ pub fn query_dns_block_stats_in(
         }
     }
 
-    struct DomainHitAgg {
+    struct DomainHitAgg<'a> {
         count: u64,
-        matched_rule: String,
-        list_source: String,
+        matched_rule: &'a str,
+        list_source: &'a str,
         last_seen: i64,
     }
-    struct ClientAgg {
-        client_name: String,
+    struct ClientAgg<'a> {
+        client_name: &'a str,
         blocked_count: u64,
         last_seen: i64,
-        domains: HashMap<String, DomainHitAgg>,
+        domains: HashMap<&'a str, DomainHitAgg<'a>>,
     }
-    fn record_domain_hit(map: &mut HashMap<String, DomainHitAgg>, ev: &DnsBlockEvent) {
+    fn record_domain_hit<'a>(map: &mut HashMap<&'a str, DomainHitAgg<'a>>, ev: &'a DnsBlockEvent) {
         let entry = map
-            .entry(ev.domain.clone())
+            .entry(ev.domain.as_str())
             .or_insert_with(|| DomainHitAgg {
                 count: 0,
-                matched_rule: ev.matched_rule.clone(),
-                list_source: ev.list_source.clone(),
+                matched_rule: ev.matched_rule.as_str(),
+                list_source: ev.list_source.as_str(),
                 last_seen: ev.timestamp_unix,
             });
         entry.count += 1;
         if ev.timestamp_unix >= entry.last_seen {
-            entry.matched_rule = ev.matched_rule.clone();
-            entry.list_source = ev.list_source.clone();
+            entry.matched_rule = ev.matched_rule.as_str();
+            entry.list_source = ev.list_source.as_str();
             entry.last_seen = ev.timestamp_unix;
         }
     }
 
     let total_blocked = filtered.len() as u64;
-    let mut global_domains: HashMap<String, DomainHitAgg> = HashMap::new();
-    let mut global_rules: HashMap<(String, String), u64> = HashMap::new();
-    let mut global_lists: HashMap<String, u64> = HashMap::new();
-    let mut per_client: HashMap<String, ClientAgg> = HashMap::new();
+    let mut global_domains: HashMap<&str, DomainHitAgg<'_>> = HashMap::new();
+    let mut global_rules: HashMap<(&str, &str), u64> = HashMap::new();
+    let mut global_lists: HashMap<&str, u64> = HashMap::new();
+    let mut per_client: HashMap<&str, ClientAgg<'_>> = HashMap::new();
 
     for ev in &filtered {
         record_domain_hit(&mut global_domains, ev);
 
         *global_rules
-            .entry((ev.matched_rule.clone(), ev.list_source.clone()))
+            .entry((ev.matched_rule.as_str(), ev.list_source.as_str()))
             .or_insert(0) += 1;
-        *global_lists.entry(ev.list_source.clone()).or_insert(0) += 1;
+        *global_lists.entry(ev.list_source.as_str()).or_insert(0) += 1;
 
         let cl = per_client
-            .entry(ev.client_ip.clone())
+            .entry(ev.client_ip.as_str())
             .or_insert_with(|| ClientAgg {
-                client_name: ev.client_name.clone(),
+                client_name: ev.client_name.as_str(),
                 blocked_count: 0,
                 last_seen: ev.timestamp_unix,
                 domains: HashMap::new(),
             });
         if cl.client_name.is_empty() && !ev.client_name.is_empty() {
-            cl.client_name = ev.client_name.clone();
+            cl.client_name = ev.client_name.as_str();
         }
         cl.blocked_count += 1;
         if ev.timestamp_unix > cl.last_seen {
@@ -1970,23 +2024,22 @@ pub fn query_dns_block_stats_in(
         record_domain_hit(&mut cl.domains, ev);
     }
 
-    fn collect_sorted_domains(
-        map: HashMap<String, DomainHitAgg>,
+    fn collect_sorted_domains<'a>(
+        map: HashMap<&'a str, DomainHitAgg<'a>>,
         limit: usize,
     ) -> Vec<DomainBlockStats> {
-        let mut list: Vec<DomainBlockStats> = map
-            .into_iter()
+        let mut list: Vec<(&'a str, DomainHitAgg<'a>)> = map.into_iter().collect();
+        list.sort_by(|a, b| b.1.count.cmp(&a.1.count).then(a.0.cmp(b.0)));
+        list.truncate(limit);
+        list.into_iter()
             .map(|(domain, d)| DomainBlockStats {
-                domain,
+                domain: domain.to_string(),
                 count: d.count,
-                matched_rule: d.matched_rule,
-                list_source: d.list_source,
+                matched_rule: d.matched_rule.to_string(),
+                list_source: d.list_source.to_string(),
                 last_seen: d.last_seen,
             })
-            .collect();
-        list.sort_by(|a, b| b.count.cmp(&a.count).then(a.domain.cmp(&b.domain)));
-        list.truncate(limit);
-        list
+            .collect()
     }
 
     let unique_clients = per_client.len();
@@ -1998,8 +2051,8 @@ pub fn query_dns_block_stats_in(
             let dom_len = agg.domains.len();
             let top_domains = collect_sorted_domains(agg.domains, 20);
             ClientBlockStats {
-                client_ip,
-                client_name: agg.client_name,
+                client_ip: client_ip.to_string(),
+                client_name: agg.client_name.to_string(),
                 blocked_count: agg.blocked_count,
                 unique_domains: dom_len,
                 last_seen: agg.last_seen,
@@ -2015,30 +2068,27 @@ pub fn query_dns_block_stats_in(
 
     let top_domains = collect_sorted_domains(global_domains, 50);
 
-    let mut top_rules: Vec<RuleBlockStats> = global_rules
+    let mut rule_entries: Vec<((&str, &str), u64)> = global_rules.into_iter().collect();
+    rule_entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.0.cmp(b.0.0)));
+    rule_entries.truncate(50);
+    let top_rules: Vec<RuleBlockStats> = rule_entries
         .into_iter()
         .map(|((matched_rule, list_source), count)| RuleBlockStats {
-            matched_rule,
-            list_source,
+            matched_rule: matched_rule.to_string(),
+            list_source: list_source.to_string(),
             count,
         })
         .collect();
-    top_rules.sort_by(|a, b| {
-        b.count
-            .cmp(&a.count)
-            .then(a.matched_rule.cmp(&b.matched_rule))
-    });
-    top_rules.truncate(50);
 
-    let mut top_lists: Vec<ListBlockStats> = global_lists
+    let mut list_entries: Vec<(&str, u64)> = global_lists.into_iter().collect();
+    list_entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let top_lists: Vec<ListBlockStats> = list_entries
         .into_iter()
-        .map(|(list_source, count)| ListBlockStats { list_source, count })
+        .map(|(list_source, count)| ListBlockStats {
+            list_source: list_source.to_string(),
+            count,
+        })
         .collect();
-    top_lists.sort_by(|a, b| {
-        b.count
-            .cmp(&a.count)
-            .then(a.list_source.cmp(&b.list_source))
-    });
 
     filtered.sort_by_key(|a| std::cmp::Reverse(a.timestamp_unix));
     filtered.truncate(MAX_RECENT_EVENTS_RETURNED);
@@ -2068,10 +2118,49 @@ pub fn query_dns_block_stats(period: &str) -> anyhow::Result<DnsBlockStatsRespon
     )
 }
 
+struct BatchDedupTracker<'a> {
+    sync_mutex: &'a Mutex<TelemetrySyncState>,
+    base_next_seq: u64,
+    batch_accepted: u64,
+    batch_seen: HashMap<String, u64>,
+}
+
+impl<'a> BatchDedupTracker<'a> {
+    fn new(sync_mutex: &'a Mutex<TelemetrySyncState>) -> Self {
+        let base_next_seq = sync_mutex.lock().map(|sync| sync.next_seq).unwrap_or(0);
+        Self {
+            sync_mutex,
+            base_next_seq,
+            batch_accepted: 0,
+            batch_seen: HashMap::new(),
+        }
+    }
+
+    fn is_seen_in_window(&self, key: &str) -> bool {
+        let virtual_next = self.base_next_seq.saturating_add(self.batch_accepted);
+        let alive_min = virtual_next.saturating_sub(MAX_INGESTED_LOG_KEYS as u64);
+        if let Some(&seq) = self.batch_seen.get(key) {
+            return seq >= alive_min;
+        }
+        self.sync_mutex
+            .lock()
+            .is_ok_and(|sync| sync.seen_keys.get(key).is_some_and(|&seq| seq >= alive_min))
+    }
+
+    fn record_accepted(&mut self, key: String) {
+        let seq = self.base_next_seq.saturating_add(self.batch_accepted);
+        self.batch_accepted = self.batch_accepted.saturating_add(1);
+        self.batch_seen.insert(key, seq);
+    }
+}
+
 fn mark_dedup_key(state: &mut TelemetrySyncState, key: String) -> bool {
-    if !state.seen_keys.insert(key.clone()) {
+    if state.seen_keys.contains_key(&key) {
         return false;
     }
+    let seq = state.next_seq;
+    state.next_seq = state.next_seq.saturating_add(1);
+    state.seen_keys.insert(key.clone(), seq);
     state.seen_order.push_back(key);
     while state.seen_order.len() > MAX_INGESTED_LOG_KEYS {
         if let Some(old) = state.seen_order.pop_front() {
@@ -2155,7 +2244,9 @@ fn parse_text_log_dns_block(
     line: &str,
     now_unix: i64,
     store: &RouterStoreData,
-    index: Option<&CompiledAdguardIndex>,
+    index: &mut LazyCompiledIndex<'_>,
+    inline_cache: &mut Option<ParsedInlineRules>,
+    dedup_tracker: &BatchDedupTracker<'_>,
 ) -> Option<(String, DnsBlockEvent)> {
     let lower = line.to_ascii_lowercase();
     let has_dns_block_marker = (lower.contains("adguard") && !lower.contains("adguard-allow"))
@@ -2169,15 +2260,22 @@ fn parse_text_log_dns_block(
         return None;
     }
 
+    let dedup = format!("log:{line}");
+    if dedup_tracker.is_seen_in_window(&dedup) {
+        return None;
+    }
+
     let domain = extract_domain_from_log_tokens(line)?;
     if domain == "use-application-dns.net" {
         return None;
     }
 
     let client_ip = extract_client_ip_from_log(line).unwrap_or_else(|| "router".to_string());
+    let inline = inline_cache.get_or_insert_with(|| collect_inline_rules(store));
+    let mut index_src = CompiledIndexSource::Lazy(index);
     if !lower.contains("adguard") {
         // Require matching an active block rule unless the log explicitly carries an `adguard` tag.
-        resolve_rule_for_domain(&domain, &client_ip, store, index)
+        resolve_rule_for_domain_with_inline(&domain, &client_ip, inline, &mut index_src)
             .filter(|m| m.kind == Some(RuleKind::Block))?;
     }
 
@@ -2189,10 +2287,15 @@ fn parse_text_log_dns_block(
         })
         .map(|s| s.trim_matches(|c| c == ',' || c == ')'))
         .unwrap_or("");
-    let (matched_rule, list_source) =
-        resolve_block_attribution(&domain, &client_ip, rule_hint, "", store, index);
+    let (matched_rule, list_source) = resolve_block_attribution_with_inline(
+        &domain,
+        &client_ip,
+        rule_hint,
+        "",
+        inline,
+        &mut index_src,
+    );
 
-    let dedup = format!("log:{line}");
     Some((
         dedup,
         DnsBlockEvent {
@@ -2231,15 +2334,27 @@ fn extract_block_target(raw: &str, allow_ip: bool) -> Option<String> {
     normalize_rule_domain(host_only)
 }
 
+struct RouteBlockContext<'a> {
+    rule: &'a str,
+    outbound: &'a str,
+    error_detail: &'a str,
+    domain: &'a str,
+    client_ip: &'a str,
+}
+
 fn extract_route_block_attribution(
-    rule: &str,
-    outbound: &str,
-    error_detail: &str,
-    domain: &str,
-    client_ip: &str,
+    ctx: &RouteBlockContext<'_>,
     store: &RouterStoreData,
-    index: Option<&CompiledAdguardIndex>,
+    index: &mut LazyCompiledIndex<'_>,
+    inline_cache: &mut Option<ParsedInlineRules>,
 ) -> (String, String) {
+    let RouteBlockContext {
+        rule,
+        outbound,
+        error_detail,
+        domain,
+        client_ip,
+    } = *ctx;
     let rule_lower = rule.to_ascii_lowercase();
     if let Some(pos) = rule_lower.find("rule_set=[") {
         let rest = &rule[pos + "rule_set=[".len()..];
@@ -2273,8 +2388,10 @@ fn extract_route_block_attribution(
             return (matched, tag.to_string());
         }
     }
+    let inline = inline_cache.get_or_insert_with(|| collect_inline_rules(store));
+    let mut index_src = CompiledIndexSource::Lazy(index);
     let (attr_rule, attr_src) =
-        resolve_block_attribution(domain, client_ip, rule, "", store, index);
+        resolve_block_attribution_with_inline(domain, client_ip, rule, "", inline, &mut index_src);
     if attr_src != TAG_BLOCK {
         return (attr_rule, attr_src);
     }
@@ -2300,10 +2417,12 @@ fn parse_json_entry_dns_block(
     prefix: &str,
     now_unix: i64,
     store: &RouterStoreData,
-    index: Option<&CompiledAdguardIndex>,
+    index: &mut LazyCompiledIndex<'_>,
+    inline_cache: &mut Option<ParsedInlineRules>,
+    dedup_tracker: &BatchDedupTracker<'_>,
 ) -> Option<(String, DnsBlockEvent)> {
     if let Some(s) = entry.as_str() {
-        return parse_text_log_dns_block(s, now_unix, store, index);
+        return parse_text_log_dns_block(s, now_unix, store, index, inline_cache, dedup_tracker);
     }
     let obj = entry.as_object()?;
     let msg = obj
@@ -2369,7 +2488,14 @@ fn parse_json_entry_dns_block(
 
     if !is_route_block && !explicit_adguard && !is_dns_nxdomain && !is_dns_blocked {
         if !msg.is_empty() {
-            return parse_text_log_dns_block(msg, now_unix, store, index);
+            return parse_text_log_dns_block(
+                msg,
+                now_unix,
+                store,
+                index,
+                inline_cache,
+                dedup_tracker,
+            );
         }
         return None;
     }
@@ -2406,11 +2532,6 @@ fn parse_json_entry_dns_block(
     .or_else(|| extract_client_ip_from_log(msg))
     .unwrap_or_else(|| "router".to_string());
 
-    if !explicit_adguard && !is_route_block {
-        resolve_rule_for_domain(&domain, &client_ip, store, index)
-            .filter(|m| m.kind == Some(RuleKind::Block))?;
-    }
-
     let ts_ms_raw = obj
         .get("timestamp_ms")
         .and_then(Value::as_i64)
@@ -2425,20 +2546,6 @@ fn parse_json_entry_dns_block(
                 .filter(|t| *t > 1_000_000_000)
         })
         .unwrap_or(now_unix);
-
-    let (matched_rule, list_source) = if is_route_block {
-        extract_route_block_attribution(
-            rule,
-            outbound,
-            error_detail,
-            &domain,
-            &client_ip,
-            store,
-            index,
-        )
-    } else {
-        resolve_block_attribution(&domain, &client_ip, rule, "", store, index)
-    };
     let dedup_ts = ts_ms_raw.unwrap_or(ts);
     let entry_id = obj
         .get("id")
@@ -2449,9 +2556,35 @@ fn parse_json_entry_dns_block(
                 .or_else(|| v.as_u64().map(|n| n.to_string()))
         })
         .unwrap_or_else(|| format!("{dedup_ts}|{client_ip}|{domain}|{rule}|{msg}"));
+    let dedup = format!("{prefix}:{entry_id}");
+    if dedup_tracker.is_seen_in_window(&dedup) {
+        return None;
+    }
+
+    if !explicit_adguard && !is_route_block {
+        let inline = inline_cache.get_or_insert_with(|| collect_inline_rules(store));
+        let mut index_src = CompiledIndexSource::Lazy(index);
+        resolve_rule_for_domain_with_inline(&domain, &client_ip, inline, &mut index_src)
+            .filter(|m| m.kind == Some(RuleKind::Block))?;
+    }
+
+    let (matched_rule, list_source) = if is_route_block {
+        let route_ctx = RouteBlockContext {
+            rule,
+            outbound,
+            error_detail,
+            domain: &domain,
+            client_ip: &client_ip,
+        };
+        extract_route_block_attribution(&route_ctx, store, index, inline_cache)
+    } else {
+        let inline = inline_cache.get_or_insert_with(|| collect_inline_rules(store));
+        let mut index_src = CompiledIndexSource::Lazy(index);
+        resolve_block_attribution_with_inline(&domain, &client_ip, rule, "", inline, &mut index_src)
+    };
 
     Some((
-        format!("{prefix}:{entry_id}"),
+        dedup,
         DnsBlockEvent {
             timestamp_unix: ts,
             client_ip,
@@ -2474,11 +2607,68 @@ pub fn ingest_core_telemetry_payloads_in(
     conns_json: Option<&Value>,
     now_unix: i64,
 ) -> anyhow::Result<usize> {
-    let index = load_compiled_index_in(rt_dir);
+    ingest_core_telemetry_payloads_tracked_in(
+        rt_dir,
+        store,
+        live_recent_logs,
+        logs_json,
+        flight_json,
+        conns_json,
+        now_unix,
+    )
+    .map(|(added, _)| added)
+}
+
+fn ingest_core_telemetry_payloads_tracked_in(
+    rt_dir: &Path,
+    store: &RouterStoreData,
+    live_recent_logs: &[String],
+    logs_json: Option<&Value>,
+    flight_json: Option<&Value>,
+    conns_json: Option<&Value>,
+    now_unix: i64,
+) -> anyhow::Result<(usize, usize)> {
+    let _exec_guard = ingest_exec_lock()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("telemetry ingest exec lock poisoned"))?;
+    ingest_core_telemetry_payloads_with_sync_in(
+        rt_dir,
+        store,
+        live_recent_logs,
+        logs_json,
+        flight_json,
+        conns_json,
+        now_unix,
+        telemetry_sync_state(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ingest_core_telemetry_payloads_with_sync_in(
+    rt_dir: &Path,
+    store: &RouterStoreData,
+    live_recent_logs: &[String],
+    logs_json: Option<&Value>,
+    flight_json: Option<&Value>,
+    conns_json: Option<&Value>,
+    now_unix: i64,
+    sync_mutex: &Mutex<TelemetrySyncState>,
+) -> anyhow::Result<(usize, usize)> {
+    let mut index = LazyCompiledIndex::new(rt_dir);
+    let mut inline_cache: Option<ParsedInlineRules> = None;
     let mut candidates: Vec<(String, DnsBlockEvent)> = Vec::new();
+    let mut dedup_tracker = BatchDedupTracker::new(sync_mutex);
 
     for line in live_recent_logs {
-        if let Some(item) = parse_text_log_dns_block(line, now_unix, store, index.as_ref()) {
+        if let Some(item) = parse_text_log_dns_block(
+            line,
+            now_unix,
+            store,
+            &mut index,
+            &mut inline_cache,
+            &dedup_tracker,
+        ) {
+            dedup_tracker.record_accepted(item.0.clone());
             candidates.push(item);
         }
     }
@@ -2488,9 +2678,16 @@ pub fn ingest_core_telemetry_payloads_in(
         .and_then(Value::as_array)
     {
         for entry in arr {
-            if let Some(item) =
-                parse_json_entry_dns_block(entry, "corelog", now_unix, store, index.as_ref())
-            {
+            if let Some(item) = parse_json_entry_dns_block(
+                entry,
+                "corelog",
+                now_unix,
+                store,
+                &mut index,
+                &mut inline_cache,
+                &dedup_tracker,
+            ) {
+                dedup_tracker.record_accepted(item.0.clone());
                 candidates.push(item);
             }
         }
@@ -2501,9 +2698,16 @@ pub fn ingest_core_telemetry_payloads_in(
         .and_then(Value::as_array)
     {
         for entry in arr {
-            if let Some(item) =
-                parse_json_entry_dns_block(entry, "flight", now_unix, store, index.as_ref())
-            {
+            if let Some(item) = parse_json_entry_dns_block(
+                entry,
+                "flight",
+                now_unix,
+                store,
+                &mut index,
+                &mut inline_cache,
+                &dedup_tracker,
+            ) {
+                dedup_tracker.record_accepted(item.0.clone());
                 candidates.push(item);
             }
         }
@@ -2514,21 +2718,29 @@ pub fn ingest_core_telemetry_payloads_in(
         .and_then(Value::as_array)
     {
         for entry in arr {
-            if let Some(item) =
-                parse_json_entry_dns_block(entry, "conn", now_unix, store, index.as_ref())
-            {
+            if let Some(item) = parse_json_entry_dns_block(
+                entry,
+                "conn",
+                now_unix,
+                store,
+                &mut index,
+                &mut inline_cache,
+                &dedup_tracker,
+            ) {
+                dedup_tracker.record_accepted(item.0.clone());
                 candidates.push(item);
             }
         }
     }
 
+    let load_count = index.load_count;
     if candidates.is_empty() {
-        return Ok(0);
+        return Ok((0, load_count));
     }
 
     let mut fresh = Vec::new();
     {
-        let mut sync = telemetry_sync_state()
+        let mut sync = sync_mutex
             .lock()
             .map_err(|_| anyhow::anyhow!("telemetry sync lock poisoned"))?;
         for (key, ev) in candidates {
@@ -2538,7 +2750,8 @@ pub fn ingest_core_telemetry_payloads_in(
         }
     }
 
-    ingest_dns_block_events_in(rt_dir, fresh)
+    let added = ingest_dns_block_events_in(rt_dir, fresh)?;
+    Ok((added, load_count))
 }
 
 /// Poll `tachyon-core` logs/flight/connections at most once every `min_interval_secs`
@@ -3036,6 +3249,90 @@ example.com#%#//scriptlet('noop')
     }
 
     #[test]
+    fn ingest_reuses_inline_rules_preserving_tiers_exceptions_and_attribution() {
+        let rt_dir = temp_rt_dir("inline-reuse");
+        let mut store = RouterStoreData::default();
+        store.settings.static_hosts = vec![
+            "||ads.inline.example^".into(),
+            "@@||allowed.inline.example^".into(),
+            "||override.inline.example^$important".into(),
+            "@@||override.inline.example^".into(),
+            "||client-only.inline.example^$client=192.168.50.0/24".into(),
+        ];
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_ad".into(),
+            label: "AdSec".into(),
+            enabled: true,
+            dns_hosts:
+                "@@||forced-allow.inline.example^$important\n||forced-allow.inline.example^\n"
+                    .into(),
+            ..Default::default()
+        });
+
+        let now = 1_795_530_000i64;
+        // Batch 1: no block events at all
+        let n0 = ingest_core_telemetry_payloads_in(
+            &rt_dir,
+            &store,
+            &["normal info line".to_string()],
+            None,
+            None,
+            None,
+            now,
+        )
+        .unwrap();
+        assert_eq!(n0, 0);
+
+        // Batch 2: mixed events checking inline block, important override, allow exception, and client CIDR
+        let logs = vec![
+            "dns rejected query ads.inline.example from 192.168.50.10".to_string(),
+            "dns rejected query allowed.inline.example from 192.168.50.10".to_string(),
+            "dns rejected query override.inline.example from 192.168.50.10".to_string(),
+            "dns rejected query forced-allow.inline.example from 192.168.50.10".to_string(),
+            "dns rejected query client-only.inline.example from 192.168.50.10".to_string(),
+            "dns rejected query client-only.inline.example from 10.0.0.5".to_string(),
+        ];
+        let flight = json!({
+            "entries": [
+                {
+                    "id": "f-inline-1",
+                    "timestamp": now + 1,
+                    "rule": "route(adguard)",
+                    "outbound": "block",
+                    "host": "ads.inline.example",
+                    "source": "192.168.50.10"
+                }
+            ]
+        });
+        let n1 = ingest_core_telemetry_payloads_in(
+            &rt_dir,
+            &store,
+            &logs,
+            None,
+            Some(&flight),
+            None,
+            now + 2,
+        )
+        .unwrap();
+        assert_eq!(n1, 4);
+
+        let stats = query_dns_block_stats_in(&rt_dir, "all", now + 2, &HashMap::new()).unwrap();
+        assert_eq!(stats.total_blocked, 4);
+        assert!(stats.top_rules.iter().any(|r| {
+            r.matched_rule == "||override.inline.example^$important"
+                && r.list_source == "inline:global"
+                && r.count == 1
+        }));
+        assert!(stats.top_rules.iter().any(|r| {
+            r.matched_rule == "||client-only.inline.example^$client=192.168.50.0/24"
+                && r.list_source == "inline:global"
+                && r.count == 1
+        }));
+
+        let _ = std::fs::remove_dir_all(&rt_dir);
+    }
+
+    #[test]
     fn collects_urls_excluding_disabled_and_parses_intervals() {
         let mut store = RouterStoreData::default();
         store.settings.hosts_list_urls = vec!["https://g.invalid/a.txt".into()];
@@ -3259,6 +3556,414 @@ example.com#%#//scriptlet('noop')
         ));
         assert!(!rt_dir.join(format!("{TAG_BLOCK}.trs")).exists());
 
+        let _ = std::fs::remove_dir_all(&rt_dir);
+    }
+
+    #[test]
+    fn lazy_compiled_index_skips_file_load_when_unneeded_and_loads_once_when_needed() {
+        let rt_dir = temp_rt_dir("lazy_idx");
+        let idx_payload = CompiledAdguardIndex {
+            version: 1,
+            compiled_digest: "h1".into(),
+            updated_at: 1_700_000_000,
+            total_block_rules: 1,
+            block_suffix: vec!["tracker.invalid".into()],
+            sources: vec![ListSourceStatus {
+                url: "https://example.invalid/ads.txt".into(),
+                entries: 1,
+                block_rules: 1,
+                ok: true,
+                ..Default::default()
+            }],
+            block_suffix_meta: BTreeMap::from([(
+                "tracker.invalid".into(),
+                CompactRuleRef {
+                    src_idx: 0,
+                    flags: 4,
+                    custom_rule: None,
+                },
+            )]),
+            ..Default::default()
+        };
+        std::fs::write(
+            rt_dir.join(ADGUARD_COMPILED_FILE),
+            serde_json::to_vec(&idx_payload).unwrap(),
+        )
+        .unwrap();
+
+        let mut store = RouterStoreData::default();
+        store.settings.static_hosts = vec!["||imp.example.invalid^$important".into()];
+
+        // Case 1: Normal allowed telemetry without block heuristics -> 0 compiled index loads
+        let ok_flight = json!({
+            "entries": [{
+                "id": "ok-1",
+                "outbound": "direct-out",
+                "host": "good.example.com",
+                "rule": "route(direct-out)"
+            }]
+        });
+        let (added0, loads0) = ingest_core_telemetry_payloads_tracked_in(
+            &rt_dir,
+            &store,
+            &["2026-11-28 INFO connection accepted host=good.example.com".to_string()],
+            None,
+            Some(&ok_flight),
+            None,
+            1_700_000_010,
+        )
+        .unwrap();
+        assert_eq!(added0, 0);
+        assert_eq!(loads0, 0);
+
+        // Case 2: route(block) with explicit rule_set=[] and inline $important -> 0 compiled index loads
+        let route_flight = json!({
+            "entries": [{
+                "id": "rs-1",
+                "outbound": "block",
+                "host": "ads.example.net",
+                "rule": "rule_set=[adguard-block] => route(block)",
+                "client_ip": "192.168.1.50"
+            }, {
+                "id": "imp-1",
+                "outbound": "block",
+                "host": "sub.imp.example.invalid",
+                "rule": "adguard-block",
+                "client_ip": "192.168.1.50"
+            }]
+        });
+        let (added1, loads1) = ingest_core_telemetry_payloads_tracked_in(
+            &rt_dir,
+            &store,
+            &[],
+            None,
+            Some(&route_flight),
+            None,
+            1_700_000_020,
+        )
+        .unwrap();
+        assert_eq!(added1, 2);
+        assert_eq!(loads1, 0);
+
+        // Case 3: Unattributed block matching remote compiled list -> loads compiled index once
+        let remote_flight = json!({
+            "entries": [{
+                "id": "rem-1",
+                "outbound": "block",
+                "host": "cdn.tracker.invalid",
+                "rule": "adguard-block",
+                "client_ip": "192.168.1.51"
+            }, {
+                "id": "rem-2",
+                "outbound": "block",
+                "host": "api.tracker.invalid",
+                "rule": "adguard-block",
+                "client_ip": "192.168.1.52"
+            }]
+        });
+        let (added2, loads2) = ingest_core_telemetry_payloads_tracked_in(
+            &rt_dir,
+            &store,
+            &[],
+            None,
+            Some(&remote_flight),
+            None,
+            1_700_000_030,
+        )
+        .unwrap();
+        assert_eq!(added2, 2);
+        assert_eq!(loads2, 1);
+
+        let stats =
+            query_dns_block_stats_in(&rt_dir, "24h", 1_700_000_040, &HashMap::new()).unwrap();
+        assert_eq!(stats.total_blocked, 4);
+        assert!(
+            stats
+                .top_lists
+                .iter()
+                .any(|l| l.list_source == "https://example.invalid/ads.txt" && l.count == 2)
+        );
+
+        // Repeated poll of already-seen events skips compiled index load completely (0 loads)
+        let (added_repeat, loads_repeat) = ingest_core_telemetry_payloads_tracked_in(
+            &rt_dir,
+            &store,
+            &[],
+            None,
+            Some(&remote_flight),
+            None,
+            1_700_000_050,
+        )
+        .unwrap();
+        assert_eq!(added_repeat, 0);
+        assert_eq!(loads_repeat, 0);
+
+        let _ = std::fs::remove_dir_all(&rt_dir);
+    }
+
+    #[test]
+    fn dedup_ring_bounds_capacity_with_fifo_eviction() {
+        let mut sync = TelemetrySyncState::default();
+        for i in 0..MAX_INGESTED_LOG_KEYS {
+            assert!(mark_dedup_key(&mut sync, format!("k-{i}")));
+        }
+        assert_eq!(sync.seen_keys.len(), MAX_INGESTED_LOG_KEYS);
+        assert!(!mark_dedup_key(&mut sync, "k-0".to_string()));
+
+        assert!(mark_dedup_key(&mut sync, "k-new".to_string()));
+        assert_eq!(sync.seen_keys.len(), MAX_INGESTED_LOG_KEYS);
+        assert!(!sync.seen_keys.contains_key("k-0"));
+        assert!(sync.seen_keys.contains_key("k-1"));
+        assert!(sync.seen_keys.contains_key("k-new"));
+    }
+
+    #[test]
+    fn dedup_intra_batch_fifo_eviction_matches_sequential_semantics() {
+        let rt_dir = temp_rt_dir("fifo_intra_batch");
+        let rt_dir_ref = temp_rt_dir("fifo_intra_batch_ref");
+        let store = RouterStoreData::default();
+        let iso_sync = Mutex::new(TelemetrySyncState::default());
+        let mut ref_sync = TelemetrySyncState::default();
+
+        // Prefill exactly MAX_INGESTED_LOG_KEYS (2048) keys
+        let mut prefill_entries = Vec::with_capacity(MAX_INGESTED_LOG_KEYS);
+        for i in 0..MAX_INGESTED_LOG_KEYS {
+            prefill_entries.push(json!({
+                "id": format!("fifo-pre-{i:04}"),
+                "outbound": "block",
+                "host": "fifo-pre.ads.invalid",
+                "rule": "rule_set=[adguard-block] => route(block)",
+                "client_ip": "192.168.1.90",
+                "timestamp": 1_700_050_000i64 + (i as i64)
+            }));
+            mark_dedup_key(&mut ref_sync, format!("flight:fifo-pre-{i:04}"));
+        }
+        let prefill_flight = json!({ "entries": prefill_entries });
+        let (pre_added, _) = ingest_core_telemetry_payloads_with_sync_in(
+            &rt_dir,
+            &store,
+            &[],
+            None,
+            Some(&prefill_flight),
+            None,
+            1_700_060_000,
+            &iso_sync,
+        )
+        .unwrap();
+        assert_eq!(pre_added, MAX_INGESTED_LOG_KEYS);
+
+        // Single mixed batch: 1 new key (evicts fifo-pre-0000), alive key fifo-pre-0500 (skipped),
+        // just-evicted fifo-pre-0000 (accepted!), duplicate fifo-pre-0000 (skipped),
+        // non-block entry (ignored), and >2048 overflow wrap testing 2x capacity.
+        let mut mixed_entries = vec![
+            json!({
+                "id": "fifo-new-0",
+                "outbound": "block",
+                "host": "fifo-new.ads.invalid",
+                "rule": "rule_set=[adguard-block] => route(block)",
+                "client_ip": "192.168.1.91",
+                "timestamp": 1_700_060_010i64
+            }),
+            json!({
+                "id": "fifo-pre-0500",
+                "outbound": "block",
+                "host": "fifo-pre.ads.invalid",
+                "rule": "rule_set=[adguard-block] => route(block)",
+                "client_ip": "192.168.1.90",
+                "timestamp": 1_700_050_500i64
+            }),
+            json!({
+                "id": "non-block-ignored",
+                "outbound": "direct",
+                "host": "ok.example.org",
+                "rule": "final",
+                "client_ip": "192.168.1.92",
+                "timestamp": 1_700_060_011i64
+            }),
+            json!({
+                "id": "fifo-pre-0000",
+                "outbound": "block",
+                "host": "fifo-pre.ads.invalid",
+                "rule": "rule_set=[adguard-block] => route(block)",
+                "client_ip": "192.168.1.90",
+                "timestamp": 1_700_050_000i64
+            }),
+            json!({
+                "id": "fifo-pre-0000",
+                "outbound": "block",
+                "host": "fifo-pre.ads.invalid",
+                "rule": "rule_set=[adguard-block] => route(block)",
+                "client_ip": "192.168.1.90",
+                "timestamp": 1_700_050_000i64
+            }),
+        ];
+        // Reference sequential pass on first mixed batch
+        let mut ref_keys_1 = Vec::new();
+        for (idx, expected) in [
+            ("flight:fifo-new-0", true),
+            ("flight:fifo-pre-0500", false),
+            ("flight:fifo-pre-0000", true),
+            ("flight:fifo-pre-0000", false),
+        ] {
+            let got = mark_dedup_key(&mut ref_sync, idx.to_string());
+            assert_eq!(got, expected);
+            if got {
+                ref_keys_1.push(idx);
+            }
+        }
+
+        let mixed_batch = json!({ "entries": mixed_entries.clone() });
+        let (added, _) = ingest_core_telemetry_payloads_with_sync_in(
+            &rt_dir,
+            &store,
+            &[],
+            None,
+            Some(&mixed_batch),
+            None,
+            1_700_060_020,
+            &iso_sync,
+        )
+        .unwrap();
+        assert_eq!(
+            added,
+            ref_keys_1.len(),
+            "exact parity with sequential FIFO dedup"
+        );
+        assert_eq!(
+            iso_sync.lock().unwrap().seen_order,
+            ref_sync.seen_order,
+            "FIFO buffer contents must match sequentially bit-for-bit"
+        );
+
+        // Stress batch > 2x MAX_INGESTED_LOG_KEYS with repeating keys across multiple sources
+        mixed_entries.clear();
+        let mut expected_count = 0usize;
+        for i in 0..(MAX_INGESTED_LOG_KEYS * 2 + 50) {
+            let id = format!("wrap-{:04}", i % (MAX_INGESTED_LOG_KEYS + 10));
+            let key = format!("conn:{id}");
+            if mark_dedup_key(&mut ref_sync, key) {
+                expected_count += 1;
+            }
+            mixed_entries.push(json!({
+                "id": id,
+                "outbound": "block",
+                "host": "wrap.ads.invalid",
+                "rule": "rule_set=[adguard-block] => route(block)",
+                "client_ip": "192.168.1.93",
+                "timestamp": 1_700_061_000i64 + (i as i64)
+            }));
+        }
+        let wrap_conns = json!({ "connections": mixed_entries });
+        let (wrap_added, _) = ingest_core_telemetry_payloads_with_sync_in(
+            &rt_dir_ref,
+            &store,
+            &[],
+            None,
+            None,
+            Some(&wrap_conns),
+            1_700_062_000,
+            &iso_sync,
+        )
+        .unwrap();
+        assert_eq!(wrap_added, expected_count);
+        assert_eq!(iso_sync.lock().unwrap().seen_order, ref_sync.seen_order);
+
+        let _ = std::fs::remove_dir_all(&rt_dir);
+        let _ = std::fs::remove_dir_all(&rt_dir_ref);
+    }
+
+    #[test]
+    fn query_dns_block_stats_top_n_truncation_and_latest_rule_update() {
+        let rt_dir = temp_rt_dir("stats_trunc");
+        let now = 1_700_100_000i64;
+        let mut events = Vec::new();
+        for i in 0..80 {
+            let domain = format!("dom-{i:03}.tracker.invalid");
+            let repeats = if i < 5 { 3 } else { 1 };
+            for r in 0..repeats {
+                events.push(DnsBlockEvent {
+                    timestamp_unix: now - 100 + (i as i64) + (r as i64 * 1000),
+                    client_ip: format!("192.168.1.{}", 10 + (i % 4)),
+                    client_name: String::new(),
+                    domain: domain.clone(),
+                    matched_rule: if r > 0 {
+                        format!("||{domain}^$important")
+                    } else {
+                        format!("||{domain}^")
+                    },
+                    list_source: if i % 2 == 0 {
+                        "list-a".into()
+                    } else {
+                        "list-b".into()
+                    },
+                });
+            }
+        }
+        ingest_dns_block_events_in(&rt_dir, events).unwrap();
+        let mut cnames = HashMap::new();
+        cnames.insert("192.168.1.10".to_string(), "Desk".to_string());
+        let stats = query_dns_block_stats_in(&rt_dir, "24h", now + 2_000, &cnames).unwrap();
+
+        assert_eq!(stats.total_blocked, 90);
+        assert_eq!(stats.unique_clients, 4);
+        assert_eq!(stats.unique_domains, 80);
+        assert_eq!(stats.top_domains.len(), 50);
+        assert_eq!(stats.top_rules.len(), 50);
+        assert_eq!(stats.top_domains[0].domain, "dom-000.tracker.invalid");
+        assert_eq!(stats.top_domains[0].count, 3);
+        assert_eq!(
+            stats.top_domains[0].matched_rule,
+            "||dom-000.tracker.invalid^$important"
+        );
+        let desk = stats
+            .clients
+            .iter()
+            .find(|c| c.client_ip == "192.168.1.10")
+            .unwrap();
+        assert_eq!(desk.client_name, "Desk");
+        assert_eq!(desk.top_domains.len(), 20);
+
+        let _ = std::fs::remove_dir_all(&rt_dir);
+    }
+
+    #[test]
+    fn test_bug007_sinkhole_ipv6_loopback_and_ntp_clock_rollback() {
+        assert!(is_sinkhole_ip(&std::net::IpAddr::V6(
+            std::net::Ipv6Addr::LOCALHOST
+        )));
+
+        let rt_dir = temp_rt_dir("bug007_clock_rollback");
+        let store = RouterStoreData::default();
+        // Simulate pre-NTP clock jump into the future when user cleared stats
+        clear_dns_block_stats_at_in(&rt_dir, 2_000_000_000).unwrap();
+        // Simulate clearing again after NTP stepped clock back to normal time
+        clear_dns_block_stats_at_in(&rt_dir, 1_700_000_000).unwrap();
+
+        let flight_json = json!({
+            "entries": [
+                {
+                    "id": 9001,
+                    "timestamp_ms": 1_700_000_005_i64 * 1000,
+                    "source": "192.168.1.55:50000",
+                    "host": "ads.example.org",
+                    "destination": "0.0.0.0:443",
+                    "outbound": "block",
+                    "error_detail": "blocked",
+                    "rule": "rule_set=[trs-ads_hagezi_pro] => route(block)"
+                }
+            ]
+        });
+        let added = ingest_core_telemetry_payloads_in(
+            &rt_dir,
+            &store,
+            &[],
+            None,
+            Some(&flight_json),
+            None,
+            1_700_000_010,
+        )
+        .unwrap();
+        assert_eq!(added, 1, "clock rollback must not latch future cutoff");
         let _ = std::fs::remove_dir_all(&rt_dir);
     }
 }

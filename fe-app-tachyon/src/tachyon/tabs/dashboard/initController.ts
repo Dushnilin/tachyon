@@ -535,7 +535,10 @@ function warmPrioritySectionLatencies(
         const lastProbedAt = probedPriorityMemberTags.get(code);
         if (cachedDelay !== undefined && cachedDelay > 0) return false;
         if (lastProbedAt !== undefined) {
-          if (cachedDelay !== -1 || now - lastProbedAt < PRIORITY_PROBED_FAILED_RETRY_MS) {
+          if (
+            cachedDelay !== -1 ||
+            now - lastProbedAt < PRIORITY_PROBED_FAILED_RETRY_MS
+          ) {
             return false;
           }
           customProxyLatencies.delete(code);
@@ -575,7 +578,11 @@ function warmPrioritySectionLatencies(
           healthUrl: group.healthUrl,
           existing: customProxyLatencies,
           probe: (tag, timeout, healthUrl) =>
-            TachyonShellMethods.getClashApiProxyLatency(tag, timeout, healthUrl),
+            TachyonShellMethods.getClashApiProxyLatency(
+              tag,
+              timeout,
+              healthUrl,
+            ),
         });
         if (measured.size > 0) {
           anyMeasured = true;
@@ -7965,14 +7972,18 @@ export async function initController(): Promise<void> {
 
   dashboardControllerInitialized = true;
 
-  onMount('dashboard-status').then(() => {
-    logger.debug('[DASHBOARD]', 'initController', 'onMount');
-    registerLifecycleListeners();
-    if (
-      store.get().tabService.current === 'dashboard' ||
-      isActiveLuciTab('dashboard')
-    ) {
-      onPageMount();
-    }
-  });
+  onMount('dashboard-status')
+    .then(() => {
+      logger.debug('[DASHBOARD]', 'initController', 'onMount');
+      registerLifecycleListeners();
+      if (
+        store.get().tabService.current === 'dashboard' ||
+        isActiveLuciTab('dashboard')
+      ) {
+        return onPageMount();
+      }
+    })
+    .catch((error) => {
+      logger.error('[DASHBOARD]', 'initController failed', error);
+    });
 }

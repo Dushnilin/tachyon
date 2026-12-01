@@ -250,7 +250,7 @@ export function humanizeRuntimeTag(
   }
 
   const ctx = options?.context || buildRuntimeTagDisplayContextFromUci();
-  const hit = ctx.exact.get(raw) || ctx.lower.get(lowerRaw);
+  const hit = ctx.exact?.get(raw) || ctx.lower?.get(lowerRaw);
   if (hit) {
     return hit;
   }
