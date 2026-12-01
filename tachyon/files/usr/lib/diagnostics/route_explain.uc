@@ -1957,6 +1957,8 @@ function explain_route(client_in, target_in, port_in, proto_in, options) {
     }
     let active_engine = "tachyon-core";
     let fakeip_enabled = common.is_fakeip_enabled(settings);
+    let proxy_mode = lc(trim(as_string(settings.proxy_mode || "")));
+    let proxy_inbound = (proxy_mode == "tun") ? "tun-in" : "tproxy-in";
 
     let client_info = classify_client(client_in, uci_cfg);
 
@@ -2341,8 +2343,8 @@ function explain_route(client_in, target_in, port_in, proto_in, options) {
             dns_mode = "fakeip";
             dns_resolver = core_dns_label + " FakeIP (127.0.0.42:53)";
             dns_details = eff_v6.ipv6_active
-                ? "Domain resolved by " + core_dns_label + " FakeIP resolver. Synthetic IPv4 allocated in " + fakeip4_range + " and synthetic IPv6 in " + fakeip6_range + " (IPv6 state: " + eff_v6.effective + ")."
-                : "Domain resolved by " + core_dns_label + " FakeIP resolver. Synthetic IPv4 allocated in " + fakeip4_range + "; AAAA queries receive NOERROR empty response (IPv6 state: " + eff_v6.effective + ").";
+                ? "Domain resolved by " + core_dns_label + " FakeIP resolver (inbound: " + proxy_inbound + "). Synthetic IPv4 allocated in " + fakeip4_range + " and synthetic IPv6 in " + fakeip6_range + " (IPv6 state: " + eff_v6.effective + ")."
+                : "Domain resolved by " + core_dns_label + " FakeIP resolver (inbound: " + proxy_inbound + "). Synthetic IPv4 allocated in " + fakeip4_range + "; AAAA queries receive NOERROR empty response (IPv6 state: " + eff_v6.effective + ").";
         } else {
             let core_dns_label = "tachyon-core";
             dns_mode = "tachyon_dns";
@@ -2476,7 +2478,7 @@ function explain_route(client_in, target_in, port_in, proto_in, options) {
         name: "engine_outbound",
         engine: active_engine,
         engaged: !(is_direct_route || action == "dns" || action == "hosts"),
-        inbound_tag: is_direct_route ? "none" : ((action == "dns" || action == "hosts") ? "dns-in" : "tproxy-in"),
+        inbound_tag: is_direct_route ? "none" : ((action == "dns" || action == "hosts") ? "dns-in" : proxy_inbound),
         group_tag: outbound_res.group_tag,
         group_type: outbound_res.group_type,
         selected_node: outbound_res.selected_node,

@@ -337,20 +337,22 @@ function last_completed_reload_hash() {
     return data == null ? "" : trim(as_string(data));
 }
 
-function save_completed_reload_hash() {
-    let hash = current_config_hash();
+function save_completed_reload_hash(hash_override) {
+    let hash = as_string(hash_override || "");
+    if (hash == "")
+        hash = current_config_hash();
     if (hash != "")
         write_file(RELOAD_HASH_FILE, hash + "\n");
 }
 
-function finish_reload_status(status, initial_fingerprint) {
+function finish_reload_status(status, initial_fingerprint, acted_hash) {
     status = int(status || 0);
     if (status == 0) {
         remove_file(SECTION_FAIL_RELOAD_PENDING_FILE);
         // Record the hash the reload acted on so a subsequent no-op reload can be
         // skipped before it forks anything. Only written on success: a failed or
         // aborted reload must not suppress the retry of the same config.
-        save_completed_reload_hash();
+        save_completed_reload_hash(acted_hash);
         mark_pending_reload_if_config_changed(initial_fingerprint, "config_changed_during_reload");
     }
     return status;
@@ -1669,8 +1671,22 @@ function dns_failover_apply(candidate_state_path) {
     return status;
 }
 
+function core_config_not_stale() {
+    let core_config_path = trim(as_string(config_get(CONFIG_NAME + ".settings.config_path", "/etc/tachyon-core/config.json")));
+    if (core_config_path == "")
+        core_config_path = "/etc/tachyon-core/config.json";
+    let core_st = fs.stat(core_config_path);
+    if (core_st == null)
+        return true;
+    let cfg_st = fs.stat(CONFIG_FILE);
+    if (cfg_st != null && int(core_st.mtime || 0) < int(cfg_st.mtime || 0))
+        return false;
+    return true;
+}
+
 function reload_unlocked(reason) {
     let status;
+    let acted_config_hash = current_config_hash();
     let force_runtime_reload = as_string(reason || "") == "on_config_change" ? 0 : 1;
     if (as_string(reason || "") != "section_fail_policy")
         remove_file(SECTION_FAIL_STATE_FILE);
@@ -1679,12 +1695,15 @@ function reload_unlocked(reason) {
 
     log_message("Reloading Tachyon", "info");
 
-    // Skip all work when config fingerprint is unchanged since the last reload.
+    // Skip all work when config fingerprint is unchanged since the last reload,
+    // unless a pending reload was queued or the rendered core config is missing/older.
     // Applies only to background on_config_change triggers; explicit user reloads
     // (tachyon reload, /etc/init.d/tachyon reload, force, ipv6_state_change) always execute.
     if (as_string(reason || "") == "on_config_change" &&
         as_string(getenv("TACHYON_RUNTIME_CACHE_INVALIDATED") || "0") != "1" &&
+        fs.stat(PENDING_RELOAD_FILE) == null &&
         current_config_hash() == last_completed_reload_hash() &&
+        core_config_not_stale() &&
         !module_success(SUBSCRIPTION_CACHE_UC, [ "runtime-cache-needs-rebuild", SECTION_CACHE_DIR ])) {
         if (module_success(STATE_UC, [ "tachyon-running", RT_TABLE_NAME, NFT_TABLE_NAME, NFT_FAKEIP_MARK ])) {
             log_message("Reload skipped: configuration is unchanged", "info");
@@ -1702,7 +1721,7 @@ function reload_unlocked(reason) {
 
     if (!module_success(STATE_UC, [ "tachyon-running", RT_TABLE_NAME, NFT_TABLE_NAME, NFT_FAKEIP_MARK ])) {
         log_message("Runtime state is incomplete; restarting Tachyon runtime", "info");
-        return finish_reload_status(restart_runtime_for_reload(), reload_config_fingerprint);
+        return finish_reload_status(restart_runtime_for_reload(), reload_config_fingerprint, acted_config_hash);
     }
 
     remove_file(RELOAD_STATE_SNAPSHOT_FILE);
@@ -1755,7 +1774,7 @@ function reload_unlocked(reason) {
     if (plan_result.status != 0) {
         if (plan_result.status == 2) {
             log_message("Reload state is unavailable; restarting Tachyon runtime", "info");
-            return finish_reload_status(restart_runtime_for_reload(), reload_config_fingerprint);
+            return finish_reload_status(restart_runtime_for_reload(), reload_config_fingerprint, acted_config_hash);
         }
         return abort_reload(plan_result.status, false);
     }
@@ -1775,7 +1794,7 @@ function reload_unlocked(reason) {
         ]);
         if (status == 0)
             log_message("Reload skipped: runtime-relevant configuration is unchanged", "info");
-        return finish_reload_status(status, reload_config_fingerprint);
+        return finish_reload_status(status, reload_config_fingerprint, acted_config_hash);
     }
 
     let actions = reload_actions_summary(plan);
@@ -1914,7 +1933,7 @@ function reload_unlocked(reason) {
         RULE_CONDITION_CACHE_DIR,
         "1",
         "1"
-    ]), reload_config_fingerprint);
+    ]), reload_config_fingerprint, acted_config_hash);
 }
 
 function reload(reason) {

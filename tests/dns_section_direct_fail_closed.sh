@@ -28,6 +28,7 @@ cat >"$WORK_DIR/fixture.json" <<'JSON'
       "action": "connection",
       "fail_policy": "block",
       "user_domains": [ "chatgpt.com" ],
+      "ip_cidr": [ "203.0.113.50/32" ],
       "outbound_jsons": [ "{\"type\":\"socks\",\"tag\":\"AI-out\",\"server\":\"198.51.100.20\",\"server_port\":1080}" ]
     },
     {
@@ -123,15 +124,26 @@ assert(ai_idx >= 0, "expected the AI section to route chatgpt.com through AI-out
 assert(catchall_idx >= 0, "expected the VPN catch-all rule");
 assert(direct_idx < catchall_idx, "the DNS direct rule must still outrank the catch-all section");
 
-let excludes_ai = false, excludes_keep = false, excludes_disabled = false;
+let excludes_ai = false, excludes_ai_ip = false, combined_and_bug = false, excludes_keep = false, excludes_disabled = false;
 for (let p in parts(direct)) {
     if (!p.invert)
         continue;
-    if (has(p.domain_suffix, "chatgpt.com")) excludes_ai = true;
+    if (has(p.domain_suffix, "chatgpt.com")) {
+        excludes_ai = true;
+        if (p.ip_cidr != null)
+            combined_and_bug = true;
+    }
+    if (has(p.ip_cidr, "203.0.113.50/32")) {
+        excludes_ai_ip = true;
+        if (p.domain != null || p.domain_suffix != null || p.rule_set != null)
+            combined_and_bug = true;
+    }
     if (has(p.domain_suffix, "keep.example")) excludes_keep = true;
     if (has(p.domain_suffix, "disabled.example")) excludes_disabled = true;
 }
 assert(excludes_ai, sprintf("DNS direct rule must exclude the Fail-Closed section domain chatgpt.com: %J", direct));
+assert(excludes_ai_ip, sprintf("DNS direct rule must exclude the Fail-Closed section ip 203.0.113.50/32 in a separate inverted subrule: %J", direct));
+assert(!combined_and_bug, sprintf("DNS direct rule must NOT merge domain* and ip_cidr into one AND-inverted subrule: %J", direct));
 assert(!excludes_keep, "a section without Fail-Closed keeps the existing DNS-direct precedence");
 assert(!excludes_disabled, "a disabled Fail-Closed section must not change the DNS direct rule");
 ' -- "$OUTPUT"

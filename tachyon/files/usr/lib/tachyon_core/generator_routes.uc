@@ -5352,15 +5352,104 @@ function reserve_section_outbound_tags(sections, taken) {
 // tunnel was down and its traffic had to be blocked. The direct rule now steps
 // aside for anything an enabled Fail-Closed section matches explicitly. It still
 // outranks catch-all sections (match_all, full tunnel), which is what it is for.
+function build_fail_closed_clause_exclusions(config, section_name, clauses) {
+    let subs = [];
+    for (let neg in array_or_empty(clauses)) {
+        if (type(neg) != "object")
+            continue;
+
+        let qualifiers = {};
+        let nsrc_raw = [];
+        for (let v in legacy_condition_values(neg, "source_ip_cidr")) push(nsrc_raw, v);
+        for (let m in list_option(neg, "source_macs")) push(nsrc_raw, m);
+        let nsrc = core_ip.normalize_to_cidrs(nsrc_raw);
+        if (length(nsrc) > 0)
+            qualifiers.source_ip_cidr = single_or_array(nsrc);
+        add_port_matchers(qualifiers, neg);
+        add_protocol_matchers(qualifiers, neg);
+        add_interface_address_matchers(qualifiers, neg);
+        let ntw = trim(option(neg, "time_window", ""));
+        if (ntw != "")
+            qualifiers.time_window = ntw;
+
+        let push_class_sub = function(populate_fn) {
+            let sub = { invert: true };
+            for (let k, v in qualifiers)
+                sub[k] = v;
+            populate_fn(sub);
+            if (length(keys(sub)) > 1)
+                push(subs, sub);
+        };
+
+        let ndom = domain_conditions(neg);
+        let has_dom = length(ndom.domain) > 0 || length(ndom.domain_suffix) > 0 ||
+            length(ndom.domain_keyword) > 0 || length(ndom.domain_regex) > 0;
+        if (has_dom) {
+            push_class_sub(function(sub) {
+                add_domain_array(sub, "domain", ndom.domain);
+                add_domain_array(sub, "domain_suffix", ndom.domain_suffix);
+                add_domain_array(sub, "domain_keyword", ndom.domain_keyword);
+                add_domain_array(sub, "domain_regex", ndom.domain_regex);
+            });
+        }
+
+        let nrs = [];
+        let neg_subnets_enabled = community_subnets_enabled(neg);
+        for (let comm in list_option(neg, "community_lists")) {
+            let comm_str = as_string(comm);
+            let ens = ensure_community_ruleset(config, section_name, comm_str);
+            if (ens && ens.tag && index(nrs, ens.tag) < 0)
+                push(nrs, ens.tag);
+            if (neg_subnets_enabled && ens && ens.kind == "domains" && rule_config.community_service_has_subnet_list(comm_str)) {
+                let sub_tag = ensure_community_subnet_ruleset(config, comm_str);
+                if (sub_tag != null && index(nrs, sub_tag) < 0)
+                    push(nrs, sub_tag);
+            }
+        }
+        for (let rset in list_option(neg, "rule_set")) {
+            let ens = ensure_custom_ruleset(config, as_string(rset), section_name);
+            if (ens && ens.tag && index(nrs, ens.tag) < 0)
+                push(nrs, ens.tag);
+        }
+        for (let rset_sub in list_option(neg, "rule_set_with_subnets")) {
+            let ref_str = as_string(rset_sub);
+            let ens = ensure_custom_ruleset(config, ref_str, section_name);
+            if (ens && ens.tag && index(nrs, ens.tag) < 0)
+                push(nrs, ens.tag);
+            if (ens && runtime_rulesets.is_community(ref_str) && ens.kind == "domains" && rule_config.community_service_has_subnet_list(ref_str)) {
+                let sub_tag = ensure_community_subnet_ruleset(config, ref_str);
+                if (sub_tag != null && index(nrs, sub_tag) < 0)
+                    push(nrs, sub_tag);
+            }
+        }
+        if (length(nrs) > 0) {
+            push_class_sub(function(sub) {
+                sub.rule_set = single_or_array(nrs);
+            });
+        }
+
+        let nip = core_ip.normalize_to_cidrs(legacy_condition_values(neg, "ip_cidr"));
+        if (length(nip) > 0) {
+            push_class_sub(function(sub) {
+                sub.ip_cidr = single_or_array(nip);
+            });
+        }
+
+        if (!has_dom && length(nrs) == 0 && length(nip) == 0 && length(keys(qualifiers)) > 0)
+            push_class_sub(function(_sub) {});
+    }
+    return subs;
+}
+
 function fail_closed_exclusion_subrules(config, sections) {
     let subs = [];
     for (let other in array_or_empty(sections)) {
         if (!section_enabled(other) || !section_is_fail_closed(other))
             continue;
-        let action = option(other, "action", "");
+        let action = lc(trim(option(other, "action", "")));
         if (action == "dns" || action == "block" || action == "bypass" || action == "hosts")
             continue;
-        for (let sub in build_inverted_subrules(config, other[".name"], connections.section_effective_clauses(other)))
+        for (let sub in build_fail_closed_clause_exclusions(config, other[".name"], connections.section_effective_clauses(other)))
             push(subs, sub);
     }
     return subs;
