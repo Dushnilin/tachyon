@@ -2169,10 +2169,11 @@ fn parse_vmess_uri(full_uri: &str, b64_part: &str, idx: usize) -> Option<ParsedP
     let decoded = decode_b64_flex(body)?;
     let v: Value = serde_json::from_slice(&decoded).ok()?;
     let host = v.get("add")?.as_str()?.to_string();
-    let port = v.get("port").and_then(|p| {
+    let port_u64 = v.get("port").and_then(|p| {
         p.as_u64()
             .or_else(|| p.as_str().and_then(|s| s.parse::<u64>().ok()))
-    })? as u16;
+    })?;
+    let port = u16::try_from(port_u64).ok().filter(|&p| p >= 1)?;
     let uuid = v.get("id")?.as_str()?.to_string();
     let ps = v.get("ps").and_then(Value::as_str).unwrap_or("");
     let tag = if !ps.trim().is_empty() {
@@ -5455,17 +5456,24 @@ fn parse_first_port_str(raw: &str) -> Option<u16> {
 fn split_host_port(hp: &str, default_port: u16) -> Option<(String, u16)> {
     if let Some(rest) = hp.strip_prefix('[') {
         let (ipv6, after) = rest.split_once(']')?;
-        let port = after
-            .strip_prefix(':')
-            .and_then(parse_first_port_str)
-            .unwrap_or(default_port);
+        if ipv6.is_empty() {
+            return None;
+        }
+        let port = if after.is_empty() {
+            default_port
+        } else {
+            let p = after.strip_prefix(':')?;
+            parse_first_port_str(p)?
+        };
         return Some((ipv6.to_string(), port));
     }
     if let Some((h, p)) = hp.rsplit_once(':')
         && !h.contains(':')
-        && let Some(port) = parse_first_port_str(p)
     {
-        return Some((h.to_string(), port));
+        if h.is_empty() {
+            return None;
+        }
+        return Some((h.to_string(), parse_first_port_str(p)?));
     }
     if hp.is_empty() {
         return None;
@@ -9935,7 +9943,10 @@ pub(crate) fn parse_clash_yaml_subscription_payload(decoded: &str) -> Option<Vec
             pending_parent = None;
             current_list_key = None;
             let mut fields: HashMap<String, Vec<String>> = HashMap::new();
-            let after_dash = strip_yaml_trailing_comment(trimmed.strip_prefix('-').unwrap_or(""));
+            let dash_rest = trimmed.strip_prefix('-').unwrap_or("");
+            let dash_ws = dash_rest.len() - dash_rest.trim_start().len();
+            let key_indent = indent + 1 + dash_ws;
+            let after_dash = strip_yaml_trailing_comment(dash_rest);
             if after_dash.starts_with('{') && after_dash.ends_with('}') {
                 let inner = &after_dash[1..after_dash.len() - 1];
                 for pair in split_yaml_top_level(inner, ',') {
@@ -9948,7 +9959,7 @@ pub(crate) fn parse_clash_yaml_subscription_payload(decoded: &str) -> Option<Vec
                 && let Some(list_k) = insert_clash_yaml_kv(&mut fields, "", &k, &v)
             {
                 current_list_key = Some(list_k.clone());
-                pending_parent = Some((indent + 2, list_k));
+                pending_parent = Some((key_indent, list_k));
             }
             current = Some(fields);
             continue;
@@ -16247,12 +16258,12 @@ fn compile_core_config_with_rt_dir(
             seen_non_loopback_primary = true;
         }
         let lower_dns = main_dns.trim().to_ascii_lowercase();
-        if lower_dns.starts_with("tdns://")
-            && let Some(tdns_obj) = parse_tdns_dns_server_entry(&tag, main_dns, primary_detour)
-        {
-            has_encrypted_primary = true;
-            dns_servers_vec.push(tdns_obj);
-            remote_group_members.push(tag);
+        if lower_dns.starts_with("tdns://") {
+            if let Some(tdns_obj) = parse_tdns_dns_server_entry(&tag, main_dns, primary_detour) {
+                has_encrypted_primary = true;
+                dns_servers_vec.push(tdns_obj);
+                remote_group_members.push(tag);
+            }
             continue;
         }
         let has_explicit_scheme = lower_dns.contains("://");
@@ -16272,9 +16283,16 @@ fn compile_core_config_with_rt_dir(
                 "server_port": extract_url_port(main_dns, 784),
                 "tls": build_tls_obj_for_host(main_host, main_is_ip, store.settings.dns_doq_ech)
             })
-        } else if lower_dns.starts_with("udp://") || lower_dns.starts_with("tcp://") {
+        } else if lower_dns.starts_with("udp://") {
             json!({
                 "type": "udp",
+                "tag": tag,
+                "server": main_host,
+                "server_port": extract_url_port(main_dns, 53)
+            })
+        } else if lower_dns.starts_with("tcp://") {
+            json!({
+                "type": "tcp",
                 "tag": tag,
                 "server": main_host,
                 "server_port": extract_url_port(main_dns, 53)
@@ -16379,26 +16397,37 @@ fn compile_core_config_with_rt_dir(
             let mut fb_idx = 0usize;
             for raw_fb in &fallback_candidates {
                 let enc_type = infer_dns_entry_type(raw_fb, "");
-                if !matches!(enc_type, "doh" | "dot" | "doq") {
+                if !matches!(enc_type, "doh" | "dot" | "doq" | "tdns") {
                     continue;
                 }
-                let fb_host_owned = extract_host_only(raw_fb);
-                let fb_host = if fb_host_owned.is_empty() {
-                    raw_fb.trim()
+                let fb_tag = format!("dns-fallback-{}", fb_idx + 1);
+                let fb_obj = if enc_type == "tdns" {
+                    let Some(obj) = parse_tdns_dns_server_entry(&fb_tag, raw_fb, None) else {
+                        continue;
+                    };
+                    if !ipv6_active && obj["server"].as_str().is_some_and(|h| h.contains(':')) {
+                        continue;
+                    }
+                    obj
                 } else {
-                    fb_host_owned.as_str()
+                    let fb_host_owned = extract_host_only(raw_fb);
+                    let fb_host = if fb_host_owned.is_empty() {
+                        raw_fb.trim()
+                    } else {
+                        fb_host_owned.as_str()
+                    };
+                    if fb_host.is_empty() || (!ipv6_active && fb_host.contains(':')) {
+                        continue;
+                    }
+                    let mut obj = build_dns_server_entry(&fb_tag, enc_type, raw_fb, None);
+                    if store.settings.dns_doq_ech
+                        && let Some(tls_obj) = obj.get_mut("tls").and_then(Value::as_object_mut)
+                    {
+                        tls_obj.insert("ech".into(), json!({ "enabled": true }));
+                    }
+                    obj
                 };
-                if fb_host.is_empty() || (!ipv6_active && fb_host.contains(':')) {
-                    continue;
-                }
                 fb_idx += 1;
-                let fb_tag = format!("dns-fallback-{fb_idx}");
-                let mut fb_obj = build_dns_server_entry(&fb_tag, enc_type, raw_fb, None);
-                if store.settings.dns_doq_ech
-                    && let Some(tls_obj) = fb_obj.get_mut("tls").and_then(Value::as_object_mut)
-                {
-                    tls_obj.insert("ech".into(), json!({ "enabled": true }));
-                }
                 let enc_key = format!(
                     "{}|{}|{}|{}|{}",
                     fb_obj["type"].as_str().unwrap_or(""),
@@ -18630,6 +18659,8 @@ fn infer_dns_entry_type<'a>(raw_server: &str, configured_type: &'a str) -> &'a s
         "doq"
     } else if lower.starts_with("udp://") {
         "udp"
+    } else if lower.starts_with("tcp://") {
+        "tcp"
     } else {
         let trimmed = configured_type.trim();
         if trimmed.is_empty() { "udp" } else { trimmed }
@@ -20444,7 +20475,12 @@ fn resolve_section_outbound(
     }
 
     if visited.contains(&sec.id) || visited.len() >= 8 {
-        return "direct".to_string();
+        return if crate::store::is_fail_closed_section(sec) {
+            "block"
+        } else {
+            "direct"
+        }
+        .to_string();
     }
     visited.push(sec.id.clone());
 
@@ -20836,6 +20872,12 @@ fn resolve_section_outbound(
                         tier.retain(|t| t != "direct");
                     }
                     priority_tiers.retain(|tier| !tier.is_empty());
+                    if final_candidates.is_empty() {
+                        final_candidates.push("block".to_string());
+                    }
+                    if pass_priority && priority_tiers.is_empty() {
+                        priority_tiers.push(vec!["block".to_string()]);
+                    }
                 }
                 let mut bal_clone = bal.clone();
                 if crate::store::is_fail_closed_section(sec)
@@ -20955,6 +20997,14 @@ fn resolve_section_outbound(
         return sel_tag;
     }
 
+    if candidate_tags.is_empty() {
+        return if crate::store::is_fail_closed_section(sec) {
+            "block"
+        } else {
+            "direct"
+        }
+        .to_string();
+    }
     if candidate_tags.len() == 1 {
         return candidate_tags[0].clone();
     }
@@ -24461,6 +24511,150 @@ fn format_schedule_time_window(days: &[String], start: &str, end: &str) -> Strin
         })
         .collect();
     format!("{} {}", short_days.join(","), range)
+}
+
+#[cfg(test)]
+mod bug005_config_gen_tests {
+    use super::*;
+
+    #[test]
+    fn test_bug005_fail_closed_cycle_and_empty_balancer_use_block() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.balancers = vec![BalancerConfig {
+            id: "bal_fc".to_string(),
+            enabled: true,
+            name: "FailClosedBal".to_string(),
+            balancer_type: "priority".to_string(),
+            outbound_group_levels: vec!["direct".to_string()],
+            ..Default::default()
+        }];
+        store.conditions.push(crate::store::TrafficCondition {
+            id: "c_cycle".to_string(),
+            enabled: true,
+            condition_type: "atomic".to_string(),
+            domains: vec!["cycle.example".to_string()],
+            ..Default::default()
+        });
+        store.sections = vec![
+            RoutingSection {
+                id: "sec_a".to_string(),
+                enabled: true,
+                label: "A".to_string(),
+                action: "connection".to_string(),
+                connection_type: "proxy".to_string(),
+                fail_policy: "block".to_string(),
+                condition_refs: vec!["c_cycle".to_string()],
+                section_refs: vec!["sec_b".to_string()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_b".to_string(),
+                enabled: true,
+                label: "B".to_string(),
+                action: "connection".to_string(),
+                connection_type: "proxy".to_string(),
+                fail_policy: "block".to_string(),
+                section_refs: vec!["sec_a".to_string()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_empty_bal".to_string(),
+                enabled: true,
+                label: "EmptyBal".to_string(),
+                action: "connection".to_string(),
+                connection_type: "proxy".to_string(),
+                fail_policy: "block".to_string(),
+                balancer_refs: vec!["bal_fc".to_string()],
+                ..Default::default()
+            },
+        ];
+        let cfg = compile_core_config(&store).expect("compile cyclic fail-closed config");
+        let rules = cfg["route"]["rules"].as_array().expect("route rules");
+        let cycle_rule = rules
+            .iter()
+            .find(|r| {
+                r.get("domain_suffix")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| a.iter().any(|x| x == "cycle.example"))
+            })
+            .expect("cycle rule emitted");
+        assert!(
+            cycle_rule.get("outbound").and_then(Value::as_str) == Some("block")
+                || cycle_rule.get("action").and_then(Value::as_str) == Some("reject"),
+            "fail-closed cycle must block/reject, got: {cycle_rule}"
+        );
+        if let Some(bal) = cfg["outbounds"]
+            .as_array()
+            .expect("outbounds")
+            .iter()
+            .find(|o| o.get("tag").and_then(Value::as_str) == Some("bal-sec_empty_bal-bal_fc"))
+        {
+            let members = bal["outbounds"].as_array().expect("balancer outbounds");
+            assert!(
+                !members.is_empty() && members.iter().all(|m| m != "direct"),
+                "fail-closed balancer must never emit empty or direct: {bal}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_bug005_dns_tcp_and_tdns_validation_and_fallback() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.dns_servers = vec![
+            "tcp://9.9.9.9:53".to_string(),
+            "tdns://bad-malformed".to_string(),
+            "tls://1.1.1.1".to_string(),
+        ];
+        store.settings.dns_fallback_servers = vec![
+            "tdns://0123456789abcdef:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@dns.example.com:8443/api/v2/telemetry/collect".to_string(),
+        ];
+        let cfg = compile_core_config(&store).expect("compile dns config");
+        let servers = cfg["dns"]["servers"].as_array().expect("dns servers");
+        assert!(
+            servers
+                .iter()
+                .any(|s| s["type"] == "tcp" && s["server"] == "9.9.9.9"),
+            "tcp:// primary DNS must use type tcp: {servers:?}"
+        );
+        assert!(
+            !servers.iter().any(|s| s["server"] == "bad-malformed"),
+            "malformed tdns:// must not fall through to plain DNS: {servers:?}"
+        );
+        assert!(
+            servers
+                .iter()
+                .any(|s| s["type"] == "tdns" && s["server"] == "dns.example.com"),
+            "valid tdns:// in dns_fallback_servers must be kept when primary is encrypted: {servers:?}"
+        );
+    }
+
+    #[test]
+    fn test_bug005_vmess_and_split_host_port_reject_invalid_ports() {
+        let bad_vmess = B64_STD.encode(
+            r#"{"v":"2","ps":"OverPort","add":"1.2.3.4","port":70000,"id":"11111111-1111-4111-8111-111111111111","aid":"0","net":"tcp"}"#,
+        );
+        assert!(
+            parse_proxy_uri(&format!("vmess://{bad_vmess}"), 0).is_none(),
+            "vmess port > 65535 must be rejected instead of truncated"
+        );
+        assert!(split_host_port("example.com:99999", 443).is_none());
+        assert!(split_host_port("[2001:db8::1]:99999", 443).is_none());
+        assert_eq!(
+            split_host_port("[2001:db8::1]", 8443),
+            Some(("2001:db8::1".to_string(), 8443))
+        );
+    }
+
+    #[test]
+    fn test_bug005_clash_yaml_extra_dash_spacing() {
+        let yaml = "proxies:\n  -   ws-opts:\n        path: /ws\n      name: ExtraSpaceSS\n      type: ss\n      server: 1.2.3.4\n      port: 8388\n      cipher: aes-256-gcm\n      password: secret\n";
+        let nodes = parse_clash_yaml_subscription_payload(yaml)
+            .expect("clash yaml with extra spaces after '-' must parse");
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].tag, "ExtraSpaceSS");
+        assert_eq!(nodes[0].server, "1.2.3.4");
+        assert_eq!(nodes[0].server_port, 8388);
+    }
 }
 
 #[cfg(test)]

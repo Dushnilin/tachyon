@@ -345,6 +345,7 @@ pub(crate) fn analyze_config_plan_with_compiled(
         .iter()
         .map(|g| g.id.as_str())
         .collect();
+    let sec_ids: HashSet<&str> = candidate.sections.iter().map(|s| s.id.as_str()).collect();
 
     for sec in &candidate.sections {
         for cref in &sec.condition_refs {
@@ -377,6 +378,27 @@ pub(crate) fn analyze_config_plan_with_compiled(
                 "Section '{}' references missing outbound_group '{}'",
                 sec.id, sec.outbound_group_ref
             ));
+        }
+        for gref in &sec.outbound_group_refs {
+            if !gref.trim().is_empty() && !grp_ids.contains(gref.as_str()) {
+                errors.push(format!(
+                    "Section '{}' references missing outbound_group '{}'",
+                    sec.id, gref
+                ));
+            }
+        }
+        for sref in &sec.section_refs {
+            if sref == &sec.id {
+                errors.push(format!(
+                    "Section '{}' cannot reference itself in section_refs",
+                    sec.id
+                ));
+            } else if !sec_ids.contains(sref.as_str()) {
+                errors.push(format!(
+                    "Section '{}' references missing section '{}'",
+                    sec.id, sref
+                ));
+            }
         }
         let raw_v6_sup = sec.ipv6_support.trim().to_ascii_lowercase();
         if !raw_v6_sup.is_empty() && raw_v6_sup != "auto" && !valid_bool_setting_text(&raw_v6_sup) {
@@ -851,6 +873,36 @@ pub async fn commit_transaction(
     candidate: RouterStoreData,
 ) -> anyhow::Result<ConfigPlanReport> {
     commit_transaction_boxed(state, Box::new(candidate), "save").await
+}
+
+#[cfg(test)]
+mod bug005_transaction_tests {
+    use super::*;
+
+    #[test]
+    fn test_bug005_transaction_validates_outbound_group_refs_and_section_refs() {
+        let candidate = RouterStoreData {
+            sections: vec![crate::store::RoutingSection {
+                id: "sec_1".into(),
+                enabled: true,
+                label: "Sec1".into(),
+                action: "connection".into(),
+                connection_type: "proxy".into(),
+                outbound_group_refs: vec!["missing_grp".into()],
+                section_refs: vec!["sec_1".into(), "missing_sec".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let report = analyze_config_plan(&candidate);
+        assert!(
+            !report.valid,
+            "missing outbound_group_refs and invalid section_refs must fail validation"
+        );
+        assert!(report.errors.iter().any(|e| e.contains("missing_grp")));
+        assert!(report.errors.iter().any(|e| e.contains("missing_sec")));
+        assert!(report.errors.iter().any(|e| e.contains("sec_1")));
+    }
 }
 
 #[cfg(test)]
