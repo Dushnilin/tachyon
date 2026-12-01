@@ -1074,8 +1074,8 @@ export const styles = `
 }
 
 .tachyon_proto-popover--mac {
-    min-width: 340px;
-    max-width: min(440px, 90vw);
+    min-width: min(340px, calc(100vw - 32px));
+    max-width: min(440px, calc(100vw - 24px));
     width: max-content;
 }
 
