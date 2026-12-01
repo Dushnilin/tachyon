@@ -2853,7 +2853,6 @@ export function renderStrategyFuzzerModal(
       'div',
       {
         role: 'dialog',
-        'aria-modal': 'true',
         'aria-label': _('Strategy Fuzzer & Auto-Tuner'),
         style:
           'max-width: 980px; width: 100%; background: var(--tachyon-bg-card, var(--background-color-high, #fff)); color: var(--tachyon-text-main, var(--text-color-high, inherit)); border-radius: 10px; padding: 18px 20px; border: 1px solid var(--tachyon-border-subtle, var(--border-color-medium, rgba(128,128,128,0.22))); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35); box-sizing: border-box; display: flex; flex-direction: column; gap: 12px;',
@@ -2877,6 +2876,7 @@ export function renderStrategyFuzzerModal(
         modalContainer,
       ],
     );
+    dialogCard.setAttribute('aria-modal', 'true');
 
     nestedOverlayEl = E(
       'div',

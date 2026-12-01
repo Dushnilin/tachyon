@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { parseValueList } from '../helpers/parseValueList';
+import { writeLocalStorageIfChanged } from '../helpers/storage';
 import { formatSubscriptionBytes } from '../helpers/prettyBytes';
 import { getProxyUrlTransport } from '../helpers/getProxyUrlTransport';
 import { formatOutboundType } from '../helpers/formatOutboundType';
@@ -276,13 +277,7 @@ function getStudioViewMode(type: StudioEntityType): StudioViewMode {
 }
 
 function setStudioViewMode(type: StudioEntityType, mode: StudioViewMode): void {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(`tachyon_studio_view_${type}_v1`, mode);
-    }
-  } catch {
-    // ignore
-  }
+  writeLocalStorageIfChanged(`tachyon_studio_view_${type}_v1`, mode);
   setRouterUiPrefs({ studio_views: { [type]: mode } });
 }
 

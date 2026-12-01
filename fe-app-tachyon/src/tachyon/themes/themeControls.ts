@@ -193,7 +193,8 @@ export function openCustomThemeModal(
           last.focus?.();
         } else if (
           !ev.shiftKey &&
-          (document.activeElement === last || !modal.contains(document.activeElement))
+          (document.activeElement === last ||
+            !modal.contains(document.activeElement))
         ) {
           ev.preventDefault();
           first.focus?.();
@@ -553,7 +554,10 @@ export function openCustomThemeModal(
           createEl('div', { class: 'tachyon-theme-meta-col' }, [
             createEl(
               'label',
-              { class: 'tachyon-theme-meta-lbl', for: 'tachyon-theme-name-input' },
+              {
+                class: 'tachyon-theme-meta-lbl',
+                for: 'tachyon-theme-name-input',
+              },
               [tr('Название темы', 'Theme name')],
             ),
             nameInput,
@@ -561,7 +565,10 @@ export function openCustomThemeModal(
           createEl('div', { class: 'tachyon-theme-meta-col' }, [
             createEl(
               'label',
-              { class: 'tachyon-theme-meta-lbl', for: 'tachyon-theme-base-select' },
+              {
+                class: 'tachyon-theme-meta-lbl',
+                for: 'tachyon-theme-base-select',
+              },
               [tr('Взять за основу', 'Base preset')],
             ),
             baseSelect,

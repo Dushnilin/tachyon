@@ -3110,7 +3110,16 @@ function createMenuTabsOrderWidget(option, section_id) {
 
       const val = uci.get(UCI_PACKAGE, section_id, optKey);
       if (val === undefined || val === null || val === '') {
-        visibility[t.id] = t.defaultVisible;
+        if (
+          (t.id === 'server' || t.id === 'profile' || t.id === 'schedule') &&
+          typeof main.isTabVisibleInUci === 'function'
+        ) {
+          visibility[t.id] = main.isTabVisibleInUci(t.id, function (opt) {
+            return uci.get(UCI_PACKAGE, section_id, opt);
+          });
+        } else {
+          visibility[t.id] = t.defaultVisible;
+        }
       } else {
         visibility[t.id] = val === '1' || val === true;
       }

@@ -630,16 +630,17 @@ export function openCommandPalette(deps?: CommandPaletteDeps): void {
         class: 'tachyon-cmdk-list',
         role: 'listbox',
       }),
-    createEl('div', { class: 'tachyon-cmdk-ftr' }, [
-      createEl('span', {}, [
-        tr(
-          'Стрелки — выбор · Enter — открыть · Esc — закрыть',
-          'Arrows navigate · Enter execute · Esc close',
-        ),
+      createEl('div', { class: 'tachyon-cmdk-ftr' }, [
+        createEl('span', {}, [
+          tr(
+            'Стрелки — выбор · Enter — открыть · Esc — закрыть',
+            'Arrows navigate · Enter execute · Esc close',
+          ),
+        ]),
+        createEl('span', {}, ['Tachyon Command Palette']),
       ]),
-      createEl('span', {}, ['Tachyon Command Palette']),
-    ]),
-  ]);
+    ],
+  );
 
   overlayEl = createEl(
     'div',
