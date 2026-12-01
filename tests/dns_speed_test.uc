@@ -40,6 +40,17 @@ check(result.samples[0].ms == 25 && !result.samples[1].ok, "only measured pass i
 let trace = fs.readfile(getenv("DNS_SPEED_FIXTURE_TRACE"));
 check(index(trace, "--insecure") < 0 && index(trace, "\"-k\"") < 0, "TLS validation remains enabled");
 check(index(trace, "--next") >= 0 && index(trace, "--max-time") >= 0, "same curl process reuses connections and bounds transfers");
+// A DoH hostname is resolved through Bootstrap, not the router's resolver, which
+// a Fail-Closed DoH block answers with nothing (curl exit 6 for every server).
+check(index(trace, "\"--resolve\"") >= 0 && index(trace, "\"dns.example:443:192.0.2.53\"") >= 0,
+    "DoH hostname is pinned to the address a Bootstrap server returned");
+let dig_trace = fs.readfile(getenv("DNS_SPEED_DIG_TRACE")) || "";
+check(index(dig_trace, "@203.0.113.9 dns.example A") >= 0 && index(dig_trace, "@198.51.100.1 dns.example A") >= 0,
+    "a dead Bootstrap server falls through to the next one");
+fs.unlink(getenv("DNS_SPEED_DIG_TRACE"));
+let ip_trace_result = speed.measure(speed.endpoint("1.1.1.1"), [ "example.com" ]);
+check(ip_trace_result.stats.success == 1 && fs.readfile(getenv("DNS_SPEED_DIG_TRACE")) == null,
+    "an IP-addressed DoH server keeps its own pin and needs no Bootstrap lookup");
 let started = speed.start(request);
 check(started.success && started.id, "asynchronous worker starts");
 for (let i = 0; i < 100; i++) {

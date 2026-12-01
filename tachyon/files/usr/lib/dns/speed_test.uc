@@ -6,8 +6,10 @@ let exec = require("core.exec");
 let url = require("core.url");
 let ip = require("core.ip");
 let dns = require("tachyon_core.dns");
+let uci_core = require("core.uci");
 let as_string = common.as_string;
 
+const CONFIG_NAME = getenv("TACHYON_CONFIG_NAME") || "tachyon";
 const LIB_DIR = getenv("TACHYON_LIB") || "/usr/lib/tachyon";
 const STATE_DIR = (getenv("TACHYON_UI_STATE_DIR") || "/var/run/tachyon") + "/dns-speed-test";
 const TIMEOUT_MS = 5000;
@@ -80,7 +82,8 @@ function endpoint(value, proto) {
     let server = dns.server_from_options("speed-test", "doh", value, "");
     let tls_host = server.tls.server_name || server.server;
     let authority = index(tls_host, ":") >= 0 ? "[" + tls_host + "]" : tls_host;
-    let result = { value, kind: "doh", address: "https://" + authority + ":" + server.server_port + server.path, resolve: null };
+    let result = { value, kind: "doh", address: "https://" + authority + ":" + server.server_port + server.path, resolve: null,
+        host: tls_host, port: int(server.server_port) };
     if (tls_host != server.server && ip.valid_ip(server.server))
         result.resolve = tls_host + ":" + server.server_port + ":" + server.server;
     // Match Tachyon's DoH path/default and TLS server name; do not log profile URLs.
@@ -339,11 +342,49 @@ function measure_dot_or_doq(server, domains) {
     return { server: server.value, samples, stats: summarize(samples) };
 }
 
+// The router's own resolver is not a neutral path to a DoH server's address:
+// with a Fail-Closed section and LAN DNS intercept, tachyon-core answers known
+// DoH/DoT hostnames with an empty response on purpose, so curl stopped at exit 6
+// and every DoH server read "Unavailable" while DNS itself worked. tachyon-core
+// reaches its DoH upstreams through the Bootstrap servers, so the test does too.
+function bootstrap_servers() {
+    let settings = uci_core.get_all(CONFIG_NAME, "settings") || {};
+    let result = [];
+    for (let value in common.list_option(settings, "bootstrap_dns_server")) {
+        let host = url.host(trim(as_string(value)));
+        if (ip.valid_ipv4(host) && index(result, host) < 0)
+            push(result, host);
+    }
+    return result;
+}
+
+function resolve_via_bootstrap(host) {
+    if (!has_dig())
+        return null;
+    let tried = 0;
+    for (let bootstrap in bootstrap_servers()) {
+        if (tried++ >= 3)
+            break;
+        let res = exec.run({ argv: [ "dig", "@" + bootstrap, host, "A", "+short", "+time=2", "+tries=1" ], timeout: 4 });
+        for (let line in split(as_string(res.output), "\n")) {
+            line = trim(line);
+            if (ip.valid_ipv4(line))
+                return line;
+        }
+    }
+    return null;
+}
+
 function measure(server, domains) {
     if (server.kind == "udp")
         return measure_udp(server, domains);
     if (server.kind == "dot" || server.kind == "doq")
         return measure_dot_or_doq(server, domains);
+    if (server.resolve == null && server.host != null && !ip.valid_ip(server.host)) {
+        let address = resolve_via_bootstrap(server.host);
+        if (address != null)
+            server.resolve = server.host + ":" + server.port + ":" + address;
+    }
     let count = length(domains);
     if (count > 0) {
         let probe_path = STATE_DIR + "/answer-probe";
