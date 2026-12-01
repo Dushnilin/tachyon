@@ -449,7 +449,10 @@ function loadGlobalPoolChoices() {
           }
           return true;
         };
-        if (serverMap.has(mapKey) && !isSameServerEntry(serverMap.get(mapKey))) {
+        if (
+          serverMap.has(mapKey) &&
+          !isSameServerEntry(serverMap.get(mapKey))
+        ) {
           let dupIdx = 2;
           while (dupIdx < 500) {
             const altKey = `${baseMapKey} (#${dupIdx})`;

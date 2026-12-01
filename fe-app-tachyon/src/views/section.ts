@@ -18385,12 +18385,16 @@ function loadSectionTableOptions(sectionRef) {
       }
 
       tasks.push(
-        Promise.resolve(option.load.call(option, sectionId)).then((value) => {
-          option.cfgvalue(
-            sectionId,
-            value !== undefined && value !== null ? value : option.default,
-          );
-        }),
+        Promise.resolve(option.load.call(option, sectionId))
+          .then((value) => {
+            option.cfgvalue(
+              sectionId,
+              value !== undefined && value !== null ? value : option.default,
+            );
+          })
+          // One failing field (an unavailable RPC, a missing file) must not
+          // reject map.render() and take the entire panel down with it.
+          .catch(() => null),
       );
     }
   }

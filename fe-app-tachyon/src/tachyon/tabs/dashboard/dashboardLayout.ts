@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { svgEl } from '../../../helpers';
+import { writeLocalStorageIfChanged } from '../../../helpers/storage';
 import { tr } from '../../helpers/i18n';
 import { getRouterUiPrefs, setRouterUiPrefs } from '../../helpers/uiPrefs';
 import {
@@ -995,19 +996,23 @@ export function saveDashboardLayoutConfig(
   options?: { syncUci?: boolean; sectionId?: string; silent?: boolean },
 ): DashboardLayoutConfig {
   const normalized = normalizeDashboardLayoutConfig(nextConfig);
+  // Drag/drop can end where it started and the settings panel re-saves the
+  // same filter on every click: writing the identical layout was still
+  // re-applied to the DOM and broadcast to every dashboard widget.
+  if (
+    cachedLayoutConfig &&
+    JSON.stringify(cachedLayoutConfig) === JSON.stringify(normalized)
+  ) {
+    return getDashboardLayoutConfig();
+  }
+
   cachedLayoutConfig = normalized;
   const payload = {
     ...normalized,
     schemaVersion: LAYOUT_SCHEMA_VERSION,
   };
 
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    }
-  } catch {
-    // ignore storage errors
-  }
+  writeLocalStorageIfChanged(STORAGE_KEY, JSON.stringify(payload));
 
   if (options?.syncUci !== false) {
     setRouterUiPrefs({ dashboard_layout: payload });

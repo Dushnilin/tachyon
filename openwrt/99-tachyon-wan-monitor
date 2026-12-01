@@ -1,25 +1,52 @@
 #!/bin/sh
 # Hotplug handler for WAN / WAN6 interface events (Pure-Rust tachyon daemon)
+#
+# A reload is only needed when the uplink identity changed: another default
+# route, another WAN address, another interface taking over. DHCP renews, RA
+# updates and link flaps that leave that state untouched are ignored.
 
 [ -n "${ACTION:-}" ] && [ -n "${INTERFACE:-}" ] || exit 0
 case "$ACTION" in
-    ifup|ifupdate) ;;
+    ifup|ifupdate|ifdown) ;;
     *) exit 0 ;;
 esac
 
+# WAN family plus lan: a LAN address change alters the bypass set, but the
+# fingerprint below still drops flaps that keep the same addresses.
 case "$INTERFACE" in
-    wan*|wwan*|secondwan*|tethering*|lte*|modem*|pppoe*|usb*|*_6|6in4*|6to4*|he*|dslite*|v6*|ipv6*)
+    wan*|wwan*|secondwan*|tethering*|lte*|modem*|pppoe*|usb*|*_6|6in4*|6to4*|he*|dslite*|v6*|ipv6*|lan*)
         ;;
     *)
         exit 0
         ;;
 esac
 
-[ -e /var/run/tachyon/manual_stop ] || [ -e /tmp/tachyon-rs/manual_stop ] && exit 0
+if [ -e /var/run/tachyon/manual_stop ] || [ -e /tmp/tachyon-rs/manual_stop ]; then
+    exit 0
+fi
 pidof tachyon >/dev/null 2>&1 || exit 0
 
 mkdir -p /var/run/tachyon 2>/dev/null || true
 _lock="/var/run/tachyon/hotplug-reload.lock"
+_state="/var/run/tachyon/hotplug-reload.state"
+
+# Default routes plus global addresses of every non-tunnel interface. Tachyon's
+# own tunnel addresses are excluded, otherwise a reload would always look like
+# a new state and reload itself in a loop.
+_uplink_fingerprint() {
+    command -v ip >/dev/null 2>&1 || return 0
+    {
+        ip -4 route show default 2>/dev/null
+        ip -6 route show default 2>/dev/null
+        ip -4 -o addr show scope global 2>/dev/null | awk '$2 !~ /^(tun|utun|tap|wg|awg|tailscale|tachyon)/ { print $2, $4 }'
+        ip -6 -o addr show scope global 2>/dev/null | awk '$2 !~ /^(tun|utun|tap|wg|awg|tailscale|tachyon)/ { print $2, $4 }'
+    } | md5sum 2>/dev/null | cut -d' ' -f1
+}
+
+_fp="$(_uplink_fingerprint)"
+if [ -n "$_fp" ] && [ "$_fp" = "$(cat "$_state" 2>/dev/null || true)" ]; then
+    exit 0
+fi
 
 if ! mkdir "$_lock" 2>/dev/null; then
     _now="$(date +%s 2>/dev/null || echo 0)"
@@ -37,10 +64,32 @@ date +%s >"$_lock/ts" 2>/dev/null || true
 _reason="hotplug_${INTERFACE}_${ACTION}"
 
 (
+    # Settle first: a down/up pair inside this window collapses into one reload.
     sleep 2
-    if [ ! -e /var/run/tachyon/manual_stop ] && pidof tachyon >/dev/null 2>&1; then
-        /etc/init.d/tachyon reload "$_reason" >/dev/null 2>&1 || true
-    fi
+    _pass=0
+    while [ "$_pass" -lt 3 ]; do
+        _cur="$(_uplink_fingerprint)"
+        if [ -n "$_cur" ] && [ "$_cur" = "$(cat "$_state" 2>/dev/null || true)" ]; then
+            break
+        fi
+        if [ ! -e /var/run/tachyon/manual_stop ] && [ ! -e /tmp/tachyon-rs/manual_stop ] && pidof tachyon >/dev/null 2>&1; then
+            # Only a successful reload marks this uplink as applied; otherwise the
+            # next event retries instead of being skipped.
+            if ! /etc/init.d/tachyon reload "$_reason" >/dev/null 2>&1; then
+                break
+            fi
+            if [ -z "$_cur" ]; then
+                break
+            fi
+            _post="$(_uplink_fingerprint)"
+            [ -n "$_post" ] && printf '%s\n' "$_post" >"$_state" 2>/dev/null
+            [ "$_post" = "$_cur" ] && break
+            _pass=$((_pass + 1))
+            sleep 1
+            continue
+        fi
+        break
+    done
     rm -rf "$_lock" 2>/dev/null || true
 ) >/dev/null 2>&1 &
 

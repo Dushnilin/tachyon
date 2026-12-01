@@ -23,6 +23,28 @@ const COMPONENT_ACTION_STATE_DIR = '/var/run/tachyon/component-actions';
 // discarded healthy responses and left the UI showing its initial stopped state.
 const GET_UI_STATE_RPC_TIMEOUT_MS = 15000;
 
+// Read-only Clash snapshots are requested by dashboard, monitoring and the
+// inbounds tab from separate timers. Without coalescing, a tab switch or a
+// poll boundary that lands on two callers at once runs the same router command
+// twice and parses two multi-hundred-KB payloads. Dedupe is in-flight only, so
+// the next poll still gets fresh data.
+const inflightReads = new Map<string, Promise<unknown>>();
+
+function dedupeRead<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const pending = inflightReads.get(key) as Promise<T> | undefined;
+  if (pending) return pending;
+
+  const task = Promise.resolve().then(run);
+  inflightReads.set(key, task);
+  const clear = () => {
+    if (inflightReads.get(key) === task) {
+      inflightReads.delete(key);
+    }
+  };
+  task.then(clear, clear);
+  return task;
+}
+
 function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
@@ -265,6 +287,87 @@ async function readFirstUiStateFile(filename: string): Promise<string> {
   return '';
 }
 
+const LOG_TAIL_CHARS = 96 * 1024;
+const CORE_LOG_PATHS = [
+  '/tmp/tachyon-core/tachyon-core.log',
+  '/tmp/tachyon-core/tachyon-core.log.prev',
+];
+const PANEL_LOG_PATHS = [
+  '/var/run/tachyon/daemon.log',
+  '/tmp/tachyon-rs/daemon.log',
+];
+
+async function readLogFilesTail(paths: string[]): Promise<string> {
+  if (typeof fs === 'undefined' || typeof fs.read !== 'function') {
+    return '';
+  }
+
+  const parts: string[] = [];
+  for (const path of paths) {
+    try {
+      const raw = await fs.read(path);
+      if (typeof raw === 'string' && raw.trim()) {
+        parts.push(`--- ${path} ---\n${raw.slice(-LOG_TAIL_CHARS).trimEnd()}`);
+      }
+    } catch (_error) {
+      // Log rotation removed this file; keep trying the rest.
+    }
+  }
+
+  return parts.join('\n\n');
+}
+
+// Logs are files, not live core RPC: when the panel method fails (core
+// stopped, method missing on an older binary, rpcd exec denied) read the
+// on-disk files directly so the diagnostics tab can always show something.
+async function readLogsFallback(coreOnly: boolean): Promise<string> {
+  const parts = [
+    await readLogFilesTail(
+      coreOnly ? CORE_LOG_PATHS : [...CORE_LOG_PATHS, ...PANEL_LOG_PATHS],
+    ),
+  ];
+
+  if (!coreOnly) {
+    for (const command of ['/sbin/logread', '/usr/sbin/logread']) {
+      const response = await executeShellCommand({
+        command,
+        args: ['-e', 'tachyon', '-l', '500'],
+        timeout: 5000,
+      });
+      if ((response.code ?? 1) === 0 && response.stdout.trim()) {
+        parts.push(
+          `--- ${command} -e tachyon ---\n${response.stdout.trimEnd()}`,
+        );
+        break;
+      }
+    }
+  }
+
+  return parts.filter(Boolean).join('\n\n');
+}
+
+async function checkLogsWithFileFallback(coreOnly: boolean) {
+  const method = coreOnly
+    ? Tachyon.AvailableMethods.CHECK_TACHYON_CORE_LOGS
+    : Tachyon.AvailableMethods.CHECK_LOGS;
+  const response = await callBaseMethod<unknown>(method);
+
+  if (
+    response.success &&
+    typeof response.data === 'string' &&
+    response.data.trim()
+  ) {
+    return response;
+  }
+
+  const fallback = await readLogsFallback(coreOnly);
+  if (fallback) {
+    return { success: true as const, data: fallback };
+  }
+
+  return response;
+}
+
 export const TachyonShellMethods = {
   checkDNSAvailable: async () =>
     callBaseMethod<Tachyon.DnsCheckResult>(
@@ -363,53 +466,57 @@ export const TachyonShellMethods = {
       [],
       { allowNonZeroWithStdout: true },
     ),
-  getClashApiProxies: async () => {
-    const res = await callBaseMethod<ClashAPI.Proxies>(
-      Tachyon.AvailableMethods.CLASH_API,
-      [Tachyon.AvailableClashAPIMethods.GET_PROXIES],
-    );
-    if (res.success && res.data?.proxies) {
+  getClashApiProxies: () =>
+    dedupeRead('clash-proxies', async () => {
+      const res = await callBaseMethod<ClashAPI.Proxies>(
+        Tachyon.AvailableMethods.CLASH_API,
+        [Tachyon.AvailableClashAPIMethods.GET_PROXIES],
+      );
+      if (res.success && res.data?.proxies) {
+        return res;
+      }
+      const raw = await readFirstUiStateFile('clash-proxies.json');
+      const parsed = parseJsonObjectOutput<ClashAPI.Proxies>(raw);
+      if (
+        parsed?.proxies &&
+        typeof parsed.proxies === 'object' &&
+        !Array.isArray(parsed.proxies)
+      ) {
+        return {
+          success: true as const,
+          data: { ...parsed, tachyon_cached: true },
+        };
+      }
       return res;
-    }
-    const raw = await readFirstUiStateFile('clash-proxies.json');
-    const parsed = parseJsonObjectOutput<ClashAPI.Proxies>(raw);
-    if (
-      parsed?.proxies &&
-      typeof parsed.proxies === 'object' &&
-      !Array.isArray(parsed.proxies)
-    ) {
-      return {
-        success: true as const,
-        data: { ...parsed, tachyon_cached: true },
-      };
-    }
-    return res;
-  },
-  getClashApiConnections: async () => {
-    const res = await callBaseMethod<unknown>(
-      Tachyon.AvailableMethods.CLASH_API,
-      [Tachyon.AvailableClashAPIMethods.GET_CONNECTIONS],
-    );
-    if (
-      res.success &&
-      res.data &&
-      typeof res.data === 'object' &&
-      Array.isArray((res.data as { connections?: unknown }).connections)
-    ) {
+    }),
+  getClashApiConnections: () =>
+    dedupeRead('clash-connections', async () => {
+      const res = await callBaseMethod<unknown>(
+        Tachyon.AvailableMethods.CLASH_API,
+        [Tachyon.AvailableClashAPIMethods.GET_CONNECTIONS],
+      );
+      if (
+        res.success &&
+        res.data &&
+        typeof res.data === 'object' &&
+        Array.isArray((res.data as { connections?: unknown }).connections)
+      ) {
+        return res;
+      }
+      const raw = await readFirstUiStateFile('clash-connections.json');
+      const parsed = parseJsonObjectOutput<{ connections?: unknown[] }>(raw);
+      if (parsed && Array.isArray(parsed.connections)) {
+        return { success: true as const, data: parsed };
+      }
       return res;
-    }
-    const raw = await readFirstUiStateFile('clash-connections.json');
-    const parsed = parseJsonObjectOutput<{ connections?: unknown[] }>(raw);
-    if (parsed && Array.isArray(parsed.connections)) {
-      return { success: true as const, data: parsed };
-    }
-    return res;
-  },
-  getConntrackConnections: async () =>
-    callBaseMethod<unknown>(Tachyon.AvailableMethods.CLASH_API, [
-      Tachyon.AvailableClashAPIMethods.GET_CONNECTIONS,
-      'conntrack',
-    ]),
+    }),
+  getConntrackConnections: () =>
+    dedupeRead('clash-connections-conntrack', () =>
+      callBaseMethod<unknown>(Tachyon.AvailableMethods.CLASH_API, [
+        Tachyon.AvailableClashAPIMethods.GET_CONNECTIONS,
+        'conntrack',
+      ]),
+    ),
   getClashApiProxyLatency: async (
     tag: string,
     timeout = '8000',
@@ -571,10 +678,8 @@ export const TachyonShellMethods = {
     callBaseMethod<unknown>(Tachyon.AvailableMethods.SHOW_TACHYON_CORE_CONFIG, [
       masked ? 'masked' : 'raw',
     ]),
-  checkLogs: async () =>
-    callBaseMethod<unknown>(Tachyon.AvailableMethods.CHECK_LOGS),
-  checkTachyonCoreLogs: async () =>
-    callBaseMethod<unknown>(Tachyon.AvailableMethods.CHECK_TACHYON_CORE_LOGS),
+  checkLogs: async () => checkLogsWithFileFallback(false),
+  checkTachyonCoreLogs: async () => checkLogsWithFileFallback(true),
   getSystemInfo: async () =>
     callBaseMethod<Tachyon.GetSystemInfo>(
       Tachyon.AvailableMethods.GET_SYSTEM_INFO,

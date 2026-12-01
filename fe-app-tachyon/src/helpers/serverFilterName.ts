@@ -371,8 +371,7 @@ export function stripDynamicServerTelemetry(value: unknown): string {
   return result || raw;
 }
 
-const LEADING_SOURCE_PREFIX_RE =
-  /^\[(?:sub:\d+|[A-Za-z0-9_.-]{1,24})\]\s+/;
+const LEADING_SOURCE_PREFIX_RE = /^\[(?:sub:\d+|[A-Za-z0-9_.-]{1,24})\]\s+/;
 
 function stripTrailingUiBadges(raw: string): string {
   let s = String(raw || '').trim();
@@ -390,7 +389,10 @@ function stripTrailingUiBadges(raw: string): string {
 }
 
 function stripLeadingSourcePrefix(raw: string): string {
-  return String(raw || '').trim().replace(LEADING_SOURCE_PREFIX_RE, '').trim();
+  return String(raw || '')
+    .trim()
+    .replace(LEADING_SOURCE_PREFIX_RE, '')
+    .trim();
 }
 
 export function serverFilterNameMatches(

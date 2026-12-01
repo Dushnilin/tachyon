@@ -73,5 +73,12 @@ fi
 PATH="${TACHYON_ROOT}/sbin:${TACHYON_ROOT}/bin:/opt/sbin:/opt/bin:${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
 export PATH TACHYON_ROOT
 
+# fs.d fires more than once per detach (umount, remove, repeated events).
+# status exits 3 only for "stopped"; running or any error still performs the stop.
+TACHYON_ROOT="$TACHYON_ROOT" "$INIT_SCRIPT" status >/dev/null 2>&1
+if [ "$?" -eq 3 ]; then
+    exit 0
+fi
+
 TACHYON_CLEAN_SHUTDOWN=1 "$INIT_SCRIPT" stop >/dev/null 2>&1 || true
 exit 0
