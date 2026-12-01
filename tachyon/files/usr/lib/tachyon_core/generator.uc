@@ -2542,7 +2542,7 @@ function generate_config_once(output_path, service_address, mwan3_active, suppor
             let snap = snapshot_config_counts(config);
             if (bool_option(section, "disable_fakeip", false))
                 add_route_for_section(config, section, "pre_fakeip");
-            add_dns_direct_route_for_section(config, section);
+            add_dns_direct_route_for_section(config, section, sections);
             record_owner_delta(config, owners, section[".name"], snap);
         }
         if (i == last_block_idx)
