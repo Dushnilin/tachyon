@@ -22,7 +22,12 @@ export {
   validateIP,
   validateIPWithZone,
 } from './validators/validateIp';
-export { validateDomain } from './validators/validateDomain';
+export {
+  normalizeDomainRuleText,
+  toAsciiDomain,
+  validateDomain,
+} from './validators/validateDomain';
+export { validateCoreRegex } from './validators/validateRegex';
 export { validateDNS } from './validators/validateDns';
 export { validateUrl } from './validators/validateUrl';
 export { validatePath } from './validators/validatePath';

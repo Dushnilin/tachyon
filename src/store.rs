@@ -1121,6 +1121,8 @@ pub struct GlobalSettings {
     #[serde(default)]
     pub enable_badwan_interface_monitoring: bool,
     #[serde(default)]
+    pub show_router_connections: bool,
+    #[serde(default)]
     pub badwan_monitored_interfaces: Vec<String>,
     #[serde(default = "default_threshold_5")]
     pub badwan_reload_delay: u32,
@@ -1532,6 +1534,7 @@ impl Default for GlobalSettings {
             excluded_ips: Vec::new(),
             output_network_interface: String::new(),
             enable_badwan_interface_monitoring: false,
+            show_router_connections: false,
             badwan_monitored_interfaces: Vec::new(),
             badwan_reload_delay: 5,
             ipv6_mode: "auto".to_string(),
@@ -5315,6 +5318,9 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("enable_output_network_interface") {
                         self.settings.enable_output_network_interface = parse_bool(v);
                     }
+                    if let Some(v) = b.opt("show_router_connections") {
+                        self.settings.show_router_connections = parse_bool(v);
+                    }
                     if let Some(v) = b.opt("output_network_interface") {
                         self.settings.output_network_interface = v.to_string();
                     }
@@ -6010,6 +6016,15 @@ impl RouterStoreData {
                             comm_lists.push(c);
                         }
                     }
+                    // The UCI mirror uses `source_ip_cidr`. A stale `client_ips` key
+                    // left by older builds must not resurrect removed addresses.
+                    let client_ip_tokens = if b.lists.contains_key("source_ip_cidr")
+                        || b.options.contains_key("source_ip_cidr")
+                    {
+                        b.clean_tokens(&["source_ip_cidr"])
+                    } else {
+                        b.clean_tokens(&["client_ips", "source_ip_cidr"])
+                    };
                     self.conditions.push(TrafficCondition {
                         id: b.name.clone(),
                         enabled: b.opt("enabled").is_none_or(parse_bool),
@@ -6054,10 +6069,10 @@ impl RouterStoreData {
                         geoip_codes: b.clean_tokens(&["geoip_country", "geoip_codes"]),
                         geoip_mode: b.opt("geoip_mode").unwrap_or("include").to_string(),
                         geosite_codes: b.clean_tokens(&["geosite_codes"]),
-                        client_ips: b
-                            .clean_tokens(&["client_ips", "source_ip_cidr"])
-                            .into_iter()
+                        client_ips: client_ip_tokens
+                            .iter()
                             .filter(|t| !is_mac_address(t))
+                            .cloned()
                             .collect(),
                         exclude_client_ips: b.clean_tokens(&["excluded_ips"]),
                         ports: b.list("ports"),
@@ -6078,8 +6093,8 @@ impl RouterStoreData {
                                 .filter(|t| is_mac_address(t))
                                 .map(|t| t.to_ascii_lowercase())
                                 .collect();
-                            for t in b.clean_tokens(&["client_ips", "source_ip_cidr"]) {
-                                if is_mac_address(&t) {
+                            for t in &client_ip_tokens {
+                                if is_mac_address(t) {
                                     let m = t.to_ascii_lowercase();
                                     if !macs.contains(&m) {
                                         macs.push(m);
@@ -8824,6 +8839,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                     ("remote_domain_lists", "rule_set"),
                     ("remote_subnet_lists", "domain_ip_lists"),
                     ("geoip_codes", "geoip_country"),
+                    ("client_ips", "source_ip_cidr"),
                     ("exclude_client_ips", "excluded_ips"),
                     ("exclude_domains", "excluded_domains"),
                 ],
@@ -14685,6 +14701,94 @@ config outbound_source 'awg31_src'
             .find(|s| s.id == "sec_default")
             .unwrap();
         assert_eq!(sec.section_filter_mode, "disabled");
+    }
+
+    #[test]
+    fn test_condition_client_ips_removal_survives_uci_roundtrip() {
+        let mut store = RouterStoreData::default();
+        let initial = serde_json::json!({
+            "cond_lan": {
+                ".type": "condition",
+                ".name": "cond_lan",
+                ".index": 0,
+                "name": "LAN clients",
+                "condition_type": "atomic",
+                "source_ip_cidr": ["192.168.10.240", "192.168.10.122"]
+            }
+        });
+        store.import_from_json_sections(initial.as_object().unwrap());
+        let cond = |s: &RouterStoreData| {
+            s.conditions
+                .iter()
+                .find(|c| c.id == "cond_lan")
+                .expect("cond_lan")
+                .client_ips
+                .clone()
+        };
+        assert_eq!(
+            cond(&store),
+            vec!["192.168.10.240".to_string(), "192.168.10.122".to_string()]
+        );
+
+        let exported = sync_store_to_json_sections(&store, Some(&initial));
+        assert_eq!(
+            exported["cond_lan"]["source_ip_cidr"],
+            serde_json::json!(["192.168.10.240", "192.168.10.122"])
+        );
+        assert!(
+            exported["cond_lan"].get("client_ips").is_none(),
+            "UCI mirror must not emit the store-only client_ips key"
+        );
+
+        // The UI rewrites the whole list, removing one address. An older build
+        // may have left `client_ips` in the mirror; it must not win.
+        let mut edited = exported.clone();
+        edited["cond_lan"]["source_ip_cidr"] = serde_json::json!(["192.168.10.122"]);
+        edited["cond_lan"]["client_ips"] = serde_json::json!(["192.168.10.240", "192.168.10.122"]);
+        store.import_from_json_sections(edited.as_object().unwrap());
+        assert_eq!(cond(&store), vec!["192.168.10.122".to_string()]);
+
+        let reexported = sync_store_to_json_sections(&store, Some(&edited));
+        assert_eq!(
+            reexported["cond_lan"]["source_ip_cidr"],
+            serde_json::json!(["192.168.10.122"])
+        );
+        assert!(reexported["cond_lan"].get("client_ips").is_none());
+
+        // Clearing the list must stay cleared even with a stale `client_ips` key.
+        let mut cleared = edited.clone();
+        cleared["cond_lan"]["source_ip_cidr"] = serde_json::json!([]);
+        store.import_from_json_sections(cleared.as_object().unwrap());
+        assert!(cond(&store).is_empty());
+    }
+
+    #[test]
+    fn test_show_router_connections_defaults_off_and_roundtrips_uci() {
+        let store = RouterStoreData::default();
+        assert!(!store.settings.show_router_connections);
+
+        let mut legacy = serde_json::to_value(&store).unwrap();
+        legacy["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("show_router_connections");
+        let restored: RouterStoreData = serde_json::from_value(legacy).unwrap();
+        assert!(!restored.settings.show_router_connections);
+
+        let exported = sync_store_to_json_sections(&store, None);
+        assert_eq!(
+            exported["settings"]["show_router_connections"], "0",
+            "default must stay disabled so existing behaviour is unchanged"
+        );
+
+        let mut enabled = store;
+        enabled.settings.show_router_connections = true;
+        let exported = sync_store_to_json_sections(&enabled, None);
+        assert_eq!(exported["settings"]["show_router_connections"], "1");
+
+        let mut imported = RouterStoreData::default();
+        imported.import_from_json_sections(exported.as_object().unwrap());
+        assert!(imported.settings.show_router_connections);
     }
 
     #[test]

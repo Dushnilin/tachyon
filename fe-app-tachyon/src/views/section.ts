@@ -9439,10 +9439,16 @@ function analyzeDomainConditionText(value, allowDomainPrefix = false) {
         };
       }
 
-      const validation = validateRegex(null, body);
-      return validation === true
+      const validation =
+        typeof main.validateCoreRegex === 'function'
+          ? main.validateCoreRegex(body)
+          : {
+              valid: validateRegex(null, body) === true,
+              message: _('Invalid regular expression'),
+            };
+      return validation.valid
         ? { valid: true, message: _('Valid') }
-        : { valid: false, message: validation };
+        : { valid: false, message: validation.message };
     },
     _('At least one valid domain must be specified.'),
     {
@@ -9453,6 +9459,12 @@ function analyzeDomainConditionText(value, allowDomainPrefix = false) {
 
 function analyzeDomainSuffixText(value) {
   return analyzeDomainConditionText(value, false);
+}
+
+function normalizeDomainText(value) {
+  return typeof main.normalizeDomainRuleText === 'function'
+    ? main.normalizeDomainRuleText(value)
+    : value;
 }
 
 function analyzeExcludedDomainsText(value) {
@@ -9940,7 +9952,11 @@ function addTextConditionField(section, config) {
   };
 
   o.write = function (section_id, value) {
-    const normalized = value ? `${value}`.trim() : '';
+    const input = value ? `${value}`.trim() : '';
+    const normalized =
+      typeof config.textNormalize === 'function'
+        ? config.textNormalize(input)
+        : input;
 
     if (normalized.length) {
       if (
@@ -17510,6 +17526,7 @@ function createSectionContent(section) {
       'The rule applies to the domain and all its subdomains. Use full:, keyword:, or regex: prefixes for exact match, keyword match, or regular expression.',
     ),
     textAnalyze: analyzeDomainSuffixText,
+    textNormalize: normalizeDomainText,
     loadText: loadCombinedDomainText,
     afterWrite: function (section_id) {
       [
@@ -17540,6 +17557,7 @@ function createSectionContent(section) {
       'Domains automatically detected by Smart Detect for this proxy section or added via Telegram bot. You can manually edit or remove them here.',
     ),
     textAnalyze: analyzeDomainSuffixText,
+    textNormalize: normalizeDomainText,
   });
   [
     'connection',
@@ -18069,6 +18087,7 @@ function createSectionContent(section) {
       'Domains excluded from this section even if matched by its domain lists or rules (useful e.g. with Block lists). Use full: for exact host, domain: or bare domain for suffix, keyword: for substring, regex: for regular expression.',
     ),
     textAnalyze: analyzeExcludedDomainsText,
+    textNormalize: normalizeDomainText,
   });
   dependsOnRoutingAction(excludedDomainsOption);
 
@@ -19361,6 +19380,12 @@ async function performTraceRules(query, rulesetSnapshots) {
   if (type === 'ip' && query.indexOf('/') !== -1) {
     queryForMatching = query.split('/')[0];
   } else if (type === 'domain') {
+    if (
+      typeof main !== 'undefined' &&
+      typeof main.toAsciiDomain === 'function'
+    ) {
+      queryForMatching = main.toAsciiDomain(queryForMatching);
+    }
     queryForMatching = queryForMatching.toLowerCase();
   }
 
