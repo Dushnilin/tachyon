@@ -813,6 +813,7 @@ export namespace Tachyon {
     show_tab_diagnostic?: '0' | '1';
     show_tab_updates?: '0' | '1';
     show_tab_telegram?: '0' | '1';
+    show_router_connections?: '0' | '1';
     ai_graceful_degradation_enabled?: '0' | '1';
     ai_persistent_smart_detect?: '0' | '1';
     ai_adaptive_intervals_enabled?: '0' | '1';
