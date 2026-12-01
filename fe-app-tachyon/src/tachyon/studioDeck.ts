@@ -318,9 +318,23 @@ function sanitizeStaleUciDeletes(targetSectionId?: string): void {
   }
 }
 
-let pendingUciSaveChain: Promise<unknown> = Promise.resolve(null);
+const STUDIO_APPLY_DEBOUNCE_MS = 350;
 
-function notifyUciChanged(): Promise<unknown> {
+export interface StudioUciSyncController {
+  notifyChanged: () => Promise<unknown>;
+  whenSaved: () => Promise<unknown>;
+  flushForTests: () => Promise<unknown>;
+  resetForTests: () => void;
+}
+
+export function createStudioUciSync(
+  debounceMs = STUDIO_APPLY_DEBOUNCE_MS,
+): StudioUciSyncController {
+  let pendingUciSaveChain: Promise<unknown> = Promise.resolve(null);
+  let pendingApplyChain: Promise<unknown> = Promise.resolve(null);
+  let applyTimer: ReturnType<typeof setTimeout> | null = null;
+  let applyEpoch = 0;
+
   const showSaveError = (err: unknown) => {
     const detail =
       err instanceof Error ? err.message : typeof err === 'string' ? err : '';
@@ -341,33 +355,121 @@ function notifyUciChanged(): Promise<unknown> {
       );
     }
   };
-  const runSave = () => {
-    try {
-      sanitizeStaleUciDeletes();
-      if (typeof uci !== 'undefined' && typeof uci.save === 'function') {
-        return Promise.resolve(uci.save())
+
+  const applySavedChanges = async () => {
+    const uiChanges = typeof ui !== 'undefined' ? (ui as any).changes : null;
+    if (uiChanges && typeof uiChanges.apply === 'function') {
+      await Promise.resolve(uiChanges.apply(true));
+      return;
+    }
+    if (typeof fetch !== 'function') return;
+    const res = await fetch('/cgi-bin/luci/admin/uci/apply_unchecked', {
+      method: 'POST',
+    });
+    const rawBody =
+      typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+    let payload: any = null;
+    if (rawBody) {
+      try {
+        payload = JSON.parse(rawBody);
+      } catch {
+        payload = null;
+      }
+    }
+    if (!res.ok || (payload && payload.success === false)) {
+      const detail =
+        payload?.error ||
+        payload?.message ||
+        (rawBody ? String(rawBody).trim() : '') ||
+        `HTTP ${res.status ?? 'error'}`;
+      throw new Error(String(detail));
+    }
+    if (uiChanges && typeof uiChanges.init === 'function') {
+      await Promise.resolve(uiChanges.init()).catch(() => null);
+    }
+  };
+
+  const scheduleApply = (epoch: number) => {
+    if (epoch !== applyEpoch) return;
+    if (applyTimer !== null) {
+      clearTimeout(applyTimer);
+    }
+    applyTimer = setTimeout(() => {
+      applyTimer = null;
+      if (epoch !== applyEpoch) return;
+      const runApply = () =>
+        pendingUciSaveChain
           .then(() => {
-            if (
-              typeof ui !== 'undefined' &&
-              (ui as any).changes &&
-              typeof (ui as any).changes.init === 'function'
-            ) {
-              return (ui as any).changes.init();
-            }
-            return null;
+            if (epoch !== applyEpoch) return null;
+            return applySavedChanges();
           })
           .catch((err) => {
             showSaveError(err);
             return null;
           });
-      }
-    } catch (err) {
-      showSaveError(err);
-    }
-    return Promise.resolve(null);
+      pendingApplyChain = pendingApplyChain.then(runApply, runApply);
+    }, debounceMs);
   };
-  pendingUciSaveChain = pendingUciSaveChain.then(runSave, runSave);
-  return pendingUciSaveChain;
+
+  const notifyChanged = (): Promise<unknown> => {
+    const epoch = ++applyEpoch;
+    if (applyTimer !== null) {
+      clearTimeout(applyTimer);
+      applyTimer = null;
+    }
+    const runSave = () => {
+      try {
+        sanitizeStaleUciDeletes();
+        if (typeof uci !== 'undefined' && typeof uci.save === 'function') {
+          return Promise.resolve(uci.save())
+            .then(() => {
+              if (
+                typeof ui !== 'undefined' &&
+                (ui as any).changes &&
+                typeof (ui as any).changes.init === 'function'
+              ) {
+                return (ui as any).changes.init();
+              }
+              return null;
+            })
+            .then((res) => {
+              scheduleApply(epoch);
+              return res;
+            })
+            .catch((err) => {
+              showSaveError(err);
+              return null;
+            });
+        }
+      } catch (err) {
+        showSaveError(err);
+      }
+      return Promise.resolve(null);
+    };
+    pendingUciSaveChain = pendingUciSaveChain.then(runSave, runSave);
+    return pendingUciSaveChain;
+  };
+
+  return {
+    notifyChanged,
+    whenSaved: () => pendingUciSaveChain,
+    flushForTests: () => pendingApplyChain,
+    resetForTests: () => {
+      applyEpoch += 1;
+      if (applyTimer !== null) {
+        clearTimeout(applyTimer);
+        applyTimer = null;
+      }
+      pendingUciSaveChain = Promise.resolve(null);
+      pendingApplyChain = Promise.resolve(null);
+    },
+  };
+}
+
+const defaultStudioUciSync = createStudioUciSync();
+
+function notifyUciChanged(): Promise<unknown> {
+  return defaultStudioUciSync.notifyChanged();
 }
 
 function sanitizeUciId(raw: string, fallbackPrefix: string): string {
@@ -1770,7 +1872,7 @@ function openStudioCreateModal(
       schedule: 'sched',
     };
 
-    pendingUciSaveChain.finally(() => {
+    defaultStudioUciSync.whenSaved().finally(() => {
       let uciId = /^[A-Za-z0-9_]+$/.test(rawName)
         ? rawName
         : sanitizeUciId(rawName, prefixMap[type] || 'item');
@@ -3755,7 +3857,7 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
         ev.stopPropagation();
       }
       if (typeof sectionRef.renderMoreOptionsModal === 'function') {
-        pendingUciSaveChain.finally(() => {
+        defaultStudioUciSync.whenSaved().finally(() => {
           sanitizeStaleUciDeletes(sid);
           sectionRef.renderMoreOptionsModal(sid);
         });

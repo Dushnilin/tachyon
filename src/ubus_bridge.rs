@@ -3979,7 +3979,8 @@ async fn try_fast_ui_and_settings(
             Some((0, json_line.to_string(), String::new()))
         }
         "component_update_check_cache" => {
-            let val = read_pure_rust_component_update_cache();
+            let core_ver = state.live.read().await.core_version.clone();
+            let val = read_pure_rust_component_update_cache(Some(&core_ver));
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
@@ -5074,7 +5075,11 @@ async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
     let data_dir = crate::snapshots::data_dir_for_state(state);
     let tachyon_bak = crate::snapshots::read_backup_meta(&data_dir, "tachyon");
     let core_bak = crate::snapshots::read_backup_meta(&data_dir, "tachyon-core");
-    let check_cache = crate::updater::read_component_check_cache();
+    let check_cache = crate::updater::read_component_check_cache_for(
+        crate::store::TACHYON_VERSION,
+        crate::store::TACHYON_COMMIT_SHA,
+        Some(&core_version),
+    );
     let cached_for = |comp: &str| -> Option<&Value> {
         check_cache
             .get("results")
@@ -6378,8 +6383,12 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
     }
 }
 
-fn read_pure_rust_component_update_cache() -> Value {
-    crate::updater::read_component_check_cache()
+fn read_pure_rust_component_update_cache(core_ver: Option<&str>) -> Value {
+    crate::updater::read_component_check_cache_for(
+        crate::store::TACHYON_VERSION,
+        crate::store::TACHYON_COMMIT_SHA,
+        core_ver,
+    )
 }
 
 fn read_cached_clash_proxies(path: &Path) -> Option<String> {

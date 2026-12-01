@@ -2324,7 +2324,7 @@ main() {
     fi
 
     rm -f /tmp/luci-indexcache* 2>/dev/null || true
-    rm -rf /tmp/luci-modulecache 2>/dev/null || true
+    rm -rf /tmp/luci-modulecache /tmp/tachyon-rs/component-update-checks 2>/dev/null || true
     if [ -x /etc/init.d/rpcd ]; then
         /etc/init.d/rpcd reload >/dev/null 2>&1 || /etc/init.d/rpcd restart >/dev/null 2>&1 || true
     fi

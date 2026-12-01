@@ -7819,10 +7819,15 @@ impl RouterStoreData {
                         mtproto_auto_update: b.opt("mtproto_auto_update").is_some_and(parse_bool),
                         mtproto_allow_fallback_on_unknown_dc: b
                             .opt("mtproto_allow_fallback_on_unknown_dc")
-                            .is_some_and(parse_bool),
+                            .map(parse_bool)
+                            .unwrap_or(true),
                         mtproto_tolerate_time_skewness: b
                             .opt("mtproto_tolerate_time_skewness")
-                            .is_some_and(parse_bool),
+                            .map(|raw| {
+                                let t = raw.trim().to_ascii_lowercase();
+                                !t.is_empty() && !matches!(t.as_str(), "0" | "false" | "no" | "off")
+                            })
+                            .unwrap_or(true),
                         mtproto_idle_timeout: b
                             .opt("mtproto_idle_timeout")
                             .unwrap_or("")

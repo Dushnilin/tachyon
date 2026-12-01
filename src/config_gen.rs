@@ -24249,24 +24249,31 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             let raw_secret = srv.mtproto_secret.trim().to_ascii_lowercase();
             let secret = if raw_secret.is_empty() {
                 "daa0dc1ef3940ec586aa54e73b045fd1".to_string()
-            } else if raw_secret.len() >= 34
-                && raw_secret.is_ascii()
-                && (raw_secret.starts_with("ee") || raw_secret.starts_with("dd"))
-            {
-                raw_secret[2..34].to_string()
             } else {
                 raw_secret
             };
-            vec![json!({
+            let mut obj = json!({
                 "type": "mtproto",
                 "tag": tag,
                 "listen": srv.listen,
                 "listen_port": srv.listen_port,
+                "mode": "tgproxy",
+                "tolerate_time_skewness": srv.mtproto_tolerate_time_skewness,
+                "allow_fallback_on_unknown_dc": srv.mtproto_allow_fallback_on_unknown_dc,
                 "users": [{
                     "name": srv.label,
                     "secret": secret
                 }]
-            })]
+            });
+            let domain = srv.mtproto_faketls.trim();
+            if !domain.is_empty() {
+                obj["domain"] = json!(domain);
+            }
+            let prefer_ip = srv.mtproto_prefer_ip.trim();
+            if !prefer_ip.is_empty() {
+                obj["prefer_ip"] = json!(prefer_ip);
+            }
+            vec![obj]
         }
         "mixed" | "socks" | "http" => {
             let mut obj = json!({
@@ -25540,7 +25547,12 @@ mod tests {
         assert_eq!(inbounds.len(), 1);
         let ib = &inbounds[0];
         assert_eq!(ib["type"], "mtproto");
-        assert_eq!(ib["users"][0]["secret"], "daa0dc1ef3940ec586aa54e73b045fd1");
+        assert_eq!(ib["mode"], "tgproxy");
+        assert_eq!(ib["domain"], "google.com");
+        assert_eq!(
+            ib["users"][0]["secret"],
+            "eedaa0dc1ef3940ec586aa54e73b045fd1676f6f676c652e636f6d"
+        );
         assert!(ib.get("faketls_domain").is_none());
         assert!(ib.get("adtag").is_none());
         assert!(ib.get("padding").is_none());

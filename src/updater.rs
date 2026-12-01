@@ -1238,14 +1238,147 @@ fn write_component_check_cache(comp: &str, result: &Value) {
     }
 }
 
-pub fn read_component_check_cache() -> Value {
+fn format_check_update_msg(
+    disp: &str,
+    status: &str,
+    current: &str,
+    latest: &str,
+    local_sha: &str,
+    remote_sha: &str,
+) -> String {
+    match status {
+        "outdated" => {
+            format!("{disp}: доступна новая версия {latest} (установлена {current})")
+        }
+        "outdated_same_release" => {
+            if !local_sha.is_empty() && !remote_sha.is_empty() {
+                format!(
+                    "{disp}: доступна обновлённая сборка {latest} ({} -> {})",
+                    short_sha(local_sha),
+                    short_sha(remote_sha)
+                )
+            } else {
+                format!("{disp}: доступна обновлённая сборка текущей версии {latest}")
+            }
+        }
+        "dev" => format!("{disp}: установлена сборка {current} (новее релиза {latest})"),
+        _ => format!("{disp}: установлена актуальная версия {current}"),
+    }
+}
+
+fn reconcile_cached_check_entry(
+    canon: &str,
+    mut val: Value,
+    actual_version: &str,
+    actual_sha: &str,
+) -> (Value, bool) {
+    let actual_ver = actual_version.trim();
+    if actual_ver.is_empty() || actual_ver == "0.0.0" || actual_ver.eq_ignore_ascii_case("unknown")
+    {
+        return (val, false);
+    }
+    let clean_sha = if is_valid_commit_sha(actual_sha) {
+        actual_sha.trim().to_ascii_lowercase()
+    } else {
+        String::new()
+    };
+    let Some(obj) = val.as_object_mut() else {
+        return (val, false);
+    };
+
+    let cached_ver = obj
+        .get("current_version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let cached_sha = obj
+        .get("current_sha")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+
+    let version_differs = cached_ver.is_empty()
+        || compare_versions(cached_ver, actual_ver) != std::cmp::Ordering::Equal;
+    let sha_differs = !clean_sha.is_empty()
+        && (cached_sha.is_empty()
+            || !short_sha(cached_sha).eq_ignore_ascii_case(short_sha(&clean_sha)));
+
+    if !version_differs && !sha_differs {
+        return (val, false);
+    }
+
+    obj.insert("current_version".to_string(), json!(actual_ver));
+    if !clean_sha.is_empty() {
+        obj.insert("current_sha".to_string(), json!(clean_sha));
+        obj.insert(
+            "current_build".to_string(),
+            json!(format!("sha:{clean_sha}")),
+        );
+    } else if version_differs {
+        obj.remove("current_sha");
+        obj.remove("current_build");
+    }
+
+    let latest_ver = obj
+        .get("latest_version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let latest_sha = obj
+        .get("latest_sha")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !latest_ver.is_empty() {
+        let mut status = classify_version_status(actual_ver, &latest_ver);
+        if status == "latest"
+            && !clean_sha.is_empty()
+            && is_valid_commit_sha(&latest_sha)
+            && !short_sha(&clean_sha).eq_ignore_ascii_case(short_sha(&latest_sha))
+        {
+            status = "outdated_same_release";
+        }
+        let disp = component_display_name(canonical_component(canon));
+        let msg = format_check_update_msg(
+            disp,
+            status,
+            actual_ver,
+            &latest_ver,
+            &clean_sha,
+            &latest_sha,
+        );
+        obj.insert("status".to_string(), json!(status));
+        obj.insert(
+            "changed".to_string(),
+            json!(is_update_available_status(status)),
+        );
+        obj.insert("message".to_string(), json!(msg));
+    }
+
+    (val, true)
+}
+
+fn read_component_check_cache_from_dir(
+    dir: &Path,
+    tachyon_ver: &str,
+    tachyon_sha: &str,
+    core_ver: Option<&str>,
+) -> Value {
     let mut results = Vec::new();
-    let dir = check_cache_dir();
     for name in ["tachyon", "sing_box"] {
         let path = dir.join(format!("{name}.json"));
         if let Ok(raw) = std::fs::read_to_string(&path)
             && let Ok(mut val) = serde_json::from_str::<Value>(&raw)
         {
+            let (actual_ver, actual_sha) = if name == "tachyon" {
+                (tachyon_ver, tachyon_sha)
+            } else {
+                (core_ver.unwrap_or(""), "")
+            };
+            let (reconciled, _) = reconcile_cached_check_entry(name, val, actual_ver, actual_sha);
+            val = reconciled;
             if name == "sing_box"
                 && let Some(obj) = val.as_object_mut()
             {
@@ -1258,6 +1391,14 @@ pub fn read_component_check_cache() -> Value {
         "enabled": true,
         "results": results,
     })
+}
+
+pub fn read_component_check_cache_for(
+    tachyon_ver: &str,
+    tachyon_sha: &str,
+    core_ver: Option<&str>,
+) -> Value {
+    read_component_check_cache_from_dir(&check_cache_dir(), tachyon_ver, tachyon_sha, core_ver)
 }
 
 pub fn read_job_status(raw_job_id: &str) -> Value {
@@ -2033,24 +2174,8 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
             {
                 status = "outdated_same_release";
             }
-            let msg = match status {
-                "outdated" => {
-                    format!("{disp}: доступна новая версия {latest} (установлена {current})")
-                }
-                "outdated_same_release" => {
-                    if !local_sha.is_empty() && !remote_sha.is_empty() {
-                        format!(
-                            "{disp}: доступна обновлённая сборка {latest} ({} -> {})",
-                            short_sha(&local_sha),
-                            short_sha(&remote_sha)
-                        )
-                    } else {
-                        format!("{disp}: доступна обновлённая сборка текущей версии {latest}")
-                    }
-                }
-                "dev" => format!("{disp}: установлена сборка {current} (новее релиза {latest})"),
-                _ => format!("{disp}: установлена актуальная версия {current}"),
-            };
+            let msg =
+                format_check_update_msg(disp, status, &current, &latest, &local_sha, &remote_sha);
             if let Some(jid) = job_id {
                 append_job_log(jid, Some("completed"), &format!("[OK] {msg}"));
             }
@@ -4422,13 +4547,30 @@ pub(crate) fn should_notify_update_available(d: &store::RouterStoreData, comp: &
     true
 }
 
-fn is_check_cache_stale(cache_path: &Path, now: i64, ttl: i64) -> bool {
-    std::fs::read_to_string(cache_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| v.get("updated_at").and_then(Value::as_i64))
+fn is_check_cache_stale_for(
+    cache_path: &Path,
+    now: i64,
+    ttl: i64,
+    canon: &str,
+    actual_version: &str,
+    actual_sha: &str,
+) -> bool {
+    let Ok(raw) = std::fs::read_to_string(cache_path) else {
+        return true;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return true;
+    };
+    let expired = val
+        .get("updated_at")
+        .and_then(Value::as_i64)
         .map(|ts| now.saturating_sub(ts) >= ttl)
-        .unwrap_or(true)
+        .unwrap_or(true);
+    if expired {
+        return true;
+    }
+    let (_, mismatch) = reconcile_cached_check_entry(canon, val, actual_version, actual_sha);
+    mismatch
 }
 
 fn is_cache_outdated(cache_path: &Path) -> bool {
@@ -4497,8 +4639,17 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
     let cdir = check_cache_dir();
     let core_cache = cdir.join("sing_box.json");
     let tachyon_cache = cdir.join("tachyon.json");
-    let core_stale = is_check_cache_stale(&core_cache, now, check_ttl);
-    let tachyon_stale = is_check_cache_stale(&tachyon_cache, now, check_ttl);
+    let core_ver = current_component_version(core, "sing_box").await;
+    let core_stale =
+        is_check_cache_stale_for(&core_cache, now, check_ttl, "sing_box", &core_ver, "");
+    let tachyon_stale = is_check_cache_stale_for(
+        &tachyon_cache,
+        now,
+        check_ttl,
+        "tachyon",
+        store::TACHYON_VERSION,
+        store::TACHYON_COMMIT_SHA,
+    );
 
     if core_stale || tachyon_stale {
         if core_stale {
@@ -5768,5 +5919,95 @@ arch mipsel-3.4_kn 20
             evaluate_install_precheck("install", "not installed", "2.0.0-rc.6", false),
             InstallPrecheckDecision::Proceed
         );
+    }
+
+    #[test]
+    fn test_reconcile_cached_check_cache_after_out_of_band_opkg_install() {
+        let dir = std::env::temp_dir().join(format!("tachyon_issue627_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Forward case (#627): cache recorded outdated_same_release (b83ac7cc -> ff063e49),
+        // then user upgraded via opkg to ff063e49. Cache read must report latest without banner.
+        let tachyon_cache = dir.join("tachyon.json");
+        std::fs::write(
+            &tachyon_cache,
+            serde_json::to_string(&json!({
+                "component": "tachyon",
+                "status": "outdated_same_release",
+                "changed": true,
+                "current_version": "2.0.0-rc.6",
+                "latest_version": "2.0.0-rc.6",
+                "current_sha": "b83ac7ccc13e1111222233334444555566667777",
+                "latest_sha": "ff063e49f2541111222233334444555566667777",
+                "updated_at": 1_700_000_000i64
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let res_fwd = read_component_check_cache_from_dir(
+            &dir,
+            "2.0.0-rc.6",
+            "ff063e49f2541111222233334444555566667777",
+            None,
+        );
+        let entry = &res_fwd["results"][0];
+        assert_eq!(entry["status"], "latest");
+        assert_eq!(entry["changed"], false);
+        assert_eq!(
+            entry["current_sha"],
+            "ff063e49f2541111222233334444555566667777"
+        );
+        assert!(is_check_cache_stale_for(
+            &tachyon_cache,
+            1_700_000_010,
+            3600,
+            "tachyon",
+            "2.0.0-rc.6",
+            "ff063e49f2541111222233334444555566667777",
+        ));
+        assert!(!is_check_cache_stale_for(
+            &tachyon_cache,
+            1_700_000_010,
+            3600,
+            "tachyon",
+            "2.0.0-rc.6",
+            "b83ac7ccc13e1111222233334444555566667777",
+        ));
+
+        // Reverse case (#627): cache recorded latest at b83ac7cc, then older 5cca7960 was installed.
+        std::fs::write(
+            &tachyon_cache,
+            serde_json::to_string(&json!({
+                "component": "tachyon",
+                "status": "latest",
+                "changed": false,
+                "current_version": "2.0.0-rc.6",
+                "latest_version": "2.0.0-rc.6",
+                "current_sha": "b83ac7ccc13e1111222233334444555566667777",
+                "latest_sha": "b83ac7ccc13e1111222233334444555566667777",
+                "updated_at": 1_700_000_000i64
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let res_rev = read_component_check_cache_from_dir(
+            &dir,
+            "2.0.0-rc.6",
+            "5cca7960abcd1111222233334444555566667777",
+            None,
+        );
+        let entry_rev = &res_rev["results"][0];
+        assert_eq!(entry_rev["status"], "outdated_same_release");
+        assert_eq!(entry_rev["changed"], true);
+        assert!(
+            entry_rev["message"]
+                .as_str()
+                .unwrap()
+                .contains("5cca7960 -> b83ac7cc")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
