@@ -289,25 +289,26 @@ function status_from_compare(compare_result) { return cmp_ver.status_from_compar
 
 
 
-function check_success_compared(component, current_version, latest_version, compare_current_version, compare_latest_version, release_url, log_label) {
+function check_success_compared(component, current_version, latest_version, compare_current_version, compare_latest_version, release_url, log_label, action_name) {
+    let resolved_action = as_string(action_name) != "" ? as_string(action_name) : "check_update";
     let compare_result = compare_versions(compare_current_version, compare_latest_version);
     if (compare_result == null)
-        action_fail(component, "check_update", "Failed to compare versions", current_version, latest_version);
+        action_fail(component, resolved_action, "Failed to compare versions", current_version, latest_version);
 
     let status = status_from_compare(compare_result);
     if (status == "")
-        action_fail(component, "check_update", "Failed to compare versions", current_version, latest_version);
+        action_fail(component, resolved_action, "Failed to compare versions", current_version, latest_version);
 
     let display_label = as_string(log_label) != "" ? as_string(log_label) : component;
     let result_row = trim(helper_output("updates-check-result-row", [ display_label, current_version, latest_version, status ]));
     if (result_row == "")
-        action_fail(component, "check_update", "Failed to compare versions", current_version, latest_version);
+        action_fail(component, resolved_action, "Failed to compare versions", current_version, latest_version);
 
     let fields = split(result_row, "\t");
     let message = as_string(fields[0] || "");
     let log_line = length(fields) > 1 ? as_string(fields[1]) : message;
     updates_log(log_line);
-    action_success(component, "check_update", message, current_version, latest_version, 0, status, release_url || "");
+    action_success(component, resolved_action, message, current_version, latest_version, 0, status, release_url || "");
 }
 
 function check_success(component, current_version, latest_version, release_url, log_label) {
@@ -990,6 +991,114 @@ function validate_tachyon_core_binary(binary, library_dir) {
     return version;
 }
 
+function normalize_component_name(component) {
+    component = as_string(component);
+    if (component == "tachyon-core" || component == "tachyon_core" || component == "tachyoncore")
+        return "tachyon-core";
+    if (component == "tachyon")
+        return "tachyon";
+    if (component == "direct-bypass" || component == "directbypass" || component == "direct_proxy")
+        return "direct_bypass";
+    if (component == "torrserver_direct" || component == "torrserver-direct" || component == "torrserver")
+        return "torrserver_direct";
+    return component;
+}
+
+function component_backup_dir(component) {
+    component = normalize_component_name(component);
+    if (component == "tachyon-core")
+        component = "tachyon_core";
+    return COMPONENT_BACKUP_BASE_DIR + "/" + component;
+}
+
+function component_backup_metadata_file(component) {
+    return component_backup_dir(component) + "/metadata.json";
+}
+
+function read_component_backup_metadata(component) {
+    let file = component_backup_metadata_file(component);
+    if (!file_exists(file))
+        return null;
+    let data = read_file(file);
+    if (data == "")
+        return null;
+    try {
+        let parsed = json(data);
+        if (type(parsed) == "object" && parsed.version)
+            return parsed;
+    } catch (e) {}
+    return null;
+}
+
+function create_component_backup(component) {
+    component = normalize_component_name(component);
+    if (!get_component_backup_enabled())
+        return true;
+
+    let bdir = component_backup_dir(component);
+    let meta_file = component_backup_metadata_file(component);
+
+    if (component == "tachyon-core") {
+        let source_bin = TACHYON_CORE_BIN;
+        if (!file_exists(source_bin))
+            return true;
+        let st = fs.stat(source_bin);
+        let size = (st && st.size) ? st.size : 0;
+        if (size <= 0)
+            return true;
+
+        if (!check_free_disk_space("/etc", size)) {
+            updates_log("Skipping tachyon-core backup before update: insufficient disk space on /etc", "warn");
+            return false;
+        }
+
+        ensure_dir(bdir);
+        let backup_bin = bdir + "/tachyon-core";
+
+        let version = read_core_binary_version(source_bin, "/usr/lib");
+
+        // Protect existing valid backup: do not backup an invalid or broken binary
+        if (version == "") {
+            if (file_exists(backup_bin) && file_nonempty(backup_bin)) {
+                updates_log("Current tachyon-core binary is invalid or broken; preserving existing valid backup", "warn");
+                return true;
+            }
+            updates_log("Current tachyon-core binary is invalid or broken; skipping backup creation", "warn");
+            return true;
+        }
+
+        let staged_backup = backup_bin + ".tmp." + owner_pid();
+        remove_file(staged_backup);
+        if (!command_success_from_args([ "cp", "-L", "-p", source_bin, staged_backup ]) ||
+            !file_nonempty(staged_backup)) {
+            remove_file(staged_backup);
+            updates_log("Failed to create tachyon-core backup copy", "warn");
+            return false;
+        }
+        if (!command_success_from_args([ "mv", "-f", staged_backup, backup_bin ])) {
+            remove_file(staged_backup);
+            updates_log("Failed to finalize tachyon-core backup copy", "warn");
+            return false;
+        }
+
+        if (file_exists("/etc/init.d/tachyon-core")) {
+            command_success_from_args([ "cp", "-p", "/etc/init.d/tachyon-core", bdir + "/tachyon-core.init" ]);
+        }
+
+        let meta = {
+            component: "tachyon-core",
+            version: version,
+            size: size,
+            timestamp: now_seconds()
+        };
+        write_file(meta_file, sprintf("%J\n", meta));
+        updates_log("Created local backup of tachyon-core v" + version, "info");
+        return true;
+    }
+
+    return true;
+}
+
 function install_tachyon_core(action, target_tag) {
     init_tmp_dir() || action_fail("tachyon-core", action, "Failed to create temporary directory");
     let label = TACHYON_CORE_LABEL;
@@ -1007,6 +1116,18 @@ function install_tachyon_core(action, target_tag) {
         else
             check_success("tachyon-core", normalize_core_version(current_version), normalize_core_version(latest_version), release.release_url, label);
     }
+
+    if (action == "install" && (target_tag == null || target_tag == "") && current_version != "") {
+        let norm_current = normalize_core_version(current_version);
+        let norm_latest = normalize_core_version(latest_version);
+        let cmp_res = compare_versions(norm_current, norm_latest);
+        if (cmp_res != null && cmp_res >= 0)
+            check_success_compared("tachyon-core", norm_current, norm_latest, norm_current, norm_latest, release.release_url, label, action);
+        updates_log("Update is available for " + label + ": " + norm_current + " -> " + norm_latest);
+    }
+
+    if (action == "install")
+        create_component_backup("tachyon-core");
 
     ensure_core_dependencies();
 
@@ -1176,7 +1297,7 @@ function install_tachyon_core(action, target_tag) {
     action_success("tachyon-core", action, label + " has been installed", new_version, latest_version, 1, "latest", release.release_url);
 }
 
-function check_tachyon() {
+function inspect_tachyon_update(action_name) {
     let release_json = latest_tachyon_release_json();
     let metadata = "";
     let latest_version = "unknown";
@@ -1199,20 +1320,26 @@ function check_tachyon() {
     }
 
     if (latest_version == "unknown")
-        action_fail("tachyon", "check_update", "Failed to check Tachyon updates", TACHYON_VERSION, latest_version);
+        action_fail("tachyon", action_name, "Failed to check Tachyon updates", TACHYON_VERSION, latest_version);
 
     write_tachyon_latest_version_cache(latest_version, now_seconds());
     if (!helper_success("tachyon-release-version-valid", [ TACHYON_VERSION ])) {
-        updates_log("Tachyon current version is not a release version (" + TACHYON_VERSION + ")");
-        action_success("tachyon", "check_update", "Installed version is newer than release", TACHYON_VERSION, latest_version, 0, "dev", release_url);
+        return {
+            latest_version,
+            release_url,
+            status: "dev",
+            message: "Installed version is newer than release",
+            log_line: "Tachyon current version is not a release version (" + TACHYON_VERSION + ")",
+            sha_extra: null
+        };
     }
 
     let compare = trim(helper_output("tachyon-release-version-compare", [ TACHYON_VERSION, latest_version ]));
     if (compare == "")
-        action_fail("tachyon", "check_update", "Failed to compare Tachyon versions", TACHYON_VERSION, latest_version);
+        action_fail("tachyon", action_name, "Failed to compare Tachyon versions", TACHYON_VERSION, latest_version);
     let status = status_from_compare(int(compare));
     if (status == "")
-        action_fail("tachyon", "check_update", "Failed to compare Tachyon versions", TACHYON_VERSION, latest_version);
+        action_fail("tachyon", action_name, "Failed to compare Tachyon versions", TACHYON_VERSION, latest_version);
 
     // Fetch remote commit SHA for information display
     let remote_sha = "";
@@ -1251,21 +1378,52 @@ function check_tachyon() {
             status = "outdated_same_release";
             let short_local = length(local_sha) >= 7 ? substr(local_sha, 0, 7) : local_sha;
             let short_remote = length(remote_sha) >= 7 ? substr(remote_sha, 0, 7) : remote_sha;
-            updates_log("Tachyon build update found for current release (" + TACHYON_VERSION + "): " +
-                (short_local != "" && short_remote != "" ? short_local + " -> " + short_remote :
-                    format_fingerprint_human(local_fingerprint) + " -> " + format_fingerprint_human(remote_fingerprint)));
-            action_success("tachyon", "check_update", "Update is available for current release", TACHYON_VERSION, latest_version, 0, status, release_url, sha_extra);
-        } else {
-            updates_log("Tachyon is already up to date (" + TACHYON_VERSION + ")");
-            action_success("tachyon", "check_update", "Latest version is installed", TACHYON_VERSION, latest_version, 0, status, release_url, sha_extra);
+            return {
+                latest_version,
+                release_url,
+                status,
+                message: "Update is available for current release",
+                log_line: "Tachyon build update found for current release (" + TACHYON_VERSION + "): " +
+                    (short_local != "" && short_remote != "" ? short_local + " -> " + short_remote :
+                        format_fingerprint_human(local_fingerprint) + " -> " + format_fingerprint_human(remote_fingerprint)),
+                sha_extra
+            };
         }
+        return {
+            latest_version,
+            release_url,
+            status: "latest",
+            message: "Latest version is installed",
+            log_line: "Tachyon is already up to date (" + TACHYON_VERSION + ")",
+            sha_extra
+        };
     }
+
     if (status == "outdated") {
-        updates_log("Tachyon update found: " + TACHYON_VERSION + " -> " + latest_version);
-        action_success("tachyon", "check_update", "Update is available", TACHYON_VERSION, latest_version, 0, status, release_url, sha_extra);
+        return {
+            latest_version,
+            release_url,
+            status: "outdated",
+            message: "Update is available",
+            log_line: "Tachyon update found: " + TACHYON_VERSION + " -> " + latest_version,
+            sha_extra
+        };
     }
-    updates_log("Tachyon installed version is newer than upstream release: " + TACHYON_VERSION + " -> " + latest_version);
-    action_success("tachyon", "check_update", "Installed version is newer than release", TACHYON_VERSION, latest_version, 0, status, release_url, sha_extra);
+
+    return {
+        latest_version,
+        release_url,
+        status,
+        message: "Installed version is newer than release",
+        log_line: "Tachyon installed version is newer than upstream release: " + TACHYON_VERSION + " -> " + latest_version,
+        sha_extra
+    };
+}
+
+function check_tachyon() {
+    let info = inspect_tachyon_update("check_update");
+    updates_log(info.log_line);
+    action_success("tachyon", "check_update", info.message, TACHYON_VERSION, info.latest_version, 0, info.status, info.release_url, info.sha_extra);
 }
 
 // Delegated to components/catalog.uc (branch 4 god-module split).
@@ -1327,13 +1485,13 @@ function reinstall_tachyon() {
 }
 
 function install_tachyon() {
-    let latest_version = latest_tachyon_version();
-    if (latest_version == "")
-        latest_version = "unknown";
-    if (latest_version == "unknown")
-        action_fail("tachyon", "install", "Failed to resolve Tachyon release", TACHYON_VERSION, latest_version);
+    let info = inspect_tachyon_update("install");
+    updates_log(info.log_line);
+    if (info.status != "outdated" && info.status != "outdated_same_release")
+        action_success("tachyon", "install", info.message, TACHYON_VERSION, info.latest_version, 0, info.status, info.release_url, info.sha_extra);
 
-    write_tachyon_latest_version_cache(latest_version, now_seconds());
+    create_component_backup("tachyon");
+    let latest_version = info.latest_version;
     init_tmp_dir() || action_fail("tachyon", "install", "Failed to create temporary directory", TACHYON_VERSION, latest_version);
     updates_log("Resolving Tachyon release " + latest_version + " packages");
     let release = resolve_tachyon_release(latest_version);
@@ -1351,7 +1509,8 @@ function install_tachyon() {
     let install_files = [ backend_file, app_file ];
     if (i18n_file != "")
         push(install_files, i18n_file);
-    let same_release_build = trim(as_string(latest_version)) == trim(as_string(TACHYON_VERSION));
+    let same_release_build = info.status == "outdated_same_release" ||
+        trim(as_string(latest_version)) == trim(as_string(TACHYON_VERSION));
 
     let install_result = pkg_tx_install_files(install_files, same_release_build);
     if (!install_result.success) {
@@ -1438,118 +1597,6 @@ function install_tachyon_version(target_tag) {
     updates_log("Tachyon updated to " + new_version);
     let build_extra = record_tachyon_installed_build(new_version, release);
     action_success("tachyon", "install_version", "Tachyon has been installed", new_version, target_tag, 1, "latest", release.release_url, build_extra);
-}
-
-function normalize_component_name(component) {
-    component = as_string(component);
-    if (component == "tachyon-core" || component == "tachyon_core" || component == "tachyoncore")
-        return "tachyon-core";
-    if (component == "tachyon")
-        return "tachyon";
-    if (component == "direct-bypass" || component == "directbypass" || component == "direct_proxy")
-        return "direct_bypass";
-    if (component == "torrserver_direct" || component == "torrserver-direct" || component == "torrserver")
-        return "torrserver_direct";
-    return component;
-}
-
-function component_backup_dir(component) {
-    component = normalize_component_name(component);
-    if (component == "tachyon-core")
-        component = "tachyon_core";
-    return COMPONENT_BACKUP_BASE_DIR + "/" + component;
-}
-
-function component_backup_metadata_file(component) {
-    return component_backup_dir(component) + "/metadata.json";
-}
-
-function read_component_backup_metadata(component) {
-    let file = component_backup_metadata_file(component);
-    if (!file_exists(file))
-        return null;
-    let data = read_file(file);
-    if (data == "")
-        return null;
-    try {
-        let parsed = json(data);
-        if (type(parsed) == "object" && parsed.version)
-            return parsed;
-    } catch (e) {}
-    return null;
-}
-
-// Moved to line ~76 to avoid forward reference
-
-// Moved to line ~66 to avoid forward reference
-
-function create_component_backup(component) {
-    component = normalize_component_name(component);
-    if (!get_component_backup_enabled())
-        return true;
-
-    let bdir = component_backup_dir(component);
-    let meta_file = component_backup_metadata_file(component);
-
-    if (component == "tachyon-core") {
-        let source_bin = TACHYON_CORE_BIN;
-        if (!file_exists(source_bin))
-            return true;
-        let st = fs.stat(source_bin);
-        let size = (st && st.size) ? st.size : 0;
-        if (size <= 0)
-            return true;
-
-        if (!check_free_disk_space("/etc", size)) {
-            updates_log("Skipping tachyon-core backup before update: insufficient disk space on /etc", "warn");
-            return false;
-        }
-
-        ensure_dir(bdir);
-        let backup_bin = bdir + "/tachyon-core";
-
-        let version = read_core_binary_version(source_bin, "/usr/lib");
-
-        // Protect existing valid backup: do not backup an invalid or broken binary
-        if (version == "") {
-            if (file_exists(backup_bin) && file_nonempty(backup_bin)) {
-                updates_log("Current tachyon-core binary is invalid or broken; preserving existing valid backup", "warn");
-                return true;
-            }
-            updates_log("Current tachyon-core binary is invalid or broken; skipping backup creation", "warn");
-            return true;
-        }
-
-        let staged_backup = backup_bin + ".tmp." + owner_pid();
-        remove_file(staged_backup);
-        if (!command_success_from_args([ "cp", "-L", "-p", source_bin, staged_backup ]) ||
-            !file_nonempty(staged_backup)) {
-            remove_file(staged_backup);
-            updates_log("Failed to create tachyon-core backup copy", "warn");
-            return false;
-        }
-        if (!command_success_from_args([ "mv", "-f", staged_backup, backup_bin ])) {
-            remove_file(staged_backup);
-            updates_log("Failed to finalize tachyon-core backup copy", "warn");
-            return false;
-        }
-
-        if (file_exists("/etc/init.d/tachyon-core")) {
-            command_success_from_args([ "cp", "-p", "/etc/init.d/tachyon-core", bdir + "/tachyon-core.init" ]);
-        }
-
-        let meta = {
-            component: "tachyon-core",
-            version: version,
-            size: size,
-            timestamp: now_seconds()
-        };
-        write_file(meta_file, sprintf("%J\n", meta));
-        updates_log("Created local backup of tachyon-core v" + version, "info");
-        return true;
-    }
-
-    return true;
 }
 
 function rollback_component(component) {
@@ -1777,6 +1824,12 @@ function install_torrserver(action, target_tag) {
             action_success("torrserver_direct", action, "TorrServer is not installed", "", latest_version, 0, "", release.release_url);
         else
             check_success("torrserver_direct", current_version, latest_version, release.release_url);
+    }
+
+    if (action == "install" && (target_tag == null || target_tag == "") && current_version != "") {
+        let cmp_res = compare_versions(current_version, latest_version);
+        if (cmp_res != null && cmp_res >= 0)
+            check_success_compared("torrserver_direct", current_version, latest_version, current_version, latest_version, release.release_url, "", action);
     }
 
     let tmp_bin = cmp.tmp_dir_path() + "/" + release.package_name;
@@ -2070,7 +2123,7 @@ function component_action(component, action, extra) {
         return;
     }
 
-    if (action != "check_update" && action != "remove" &&
+    if (action != "check_update" && action != "install" && action != "remove" &&
         action != "set_language" &&
         component != "direct_bypass" && component != "torrserver_direct" && component != "engine") {
         create_component_backup(component);

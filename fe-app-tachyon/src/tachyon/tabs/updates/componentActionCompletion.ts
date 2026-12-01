@@ -6,3 +6,12 @@ export function shouldApplyCompletedComponentActionResult(
 ) {
   return result.action !== 'check_update' || notify;
 }
+
+export function isNoOpInstallResult(
+  result: Pick<Tachyon.ComponentActionResult, 'action' | 'changed'>,
+) {
+  if (result.action !== 'install') {
+    return false;
+  }
+  return result.changed === false || Number(result.changed) === 0;
+}

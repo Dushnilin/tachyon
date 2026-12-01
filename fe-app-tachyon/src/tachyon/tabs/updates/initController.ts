@@ -18,7 +18,10 @@ import { isTransientRpcError } from '../../helpers/isTransientRpcError';
 import { isActiveLuciTab } from '../../helpers/isActiveLuciTab';
 import { shouldShowLoadingForRestoredAction } from '../../helpers/restoredActionLoading';
 import { formatCoreVersion } from '../../helpers/coreVersion';
-import { shouldApplyCompletedComponentActionResult } from './componentActionCompletion';
+import {
+  isNoOpInstallResult,
+  shouldApplyCompletedComponentActionResult,
+} from './componentActionCompletion';
 import {
   shouldPreserveCompletedCheckResultOnNextMount,
   shouldExposeCheckResults,
@@ -454,12 +457,57 @@ async function applyCompletedComponentAction({
     return;
   }
 
+  if (isNoOpInstallResult(result)) {
+    const nextStatus = result.status === 'dev' ? 'dev' : 'latest';
+    setCheckResult(
+      result.component,
+      nextStatus,
+      result.latest_version || '',
+      result.release_url || '',
+      result.current_sha || '',
+      result.latest_sha || '',
+      result.release_notes || '',
+      result.current_version || '',
+    );
+    modalController?.updateVersions({
+      currentVersion:
+        result.current_version || getComponentCurrentVersion(result.component),
+      targetVersion: result.latest_version || '',
+      currentSha: result.current_sha || '',
+      targetSha: result.latest_sha || '',
+    });
+    patchSystemInfoAfterMutation(result);
+    setActionLoading(key, false);
+
+    const noOpMsg =
+      result.message ||
+      getCheckToastMessage(
+        nextStatus,
+        result.current_version || getComponentCurrentVersion(result.component),
+        result.latest_version || '',
+      );
+    if (notify) {
+      showToast(noOpMsg, 'success');
+    }
+    modalController?.completeSuccess(noOpMsg);
+    return;
+  }
+
   if (
     result.action === 'install' ||
     result.action === 'reinstall' ||
     result.action.startsWith('install_')
   ) {
-    setCheckResult(result.component, 'latest', result.latest_version || '');
+    setCheckResult(
+      result.component,
+      'latest',
+      result.latest_version || '',
+      result.release_url || '',
+      result.current_sha || '',
+      result.latest_sha || '',
+      result.release_notes || '',
+      result.current_version || '',
+    );
   } else {
     resetCheckResult(result.component);
   }
@@ -860,15 +908,12 @@ function getInstalledUpdateActions(
     return [];
   }
 
-  const actions = [getCheckAction(component, checkKey)];
-  if (shouldShowInstallAfterCheck(component)) {
-    const currVer = getComponentCurrentVersion(component);
-    const latestVer = getLatestVersion(component);
-    actions.push(
-      getInstallAction(component, installKey, true, currVer, latestVer),
-    );
-  }
-  return actions;
+  const currVer = getComponentCurrentVersion(component);
+  const latestVer = getLatestVersion(component);
+  return [
+    getCheckAction(component, checkKey),
+    getInstallAction(component, installKey, true, currVer, latestVer),
+  ];
 }
 
 function getComponentBackupVersion(component: Tachyon.ComponentName): string {
@@ -952,17 +997,13 @@ function getComponentCards(): ComponentCard[] {
     ? [getInstallAction('torrserver_direct', 'torrserverDirectInstall', false)]
     : [
         getCheckAction('torrserver_direct', 'torrserverDirectCheck'),
-        ...(shouldShowInstallAfterCheck('torrserver_direct')
-          ? [
-              getInstallAction(
-                'torrserver_direct',
-                'torrserverDirectInstall',
-                true,
-                getComponentCurrentVersion('torrserver_direct'),
-                getLatestVersion('torrserver_direct'),
-              ),
-            ]
-          : []),
+        getInstallAction(
+          'torrserver_direct',
+          'torrserverDirectInstall',
+          true,
+          getComponentCurrentVersion('torrserver_direct'),
+          getLatestVersion('torrserver_direct'),
+        ),
         torrserverDirectEnabled
           ? {
               key: 'torrserverDirectDisable' as const,

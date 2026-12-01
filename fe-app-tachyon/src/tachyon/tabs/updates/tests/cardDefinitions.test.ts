@@ -114,14 +114,26 @@ describe('updates cardDefinitions helpers', () => {
   });
 
   it('generates installed update action sets', () => {
-    const withoutUpdate = getInstalledUpdateActions({
+    const notInstalled = getInstalledUpdateActions({
+      component: 'tachyon-core',
+      checkKey: 'tachyonCoreCheck',
+      installKey: 'tachyonCoreInstall',
+      installed: false,
+      hasUpdate: false,
+    });
+    expect(notInstalled).toEqual([]);
+
+    const withoutCheckCache = getInstalledUpdateActions({
       component: 'tachyon-core',
       checkKey: 'tachyonCoreCheck',
       installKey: 'tachyonCoreInstall',
       hasUpdate: false,
     });
-    expect(withoutUpdate).toHaveLength(1);
-    expect(withoutUpdate[0].action).toBe('check_update');
+    expect(withoutCheckCache).toHaveLength(2);
+    expect(withoutCheckCache.map((a) => a.action)).toEqual([
+      'check_update',
+      'install',
+    ]);
 
     const withUpdate = getInstalledUpdateActions({
       component: 'tachyon-core',

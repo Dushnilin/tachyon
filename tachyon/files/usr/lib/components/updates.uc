@@ -1906,6 +1906,25 @@ function update_component_check_cache_from_action(value) {
         return;
     }
 
+    if (action == "install" && value.success === true && int(value.changed || 0) == 0) {
+        cache_component_update_check_result({
+            success: true,
+            component,
+            action: "check_update",
+            message: as_string(value.message),
+            current_version: as_string(value.current_version),
+            latest_version: as_string(value.latest_version),
+            release_url: as_string(value.release_url),
+            release_notes: as_string(value.release_notes),
+            status: as_string(value.status || "latest"),
+            current_sha: as_string(value.current_sha),
+            latest_sha: as_string(value.latest_sha),
+            current_build: as_string(value.current_build),
+            latest_build: as_string(value.latest_build)
+        }, false);
+        return;
+    }
+
     if (value.success === true && (action == "install" || action == "reinstall" || match(action, /^install_/) != null)) {
         let latest_version = as_string(value.latest_version);
         let current_ver = as_string(value.current_version);
