@@ -4841,6 +4841,9 @@ function nft_runtime_signature_from_settings_and_sections(settings, sections, sc
         body = signature_add_value(body, "settings.routing_strategy", "full_tunnel");
         body = signature_add_value(body, "settings.default_tunnel_section", option(settings, "default_tunnel_section", ""));
     }
+    // The Fail-Closed forward guard names the TUN interface it lets marked packets out to.
+    if (proxy_mode == "tun")
+        body = signature_add_value(body, "settings.tun_interface", option(settings, "tun_interface", "tun0"));
     if (bool_option(settings, "wifi_calling_direct", false))
         body = signature_add_value(body, "settings.wifi_calling_direct", "1");
     if (bool_option(settings, "lite_mode", false))
