@@ -558,6 +558,30 @@ function guardFailClosedChange(option, breaks, consequence) {
   };
 }
 
+// A stored section that is no longer offered (deleted, disabled, or of an action
+// that cannot carry the traffic) used to vanish from the list, and the select
+// rendered the first offered section instead: the page said "VPN" while the
+// runtime used the missing one and quarantined it. Keep the stored value as a
+// visible, labelled entry and fail validation until a working section is chosen.
+function keepMissingSectionChoice(option, stored) {
+  if (!stored || option.keylist.indexOf(stored) >= 0) return false;
+  option.value(
+    stored,
+    _tr(
+      `${stored} — секция не найдена или выключена`,
+      `${stored} — section not found or disabled`,
+    ),
+  );
+  return true;
+}
+
+function missingSectionError(value) {
+  return _tr(
+    `Секция «${value}» не найдена или выключена — выберите другую`,
+    `Section "${value}" is not found or disabled — choose another one`,
+  );
+}
+
 function configureDownloadSectionOption(option, sectionOption, capabilities) {
   option.default = '';
   option.rmempty = false;
@@ -566,7 +590,9 @@ function configureDownloadSectionOption(option, sectionOption, capabilities) {
   };
   option.load = function (section_id) {
     refreshDownloadSectionChoices(this, capabilities);
-    return this.cfgvalue(section_id);
+    const stored = this.cfgvalue(section_id);
+    this.missingChoice = keepMissingSectionChoice(this, stored) ? stored : '';
+    return stored;
   };
   option.write = function (section_id, value) {
     const normalized = value ? `${value}`.trim() : '';
@@ -581,7 +607,10 @@ function configureDownloadSectionOption(option, sectionOption, capabilities) {
     uci.unset(UCI_PACKAGE, section_id, sectionOption);
   };
   option.validate = function (_section_id, value) {
-    return value ? true : _('Select a section');
+    if (!value) return _('Select a section');
+    if (this.missingChoice && value === this.missingChoice)
+      return missingSectionError(value);
+    return true;
   };
 }
 
@@ -614,7 +643,9 @@ function configureDefaultTunnelSectionOption(
         this.value(secName, sec.label || secName);
       }
     }
-    return this.cfgvalue(section_id);
+    const stored = this.cfgvalue(section_id);
+    this.missingChoice = keepMissingSectionChoice(this, stored) ? stored : '';
+    return stored;
   };
   option.write = function (section_id, value) {
     const normalized = value ? `${value}`.trim() : '';
@@ -626,6 +657,11 @@ function configureDefaultTunnelSectionOption(
   };
   option.remove = function (section_id) {
     uci.unset(UCI_PACKAGE, section_id, sectionOption);
+  };
+  option.validate = function (_section_id, value) {
+    if (this.missingChoice && value === this.missingChoice)
+      return missingSectionError(value);
+    return true;
   };
 }
 

@@ -6980,7 +6980,8 @@ function cascade_delete_section(cursor, config_name, parent_name) {
             cursor.delete(config_name, "settings", "smart_detect_sections");
         }
 
-        for (let opt in [ "dns_detour_section", "download_lists_via_proxy_section", "download_components_via_proxy_section", "warp_proxy_section" ]) {
+        for (let opt in [ "dns_detour_section", "download_lists_via_proxy_section", "download_components_via_proxy_section", "warp_proxy_section",
+                          "route_router_traffic_section", "default_tunnel_section" ]) {
             if (as_string(cursor.get(config_name, "settings", opt)) == parent_name)
                 cursor.delete(config_name, "settings", opt);
         }
