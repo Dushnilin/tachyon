@@ -20489,6 +20489,8 @@ function cascadeDeleteSection(section_id) {
       "download_lists_via_proxy_section",
       "download_components_via_proxy_section",
       "warp_proxy_section",
+      "route_router_traffic_section",
+      "default_tunnel_section",
     ].forEach((opt) => {
       if (uci.get(UCI_PACKAGE, "settings", opt) === section_id) {
         uci.set(UCI_PACKAGE, "settings", opt, "");
