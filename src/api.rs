@@ -879,7 +879,7 @@ async fn dispatch_api(
                 .unwrap_or_else(
                     |_| json!({"connections": [], "uploadTotal": 0, "downloadTotal": 0}),
                 );
-            let conntrack = diagnostics::read_router_conntrack(150);
+            let conntrack = crate::ubus_bridge::read_filtered_conntrack_for_state(state, 150).await;
             let honeypot = state.live.read().await.honeypot_hits.clone();
             let mut merged = Vec::new();
             if let Some(arr) = clash_conns.get("connections").and_then(Value::as_array) {
@@ -901,18 +901,41 @@ async fn dispatch_api(
                 }
             }
             for ct in &conntrack {
+                let meta = ct.get("metadata").unwrap_or(&Value::Null);
+                let dst_ip = meta
+                    .get("destinationIP")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let host = meta
+                    .get("host")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(dst_ip);
+                let dst_port = meta
+                    .get("destinationPort")
+                    .and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                    })
+                    .unwrap_or(0);
+                let outbound = ct
+                    .get("chains")
+                    .and_then(Value::as_array)
+                    .and_then(|ch| ch.first())
+                    .and_then(Value::as_str)
+                    .unwrap_or("direct-out");
                 merged.push(json!({
-                    "id": "",
+                    "id": ct.get("id").and_then(Value::as_str).unwrap_or(""),
                     "source": "conntrack",
-                    "network": ct.get("proto").and_then(Value::as_str).unwrap_or("tcp"),
-                    "src_ip": ct.get("src").and_then(Value::as_str).unwrap_or(""),
-                    "dst_ip": ct.get("dst").and_then(Value::as_str).unwrap_or(""),
-                    "dst_port": ct.get("dport").and_then(Value::as_u64).unwrap_or(0),
-                    "host": ct.get("dst").and_then(Value::as_str).unwrap_or(""),
-                    "outbound": ct.get("state").and_then(Value::as_str).unwrap_or("conntrack"),
-                    "rule": "nf_conntrack",
-                    "upload": ct.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-                    "download": 0,
+                    "network": meta.get("network").and_then(Value::as_str).unwrap_or("tcp"),
+                    "src_ip": meta.get("sourceIP").and_then(Value::as_str).unwrap_or(""),
+                    "dst_ip": dst_ip,
+                    "dst_port": dst_port,
+                    "host": host,
+                    "outbound": outbound,
+                    "rule": ct.get("rule").and_then(Value::as_str).unwrap_or("nf_conntrack"),
+                    "upload": ct.get("upload").and_then(Value::as_u64).unwrap_or(0),
+                    "download": ct.get("download").and_then(Value::as_u64).unwrap_or(0),
                 }));
             }
             send_json(

@@ -1,8 +1,10 @@
 import { renderButton } from '../../../../partials';
 import { renderRotateCcwIcon24, renderZapIcon } from '../../../../icons';
 import { TachyonShellMethods } from '../../../methods/shell';
+import { getConfigSections } from '../../../methods/custom/getConfigSections';
 import { showToast } from '../../../../helpers/showToast';
 import { tr } from '../../../helpers/i18n';
+import { TACHYON_UCI_PACKAGE } from '../../../../constants';
 
 interface SpeedtestSnapshot {
   running?: boolean;
@@ -31,21 +33,70 @@ export function renderSpeedtestModal(): void {
     ],
   ) as HTMLSelectElement;
 
-  const targetInput = E('input', {
-    type: 'text',
-    class: 'cbi-input-text',
-    value: 'direct',
-    placeholder: 'direct / Main / section_id',
-    style: 'min-width: 150px;',
-  }) as HTMLInputElement;
+  const targetSelect = E(
+    'select',
+    { class: 'cbi-input-select', style: 'min-width: 190px;' },
+    [
+      E(
+        'option',
+        { value: 'direct', selected: true },
+        tr('Прямой WAN (без прокси)', 'Direct WAN (no proxy)'),
+      ),
+      E(
+        'option',
+        { value: 'core' },
+        tr('Маршрутизация Tachyon Core', 'Tachyon Core Routing'),
+      ),
+    ],
+  ) as HTMLSelectElement;
+
+  const appendRoutingSectionOptions = (rawSections: unknown[]) => {
+    const existing = new Set(
+      Array.from(targetSelect.options).map((o) => o.value),
+    );
+    for (const item of rawSections) {
+      if (!item || typeof item !== 'object') continue;
+      const sec = item as Record<string, unknown>;
+      if (sec['.type'] !== 'section' || sec.enabled === '0') continue;
+      const id = String(sec['.name'] || '').trim();
+      if (!id || id === 'global' || id === 'default' || existing.has(id)) {
+        continue;
+      }
+      existing.add(id);
+      const label = String(sec.label || sec.name || id).trim() || id;
+      const mixedPort =
+        sec.mixed_proxy_enabled === '1' && sec.mixed_proxy_port
+          ? ` (:${String(sec.mixed_proxy_port)})`
+          : '';
+      targetSelect.appendChild(
+        E('option', { value: id }, `${label}${mixedPort}`),
+      );
+    }
+  };
+
+  try {
+    if (typeof uci !== 'undefined' && typeof uci.sections === 'function') {
+      const cached = uci.sections(TACHYON_UCI_PACKAGE, 'section');
+      if (Array.isArray(cached) && cached.length > 0) {
+        appendRoutingSectionOptions(cached);
+      } else {
+        void getConfigSections()
+          .then((list) => appendRoutingSectionOptions(list))
+          .catch(() => {});
+      }
+    }
+  } catch {
+    // ignore missing UCI context in tests
+  }
 
   const mirrorSelect = E(
     'select',
-    { class: 'cbi-input-select', style: 'min-width: 140px;' },
+    { class: 'cbi-input-select', style: 'min-width: 150px;' },
     [
-      E('option', { value: 'cloudflare', selected: true }, 'Cloudflare'),
-      E('option', { value: 'hetzner' }, 'Hetzner'),
-      E('option', { value: 'tele2' }, 'Tele2'),
+      E('option', { value: 'selectel', selected: true }, 'Selectel (RU)'),
+      E('option', { value: 'cachefly' }, 'CacheFly (CDN)'),
+      E('option', { value: 'cloudflare' }, 'Cloudflare'),
+      E('option', { value: 'hetzner' }, 'Hetzner (DE)'),
     ],
   ) as HTMLSelectElement;
 
@@ -124,8 +175,8 @@ export function renderSpeedtestModal(): void {
         progressFill.style.width = '0%';
         statusEl.textContent = tr('Запуск замера...', 'Starting speedtest...');
         const sizeMb = Number.parseInt(sizeSelect.value, 10) || 25;
-        const sec = targetInput.value.trim() || 'direct';
-        const mirror = mirrorSelect.value || 'cloudflare';
+        const sec = targetSelect.value.trim() || 'direct';
+        const mirror = mirrorSelect.value || 'selectel';
         const res = await TachyonShellMethods.startSpeedtest(
           sizeMb,
           sec,
@@ -176,8 +227,8 @@ export function renderSpeedtestModal(): void {
         [
           E('label', { style: 'font-size: 12px;' }, tr('Размер', 'Size')),
           sizeSelect,
-          E('label', { style: 'font-size: 12px;' }, tr('Канал', 'Target')),
-          targetInput,
+          E('label', { style: 'font-size: 12px;' }, tr('Канал', 'Channel')),
+          targetSelect,
           E('label', { style: 'font-size: 12px;' }, tr('Зеркало', 'Mirror')),
           mirrorSelect,
         ],

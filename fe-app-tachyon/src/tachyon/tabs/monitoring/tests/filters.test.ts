@@ -777,4 +777,131 @@ describe('monitoring filters and resolution', () => {
     });
     expect(filtered.map((c) => c.id)).toEqual(['core-direct-1']);
   });
+
+  it('does not leak shared outbound_source names into routeDisplayNames and normalizes kernel-conntrack to direct', () => {
+    const { routeDisplayNames, routeSections } = buildRouteDisplayNames([
+      {
+        '.name': 'meta',
+        '.type': 'section',
+        label: 'Meta',
+        enabled: '1',
+        outbound_source_refs: ['src_shared'],
+      },
+      {
+        '.name': 'youtube',
+        '.type': 'section',
+        label: 'YouTube',
+        enabled: '1',
+        outbound_source_refs: ['src_shared'],
+      },
+      {
+        '.name': 'src_shared',
+        '.type': 'outbound_source',
+        enabled: '1',
+        name: 'Shared VLESS Finland',
+      },
+    ]);
+
+    expect(routeSections.map((s) => s.displayName)).toEqual([
+      'YouTube',
+      'Meta',
+    ]);
+    expect(routeDisplayNames['vless-src_shared']).toBeUndefined();
+
+    expect(
+      getRoute({
+        id: 'c-shared',
+        lastSeenAt: 1000,
+        chains: ['sel-meta', 'vless-src_shared'],
+        metadata: { network: 'tcp', sourceIP: '192.168.1.50' },
+      }),
+    ).toBe('Meta');
+
+    expect(
+      getRoute({
+        id: 'ct-raw',
+        dataSource: 'conntrack',
+        lastSeenAt: 1000,
+        chains: ['kernel-conntrack'],
+        metadata: {
+          network: 'tcp',
+          type: 'conntrack',
+          sourceIP: '10.121.160.41',
+        },
+      }),
+    ).toBe('direct');
+  });
+
+  it('hides unmatched direct/DNS core traffic when hideUnmatchedDirectInCore is set unless explicit direct route filter or explicit direct section exists', () => {
+    const resNoDirect = buildRouteDisplayNames([
+      {
+        '.name': 'main',
+        '.type': 'section',
+        label: 'Main',
+        action: 'proxy',
+        enabled: '1',
+      },
+    ]);
+    expect(resNoDirect.hasExplicitDirectSection).toBe(false);
+
+    const coreDirect = {
+      id: 'core-direct',
+      dataSource: 'core' as const,
+      lastSeenAt: 1000,
+      chains: ['direct'],
+      metadata: { network: 'tcp', sourceIP: '192.168.1.10' },
+    };
+    const coreDns = {
+      id: 'core-dns',
+      dataSource: 'core' as const,
+      lastSeenAt: 1000,
+      chains: ['dns-out'],
+      metadata: { network: 'udp', sourceIP: '192.168.1.10' },
+    };
+    const coreSection = {
+      id: 'core-main',
+      dataSource: 'core' as const,
+      lastSeenAt: 1000,
+      chains: ['sel-main'],
+      metadata: { network: 'tcp', sourceIP: '192.168.1.10' },
+    };
+
+    const hidden = filterVisibleConnections({
+      dataSourceFilter: 'core',
+      hideUnmatchedDirectInCore: true,
+      tab: 'active',
+      activeConnections: [coreDirect, coreDns, coreSection],
+      closedConnections: [],
+      searchQuery: '',
+    });
+    expect(hidden.map((c) => c.id)).toEqual(['core-main']);
+
+    const explicitFilter = filterVisibleConnections({
+      dataSourceFilter: 'core',
+      hideUnmatchedDirectInCore: true,
+      routeFilters: new Set(['direct']),
+      tab: 'active',
+      activeConnections: [coreDirect, coreDns, coreSection],
+      closedConnections: [],
+      searchQuery: '',
+    });
+    expect(explicitFilter.map((c) => c.id)).toEqual(['core-direct']);
+
+    const resWithDirect = buildRouteDisplayNames([
+      {
+        '.name': 'main',
+        '.type': 'section',
+        label: 'Main',
+        action: 'proxy',
+        enabled: '1',
+      },
+      {
+        '.name': 'direct',
+        '.type': 'section',
+        label: 'RU Direct',
+        enabled: '1',
+      },
+    ]);
+    expect(resWithDirect.hasExplicitDirectSection).toBe(true);
+  });
 });

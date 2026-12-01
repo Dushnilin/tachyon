@@ -2003,10 +2003,35 @@ export function renderStrategyFuzzerModal(
       }
 
       if (item.verified) {
+        const tlsBadge =
+          item.tls_support === 'tls12+13'
+            ? { label: 'TLS 1.2 + 1.3', cls: 'badge-success' }
+            : item.tls_support === 'tls13_only_srv' ||
+                item.tls_support === 'tls13_only'
+              ? {
+                  label: 'TLS 1.3',
+                  cls:
+                    item.tls_support === 'tls13_only_srv'
+                      ? 'badge-success'
+                      : 'badge-warning',
+                }
+              : item.tls_support === 'tls12_only_srv' ||
+                  item.tls_support === 'tls12_only'
+                ? {
+                    label: 'TLS 1.2',
+                    cls:
+                      item.tls_support === 'tls12_only_srv'
+                        ? 'badge-success'
+                        : 'badge-warning',
+                  }
+                : null;
         statusChildren.push(
           E(
             'div',
-            { style: 'font-size: 10px; opacity: 0.85; margin-top: 2px;' },
+            {
+              style:
+                'font-size: 10px; opacity: 0.85; margin-top: 2px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px;',
+            },
             [
               E(
                 'span',
@@ -2018,10 +2043,22 @@ export function renderStrategyFuzzerModal(
                         ? 'badge-warning'
                         : 'badge-neutral'
                   }`,
-                  style: 'font-size: 9px; padding: 1px 4px; margin-right: 4px;',
+                  style: 'font-size: 9px; padding: 1px 4px;',
                 },
                 item.confidence ? item.confidence.toUpperCase() : 'VERIFIED',
               ),
+              ...(tlsBadge
+                ? [
+                    E(
+                      'span',
+                      {
+                        class: `badge ${tlsBadge.cls}`,
+                        style: 'font-size: 9px; padding: 1px 4px;',
+                      },
+                      tlsBadge.label,
+                    ),
+                  ]
+                : []),
               E(
                 'span',
                 {},
@@ -2519,6 +2556,10 @@ export function renderStrategyFuzzerModal(
         alertClass: 'danger',
         iconRenderer: (s = 14) => renderXIcon(s),
       },
+      sandbox_error: {
+        alertClass: 'danger',
+        iconRenderer: (s = 14) => renderAlertTriangleIcon(s),
+      },
       unknown: {
         alertClass: 'notice',
         iconRenderer: (s = 14) => renderAlertTriangleIcon(s),
@@ -2534,6 +2575,7 @@ export function renderStrategyFuzzerModal(
       throttle: _('Stream Degradation / Throttling'),
       dns_block: _('DNS Resolution Filtering'),
       ip_block: _('IP Unreachable (TCP SYN Timeout)'),
+      sandbox_error: _('Sandbox Execution Error'),
       unknown: _('Unclassified Transit Filtering'),
       none: _('Direct Connectivity Verified'),
     };
@@ -2558,6 +2600,13 @@ export function renderStrategyFuzzerModal(
         case 'throttle':
           return _(
             'Stream throughput degradation detected during payload transfer.',
+          );
+        case 'sandbox_error':
+          return (
+            det.details ||
+            _(
+              'Isolated sandbox failed to probe external WAN (check DNS and nftables routing mark).',
+            )
           );
         case 'none':
           return _('Target endpoint reachable directly without packet desync.');
@@ -2616,6 +2665,9 @@ export function renderStrategyFuzzerModal(
         tls13_filtered: _('TLS 1.3 Limited'),
         tls12_ok: _('TLS 1.2 OK'),
         tls12_filtered: _('TLS 1.2 Limited'),
+        tls12_only_snifilter: _('TLS 1.2 Only SNI Filtering'),
+        tls12_not_supported_by_server: _('TLS 1.2 Unsupported by Server'),
+        tls13_not_supported_by_server: _('TLS 1.3 Unsupported by Server'),
         ip_level_loss: _('IP-Level Loss'),
         post_handshake_cap: _('Post-Handshake Cap (16-32 KB)'),
         adaptive_repeat_failed: _('Adaptive Repeat Restriction'),
@@ -2623,21 +2675,80 @@ export function renderStrategyFuzzerModal(
         active_tcp_rst: _('Active TCP RST'),
         post_sni_stall: _('ServerHello Timeout'),
         sni_filtered_both_tls: _('TLS 1.2 + 1.3 SNI Filtering'),
+        http_path_interference: _('HTTP Post-Handshake Drop'),
+        dns_failed: _('DNS Resolution Failed'),
+        sandbox_error: _('Sandbox Probe Failed'),
+        filter_class_l0_minus: _('Class L0-: Direct Split (No Fake)'),
+        filter_class_l0: _('Class L0: Reverse Disorder (No Fake)'),
+        filter_class_l0_seqovl: _('Class L0-seqovl: Sequence Overlap'),
+        filter_class_l2: _('Class L2: Split + Fake Injection'),
+        filter_class_window: _('Class Window: TCP Window Clamp'),
         direct_clean: _('Direct Clean'),
       };
       const probes = diag.probes;
       const probeParts: string[] = [];
       if (probes) {
+        const msSuffix = (ms?: number) => (ms && ms > 0 ? ` (${ms} ms)` : '');
         probeParts.push(
-          `Phase 0 (${probes.control_sni || 'control'}): ${probes.phase0_ok ? 'OK' : 'FAIL'}`,
+          `Phase 0 (${probes.control_sni || 'control'}): ${probes.phase0_ok ? 'OK' : 'FAIL'}${probes.phase0_ok ? msSuffix(probes.phase0_ms) : ''}`,
         );
-        probeParts.push(`TLS 1.3: ${probes.tls13_ok ? 'OK' : 'FAIL'}`);
-        probeParts.push(`TLS 1.2: ${probes.tls12_ok ? 'OK' : 'FAIL'}`);
+        const tls13Status = probes.tls13_server_unsupported
+          ? 'N/A'
+          : probes.tls13_ok
+            ? 'OK'
+            : 'FAIL';
+        probeParts.push(
+          `TLS 1.3: ${tls13Status}${probes.tls13_ok ? msSuffix(probes.tls13_ms) : ''}`,
+        );
+        const tls12Status = probes.tls12_server_unsupported
+          ? 'N/A'
+          : probes.tls12_ok
+            ? 'OK'
+            : 'FAIL';
+        probeParts.push(
+          `TLS 1.2: ${tls12Status}${probes.tls12_ok ? msSuffix(probes.tls12_ms) : ''}`,
+        );
         if (typeof probes.repeat_ok === 'boolean') {
           probeParts.push(
             `${_('Repeat')}: ${probes.repeat_ok ? 'OK' : 'FAIL'}`,
           );
         }
+      }
+      const tClass = String(diag.transport_class || 'unknown').toUpperCase();
+      const fClass = diag.filter_class ? String(diag.filter_class) : '';
+      const classBadgeText =
+        fClass && fClass.toUpperCase() !== tClass
+          ? `${tClass} / ${fClass} · ${diag.class_label}`
+          : `${tClass} · ${diag.class_label}`;
+      const canQuickApplyRec =
+        Boolean(diag.minimal_recommended_strategy) &&
+        diag.minimal_recommended_strategy !== 'none' &&
+        (Boolean(selectedRuleSection) || Boolean(options.onApplyStrategy));
+      const quickApplyRecBtn = canQuickApplyRec
+        ? renderButton({
+            text: _('Apply Recommended'),
+            classNames: ['cbi-button-action'],
+            onClick: () =>
+              void handleApplySingle({
+                id: 'diagnosis_recommended',
+                name:
+                  diag.recommended_strategy_name || _('Recommended Strategy'),
+                engine: selectedEngine,
+                args: diag.minimal_recommended_strategy,
+                description: diag.recommendation_reason || '',
+                success: true,
+                http_code: 200,
+                handshake_ms: 0,
+                ttfb_ms: 0,
+                speed_kbps: 0,
+                score: 0,
+              }),
+          })
+        : null;
+      if (quickApplyRecBtn) {
+        quickApplyRecBtn.style.marginLeft = '8px';
+        quickApplyRecBtn.style.padding = '2px 8px';
+        quickApplyRecBtn.style.fontSize = '11px';
       }
       const traitsList = Array.isArray(diag.traits) ? diag.traits : [];
       const diagCard = E(
@@ -2666,7 +2777,7 @@ export function renderStrategyFuzzerModal(
                   style:
                     'font-family: monospace; font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border-color, #444c56); font-weight: 600;',
                 },
-                `${String(diag.transport_class || 'unknown').toUpperCase()} · ${diag.class_label}`,
+                classBadgeText,
               ),
             ],
           ),
@@ -2721,6 +2832,7 @@ export function renderStrategyFuzzerModal(
                 { style: 'font-size: 11px;' },
                 diag.minimal_recommended_strategy || 'preset=auto',
               ),
+              ...(quickApplyRecBtn ? [quickApplyRecBtn] : []),
               diag.recommendation_reason
                 ? E(
                     'div',

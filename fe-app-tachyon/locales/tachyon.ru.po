@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-01 23:41+0300\n"
-"PO-Revision-Date: 2026-12-01 23:41+0300\n"
+"POT-Creation-Date: 2026-12-01 01:42+0300\n"
+"PO-Revision-Date: 2026-12-01 01:42+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -408,7 +408,7 @@ msgid "Active Sessions"
 msgstr "Активные сессии"
 
 msgid "Active TCP RST"
-msgstr ""
+msgstr "Активный сброс TCP RST"
 
 msgid "Active TCP RST received on transit path during TLS ClientHello."
 msgstr "На транзитном маршруте зафиксирован сброс TCP RST при отправке TLS ClientHello."
@@ -435,7 +435,7 @@ msgid "Active theme:"
 msgstr "Активная тема:"
 
 msgid "Active tunnel configurations in this source. Pasting or uploading replaces the list unless append mode is enabled."
-msgstr ""
+msgstr "Активные конфигурации туннелей в этом источнике. Вставка или загрузка заменяет список, если не включён режим добавления."
 
 msgid "Actual exit"
 msgstr "Фактический выход"
@@ -462,10 +462,10 @@ msgid "Adaptive 2.0 Auto-Learning (auto_tune)"
 msgstr "Автоподбор Adaptive 2.0 (auto_tune)"
 
 msgid "Adaptive L3 Desync & Address Scoreboard"
-msgstr ""
+msgstr "Таблица адаптивного L3 Desync и адресов"
 
 msgid "Adaptive Repeat Restriction"
-msgstr ""
+msgstr "Ограничение при повторных запросах"
 
 msgid "Adaptive Smart Fuzzing (Genetic / Prior Seeds)"
 msgstr "Адаптивный умный перебор (Genetic / Prior Seeds)"
@@ -618,7 +618,7 @@ msgid "Address type"
 msgstr "Тип адреса"
 
 msgid "Addresses (Address Health)"
-msgstr ""
+msgstr "Адреса (здоровье узлов)"
 
 msgid "Admin Chat IDs configured"
 msgstr "Chat ID администраторов настроены"
@@ -978,7 +978,7 @@ msgid "AnyTLS protocol with session multiplexing"
 msgstr "Протокол AnyTLS с поддержкой сессий и мультиплексирования"
 
 msgid "Anycast IP Overrides (domain=IP)"
-msgstr ""
+msgstr "Переопределение Anycast IP (домен=IP)"
 
 msgid "App Version"
 msgstr "Версия приложения"
@@ -1000,6 +1000,9 @@ msgstr "Применить JSON"
 
 msgid "Apply Preset & Launch in 1 Click"
 msgstr "Применить пресет и запустить в 1 клик"
+
+msgid "Apply Recommended"
+msgstr "Применить рекомендованную"
 
 msgid "Apply Recommended DNS"
 msgstr "Применить рекомендованный DNS"
@@ -1107,7 +1110,7 @@ msgid "Auto (Default)"
 msgstr "Авто (по умолчанию)"
 
 msgid "Auto (HTTP/3 → HTTP/2 fallback)"
-msgstr ""
+msgstr "Авто (HTTP/3 → откат на HTTP/2)"
 
 msgid "Auto (TCP/UDP)"
 msgstr "Авто (TCP/UDP)"
@@ -1509,7 +1512,7 @@ msgid "Bind individual servers inside this subscription or share-link pool to sp
 msgstr "Привязать отдельные серверы внутри этой подписки или пула ссылок к конкретным сетевым интерфейсам (формат: ИмяСервера=интерфейс, например NL-1=eth1 или DE=wg0). Переопределяет интерфейс по умолчанию для совпавших узлов."
 
 msgid "Bind specific domains to target IP addresses (format: domain=IP or IP domain). Applied via local hosts DNS with route priority and selective capture, without excluding these domains from section routing."
-msgstr ""
+msgstr "Привязка доменов к целевым IP-адресам (формат: domain=IP или IP domain). Применяется через локальный hosts DNS с приоритетом маршрутизации и выборочным перехватом, не исключая домены из правил секций."
 
 msgid "BitTorrent / P2P"
 msgstr "BitTorrent / P2P"
@@ -1820,6 +1823,9 @@ msgstr "Смена узла в одном уровне"
 msgid "Changes"
 msgstr "Изменения"
 
+msgid "Channel"
+msgstr "Канал"
+
 msgid "Channel Profile"
 msgstr "Профиль канала"
 
@@ -1994,6 +2000,21 @@ msgstr "Ограничивать окно приёма TCP (SO_RCVBUF) во вр
 msgid "Clamp TCP receive window (SO_RCVBUF) during handshake to segment ServerHello (0 = disabled)."
 msgstr "Ограничивать окно приёма TCP (SO_RCVBUF) во время рукопожатия для сегментации ServerHello (0 = отключено)."
 
+msgid "Class L0-: Direct Split (No Fake)"
+msgstr "Класс L0-: прямое разделение (без фейков)"
+
+msgid "Class L0-seqovl: Sequence Overlap"
+msgstr "Класс L0-seqovl: перекрытие последовательности"
+
+msgid "Class L0: Reverse Disorder (No Fake)"
+msgstr "Класс L0: обратный порядок (без фейков)"
+
+msgid "Class L2: Split + Fake Injection"
+msgstr "Класс L2: разделение + ложный сегмент"
+
+msgid "Class Window: TCP Window Clamp"
+msgstr "Класс Window: ограничение TCP-окна"
+
 msgid "Clean"
 msgstr "Чисто"
 
@@ -2124,7 +2145,7 @@ msgid "Client Private Key (<key>)"
 msgstr "Приватный ключ клиента (<key>)"
 
 msgid "Client Private Key (Base64 DER / PEM)"
-msgstr ""
+msgstr "Приватный ключ клиента (Base64 DER / PEM)"
 
 msgid "Client Private Key (Base64)"
 msgstr "Приватный ключ клиента (Private Key)"
@@ -2169,7 +2190,7 @@ msgid "ClientHello / TCP Fragmentation"
 msgstr "Фрагментация ClientHello / TCP"
 
 msgid "ClientHello Slice Preview"
-msgstr ""
+msgstr "Предпросмотр нарезки ClientHello"
 
 msgid "Clients"
 msgstr "Клиенты"
@@ -2532,10 +2553,10 @@ msgid "Contrast scheme"
 msgstr "Схема контраста"
 
 msgid "Control SNI Failed"
-msgstr ""
+msgstr "Контрольный SNI: ошибка"
 
 msgid "Control SNI OK"
-msgstr ""
+msgstr "Контрольный SNI: ОК"
 
 msgid "Control URL must start with http:// or https://"
 msgstr "Control URL должен начинаться с http:// или https://"
@@ -2906,6 +2927,9 @@ msgstr "Тип протокола DNS"
 msgid "DNS Resolution"
 msgstr "Разрешение DNS"
 
+msgid "DNS Resolution Failed"
+msgstr "Ошибка разрешения DNS"
+
 msgid "DNS Resolution Filtering"
 msgstr "Фильтрация DNS-ответов"
 
@@ -3201,10 +3225,10 @@ msgid "Destination IP / CIDR Subnets"
 msgstr "IP-адреса и подсети назначения (CIDR)"
 
 msgid "Destination IP addresses or CIDR blocks (ip_cidr, e.g. 141.0.184.86/32) excluded from this condition even if matched by rule-sets."
-msgstr ""
+msgstr "Целевые IP-адреса или подсети CIDR (ip_cidr, например 141.0.184.86/32), исключаемые из этого условия даже при совпадении со списками правил."
 
 msgid "Destination IP addresses or CIDR blocks (ip_cidr, e.g. 141.0.184.86/32) excluded from this section even if matched by domain lists or rules."
-msgstr ""
+msgstr "Целевые IP-адреса или подсети CIDR (ip_cidr, например 141.0.184.86/32), исключаемые из этой секции даже при совпадении со списками доменов или правилами."
 
 msgid "Destination Port (dest_port)"
 msgstr "Порт назначения (dest_port)"
@@ -3333,7 +3357,7 @@ msgid "Direct Bypass"
 msgstr "Прямой WAN"
 
 msgid "Direct Clean"
-msgstr ""
+msgstr "Прямое чистое соединение"
 
 msgid "Direct Connection (Fallback)"
 msgstr "Прямое соединение (Direct / Резерв)"
@@ -3486,7 +3510,7 @@ msgid "Do not test specified servers."
 msgstr "Не тестировать указанные серверы."
 
 msgid "DoH / DoT transport packet optimization"
-msgstr ""
+msgstr "Пакетная оптимизация транспорта DoH / DoT"
 
 msgid "Doctor failed"
 msgstr "Доктор завершился с ошибкой"
@@ -4083,13 +4107,13 @@ msgid "Excluded"
 msgstr "Исключено"
 
 msgid "Excluded Destination Subnets (CIDR)"
-msgstr ""
+msgstr "Исключённые целевые подсети (CIDR)"
 
 msgid "Excluded Domains"
 msgstr "Исключённые домены"
 
 msgid "Excluded Source Devices (Client IP / MAC)"
-msgstr ""
+msgstr "Исключённые устройства-источники (IP / MAC клиента)"
 
 msgid "Excluded domains from Smart Detect"
 msgstr "Исключенные из Smart Detect домены"
@@ -4368,7 +4392,7 @@ msgid "Failed to export snapshot"
 msgstr "Не удалось экспортировать снапшот"
 
 msgid "Failed to export transfer ticket"
-msgstr ""
+msgstr "Не удалось экспортировать пакет переноса"
 
 msgid "Failed to fetch releases"
 msgstr "Не удалось получить список релизов"
@@ -4410,7 +4434,7 @@ msgid "Failed to import theme file"
 msgstr "Не удалось импортировать файл темы"
 
 msgid "Failed to import transfer ticket"
-msgstr ""
+msgstr "Не удалось импортировать пакет переноса"
 
 msgid "Failed to install version"
 msgstr "Не удалось установить версию"
@@ -4419,7 +4443,7 @@ msgid "Failed to load DNS statistics:"
 msgstr "Ошибка загрузки статистики DNS:"
 
 msgid "Failed to load L3 scoreboard"
-msgstr ""
+msgstr "Не удалось загрузить таблицу L3"
 
 msgid "Failed to load change history"
 msgstr "Не удалось загрузить историю изменений"
@@ -4452,7 +4476,7 @@ msgid "Failed to parse target list."
 msgstr "Ошибка обработки списка целей."
 
 msgid "Failed to parse usque config.json"
-msgstr ""
+msgstr "Не удалось разобрать config.json от usque"
 
 msgid "Failed to query core API"
 msgstr "Не удалось получить данные от ядра"
@@ -4464,7 +4488,7 @@ msgid "Failed to receive response from AI service."
 msgstr "Не удалось получить ответ от ИИ-сервиса."
 
 msgid "Failed to reload Tachyon service"
-msgstr ""
+msgstr "Не удалось перезапустить службу Tachyon"
 
 msgid "Failed to reorder sections"
 msgstr "Не удалось изменить порядок секций"
@@ -4785,7 +4809,7 @@ msgid "Firewall"
 msgstr "Фаервол"
 
 msgid "Firewall (iptables)"
-msgstr ""
+msgstr "Межсетевой экран (iptables)"
 
 msgid "Firewall (nftables)"
 msgstr "Межсетевой экран (nftables)"
@@ -5139,10 +5163,13 @@ msgid "HTTP"
 msgstr "HTTP"
 
 msgid "HTTP Carrier (vHTTP)"
-msgstr ""
+msgstr "Транспорт HTTP (vHTTP)"
 
 msgid "HTTP Mask Host"
 msgstr "Хост HTTP-маскировки"
+
+msgid "HTTP Post-Handshake Drop"
+msgstr "Обрыв HTTP после рукопожатия"
 
 msgid "HTTP error"
 msgstr "Ошибка HTTP"
@@ -5454,7 +5481,7 @@ msgid "IP tunnel mode"
 msgstr "Режим IP-туннеля"
 
 msgid "IP-Level Loss"
-msgstr ""
+msgstr "Потеря пакетов на уровне IP"
 
 msgid "IP-level filtering detected! The resource is unreachable at the network layer (no TCP SYN response). Packet desynchronization (Native Desync) cannot traverse an IP-level limit — configure proxy/VPN routing for this domain."
 msgstr "Обнаружена фильтрация на уровне IP! Ресурс недоступен на сетевом уровне (нет ответа на TCP SYN). Десинхронизация пакетов (Native Desync) не преодолевает IP-ограничения — настройте маршрутизацию через прокси/VPN для этого домена."
@@ -5640,13 +5667,13 @@ msgid "Import subscription URLTest groups"
 msgstr "Импортировать группы URLTest подписки"
 
 msgid "Import usque config.json"
-msgstr ""
+msgstr "Импорт config.json (usque)"
 
 msgid "Imported URLTest Idle Timeout"
 msgstr "Таймаут простоя импортированных групп URLTest"
 
 msgid "Imported usque config.json"
-msgstr ""
+msgstr "Файл config.json (usque) импортирован"
 
 msgid "In Outbound Group"
 msgstr "В группе серверов"
@@ -6063,7 +6090,7 @@ msgid "Invalid IPv6 CIDR format (expected prefix, e.g. fc00::/18)"
 msgstr "Неверный формат IPv6 CIDR (ожидается префикс, например fc00::/18)"
 
 msgid "Invalid JSON config"
-msgstr ""
+msgstr "Некорректная JSON-конфигурация"
 
 msgid "Invalid JSON format"
 msgstr "Неверный формат JSON"
@@ -6281,6 +6308,9 @@ msgstr "Инвертировать условие (НЕ / NOT)"
 msgid "Isolate Local LAN"
 msgstr "Изолировать локальную сеть"
 
+msgid "Isolated sandbox failed to probe external WAN (check DNS and nftables routing mark)."
+msgstr "Изолированной песочнице не удалось выполнить внешнюю WAN-проверку (проверьте DNS и маркер маршрутизации nftables)."
+
 msgid "Issues"
 msgstr "Проблемы"
 
@@ -6435,7 +6465,7 @@ msgid "L3 IP Fragmentation (ipfrag)"
 msgstr "Фрагментация L3 IP (ipfrag)"
 
 msgid "L3 Scoreboard"
-msgstr ""
+msgstr "Таблица L3"
 
 msgid "LAN Clients"
 msgstr "Локальные клиенты (LAN)"
@@ -6450,7 +6480,7 @@ msgid "LAN client IP addresses or subnets (e.g. 192.168.1.50/32)."
 msgstr "IP-адреса или подсети устройств в локальной сети (например, 192.168.1.50/32)."
 
 msgid "LAN client IP addresses, CIDRs, or MACs (source_ip_cidr) excluded from this condition. To exclude destination IPs/subnets, use \"Excluded Destination Subnets (CIDR)\" below."
-msgstr ""
+msgstr "IP-адреса, CIDR или MAC локальных клиентов (source_ip_cidr), исключаемые из этого условия. Для исключения целевых IP/подсетей используйте поле «Исключённые целевые подсети (CIDR)» ниже."
 
 msgid "LAN client MAC addresses (e.g. AA:BB:CC:DD:EE:FF). Resolved automatically via DHCP leases and ARP."
 msgstr "MAC-адреса устройств в локальной сети (например, AA:BB:CC:DD:EE:FF). Автоматически сопоставляются с IP через DHCP и ARP."
@@ -6642,7 +6672,7 @@ msgid "Live palette preview"
 msgstr "Предпросмотр палитры в реальном времени"
 
 msgid "Live preview of how TLS ClientHello and SNI bytes are segmented by the current parameters."
-msgstr ""
+msgstr "Наглядная схема сегментации байтов TLS ClientHello и SNI при текущих параметрах."
 
 msgid "Load & Uptime"
 msgstr "Нагрузка и аптайм"
@@ -6657,7 +6687,7 @@ msgid "Load .conf config"
 msgstr "Загрузить конфигурацию .conf"
 
 msgid "Load .conf file(s) from your computer into this source."
-msgstr ""
+msgstr "Загрузить файлы .conf с компьютера в этот источник."
 
 msgid "Load .json file"
 msgstr "Загрузить файл .json"
@@ -6672,13 +6702,13 @@ msgid "Load Current Records"
 msgstr "Загрузить текущие записи"
 
 msgid "Load a Cloudflare WARP / usque config.json file to auto-fill endpoint, client private key, server public key, tunnel IPs, and MTU."
-msgstr ""
+msgstr "Загрузите файл config.json от Cloudflare WARP / usque для автозаполнения узла, приватного ключа клиента, публичного ключа сервера, IP туннеля и MTU."
 
 msgid "Load an AmneziaWG or WireGuard .conf file to auto-fill all tunnel and obfuscation parameters."
 msgstr "Загрузите файл .conf AmneziaWG или WireGuard для автоматического заполнения всех параметров туннеля и обфускации."
 
 msgid "Load config.json"
-msgstr ""
+msgstr "Загрузить config.json"
 
 msgid "Load from File (.json)"
 msgstr "Загрузить из файла (.json)"
@@ -6696,7 +6726,7 @@ msgid "Loaded!"
 msgstr "Загружено!"
 
 msgid "Loading L3 packet telemetry..."
-msgstr ""
+msgstr "Загрузка пакетной телеметрии L3..."
 
 msgid "Loading addresses..."
 msgstr "Загрузка списка адресов..."
@@ -6792,7 +6822,7 @@ msgid "Log Level"
 msgstr "Уровень логирования"
 
 msgid "Logs are unavailable"
-msgstr ""
+msgstr "Журналы недоступны"
 
 msgid "Logs, Config & Reports"
 msgstr "Логи, конфигурация и отчёты"
@@ -6831,13 +6861,13 @@ msgid "MASQUE Private Key"
 msgstr "Приватный ключ MASQUE"
 
 msgid "MASQUE Profile"
-msgstr ""
+msgstr "Профиль MASQUE"
 
 msgid "MASQUE Server Public Key (Base64)"
 msgstr "Публичный ключ сервера MASQUE (Base64 ECDSA)"
 
 msgid "MASQUE TLS SNI"
-msgstr ""
+msgstr "TLS SNI для MASQUE"
 
 msgid "MASQUE URI"
 msgstr "URI для MASQUE"
@@ -7008,7 +7038,7 @@ msgid "Merge (add to existing routes)"
 msgstr "Объединить (добавить к существующим маршрутам)"
 
 msgid "Merged Subscriptions"
-msgstr ""
+msgstr "Объединённые подписки"
 
 msgid "Message"
 msgstr "Сообщение"
@@ -7050,7 +7080,7 @@ msgid "Min latency"
 msgstr "Мин. задержка"
 
 msgid "Minimal Recommended Strategy"
-msgstr ""
+msgstr "Минимальная рекомендуемая стратегия"
 
 msgid "Minimum"
 msgstr "Минимум"
@@ -7272,7 +7302,7 @@ msgid "Network & Route Verification"
 msgstr "Проверка сети и маршрутизации"
 
 msgid "Network Filter Diagnosis"
-msgstr ""
+msgstr "Диагностика сетевых фильтров"
 
 msgid "Network Interface"
 msgstr "Сетевой интерфейс"
@@ -7350,7 +7380,7 @@ msgid "No active DHCP clients found on local network."
 msgstr "Активные устройства в локальной сети не найдены."
 
 msgid "No active L3 domain/address observations yet."
-msgstr ""
+msgstr "Пока нет активных наблюдений L3 по доменам и адресам."
 
 msgid "No active clients"
 msgstr "Нет активных клиентов"
@@ -7455,7 +7485,7 @@ msgid "No issues found"
 msgstr "Проблем не обнаружено"
 
 msgid "No log entries yet"
-msgstr ""
+msgstr "Записей в журнале пока нет"
 
 msgid "No matchers set"
 msgstr "Критерии не заданы"
@@ -7950,7 +7980,7 @@ msgid "Optional: bind this connection to a specific network interface (e.g. eth1
 msgstr "Необязательно: привязать это подключение к конкретному сетевому интерфейсу (например, eth1, wan2, wg0). Оставьте пустым для автоматической маршрутизации."
 
 msgid "Optional: combine nodes from additional subscription sources into this subscription."
-msgstr ""
+msgstr "Необязательно: объединить узлы из дополнительных подписок в эту подписку."
 
 msgid "Optional: leave blank for proxy-free Desync or paste a subscription URL https://..."
 msgstr "Необязательно: оставьте пустым для работы без прокси (Desync) или вставьте подписку https://..."
@@ -8421,7 +8451,7 @@ msgid "Ports must be between 1 and 65535"
 msgstr "Порты должны быть от 1 до 65535"
 
 msgid "Post-Handshake Cap (16-32 KB)"
-msgstr ""
+msgstr "Ограничение после рукопожатия (16–32 КБ)"
 
 msgid "Post-Quantum (PQC ML-KEM)"
 msgstr "Постквантовый (PQC ML-KEM)"
@@ -9026,8 +9056,11 @@ msgstr "Рекомендованные настройки DNS успешно п�
 msgid "Recommended Quick Fixes:"
 msgstr "Рекомендуемые исправления:"
 
+msgid "Recommended Strategy"
+msgstr "Рекомендуемая стратегия"
+
 msgid "Reconcile firewall rules"
-msgstr ""
+msgstr "Синхронизировать правила фаервола"
 
 msgid "Reconcile nftables rules"
 msgstr "Синхронизировать правила nftables"
@@ -9177,7 +9210,7 @@ msgid "Rendezvous HRW hashing keeps each client + eTLD+1 domain pinned to the sa
 msgstr "Консистентное хэширование Rendezvous HRW: сохраняет один выходной IP для клиента и домена (банки, ИИ, игры)"
 
 msgid "Repeat"
-msgstr ""
+msgstr "Повтор"
 
 msgid "Repeat new password"
 msgstr "Повторите новый пароль"
@@ -9231,7 +9264,7 @@ msgid "Resilient multi-port protocol (2012-2022) with AEAD obfuscation and multi
 msgstr "Устойчивый мультипортовый протокол (2012-2022) с обфускацией и мультиплексированием"
 
 msgid "Resolve and match real IP addresses instead of FakeIP for this section. Warning: on proxy/desync sections with domain rules, disabling FakeIP makes domain matching rely on TLS SNI sniffing and DNS reverse_mapping; ECH, QUIC, or cached client IPs may miss domain rules."
-msgstr ""
+msgstr "Использовать реальные IP-адреса вместо FakeIP для этой секции. Внимание: в секциях прокси/desync с доменными правилами отключение FakeIP переводит сопоставление доменов на TLS SNI sniffing и DNS reverse_mapping; соединения с ECH, QUIC или кэшированными IP клиента могут не попасть под доменные правила."
 
 msgid "Resolve domain names before routing so Tachyon Core can use real destination IPs."
 msgstr "Разрешать доменные имена до маршрутизации, чтобы Tachyon Core мог использовать реальные IP-адреса назначения."
@@ -9477,7 +9510,7 @@ msgid "Route recheck failed"
 msgstr "Не удалось перепроверить маршруты"
 
 msgid "Route remote DoH and DoT upstream queries through the adaptive TCP fragmentation outbound instead of direct WAN."
-msgstr ""
+msgstr "Направлять удалённые DoH и DoT запросы через адаптивную TCP-фрагментацию вместо прямого WAN."
 
 msgid "Route requests to this DNS server through another section."
 msgstr "Маршрутизировать запросы к этому DNS-серверу через другую секцию."
@@ -9784,6 +9817,12 @@ msgstr "SafeSearch"
 
 msgid "Same as LuCI (default)"
 msgstr "Как в LuCI (по умолчанию)"
+
+msgid "Sandbox Execution Error"
+msgstr "Ошибка выполнения песочницы"
+
+msgid "Sandbox Probe Failed"
+msgstr "Сбой пробы в песочнице"
 
 msgid "Sat"
 msgstr "Сб"
@@ -10347,7 +10386,7 @@ msgid "Server unavailable"
 msgstr "Сервер недоступен"
 
 msgid "ServerHello Timeout"
-msgstr ""
+msgstr "Таймаут ожидания ServerHello"
 
 msgid "Servers"
 msgstr "Серверы"
@@ -10710,13 +10749,13 @@ msgid "Speed"
 msgstr "Скорость"
 
 msgid "Speedtest (10–100 MB)"
-msgstr ""
+msgstr "Тест скорости (10–100 МБ)"
 
 msgid "Speedtest failed"
-msgstr ""
+msgstr "Ошибка теста скорости"
 
 msgid "Speedtest status failed"
-msgstr ""
+msgstr "Не удалось получить статус теста скорости"
 
 msgid "Split Delay (ms)"
 msgstr "Задержка разделения (мс)"
@@ -10911,7 +10950,7 @@ msgid "Strategy & Parameters"
 msgstr "Стратегия и параметры"
 
 msgid "Strategy / State"
-msgstr ""
+msgstr "Стратегия / Состояние"
 
 msgid "Strategy Fuzzer & Auto-Tuner"
 msgstr "Автоподбор профилей десинхронизации (Fuzzer)"
@@ -10950,7 +10989,7 @@ msgid "Strict ipv6_only DNS strategy is enabled — domains without AAAA records
 msgstr "Включена строгая стратегия ipv6_only — ресурсы без AAAA-записей не будут резолвиться."
 
 msgid "Strip HTTPS/SVCB DNS hints"
-msgstr ""
+msgstr "Очищать HTTPS/SVCB-подсказки DNS"
 
 msgid "Subnet %s belongs to a shared Anycast/CDN range (%s). Third-party websites hosted on this CDN will also be routed through this section."
 msgstr "Подсеть %s входит в публичный Anycast/CDN-диапазон (%s). Сторонние сайты, размещенные на этом CDN, также будут направляться через эту секцию."
@@ -11067,7 +11106,7 @@ msgid "Support via SBP"
 msgstr "Поддержать через СБП"
 
 msgid "Suppress ECH/ALPN hints in HTTPS and SVCB DNS responses so clients do not negotiate alternate QUIC/ECH endpoints."
-msgstr ""
+msgstr "Удалять подсказки ECH/ALPN из DNS-ответов HTTPS и SVCB, чтобы клиенты не переключались на альтернативные узлы QUIC/ECH."
 
 msgid "Suppress non-critical Telegram notifications during the configured night window."
 msgstr "Отключать некритичные уведомления Telegram в настроенное ночное окно."
@@ -11238,25 +11277,34 @@ msgid "TLS / HTTPS"
 msgstr "TLS / HTTPS"
 
 msgid "TLS 1.2 + 1.3 SNI Filtering"
-msgstr ""
+msgstr "Фильтрация SNI для TLS 1.2 и 1.3"
 
 msgid "TLS 1.2 Limited"
-msgstr ""
+msgstr "Ограничение TLS 1.2"
 
 msgid "TLS 1.2 OK"
-msgstr ""
+msgstr "TLS 1.2: ОК"
+
+msgid "TLS 1.2 Only SNI Filtering"
+msgstr "Фильтрация SNI только для TLS 1.2"
+
+msgid "TLS 1.2 Unsupported by Server"
+msgstr "Сервер не поддерживает TLS 1.2"
 
 msgid "TLS 1.3 Limited"
-msgstr ""
+msgstr "Ограничение TLS 1.3"
 
 msgid "TLS 1.3 OK"
-msgstr ""
+msgstr "TLS 1.3: ОК"
 
 msgid "TLS 1.3 Only SNI Filtering"
-msgstr ""
+msgstr "Фильтрация SNI только для TLS 1.3"
 
 msgid "TLS 1.3 REALITY inbound server without owning a domain name"
 msgstr "Маскируемый сервер VLESS TLS 1.3 REALITY без необходимости покупать домен"
+
+msgid "TLS 1.3 Unsupported by Server"
+msgstr "Сервер не поддерживает TLS 1.3"
 
 msgid "TLS ALPN"
 msgstr "TLS ALPN"
@@ -11290,6 +11338,9 @@ msgstr "Фрагментация TLS-записей (tls.record_fragment)"
 
 msgid "TLS Record Fragmentation (tlsrec, midsld)"
 msgstr "Фрагментация записей TLS (tlsrec, midsld)"
+
+msgid "TLS Record Split"
+msgstr "Нарезка TLS-записи"
 
 msgid "TLS Record Split Before TCP Desync (tlsrec_first)"
 msgstr "Разделение TLS-записи до TCP-десинхронизации (tlsrec_first)"
@@ -11337,7 +11388,7 @@ msgid "TTL value cannot be empty"
 msgstr "Значение TTL не может быть пустым"
 
 msgid "TUN"
-msgstr ""
+msgstr "TUN"
 
 msgid "TURN Password (optional)"
 msgstr "Пароль TURN (необязательно)"
@@ -11380,6 +11431,9 @@ msgstr "Ядро Tachyon"
 
 msgid "Tachyon Core Outbound JSON"
 msgstr "JSON outbound для Tachyon Core"
+
+msgid "Tachyon Core Routing"
+msgstr "Маршрутизация Tachyon Core"
 
 msgid "Tachyon Core autostart disabled"
 msgstr "Автостарт Tachyon Core отключен"
@@ -11694,7 +11748,7 @@ msgid "Theme:"
 msgstr "Тема:"
 
 msgid "These sections route DNS queries to a specific resolver and add a direct routing rule for their domains, so traffic goes straight to the destination instead of being captured by a catch-all proxy section."
-msgstr ""
+msgstr "Эти секции направляют DNS-запросы на выбранный резолвер и добавляют прямое правило маршрутизации для их доменов, чтобы трафик шёл напрямую, а не перехватывался общей прокси-секцией."
 
 msgid "Thinking..."
 msgstr "Думаю..."
@@ -11919,7 +11973,7 @@ msgid "Traffic for this level goes directly."
 msgstr "Трафик этого уровня идёт напрямую."
 
 msgid "Traffic from these client IP addresses, CIDRs, or MAC addresses (source_ip_cidr) will never be routed through this section. To exclude destination IPs/subnets, use \"Excluded Destination Subnets (CIDR)\" below."
-msgstr ""
+msgstr "Трафик с указанных IP-адресов, CIDR или MAC-адресов клиентов (source_ip_cidr) не будет направляться через эту секцию. Для исключения целевых IP/подсетей используйте поле «Исключённые целевые подсети (CIDR)» ниже."
 
 msgid "Traffic of specified protocols (e.g. BitTorrent, QUIC, STUN) will bypass this section."
 msgstr "Трафик указанных протоколов (например BitTorrent, QUIC, STUN) будет обходить эту секцию."
@@ -12258,7 +12312,7 @@ msgid "Unstable"
 msgstr "Нестабильно"
 
 msgid "Unsupported by the routing engine"
-msgstr ""
+msgstr "Не поддерживается движком маршрутизации"
 
 msgid "Unsupported security mode for this protocol"
 msgstr "Неподдерживаемый режим безопасности для этого протокола"
@@ -12855,7 +12909,7 @@ msgid "Winning Section (Exact Match)"
 msgstr "Победившая секция (точное совпадение)"
 
 msgid "Wins / Fails"
-msgstr ""
+msgstr "Успехи / Отказы"
 
 msgid "WireGuard Peer Public Key (wg mode)"
 msgstr "Публичный ключ пира WireGuard (режим wg)"
@@ -12948,10 +13002,10 @@ msgid "allocated dynamically on demand, not upfront"
 msgstr "выделяется динамически по мере запросов, а не сразу"
 
 msgid "atomic group (?>...)"
-msgstr ""
+msgstr "атомарная группа (?>...)"
 
 msgid "back-reference"
-msgstr ""
+msgstr "обратная ссылка"
 
 msgid "chars"
 msgstr "симв."
@@ -12963,7 +13017,7 @@ msgid "checks"
 msgstr "проверки"
 
 msgid "conditional or recursive group"
-msgstr ""
+msgstr "условная или рекурсивная группа"
 
 msgid "confidence"
 msgstr "уверенность"
@@ -13002,7 +13056,7 @@ msgid "domains"
 msgstr "доменов"
 
 msgid "down"
-msgstr ""
+msgstr "недоступен"
 
 msgid "e.g. 443, 8443, 2000-3000"
 msgstr "например: 443, 8443, 2000-3000"
@@ -13161,10 +13215,10 @@ msgid "is unavailable"
 msgstr "недоступно"
 
 msgid "lookahead (?=...)"
-msgstr ""
+msgstr "опережающая проверка (?=...)"
 
 msgid "lookbehind (?<=...)"
-msgstr ""
+msgstr "ретроспективная проверка (?<=...)"
 
 msgid "m"
 msgstr "м"
@@ -13200,13 +13254,13 @@ msgid "multi_split (3-way TLS Record + SNI + MidSLD)"
 msgstr "multi_split (3-частная нарезка TLS Record + SNI + MidSLD)"
 
 msgid "named back-reference (?P=name)"
-msgstr ""
+msgstr "именованная обратная ссылка (?P=name)"
 
 msgid "negative lookahead (?!...)"
-msgstr ""
+msgstr "негативная опережающая проверка (?!...)"
 
 msgid "negative lookbehind (?<!...)"
-msgstr ""
+msgstr "негативная ретроспективная проверка (?<!...)"
 
 msgid "new build"
 msgstr "новая сборка"
@@ -13384,6 +13438,9 @@ msgstr "±25% (средний разброс интервала)"
 
 msgid "±40% (High randomization)"
 msgstr "±40% (высокий разброс интервала)"
+
+msgid "· out-of-order"
+msgstr "· обратный порядок"
 
 msgid "Авто"
 msgstr "Auto"

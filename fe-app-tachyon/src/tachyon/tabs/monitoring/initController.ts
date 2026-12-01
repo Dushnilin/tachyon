@@ -35,6 +35,8 @@ import {
   buildRouteDisplayNames,
   getRouteDisplayNameByTag,
   getRouteSections,
+  hasExplicitDirectSection,
+  isDirectOrDnsCoreRoute,
   getRoute,
   getRouteTooltip,
   formatMatchedRuleSummary,
@@ -248,9 +250,10 @@ let lastConntrackPollMs = 0;
 let conntrackSupplementTimer: ReturnType<typeof setInterval> | null = null;
 let latestConntrackConnections: ClashConnection[] = [];
 let latestCoreConnections: ClashConnection[] = [];
+let conntrackLoaded = false;
 
 let activeTab: MonitoringTabId = 'active';
-let selectedDataSourceFilter: ConnectionSourceFilter = 'all';
+let selectedDataSourceFilter: ConnectionSourceFilter = 'core';
 const selectedDeviceFilters = new Set<string>();
 const selectedRouteFilters = new Set<string>();
 const selectedNetworkFilters = new Set<string>();
@@ -326,6 +329,13 @@ function getCurrentTabConnections(): MonitoredConnection[] {
   if (selectedDataSourceFilter === 'all') {
     return all;
   }
+  if (selectedDataSourceFilter === 'core' && !hasExplicitDirectSection()) {
+    return all.filter(
+      (c) =>
+        (c.dataSource || getConnectionDataSource(c)) === 'core' &&
+        !isDirectOrDnsCoreRoute(getRoute(c)),
+    );
+  }
   return all.filter(
     (c) =>
       (c.dataSource || getConnectionDataSource(c)) === selectedDataSourceFilter,
@@ -338,6 +348,7 @@ function getVisibleConnections(): MonitoredConnection[] {
     deviceFilters: selectedDeviceFilters,
     routeFilters: selectedRouteFilters,
     networkFilters: selectedNetworkFilters,
+    hideUnmatchedDirectInCore: !hasExplicitDirectSection(),
     searchQuery,
     tab: activeTab,
     activeConnections: Array.from(activeConnections.values()),
@@ -498,29 +509,54 @@ function getKnownSourceIps(): string[] {
 }
 
 function isFilterableRouteName(name: string): boolean {
-  if (!name || name === '-') return false;
-  return name.toLowerCase() === 'direct' || !isExcludedRoutingName(name);
+  const normalized = normalizeString(name);
+  if (!normalized || normalized === '-') return false;
+  const lower = normalized.toLowerCase();
+  if (lower === 'direct') return true;
+  const sections = getRouteSections();
+  if (sections.length > 0) {
+    return sections.some(
+      (s) => normalizeString(s.displayName).toLowerCase() === lower,
+    );
+  }
+  return !isExcludedRoutingName(normalized);
 }
 
 function getAvailableRoutes(): string[] {
   const uniqueRoutes = new Set<string>();
+  const sections = getRouteSections();
 
-  getRouteSections().forEach(({ displayName }) => {
+  sections.forEach(({ displayName }) => {
     if (displayName) uniqueRoutes.add(displayName);
   });
 
-  activeConnections.forEach((connection) => {
+  let hasDirectConnection = false;
+  const collectConnectionRoute = (connection: MonitoredConnection) => {
     const route = getRoute(connection);
-    if (route && route !== '-') uniqueRoutes.add(route);
-  });
+    if (!route || route === '-') return;
+    if (route.toLowerCase() === 'direct') {
+      hasDirectConnection = true;
+      return;
+    }
+    if (sections.length === 0 && isFilterableRouteName(route)) {
+      uniqueRoutes.add(route);
+    }
+  };
 
-  closedConnections.forEach((connection) => {
-    const route = getRoute(connection);
-    if (route && route !== '-') uniqueRoutes.add(route);
-  });
+  activeConnections.forEach(collectConnectionRoute);
+  closedConnections.forEach(collectConnectionRoute);
+
+  if (
+    hasExplicitDirectSection() ||
+    (hasDirectConnection && selectedDataSourceFilter !== 'core')
+  ) {
+    uniqueRoutes.add('direct');
+  }
 
   selectedRouteFilters.forEach((route) => {
-    if (route && route !== '-') uniqueRoutes.add(route);
+    if (route && route !== '-' && isFilterableRouteName(route)) {
+      uniqueRoutes.add(route);
+    }
   });
 
   return Array.from(uniqueRoutes)
@@ -977,11 +1013,17 @@ function setButtonActive(button: HTMLElement | null, active: boolean) {
   button.classList.toggle('tachyon_monitoring-page__tab--active', active);
 }
 
-function renderTabButtonContent(label: string, count: number) {
-  return [
-    E('span', { class: 'tachyon_monitoring-page__tab-label' }, label),
-    E('span', { class: 'tachyon_monitoring-page__tab-badge' }, String(count)),
-  ];
+function renderTabButtonContent(label: string, count: number | null) {
+  return count === null
+    ? [E('span', { class: 'tachyon_monitoring-page__tab-label' }, label)]
+    : [
+        E('span', { class: 'tachyon_monitoring-page__tab-label' }, label),
+        E(
+          'span',
+          { class: 'tachyon_monitoring-page__tab-badge' },
+          String(count),
+        ),
+      ];
 }
 
 function renderDataSourceFilterControls() {
@@ -998,22 +1040,28 @@ function renderDataSourceFilterControls() {
   const allTabList = Array.from(
     (activeTab === 'active' ? activeConnections : closedConnections).values(),
   );
+  const allowDirectInCore = hasExplicitDirectSection();
   let coreCount = 0;
   let ctCount = 0;
   allTabList.forEach((c) => {
     if (getConnectionDataSource(c) === 'conntrack') {
       ctCount++;
-    } else {
+    } else if (allowDirectInCore || !isDirectOrDnsCoreRoute(getRoute(c))) {
       coreCount++;
     }
   });
+  const totalDisplayCount = allowDirectInCore
+    ? allTabList.length
+    : coreCount + ctCount;
 
   const signature = [
     activeTab,
     selectedDataSourceFilter,
-    allTabList.length,
+    totalDisplayCount,
     coreCount,
     ctCount,
+    conntrackLoaded ? '1' : '0',
+    allowDirectInCore ? '1' : '0',
   ].join('|');
 
   if (signature !== lastDataSourceFilterSignature) {
@@ -1021,7 +1069,7 @@ function renderDataSourceFilterControls() {
 
     if (allBtn) {
       allBtn.replaceChildren(
-        ...renderTabButtonContent(_('All'), allTabList.length),
+        ...renderTabButtonContent(_('All'), totalDisplayCount),
       );
     }
     if (coreBtn) {
@@ -1030,8 +1078,12 @@ function renderDataSourceFilterControls() {
       );
     }
     if (ctBtn) {
+      const ctBadgeCount =
+        conntrackLoaded || ctCount > 0 || selectedDataSourceFilter !== 'core'
+          ? ctCount
+          : null;
       ctBtn.replaceChildren(
-        ...renderTabButtonContent(_('Router Conntrack'), ctCount),
+        ...renderTabButtonContent(_('Router Conntrack'), ctBadgeCount),
       );
     }
   }
@@ -2144,6 +2196,7 @@ async function pollConntrackSupplement() {
     const res = await TachyonShellMethods.getConntrackConnections();
     if (res.success) {
       const normalized = normalizeConnectionsPayload(res.data);
+      conntrackLoaded = true;
       latestConntrackConnections = Array.isArray(normalized.connections)
         ? normalized.connections
         : [];
@@ -2271,12 +2324,20 @@ export function extractConntrackFromCoreConnections(
         : typeof item.proto === 'string'
           ? item.proto
           : 'tcp';
-    const chain =
+    const rawChain =
       typeof item.chain === 'string' && item.chain
         ? item.chain
         : typeof item.state === 'string' && item.state
           ? item.state
-          : 'kernel-conntrack';
+          : 'direct-out';
+    const rawChainLower = rawChain.trim().toLowerCase();
+    const chain =
+      !rawChainLower ||
+      rawChainLower === 'kernel-conntrack' ||
+      rawChainLower === 'conntrack' ||
+      rawChainLower === 'nf_conntrack'
+        ? 'direct-out'
+        : rawChain;
     const srcPortStr = srcPort != null ? String(srcPort) : '';
     const dstPortStr = dstPort != null ? String(dstPort) : '';
     const stableId =
@@ -2378,6 +2439,7 @@ async function pollConnectionsSnapshot() {
       if (httpResult) {
         lastConnectionsPayloadTruncated = false;
         if (httpResult.conntrack !== null) {
+          conntrackLoaded = true;
           latestConntrackConnections = httpResult.conntrack;
         }
         applyConnectionsPayload(normalizeConnectionsPayload(httpResult.clash));
@@ -2414,6 +2476,7 @@ async function pollConnectionsSnapshot() {
 
     if (serviceAvailability === 'stopped') {
       lastConnectionsPayloadTruncated = false;
+      conntrackLoaded = true;
       latestConntrackConnections = [];
     } else {
       const rawData = response.data as Record<string, unknown> | undefined;
@@ -2629,10 +2692,11 @@ function watchServiceState() {
 
 function resetMonitoringState() {
   activeTab = 'active';
-  selectedDataSourceFilter = 'all';
+  selectedDataSourceFilter = 'core';
   visibleRowsLimit = DEFAULT_VISIBLE_ROWS_LIMIT;
   lastConnectionsPayloadTruncated = false;
   lastHttpConnectionsAvailable = null;
+  conntrackLoaded = false;
   latestConntrackConnections = [];
   selectedDeviceFilters.clear();
   selectedRouteFilters.clear();

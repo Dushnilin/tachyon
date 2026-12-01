@@ -1457,6 +1457,18 @@ export namespace Tachyon {
     p25_speed_kbps?: number;
     confidence?: string;
     verified?: boolean;
+    tls13_ok?: boolean;
+    tls12_ok?: boolean;
+    tls13_ms?: number;
+    tls12_ms?: number;
+    tls_support?:
+      | 'tls12+13'
+      | 'tls13_only'
+      | 'tls13_only_srv'
+      | 'tls12_only'
+      | 'tls12_only_srv'
+      | 'none'
+      | string;
     error?: string;
     badge?: string;
     passed_endpoints?: number;
@@ -1569,7 +1581,16 @@ export namespace Tachyon {
   }
 
   export interface FuzzerFilterDiagnosis {
-    transport_class: 'pass' | 'sni' | 'ipdrop' | 'freeze' | 'adaptive' | string;
+    transport_class:
+      | 'pass'
+      | 'sni'
+      | 'ipdrop'
+      | 'freeze'
+      | 'adaptive'
+      | 'dns'
+      | 'sandbox_error'
+      | string;
+    filter_class?: string;
     class_label: string;
     summary: string;
     traits?: string[];
@@ -1578,16 +1599,29 @@ export namespace Tachyon {
       resolved_ip?: string;
       control_sni?: string;
       phase0_ok?: boolean;
+      phase0_ms?: number;
       tls13_ok?: boolean;
+      tls13_ms?: number;
       tls12_ok?: boolean;
+      tls12_ms?: number;
+      tls13_server_unsupported?: boolean;
+      tls12_server_unsupported?: boolean;
       repeat_ok?: boolean;
     };
     minimal_recommended_strategy: string;
+    recommended_strategy_name?: string;
     recommendation_reason: string;
   }
 
   export interface FuzzerDpiDetection {
-    type: 'rst' | 'throttle' | 'dns_block' | 'ip_block' | 'unknown' | 'none';
+    type:
+      | 'rst'
+      | 'throttle'
+      | 'dns_block'
+      | 'ip_block'
+      | 'sandbox_error'
+      | 'unknown'
+      | 'none';
     confidence: number;
     details: string;
     recommended_engines: string[];

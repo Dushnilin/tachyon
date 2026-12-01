@@ -205,6 +205,7 @@ export function getDisplayName(section: Tachyon.ConfigSection): string {
 let routeDisplayNames: Record<string, string> = {};
 let serverDisplayNames: Record<string, string> = {};
 let routeSections: Array<{ sectionName: string; displayName: string }> = [];
+let explicitDirectSection = false;
 
 export function getRouteDisplayNames(): Record<string, string> {
   return routeDisplayNames;
@@ -221,14 +222,34 @@ export function getRouteSections(): Array<{
   return routeSections;
 }
 
+export function hasExplicitDirectSection(): boolean {
+  return explicitDirectSection;
+}
+
 export function setRouteDisplayNames(
   names: Record<string, string>,
   servers: Record<string, string> = {},
   sections: Array<{ sectionName: string; displayName: string }> = [],
+  hasDirectSection = false,
 ): void {
   routeDisplayNames = names;
   serverDisplayNames = servers;
   routeSections = sections;
+  explicitDirectSection = hasDirectSection;
+}
+
+export function isDirectOrDnsCoreRoute(route: string): boolean {
+  const lower = normalizeString(route).toLowerCase();
+  return (
+    !lower ||
+    lower === '-' ||
+    lower === 'direct' ||
+    lower === 'direct-out' ||
+    lower === 'dns' ||
+    lower === 'dns-out' ||
+    lower === 'bypass' ||
+    lower === 'bypass-out'
+  );
 }
 
 const EXACT_EXCLUDED_ROUTING_NAMES = new Set([
@@ -244,6 +265,9 @@ const EXACT_EXCLUDED_ROUTING_NAMES = new Set([
   'wan',
   'failover',
   'tachyon-failover',
+  'kernel-conntrack',
+  'conntrack',
+  'nf_conntrack',
 ]);
 
 export function isExcludedRoutingName(name: string, action = ''): boolean {
@@ -281,6 +305,7 @@ export function buildRouteDisplayNames(sections: Tachyon.ConfigSection[]): {
   routeDisplayNames: Record<string, string>;
   serverDisplayNames: Record<string, string>;
   routeSections: Array<{ sectionName: string; displayName: string }>;
+  hasExplicitDirectSection: boolean;
 } {
   const map: Record<string, string> = {
     'bypass-out': 'Bypass',
@@ -289,6 +314,9 @@ export function buildRouteDisplayNames(sections: Tachyon.ConfigSection[]): {
     direct: 'direct',
     'lo-direct-out': 'direct',
     'lan-direct-out': 'direct',
+    'kernel-conntrack': 'direct',
+    conntrack: 'direct',
+    nf_conntrack: 'direct',
     'block-out': 'block',
     block: 'block',
     reject: 'block',
@@ -304,6 +332,7 @@ export function buildRouteDisplayNames(sections: Tachyon.ConfigSection[]): {
   const serverMap: Record<string, string> = {};
   const routeSectionItems: Array<{ sectionName: string; displayName: string }> =
     [];
+  let foundExplicitDirectSection = false;
   const urltestsBySection = new Map<string, string[]>();
   const balancersBySection = new Map<string, string[]>();
   const uniqueSourceOwners = new Map<string, string | null>();
@@ -378,8 +407,18 @@ export function buildRouteDisplayNames(sections: Tachyon.ConfigSection[]): {
       const sectionName = section['.name'];
       const displayName = getDisplayName(section);
       const action = normalizeString(section.action).toLowerCase();
+      const connType = normalizeString(
+        (section as { connection_type?: string }).connection_type,
+      ).toLowerCase();
       const lowerName = normalizeString(sectionName).toLowerCase();
       const lowerDisplayName = normalizeString(displayName).toLowerCase();
+      if (
+        action === 'direct' ||
+        connType === 'direct' ||
+        lowerName === 'direct'
+      ) {
+        foundExplicitDirectSection = true;
+      }
 
       if (!sectionName || !displayName) {
         return;
@@ -446,8 +485,7 @@ export function buildRouteDisplayNames(sections: Tachyon.ConfigSection[]): {
       const srcId = source['.name'];
       if (!srcId) return;
       const ownerLabel = uniqueSourceOwners.get(srcId) || '';
-      const srcName = normalizeString(source.name || source.label);
-      const label = ownerLabel || srcName;
+      const label = ownerLabel;
       if (!label) return;
       for (const prefix of SOURCE_TAG_PREFIXES) {
         const tag = `${prefix}${srcId}`;
@@ -510,11 +548,13 @@ export function buildRouteDisplayNames(sections: Tachyon.ConfigSection[]): {
   routeSections = routeSectionItems.sort(
     (a, b) => b.sectionName.length - a.sectionName.length,
   );
+  explicitDirectSection = foundExplicitDirectSection;
 
   return {
     routeDisplayNames: map,
     serverDisplayNames: serverMap,
     routeSections,
+    hasExplicitDirectSection: foundExplicitDirectSection,
   };
 }
 
@@ -794,6 +834,7 @@ export function getRoute(connection: MonitoredConnection): string {
   const route =
     getRouteDisplayNameByTag(routeTag || '') ||
     getRouteDisplayNameByTag(fallbackRouteTag) ||
+    (getConnectionDataSource(connection) === 'conntrack' ? 'direct' : '') ||
     normalizeString(routeTag) ||
     cleanFallback ||
     rawChainTag ||
@@ -964,6 +1005,7 @@ export interface FilterConnectionsOptions {
   deviceFilters?: Iterable<string>;
   routeFilters?: Iterable<string>;
   networkFilters?: Iterable<string>;
+  hideUnmatchedDirectInCore?: boolean;
   searchQuery: string;
   tab: MonitoringTabId;
   activeConnections: MonitoredConnection[];
@@ -1002,6 +1044,7 @@ export function filterVisibleConnections(
     deviceFilters,
     routeFilters,
     networkFilters,
+    hideUnmatchedDirectInCore = false,
     searchQuery,
     tab,
     activeConnections,
@@ -1054,6 +1097,14 @@ export function filterVisibleConnections(
       activeDeviceSet.size === 0 || activeDeviceSet.has(sourceIp);
 
     const connRoute = getRoute(connection);
+    if (
+      normalizedSourceFilter === 'core' &&
+      hideUnmatchedDirectInCore &&
+      activeRouteSet.size === 0 &&
+      isDirectOrDnsCoreRoute(connRoute)
+    ) {
+      return false;
+    }
     const isMatchingRoute =
       activeRouteSet.size === 0 || activeRouteSet.has(connRoute);
 

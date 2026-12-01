@@ -133,6 +133,7 @@ describe('Monitoring Performance & Reliability fixes', () => {
     expect(conntrack).toHaveLength(1);
     expect(conntrack?.[0]?.id).toBe('ct:udp:192.168.1.25:5353:8.8.8.8:53');
     expect(conntrack?.[0]?.dataSource).toBe('conntrack');
+    expect(conntrack?.[0]?.chains).toEqual(['direct-out']);
     expect(conntrack?.[0]?.metadata?.sourceIP).toBe('192.168.1.25');
     expect(conntrack?.[0]?.metadata?.destinationIP).toBe('8.8.8.8');
     expect(

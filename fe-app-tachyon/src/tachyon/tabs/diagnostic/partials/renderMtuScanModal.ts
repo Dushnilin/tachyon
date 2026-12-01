@@ -77,17 +77,28 @@ export function renderMtuScanModal(): void {
 
     const recMtu = Number(res.data.recommended_mtu || 1280);
     const recWg = Number(res.data.recommended_wg_mtu || 1280);
-    latestRecommendedMtu = recMtu;
-    applyBtn.style.display = 'inline-block';
-    applyBtn.textContent = tr(
-      `Применить TUN MTU (${recMtu})`,
-      `Apply TUN MTU (${recMtu})`,
+    const allFailed = Boolean(
+      (res.data as { all_failed?: boolean }).all_failed,
     );
+    latestRecommendedMtu = allFailed ? 0 : recMtu;
+    if (allFailed) {
+      applyBtn.style.display = 'none';
+      summaryEl.textContent = tr(
+        `Узел ${res.data.target} не отвечает на ICMP DF-запросы. Попробуйте другой адрес (1.1.1.1, 8.8.8.8, 77.88.8.8).`,
+        `Target ${res.data.target} did not reply to ICMP DF probes. Try another host (1.1.1.1, 8.8.8.8, 77.88.8.8).`,
+      );
+    } else {
+      applyBtn.style.display = 'inline-block';
+      applyBtn.textContent = tr(
+        `Применить TUN MTU (${recMtu})`,
+        `Apply TUN MTU (${recMtu})`,
+      );
 
-    summaryEl.textContent = tr(
-      `Рекомендуемый MTU: ${recMtu} (WireGuard/AWG: ${recWg}) для ${res.data.target}`,
-      `Recommended MTU: ${recMtu} (WireGuard/AWG: ${recWg}) for ${res.data.target}`,
-    );
+      summaryEl.textContent = tr(
+        `Рекомендуемый MTU: ${recMtu} (WireGuard/AWG: ${recWg}) для ${res.data.target}`,
+        `Recommended MTU: ${recMtu} (WireGuard/AWG: ${recWg}) for ${res.data.target}`,
+      );
+    }
 
     const rows = (res.data.results || []) as MtuScanRow[];
     tableEl.innerHTML = '';

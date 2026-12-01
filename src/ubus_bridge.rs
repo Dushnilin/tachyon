@@ -10257,7 +10257,7 @@ fn parse_conntrack_connections_text(
     result
 }
 
-fn read_pure_rust_conntrack_connections(
+pub(crate) fn read_pure_rust_conntrack_connections(
     ip_host_map: &std::collections::HashMap<String, String>,
     seen_tuples: &std::collections::HashSet<String>,
     seen_client_sockets: &std::collections::HashSet<String>,
@@ -10276,6 +10276,42 @@ fn read_pure_rust_conntrack_connections(
         fakeip_cidr,
         show_router_connections,
         max_entries,
+    )
+}
+
+pub(crate) async fn read_filtered_conntrack_for_state(
+    state: &Arc<AppState>,
+    limit: usize,
+) -> Vec<Value> {
+    let mut ip_host_map: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    if let Ok(raw_hosts) = std::fs::read_to_string("/tmp/tachyon_dns_hosts.json")
+        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw_hosts)
+    {
+        for (ip, dom) in map {
+            if let Some(d) = dom.as_str()
+                && !ip.is_empty()
+                && !d.is_empty()
+            {
+                ip_host_map.insert(ip, d.to_string());
+            }
+        }
+    }
+    let (fakeip_cidr_owned, show_router_connections) = {
+        let d = state.data.read().await;
+        (
+            d.settings.fakeip_inet4_range.clone(),
+            d.settings.show_router_connections,
+        )
+    };
+    let fakeip_cidr = (!fakeip_cidr_owned.trim().is_empty()).then_some(fakeip_cidr_owned.trim());
+    read_pure_rust_conntrack_connections(
+        &ip_host_map,
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        fakeip_cidr,
+        show_router_connections,
+        limit,
     )
 }
 

@@ -618,19 +618,28 @@ describe('renderStrategyFuzzerModal', () => {
           },
           filter_diagnosis: {
             transport_class: 'sni',
+            filter_class: 'L0-',
             class_label: 'Селективная фильтрация TLS 1.3 по SNI',
             summary: 'Контрольный SNI проходит, TLS 1.3 останавливается.',
-            traits: ['control_sni_ok', 'tls13_only_snifilter'],
+            traits: [
+              'control_sni_ok',
+              'tls13_only_snifilter',
+              'filter_class_l0_minus',
+            ],
             probes: {
               control_sni: 'www.gosuslugi.ru',
               phase0_ok: true,
+              phase0_ms: 42,
               tls13_ok: false,
               tls12_ok: true,
+              tls12_ms: 74,
               repeat_ok: false,
             },
-            minimal_recommended_strategy: 'preset=tlsrec',
+            minimal_recommended_strategy:
+              'mode=tlsrec split_pos=sni tlsrec_first=true',
+            recommended_strategy_name: 'TLS Record Split @ SNI',
             recommendation_reason:
-              'Достаточно фрагментации TLS Record (preset=tlsrec).',
+              'Достаточно фрагментации TLS Record (mode=tlsrec split_pos=sni tlsrec_first=true).',
           },
         },
         results: [],
@@ -650,7 +659,10 @@ describe('renderStrategyFuzzerModal', () => {
 
     const htmlDump = JSON.stringify(modalEl);
     expect(htmlDump).toContain('Network Filter Diagnosis');
-    expect(htmlDump).toContain('SNI');
-    expect(htmlDump).toContain('preset=tlsrec');
+    expect(htmlDump).toContain('SNI / L0-');
+    expect(htmlDump).toContain('42 ms');
+    expect(htmlDump).toContain('74 ms');
+    expect(htmlDump).toContain('mode=tlsrec split_pos=sni tlsrec_first=true');
+    expect(htmlDump).toContain('Apply Recommended');
   });
 });

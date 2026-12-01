@@ -84,7 +84,10 @@ export function renderClientHelloSliceVisualizer(
       'div',
       {
         style: `flex: ${pct} 1 0; min-width: 58px; padding: 6px 8px; border-radius: 5px; background: ${bg}; border: ${border}; font-size: 11px; font-family: monospace; line-height: 1.35;`,
-        title: `Segment #${seg.index}: bytes ${seg.start}..${seg.end} (${seg.len} B)`,
+        title: tr(
+          `Сегмент #${seg.index}: байты ${seg.start}..${seg.end} (${seg.len} Б)`,
+          `Segment #${seg.index}: bytes ${seg.start}..${seg.end} (${seg.len} B)`,
+        ),
       },
       [
         E(
@@ -95,7 +98,7 @@ export function renderClientHelloSliceVisualizer(
         E(
           'div',
           { style: 'opacity: 0.78;' },
-          `${seg.len} B${isDisorder && i === 0 ? ' · out-of-order' : ''}`,
+          `${seg.len} ${tr('Б', 'B')}${isDisorder && i === 0 ? tr(' · обратный порядок', ' · out-of-order') : ''}`,
         ),
       ],
     );
@@ -105,7 +108,7 @@ export function renderClientHelloSliceVisualizer(
     `${tr('Режим', 'Mode')}: ${mode}`,
     `${tr('Разрезы', 'Splits')}: ${cuts.length ? cuts.map((c) => `${c}B`).join(', ') : '—'}`,
   ];
-  if (tlsrecFirst) badges.push('TLS Record Split');
+  if (tlsrecFirst) badges.push(tr('Нарезка TLS-записи', 'TLS Record Split'));
   if (seqovl > 0) badges.push(`seqovl=${seqovl}B`);
 
   return E(
