@@ -867,17 +867,16 @@ export function installModalHeaderCloseEnhancements(): void {
       typeof (ui as any)?.hideModal === 'function'
     ) {
       (ui as any).hideModal();
-      return;
-    }
-    if (g.ui && typeof g.ui.hideModal === 'function') {
+    } else if (g.ui && typeof g.ui.hideModal === 'function') {
       g.ui.hideModal();
-      return;
-    }
-    if (g.L?.hideModal && typeof g.L.hideModal === 'function') {
+    } else if (g.L?.hideModal && typeof g.L.hideModal === 'function') {
       g.L.hideModal();
-      return;
+    } else {
+      document.body?.classList?.remove?.('modal-overlay-active');
     }
-    document.body?.classList.remove('modal-overlay-active');
+    if (typeof CustomEvent === 'function' && typeof document !== 'undefined') {
+      document.dispatchEvent?.(new CustomEvent('tachyon-modal-hidden'));
+    }
   };
 
   const injectHeaderCloseButton = (modalEl: HTMLElement | null) => {
@@ -961,10 +960,15 @@ export function installModalHeaderCloseEnhancements(): void {
   }
 
   document.addEventListener('keydown', (ev: KeyboardEvent) => {
+    if (ev.defaultPrevented) return;
     if (
       ev.key === 'Escape' &&
       document.body?.classList.contains('modal-overlay-active')
     ) {
+      const topOverlay = document.querySelector(
+        '#tachyon-cmdk-overlay, .tachyon-theme-modal-overlay, .tachyon-nested-fuzzer-overlay',
+      );
+      if (topOverlay) return;
       ev.preventDefault();
       hideActiveModal();
     }

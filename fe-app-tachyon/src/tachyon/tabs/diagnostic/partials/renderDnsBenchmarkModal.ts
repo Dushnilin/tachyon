@@ -1,6 +1,10 @@
 import { TachyonShellMethods } from '../../../methods/shell';
 import { renderButton } from '../../../../partials';
 import {
+  isModalElementActive,
+  registerModalCleanup,
+} from '../../../helpers/modalLifecycle';
+import {
   renderZapIcon,
   renderLightbulbIcon,
   renderHourglassIcon,
@@ -297,41 +301,60 @@ export function renderDnsBenchmarkModal() {
   let isPolling = false;
   let isDisposed = false;
   let hasMounted = false;
+  let disposeLifecycle: (() => void) | null = null;
+
+  const disposeAndStop = (hideModalToo: boolean) => {
+    if (isDisposed) {
+      if (hideModalToo && ui.hideModal) ui.hideModal();
+      return;
+    }
+    isDisposed = true;
+    disposeLifecycle?.();
+    disposeLifecycle = null;
+    if (pollInterval) {
+      clearInterval(pollInterval);
+      pollInterval = null;
+    }
+    if (isRunning) TachyonShellMethods.stopDnsBenchmark();
+    if (hideModalToo && ui.hideModal) ui.hideModal();
+  };
+
+  disposeLifecycle = registerModalCleanup(statusLabel, () => {
+    disposeAndStop(false);
+  });
 
   const closeBtn = renderButton({
     text: _('Close'),
     classNames: ['cbi-button-neutral'],
     onClick: () => {
-      isDisposed = true;
-      if (pollInterval) {
-        clearInterval(pollInterval);
-        pollInterval = null;
-      }
-      if (isRunning) TachyonShellMethods.stopDnsBenchmark();
-      if (ui.hideModal) ui.hideModal();
+      disposeAndStop(true);
     },
   });
 
   const pollStatus = async () => {
-    if (statusLabel.isConnected) {
+    if (
+      statusLabel.isConnected &&
+      (typeof document === 'undefined' ||
+        document.body?.classList?.contains('modal-overlay-active'))
+    ) {
       hasMounted = true;
     }
-    if (isDisposed || (hasMounted && !statusLabel.isConnected)) {
-      if (pollInterval) {
-        clearInterval(pollInterval);
-        pollInterval = null;
-      }
+    if (
+      isDisposed ||
+      (hasMounted && !isModalElementActive(statusLabel, true))
+    ) {
+      disposeAndStop(false);
       return;
     }
     if (isPolling) return;
     isPolling = true;
     try {
       const res = await TachyonShellMethods.getDnsBenchmarkStatus();
-      if (isDisposed || (hasMounted && !statusLabel.isConnected)) {
-        if (pollInterval) {
-          clearInterval(pollInterval);
-          pollInterval = null;
-        }
+      if (
+        isDisposed ||
+        (hasMounted && !isModalElementActive(statusLabel, true))
+      ) {
+        disposeAndStop(false);
         return;
       }
       if (!res.success || !res.data) return;
