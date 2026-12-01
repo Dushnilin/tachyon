@@ -22,13 +22,30 @@ function protectField(field: Element) {
     field.setAttribute(name, value);
 }
 
+const SKIP_SUBTREE_TAGS = new Set([
+  'SVG',
+  'PATH',
+  'CIRCLE',
+  'RECT',
+  'LINE',
+  'POLYLINE',
+  'POLYGON',
+  'CODE',
+  'PRE',
+  'BR',
+  'HR',
+  'IMG',
+]);
+
 // Only elements can carry fields, so text nodes handed over by the observer
 // are dropped here rather than guarded at every call site.
 function protectFields(root: Node | null | undefined) {
   if (!root || root.nodeType !== 1) return;
 
   const element = root as Element;
+  if (SKIP_SUBTREE_TAGS.has(element.tagName)) return;
   if (element.matches(FIELD_SELECTOR)) protectField(element);
+  if (element.childElementCount === 0) return;
 
   for (const field of element.querySelectorAll(FIELD_SELECTOR))
     protectField(field);

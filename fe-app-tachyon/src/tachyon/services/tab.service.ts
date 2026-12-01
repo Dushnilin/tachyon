@@ -6,10 +6,31 @@ type TabInfo = {
 
 type TabChangeCallback = (activeId: string | null, allTabs: TabInfo[]) => void;
 
+const NON_TAB_SUBTREE_TAGS = new Set([
+  'TR',
+  'TD',
+  'TH',
+  'TBODY',
+  'THEAD',
+  'TFOOT',
+  'SPAN',
+  'CODE',
+  'STRONG',
+  'EM',
+  'SMALL',
+  'SVG',
+  'PATH',
+  'CIRCLE',
+  'RECT',
+  'LINE',
+  'POLYLINE',
+  'POLYGON',
+]);
+
 class TabService {
   private static instance: TabService;
   private observer: MutationObserver | null = null;
-  private callback?: TabChangeCallback;
+  private callbacks = new Set<TabChangeCallback>();
   private lastActiveId: string | null = null;
 
   private constructor() {
@@ -59,14 +80,21 @@ class TabService {
       }
       for (let i = 0; i < m.addedNodes.length; i++) {
         const node = m.addedNodes[i];
-        if (
-          node instanceof HTMLElement &&
-          (node.dataset?.tab !== undefined ||
+        if (node instanceof HTMLElement) {
+          if (
+            node.dataset?.tab !== undefined ||
             node.classList?.contains('cbi-tab') ||
-            node.classList?.contains('cbi-tab-disabled') ||
-            node.querySelector?.('.cbi-tab, .cbi-tab-disabled') !== null)
-        ) {
-          return true;
+            node.classList?.contains('cbi-tab-disabled')
+          ) {
+            return true;
+          }
+          if (
+            node.childElementCount > 0 &&
+            !NON_TAB_SUBTREE_TAGS.has(node.tagName) &&
+            node.querySelector?.('.cbi-tab, .cbi-tab-disabled') !== null
+          ) {
+            return true;
+          }
         }
       }
     }
@@ -126,18 +154,32 @@ class TabService {
   }
 
   private notify() {
-    const tabs = this.getTabsInfo();
     const activeId = this.getActiveTabId();
 
     if (activeId !== this.lastActiveId) {
       this.lastActiveId = activeId;
-      this.callback?.(activeId, tabs);
+      const tabs = this.getTabsInfo();
+      for (const cb of this.callbacks) {
+        cb(activeId, tabs);
+      }
     }
   }
 
-  public onChange(callback: TabChangeCallback) {
-    this.callback = callback;
-    this.notify();
+  public onChange(callback: TabChangeCallback): () => void {
+    this.callbacks.add(callback);
+    const activeId = this.getActiveTabId();
+    const tabs = this.getTabsInfo();
+    if (activeId !== this.lastActiveId) {
+      this.lastActiveId = activeId;
+      for (const cb of this.callbacks) {
+        cb(activeId, tabs);
+      }
+    } else {
+      callback(activeId, tabs);
+    }
+    return () => {
+      this.callbacks.delete(callback);
+    };
   }
 }
 

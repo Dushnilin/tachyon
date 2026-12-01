@@ -118,8 +118,9 @@ export class TachyonLogWatcher {
   }
 
   stop(): void {
-    if (!this.running && !this.timer) return;
+    if (!this.running && !this.timer && !this.paused) return;
     this.running = false;
+    this.paused = false;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = undefined;
@@ -130,12 +131,19 @@ export class TachyonLogWatcher {
   pause(): void {
     if (!this.running || this.paused) return;
     this.paused = true;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
     logger.info('[TachyonLogWatcher]', 'paused (tab not visible)');
   }
 
   resume(): void {
     if (!this.running || !this.paused) return;
     this.paused = false;
+    if (!this.timer) {
+      this.timer = setInterval(() => this.checkOnce(), this.intervalMs);
+    }
     logger.info('[TachyonLogWatcher]', 'resumed (tab active)');
     void this.checkOnce();
   }

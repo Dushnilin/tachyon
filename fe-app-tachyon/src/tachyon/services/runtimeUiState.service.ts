@@ -4,6 +4,7 @@ import { logger } from './logger.service';
 import { applyUiStateToStore } from './uiState.service';
 
 const RUNTIME_UI_STATE_REFRESH_MIN_INTERVAL_MS = 500;
+const RUNTIME_UI_STATE_FOCUS_THROTTLE_MS = 2_500;
 const RUNTIME_UI_STATE_IDLE_POLL_INTERVAL_MS = 10_000;
 const RUNTIME_UI_STATE_ACTIVE_INITIAL_POLL_INTERVAL_MS = 1_000;
 const RUNTIME_UI_STATE_ACTIVE_SLOW_POLL_INTERVAL_MS = 2_000;
@@ -91,12 +92,20 @@ function notifyRuntimeUiStateListeners(uiState: Tachyon.UiState) {
 
 export async function refreshRuntimeUiState({
   force = false,
-}: { force?: boolean } = {}): Promise<Tachyon.UiState | undefined> {
+  afterMutation = false,
+}: { force?: boolean; afterMutation?: boolean } = {}): Promise<
+  Tachyon.UiState | undefined
+> {
   if (!isDocumentVisible()) {
     return undefined;
   }
 
   if (runtimeUiStateRefreshPromise) {
+    if (afterMutation) {
+      return runtimeUiStateRefreshPromise.then(() =>
+        refreshRuntimeUiState({ force: true }),
+      );
+    }
     return runtimeUiStateRefreshPromise;
   }
 
@@ -109,9 +118,6 @@ export async function refreshRuntimeUiState({
   }
 
   lastRuntimeUiStateRefreshAt = now;
-  if (force) {
-    runningActionStartedAt = now;
-  }
 
   const promise = TachyonShellMethods.getUiState()
     .then((response) => {
@@ -121,9 +127,12 @@ export async function refreshRuntimeUiState({
 
       applyUiStateToStore(response.data);
       lastRuntimeUiState = response.data;
+      const prevRunning = runtimeStateHasRunningAction;
       runtimeStateHasRunningAction = hasRunningAction(response.data);
       if (!runtimeStateHasRunningAction) {
         runningActionStartedAt = 0;
+      } else if (!prevRunning && runningActionStartedAt === 0) {
+        runningActionStartedAt = Date.now();
       }
       notifyRuntimeUiStateListeners(response.data);
       return response.data;
@@ -179,9 +188,22 @@ export function registerRuntimeStateResumeRefresh() {
     });
   };
 
+  const refreshOnWindowFocus = () => {
+    if (!isDocumentVisible()) {
+      return;
+    }
+    if (
+      Date.now() - lastRuntimeUiStateRefreshAt <
+      RUNTIME_UI_STATE_FOCUS_THROTTLE_MS
+    ) {
+      return;
+    }
+    refreshOnResume();
+  };
+
   document.addEventListener('visibilitychange', refreshOnResume);
   window.addEventListener('pageshow', refreshOnResume);
-  window.addEventListener('focus', refreshOnResume);
+  window.addEventListener('focus', refreshOnWindowFocus);
 }
 
 export function startRuntimeUiStatePolling() {
