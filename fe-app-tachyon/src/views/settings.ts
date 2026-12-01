@@ -3757,14 +3757,13 @@ function createSettingsContent(section, capabilities) {
   );
   o.default = o.disabled;
 
-  // Timing controls — hidden in parallel mode (auto-configured) and when only one server
+  // Timing controls — hidden only when there is a single server to fail over from.
+  // Parallel mode used to hide them as "auto-configured", but dns_failover.uc reads
+  // the stored interval, timeout and thresholds in both modes: a value set while in
+  // sequential mode kept driving failover with no way to see or change it.
   function configureTimingVisibility(opt) {
     opt.retain = true;
     opt.checkDepends = function (section_id) {
-      // hide when parallel (auto-tuned) unless there are multiple servers
-      const mode =
-        uci.get(UCI_PACKAGE, 'settings', 'dns_upstream_mode') || 'sequential';
-      if (mode === 'parallel') return false;
       return (
         optionListValues(dnsOption, section_id).length > 1 ||
         optionListValues(bootstrapOption, section_id).length > 1 ||
