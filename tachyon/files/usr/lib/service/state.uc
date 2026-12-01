@@ -1722,6 +1722,18 @@ function nft_runtime_signature_body(settings, sections, schedules, profiles, gue
     body = signature_add_value(body, "settings.excluded_ips", option(settings, "excluded_ips", ""));
     body = signature_add_value(body, "settings.route_router_traffic", bool_option(settings, "route_router_traffic", false) ? "1" : "0");
     body = signature_add_value(body, "settings.route_router_traffic_section", option(settings, "route_router_traffic_section", ""));
+    // Reload decides whether to rebuild nftables from this signature alone. It
+    // lacked what nft/apply.uc's own copy has: switching split <-> full tunnel left
+    // the old rules, so full tunnel never got its catch-all interception (or its
+    // Fail-Closed drop for non-TCP/UDP) and traffic outside the section lists went
+    // direct until something else forced a rebuild.
+    if (option(settings, "routing_strategy", option(settings, "global_routing_mode", "split")) == "full_tunnel") {
+        body = signature_add_value(body, "settings.routing_strategy", "full_tunnel");
+        body = signature_add_value(body, "settings.default_tunnel_section", option(settings, "default_tunnel_section", ""));
+    }
+    // The Fail-Closed forward guard names the TUN interface it lets marked packets out to.
+    if (proxy_mode == "tun")
+        body = signature_add_value(body, "settings.tun_interface", option(settings, "tun_interface", "tun0"));
     if (bool_option(settings, "wifi_calling_direct", false))
         body = signature_add_value(body, "settings.wifi_calling_direct", "1");
     if (bool_option(settings, "lite_mode", false))
@@ -1730,6 +1742,25 @@ function nft_runtime_signature_body(settings, sections, schedules, profiles, gue
         body = signature_add_value(body, "settings.tcp_bbr", "0");
     for (let pair in common.ipv6_signature_pairs(settings, false))
         body = signature_add_value(body, pair[0], pair[1]);
+    // FPTN server hosts get a direct bypass in nftables.
+    ensure_signature_deps();
+    let fptn_sig_hosts = [];
+    for (let sec in sections) {
+        sec = object_or_empty(sec);
+        if (!bool_option(sec, "enabled", true))
+            continue;
+        if (lc(trim(option(sec, "action", ""))) == "fptn") {
+            let tok = connections && connections.fptn_section_token ? connections.fptn_section_token(sec) : option(sec, "fptn_token", "");
+            push(fptn_sig_hosts, "fptn:" + as_string(sec[".name"] || "") + ":" + tok + ":" + option(sec, "fptn_server_host", ""));
+        }
+        for (let uri in list_option(sec, "connection_uris")) {
+            let u = trim(as_string(uri));
+            if (index(u, "fptn:") == 0 || index(u, "fptnb:") == 0 || index(u, "fptn://") == 0 || index(u, "fptnb://") == 0)
+                push(fptn_sig_hosts, u);
+        }
+    }
+    if (length(fptn_sig_hosts) > 0)
+        body = signature_add_value(body, "fptn.sources", join("|", fptn_sig_hosts));
 
     let chunks = [ body ];
 
