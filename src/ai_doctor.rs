@@ -80,6 +80,7 @@ struct ProviderTarget {
     url: String,
     api_key: String,
     key_required: bool,
+    timeout_secs: u64,
 }
 
 fn is_loopback_url(url: &str) -> bool {
@@ -141,6 +142,7 @@ fn resolve_provider_target(d: &RouterStoreData, endpoint_override: Option<&str>)
     };
 
     let key_required = provider != "ollama" && !is_loopback_url(&url);
+    let timeout_secs = d.settings.ai_doctor_timeout.clamp(10, 300);
     ProviderTarget {
         kind,
         provider_name: provider,
@@ -148,6 +150,7 @@ fn resolve_provider_target(d: &RouterStoreData, endpoint_override: Option<&str>)
         url,
         api_key: d.settings.ai_doctor_api_key.trim().to_string(),
         key_required,
+        timeout_secs,
     }
 }
 
@@ -186,7 +189,11 @@ async fn post_json_via_curl(
     url: &str,
     headers: &[(String, String)],
     payload: &Value,
+    timeout_secs: u64,
 ) -> anyhow::Result<(u16, String)> {
+    let clamped_timeout = timeout_secs.clamp(10, 300);
+    let wait_timeout = clamped_timeout.saturating_add(5);
+    let max_time_arg = clamped_timeout.to_string();
     let clean_url = validate_ai_endpoint_url(url)?;
     let payload_guard = TempFileGuard::new("tachyon-ai-payload", "json");
     let payload_bytes = serde_json::to_vec(payload)?;
@@ -204,12 +211,12 @@ async fn post_json_via_curl(
 
     let payload_arg = format!("@{}", payload_guard.path().display());
     let output = tokio::time::timeout(
-        Duration::from_secs(35),
+        Duration::from_secs(wait_timeout),
         Command::new("curl")
             .args([
                 "-sS",
                 "--max-time",
-                "30",
+                max_time_arg.as_str(),
                 "-X",
                 "POST",
                 "-K",
@@ -228,7 +235,9 @@ async fn post_json_via_curl(
             .output(),
     )
     .await
-    .map_err(|_| anyhow::anyhow!("Таймаут ожидания ответа от LLM-провайдера (35 с)"))??;
+    .map_err(|_| {
+        anyhow::anyhow!("Таймаут ожидания ответа от LLM-провайдера ({wait_timeout} с)")
+    })??;
 
     if !output.status.success() && output.stdout.is_empty() {
         let err_txt = crypto_gen::redact_string(&String::from_utf8_lossy(&output.stderr));
@@ -678,8 +687,13 @@ async fn run_openai_compat_loop(
             "tool_choice": "auto",
             "temperature": 0.1
         });
-        let (status, resp_raw) =
-            post_json_via_curl(&target.url, &auth_headers, &req_payload).await?;
+        let (status, resp_raw) = post_json_via_curl(
+            &target.url,
+            &auth_headers,
+            &req_payload,
+            target.timeout_secs,
+        )
+        .await?;
         if status >= 400 {
             if step == 0 {
                 // Provider or endpoint may reject `tools`: fall back cleanly to single-shot
@@ -750,7 +764,13 @@ async fn run_openai_compat_loop(
         "messages": messages,
         "temperature": 0.1
     });
-    let (status, resp_raw) = post_json_via_curl(&target.url, &auth_headers, &req_payload).await?;
+    let (status, resp_raw) = post_json_via_curl(
+        &target.url,
+        &auth_headers,
+        &req_payload,
+        target.timeout_secs,
+    )
+    .await?;
     if status >= 400 {
         anyhow::bail!("HTTP {status} на финальном шаге LLM");
     }
@@ -773,7 +793,8 @@ async fn run_openai_single_shot(
         "messages": base_messages,
         "temperature": 0.1
     });
-    let (status, resp_raw) = post_json_via_curl(&target.url, auth_headers, &req_payload).await?;
+    let (status, resp_raw) =
+        post_json_via_curl(&target.url, auth_headers, &req_payload, target.timeout_secs).await?;
     if status >= 400 {
         anyhow::bail!(
             "HTTP {status} от LLM: {}",
@@ -824,8 +845,13 @@ async fn run_anthropic_loop(
             "tools": tools,
             "messages": messages,
         });
-        let (status, resp_raw) =
-            post_json_via_curl(&target.url, &auth_headers, &req_payload).await?;
+        let (status, resp_raw) = post_json_via_curl(
+            &target.url,
+            &auth_headers,
+            &req_payload,
+            target.timeout_secs,
+        )
+        .await?;
         if status >= 400 {
             if step == 0 {
                 let ss = json!({
@@ -834,7 +860,9 @@ async fn run_anthropic_loop(
                     "system": system_prompt_ru(),
                     "messages": &messages[..1],
                 });
-                let (st2, raw2) = post_json_via_curl(&target.url, &auth_headers, &ss).await?;
+                let (st2, raw2) =
+                    post_json_via_curl(&target.url, &auth_headers, &ss, target.timeout_secs)
+                        .await?;
                 if st2 >= 400 {
                     anyhow::bail!("HTTP {st2} от Anthropic");
                 }
@@ -932,14 +960,17 @@ async fn run_gemini_loop(
             "tools": [{ "functionDeclarations": decls }],
             "contents": contents,
         });
-        let (status, resp_raw) = post_json_via_curl(&target.url, &auth_headers, &payload).await?;
+        let (status, resp_raw) =
+            post_json_via_curl(&target.url, &auth_headers, &payload, target.timeout_secs).await?;
         if status >= 400 {
             if step == 0 {
                 let ss = json!({
                     "systemInstruction": { "parts": [{ "text": system_prompt_ru() }] },
                     "contents": &contents[..1],
                 });
-                let (st2, raw2) = post_json_via_curl(&target.url, &auth_headers, &ss).await?;
+                let (st2, raw2) =
+                    post_json_via_curl(&target.url, &auth_headers, &ss, target.timeout_secs)
+                        .await?;
                 if st2 >= 400 {
                     anyhow::bail!("HTTP {st2} от Gemini");
                 }
@@ -1485,5 +1516,20 @@ mod tests {
         assert!(validate_ai_endpoint_url("-K /tmp/foo").is_err());
         assert!(validate_ai_endpoint_url("file:///etc/passwd").is_err());
         assert!(validate_ai_endpoint_url("https://api.example.com/\nX-Evil: 1").is_err());
+    }
+
+    #[test]
+    fn resolve_provider_target_clamps_ai_doctor_timeout() {
+        let mut store = RouterStoreData::default();
+        assert_eq!(resolve_provider_target(&store, None).timeout_secs, 30);
+
+        store.settings.ai_doctor_timeout = 3;
+        assert_eq!(resolve_provider_target(&store, None).timeout_secs, 10);
+
+        store.settings.ai_doctor_timeout = 999;
+        assert_eq!(resolve_provider_target(&store, None).timeout_secs, 300);
+
+        store.settings.ai_doctor_timeout = 90;
+        assert_eq!(resolve_provider_target(&store, None).timeout_secs, 90);
     }
 }

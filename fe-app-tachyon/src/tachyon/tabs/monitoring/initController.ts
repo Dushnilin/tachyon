@@ -65,6 +65,94 @@ const HTTP_CONNECTIONS_TIMEOUT_MS = 9000;
 const UBUS_TRUNCATION_BYTE_THRESHOLD = 52_000;
 const TRUNCATED_GRACE_MS = 12_000;
 const ALL_FILTER_VALUE = 'all';
+const DESYNC_DOMAINS_POLL_INTERVAL_MS = 6000;
+
+interface DesyncDomainStrategyEntry {
+  host: string;
+  tier: number;
+  recipe_id: number;
+  mode: string;
+  recipe_label: string;
+  verified_32k: boolean;
+  consecutive_fails: number;
+  banned_mask: number;
+  transport_class?: string;
+}
+
+const desyncDomainStrategyMap = new Map<string, DesyncDomainStrategyEntry>();
+let desyncRouteTransportClass = '';
+let lastDesyncDomainsFetchAt = 0;
+let fetchingDesyncDomains = false;
+
+function lookupDesyncDomainStrategy(
+  host: string,
+): DesyncDomainStrategyEntry | null {
+  const clean = String(host || '')
+    .trim()
+    .replace(/:\d+$/, '')
+    .toLowerCase();
+  if (!clean || desyncDomainStrategyMap.size === 0) return null;
+  const exact = desyncDomainStrategyMap.get(clean);
+  if (exact) return exact;
+  const parts = clean.split('.');
+  for (let i = 1; i <= parts.length - 2; i++) {
+    const parent = parts.slice(i).join('.');
+    const hit = desyncDomainStrategyMap.get(parent);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function refreshDesyncDomainStrategiesIfStale() {
+  if (
+    typeof fetch !== 'function' ||
+    fetchingDesyncDomains ||
+    !monitoringMounted ||
+    serviceAvailability !== 'running'
+  ) {
+    return;
+  }
+  const now = Date.now();
+  if (now - lastDesyncDomainsFetchAt < DESYNC_DOMAINS_POLL_INTERVAL_MS) {
+    return;
+  }
+  fetchingDesyncDomains = true;
+  lastDesyncDomainsFetchAt = now;
+  try {
+    const res = await fetch('/api/diagnostics/desync/domains', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    if (!res.ok) return;
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      profile?: { transport_class?: string };
+      domains?: DesyncDomainStrategyEntry[];
+    } | null;
+    if (!data) return;
+    if (typeof data.profile?.transport_class === 'string') {
+      desyncRouteTransportClass = data.profile.transport_class;
+    }
+    if (Array.isArray(data.domains)) {
+      desyncDomainStrategyMap.clear();
+      for (const item of data.domains) {
+        const key = String(item?.host || '')
+          .trim()
+          .toLowerCase();
+        if (!key) continue;
+        desyncDomainStrategyMap.set(key, {
+          ...item,
+          transport_class: desyncRouteTransportClass,
+        });
+      }
+    }
+  } catch {
+    // Graceful degradation when core API is unavailable
+  } finally {
+    fetchingDesyncDomains = false;
+  }
+}
 
 let dependencies: MonitoringControllerDependencies = {};
 let monitoringMounted = false;
@@ -1211,7 +1299,30 @@ function renderConnectionRow(connection: MonitoredConnection) {
   const routeClass = ['tachyon_monitoring-page__route', routeModifier]
     .filter(Boolean)
     .join(' ');
-  const routeTooltip = getRouteTooltip(connection, route);
+  const rawRouteTooltip = getRouteTooltip(connection, route);
+  const isDesyncRoute =
+    route.toLowerCase().includes('desync') ||
+    (Array.isArray(connection.chains) &&
+      connection.chains.some((c) =>
+        String(c).toLowerCase().includes('desync'),
+      ));
+  const dsEntry = isDesyncRoute
+    ? lookupDesyncDomainStrategy(
+        target.primary || connection.metadata?.host || '',
+      )
+    : null;
+  const routeTooltip = dsEntry
+    ? [
+        rawRouteTooltip,
+        `${tr('Стратегия Desync', 'Desync Strategy')}: ${dsEntry.recipe_label || dsEntry.mode || '-'}`,
+        `${tr('Уровень подбора', 'Tier')}: L${dsEntry.tier} (${dsEntry.verified_32k ? tr('подтверждено 32 КБ', '32 KB verified') : `${tr('отказы', 'fails')}: ${dsEntry.consecutive_fails}`})`,
+        dsEntry.transport_class
+          ? `${tr('Профиль канала', 'Channel Profile')}: ${dsEntry.transport_class}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : rawRouteTooltip;
 
   const networkBadge = renderValue(network, networkClass);
   if (networkLower) {
@@ -1220,6 +1331,24 @@ function renderConnectionRow(connection: MonitoredConnection) {
   const routeBadge = renderValue(route, routeClass, routeTooltip);
   if (isFilterableRouteName(route)) {
     routeBadge.setAttribute('data-filter-route', route);
+  }
+  const routeCellChildren: HTMLElement[] = [routeBadge];
+  if (dsEntry) {
+    const shortStrat = dsEntry.recipe_label || dsEntry.mode || '';
+    if (shortStrat) {
+      routeCellChildren.push(
+        E(
+          'span',
+          {
+            class: 'tachyon_monitoring-page__route',
+            title: routeTooltip,
+            style:
+              'margin-left: 4px; font-size: 10px; opacity: 0.85; border: 1px solid currentColor; padding: 1px 5px; border-radius: 4px;',
+          },
+          `L${dsEntry.tier}: ${shortStrat}`,
+        ),
+      );
+    }
   }
 
   const row = E(
@@ -1230,7 +1359,7 @@ function renderConnectionRow(connection: MonitoredConnection) {
     [
       renderTableCell(_('Host'), [renderValue(target.primary)]),
       renderTableCell(_('Type'), [networkBadge]),
-      renderTableCell(_('Route'), [routeBadge]),
+      renderTableCell(_('Route'), routeCellChildren),
       renderTableCell(_('Time'), [
         renderValue(formatConnectionDuration(connection)),
       ]),
@@ -2237,6 +2366,7 @@ async function pollConnectionsSnapshot() {
 
   try {
     if (serviceAvailability === 'running') {
+      void refreshDesyncDomainStrategiesIfStale();
       const httpResult = await fetchHttpCoreConnections();
       if (
         !monitoringMounted ||

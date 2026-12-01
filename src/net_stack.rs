@@ -1127,6 +1127,33 @@ fn append_client_exclusion_returns(out: &mut String, excluded_ips: &[String]) {
     }
 }
 
+fn append_corporate_vpn_returns(out: &mut String, store: &RouterStoreData, ipv6_active: bool) {
+    if !store.settings.corporate_vpn_direct {
+        return;
+    }
+    for raw_gw in &store.settings.corporate_vpn_gateways {
+        for cidr in crate::config_gen::parse_valid_cidr_list(raw_gw) {
+            if cidr.contains(':') {
+                if ipv6_active {
+                    let _ = writeln!(out, "        ip6 daddr {cidr} return");
+                }
+            } else {
+                let _ = writeln!(out, "        ip daddr {cidr} return");
+            }
+        }
+    }
+}
+
+fn append_mss_clamp_chain(out: &mut String) {
+    let _ = writeln!(
+        out,
+        "    chain mss_clamp {{
+        type filter hook forward priority mangle; policy accept;
+        tcp flags syn / syn,rst tcp option maxseg size set rt mtu comment \"tachyon-mss-clamp\"
+    }}"
+    );
+}
+
 fn append_doh_reject_rules(out: &mut String, ipv6_active: bool) {
     let _ = writeln!(
         out,
@@ -3009,6 +3036,8 @@ fn compile_nftables_ruleset_full_with_opts(
         let _ = writeln!(out, "        jump webrtc_filter");
     }
 
+    append_corporate_vpn_returns(&mut out, store, ipv6_active);
+
     if effective_disable_quic_global(store) {
         let _ = writeln!(out, "        udp dport 443 reject");
     }
@@ -3265,6 +3294,7 @@ fn compile_nftables_ruleset_full_with_opts(
         }
         let _ = writeln!(out, "        udp dport {{ 3478, 5349, 19302 }} reject");
     }
+    append_corporate_vpn_returns(&mut out, store, ipv6_active);
     if effective_disable_quic_global(store) {
         let _ = writeln!(out, "        udp dport 443 reject");
     }
@@ -3348,6 +3378,7 @@ fn compile_nftables_ruleset_full_with_opts(
     }
     append_guest_download_postrouting_chain(&mut out, store, &lan_ifaces_literal, ipv6_active);
     append_lan_ipv6_isolation_chains(&mut out, &lan_ifaces, ipv6_active, forward_guard);
+    append_mss_clamp_chain(&mut out);
 
     let _ = writeln!(out, "}}");
     out
@@ -3630,6 +3661,7 @@ fn compile_tun_guard_ruleset_full(
         if store.settings.exclude_ntp {
             let _ = writeln!(out, "        udp dport 123 return");
         }
+        append_corporate_vpn_returns(&mut out, store, ipv6_active);
         if store.settings.torrserver_direct_enabled && !store.settings.torrserver_ports.is_empty() {
             let ports: Vec<String> = store
                 .settings
@@ -3658,6 +3690,7 @@ fn compile_tun_guard_ruleset_full(
     }
     append_guest_download_postrouting_chain(&mut out, store, &lan_ifaces_literal, ipv6_active);
     append_lan_ipv6_isolation_chains(&mut out, &lan_ifaces, ipv6_active, forward_guard);
+    append_mss_clamp_chain(&mut out);
     let _ = writeln!(out, "}}");
     Some(out)
 }
@@ -10018,5 +10051,36 @@ table inet TachyonTable {
         );
         assert!(magicdns_release_on_teardown(false));
         assert!(!magicdns_release_on_teardown(true));
+    }
+
+    #[test]
+    fn test_mss_clamp_and_corporate_vpn_gateways_before_disable_quic() {
+        let mut store = RouterStoreData::default();
+        store.settings.disable_quic_mode = "all".to_string();
+        store.settings.corporate_vpn_direct = true;
+        store.settings.corporate_vpn_gateways = vec!["198.51.100.10/32".to_string()];
+
+        let tproxy_nft = compile_nftables_ruleset(&store);
+        assert!(tproxy_nft.contains("chain mss_clamp {"));
+        assert!(tproxy_nft.contains("tcp option maxseg size set rt mtu"));
+        let idx_gw = tproxy_nft
+            .find("ip daddr 198.51.100.10/32 return")
+            .expect("corporate gateway return in prerouting");
+        let idx_quic = tproxy_nft
+            .find("udp dport 443 reject")
+            .expect("disable_quic reject in prerouting");
+        assert!(
+            idx_gw < idx_quic,
+            "corporate gateway return must precede udp dport 443 reject"
+        );
+
+        let mut tun_store = RouterStoreData::default();
+        tun_store.settings.proxy_mode = "tun".to_string();
+        tun_store.settings.corporate_vpn_direct = true;
+        tun_store.settings.corporate_vpn_gateways = vec!["203.0.113.5".to_string()];
+        let tun_nft = compile_nftables_ruleset(&tun_store);
+        assert!(tun_nft.contains("chain mss_clamp {"));
+        assert!(tun_nft.contains("tcp option maxseg size set rt mtu"));
+        assert!(tun_nft.contains("ip daddr 203.0.113.5/32 return"));
     }
 }

@@ -2271,8 +2271,19 @@ export function renderStrategyFuzzerModal(
         updateProgressUI(res.data);
 
         if (res.data.dpi_detection) {
-          currentDpiDetection = res.data.dpi_detection;
-          updateDpiBanner(res.data.dpi_detection);
+          const mergedDet: Tachyon.FuzzerDpiDetection = {
+            ...res.data.dpi_detection,
+            filter_diagnosis:
+              (
+                res.data as unknown as {
+                  filter_diagnosis?: Tachyon.FuzzerFilterDiagnosis | null;
+                }
+              ).filter_diagnosis ??
+              res.data.dpi_detection.filter_diagnosis ??
+              null,
+          };
+          currentDpiDetection = mergedDet;
+          updateDpiBanner(mergedDet);
         }
 
         // Re-render results when new results arrive, benchmark finishes, or error state changes
@@ -2463,6 +2474,134 @@ export function renderStrategyFuzzerModal(
     );
 
     const bannerChildren: HTMLElement[] = [topRow, detailsEl];
+
+    const diag = detection.filter_diagnosis;
+    if (diag) {
+      const traitLabels: Record<string, string> = {
+        control_sni_ok: _('Control SNI OK'),
+        control_sni_failed: _('Control SNI Failed'),
+        tls13_ok: _('TLS 1.3 OK'),
+        tls13_filtered: _('TLS 1.3 Limited'),
+        tls12_ok: _('TLS 1.2 OK'),
+        tls12_filtered: _('TLS 1.2 Limited'),
+        ip_level_loss: _('IP-Level Loss'),
+        post_handshake_cap: _('Post-Handshake Cap (16-32 KB)'),
+        adaptive_repeat_failed: _('Adaptive Repeat Restriction'),
+        tls13_only_snifilter: _('TLS 1.3 Only SNI Filtering'),
+        active_tcp_rst: _('Active TCP RST'),
+        post_sni_stall: _('ServerHello Timeout'),
+        sni_filtered_both_tls: _('TLS 1.2 + 1.3 SNI Filtering'),
+        direct_clean: _('Direct Clean'),
+      };
+      const probes = diag.probes;
+      const probeParts: string[] = [];
+      if (probes) {
+        probeParts.push(
+          `Phase 0 (${probes.control_sni || 'control'}): ${probes.phase0_ok ? 'OK' : 'FAIL'}`,
+        );
+        probeParts.push(`TLS 1.3: ${probes.tls13_ok ? 'OK' : 'FAIL'}`);
+        probeParts.push(`TLS 1.2: ${probes.tls12_ok ? 'OK' : 'FAIL'}`);
+        if (typeof probes.repeat_ok === 'boolean') {
+          probeParts.push(
+            `${_('Repeat')}: ${probes.repeat_ok ? 'OK' : 'FAIL'}`,
+          );
+        }
+      }
+      const traitsList = Array.isArray(diag.traits) ? diag.traits : [];
+      const diagCard = E(
+        'div',
+        {
+          class: 'tachyon-fuzzer-filter-diagnosis',
+          style:
+            'margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border-color, #30363d); border-radius: 6px; background: var(--card-bg, rgba(255,255,255,0.03));',
+        },
+        [
+          E(
+            'div',
+            {
+              style:
+                'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px;',
+            },
+            [
+              E(
+                'strong',
+                { style: 'font-size: 12px;' },
+                _('Network Filter Diagnosis'),
+              ),
+              E(
+                'span',
+                {
+                  style:
+                    'font-family: monospace; font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border-color, #444c56); font-weight: 600;',
+                },
+                `${String(diag.transport_class || 'unknown').toUpperCase()} · ${diag.class_label}`,
+              ),
+            ],
+          ),
+          E(
+            'div',
+            { style: 'font-size: 11px; opacity: 0.9; margin-bottom: 6px;' },
+            diag.summary,
+          ),
+          ...(probeParts.length > 0
+            ? [
+                E(
+                  'div',
+                  {
+                    style:
+                      'font-family: monospace; font-size: 11px; opacity: 0.85; margin-bottom: 6px; font-variant-numeric: tabular-nums;',
+                  },
+                  probeParts.join('  |  '),
+                ),
+              ]
+            : []),
+          ...(traitsList.length > 0
+            ? [
+                E(
+                  'div',
+                  {
+                    style:
+                      'display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px;',
+                  },
+                  traitsList.map((trait) =>
+                    E(
+                      'span',
+                      {
+                        style:
+                          'font-size: 10px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border-color, #30363d);',
+                      },
+                      traitLabels[trait] || trait,
+                    ),
+                  ),
+                ),
+              ]
+            : []),
+          E(
+            'div',
+            {
+              style:
+                'font-size: 11px; border-top: 1px solid var(--border-color, #30363d); padding-top: 6px;',
+            },
+            [
+              E('strong', {}, `${_('Minimal Recommended Strategy')}: `),
+              E(
+                'code',
+                { style: 'font-size: 11px;' },
+                diag.minimal_recommended_strategy || 'preset=auto',
+              ),
+              diag.recommendation_reason
+                ? E(
+                    'div',
+                    { style: 'margin-top: 3px; opacity: 0.85;' },
+                    diag.recommendation_reason,
+                  )
+                : document.createTextNode(''),
+            ],
+          ),
+        ],
+      );
+      bannerChildren.push(diagCard);
+    }
 
     if (detection.type === 'ip_block') {
       const ipNotice = E(

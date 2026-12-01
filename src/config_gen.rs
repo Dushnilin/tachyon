@@ -5951,6 +5951,47 @@ fn build_desync_outbound_json(tag: &str, p: &DesyncParams<'_>, with_defaults: bo
     Value::Object(obj)
 }
 
+fn apply_desync_settings_to_outbounds(
+    outbounds: &mut [Value],
+    settings: &crate::store::GlobalSettings,
+) {
+    let extra_map = {
+        let raw = settings.desync_extra.trim();
+        if raw.is_empty() {
+            None
+        } else {
+            serde_json::from_str::<Map<String, Value>>(raw).ok()
+        }
+    };
+    for ob in outbounds {
+        let Some(obj) = ob.as_object_mut() else {
+            continue;
+        };
+        if obj.get("type").and_then(Value::as_str) != Some("desync") {
+            continue;
+        }
+        if settings.desync_addr_health && !obj.contains_key("address_health") {
+            obj.insert(
+                "address_health".into(),
+                json!({
+                    "enabled": true,
+                    "fail_threshold": settings.desync_addr_fail_threshold.clamp(1, 10),
+                    "quarantine_secs": settings.desync_addr_quarantine_secs.clamp(60, 7200),
+                    "probe_attribution": settings.desync_addr_probe_attribution,
+                }),
+            );
+        }
+        if let Some(ref extra) = extra_map {
+            for (k, v) in extra {
+                if k == "type" || k == "tag" {
+                    continue;
+                }
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
+
 /// Service and display-metadata keys that parsers keep on `cached_nodes`
 /// entries (subscription JSON passthrough keeps the raw object) but the
 /// tachyon-core outbound schema rejects as unknown fields. Legacy pool files
@@ -12569,6 +12610,125 @@ fn build_excluded_protocol_subrules(excluded: &[String]) -> Vec<Value> {
     subs
 }
 
+fn punycode_encode_label(label: &str) -> Option<String> {
+    const BASE: u32 = 36;
+    const TMIN: u32 = 1;
+    const TMAX: u32 = 26;
+    const SKEW: u32 = 38;
+    const DAMP: u32 = 700;
+    const INITIAL_BIAS: u32 = 72;
+    const INITIAL_N: u32 = 128;
+
+    fn encode_digit(d: u32) -> char {
+        if d < 26 {
+            (b'a' + d as u8) as char
+        } else {
+            (b'0' + (d - 26) as u8) as char
+        }
+    }
+
+    fn adapt(mut delta: u32, numpoints: u32, firsttime: bool) -> u32 {
+        delta = if firsttime { delta / DAMP } else { delta / 2 };
+        delta += delta / numpoints;
+        let mut k = 0;
+        while delta > ((BASE - TMIN) * TMAX) / 2 {
+            delta /= BASE - TMIN;
+            k += BASE;
+        }
+        k + (((BASE - TMIN + 1) * delta) / (delta + SKEW))
+    }
+
+    let lowered: Vec<u32> = label.to_lowercase().chars().map(|c| c as u32).collect();
+    if lowered.is_empty() || lowered.iter().all(|&cp| cp < 128) {
+        return None;
+    }
+
+    let mut out = String::from("xn--");
+    let mut basic_count: u32 = 0;
+    for &cp in &lowered {
+        if cp < 128 {
+            out.push(char::from(cp as u8));
+            basic_count += 1;
+        }
+    }
+    if basic_count > 0 {
+        out.push('-');
+    }
+
+    let total = lowered.len() as u32;
+    let mut handled = basic_count;
+    let mut n = INITIAL_N;
+    let mut delta: u32 = 0;
+    let mut bias = INITIAL_BIAS;
+
+    while handled < total {
+        let Some(m) = lowered.iter().copied().filter(|&cp| cp >= n).min() else {
+            break;
+        };
+        delta = delta.checked_add((m - n).checked_mul(handled + 1)?)?;
+        n = m;
+        for &cp in &lowered {
+            if cp < n {
+                delta = delta.checked_add(1)?;
+            } else if cp == n {
+                let mut q = delta;
+                let mut k = BASE;
+                loop {
+                    let t = if k <= bias {
+                        TMIN
+                    } else if k >= bias + TMAX {
+                        TMAX
+                    } else {
+                        k - bias
+                    };
+                    if q < t {
+                        break;
+                    }
+                    let digit = t + (q - t) % (BASE - t);
+                    out.push(encode_digit(digit));
+                    q = (q - t) / (BASE - t);
+                    k += BASE;
+                }
+                out.push(encode_digit(q));
+                bias = adapt(delta, handled + 1, handled == basic_count);
+                delta = 0;
+                handled += 1;
+            }
+        }
+        delta = delta.checked_add(1)?;
+        n = n.checked_add(1)?;
+    }
+    Some(out)
+}
+
+pub(crate) fn normalize_domain_ascii(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.parse::<std::net::IpAddr>().is_ok() {
+        return trimmed.to_string();
+    }
+    let (prefix, host) = if let Some(rest) = trimmed.strip_prefix("*.") {
+        ("*.", rest)
+    } else if let Some(rest) = trimmed.strip_prefix('.') {
+        (".", rest)
+    } else {
+        ("", trimmed)
+    };
+    if host.is_ascii() {
+        return trimmed.to_ascii_lowercase();
+    }
+    let converted: Vec<String> = host
+        .split('.')
+        .map(|lbl| {
+            if lbl.is_ascii() {
+                lbl.to_ascii_lowercase()
+            } else {
+                punycode_encode_label(lbl).unwrap_or_else(|| lbl.to_lowercase())
+            }
+        })
+        .collect();
+    format!("{prefix}{}", converted.join("."))
+}
+
 fn build_excluded_domain_subrules(excluded: &[String]) -> Vec<Value> {
     if excluded.is_empty() {
         return Vec::new();
@@ -12602,11 +12762,14 @@ fn build_excluded_domain_subrules(excluded: &[String]) -> Vec<Value> {
                 }
                 let lower = t.to_ascii_lowercase();
                 if lower.starts_with("full:") {
-                    push_uniq(&mut exact, &t[5..], true);
+                    let norm = normalize_domain_ascii(&t[5..]);
+                    push_uniq(&mut exact, &norm, true);
                 } else if lower.starts_with("domain:") {
-                    push_uniq(&mut suffix, &t[7..], true);
+                    let norm = normalize_domain_ascii(&t[7..]);
+                    push_uniq(&mut suffix, &norm, true);
                 } else if lower.starts_with("domain_suffix:") {
-                    push_uniq(&mut suffix, &t[14..], true);
+                    let norm = normalize_domain_ascii(&t[14..]);
+                    push_uniq(&mut suffix, &norm, true);
                 } else if lower.starts_with("keyword:") {
                     push_uniq(&mut keyword, &t[8..], true);
                 } else if lower.starts_with("domain_keyword:") {
@@ -12616,11 +12779,14 @@ fn build_excluded_domain_subrules(excluded: &[String]) -> Vec<Value> {
                 } else if lower.starts_with("domain_regex:") {
                     push_uniq(&mut regex, &t[13..], false);
                 } else if let Some(rest) = t.strip_prefix("*.") {
-                    push_uniq(&mut suffix, rest, true);
+                    let norm = normalize_domain_ascii(rest);
+                    push_uniq(&mut suffix, &norm, true);
                 } else if let Some(rest) = t.strip_prefix('.') {
-                    push_uniq(&mut suffix, rest, true);
+                    let norm = normalize_domain_ascii(rest);
+                    push_uniq(&mut suffix, &norm, true);
                 } else {
-                    push_uniq(&mut suffix, t, true);
+                    let norm = normalize_domain_ascii(t);
+                    push_uniq(&mut suffix, &norm, true);
                 }
             }
         }
@@ -12712,6 +12878,187 @@ const RULE_ACTION_KEYS: &[&str] = &[
     "answer",
     "ns",
 ];
+
+fn extract_fail_closed_subrules_from_rule(rule: Value, out: &mut Vec<Value>) {
+    let Some(mut obj) = rule.as_object().cloned() else {
+        return;
+    };
+    if obj.get("action").and_then(Value::as_str) == Some("resolve") {
+        return;
+    }
+    obj.remove("outbound");
+    obj.remove("action");
+    if obj.get("type").and_then(Value::as_str) == Some("logical") {
+        obj.insert("invert".into(), json!(true));
+        if obj.len() > 1 {
+            out.push(Value::Object(obj));
+        }
+        return;
+    }
+    let mut qualifiers = Map::new();
+    for qk in [
+        "source_ip_cidr",
+        "port",
+        "port_range",
+        "source_port",
+        "source_port_range",
+        "protocol",
+        "network",
+        "ip_version",
+        "time_window",
+        "interface_address",
+        "ipv4_interface_address",
+        "ipv6_interface_address",
+        "dscp",
+    ] {
+        if let Some(v) = obj.remove(qk) {
+            qualifiers.insert(qk.to_string(), v);
+        }
+    }
+    let push_class = |out: &mut Vec<Value>, extra: Map<String, Value>| {
+        let mut sub = Map::new();
+        sub.insert("invert".into(), json!(true));
+        for (k, v) in &qualifiers {
+            sub.insert(k.clone(), v.clone());
+        }
+        for (k, v) in extra {
+            sub.insert(k, v);
+        }
+        if sub.len() > 1 {
+            out.push(Value::Object(sub));
+        }
+    };
+    let mut dom_extra = Map::new();
+    for dk in ["domain", "domain_suffix", "domain_keyword", "domain_regex"] {
+        if let Some(v) = obj.remove(dk) {
+            dom_extra.insert(dk.to_string(), v);
+        }
+    }
+    let had_dom = !dom_extra.is_empty();
+    if had_dom {
+        push_class(out, dom_extra);
+    }
+    let mut rs_extra = Map::new();
+    if let Some(v) = obj.remove("rule_set") {
+        rs_extra.insert("rule_set".into(), v);
+    }
+    let had_rs = !rs_extra.is_empty();
+    if had_rs {
+        push_class(out, rs_extra);
+    }
+    let mut ip_extra = Map::new();
+    if let Some(v) = obj.remove("ip_cidr") {
+        ip_extra.insert("ip_cidr".into(), v);
+    }
+    let had_ip = !ip_extra.is_empty();
+    if had_ip {
+        push_class(out, ip_extra);
+    }
+    if !had_dom && !had_rs && !had_ip && !qualifiers.is_empty() {
+        push_class(out, Map::new());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_fail_closed_dns_exclusion_subrules(
+    store: &RouterStoreData,
+    skip_section_id: &str,
+    cond_map: &HashMap<&str, &TrafficCondition>,
+    rule_sets: &mut Vec<Value>,
+    seen_rule_sets: &mut HashMap<String, bool>,
+    ipv6_active: bool,
+    resolve_dns_server: &str,
+    outbounds: &mut [Value],
+) -> Vec<Value> {
+    let mut subs = Vec::new();
+    for other in store.sections.iter().filter(|s| s.enabled) {
+        if other.id == skip_section_id
+            || !crate::store::is_fail_closed_section(other)
+            || is_section_bypass_or_direct(other)
+            || matches!(
+                other.action.trim().to_ascii_lowercase().as_str(),
+                "dns" | "block" | "reject" | "hosts"
+            )
+            || matches!(
+                other.connection_type.trim().to_ascii_lowercase().as_str(),
+                "dns" | "block" | "reject" | "hosts"
+            )
+        {
+            continue;
+        }
+        if !other.fully_routed_ips.is_empty() {
+            let mut cidrs = resolve_device_targets_to_cidrs(&other.fully_routed_ips);
+            if !ipv6_active {
+                cidrs.retain(|s| !s.contains(':'));
+            }
+            if !cidrs.is_empty() {
+                subs.push(json!({ "source_ip_cidr": cidrs, "invert": true }));
+            }
+        }
+        for cref in &other.condition_refs {
+            if let Some(cond) = cond_map.get(cref.as_str()).copied()
+                && cond.enabled
+            {
+                for r in build_condition_rules(
+                    cond,
+                    cond_map,
+                    "fc-tmp",
+                    &store.settings.rulesets_dir,
+                    &store.settings.github_mirror,
+                    rule_sets,
+                    seen_rule_sets,
+                    ipv6_active,
+                    false,
+                    resolve_dns_server,
+                    false,
+                    outbounds,
+                ) {
+                    extract_fail_closed_subrules_from_rule(r, &mut subs);
+                }
+            }
+        }
+        let synthetic = TrafficCondition {
+            id: format!("fc-inline-{}", other.id),
+            enabled: true,
+            name: other.label.clone(),
+            condition_type: "atomic".to_string(),
+            community_lists: other.community_lists.clone(),
+            community_subnets: other.community_subnets,
+            rule_set: other.rule_set_urls.clone(),
+            rule_set_with_subnets: other.rule_set_with_subnets.clone(),
+            domain_ip_lists: other.domain_ip_lists.clone(),
+            domains: other.domains.clone(),
+            user_domains: other.user_domains.clone(),
+            user_subnets: other.user_subnets.clone(),
+            geoip_codes: other.geoip_codes.clone(),
+            geoip_mode: other.geoip_mode.clone(),
+            geosite_codes: other.geosite_codes.clone(),
+            client_ips: other.source_ip_cidr.clone(),
+            ports: other.ports.clone(),
+            source_ports: other.source_ports.clone(),
+            protocol: other.protocol.clone(),
+            dscp: other.dscp.clone(),
+            ..Default::default()
+        };
+        for r in build_condition_rules(
+            &synthetic,
+            cond_map,
+            "fc-tmp",
+            &store.settings.rulesets_dir,
+            &store.settings.github_mirror,
+            rule_sets,
+            seen_rule_sets,
+            ipv6_active,
+            false,
+            resolve_dns_server,
+            false,
+            outbounds,
+        ) {
+            extract_fail_closed_subrules_from_rule(r, &mut subs);
+        }
+    }
+    subs
+}
 
 fn wrap_rule_with_inverted_subrules(
     mut rule: Value,
@@ -14707,6 +15054,42 @@ fn compile_core_config_with_rt_dir(
                 "outbound": "direct"
             }));
         }
+        if store.settings.corporate_vpn_direct {
+            if !store.settings.corporate_vpn_gateways.is_empty() {
+                let mut gw_cidrs = Vec::new();
+                let mut gw_domains = Vec::new();
+                for raw in &store.settings.corporate_vpn_gateways {
+                    let tok = raw.trim();
+                    if tok.is_empty() {
+                        continue;
+                    }
+                    let parsed_cidrs = parse_valid_cidr_list(tok);
+                    if !parsed_cidrs.is_empty() {
+                        for c in parsed_cidrs {
+                            if (ipv6_active || !c.contains(':')) && !gw_cidrs.contains(&c) {
+                                gw_cidrs.push(c);
+                            }
+                        }
+                    } else {
+                        let norm = normalize_domain_ascii(tok);
+                        if !norm.is_empty() && !gw_domains.contains(&norm) {
+                            gw_domains.push(norm);
+                        }
+                    }
+                }
+                if !gw_cidrs.is_empty() {
+                    rules.push(json!({ "ip_cidr": gw_cidrs, "outbound": "direct" }));
+                }
+                if !gw_domains.is_empty() {
+                    rules.push(json!({ "domain_suffix": gw_domains, "outbound": "direct" }));
+                }
+            }
+            rules.push(json!({
+                "network": "udp",
+                "port": [500, 4500],
+                "outbound": "direct"
+            }));
+        }
         if store.settings.game_console_optimizer && !store.settings.game_console_ips.is_empty() {
             let mut console_cidrs =
                 resolve_device_targets_to_cidrs(&store.settings.game_console_ips);
@@ -14902,10 +15285,16 @@ fn compile_core_config_with_rt_dir(
                     let mut suffix_domains: Vec<String> = Vec::new();
                     for d in &dns_sec_domains {
                         let raw = d.trim_start_matches("full:");
+                        let norm = normalize_domain_ascii(raw.trim_start_matches('.'));
+                        if norm.is_empty() {
+                            continue;
+                        }
                         if d.starts_with("full:") || (!raw.contains('.') && !raw.starts_with('.')) {
-                            exact_domains.push(raw.to_string());
-                        } else {
-                            suffix_domains.push(raw.trim_start_matches('.').to_string());
+                            if !exact_domains.contains(&norm) {
+                                exact_domains.push(norm);
+                            }
+                        } else if !suffix_domains.contains(&norm) {
+                            suffix_domains.push(norm);
                         }
                     }
                     let mut rule = serde_json::Map::new();
@@ -14917,7 +15306,21 @@ fn compile_core_config_with_rt_dir(
                     }
                     if !rule.is_empty() {
                         rule.insert("outbound".into(), json!("direct"));
-                        rules.push(Value::Object(rule));
+                        let fc_subs = build_fail_closed_dns_exclusion_subrules(
+                            store,
+                            &sec.id,
+                            &cond_map,
+                            &mut rule_sets,
+                            &mut seen_rule_sets,
+                            ipv6_active,
+                            "dns-remote",
+                            &mut outbounds,
+                        );
+                        rules.push(wrap_rule_with_inverted_subrules(
+                            Value::Object(rule),
+                            &fc_subs,
+                            &[],
+                        ));
                     }
                 }
             }
@@ -16093,6 +16496,7 @@ fn compile_core_config_with_rt_dir(
     sanitize_dialer_fragments(&mut endpoints);
     sanitize_tewfai_outbounds(&mut outbounds);
     apply_settings_tcp_profile(&mut outbounds, &mut endpoints, &store.settings.tcp_profile);
+    apply_desync_settings_to_outbounds(&mut outbounds, &store.settings);
 
     if !lan_accessible_inbounds.is_empty() {
         outbounds.push(json!({
@@ -17083,11 +17487,11 @@ fn compile_core_config_with_rt_dir(
                     || is_section_bypass_or_direct(sec)
                     || matches!(
                         sec.action.trim().to_ascii_lowercase().as_str(),
-                        "block" | "reject" | "hosts" | "dns"
+                        "hosts" | "dns"
                     )
                     || matches!(
                         sec.connection_type.trim().to_ascii_lowercase().as_str(),
-                        "block" | "reject" | "hosts" | "dns"
+                        "hosts" | "dns"
                     )
                 {
                     continue;
@@ -17145,6 +17549,17 @@ fn compile_core_config_with_rt_dir(
     dns_map.insert("final".into(), json!("dns-remote"));
     dns_map.insert("strategy".into(), json!(eff_dns_strategy));
     dns_map.insert("reverse_mapping".into(), json!(true));
+    if store.settings.dns_fastest_ip {
+        let tms = store.settings.dns_fastest_ip_timeout_ms.clamp(50, 5000);
+        dns_map.insert(
+            "fastest_ip".into(),
+            json!({
+                "enabled": true,
+                "timeout": format!("{tms}ms"),
+                "port": 443
+            }),
+        );
+    }
     // `dns_local_cache` toggles dnsmasq caching; keep tachyon-core's internal DNS cache
     // active so balancer health checks do not send uncached UDP bursts to `dns-bootstrap`.
     let dns_block = Value::Object(dns_map);
@@ -22568,11 +22983,14 @@ fn collect_atomic_condition_parts_with_tables(
         }
         let lower = trimmed.to_ascii_lowercase();
         if lower.starts_with("full:") {
-            push_unique_str(&mut exact_domains, &trimmed[5..].to_ascii_lowercase());
+            let norm = normalize_domain_ascii(&trimmed[5..]);
+            push_unique_str(&mut exact_domains, &norm);
         } else if lower.starts_with("domain:") {
-            push_unique_str(&mut suffix_domains, &trimmed[7..].to_ascii_lowercase());
+            let norm = normalize_domain_ascii(&trimmed[7..]);
+            push_unique_str(&mut suffix_domains, &norm);
         } else if lower.starts_with("domain_suffix:") {
-            push_unique_str(&mut suffix_domains, &trimmed[14..].to_ascii_lowercase());
+            let norm = normalize_domain_ascii(&trimmed[14..]);
+            push_unique_str(&mut suffix_domains, &norm);
         } else if lower.starts_with("keyword:") {
             push_unique_str(&mut keyword_domains, &trimmed[8..].to_ascii_lowercase());
         } else if lower.starts_with("domain_keyword:") {
@@ -22582,7 +23000,8 @@ fn collect_atomic_condition_parts_with_tables(
         } else if lower.starts_with("domain_regex:") {
             push_unique_str(&mut regex_domains, &trimmed[13..]);
         } else {
-            push_unique_str(&mut suffix_domains, trimmed);
+            let norm = normalize_domain_ascii(trimmed);
+            push_unique_str(&mut suffix_domains, &norm);
         }
     }
     if !exact_domains.is_empty()
@@ -35633,5 +36052,227 @@ proxies:
             &prepared,
         );
         assert!(allowed.is_some_and(|set| set.contains("NL-DupSecond")));
+    }
+
+    #[test]
+    fn test_punycode_normalize_domain_ascii_cyrillic_and_wildcards() {
+        assert_eq!(
+            normalize_domain_ascii("яндекс.рф"),
+            "xn--d1acpjx3f.xn--p1ai"
+        );
+        assert_eq!(
+            normalize_domain_ascii("*.пример.рф"),
+            "*.xn--e1afmkfd.xn--p1ai"
+        );
+        assert_eq!(normalize_domain_ascii("Example.COM"), "example.com");
+        assert_eq!(normalize_domain_ascii("198.51.100.1"), "198.51.100.1");
+    }
+
+    #[test]
+    fn test_fail_closed_exclusions_split_dns_section_direct_by_matcher_class() {
+        let store = RouterStoreData {
+            sections: vec![
+                RoutingSection {
+                    id: "dns_sec".into(),
+                    enabled: true,
+                    action: "dns".into(),
+                    connection_type: "dns".into(),
+                    dns_servers: vec!["77.88.8.8".into()],
+                    user_domains: vec!["example.ru".into()],
+                    ..Default::default()
+                },
+                RoutingSection {
+                    id: "fc_proxy".into(),
+                    enabled: true,
+                    action: "connection".into(),
+                    connection_type: "proxy".into(),
+                    fail_policy: "block".into(),
+                    user_domains: vec!["blocked.example.com".into()],
+                    user_subnets: vec!["203.0.113.0/24".into()],
+                    ..Default::default()
+                },
+            ],
+            outbound_sources: vec![OutboundSource {
+                id: "s1".into(),
+                enabled: true,
+                source_type: "proxy_links".into(),
+                proxy_links: vec!["vless://11111111-2222-4333-8444-555555555555@198.51.100.1:443?encryption=none#N1".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut s = store;
+        s.sections[1].outbound_source_refs = vec!["s1".into()];
+        let cfg = compile_core_config(&s).expect("compile core config");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        let direct_logical = rules
+            .iter()
+            .find(|r| {
+                r.get("outbound").and_then(Value::as_str) == Some("direct")
+                    && r.get("type").and_then(Value::as_str) == Some("logical")
+            })
+            .expect("DNS direct rule wrapped with logical exclusions");
+        let subs = direct_logical["rules"].as_array().unwrap();
+        assert!(subs.iter().any(|sub| {
+            sub.get("invert").and_then(Value::as_bool) == Some(true)
+                && sub.get("domain_suffix").is_some()
+                && sub.get("ip_cidr").is_none()
+        }));
+        assert!(subs.iter().any(|sub| {
+            sub.get("invert").and_then(Value::as_bool) == Some(true)
+                && sub.get("ip_cidr").is_some()
+                && sub.get("domain_suffix").is_none()
+        }));
+    }
+
+    #[test]
+    fn test_adblock_section_keeps_fakeip_dns_under_selective_tproxy() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.selective_tproxy = true;
+        store.settings.fakeip_enabled = true;
+        store.sections = vec![RoutingSection {
+            id: "ads".into(),
+            enabled: true,
+            action: "block".into(),
+            connection_type: "block".into(),
+            user_domains: vec!["ads.example.net".into()],
+            ..Default::default()
+        }];
+        let cfg = compile_core_config(&store).expect("compile core config");
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        assert!(dns_rules.iter().any(|r| {
+            r.get("server").and_then(Value::as_str) == Some("dns-fakeip")
+                && r.to_string().contains("ads.example.net")
+        }));
+    }
+
+    #[test]
+    fn test_subscription_urltest_groups_with_cipher_hidden_nodes() {
+        let sub = OutboundSource {
+            id: "sub_enc".into(),
+            name: "EncSub".into(),
+            source_type: "subscription".into(),
+            enabled: true,
+            include_urltest_groups: true,
+            hide_urltest_group_outbounds: true,
+            cached_nodes: vec![
+                ParsedProxyNode {
+                    tag: "c9f8a1b2-enc-1".into(),
+                    protocol: "vless".into(),
+                    server: "198.51.100.11".into(),
+                    server_port: 443,
+                    raw_uri: "json:hidden".into(),
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "c9f8a1b2-enc-1",
+                        "server": "198.51.100.11",
+                        "server_port": 443
+                    }),
+                    ..Default::default()
+                },
+                ParsedProxyNode {
+                    tag: "Балансир-Авто".into(),
+                    protocol: "urltest".into(),
+                    raw_uri: "json:urltest|Балансир-Авто".into(),
+                    outbound_json: json!({
+                        "type": "urltest",
+                        "tag": "Балансир-Авто",
+                        "outbounds": ["c9f8a1b2-enc-1"]
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let store = RouterStoreData {
+            outbound_sources: vec![sub],
+            sections: vec![RoutingSection {
+                id: "Main".into(),
+                enabled: true,
+                connection_type: "proxy".into(),
+                action: "connection".into(),
+                outbound_source_refs: vec!["sub_enc".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let cfg = compile_core_config(&store).expect("compile core config");
+        let outbounds = cfg["outbounds"].as_array().unwrap();
+        let leaf = outbounds
+            .iter()
+            .find(|o| o.get("tag").and_then(Value::as_str) == Some("c9f8a1b2-enc-1"))
+            .expect("hidden cipher leaf present in compiled outbounds");
+        assert!(leaf.get("__tachyon_hidden").is_none());
+        let grp = outbounds
+            .iter()
+            .find(|o| o.get("tag").and_then(Value::as_str) == Some("Балансир-Авто"))
+            .expect("urltest balancer present");
+        assert!(
+            grp["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("c9f8a1b2-enc-1"))
+        );
+    }
+
+    #[test]
+    fn test_corporate_vpn_dns_fastest_ip_and_desync_address_health_extra() {
+        let mut store = RouterStoreData::default();
+        store.settings.corporate_vpn_direct = true;
+        store.settings.corporate_vpn_gateways =
+            vec!["198.51.100.20".into(), "vpn.corp.example".into()];
+        store.settings.dns_fastest_ip = true;
+        store.settings.dns_fastest_ip_timeout_ms = 250;
+        store.settings.desync_addr_health = true;
+        store.settings.desync_addr_fail_threshold = 4;
+        store.settings.desync_addr_quarantine_secs = 900;
+        store.settings.desync_addr_probe_attribution = false;
+        store.settings.desync_extra =
+            r#"{"tag":"forbidden","type":"direct","repeats":3}"#.to_string();
+        store.outbound_sources = vec![OutboundSource {
+            id: "ds".into(),
+            enabled: true,
+            source_type: "desync".into(),
+            desync_preset: "auto".into(),
+            ..Default::default()
+        }];
+        store.sections = vec![RoutingSection {
+            id: "Main".into(),
+            enabled: true,
+            connection_type: "desync".into(),
+            action: "connection".into(),
+            outbound_source_refs: vec!["ds".into()],
+            ..Default::default()
+        }];
+
+        let cfg = compile_core_config(&store).expect("compile core config");
+        assert_eq!(cfg["dns"]["fastest_ip"]["enabled"], true);
+        assert_eq!(cfg["dns"]["fastest_ip"]["timeout"], "250ms");
+        assert_eq!(cfg["dns"]["fastest_ip"]["port"], 443);
+
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(rules.iter().any(
+            |r| r.get("outbound").and_then(Value::as_str) == Some("direct")
+                && r.to_string().contains("198.51.100.20/32")
+        ));
+        assert!(rules.iter().any(
+            |r| r.get("outbound").and_then(Value::as_str) == Some("direct")
+                && r.to_string().contains("vpn.corp.example")
+        ));
+
+        let ds = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o.get("tag").and_then(Value::as_str) == Some("desync-ds"))
+            .expect("desync outbound");
+        assert_eq!(ds["type"], "desync");
+        assert_eq!(ds["address_health"]["enabled"], true);
+        assert_eq!(ds["address_health"]["fail_threshold"], 4);
+        assert_eq!(ds["address_health"]["quarantine_secs"], 900);
+        assert_eq!(ds["address_health"]["probe_attribution"], false);
+        assert_eq!(ds["repeats"], 3);
     }
 }

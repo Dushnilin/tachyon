@@ -752,7 +752,7 @@ mod p5_bug010_coalesce_tests {
         let _ = std::fs::remove_dir_all(&dir);
         let s0 = RouterStoreData::default();
         let mut s1 = s0.clone();
-        s1.settings.tun_mtu = 1400;
+        s1.settings.tun_mtu = 1380;
         let rev1 = record_commit_revision_in(&dir, &s0, &s1, "save").expect("rev1");
         mark_revision_status_in(&dir, Some(&rev1.id), "working", "verified");
 
@@ -1029,7 +1029,7 @@ mod tests {
         let dir = temp_hist_dir("coalesce");
         let s0 = RouterStoreData::default();
         let mut s1 = s0.clone();
-        s1.settings.tun_mtu = 1400;
+        s1.settings.tun_mtu = 1380;
         let mut s2 = s1.clone();
         s2.settings.dns_type = "doh".to_string();
 

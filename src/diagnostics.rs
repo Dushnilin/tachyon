@@ -4307,7 +4307,10 @@ fn domain_matches_excluded_token(target_lower: &str, raw_rule: &str) -> bool {
             .trim()
             .trim_start_matches("*.")
             .trim_start_matches('.');
-        !dom.is_empty() && (target_lower == dom || target_lower.ends_with(&format!(".{dom}")))
+        let norm_dom = crate::config_gen::normalize_domain_ascii(dom);
+        let norm_target = crate::config_gen::normalize_domain_ascii(target_lower);
+        !norm_dom.is_empty()
+            && (norm_target == norm_dom || norm_target.ends_with(&format!(".{norm_dom}")))
     }
 }
 
@@ -4497,7 +4500,7 @@ fn explain_route_with_mac_table(
     } else {
         norm_target
     };
-    let target_lower = effective_target.to_ascii_lowercase();
+    let target_lower = crate::config_gen::normalize_domain_ascii(&effective_target);
     let proto_lower = protocol.trim().to_ascii_lowercase();
     let resolved_client_mac = mac_table.resolve_client_mac(client_ip);
     let is_local_ip = is_private_or_local_target_ip(&effective_target, &store.settings);
@@ -7146,7 +7149,7 @@ pub fn trace_rules_two_mode(store: &RouterStoreData, payload: &Value) -> Value {
     } else {
         norm_search
     };
-    let search_lower = search_clean.to_ascii_lowercase();
+    let search_lower = crate::config_gen::normalize_domain_ascii(&search_clean);
     let is_ip = search_clean.parse::<std::net::IpAddr>().is_ok();
     let source_ip = payload
         .get("source_ip")

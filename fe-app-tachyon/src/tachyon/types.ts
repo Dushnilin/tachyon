@@ -1557,11 +1557,30 @@ export namespace Tachyon {
     urls: FuzzerTargetSuiteItem[];
   }
 
+  export interface FuzzerFilterDiagnosis {
+    transport_class: 'pass' | 'sni' | 'ipdrop' | 'freeze' | 'adaptive' | string;
+    class_label: string;
+    summary: string;
+    traits?: string[];
+    probes?: {
+      host?: string;
+      resolved_ip?: string;
+      control_sni?: string;
+      phase0_ok?: boolean;
+      tls13_ok?: boolean;
+      tls12_ok?: boolean;
+      repeat_ok?: boolean;
+    };
+    minimal_recommended_strategy: string;
+    recommendation_reason: string;
+  }
+
   export interface FuzzerDpiDetection {
     type: 'rst' | 'throttle' | 'dns_block' | 'ip_block' | 'unknown' | 'none';
     confidence: number;
     details: string;
     recommended_engines: string[];
+    filter_diagnosis?: FuzzerFilterDiagnosis | null;
     probe_metrics: {
       http_code: number;
       handshake_ms: number;
@@ -1577,6 +1596,7 @@ export namespace Tachyon {
     engine: string;
     target: string;
     mode: string;
+    filter_diagnosis?: FuzzerFilterDiagnosis | null;
     best_strategy: {
       id: string;
       name: string;

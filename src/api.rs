@@ -1663,6 +1663,132 @@ async fn dispatch_api(
                 .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string(), "hosts": [] }));
             send_json(stream, 200, &res).await
         }
+        ("GET", "/api/diagnostics/addresses") | ("GET", "/api/addresses") => {
+            let fmt = query
+                .split('&')
+                .find_map(|p| p.strip_prefix("format="))
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if fmt == "hosts" || fmt == "ipset" {
+                match core
+                    .clash_request_raw("GET", &format!("/tachyon/addresses?format={fmt}"), None)
+                    .await
+                {
+                    Ok(raw) => {
+                        send_bytes(stream, 200, "text/plain; charset=utf-8", raw.as_bytes()).await
+                    }
+                    Err(e) => {
+                        let msg = format!("# error: {e}\n");
+                        send_bytes(stream, 502, "text/plain; charset=utf-8", msg.as_bytes()).await
+                    }
+                }
+            } else {
+                let res = match core.clash_request("GET", "/tachyon/addresses", None).await {
+                    Ok(mut v) => {
+                        if let Some(m) = v.as_object_mut() {
+                            m.insert("ok".to_string(), json!(true));
+                        }
+                        v
+                    }
+                    Err(e) => {
+                        json!({ "ok": false, "error": e.to_string(), "addresses": [], "counters": {} })
+                    }
+                };
+                send_json(stream, 200, &res).await
+            }
+        }
+        ("DELETE", "/api/diagnostics/addresses")
+        | ("DELETE", "/api/addresses")
+        | ("POST", "/api/diagnostics/addresses/clear") => {
+            let ip_from_query = query
+                .split('&')
+                .find_map(|p| p.strip_prefix("ip="))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let ip_from_body = if ip_from_query.is_none() && !body.is_empty() {
+                serde_json::from_slice::<Value>(body)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("ip")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .map(String::from)
+                    })
+                    .filter(|s| !s.is_empty())
+            } else {
+                None
+            };
+            let target = match ip_from_query.or(ip_from_body) {
+                Some(ip) => format!("/tachyon/addresses?ip={ip}"),
+                None => "/tachyon/addresses".to_string(),
+            };
+            let res = core
+                .clash_request("DELETE", &target, None)
+                .await
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+            send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/diagnostics/address-check") | ("POST", "/api/address-check") => {
+            let body_str = std::str::from_utf8(body).unwrap_or("{}");
+            let req_body = if body_str.trim().is_empty() {
+                "{}"
+            } else {
+                body_str
+            };
+            let res = core
+                .clash_request("POST", "/tachyon/address-check", Some(req_body))
+                .await
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string(), "results": [] }));
+            send_json(stream, 200, &res).await
+        }
+        ("GET", "/api/diagnostics/desync/domains") | ("GET", "/api/desync/domains") => {
+            let res = match core
+                .clash_request("GET", "/tachyon/desync/domains", None)
+                .await
+            {
+                Ok(mut v) => {
+                    if let Some(m) = v.as_object_mut() {
+                        m.insert("ok".to_string(), json!(true));
+                    }
+                    v
+                }
+                Err(e) => {
+                    json!({ "ok": false, "error": e.to_string(), "domains": [], "recipes": [], "profile": {} })
+                }
+            };
+            send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/diagnostics/desync/domains") | ("POST", "/api/desync/domains") => {
+            let body_str = std::str::from_utf8(body).unwrap_or("{}");
+            let req_body = if body_str.trim().is_empty() {
+                "{}"
+            } else {
+                body_str
+            };
+            let res = core
+                .clash_request("POST", "/tachyon/desync/domains", Some(req_body))
+                .await
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+            send_json(stream, 200, &res).await
+        }
+        ("DELETE", "/api/diagnostics/desync/domains") | ("DELETE", "/api/desync/domains") => {
+            let host_from_query = query
+                .split('&')
+                .find_map(|p| p.strip_prefix("host="))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let target = match host_from_query {
+                Some(h) => format!("/tachyon/desync/domains?host={h}"),
+                None => "/tachyon/desync/domains".to_string(),
+            };
+            let res = core
+                .clash_request("DELETE", &target, None)
+                .await
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+            send_json(stream, 200, &res).await
+        }
         ("GET", "/api/diagnostics/flight-failures") => {
             let outbound = query.split('&').find_map(|p| p.strip_prefix("outbound="));
             let limit = query

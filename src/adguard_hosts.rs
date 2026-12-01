@@ -2826,12 +2826,30 @@ fn read_last_update_timestamp_in(rt_dir: &Path) -> i64 {
         .unwrap_or(0)
 }
 
+fn should_trigger_hosts_update(
+    has_urls: bool,
+    schedule_secs: Option<u64>,
+    last_ts: i64,
+    now_ts: i64,
+    next_retry_at: i64,
+) -> bool {
+    if !has_urls || now_ts < next_retry_at {
+        return false;
+    }
+    if last_ts <= 0 {
+        return true;
+    }
+    schedule_secs
+        .is_some_and(|interval_secs| now_ts.saturating_sub(last_ts) >= interval_secs as i64)
+}
+
 /// Spawn background periodic updater for configured hosts/AdGuard lists and continuous
 /// DNS block telemetry sync from `tachyon-core`.
 pub fn spawn_adguard_hosts_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
     tokio::spawn(async move {
         // Short initial grace delay so core startup and interface bring-up finish first.
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        let mut next_retry_at: i64 = 0;
         loop {
             let (urls, schedule, hosts_or_adguard_active) = {
                 let store = state.data.read().await;
@@ -2848,14 +2866,14 @@ pub fn spawn_adguard_hosts_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
                 (active_urls, auto_update_schedule(&store), has_hosts)
             };
             let rt_dir = runtime_state_dir();
+            let last_ts = read_last_update_timestamp_in(&rt_dir);
+            let now = unix_now_secs();
 
-            if !urls.is_empty()
-                && let Some(interval_secs) = schedule
+            if should_trigger_hosts_update(!urls.is_empty(), schedule, last_ts, now, next_retry_at)
             {
-                let last_ts = read_last_update_timestamp_in(&rt_dir);
-                let now = unix_now_secs();
-                if last_ts <= 0 || now.saturating_sub(last_ts) >= interval_secs as i64 {
-                    let _ = Box::pin(update_hosts_lists_in(&rt_dir, &state, &core, true)).await;
+                match Box::pin(update_hosts_lists_in(&rt_dir, &state, &core, true)).await {
+                    Ok(_) => next_retry_at = 0,
+                    Err(_) => next_retry_at = now.saturating_add(60),
                 }
             }
 
@@ -3965,5 +3983,15 @@ example.com#%#//scriptlet('noop')
         .unwrap();
         assert_eq!(added, 1, "clock rollback must not latch future cutoff");
         let _ = std::fs::remove_dir_all(&rt_dir);
+    }
+
+    #[test]
+    fn test_should_trigger_hosts_update_initial_fetch_even_without_schedule() {
+        assert!(!should_trigger_hosts_update(false, Some(3600), 0, 1000, 0));
+        assert!(should_trigger_hosts_update(true, None, 0, 1000, 0));
+        assert!(!should_trigger_hosts_update(true, None, 1000, 2000, 0));
+        assert!(!should_trigger_hosts_update(true, None, 0, 1020, 1060));
+        assert!(should_trigger_hosts_update(true, None, 0, 1060, 1060));
+        assert!(should_trigger_hosts_update(true, Some(3600), 1000, 4600, 0));
     }
 }

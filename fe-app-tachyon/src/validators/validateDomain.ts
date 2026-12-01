@@ -61,13 +61,23 @@ export function toAsciiDomain(domain: string): string {
     return trimmed;
   }
 
-  const slashIndex = trimmed.indexOf('/');
-  const host = slashIndex >= 0 ? trimmed.slice(0, slashIndex) : trimmed;
-  const path = slashIndex >= 0 ? trimmed.slice(slashIndex) : '';
+  let prefix = '';
+  let core = trimmed;
+  if (core.startsWith('*.')) {
+    prefix = '*.';
+    core = core.slice(2);
+  } else if (core.startsWith('.')) {
+    prefix = '.';
+    core = core.slice(1);
+  }
+
+  const slashIndex = core.indexOf('/');
+  const host = slashIndex >= 0 ? core.slice(0, slashIndex) : core;
+  const path = slashIndex >= 0 ? core.slice(slashIndex) : '';
 
   try {
     const ascii = new URL(`http://${host}`).hostname;
-    return ascii ? `${ascii}${path}` : trimmed;
+    return ascii ? `${prefix}${ascii}${path}` : trimmed;
   } catch {
     return trimmed;
   }
@@ -133,8 +143,9 @@ export function validateDomain(
   }
 
   const slashIndex = normalized.indexOf('/');
-  const hostname =
+  const rawHost =
     slashIndex >= 0 ? normalized.slice(0, slashIndex) : normalized;
+  const hostname = rawHost.startsWith('*.') ? rawHost.slice(2) : rawHost;
   const path = slashIndex >= 0 ? normalized.slice(slashIndex) : '';
 
   if (path && /\s/.test(path)) {

@@ -14433,6 +14433,185 @@ function createSectionContent(section) {
   o.depends({ action: 'desync', desync_preset: 'custom' });
   attachSectionStrategyScannerButton(o, 'desync', 'desync_opts');
 
+  o = section.taboption(
+    'settings',
+    form.DummyValue,
+    'desync_domains_panel',
+    _tr(
+      'Применённые стратегии по доменам (Adaptive Desync)',
+      'Per-Domain Applied Strategies (Adaptive Desync)',
+    ),
+  );
+  o.modalonly = true;
+  o.depends('action', 'desync');
+  o.renderWidget = function () {
+    const wrapper = E('div', {
+      style:
+        'border: 1px solid var(--border-color, #30363d); border-radius: 6px; padding: 10px; font-size: 12px;',
+    });
+    const headerRow = E('div', {
+      style:
+        'display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;',
+    });
+    const profileBadge = E(
+      'span',
+      {
+        style:
+          'font-family: monospace; font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border-color, #444c56);',
+      },
+      _tr('Профиль канала: —', 'Channel profile: —'),
+    );
+    const searchInput = E('input', {
+      type: 'text',
+      class: 'cbi-input-text',
+      placeholder: _tr('Фильтр по домену...', 'Filter by domain...'),
+      style: 'min-width: 180px; flex: 1 1 180px;',
+    }) as HTMLInputElement;
+    const refreshBtn = E(
+      'button',
+      { type: 'button', class: 'btn cbi-button' },
+      _tr('Обновить', 'Refresh'),
+    );
+    const resetAllBtn = E(
+      'button',
+      { type: 'button', class: 'btn cbi-button-negative' },
+      _tr('Сбросить всё', 'Reset All'),
+    );
+    const bodyBox = E('div', { style: 'max-height: 240px; overflow-y: auto;' });
+
+    let loadedDomains: Array<{
+      host: string;
+      tier: number;
+      mode: string;
+      recipe_label: string;
+      verified_32k: boolean;
+      consecutive_fails: number;
+    }> = [];
+
+    const drawTable = () => {
+      const q = searchInput.value.trim().toLowerCase();
+      const filtered = q
+        ? loadedDomains.filter((d) =>
+            String(d.host || '')
+              .toLowerCase()
+              .includes(q),
+          )
+        : loadedDomains;
+      if (filtered.length === 0) {
+        bodyBox.replaceChildren(
+          E(
+            'div',
+            { style: 'opacity: 0.75; padding: 6px 0;' },
+            _tr(
+              'Нет активных привязок стратегий к доменам.',
+              'No learned per-domain strategies recorded yet.',
+            ),
+          ),
+        );
+        return;
+      }
+      bodyBox.replaceChildren(
+        E(
+          'table',
+          {
+            class: 'table',
+            style: 'width: 100%; font-variant-numeric: tabular-nums;',
+          },
+          [
+            E('tr', { class: 'tr table-titles' }, [
+              E('th', { class: 'th' }, _tr('Домен', 'Domain')),
+              E('th', { class: 'th' }, _tr('Уровень', 'Tier')),
+              E('th', { class: 'th' }, _tr('Стратегия', 'Strategy')),
+              E('th', { class: 'th' }, _tr('Статус', 'Status')),
+              E('th', { class: 'th' }, ''),
+            ]),
+            ...filtered.map((item) => {
+              const resetBtn = E(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn cbi-button-negative',
+                  click: () => {
+                    void (async () => {
+                      await fetch(
+                        `/api/diagnostics/desync/domains?host=${encodeURIComponent(item.host)}`,
+                        { method: 'DELETE', credentials: 'same-origin' },
+                      );
+                      await fetchDomains();
+                    })();
+                  },
+                },
+                _tr('Сбросить', 'Reset'),
+              );
+              const statusText = item.verified_32k
+                ? _tr('Подтверждено (32 КБ)', 'Verified (32 KB)')
+                : `${_tr('Отказы', 'Fails')}: ${item.consecutive_fails ?? 0}`;
+              return E('tr', { class: 'tr' }, [
+                E('td', { class: 'td' }, item.host),
+                E('td', { class: 'td' }, `L${item.tier}`),
+                E(
+                  'td',
+                  { class: 'td' },
+                  E('code', {}, item.recipe_label || item.mode || '—'),
+                ),
+                E('td', { class: 'td' }, statusText),
+                E('td', { class: 'td' }, resetBtn),
+              ]);
+            }),
+          ],
+        ),
+      );
+    };
+
+    const fetchDomains = async () => {
+      try {
+        const res = await fetch('/api/diagnostics/desync/domains', {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        const data = (await res.json().catch(() => null)) as {
+          profile?: { transport_class?: string };
+          domains?: typeof loadedDomains;
+        } | null;
+        if (!data) return;
+        const tc = data.profile?.transport_class || 'unknown';
+        profileBadge.textContent = `${_tr('Профиль канала', 'Channel profile')}: ${tc}`;
+        loadedDomains = Array.isArray(data.domains) ? data.domains : [];
+        drawTable();
+      } catch {
+        bodyBox.replaceChildren(
+          E(
+            'div',
+            { style: 'opacity: 0.75; padding: 6px 0;' },
+            _tr('API ядра недоступно.', 'Core API unavailable.'),
+          ),
+        );
+      }
+    };
+
+    searchInput.addEventListener('input', drawTable);
+    refreshBtn.addEventListener('click', () => void fetchDomains());
+    resetAllBtn.addEventListener('click', () => {
+      void (async () => {
+        await fetch('/api/diagnostics/desync/domains', {
+          method: 'DELETE',
+          credentials: 'same-origin',
+        });
+        await fetchDomains();
+      })();
+    });
+
+    headerRow.appendChild(profileBadge);
+    headerRow.appendChild(searchInput);
+    headerRow.appendChild(refreshBtn);
+    headerRow.appendChild(resetAllBtn);
+    wrapper.appendChild(headerRow);
+    wrapper.appendChild(bodyBox);
+    void fetchDomains();
+    return wrapper;
+  };
+
   // ── ShadowTLS (tachyon-core) ──────────────────────────────────────────────
 
   o = section.taboption(
@@ -20661,6 +20840,8 @@ function cascadeDeleteSection(section_id) {
       'download_lists_via_proxy_section',
       'download_components_via_proxy_section',
       'warp_proxy_section',
+      'route_router_traffic_section',
+      'default_tunnel_section',
     ].forEach((opt) => {
       if (uci.get(UCI_PACKAGE, 'settings', opt) === section_id) {
         uci.set(UCI_PACKAGE, 'settings', opt, '');

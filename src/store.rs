@@ -255,7 +255,7 @@ fn default_tun_stack() -> String {
 }
 
 fn default_tun_mtu() -> u16 {
-    9000
+    1400
 }
 
 fn default_dns_type() -> String {
@@ -999,6 +999,22 @@ fn default_ai_max_tokens() -> u32 {
     2048
 }
 
+fn default_ai_doctor_timeout() -> u64 {
+    30
+}
+
+fn default_dns_fastest_ip_timeout_ms() -> u64 {
+    200
+}
+
+fn default_desync_addr_fail_threshold() -> u32 {
+    3
+}
+
+fn default_desync_addr_quarantine_secs() -> u64 {
+    600
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalSettings {
     pub config_version: String,
@@ -1158,6 +1174,10 @@ pub struct GlobalSettings {
     pub route_router_traffic_section: String,
     #[serde(default)]
     pub wifi_calling_direct: bool,
+    #[serde(default)]
+    pub corporate_vpn_direct: bool,
+    #[serde(default)]
+    pub corporate_vpn_gateways: Vec<String>,
     #[serde(default, alias = "torrent_isolation")]
     pub isolate_p2p: bool,
     #[serde(default = "default_off_str")]
@@ -1421,6 +1441,22 @@ pub struct GlobalSettings {
     pub ai_temperature: f32,
     #[serde(default = "default_ai_max_tokens")]
     pub ai_max_tokens: u32,
+    #[serde(default = "default_ai_doctor_timeout")]
+    pub ai_doctor_timeout: u64,
+    #[serde(default)]
+    pub dns_fastest_ip: bool,
+    #[serde(default = "default_dns_fastest_ip_timeout_ms")]
+    pub dns_fastest_ip_timeout_ms: u64,
+    #[serde(default)]
+    pub desync_addr_health: bool,
+    #[serde(default = "default_desync_addr_fail_threshold")]
+    pub desync_addr_fail_threshold: u32,
+    #[serde(default = "default_desync_addr_quarantine_secs")]
+    pub desync_addr_quarantine_secs: u64,
+    #[serde(default = "default_true")]
+    pub desync_addr_probe_attribution: bool,
+    #[serde(default)]
+    pub desync_extra: String,
     #[serde(default = "default_entware_dns_mode")]
     pub entware_dns_mode: String,
     #[serde(default = "default_entware_dns_port")]
@@ -1515,7 +1551,7 @@ impl Default for GlobalSettings {
             tun_interface: "tun0".to_string(),
             tun_stack: "mixed".to_string(),
             tun_auto_route: true,
-            tun_mtu: 9000,
+            tun_mtu: 1400,
             tun_inet4: "172.19.0.1/30".to_string(),
             tun_inet6: String::new(),
             tun_gso: false,
@@ -1553,6 +1589,8 @@ impl Default for GlobalSettings {
             route_router_traffic: false,
             route_router_traffic_section: String::new(),
             wifi_calling_direct: false,
+            corporate_vpn_direct: false,
+            corporate_vpn_gateways: Vec::new(),
             isolate_p2p: false,
             bittorrent_policy: "off".to_string(),
             p2p_ports: "tcp:6881,udp:6881-6889".to_string(),
@@ -1681,6 +1719,14 @@ impl Default for GlobalSettings {
             session_ttl_secs: 86_400,
             ai_temperature: 0.3,
             ai_max_tokens: 2048,
+            ai_doctor_timeout: 30,
+            dns_fastest_ip: false,
+            dns_fastest_ip_timeout_ms: 200,
+            desync_addr_health: false,
+            desync_addr_fail_threshold: 3,
+            desync_addr_quarantine_secs: 600,
+            desync_addr_probe_attribution: true,
+            desync_extra: String::new(),
             entware_dns_mode: default_entware_dns_mode(),
             entware_dns_port: default_entware_dns_port(),
         }
@@ -5598,6 +5644,15 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("wifi_calling_direct") {
                         self.settings.wifi_calling_direct = parse_bool(v);
                     }
+                    if let Some(v) = b.opt("corporate_vpn_direct") {
+                        self.settings.corporate_vpn_direct = parse_bool(v);
+                    }
+                    let corp_gws = b.list("corporate_vpn_gateways");
+                    if !corp_gws.is_empty()
+                        || (reset_omitted_fields && has_key("corporate_vpn_gateways"))
+                    {
+                        self.settings.corporate_vpn_gateways = corp_gws;
+                    }
                     if let Some(v) = b.opt("isolate_p2p").or_else(|| b.opt("torrent_isolation")) {
                         self.settings.isolate_p2p = parse_bool(v);
                     }
@@ -5815,6 +5870,42 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("ai_max_tokens").and_then(|s| s.parse().ok()) {
                         self.settings.ai_max_tokens = v;
+                    }
+                    if let Some(v) = b
+                        .opt("ai_doctor_timeout")
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
+                        self.settings.ai_doctor_timeout = v.clamp(10, 300);
+                    }
+                    if let Some(v) = b.opt("dns_fastest_ip") {
+                        self.settings.dns_fastest_ip = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("dns_fastest_ip_timeout_ms")
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
+                        self.settings.dns_fastest_ip_timeout_ms = v.clamp(50, 5000);
+                    }
+                    if let Some(v) = b.opt("desync_addr_health") {
+                        self.settings.desync_addr_health = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("desync_addr_fail_threshold")
+                        .and_then(|s| s.parse::<u32>().ok())
+                    {
+                        self.settings.desync_addr_fail_threshold = v.clamp(1, 10);
+                    }
+                    if let Some(v) = b
+                        .opt("desync_addr_quarantine_secs")
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
+                        self.settings.desync_addr_quarantine_secs = v.clamp(60, 7200);
+                    }
+                    if let Some(v) = b.opt("desync_addr_probe_attribution") {
+                        self.settings.desync_addr_probe_attribution = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("desync_extra") {
+                        self.settings.desync_extra = v.to_string();
                     }
                     if let Some(v) = b
                         .opt("ai_metrics_retention_hours")

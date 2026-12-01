@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use rand::RngCore;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream as TokioTcpStream, UdpSocket as TokioUdpSocket};
@@ -1842,6 +1843,68 @@ fn is_rr_googlevideo_host(host: &str) -> bool {
     h.starts_with("rr") && h.ends_with(".googlevideo.com")
 }
 
+/// Filter out bogon, FakeIP, loopback, documentation, and well-known public resolver
+/// addresses that providers or DNS sinks sometimes return instead of genuine cache nodes.
+pub(crate) fn is_plausible_ggc_ip(ip: IpAddr) -> bool {
+    if !is_usable_wan_ip(ip) {
+        return false;
+    }
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            let is_doc = (o[0] == 192 && o[1] == 0 && o[2] == 2)
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113);
+            let is_public_resolver = matches!(
+                o,
+                [8, 8, 8, 8]
+                    | [8, 8, 4, 4]
+                    | [1, 1, 1, 1]
+                    | [1, 0, 0, 1]
+                    | [9, 9, 9, 9]
+                    | [77, 88, 8, 8]
+                    | [77, 88, 8, 1]
+            );
+            !is_doc && !is_public_resolver
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            !(s[0] == 0x2001 && s[1] == 0x0db8)
+        }
+    }
+}
+
+/// Extract cluster group key from `rrN---sn-X.googlevideo.com` (e.g. `sn-X`).
+pub(crate) fn normalize_ggc_group_key(host: &str) -> String {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let label = h.split('.').next().unwrap_or(&h);
+    if let Some((_, cluster)) = label.split_once("---")
+        && !cluster.is_empty()
+    {
+        return cluster.to_string();
+    }
+    label.to_string()
+}
+
+pub(crate) fn discover_live_video_nodes(
+    candidates: &[(&str, IpAddr)],
+) -> std::collections::BTreeMap<String, Vec<(String, IpAddr)>> {
+    let mut groups: std::collections::BTreeMap<String, Vec<(String, IpAddr)>> =
+        std::collections::BTreeMap::new();
+    for &(host, ip) in candidates {
+        let canon = ip.to_canonical();
+        if !is_googlevideo_host(host) || !is_plausible_ggc_ip(canon) {
+            continue;
+        }
+        let key = normalize_ggc_group_key(host);
+        let bucket = groups.entry(key).or_default();
+        if !bucket.iter().any(|(_, existing)| *existing == canon) {
+            bucket.push((host.trim().to_ascii_lowercase(), canon));
+        }
+    }
+    groups
+}
+
 fn build_dns_a_query(domain: &str, txid: u16) -> Option<Vec<u8>> {
     let clean = domain.trim().trim_end_matches('.');
     if clean.is_empty() || clean.len() > 253 {
@@ -1992,12 +2055,16 @@ async fn resolve_host_for_fuzzer(
 ) -> Option<IpAddr> {
     if is_googlevideo_host(host) {
         for &ns in isp_nameservers.iter().take(3) {
-            if let Some(ip) = query_dns_a_udp(ns, host).await {
+            if let Some(ip) = query_dns_a_udp(ns, host).await
+                && is_plausible_ggc_ip(ip)
+            {
                 return Some(ip);
             }
         }
     }
-    if let Some(ip) = lookup_usable_host_ip(host, port).await {
+    if let Some(ip) = lookup_usable_host_ip(host, port).await
+        && (!is_googlevideo_host(host) || is_plausible_ggc_ip(ip))
+    {
         return Some(ip);
     }
 
@@ -2865,6 +2932,228 @@ fn classify_wan_probe_list(
     (fail_url, dtype, conf, details)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct ProbeTlsStepOutcome {
+    pub ok: bool,
+    pub tcp_ms: u32,
+    pub tls_ms: u32,
+    pub tls_version: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FilterDiagnosisReport {
+    pub transport_class: String,
+    pub class_label: String,
+    pub summary: String,
+    pub traits: Vec<String>,
+    pub probes: Value,
+    pub minimal_recommended_strategy: String,
+    pub recommendation_reason: String,
+}
+
+async fn run_probe_tls_via_core(
+    bin_path: &str,
+    host: &str,
+    ip_override: Option<IpAddr>,
+    sni: &str,
+    tls_version: Option<&str>,
+) -> Option<ProbeTlsStepOutcome> {
+    if !is_desync_engine_installed(bin_path) || host.trim().is_empty() {
+        return None;
+    }
+    let mut args = vec![
+        "probe-tls".to_string(),
+        host.to_string(),
+        "--sni".to_string(),
+        sni.to_string(),
+        "--fingerprint".to_string(),
+        "chrome".to_string(),
+        "--timeout-ms".to_string(),
+        "2800".to_string(),
+        "--format".to_string(),
+        "json".to_string(),
+    ];
+    if let Some(ip) = ip_override {
+        args.push("--ip".to_string());
+        args.push(ip.to_string());
+    }
+    if let Some(ver) = tls_version {
+        args.push("--min-version".to_string());
+        args.push(ver.to_string());
+        args.push("--max-version".to_string());
+        args.push(ver.to_string());
+    }
+    let out = tokio::time::timeout(
+        Duration::from_millis(3600),
+        Command::new(bin_path)
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let parsed: Value = serde_json::from_slice(&out.stdout).ok()?;
+    Some(ProbeTlsStepOutcome {
+        ok: parsed.get("ok").and_then(Value::as_bool).unwrap_or(false),
+        tcp_ms: parsed.get("tcp_ms").and_then(Value::as_u64).unwrap_or(0) as u32,
+        tls_ms: parsed.get("tls_ms").and_then(Value::as_u64).unwrap_or(0) as u32,
+        tls_version: parsed
+            .get("tls_version")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        error: parsed
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_filter_diagnosis(
+    control_ok: bool,
+    tls13_ok: bool,
+    tls12_ok: bool,
+    repeat_ok: bool,
+    main_verdict: &str,
+    main_handshake_ms: u32,
+    main_exit_code: i32,
+    probes_snapshot: Value,
+) -> FilterDiagnosisReport {
+    let mut traits: Vec<String> = Vec::new();
+    traits.push(if control_ok {
+        "control_sni_ok".into()
+    } else {
+        "control_sni_failed".into()
+    });
+    traits.push(if tls13_ok {
+        "tls13_ok".into()
+    } else {
+        "tls13_filtered".into()
+    });
+    traits.push(if tls12_ok {
+        "tls12_ok".into()
+    } else {
+        "tls12_filtered".into()
+    });
+
+    if !control_ok && !tls13_ok && !tls12_ok {
+        traits.push("ip_level_loss".into());
+        return FilterDiagnosisReport {
+            transport_class: "ipdrop".into(),
+            class_label: "Ограничение на уровне IP или маршрута".into(),
+            summary: "Ни контрольный SNI, ни целевой домен не завершают рукопожатие на данном адресе: фильтрация происходит по IP-адресу или порт недоступен.".into(),
+            traits,
+            probes: probes_snapshot,
+            minimal_recommended_strategy: "preset=auto".into(),
+            recommendation_reason: "Локальная сегментация пакетов не снимает IP-ограничения; при наличии других адресов требуется переключение адреса или внешний туннель.".into(),
+        };
+    }
+
+    if main_verdict == "throttled_16k" || main_verdict == "throttled_stream" {
+        traits.push("post_handshake_cap".into());
+        return FilterDiagnosisReport {
+            transport_class: "freeze".into(),
+            class_label: "Замедление или обрыв потока после 16–32 КБ".into(),
+            summary: "Рукопожатие проходит, но передача полезных данных замирает или рвётся внутри стартового окна ~16–32 КБ.".into(),
+            traits,
+            probes: probes_snapshot,
+            minimal_recommended_strategy: "preset=fake_disorder".into(),
+            recommendation_reason: "Требуется смена порядка сегментов с ложным ClientHello (fake_disorder + AutoTTL), чтобы десинхронизировать состояние фильтра.".into(),
+        };
+    }
+
+    if control_ok && tls13_ok && !repeat_ok {
+        traits.push("adaptive_repeat_failed".into());
+        return FilterDiagnosisReport {
+            transport_class: "adaptive".into(),
+            class_label: "Адаптивный фильтр (повторная сессия ограничена)".into(),
+            summary: "Первое соединение с целевым SNI прошло успешно, однако немедленная повторная попытка к тому же узлу была остановлена.".into(),
+            traits,
+            probes: probes_snapshot,
+            minimal_recommended_strategy: "preset=fake_split".into(),
+            recommendation_reason: "Необходима активная десинхронизация (fake_split + sni_pool) и включённый Adaptive Desync, так как статический split может отрабатывать нестабильно.".into(),
+        };
+    }
+
+    if control_ok && !tls13_ok {
+        if tls12_ok {
+            traits.push("tls13_only_snifilter".into());
+            return FilterDiagnosisReport {
+                transport_class: "sni".into(),
+                class_label: "Селективная фильтрация TLS 1.3 по SNI".into(),
+                summary: "Контрольный SNI и TLS 1.2 на том же IP-адресе проходят, но TLS 1.3 ClientHello останавливается.".into(),
+                traits,
+                probes: probes_snapshot,
+                minimal_recommended_strategy: "preset=tlsrec".into(),
+                recommendation_reason: "Достаточно фрагментации TLS Record без инжекции ложных пакетов и подбора TTL (preset=tlsrec).".into(),
+            };
+        }
+        if main_verdict == "rst" {
+            traits.push("active_tcp_rst".into());
+            return FilterDiagnosisReport {
+                transport_class: "sni".into(),
+                class_label: "Активный сброс TCP RST по полю SNI".into(),
+                summary: "Контрольный SNI к тому же узлу отвечает, а целевой SNI вызывает немедленный TCP RST в TLS 1.2 и TLS 1.3.".into(),
+                traits,
+                probes: probes_snapshot,
+                minimal_recommended_strategy: "preset=fake_disorder".into(),
+                recommendation_reason: "На транзитный узел с активным RST рекомендуется fake_disorder с AutoTTL и смещением последовательности.".into(),
+            };
+        }
+        if main_exit_code == 28 && main_handshake_ms > 0 {
+            traits.push("post_sni_stall".into());
+            return FilterDiagnosisReport {
+                transport_class: "freeze".into(),
+                class_label: "Остановка ответа ServerHello по SNI".into(),
+                summary: "TCP-соединение устанавливается и контрольный SNI проходит, но ответ на целевой ClientHello не приходит (таймаут ожидания).".into(),
+                traits,
+                probes: probes_snapshot,
+                minimal_recommended_strategy: "preset=multi_split".into(),
+                recommendation_reason: "Оптимальная минимальная стратегия без избыточных ложных пакетов — двухточечный разрез по границе SNI (preset=multi_split).".into(),
+            };
+        }
+        traits.push("sni_filtered_both_tls".into());
+        return FilterDiagnosisReport {
+            transport_class: "sni".into(),
+            class_label: "Фильтрация по SNI для TLS 1.2 и TLS 1.3".into(),
+            summary: "Контрольный SNI открывается штатно, тогда как целевой SNI не проходит ни по TLS 1.2, ни по TLS 1.3.".into(),
+            traits,
+            probes: probes_snapshot,
+            minimal_recommended_strategy: "preset=multi_split".into(),
+            recommendation_reason: "Минимальная стратегия разделения ClientHello (preset=multi_split) достаточна для корректного прохождения SNI.".into(),
+        };
+    }
+
+    if main_verdict == "rst" || main_exit_code == 28 {
+        traits.push("http_path_interference".into());
+        return FilterDiagnosisReport {
+            transport_class: "freeze".into(),
+            class_label: "Прерывание после TLS-рукопожатия".into(),
+            summary: "Базовое TLS-рукопожатие проходит, однако HTTP-запрос обрывается по таймауту или сбросу.".into(),
+            traits,
+            probes: probes_snapshot,
+            minimal_recommended_strategy: "preset=fake_split".into(),
+            recommendation_reason: "Рекомендуется fake_split с AutoTTL для устойчивой доставки стартовых сегментов.".into(),
+        };
+    }
+
+    traits.push("direct_clean".into());
+    FilterDiagnosisReport {
+        transport_class: "pass".into(),
+        class_label: "Прямое соединение без ограничений".into(),
+        summary: "Контрольный SNI, TLS 1.2, TLS 1.3 и повторная проба завершаются без сбоев и замедления.".into(),
+        traits,
+        probes: probes_snapshot,
+        minimal_recommended_strategy: "none".into(),
+        recommendation_reason: "Вмешательство промежуточных сетевых узлов не зафиксировано; десинхронизация не требуется.".into(),
+    }
+}
+
 async fn detect_wan_filtering_with_cache(
     bin_path: &str,
     target: &str,
@@ -2890,6 +3179,104 @@ async fn detect_wan_filtering_with_cache(
         probe_outbound_in_sandbox(bin_path, direct_outbound, &probe_list, dns_cache, true).await;
     let (url, dtype, conf, details) = classify_wan_probe_list(&probe_list, &probes);
 
+    // Phase 0 + Stage 2 (TLS 1.2 / 1.3 + control SNI + immediate repeat via `tachyon-core probe-tls --fingerprint chrome`)
+    let primary_ep = probes
+        .iter()
+        .find(|m| !m.success)
+        .map(|m| m.url.as_str())
+        .unwrap_or_else(|| probe_list[0].url.as_str());
+    let (primary_host, primary_port) =
+        extract_host_port(primary_ep).unwrap_or_else(|| ("www.youtube.com".to_string(), 443));
+    let primary_ip = dns_cache
+        .get(&(primary_host.clone(), primary_port))
+        .copied();
+
+    let control_sni = if primary_host.ends_with(".ru") {
+        "ya.ru"
+    } else {
+        "www.gosuslugi.ru"
+    };
+    let (ctrl_probe, tls13_probe, tls12_probe) = tokio::join!(
+        run_probe_tls_via_core(bin_path, &primary_host, primary_ip, control_sni, None),
+        run_probe_tls_via_core(
+            bin_path,
+            &primary_host,
+            primary_ip,
+            &primary_host,
+            Some("1.3")
+        ),
+        run_probe_tls_via_core(
+            bin_path,
+            &primary_host,
+            primary_ip,
+            &primary_host,
+            Some("1.2")
+        ),
+    );
+    let main_m = probes
+        .iter()
+        .find(|m| m.url == primary_ep)
+        .or_else(|| probes.first());
+    let fallback_ok = main_m.is_some_and(|m| m.handshake_ms > 0 && m.dpi_verdict != "rst");
+    let control_ok = ctrl_probe.as_ref().is_none_or(|p| p.ok || p.tcp_ms > 0);
+    let tls13_ok = tls13_probe.as_ref().map_or(fallback_ok, |p| p.ok);
+    let tls12_ok = tls12_probe.as_ref().map_or(fallback_ok, |p| p.ok);
+
+    let repeat_probe = if tls13_ok {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        run_probe_tls_via_core(
+            bin_path,
+            &primary_host,
+            primary_ip,
+            &primary_host,
+            Some("1.3"),
+        )
+        .await
+    } else {
+        None
+    };
+    let repeat_ok = repeat_probe.as_ref().map_or(tls13_ok, |p| p.ok);
+
+    let main_verdict = main_m.map_or("none", |m| m.dpi_verdict);
+    let main_hs = main_m.map_or(0, |m| m.handshake_ms);
+    let main_exit = main_m.map_or(0, |m| m.exit_code);
+
+    let ggc_pairs: Vec<(&str, IpAddr)> = dns_cache
+        .iter()
+        .filter(|((h, _), _)| is_googlevideo_host(h))
+        .map(|((h, _), &ip)| (h.as_str(), ip))
+        .collect();
+    let ggc_clusters = discover_live_video_nodes(&ggc_pairs);
+
+    let probes_snapshot = json!({
+        "host": primary_host,
+        "resolved_ip": primary_ip.map(|ip| ip.to_string()),
+        "control_sni": control_sni,
+        "phase0_ok": control_ok,
+        "tls13_ok": tls13_ok,
+        "tls12_ok": tls12_ok,
+        "repeat_ok": repeat_ok,
+        "control_probe": ctrl_probe,
+        "target_tls13": tls13_probe,
+        "target_tls12": tls12_probe,
+        "target_repeat": repeat_probe,
+        "ggc_clusters": ggc_clusters,
+    });
+    let diag = classify_filter_diagnosis(
+        control_ok,
+        tls13_ok,
+        tls12_ok,
+        repeat_ok,
+        main_verdict,
+        main_hs,
+        main_exit,
+        probes_snapshot,
+    );
+    eprintln!(
+        "[fuzzer] filter_diagnosis target={} host={} class={} minimal={} summary={}",
+        target, primary_host, diag.transport_class, diag.minimal_recommended_strategy, diag.summary
+    );
+
     json!({
         "success": true,
         "target": target,
@@ -2899,6 +3286,7 @@ async fn detect_wan_filtering_with_cache(
         "confidence": conf,
         "details": details,
         "description": details,
+        "filter_diagnosis": diag,
         "recommended_engines": ["desync"],
         "recommended_modes": ["presets", "deep"]
     })
@@ -3422,6 +3810,7 @@ pub async fn start_benchmark(
         }
         let dpi_det =
             detect_wan_filtering_with_cache(&bin_path, &target_owned, &endpoints, &dns_cache).await;
+        let filter_diag = dpi_det.get("filter_diagnosis").cloned().unwrap_or(Value::Null);
 
         let mut results: Vec<Value> = Vec::with_capacity(total);
         let mut best: Option<Value> = None;
@@ -3576,6 +3965,7 @@ pub async fn start_benchmark(
                     "progress_pct": v_pct.min(98),
                     "best_strategy": best,
                     "dpi_detection": dpi_det,
+                    "filter_diagnosis": filter_diag,
                     "results": results
                 });
                 save_state_if_gen(run_gen, &verifying_state);
@@ -3680,6 +4070,7 @@ pub async fn start_benchmark(
             "progress_pct": if aborted { 99 } else { 100 },
             "best_strategy": best,
             "dpi_detection": dpi_det,
+            "filter_diagnosis": filter_diag,
             "error": if aborted { Value::String("Остановлено пользователем".into()) } else { Value::Null },
             "results": results
         });
@@ -3695,6 +4086,7 @@ pub async fn start_benchmark(
             "mode": mode_owned,
             "total_tested": results.len(),
             "working_count": working_count,
+            "filter_diagnosis": filter_diag,
             "best_strategy": best
         }));
     })
@@ -4442,5 +4834,68 @@ nameserver 213.180.193.3
         assert_eq!(out["wscale"], json!(6));
         assert_eq!(out["badseq_increment"], json!(-10000));
         assert_eq!(out["badack_increment"], json!(-66000));
+    }
+
+    #[test]
+    fn filter_diagnosis_classifies_all_five_modes_and_recommends_minimal_strategy() {
+        let pass = classify_filter_diagnosis(true, true, true, true, "ok", 45, 0, json!({}));
+        assert_eq!(pass.transport_class, "pass");
+        assert_eq!(pass.minimal_recommended_strategy, "none");
+
+        let ipdrop =
+            classify_filter_diagnosis(false, false, false, false, "drop", 0, 28, json!({}));
+        assert_eq!(ipdrop.transport_class, "ipdrop");
+
+        let sni_tls13 =
+            classify_filter_diagnosis(true, false, true, false, "drop", 0, 28, json!({}));
+        assert_eq!(sni_tls13.transport_class, "sni");
+        assert_eq!(sni_tls13.minimal_recommended_strategy, "preset=tlsrec");
+
+        let sni_rst =
+            classify_filter_diagnosis(true, false, false, false, "rst", 25, 35, json!({}));
+        assert_eq!(sni_rst.transport_class, "sni");
+        assert_eq!(sni_rst.minimal_recommended_strategy, "preset=fake_disorder");
+
+        let freeze =
+            classify_filter_diagnosis(true, true, true, true, "throttled_16k", 40, 28, json!({}));
+        assert_eq!(freeze.transport_class, "freeze");
+        assert_eq!(freeze.minimal_recommended_strategy, "preset=fake_disorder");
+
+        let adaptive = classify_filter_diagnosis(true, true, true, false, "ok", 50, 0, json!({}));
+        assert_eq!(adaptive.transport_class, "adaptive");
+        assert_eq!(adaptive.minimal_recommended_strategy, "preset=fake_split");
+    }
+
+    #[test]
+    fn discover_live_video_nodes_filters_non_ggc_ips_and_groups_by_cluster() {
+        let candidates: Vec<(&str, IpAddr)> = vec![
+            (
+                "rr1---sn-gvnuxaxjvh-n8me.googlevideo.com",
+                "173.194.186.10".parse().unwrap(),
+            ),
+            (
+                "rr2---sn-gvnuxaxjvh-n8me.googlevideo.com",
+                "173.194.186.11".parse().unwrap(),
+            ),
+            (
+                "rr3---sn-gvnuxaxjvh-n8me.googlevideo.com",
+                "198.18.0.5".parse().unwrap(),
+            ),
+            (
+                "rr4---sn-gvnuxaxjvh-n8me.googlevideo.com",
+                "8.8.8.8".parse().unwrap(),
+            ),
+            (
+                "rr1---sn-q4fl6ns7.googlevideo.com",
+                "192.0.2.15".parse().unwrap(),
+            ),
+            ("example.com", "93.184.216.34".parse().unwrap()),
+        ];
+        let groups = discover_live_video_nodes(&candidates);
+        assert_eq!(groups.len(), 1);
+        let nodes = groups.get("sn-gvnuxaxjvh-n8me").expect("cluster key");
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].1, "173.194.186.10".parse::<IpAddr>().unwrap());
+        assert_eq!(nodes[1].1, "173.194.186.11".parse::<IpAddr>().unwrap());
     }
 }

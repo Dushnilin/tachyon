@@ -49,6 +49,7 @@ import {
   renderRouteExplainModal,
   renderStabilityModal,
   renderAiDoctorModal,
+  renderAddressesModal,
   saveAiDoctorHistory,
   updateDiagnosticsModalIfOpen,
 } from './partials';
@@ -1708,6 +1709,12 @@ function renderDiagnosticAvailableActionsWidget() {
       loading: false,
       disabled: false,
       onClick: () => renderRouteExplainModal(),
+    },
+    addressesHealth: {
+      visible: true,
+      loading: false,
+      disabled: false,
+      onClick: () => renderAddressesModal(),
     },
     stabilityReport: {
       visible: true,

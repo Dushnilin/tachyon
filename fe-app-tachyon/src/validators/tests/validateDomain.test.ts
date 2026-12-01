@@ -57,8 +57,11 @@ describe('normalizeDomainRuleText', () => {
 });
 
 describe('validateDomain', () => {
-  it('accepts cyrillic domains that the normalizer turns into punycode', () => {
+  it('accepts cyrillic domains and wildcards that the normalizer turns into punycode', () => {
     expect(validateDomain('яндекс.рф').valid).toBe(true);
+    expect(validateDomain('*.яндекс.рф').valid).toBe(true);
+    expect(validateDomain('.рф', true).valid).toBe(true);
+    expect(toAsciiDomain('*.яндекс.рф')).toBe('*.xn--d1acpjx3f.xn--p1ai');
   });
 
   it('still rejects garbage', () => {

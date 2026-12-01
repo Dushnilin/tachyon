@@ -42,6 +42,7 @@ interface IRenderAvailableActionsProps {
   checkServices: ActionProps;
   testLeaks?: ActionProps;
   routeExplain?: ActionProps;
+  addressesHealth?: ActionProps;
   stabilityReport?: ActionProps;
 }
 
@@ -84,6 +85,7 @@ export function renderAvailableActions({
   checkServices,
   testLeaks,
   routeExplain,
+  addressesHealth,
   stabilityReport,
 }: IRenderAvailableActionsProps) {
   // 1. Service Control Group
@@ -180,6 +182,16 @@ export function renderAvailableActions({
         text: _('Route Decision Explainer'),
         loading: routeExplain!.loading,
         disabled: routeExplain!.disabled,
+      }),
+    ]),
+    ...insertIf(!!addressesHealth?.visible, [
+      renderButton({
+        classNames: ['cbi-button-action'],
+        onClick: addressesHealth!.onClick,
+        icon: renderGlobeIcon,
+        text: _('Addresses (Address Health)'),
+        loading: addressesHealth!.loading,
+        disabled: addressesHealth!.disabled,
       }),
     ]),
     ...insertIf(!!stabilityReport?.visible, [

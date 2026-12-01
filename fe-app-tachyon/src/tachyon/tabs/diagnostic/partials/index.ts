@@ -11,4 +11,5 @@ export * from './renderLeakCheckModal';
 export * from './renderStabilityModal';
 export * from './renderAiDoctorModal';
 export * from './renderRouteExplainModal';
+export * from './renderAddressesModal';
 export * from './renderCoreTelemetry';
