@@ -25816,6 +25816,62 @@ config timeserver 'ntp'
     }
 
     #[test]
+    fn test_removed_condition_client_ip_is_absent_from_generated_rules() {
+        let mut store = RouterStoreData::default();
+        let initial = json!({
+            "cond_lan": {
+                ".type": "condition",
+                ".name": "cond_lan",
+                ".index": 0,
+                "name": "LAN clients",
+                "condition_type": "atomic",
+                "enabled": "1",
+                "user_domains": ["scoped.example"],
+                "source_ip_cidr": ["192.168.10.240", "192.168.10.122"]
+            }
+        });
+        store.import_from_json_sections(initial.as_object().unwrap());
+
+        // The UI removes one address and rewrites the list. A stale `client_ips`
+        // key from an older export must not resurrect it.
+        let exported = crate::store::sync_store_to_json_sections(&store, Some(&initial));
+        let mut edited = exported.clone();
+        edited["cond_lan"]["source_ip_cidr"] = json!(["192.168.10.122"]);
+        edited["cond_lan"]["client_ips"] = json!(["192.168.10.240", "192.168.10.122"]);
+        store.import_from_json_sections(edited.as_object().unwrap());
+
+        store.outbound_sources.push(OutboundSource {
+            id: "s_lan".to_string(),
+            enabled: true,
+            source_type: "socks".to_string(),
+            server: "198.51.100.7".to_string(),
+            server_port: 1080,
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "sec_lan".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["s_lan".to_string()],
+            condition_refs: vec!["cond_lan".to_string()],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config(&store).expect("compile core config");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        let flattened = serde_json::to_string(rules).unwrap();
+        assert!(
+            flattened.contains("192.168.10.122/32"),
+            "kept client IP must still scope the rule: {rules:#?}"
+        );
+        assert!(
+            !flattened.contains("192.168.10.240"),
+            "removed client IP must not survive in generated rules: {rules:#?}"
+        );
+    }
+
+    #[test]
     fn test_resolve_device_targets_with_arp_and_dhcp_tables() {
         let arp = "IP address       HW type     Flags       HW address            Mask     Device\n\
                    192.168.1.205    0x1         0x2         3e:83:67:22:fe:65     *        br-lan\n";
