@@ -4383,7 +4383,10 @@ function scheduleSectionsWidgetRender() {
     sectionsRenderTimer = null;
     void renderSectionsWidget();
   };
-  if (isUserActivelyScrolling() || typeof requestAnimationFrame === 'undefined') {
+  if (
+    isUserActivelyScrolling() ||
+    typeof requestAnimationFrame === 'undefined'
+  ) {
     sectionsRenderTimer = setTimeout(run, isUserActivelyScrolling() ? 250 : 16);
     return;
   }
@@ -5561,14 +5564,21 @@ function attachConnectionsWidgetHoverListeners(container: HTMLElement) {
 
 let connectionsRenderTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleConnectionsWidgetRender() {
-  if (connectionsRenderFrame !== null || connectionsRenderTimer !== null) return;
+  if (connectionsRenderFrame !== null || connectionsRenderTimer !== null)
+    return;
   const run = () => {
     connectionsRenderFrame = null;
     connectionsRenderTimer = null;
     renderConnectionsWidget();
   };
-  if (isUserActivelyScrolling() || typeof requestAnimationFrame === 'undefined') {
-    connectionsRenderTimer = setTimeout(run, isUserActivelyScrolling() ? 250 : 16);
+  if (
+    isUserActivelyScrolling() ||
+    typeof requestAnimationFrame === 'undefined'
+  ) {
+    connectionsRenderTimer = setTimeout(
+      run,
+      isUserActivelyScrolling() ? 250 : 16,
+    );
     return;
   }
   connectionsRenderFrame = requestAnimationFrame(run);
@@ -7094,7 +7104,9 @@ export async function renderSystemServicesWidget() {
                 { class: 'tachyon-router-services-resource-grid' },
                 srvItems.map((item, idx) => {
                   const titleStr = String(item?.attributes?.title || '');
-                  const mbMatch = titleStr.match(/(\d+(?:\.\d+)?)\s*(?:MB|МБ)/i);
+                  const mbMatch = titleStr.match(
+                    /(\d+(?:\.\d+)?)\s*(?:MB|МБ)/i,
+                  );
                   const mbVal = mbMatch ? parseFloat(mbMatch[1]) : 12 + idx * 8;
                   const pct = Math.min(
                     100,
@@ -7108,24 +7120,32 @@ export async function renderSystemServicesWidget() {
                     rowAttrs.title = item.attributes.title;
                   }
                   return E('div', rowAttrs, [
-                    E('div', { class: 'tachyon-router-service-res-card__top' }, [
-                      E(
-                        'div',
-                        { class: 'tachyon-router-service-card__top' },
-                        item.key || '',
-                      ),
-                      E(
-                        'div',
-                        { class: 'tachyon-router-service-card__bottom' },
-                        item.value,
-                      ),
-                    ]),
-                    E('div', { class: 'tachyon-router-service-res-card__bar' }, [
-                      E('div', {
-                        class: 'tachyon-router-service-res-card__bar-fill',
-                        style: `width: ${pct}%;`,
-                      }),
-                    ]),
+                    E(
+                      'div',
+                      { class: 'tachyon-router-service-res-card__top' },
+                      [
+                        E(
+                          'div',
+                          { class: 'tachyon-router-service-card__top' },
+                          item.key || '',
+                        ),
+                        E(
+                          'div',
+                          { class: 'tachyon-router-service-card__bottom' },
+                          item.value,
+                        ),
+                      ],
+                    ),
+                    E(
+                      'div',
+                      { class: 'tachyon-router-service-res-card__bar' },
+                      [
+                        E('div', {
+                          class: 'tachyon-router-service-res-card__bar-fill',
+                          style: `width: ${pct}%;`,
+                        }),
+                      ],
+                    ),
                   ]);
                 }),
               ),
@@ -7245,7 +7265,10 @@ export async function renderSystemServicesWidget() {
 let sectionWidgetsRenderFrame: number | null = null;
 let sectionWidgetsRenderTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleSectionDashboardWidgetsRender() {
-  if (sectionWidgetsRenderFrame !== null || sectionWidgetsRenderTimer !== null) {
+  if (
+    sectionWidgetsRenderFrame !== null ||
+    sectionWidgetsRenderTimer !== null
+  ) {
     return;
   }
   const run = () => {
@@ -7257,7 +7280,10 @@ function scheduleSectionDashboardWidgetsRender() {
       hostnames: cachedHostnames,
     });
   };
-  if (isUserActivelyScrolling() || typeof requestAnimationFrame === 'undefined') {
+  if (
+    isUserActivelyScrolling() ||
+    typeof requestAnimationFrame === 'undefined'
+  ) {
     sectionWidgetsRenderTimer = setTimeout(
       run,
       isUserActivelyScrolling() ? 250 : 16,
@@ -7270,7 +7296,10 @@ function scheduleSectionDashboardWidgetsRender() {
 let systemServicesRenderFrame: number | null = null;
 let systemServicesRenderTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleSystemServicesWidgetRender() {
-  if (systemServicesRenderFrame !== null || systemServicesRenderTimer !== null) {
+  if (
+    systemServicesRenderFrame !== null ||
+    systemServicesRenderTimer !== null
+  ) {
     return;
   }
   const run = () => {
@@ -7278,7 +7307,10 @@ function scheduleSystemServicesWidgetRender() {
     systemServicesRenderTimer = null;
     void renderSystemServicesWidget();
   };
-  if (isUserActivelyScrolling() || typeof requestAnimationFrame === 'undefined') {
+  if (
+    isUserActivelyScrolling() ||
+    typeof requestAnimationFrame === 'undefined'
+  ) {
     systemServicesRenderTimer = setTimeout(
       run,
       isUserActivelyScrolling() ? 250 : 16,
@@ -7968,14 +8000,18 @@ export async function initController(): Promise<void> {
 
   dashboardControllerInitialized = true;
 
-  onMount('dashboard-status').then(() => {
-    logger.debug('[DASHBOARD]', 'initController', 'onMount');
-    registerLifecycleListeners();
-    if (
-      store.get().tabService.current === 'dashboard' ||
-      isActiveLuciTab('dashboard')
-    ) {
-      onPageMount();
-    }
-  });
+  onMount('dashboard-status')
+    .then(() => {
+      logger.debug('[DASHBOARD]', 'initController', 'onMount');
+      registerLifecycleListeners();
+      if (
+        store.get().tabService.current === 'dashboard' ||
+        isActiveLuciTab('dashboard')
+      ) {
+        return onPageMount();
+      }
+    })
+    .catch((error) => {
+      logger.error('[DASHBOARD]', 'initController failed', error);
+    });
 }

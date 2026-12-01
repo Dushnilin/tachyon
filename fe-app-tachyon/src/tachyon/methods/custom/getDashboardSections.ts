@@ -2307,18 +2307,20 @@ async function readDashboardSectionCache(
 // One flat map { section: reason } from the runtime's quarantine record.
 export async function readSectionErrors(): Promise<Record<string, string>> {
   try {
-    const raw = await fs.read(SECTION_ERRORS_FILE).catch(async (err: unknown) => {
-      if (isFsNotFoundError(err)) {
+    const raw = await fs
+      .read(SECTION_ERRORS_FILE)
+      .catch(async (err: unknown) => {
+        if (isFsNotFoundError(err)) {
+          return '';
+        }
+        const directFs = fs as unknown as {
+          read_direct?: (p: string, type?: string) => Promise<string>;
+        };
+        if (typeof directFs.read_direct === 'function') {
+          return directFs.read_direct(SECTION_ERRORS_FILE, 'text');
+        }
         return '';
-      }
-      const directFs = fs as unknown as {
-        read_direct?: (p: string, type?: string) => Promise<string>;
-      };
-      if (typeof directFs.read_direct === 'function') {
-        return directFs.read_direct(SECTION_ERRORS_FILE, 'text');
-      }
-      return '';
-    });
+      });
     if (!raw) {
       if (typeof window !== 'undefined') {
         (

@@ -88,19 +88,10 @@ export const AI_PRESET_KEYS = [
 export const COMMUNITY_LIST_SUPERSETS: Readonly<
   Record<string, readonly string[]>
 > = {
-  // russia_inside is domain-only and 100% covers these domain-only lists
-  // (ru_blocked, refilter, antifilter also have IP subnets, so they are only 100% covered
-  // when combined or in domain-only mode; geoblock/block/xai/hdrezka/anime/news are domain-only)
-  russia_inside: ['geoblock', 'block', 'xai', 'hdrezka', 'anime', 'news'],
-  geoblock: ['xai'],
   // ru_blocked_all 100% covers both domains and subnets of antifilter
   ru_blocked_all: ['antifilter'],
-  // russia_outside 100% covers all domains of ru_only_inside
-  russia_outside: ['ru_only_inside'],
-  // ru_domains 100% covers geosite_ru and ru_only_inside (plus adds RU IP subnets)
-  ru_domains: ['geosite_ru', 'ru_only_inside'],
-  // geosite_ru 100% covers ru_only_inside
-  geosite_ru: ['ru_only_inside'],
+  // ru_domains 100% covers geosite_ru (plus adds RU IP subnets)
+  ru_domains: ['geosite_ru'],
   // ai_all 100% covers all specialized AI domain lists (except google_ai which has extra Google domains)
   ai_all: [
     'openai',
@@ -122,44 +113,23 @@ export const COMMUNITY_LIST_SUPERSETS: Readonly<
   // games_all 100% covers all domain-only gaming launcher/platform lists
   games_all: [
     'steam',
-    'steam_cdn',
-    'epicgames',
     'ubisoft',
     'warthunder',
     'blizzard',
     'riot',
-    'origin',
-    'xbox',
-    'nintendo',
-    'meta_quest',
     'gog',
     'wargaming',
-    'hoyoverse',
-    'netease_tencent_games',
     'japanese_publishers',
     'minecraft',
     'rockstar',
-    'pubg',
     'survival_coop',
     'mmorpg',
     'fighting_racing',
-    'strategy_sim',
     'chess_boardgames',
-    'gaming_mods_stats',
     'supercell',
     'escapefromtarkov',
     'faceit',
   ],
-  // steam 100% covers steam_cdn
-  steam: ['steam_cdn'],
-  // elevenlabs 100% covers ai_video
-  elevenlabs: ['ai_video'],
-  // rutracker_lampa 100% covers books_archives and tmdb_metadata
-  rutracker_lampa: ['books_archives', 'tmdb_metadata'],
-  // pkg_registries 100% covers linux_repos
-  pkg_registries: ['linux_repos'],
-  // meta 100% covers whatsapp
-  meta: ['whatsapp'],
   // zoom_teams 100% covers google_meet
   zoom_teams: ['google_meet'],
   // twitch 100% covers twitch_ads

@@ -9,6 +9,7 @@
 //! - Router `/proc/net/nf_conntrack` session reader for Monitoring
 //! - Redacted Support Bundle generator
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -360,7 +361,14 @@ pub fn is_known_quick_fix(fix_id: &str) -> bool {
 
 /// Pure causal dependency graph: suppress downstream secondary symptoms when an upstream
 /// root cause (WAN offline, severe clock skew, missing/stopped core) explains them.
-pub fn apply_causal_suppression(findings: &mut [DoctorFinding]) -> Vec<String> {
+///
+/// `dns_resolving_ok` neutralizes per-upstream DNS error counters while the local
+/// resolver still answers probes (FakeIP/cache keep resolving alive): an upstream
+/// that is unreachable through the tunnel is not a resolver failure by itself.
+pub fn apply_causal_suppression(
+    findings: &mut [DoctorFinding],
+    dns_resolving_ok: bool,
+) -> Vec<String> {
     for f in findings.iter_mut() {
         if f.risk_tier.is_empty() {
             f.risk_tier = quick_fix_risk_tier(&f.quick_fix_id).to_string();
@@ -407,6 +415,10 @@ pub fn apply_causal_suppression(findings: &mut [DoctorFinding]) -> Vec<String> {
             && (f.id.contains("tls_handshake_fail") || f.id.contains("reality_auth_fail"))
         {
             f.suppressed_by = Some("clock_skew".to_string());
+            continue;
+        }
+        if dns_resolving_ok && f.id == "dns_upstream_errors" {
+            f.suppressed_by = Some("dns_resolving_ok".to_string());
             continue;
         }
     }
@@ -718,6 +730,89 @@ fn read_inbound_only_wireguard_endpoint_tags(config_path: &str) -> Vec<String> {
         return Vec::new();
     };
     inbound_only_wireguard_endpoint_tags(&config)
+}
+
+/// Selector/URLTest group tag -> member tags from the compiled core config.
+/// Used to tell selector-pool members apart from standalone outbounds so dead
+/// unselected pool members aggregate instead of flooding the report.
+fn read_selector_group_membership(config_path: &str) -> BTreeMap<String, Vec<String>> {
+    let Ok(raw) = std::fs::read_to_string(config_path) else {
+        return BTreeMap::new();
+    };
+    let Ok(config) = serde_json::from_str::<Value>(&raw) else {
+        return BTreeMap::new();
+    };
+    let Some(outbounds) = config.get("outbounds").and_then(Value::as_array) else {
+        return BTreeMap::new();
+    };
+    let mut groups = BTreeMap::new();
+    for ob in outbounds {
+        let kind = ob.get("type").and_then(Value::as_str).unwrap_or("");
+        if !kind.eq_ignore_ascii_case("selector") && !kind.eq_ignore_ascii_case("urltest") {
+            continue;
+        }
+        let Some(tag) = ob.get("tag").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(members) = ob.get("outbounds").and_then(Value::as_array) else {
+            continue;
+        };
+        let list: Vec<String> = members
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        if !list.is_empty() {
+            groups.insert(tag.to_string(), list);
+        }
+    }
+    groups
+}
+
+/// Tags currently selected by selector/URLTest groups: each group's `selected`
+/// chain is followed to its leaf (at most 8 hops, matching the runtime), plus
+/// the store-level `active_selected_tag` of every section.
+fn collect_active_outbound_tags(
+    health_val: Option<&Value>,
+    d: &RouterStoreData,
+) -> HashSet<String> {
+    let mut selected_by_group: HashMap<String, String> = HashMap::new();
+    if let Some(outbounds) = health_val
+        .and_then(|h| h.get("outbounds"))
+        .and_then(Value::as_array)
+    {
+        for o in outbounds {
+            if let (Some(tag), Some(sel)) = (
+                o.get("tag").and_then(Value::as_str),
+                o.get("selected").and_then(Value::as_str),
+            ) && !tag.is_empty()
+                && !sel.is_empty()
+            {
+                selected_by_group.insert(tag.to_string(), sel.to_string());
+            }
+        }
+    }
+    let resolve_leaf = |start: &str| -> String {
+        let mut cur = start.to_string();
+        for _ in 0..8 {
+            match selected_by_group.get(&cur) {
+                Some(next) if next != &cur => cur = next.clone(),
+                _ => break,
+            }
+        }
+        cur
+    };
+    let mut active: HashSet<String> = HashSet::new();
+    for start in selected_by_group.values() {
+        active.insert(resolve_leaf(start));
+    }
+    for sec in &d.sections {
+        let tag = sec.active_selected_tag.trim();
+        if !tag.is_empty() {
+            active.insert(resolve_leaf(tag));
+        }
+    }
+    active
 }
 
 /// Sum the cumulative counters for upstreams with a recent error. Core's
@@ -1413,6 +1508,20 @@ fn assemble_doctor_report_with_platform(
     }
 
     // 8. Outbound dial errors (DialErrorClass), WireGuard stale handshake, failover & anomalies
+    // Dead members of selector pools that nobody has selected must not produce one
+    // warning each: aggregate them per group and keep per-node findings for the
+    // selected/active node and for outbounds outside any pool.
+    let group_membership = read_selector_group_membership(&d.settings.core_config_path);
+    let mut member_to_group: HashMap<&str, &str> = HashMap::new();
+    for (group, members) in &group_membership {
+        for member in members {
+            member_to_group
+                .entry(member.as_str())
+                .or_insert(group.as_str());
+        }
+    }
+    let active_tags = collect_active_outbound_tags(health_val.as_ref(), d);
+    let mut unselected_dead: BTreeMap<&str, Vec<(&str, &str, u64)>> = BTreeMap::new();
     if let Some(out_arr) = health_val
         .as_ref()
         .and_then(|h| h.get("outbounds"))
@@ -1445,6 +1554,17 @@ fn assemble_doctor_report_with_platform(
                 .and_then(Value::as_str)
                 .unwrap_or("");
             if dial_fail >= 3 && dial_fail > dial_ok {
+                let unselected_pool_member = !active_tags.is_empty()
+                    && !active_tags.contains(tag)
+                    && member_to_group.contains_key(tag);
+                if unselected_pool_member {
+                    let group = member_to_group[tag];
+                    unselected_dead
+                        .entry(group)
+                        .or_default()
+                        .push((tag, err_class, dial_fail));
+                    continue;
+                }
                 let suggested_fix = match err_class {
                     "dns_fail" => "flush_core_dns".to_string(),
                     "quic_timeout" => format!("reset_outbound_pool:{tag}"),
@@ -1507,6 +1627,42 @@ fn assemble_doctor_report_with_platform(
                 });
             }
         }
+    }
+
+    for (group, dead) in &unselected_dead {
+        let tags: Vec<&str> = dead.iter().map(|(tag, _, _)| *tag).collect();
+        let worst = dead.iter().map(|(_, _, fail)| *fail).max().unwrap_or(0);
+        findings.push(DoctorFinding {
+            id: format!("outbound_pool_unselected_{group}"),
+            severity: "warning".to_string(),
+            subsystem: "outbounds".to_string(),
+            title: if en {
+                format!(
+                    "{} unselected nodes of group \"{group}\" are unreachable ({worst} errors peak)",
+                    tags.len()
+                )
+            } else {
+                format!(
+                    "{} не выбранных узлов группы «{group}» недоступны (пик {worst} отказов)",
+                    tags.len()
+                )
+            },
+            detail: if en {
+                format!(
+                    "These pool members are not selected right now; traffic uses another node: {}.",
+                    tags.join(", ")
+                )
+            } else {
+                format!(
+                    "Эти узлы пула сейчас не выбраны, трафик идёт через другой узел: {}.",
+                    tags.join(", ")
+                )
+            },
+            quick_fix_id: String::new(),
+            quick_fix_label: String::new(),
+            evidence: json!({ "group": group, "nodes": tags, "count": tags.len() }),
+            ..Default::default()
+        });
     }
 
     if has_true_failover_backup(failover_val.as_ref()) {
@@ -2025,7 +2181,10 @@ fn assemble_doctor_report_with_platform(
         });
     }
 
-    let root_causes = apply_causal_suppression(&mut findings);
+    // Resolving that still answers probes (FakeIP/cache) means partially
+    // unreachable DNS upstreams are not a resolver failure: keep their counters
+    // visible but out of the score.
+    let root_causes = apply_causal_suppression(&mut findings, live.dns_healthy);
     let active_findings_count = findings
         .iter()
         .filter(|f| f.suppressed_by.is_none())
@@ -2222,7 +2381,9 @@ fn assemble_doctor_report_with_platform(
     };
     let dns_status = if live.core_running && !live.dns_healthy && live.dns_fail_streak > 0 {
         "err"
-    } else if dns_upstream_warning || (fip_cap > 0 && fip_used * 100 / fip_cap >= 85) {
+    } else if (dns_upstream_warning && !live.dns_healthy)
+        || (fip_cap > 0 && fip_used * 100 / fip_cap >= 85)
+    {
         "warn"
     } else {
         "ok"
@@ -4165,7 +4326,10 @@ pub fn normalize_route_target(raw: &str, default_port: u16) -> (String, u16) {
         "socks5://",
         "socks://",
     ] {
-        if s.len() >= scheme.len() && s[..scheme.len()].eq_ignore_ascii_case(scheme) {
+        if s.as_bytes()
+            .get(..scheme.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme.as_bytes()))
+        {
             s = &s[scheme.len()..];
             break;
         }
@@ -9021,6 +9185,191 @@ mod tests {
     }
 
     #[test]
+    fn dns_upstream_errors_do_not_drop_score_while_resolving_works() {
+        let now = unix_now_secs();
+        let dir = std::env::temp_dir().join(format!("tachyon_diag_dns_ok_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::load_or_create(dir.join("store.json")).unwrap();
+        let store = RouterStoreData::default();
+        let health = Some(json!({"dns": {"servers": [
+            {"errors_total": 60, "last_error_unix": now - 30, "last_seen_unix": now}
+        ]}}));
+        let report = |live: &crate::store::LiveTelemetry| {
+            assemble_doctor_report(
+                &state,
+                &store,
+                live,
+                None,
+                health.clone(),
+                None,
+                None,
+                None,
+                false,
+                "",
+                true,
+            )
+        };
+
+        // FakeIP/cache still answers probes: upstream counters stay visible but
+        // are suppressed, so the health score does not drop.
+        let resolving = crate::store::LiveTelemetry {
+            core_running: true,
+            dns_healthy: true,
+            wan_healthy: true,
+            ..Default::default()
+        };
+        let ok = report(&resolving);
+        let finding = ok
+            .findings
+            .iter()
+            .find(|f| f.id == "dns_upstream_errors")
+            .expect("upstream finding kept for visibility");
+        assert_eq!(finding.suppressed_by.as_deref(), Some("dns_resolving_ok"));
+        assert!(
+            !ok.findings
+                .iter()
+                .any(|f| f.id == "dns_upstream_errors" && f.suppressed_by.is_none()),
+            "upstream errors must not be active while resolving answers"
+        );
+
+        // Resolver itself is failing: counters become an active finding again.
+        let broken = crate::store::LiveTelemetry {
+            core_running: true,
+            dns_healthy: false,
+            dns_fail_streak: 3,
+            wan_healthy: true,
+            ..Default::default()
+        };
+        let bad = report(&broken);
+        assert!(
+            bad.findings
+                .iter()
+                .any(|f| f.id == "dns_upstream_errors" && f.suppressed_by.is_none()),
+            "upstream errors must stay active when the resolver fails"
+        );
+        assert!(
+            bad.checks_passed < ok.checks_passed,
+            "broken resolving must score lower: {} vs {}",
+            bad.checks_passed,
+            ok.checks_passed
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unselected_dead_pool_nodes_aggregate_into_single_finding() {
+        let dir = std::env::temp_dir().join(format!("tachyon_diag_pool_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::load_or_create(dir.join("store.json")).unwrap();
+        let mut store = RouterStoreData::default();
+
+        // Compiled config: one selector group with one good and three dead members.
+        let cfg_path = dir.join("config.json");
+        std::fs::write(
+            &cfg_path,
+            serde_json::to_string_pretty(&json!({
+                "outbounds": [
+                    {"type": "selector", "tag": "sel-Main", "outbounds": ["Good", "Dead1", "Dead2", "Dead3"]},
+                    {"type": "direct", "tag": "direct"}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        store.settings.core_config_path = cfg_path.to_string_lossy().into_owned();
+
+        let live = crate::store::LiveTelemetry {
+            core_running: true,
+            dns_healthy: true,
+            wan_healthy: true,
+            ..Default::default()
+        };
+        let health = json!({"outbounds": [
+            {"tag": "sel-Main", "type": "Selector", "selected": "Good", "dial_ok": 40, "dial_fail": 0},
+            {"tag": "Good", "dial_ok": 40, "dial_fail": 0},
+            {"tag": "Dead1", "dial_ok": 0, "dial_fail": 12, "last_err_class": "tls_handshake_fail"},
+            {"tag": "Dead2", "dial_ok": 1, "dial_fail": 9, "last_err_class": "connect_timeout"},
+            {"tag": "Dead3", "dial_ok": 0, "dial_fail": 5, "last_err_class": "tls_handshake_fail"},
+            {"tag": "Solo", "dial_ok": 0, "dial_fail": 7, "last_err_class": "tcp_reset"}
+        ]});
+        let report = assemble_doctor_report(
+            &state,
+            &store,
+            &live,
+            None,
+            Some(health),
+            None,
+            None,
+            None,
+            false,
+            "",
+            true,
+        );
+
+        // Unselected pool members must not produce per-node warnings...
+        for dead in ["Dead1", "Dead2", "Dead3"] {
+            assert!(
+                !report
+                    .findings
+                    .iter()
+                    .any(|f| f.id.starts_with("outbound_err_") && f.id.contains(dead)),
+                "unselected pool member {dead} must be aggregated: {:?}",
+                report.findings.iter().map(|f| &f.id).collect::<Vec<_>>()
+            );
+        }
+        // ...but they are still reported as one aggregated line per group.
+        let agg = report
+            .findings
+            .iter()
+            .find(|f| f.id == "outbound_pool_unselected_sel-Main")
+            .expect("aggregated pool finding");
+        assert_eq!(agg.evidence["count"], 3);
+
+        // A failing outbound outside any pool keeps its per-node warning.
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.id.starts_with("outbound_err_") && f.id.contains("Solo")),
+            "standalone failing outbound must keep a per-node finding"
+        );
+        assert!(
+            !report.findings.iter().any(|f| f.id.contains("Good")),
+            "healthy selected node must not be reported"
+        );
+
+        // If the *selected* node fails, it keeps its per-node warning.
+        let health2 = json!({"outbounds": [
+            {"tag": "sel-Main", "type": "Selector", "selected": "Good", "dial_ok": 0, "dial_fail": 0},
+            {"tag": "Good", "dial_ok": 0, "dial_fail": 11, "last_err_class": "tls_handshake_fail"},
+            {"tag": "Dead2", "dial_ok": 1, "dial_fail": 9, "last_err_class": "connect_timeout"}
+        ]});
+        let report2 = assemble_doctor_report(
+            &state,
+            &store,
+            &live,
+            None,
+            Some(health2),
+            None,
+            None,
+            None,
+            false,
+            "",
+            true,
+        );
+        assert!(
+            report2
+                .findings
+                .iter()
+                .any(|f| f.id.starts_with("outbound_err_") && f.id.contains("Good")),
+            "failing selected node must keep a per-node finding"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn route_trace_json_matches_main_telegram_and_reflects_nft_state() {
         let mut store = RouterStoreData::default();
         store.settings.fakeip_enabled = true;
@@ -9729,7 +10078,7 @@ IP address       HW type     Flags       HW address            Mask     Device
                 ..Default::default()
             },
         ];
-        let roots = apply_causal_suppression(&mut wan_findings);
+        let roots = apply_causal_suppression(&mut wan_findings, false);
         assert_eq!(roots, vec!["WAN down".to_string()]);
         assert!(wan_findings[0].root_cause);
         assert_eq!(wan_findings[1].suppressed_by.as_deref(), Some("wan_down"));
@@ -9753,7 +10102,7 @@ IP address       HW type     Flags       HW address            Mask     Device
                 ..Default::default()
             },
         ];
-        apply_causal_suppression(&mut clock_findings);
+        apply_causal_suppression(&mut clock_findings, false);
         assert_eq!(
             clock_findings[1].suppressed_by.as_deref(),
             Some("clock_skew")
@@ -9777,7 +10126,7 @@ IP address       HW type     Flags       HW address            Mask     Device
                 ..Default::default()
             },
         ];
-        apply_causal_suppression(&mut core_findings);
+        apply_causal_suppression(&mut core_findings, false);
         assert_eq!(
             core_findings[1].suppressed_by.as_deref(),
             Some("core_stopped")
@@ -10677,5 +11026,18 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert!(diag.get("nodes_status").is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_normalize_route_target_multibyte_utf8_no_panic() {
+        assert_eq!(
+            normalize_route_target("0.рф", 443),
+            ("0.рф".to_string(), 443)
+        );
+        assert_eq!(normalize_route_target("яюэ", 443), ("яюэ".to_string(), 443));
+        assert_eq!(
+            normalize_route_target("https://0.рф/путь", 443),
+            ("0.рф".to_string(), 443)
+        );
     }
 }

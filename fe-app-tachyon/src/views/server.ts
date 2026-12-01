@@ -4151,9 +4151,13 @@ function loadServerTableOptions(sectionRef) {
       }
 
       tasks.push(
-        Promise.resolve(option.load.call(option, sectionId)).then((value) => {
-          option.cfgvalue(sectionId, value);
-        }),
+        Promise.resolve(option.load.call(option, sectionId))
+          .then((value) => {
+            option.cfgvalue(sectionId, value);
+          })
+          // A failed option load must not reject map.render() and blank the
+          // whole panel while the core is unavailable.
+          .catch(() => null),
       );
     }
   }

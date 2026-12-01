@@ -142,6 +142,7 @@ export {
   setActiveShellNavKey,
 } from './tachyon/appShell';
 export { openConnectionWizardModal } from './tachyon/connectionWizard';
+export { isTabVisibleInUci } from './tachyon/helpers/tabVisibility';
 export { detectOutboundCountry } from './tachyon/helpers/country';
 export {
   formatPlatformBadge,

@@ -283,6 +283,44 @@ describe('Dashboard Widgets, Presets, Transport Badges & Studio Deck', () => {
     ).toBe('cards_grid');
   });
 
+  it('does not rewrite or re-apply an unchanged dashboard layout', () => {
+    const previousWindow = (globalThis as any).window;
+    const dispatchEvent = vi.fn(() => true);
+    (globalThis as any).window = {
+      localStorage: (globalThis as any).localStorage,
+      dispatchEvent,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const cfg = dashboardLayoutMod.getDashboardLayoutConfig();
+    const changedCfg = {
+      ...cfg,
+      widgets: cfg.widgets.map((w: any, index: number) =>
+        index === 0 ? { ...w, enabled: !w.enabled } : w,
+      ),
+    };
+    const setItemSpy = vi.spyOn((globalThis as any).localStorage, 'setItem');
+
+    try {
+      // Positive control: a real change must still be persisted, otherwise
+      // "no write" below would pass for the wrong reason.
+      const applied = dashboardLayoutMod.saveDashboardLayoutConfig(changedCfg);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      expect(dispatchEvent).toHaveBeenCalledTimes(1);
+
+      setItemSpy.mockClear();
+      dispatchEvent.mockClear();
+      const again = dashboardLayoutMod.saveDashboardLayoutConfig(applied);
+
+      expect(setItemSpy).not.toHaveBeenCalled();
+      expect(dispatchEvent).not.toHaveBeenCalled();
+      expect(again).toEqual(applied);
+    } finally {
+      setItemSpy.mockRestore();
+      (globalThis as any).window = previousWindow;
+    }
+  });
+
   it('shows VLESS + GRPC + XHTTP transport badges, green LED status dot, and fixes Main subtitle', () => {
     const blocks = renderOverviewMod.renderDashboardSectionsAndNodes({
       sections: [

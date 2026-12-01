@@ -135,6 +135,87 @@ function matchesSingleOutboundRuleKey(
   return k === disp || k === dispWithFlag;
 }
 
+export function matchesServerRuleKey(
+  ruleKey: string,
+  outbound: Tachyon.Outbound,
+  section?: Tachyon.OutboundGroup,
+): boolean {
+  const k = String(ruleKey || '')
+    .trim()
+    .toLowerCase();
+  if (!k) return false;
+  const code = String(outbound.code || '')
+    .trim()
+    .toLowerCase();
+  if (k === code) return true;
+
+  const leaves = collectSectionLeafOutbounds(section);
+  if (leaves.length > 0) {
+    const exactCodeMatch = leaves.find(
+      (leaf) =>
+        String(leaf.code || '')
+          .trim()
+          .toLowerCase() === k,
+    );
+    if (exactCodeMatch) {
+      return (
+        String(exactCodeMatch.code || '')
+          .trim()
+          .toLowerCase() === code
+      );
+    }
+
+    const prefixedMatch = leaves.find((leaf) => {
+      const pfx = String(leaf.prefix || '')
+        .trim()
+        .toLowerCase();
+      if (!pfx) return false;
+      const disp = String(leaf.displayName || '')
+        .trim()
+        .toLowerCase();
+      const dispWithFlag = ensureOutboundDisplayFlag(leaf).trim().toLowerCase();
+      return (
+        k === `${pfx}: ${disp}` ||
+        k === `${pfx} ${disp}` ||
+        k === `[${pfx}] ${disp}` ||
+        k === `${pfx}: ${dispWithFlag}` ||
+        k === `${pfx} ${dispWithFlag}` ||
+        k === `[${pfx}] ${dispWithFlag}`
+      );
+    });
+    if (prefixedMatch) {
+      return (
+        String(prefixedMatch.code || '')
+          .trim()
+          .toLowerCase() === code
+      );
+    }
+
+    if (k.includes(': ') || k.startsWith('[')) {
+      return false;
+    }
+
+    const firstDispMatch = leaves.find((leaf) => {
+      const disp = String(leaf.displayName || '')
+        .trim()
+        .toLowerCase();
+      const dispWithFlag = ensureOutboundDisplayFlag(leaf).trim().toLowerCase();
+      return k === disp || k === dispWithFlag;
+    });
+    if (firstDispMatch) {
+      return (
+        String(firstDispMatch.code || '')
+          .trim()
+          .toLowerCase() === code
+      );
+    }
+
+    return false;
+  }
+
+  return matchesSingleOutboundRuleKey(k, outbound);
+}
+
 interface SectionPinnedRuleIndex {
   rulesSig: string;
   hasLeaves: boolean;
@@ -384,6 +465,7 @@ function openPinSitesToServerModal(
     } else {
       uciRef.unset?.('tachyon', section.sectionName, 'server_domain_rules');
     }
+    sectionPinnedRuleIndexCache.delete(section);
 
     const condRefs = uciRef.get(
       'tachyon',
