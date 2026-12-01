@@ -232,6 +232,9 @@ function choose_index(kind, state, current_index, timeout_seconds, recovery, str
     let current_ok = is_probe_ok(current_index);
     if (current_ok || (strikes[kind][current_index] || 0) < failure_threshold)
         return { index: current_index, reason: "alive", alive: true };
+    // Kept before the candidates are probed: a candidate that answers overwrites
+    // PROBE_DETAIL with "ok", and the switch would be logged without its cause.
+    let failure_detail = PROBE_DETAIL[kind];
 
     let failed_candidates = 0;
     for (let i = 0; i < length(values); i++) {
@@ -244,11 +247,30 @@ function choose_index(kind, state, current_index, timeout_seconds, recovery, str
                 if (is_probe_ok(current_index))
                     return { index: current_index, reason: "alive", alive: true };
             }
-            return { index: i, reason: i < current_index ? "recovery" : "active_dead", alive: true };
+            return { index: i, reason: i < current_index ? "recovery" : "active_dead", alive: true, detail: failure_detail };
         }
         failed_candidates++;
     }
-    return { index: current_index, reason: "all_down", alive: false };
+    return { index: current_index, reason: "all_down", alive: false, detail: failure_detail };
+}
+
+// The Telegram notice for one applied switch, or null. Before this, leaving a
+// configured server for the next configured one sent nothing while the return
+// sent "restored", so a flapping resolver showed up only as a stream of
+// "restored" messages with no failure in between.
+function switch_notice(kind, selected, previous_index, values, configured_len, fallback_len) {
+    let index_value = int(selected.index);
+    let target = as_string(values[index_value]);
+    if (kind == "main" && index_value >= configured_len + fallback_len)
+        return "⚠️ Все основные " + kind + " DNS недоступны. Включен аварийный DNS провайдера (" + target + ")! Запросы теперь видит ваш провайдер.";
+    if (kind == "main" && index_value >= configured_len)
+        return "⚠️ Основные DNS недоступны. Переключение на резервный DNS: " + target + ". Трафик зашифрован, но адрес указан вручную.";
+    if (selected.reason == "recovery" && index_value < configured_len)
+        return "✅ " + kind + " DNS восстановлен. Возврат на безопасный сервер: " + target;
+    if (selected.reason == "active_dead" && index_value > int(previous_index))
+        return "⚠️ " + kind + " DNS " + as_string(values[int(previous_index)]) + " не отвечает. Переключение на следующий по приоритету: " +
+            target + " (приоритет " + as_string(index_value + 1) + ").";
+    return null;
 }
 
 function clone_state(value) {
@@ -265,8 +287,9 @@ function apply_selections(state, selections) {
         let key = kind == "main" ? "main_index" : "bootstrap_index";
         if (int(candidate[key]) == int(selected.index))
             continue;
+        let previous_index = int(candidate[key]);
         candidate[key] = int(selected.index);
-        push(changed, { kind, selected });
+        push(changed, { kind, selected, previous_index });
     }
     if (length(changed) == 0)
         return true;
@@ -292,35 +315,18 @@ function apply_selections(state, selections) {
     for (let item in changed) {
         let values = item.kind == "main" ? state.main_servers : state.bootstrap_servers;
         let selected = item.selected;
-        log_message("switched " + item.kind + " DNS to priority " + as_string(selected.index + 1) + " (" + values[selected.index] + ", " + selected.reason + ")", "info");
+        let cause = (selected.detail != null && selected.detail != "") ? "; " + values[item.previous_index] + ": " + selected.detail : "";
+        log_message("switched " + item.kind + " DNS to priority " + as_string(selected.index + 1) + " (" + values[selected.index] + ", " + selected.reason + cause + ")", "info");
 
         let tcfg = common.object_or_empty(uci_core.get_all(CONFIG_NAME, "telegram"));
         if (tcfg.enabled == "1" && tcfg.bot_token && tcfg.admin_ids && tcfg.notify_dns_leak != "0") {
-            let is_isp = false;
-            let is_explicit_fallback = false;
             let cfg = settings();
             let configured_len = length(common.list_option(cfg, "dns_server"));
             if (configured_len == 0) configured_len = 1;
-            let fallback_len = runtime_dns.explicit_fallback_count(cfg);
-
-            if (item.kind == "main") {
-                if (selected.index >= configured_len && selected.index < configured_len + fallback_len) {
-                    is_explicit_fallback = true;
-                } else if (selected.index >= configured_len + fallback_len) {
-                    is_isp = true;
-                }
-            }
-
-            if (is_isp) {
-                let notice = "⚠️ Все основные " + item.kind + " DNS недоступны. Включен аварийный DNS провайдера (" + values[selected.index] + ")! Запросы теперь видит ваш провайдер.";
+            let notice = switch_notice(item.kind, selected, item.previous_index, values,
+                configured_len, runtime_dns.explicit_fallback_count(cfg));
+            if (notice != null)
                 system(common.background_command(command_from_args([ "/usr/bin/tachyon", "telegram", "send", notice ])));
-            } else if (is_explicit_fallback) {
-                let notice = "⚠️ Основные DNS недоступны. Переключение на резервный DNS: " + values[selected.index] + ". Трафик зашифрован, но адрес указан вручную.";
-                system(common.background_command(command_from_args([ "/usr/bin/tachyon", "telegram", "send", notice ])));
-            } else if (selected.reason == "recovery" && selected.index < configured_len) {
-                let notice = "✅ " + item.kind + " DNS восстановлен. Возврат на безопасный сервер: " + values[selected.index];
-                system(common.background_command(command_from_args([ "/usr/bin/tachyon", "telegram", "send", notice ])));
-            }
         }
     }
     return true;
@@ -674,7 +680,12 @@ else if (mode == "select-fixture")
     select_fixture(ARGV[1], ARGV[2], ARGV[3], ARGV[4]);
 else if (mode == "verification-plan-fixture")
     common.write_json(verification_plan(common.read_json_file(ARGV[1]), common.read_json_file(ARGV[2])));
+else if (mode == "notice-fixture") {
+    let input = common.object_or_empty(common.read_json_file(ARGV[1]));
+    common.write_json({ notice: switch_notice(input.kind, input.selected, input.previous_index,
+        input.values, input.configured_len, input.fallback_len) });
+}
 else {
-    warn("Usage: tachyon_core/dns_failover.uc <start-runtime|stop-runtime|worker|verify-state|commit-state|select-fixture|verification-plan-fixture> ...\n");
+    warn("Usage: tachyon_core/dns_failover.uc <start-runtime|stop-runtime|worker|verify-state|commit-state|select-fixture|verification-plan-fixture|notice-fixture> ...\n");
     exit(1);
 }
