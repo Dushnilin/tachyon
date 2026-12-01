@@ -2163,6 +2163,28 @@ function explain_route(client_in, target_in, port_in, proto_in, options) {
         return res != null && (res.rule_type == "domain" || res.rule_type == "domain_suffix" || res.rule_type == "domain_keyword" || res.rule_type == "domain_regex");
     };
 
+    // Mirrors generator_routes.fail_closed_exclusion_subrules: a DNS section's
+    // direct rule steps aside for anything an enabled Fail-Closed section matches
+    // explicitly, and still outranks a catch-all (match_all) section.
+    let fail_closed_claims_target = function() {
+        for (let other in uci_cfg.sections) {
+            if (type(other) != "object")
+                continue;
+            let other_action = lc(trim(as_string(other.action || "")));
+            if (other_action == "dns" || other_action == "block" || other_action == "bypass" || other_action == "hosts")
+                continue;
+            let enabled = lc(trim(as_string(other.enabled != null ? other.enabled : "1")));
+            if (enabled == "0" || enabled == "false" || enabled == "no" || enabled == "off")
+                continue;
+            if (lc(trim(as_string(other.fail_policy || ""))) != "block")
+                continue;
+            let res = evaluate_section_match(other, client_info, target_info, port, proto, []);
+            if (res != null && res.rule_type != "match_all")
+                return true;
+        }
+        return false;
+    };
+
     let check_quarantine = function(sec, sec_key, raw_action) {
         let q_reason = sec_key != "" ? (quarantined_map[sec_key] || null) : null;
         if (!q_reason && raw_action != "" && !is_supported_section_action(raw_action))
@@ -2195,7 +2217,7 @@ function explain_route(client_in, target_in, port_in, proto_in, options) {
             if (target_info.type != "domain")
                 continue;
             let match_res = evaluate_section_match(sec, client_info, target_info, port, proto, excluded_matches);
-            if (is_dns_domain_rule(match_res)) {
+            if (is_dns_domain_rule(match_res) && !fail_closed_claims_target()) {
                 matched_section = sec;
                 matched_rule = match_res;
                 break;

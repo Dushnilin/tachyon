@@ -5346,7 +5346,27 @@ function reserve_section_outbound_tags(sections, taken) {
     }
 }
 
-function add_dns_direct_route_for_clause(config, section) {
+// DNS sections' direct rules are emitted before every connection section, so
+// they also outranked a Fail-Closed section's own explicit domains, lists and
+// IPs: a domain listed in both went direct, including while that section's
+// tunnel was down and its traffic had to be blocked. The direct rule now steps
+// aside for anything an enabled Fail-Closed section matches explicitly. It still
+// outranks catch-all sections (match_all, full tunnel), which is what it is for.
+function fail_closed_exclusion_subrules(config, sections) {
+    let subs = [];
+    for (let other in array_or_empty(sections)) {
+        if (!section_enabled(other) || !section_is_fail_closed(other))
+            continue;
+        let action = option(other, "action", "");
+        if (action == "dns" || action == "block" || action == "bypass" || action == "hosts")
+            continue;
+        for (let sub in build_inverted_subrules(config, other[".name"], connections.section_effective_clauses(other)))
+            push(subs, sub);
+    }
+    return subs;
+}
+
+function add_dns_direct_route_for_clause(config, section, fail_closed_subrules) {
     let domains = domain_conditions(section);
     let domain = domains.domain;
     let domain_suffix = domains.domain_suffix;
@@ -5373,17 +5393,23 @@ function add_dns_direct_route_for_clause(config, section) {
     add_domain_array(route_rule, "domain_regex", domain_regex);
     if (length(excluded_cidrs) > 0)
         route_rule = apply_excluded_source_ips(route_rule, excluded_cidrs);
-    push_route_matcher_rule(config, apply_inverted_subrules(route_rule, exc_dom_subrules));
+    let inv_subrules = [];
+    for (let sub in exc_dom_subrules)
+        push(inv_subrules, sub);
+    for (let sub in array_or_empty(fail_closed_subrules))
+        push(inv_subrules, sub);
+    push_route_matcher_rule(config, apply_inverted_subrules(route_rule, inv_subrules));
 }
 
-function add_dns_direct_route_for_section(config, section) {
+function add_dns_direct_route_for_section(config, section, sections) {
     let override = section_fail_policy_override_target(section);
     if (ctx.quarantined_sections && ctx.quarantined_sections[section[".name"]] && override == null)
         return;
     if (ctx.deferred_sections && ctx.deferred_sections[section[".name"]] && override == null)
         return;
+    let fail_closed_subrules = fail_closed_exclusion_subrules(config, sections);
     for (let clause in connections.section_effective_clauses(section))
-        add_dns_direct_route_for_clause(config, clause);
+        add_dns_direct_route_for_clause(config, clause, fail_closed_subrules);
 }
 
 function add_route_for_section(config, section, phase) {
