@@ -122,4 +122,41 @@ describe('reinstallConfirm', () => {
     expect(mockUi.hideModal).toHaveBeenCalledTimes(2);
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
+
+  it('confirms Tachyon Core reinstall before running onConfirm', async () => {
+    const { confirmReinstallAction } = await import('../reinstallConfirm');
+    const { getComponentActionKey } = await import(
+      '../../../helpers/getComponentActionKey'
+    );
+    const onConfirm = vi.fn();
+
+    expect(getComponentActionKey('tachyon-core', 'reinstall')).toBe(
+      'tachyonCoreReinstall',
+    );
+
+    const reinstallAction = {
+      key: 'tachyonCoreReinstall' as const,
+      text: 'Reinstall',
+      icon: () => document.createElement('span') as any,
+      component: 'tachyon-core' as const,
+      action: 'reinstall' as const,
+    };
+
+    confirmReinstallAction(reinstallAction, onConfirm);
+    expect(mockUi.showModal).toHaveBeenCalledTimes(1);
+    const [title, body] = mockUi.showModal.mock.calls[0];
+    expect(title).toBe('Reinstall Tachyon Core');
+
+    const buttons = collectButtons(body);
+    expect(buttons).toHaveLength(2);
+    const [cancelBtn, confirmBtn] = buttons;
+
+    cancelBtn.click();
+    expect(mockUi.hideModal).toHaveBeenCalledTimes(1);
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    confirmBtn.click();
+    expect(mockUi.hideModal).toHaveBeenCalledTimes(2);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
 });

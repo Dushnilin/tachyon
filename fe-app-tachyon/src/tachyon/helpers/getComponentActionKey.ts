@@ -12,7 +12,7 @@ const componentActionKeyMap: Record<string, UpdatesActionKey> = {
   'tachyon-core:check_update': 'tachyonCoreCheck',
   'tachyon-core:install': 'tachyonCoreInstall',
   'tachyon-core:install_version': 'tachyonCoreInstall',
-  'tachyon-core:reinstall': 'tachyonCoreInstall',
+  'tachyon-core:reinstall': 'tachyonCoreReinstall',
   'tachyon-core:rollback': 'tachyonCoreRollback',
 };
 

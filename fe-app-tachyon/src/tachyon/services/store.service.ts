@@ -319,6 +319,7 @@ export interface StoreType {
     tachyonRollback: { loading: boolean };
     tachyonCoreCheck: { loading: boolean };
     tachyonCoreInstall: { loading: boolean };
+    tachyonCoreReinstall: { loading: boolean };
     tachyonCoreRollback: { loading: boolean };
   };
   updatesChecks: Record<

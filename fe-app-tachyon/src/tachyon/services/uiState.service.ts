@@ -22,6 +22,7 @@ function getEmptyUpdatesActions(): StoreType['updatesActions'] {
     tachyonRollback: { loading: false },
     tachyonCoreCheck: { loading: false },
     tachyonCoreInstall: { loading: false },
+    tachyonCoreReinstall: { loading: false },
     tachyonCoreRollback: { loading: false },
   };
 }

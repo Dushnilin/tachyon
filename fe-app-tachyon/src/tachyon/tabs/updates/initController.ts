@@ -989,6 +989,15 @@ function getComponentCards(): ComponentCard[] {
     'tachyonCoreInstall',
     tachyonCoreInstalled,
   );
+  if (tachyonCoreInstalled) {
+    tachyonCoreActions.push({
+      key: 'tachyonCoreReinstall' as const,
+      text: _('Reinstall'),
+      icon: renderRotateCcwIcon24,
+      component: 'tachyon-core' as const,
+      action: 'reinstall' as const,
+    });
+  }
 
   const tachyonCoreBackup = getComponentBackupVersion('tachyon-core');
   if (
