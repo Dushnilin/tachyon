@@ -574,6 +574,7 @@ export namespace Tachyon {
     label?: string;
     enabled?: string;
     action?: RuleAction;
+    runtime_outbound_tag?: string;
     connection_type?: LegacyConnectionType;
     proxy_config_type?: ProxyConfigType;
     geoip_country?: string | string[];

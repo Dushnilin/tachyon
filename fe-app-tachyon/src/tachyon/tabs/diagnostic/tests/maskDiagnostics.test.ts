@@ -233,6 +233,7 @@ describe('diagnostic masking', () => {
         {
           id: 'src_sub',
           subscription_urls: ['https://futurefast.ru/api/sub/secretToken'],
+          sub_web_page_url: 'https://cabinet.example/sub/user42',
           hwid: 'device-hwid-999',
         },
       ],
@@ -251,6 +252,7 @@ describe('diagnostic masking', () => {
     expect(parsed.settings.server_subscription_token).toBe('*******');
     expect(parsed.settings.agent_api_token).toBe('*******');
     expect(parsed.outbound_sources[0].subscription_urls).toBe('*******');
+    expect(parsed.outbound_sources[0].sub_web_page_url).toBe('*******');
     expect(parsed.outbound_sources[0].hwid).toBe('*******');
     expect(parsed.inbound_servers[0].reality_private_key).toBe('*******');
   });

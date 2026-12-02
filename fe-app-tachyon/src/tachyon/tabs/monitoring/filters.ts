@@ -301,7 +301,10 @@ export function isExcludedRoutingName(name: string, action = ''): boolean {
   );
 }
 
-export function buildRouteDisplayNames(sections: Tachyon.ConfigSection[]): {
+export function buildRouteDisplayNames(
+  sections: Tachyon.ConfigSection[],
+  outboundMetadata?: Pick<Tachyon.GetOutboundMetadata, 'sources'> | null,
+): {
   routeDisplayNames: Record<string, string>;
   serverDisplayNames: Record<string, string>;
   routeSections: Array<{ sectionName: string; displayName: string }>;
@@ -451,6 +454,10 @@ export function buildRouteDisplayNames(sections: Tachyon.ConfigSection[]): {
       map[`tailscale-sec-${sectionName}`] = displayName;
       map[`${sectionName}-dns-server`] = displayName;
       map[`dns-${sectionName}`] = displayName;
+      const runtimeTag = normalizeString(section.runtime_outbound_tag);
+      if (runtimeTag && !map[runtimeTag]) {
+        map[runtimeTag] = displayName;
+      }
       const urltestIds =
         urltestsBySection.get(sectionName) || getUrlTestIds(section);
       urltestIds.forEach((id) => {
@@ -509,6 +516,21 @@ export function buildRouteDisplayNames(sections: Tachyon.ConfigSection[]): {
         }
       }
     });
+
+  if (
+    outboundMetadata?.sources &&
+    typeof outboundMetadata.sources === 'object'
+  ) {
+    for (const [tagRaw, srcIdRaw] of Object.entries(outboundMetadata.sources)) {
+      const tag = normalizeString(tagRaw);
+      const srcId = normalizeString(srcIdRaw);
+      if (!tag || !srcId || map[tag]) continue;
+      const ownerLabel = uniqueSourceOwners.get(srcId);
+      if (ownerLabel) {
+        map[tag] = ownerLabel;
+      }
+    }
+  }
 
   const defaultDesyncSecs = sections.filter(
     (s) =>

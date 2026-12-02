@@ -35,13 +35,15 @@
   },
   "overrides": {
     "@humanfs/node": ">=0.16.8",
+    "cross-spawn": "^7.1.0",
     "postcss": "8.5.23",
     "js-yaml": "^5.4.1",
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.5"
+      "minimatch": ">=11.0.8"
     },
     "sucrase": {
-      "glob": "^14.0.4"
+      "glob": ">=14.0.6",
+      "minimatch": ">=11.0.8"
     }
   },
   "optionalDependencies": {

@@ -904,4 +904,70 @@ describe('monitoring filters and resolution', () => {
     ]);
     expect(resWithDirect.hasExplicitDirectSection).toBe(true);
   });
+
+  it('maps runtime_outbound_tag and unique outboundMetadata source owners onto the routing section (e.g. WARPv1_28 -> sec_discord_warp)', () => {
+    buildRouteDisplayNames(
+      [
+        {
+          '.name': 'sec_discord_warp',
+          '.type': 'section',
+          label: 'sec_discord_warp',
+          action: 'proxy',
+          enabled: '1',
+          outbound_source_refs: ['AWARP'],
+          runtime_outbound_tag: 'WARPv1_28',
+        },
+        {
+          '.name': 'sec_other',
+          '.type': 'section',
+          label: 'sec_other',
+          action: 'proxy',
+          enabled: '1',
+          outbound_source_refs: ['SRC_OTHER'],
+        },
+        {
+          '.name': 'AWARP',
+          '.type': 'outbound_source',
+          source_type: 'amnezia_config',
+          enabled: '1',
+        },
+      ],
+      {
+        sources: {
+          WARPv1_28: 'AWARP',
+          'WARPv1_28-alt': 'AWARP',
+        },
+      },
+    );
+
+    const connPrimary = {
+      id: 'warp-1',
+      dataSource: 'core' as const,
+      lastSeenAt: 1000,
+      chains: ['WARPv1_28'],
+      rule: 'rule_set=trs-discord => route(WARPv1_28)',
+      metadata: { network: 'udp', sourceIP: '192.168.1.249' },
+    };
+    const connAlt = {
+      id: 'warp-2',
+      dataSource: 'core' as const,
+      lastSeenAt: 1000,
+      chains: ['WARPv1_28-alt'],
+      metadata: { network: 'tcp', sourceIP: '192.168.1.249' },
+    };
+
+    expect(getRoute(connPrimary)).toBe('sec_discord_warp');
+    expect(getRoute(connAlt)).toBe('sec_discord_warp');
+
+    const filtered = filterVisibleConnections({
+      dataSourceFilter: 'core',
+      hideUnmatchedDirectInCore: true,
+      routeFilters: new Set(['sec_discord_warp']),
+      tab: 'active',
+      activeConnections: [connPrimary, connAlt],
+      closedConnections: [],
+      searchQuery: '',
+    });
+    expect(filtered.map((c) => c.id)).toEqual(['warp-1', 'warp-2']);
+  });
 });

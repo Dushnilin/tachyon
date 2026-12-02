@@ -2854,6 +2854,21 @@ function configureLiveDynamicListChoices(option, getChoices, options = {}) {
       refreshChoices();
     };
     if (
+      options?.orderedPriorityTiers &&
+      typeof main !== 'undefined' &&
+      main &&
+      typeof main.attachPriorityTiersEditor === 'function'
+    ) {
+      msHandle = main.attachPriorityTiersEditor(widget, node, {
+        choices,
+        allowCustom: Boolean(options?.allowCustom || this.custom),
+        placeholder: this.placeholder,
+        disabled: this.readonly != null ? this.readonly : this.map.readonly,
+        option: this,
+        sectionId: section_id,
+        onBeforeOpen: refreshBeforeOpening,
+      });
+    } else if (
       typeof main !== 'undefined' &&
       main &&
       typeof main.attachSearchableCheckboxMultiSelect === 'function'
@@ -3263,11 +3278,11 @@ function currentSectionPriorityTierChoices(section_id, selectedValues = []) {
   }
   const seen = new Set();
   const result = [];
-  const pushChoice = (value, label) => {
+  const pushChoice = (value, label, extra = {}) => {
     const v = `${value || ''}`.trim();
     if (!v || seen.has(v)) return;
     seen.add(v);
-    result.push({ value: v, label: `${label || v}`.trim() });
+    result.push({ value: v, label: `${label || v}`.trim(), ...extra });
   };
 
   const dpiTypes = new Set(['desync']);
@@ -3279,7 +3294,11 @@ function currentSectionPriorityTierChoices(section_id, selectedValues = []) {
   const appendGroup = (g) => {
     const gid = g && g['.name'];
     if (!gid || g.enabled === '0') return;
-    pushChoice(gid, `${_('Group')}: ${g.name || g.label || gid}`);
+    const tierName = `${g.name || g.label || gid}`.trim();
+    pushChoice(gid, `${_('Group')}: ${tierName}`, {
+      tierKind: 'group',
+      tierName,
+    });
   };
   allGroups.forEach((g) => {
     if (g && secGroupRefs.has(g['.name'])) appendGroup(g);
@@ -3295,7 +3314,11 @@ function currentSectionPriorityTierChoices(section_id, selectedValues = []) {
     if (!bid || b.enabled === '0') return;
     const btype = String(b.balancer_type || 'urltest').toLowerCase();
     if (btype === 'priority') return;
-    pushChoice(bid, `${_('Balancer')}: ${b.name || b.label || bid} [URLTEST]`);
+    const tierName = `${b.name || b.label || bid}`.trim();
+    pushChoice(bid, `${_('Balancer')}: ${tierName} [URLTEST]`, {
+      tierKind: 'balancer',
+      tierName: `${tierName} [URLTEST]`,
+    });
   };
   allBalancers.forEach((b) => {
     if (b && secBalancerRefs.has(b['.name'])) appendUrlTestBalancer(b);
@@ -3313,7 +3336,11 @@ function currentSectionPriorityTierChoices(section_id, selectedValues = []) {
     if (dpiTypes.has(stypeLower)) return;
     const stype = stypeLower.toUpperCase();
     const pfx = src.node_prefix ? ` [${src.node_prefix}]` : ` [${stype}]`;
-    pushChoice(sid, `${_('Source')}: ${src.name || src.label || sid}${pfx}`);
+    const tierName = `${src.name || src.label || sid}`.trim();
+    pushChoice(sid, `${_('Source')}: ${tierName}${pfx}`, {
+      tierKind: 'source',
+      tierName: `${tierName}${pfx}`,
+    });
   };
   allSources.forEach((src) => {
     if (src && secSourceRefs.has(src['.name'])) appendSource(src);
@@ -3322,18 +3349,32 @@ function currentSectionPriorityTierChoices(section_id, selectedValues = []) {
 
   currentOutboundNameChoices(section_id, []).forEach((s) => {
     if (!s || !s.value) return;
-    pushChoice(`srv:${s.value}`, `${_('Server')}: ${s.label || s.value}`);
+    const tierName = `${s.label || s.value}`.trim();
+    pushChoice(`srv:${s.value}`, `${_('Server')}: ${tierName}`, {
+      tierKind: 'server',
+      tierName,
+    });
   });
 
-  pushChoice('direct', _('Direct Connection (Fallback)'));
+  pushChoice('direct', _('Direct Connection (Fallback)'), {
+    tierKind: 'direct',
+    tierName: _('Direct Connection (Fallback)'),
+  });
 
   normalizeDynamicListItems(selectedValues).forEach((rawVal) => {
     const val = `${rawVal || ''}`.trim();
     if (!val || seen.has(val)) return;
     if (val === 'direct') {
-      pushChoice('direct', _('Direct Connection (Fallback)'));
+      pushChoice('direct', _('Direct Connection (Fallback)'), {
+        tierKind: 'direct',
+        tierName: _('Direct Connection (Fallback)'),
+      });
     } else if (val.startsWith('srv:')) {
-      pushChoice(val, `${_('Server')}: ${val.slice(4)}`);
+      const rawName = val.slice(4);
+      pushChoice(val, `${_('Server')}: ${rawName}`, {
+        tierKind: 'server',
+        tierName: rawName,
+      });
     } else {
       const secType = uci.get(UCI_PACKAGE, val, '.type');
       const name =
@@ -3341,13 +3382,22 @@ function currentSectionPriorityTierChoices(section_id, selectedValues = []) {
         uci.get(UCI_PACKAGE, val, 'label') ||
         val;
       if (secType === 'outbound_group') {
-        pushChoice(val, `${_('Group')}: ${name}`);
+        pushChoice(val, `${_('Group')}: ${name}`, {
+          tierKind: 'group',
+          tierName: name,
+        });
       } else if (secType === 'balancer') {
-        pushChoice(val, `${_('Balancer')}: ${name} [URLTEST]`);
+        pushChoice(val, `${_('Balancer')}: ${name} [URLTEST]`, {
+          tierKind: 'balancer',
+          tierName: `${name} [URLTEST]`,
+        });
       } else if (secType === 'outbound_source') {
-        pushChoice(val, `${_('Source')}: ${name}`);
+        pushChoice(val, `${_('Source')}: ${name}`, {
+          tierKind: 'source',
+          tierName: name,
+        });
       } else {
-        pushChoice(val, name);
+        pushChoice(val, name, { tierKind: 'other', tierName: name });
       }
     }
   });
@@ -16143,7 +16193,11 @@ function createSectionContent(section) {
             tiersOpt,
             (_itemId, vals) =>
               currentSectionPriorityTierChoices(targetSectionId, vals),
-            { targetSectionId, skipPerRuleDnsRegistry: true },
+            {
+              targetSectionId,
+              skipPerRuleDnsRegistry: true,
+              orderedPriorityTiers: true,
+            },
           );
         } else {
           let fOpt = itemSection.option(
@@ -16547,7 +16601,9 @@ function createSectionContent(section) {
   };
   o.write = function () {};
   o.remove = function () {};
-  configureLiveDynamicListChoices(o, currentSectionPriorityTierChoices);
+  configureLiveDynamicListChoices(o, currentSectionPriorityTierChoices, {
+    orderedPriorityTiers: true,
+  });
 
   o = section.taboption(
     'settings',

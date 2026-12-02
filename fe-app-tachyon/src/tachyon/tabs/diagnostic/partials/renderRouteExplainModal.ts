@@ -467,6 +467,20 @@ export function renderRouteExplainModal(initialTarget = 'instagram.com') {
           '',
       );
       const engOut = String(eng.effective_outbound || eng.outbound || '');
+      const sectionId = String(
+        data.matched_section_id || data.matched_section || '',
+      ).trim();
+      const expectedRuntimeTag = String(data.runtime_outbound_tag || '').trim();
+      const engOutLower = engOut.toLowerCase();
+      const matchesExpectedSectionRuntime =
+        Boolean(engOutLower) &&
+        ((Boolean(staticOut) && staticOut.toLowerCase() === engOutLower) ||
+          (Boolean(expectedRuntimeTag) &&
+            expectedRuntimeTag.toLowerCase() === engOutLower) ||
+          (Boolean(sectionId) &&
+            (engOutLower === `sel-${sectionId.toLowerCase()}` ||
+              engOutLower === `desync-sec-${sectionId.toLowerCase()}` ||
+              engOutLower.startsWith(`bal-${sectionId.toLowerCase()}-`))));
       const probe = eng.probe || undefined;
       const formatProbe = (
         label: string,
@@ -490,8 +504,8 @@ export function renderRouteExplainModal(initialTarget = 'instagram.com') {
       ].filter(Boolean) as string[];
       const mismatch =
         Boolean(staticOut && engOut) &&
-        staticOut.toLowerCase() !== engOut.toLowerCase() &&
-        engOut.toLowerCase() !== 'direct';
+        !matchesExpectedSectionRuntime &&
+        engOutLower !== 'direct';
 
       resultsContainer.appendChild(
         E(

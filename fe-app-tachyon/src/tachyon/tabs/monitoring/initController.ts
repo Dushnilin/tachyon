@@ -366,13 +366,6 @@ function setDataSourceFilter(next: ConnectionSourceFilter) {
   selectedDataSourceFilter = next;
   if (next === 'conntrack' || next === 'all') {
     void pollConntrackSupplement();
-  } else if (connectionsSocketUrl) {
-    latestConntrackConnections = [];
-    for (const [id, conn] of Array.from(activeConnections.entries())) {
-      if (getConnectionDataSource(conn) === 'conntrack') {
-        activeConnections.delete(id);
-      }
-    }
   }
   renderControls();
   renderConnections();
@@ -397,6 +390,17 @@ function trimClosedConnections() {
   });
 }
 
+function applyCoreAndConntrackSnapshot(
+  clash: ClashConnectionsPayload,
+  conntrack: ClashConnection[] | null,
+) {
+  if (conntrack !== null) {
+    conntrackLoaded = true;
+    latestConntrackConnections = conntrack;
+  }
+  applyConnectionsPayload(clash);
+}
+
 function applyConnectionsPayload(payload: ClashConnectionsPayload) {
   if (monitoringPaused) {
     pendingConnectionsPayload = payload;
@@ -411,7 +415,7 @@ function applyConnectionsPayload(payload: ClashConnectionsPayload) {
     : [];
   latestCoreConnections = baseConnections;
   const rawConnections =
-    selectedDataSourceFilter !== 'core' && latestConntrackConnections.length > 0
+    latestConntrackConnections.length > 0
       ? mergeCoreAndConntrackConnections(
           baseConnections,
           latestConntrackConnections,
@@ -2169,7 +2173,16 @@ async function loadLocalDevices() {
 
 async function loadRouteDisplayNames() {
   try {
-    buildRouteDisplayNames(await CustomTachyonMethods.getConfigSections());
+    const [sections, outMetaRes] = await Promise.all([
+      CustomTachyonMethods.getConfigSections(),
+      typeof TachyonShellMethods.getOutboundMetadata === 'function'
+        ? TachyonShellMethods.getOutboundMetadata('all').catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    buildRouteDisplayNames(
+      sections,
+      outMetaRes && outMetaRes.success ? outMetaRes.data : undefined,
+    );
   } catch (error) {
     logger.warn('[MONITORING]', 'loadRouteDisplayNames: failed', error);
     buildRouteDisplayNames([]);
@@ -2438,11 +2451,10 @@ async function pollConnectionsSnapshot() {
       }
       if (httpResult) {
         lastConnectionsPayloadTruncated = false;
-        if (httpResult.conntrack !== null) {
-          conntrackLoaded = true;
-          latestConntrackConnections = httpResult.conntrack;
-        }
-        applyConnectionsPayload(normalizeConnectionsPayload(httpResult.clash));
+        applyCoreAndConntrackSnapshot(
+          normalizeConnectionsPayload(httpResult.clash),
+          httpResult.conntrack,
+        );
         if (
           httpResult.conntrack === null &&
           selectedDataSourceFilter !== 'core' &&
@@ -2920,6 +2932,7 @@ export async function initController(
 }
 
 export {
+  applyCoreAndConntrackSnapshot,
   buildRouteDisplayNames,
   getRouteDisplayNameByTag,
   getRoute,

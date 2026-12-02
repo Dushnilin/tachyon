@@ -284,13 +284,22 @@ pub fn normalize_candidate_host(raw: &str) -> Option<String> {
     }
     if matches!(
         host.as_str(),
-        "localhost" | "localhost.localdomain" | "router.local" | "openwrt.lan"
+        "localhost"
+            | "localhost.localdomain"
+            | "router.local"
+            | "openwrt.lan"
+            | "invalid"
+            | "test"
+            | "example"
     ) || host.ends_with(".local")
         || host.ends_with(".lan")
         || host.ends_with(".home")
         || host.ends_with(".arpa")
         || host.ends_with(".internal")
         || host.ends_with(".localhost")
+        || host.ends_with(".invalid")
+        || host.ends_with(".test")
+        || host.ends_with(".example")
     {
         return None;
     }
@@ -450,18 +459,18 @@ fn find_trs_list_paths(data: &RouterStoreData, token: &str) -> Vec<std::path::Pa
     paths
 }
 
-async fn domain_matches_exclusion_trs_lists(
+async fn explain_exclusion_trs_match(
     core: &CoreManager,
     host: &str,
     data: &RouterStoreData,
-) -> bool {
+) -> Option<String> {
     let tokens = collect_exclusion_trs_tokens(data);
     if tokens.is_empty() {
-        return false;
+        return None;
     }
     let bin_path = core.resolve_bin_path().await;
     if bin_path.trim().is_empty() || !Path::new(&bin_path).exists() {
-        return false;
+        return None;
     }
     for token in tokens {
         for path in find_trs_list_paths(data, &token) {
@@ -476,24 +485,32 @@ async fn domain_matches_exclusion_trs_lists(
             {
                 let text = String::from_utf8_lossy(&out.stdout);
                 if text.lines().any(|l| l.trim().starts_with("[0] match")) {
-                    return true;
+                    return Some(format!("excluded_trs:{token}"));
                 }
             }
         }
     }
-    false
+    None
 }
 
-/// Check if a domain is excluded by `smart_detect_exclude` or already matched by any active section
-/// (including `block`, `direct`, `bypass`, or already-learned `user_domains`).
-pub fn is_domain_excluded_or_routed(host: &str, data: &RouterStoreData) -> bool {
-    if data
+async fn domain_matches_exclusion_trs_lists(
+    core: &CoreManager,
+    host: &str,
+    data: &RouterStoreData,
+) -> bool {
+    explain_exclusion_trs_match(core, host, data)
+        .await
+        .is_some()
+}
+
+pub fn explain_domain_exclusion(host: &str, data: &RouterStoreData) -> Option<String> {
+    if let Some(rule) = data
         .settings
         .smart_detect_exclude
         .iter()
-        .any(|ex| host_matches_domain_rule(host, ex))
+        .find(|ex| host_matches_domain_rule(host, ex))
     {
-        return true;
+        return Some(format!("smart_detect_exclude:{}", rule.trim()));
     }
 
     for sec in data.sections.iter().filter(|s| s.enabled) {
@@ -504,7 +521,7 @@ pub fn is_domain_excluded_or_routed(host: &str, data: &RouterStoreData) -> bool 
             .chain(sec.exclude_domains.iter())
             .any(|d| host_matches_domain_rule(host, d))
         {
-            return true;
+            return Some(format!("section:{}", sec.id));
         }
         for cref in &sec.condition_refs {
             if let Some(cond) = data.conditions.iter().find(|c| c.id == *cref)
@@ -515,12 +532,18 @@ pub fn is_domain_excluded_or_routed(host: &str, data: &RouterStoreData) -> bool 
                     .chain(cond.exclude_domains.iter())
                     .any(|d| host_matches_domain_rule(host, d))
             {
-                return true;
+                return Some(format!("condition:{}", cond.id));
             }
         }
     }
 
-    false
+    None
+}
+
+/// Check if a domain is excluded by `smart_detect_exclude` or already matched by any active section
+/// (including `block`, `direct`, `bypass`, or already-learned `user_domains`).
+pub fn is_domain_excluded_or_routed(host: &str, data: &RouterStoreData) -> bool {
+    explain_domain_exclusion(host, data).is_some()
 }
 
 fn is_direct_outbound_tag(tag: &str) -> bool {
@@ -619,7 +642,59 @@ pub struct SmartDetectProbeOutcome {
     pub proxy_ms: Option<u64>,
     pub tested_sections: Vec<Value>,
     pub verdict: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude_reason: Option<String>,
     pub applied: bool,
+}
+
+fn resolve_leaf_outbound_from_proxies_json(proxies_json: &Value, tag: &str) -> Option<String> {
+    let proxies = proxies_json.get("proxies").and_then(Value::as_object)?;
+    let mut cur = tag.trim();
+    if cur.is_empty() {
+        return None;
+    }
+    let mut visited = HashSet::new();
+    for _ in 0..8 {
+        if !visited.insert(cur.to_string()) {
+            return None;
+        }
+        let entry = proxies.get(cur)?;
+        let kind = entry
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let is_group = matches!(
+            kind.as_str(),
+            "selector" | "urltest" | "fallback" | "loadbalance" | "load-balance"
+        );
+        if !is_group {
+            return Some(cur.to_string());
+        }
+        let next = entry.get("now").and_then(Value::as_str)?.trim();
+        if next.is_empty() {
+            return None;
+        }
+        cur = next;
+    }
+    None
+}
+
+async fn resolve_live_leaf_outbounds(
+    core: &Arc<CoreManager>,
+    tags: &[String],
+) -> HashMap<String, String> {
+    let mut resolved = HashMap::new();
+    let Ok(proxies_json) = core.clash_request("GET", "/proxies", None).await else {
+        return resolved;
+    };
+    for tag in tags {
+        if let Some(leaf) = resolve_leaf_outbound_from_proxies_json(&proxies_json, tag) {
+            resolved.insert(tag.clone(), leaf);
+        }
+    }
+    resolved
 }
 
 async fn run_delay_batch_probe(
@@ -848,18 +923,38 @@ pub async fn probe_single_domain(
     }
 
     let tag_map = config_gen::resolve_section_outbound_tags(&data);
-    let mut probe_pairs: Vec<(String, String)> = Vec::new();
-    let mut names = vec!["direct".to_string()];
+    let mut raw_pairs: Vec<(String, String)> = Vec::new();
+    let mut raw_tags: Vec<String> = Vec::new();
     for sec_id in &targets {
         if let Some(tag) = tag_map.get(sec_id)
             && !tag.is_empty()
-            && tag != "direct"
-            && tag != "block"
+            && !is_direct_outbound_tag(tag)
+            && !tag.eq_ignore_ascii_case("block")
         {
-            probe_pairs.push((sec_id.clone(), tag.clone()));
-            if !names.contains(tag) {
-                names.push(tag.clone());
+            raw_pairs.push((sec_id.clone(), tag.clone()));
+            if !raw_tags.contains(tag) {
+                raw_tags.push(tag.clone());
             }
+        }
+    }
+    if raw_pairs.is_empty() {
+        anyhow::bail!("Выбранные целевые секции не имеют активного outbound в tachyon-core");
+    }
+
+    let leaf_map = resolve_live_leaf_outbounds(core, &raw_tags).await;
+    let mut probe_pairs: Vec<(String, String, String)> = Vec::new();
+    let mut names = vec!["direct".to_string()];
+    for (sec_id, sec_tag) in raw_pairs {
+        let probe_tag = leaf_map
+            .get(&sec_tag)
+            .cloned()
+            .unwrap_or_else(|| sec_tag.clone());
+        if is_direct_outbound_tag(&probe_tag) || probe_tag.eq_ignore_ascii_case("block") {
+            continue;
+        }
+        probe_pairs.push((sec_id, sec_tag, probe_tag.clone()));
+        if !names.contains(&probe_tag) {
+            names.push(probe_tag);
         }
     }
     if probe_pairs.is_empty() {
@@ -884,11 +979,12 @@ pub async fn probe_single_domain(
     let mut matched_section: Option<String> = None;
     let mut matched_outbound: Option<String> = None;
     let mut proxy_ms: Option<u64> = None;
-    for (sec_id, tag) in &probe_pairs {
-        let ms = delay_from_batch(&batch, tag);
+    for (sec_id, sec_tag, probe_tag) in &probe_pairs {
+        let ms = delay_from_batch(&batch, probe_tag);
         tested_sections.push(json!({
             "section_id": sec_id,
-            "outbound_tag": tag,
+            "outbound_tag": sec_tag,
+            "resolved_outbound": probe_tag,
             "ok": ms.is_some(),
             "delay_ms": ms,
         }));
@@ -896,7 +992,7 @@ pub async fn probe_single_domain(
             && let Some(d_ms) = ms
         {
             matched_section = Some(sec_id.clone());
-            matched_outbound = Some(tag.clone());
+            matched_outbound = Some(probe_tag.clone());
             proxy_ms = Some(d_ms);
         }
     }
@@ -922,15 +1018,21 @@ pub async fn probe_single_domain(
         }
     }
 
-    let rule_excluded = is_domain_excluded_or_routed(&domain, &data)
-        || is_domain_excluded_or_routed(&saved_rule, &data)
-        || domain_matches_exclusion_trs_lists(core, &domain, &data).await
-        || (saved_rule != domain
-            && domain_matches_exclusion_trs_lists(core, &saved_rule, &data).await);
+    let exclude_reason = if let Some(reason) = explain_domain_exclusion(&domain, &data) {
+        Some(reason)
+    } else if let Some(reason) = explain_domain_exclusion(&saved_rule, &data) {
+        Some(reason)
+    } else if let Some(reason) = explain_exclusion_trs_match(core, &domain, &data).await {
+        Some(reason)
+    } else if saved_rule != domain {
+        explain_exclusion_trs_match(core, &saved_rule, &data).await
+    } else {
+        None
+    };
 
     let (verdict, applied) = if direct_ms.is_some() {
         ("direct_reachable".to_string(), false)
-    } else if rule_excluded {
+    } else if exclude_reason.is_some() {
         ("excluded_by_rule".to_string(), false)
     } else if let Some(ref sec_id) = matched_section {
         if apply {
@@ -979,6 +1081,7 @@ pub async fn probe_single_domain(
         proxy_ms,
         tested_sections,
         verdict,
+        exclude_reason,
         applied,
     })
 }
@@ -1644,5 +1747,74 @@ mod tests {
                 .user_domains
                 .contains(&"two.example".to_string())
         );
+    }
+
+    #[test]
+    fn normalize_candidate_host_rejects_reserved_test_and_invalid_domains() {
+        assert_eq!(normalize_candidate_host("nonexistent.invalid"), None);
+        assert_eq!(normalize_candidate_host("probe.test"), None);
+        assert_eq!(normalize_candidate_host("demo.example"), None);
+        assert_eq!(normalize_candidate_host("router.home.arpa"), None);
+        assert_eq!(
+            normalize_candidate_host("cdn.discordapp.com"),
+            Some("cdn.discordapp.com".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_leaf_outbound_follows_nested_groups_and_guards_cycles() {
+        let proxies = json!({
+            "proxies": {
+                "sel-vpn": { "type": "Selector", "now": "bal-vpn" },
+                "bal-vpn": { "type": "URLTest", "now": "node-de-1" },
+                "node-de-1": { "type": "VLESS" },
+                "loop-a": { "type": "Selector", "now": "loop-b" },
+                "loop-b": { "type": "Fallback", "now": "loop-a" }
+            }
+        });
+        assert_eq!(
+            resolve_leaf_outbound_from_proxies_json(&proxies, "sel-vpn"),
+            Some("node-de-1".to_string())
+        );
+        assert_eq!(
+            resolve_leaf_outbound_from_proxies_json(&proxies, "node-de-1"),
+            Some("node-de-1".to_string())
+        );
+        assert_eq!(
+            resolve_leaf_outbound_from_proxies_json(&proxies, "loop-a"),
+            None
+        );
+    }
+
+    #[test]
+    fn explain_domain_exclusion_reports_matching_source() {
+        let mut data = RouterStoreData::default();
+        data.settings.smart_detect_exclude = vec!["internal.corp".to_string()];
+        data.conditions.push(crate::store::TrafficCondition {
+            id: "cond_direct".to_string(),
+            enabled: true,
+            domains: vec!["bank.ru".to_string()],
+            ..Default::default()
+        });
+        data.sections.push(crate::store::RoutingSection {
+            id: "sec_direct".to_string(),
+            enabled: true,
+            condition_refs: vec!["cond_direct".to_string()],
+            user_domains: vec!["custom.sec".to_string()],
+            ..Default::default()
+        });
+        assert_eq!(
+            explain_domain_exclusion("api.internal.corp", &data).as_deref(),
+            Some("smart_detect_exclude:internal.corp")
+        );
+        assert_eq!(
+            explain_domain_exclusion("online.bank.ru", &data).as_deref(),
+            Some("condition:cond_direct")
+        );
+        assert_eq!(
+            explain_domain_exclusion("custom.sec", &data).as_deref(),
+            Some("section:sec_direct")
+        );
+        assert_eq!(explain_domain_exclusion("unmatched.org", &data), None);
     }
 }

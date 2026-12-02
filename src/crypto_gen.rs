@@ -159,6 +159,9 @@ pub fn is_sensitive_key(key: &str) -> bool {
         || k.contains("auth_key")
         || k.contains("token")
         || k.contains("uuid")
+        || k.contains("sub_web_page_url")
+        || k.contains("web_page_url")
+        || k.contains("webpageurl")
 }
 
 /// Redact inline URI credentials, UUIDs, and tokens from free-form text or logs.
@@ -984,12 +987,16 @@ mod tests {
         let j = serde_json::json!({
             "ai_doctor_api_key": "sk-secret123",
             "label": "My Section",
+            "sub_web_page_url": "https://portal.example/sub/info",
+            "webPageUrl": "https://portal.example/sub/info2",
             "proxy": "trojan://my_pass@example.com:443",
             "mieru_proxy": "mierus://testuser:supersecret@198.51.100.10?port=20100#Mieru"
         });
         let rj = redact_json_value(&j);
         assert_eq!(rj["ai_doctor_api_key"], "[REDACTED]");
         assert_eq!(rj["label"], "My Section");
+        assert_eq!(rj["sub_web_page_url"], "[REDACTED]");
+        assert_eq!(rj["webPageUrl"], "[REDACTED]");
         assert_eq!(rj["proxy"], "trojan://[REDACTED]@example.com:443");
         assert_eq!(
             rj["mieru_proxy"],

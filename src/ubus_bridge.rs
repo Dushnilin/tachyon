@@ -2347,6 +2347,21 @@ async fn handle_file_exec(args: &Value, state: &Arc<AppState>, core: &Arc<CoreMa
     }
 }
 
+fn attach_runtime_outbound_tags_to_uci_store(
+    store: &mut Map<String, Value>,
+    rt_tags: &std::collections::HashMap<String, String>,
+) {
+    for (sec_id, val) in store.iter_mut() {
+        if let Some(obj) = val.as_object_mut()
+            && obj.get(".type").and_then(Value::as_str) == Some("section")
+            && let Some(rt_tag) = rt_tags.get(sec_id)
+            && !rt_tag.trim().is_empty()
+        {
+            obj.insert("runtime_outbound_tag".to_string(), json!(rt_tag));
+        }
+    }
+}
+
 /// Execute `/sbin/uci <subcommand> [args...]` in pure Rust against `JSON_SECTIONS_STORE` and `AppState`.
 async fn execute_pure_rust_uci_cli(
     params: &[String],
@@ -2549,10 +2564,15 @@ async fn execute_pure_rust_uci_cli(
         }
         "get" => {
             let clean = arg.strip_prefix("tachyon.").unwrap_or(arg);
-            let store = json_sections_store()
+            let rt_tags = {
+                let d = state.data.read().await;
+                crate::config_gen::resolve_section_outbound_tags(&d)
+            };
+            let mut store = json_sections_store()
                 .read()
                 .map(|g| g.clone())
                 .unwrap_or_default();
+            attach_runtime_outbound_tags_to_uci_store(&mut store, &rt_tags);
             if let Some((sec, opt)) = clean.split_once('.') {
                 if let Some(val) = store.get(sec).and_then(|s| s.get(opt)) {
                     let out = match val {
@@ -11585,6 +11605,17 @@ fn validate_and_compile_store_sync(
     let plan = transaction::analyze_config_plan(d);
     let mut errors = plan.errors;
     let warnings = plan.warnings;
+    for cond in &d.conditions {
+        let raw_tw = cond.time_window.trim();
+        if !raw_tw.is_empty()
+            && let Err(reason) = config_gen::normalize_and_validate_time_window(raw_tw)
+        {
+            errors.push(format!(
+                "condition '{}' has invalid time_window '{}': {}",
+                cond.id, raw_tw, reason
+            ));
+        }
+    }
     let compiled = match config_gen::compile_core_config(d) {
         Ok(cfg) => Some(cfg),
         Err(e) => {
@@ -15546,10 +15577,15 @@ async fn handle_pure_rust_uci_with_sync(
                 let d = state.data.read().await.clone();
                 sync_from_store_to_json_and_cache(&d);
             }
-            let store = json_sections_store()
+            let rt_tags = {
+                let d = state.data.read().await;
+                crate::config_gen::resolve_section_outbound_tags(&d)
+            };
+            let mut store = json_sections_store()
                 .read()
                 .map(|g| g.clone())
                 .unwrap_or_default();
+            attach_runtime_outbound_tags_to_uci_store(&mut store, &rt_tags);
             if let Some(sec_name) = args.get("section").and_then(Value::as_str) {
                 if let Some(sec_val) = store.get(sec_name) {
                     if let Some(opt_name) = args.get("option").and_then(Value::as_str) {
@@ -19815,6 +19851,50 @@ config interface 'wg_peer'
         assert_ne!(
             expected, 2,
             "fixture must generate fewer bal-* outbounds than store balancers"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn config_validate_reports_invalid_condition_time_window() {
+        let dir = std::env::temp_dir().join(format!("tachyon_cv_tw_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+        let core = CoreManager::new(Arc::clone(&state));
+
+        {
+            let mut d = state.data.write().await;
+            d.conditions.push(crate::store::TrafficCondition {
+                id: "cond_bad_tw".to_string(),
+                enabled: true,
+                time_window: "invalid-schedule".to_string(),
+                ..Default::default()
+            });
+        }
+
+        let (cv_code, cv_out, _) = Box::pin(execute_tachyon_cli(
+            &["config_validate".to_string()],
+            &state,
+            &core,
+        ))
+        .await;
+        assert_eq!(cv_code, 0);
+        let cv_val: Value = serde_json::from_str(cv_out.trim()).expect("config_validate JSON");
+        assert_eq!(cv_val.get("valid").and_then(Value::as_bool), Some(false));
+        let errors = cv_val
+            .get("errors")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            errors.iter().any(|e| {
+                e.as_str()
+                    .is_some_and(|s| s.contains("cond_bad_tw") && s.contains("time_window"))
+            }),
+            "expected invalid time_window error, got {:?}",
+            errors
         );
 
         let _ = std::fs::remove_dir_all(&dir);

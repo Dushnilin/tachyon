@@ -181,6 +181,8 @@ export interface RouteExplainResult {
   };
   verdict?: 'proxied' | 'direct' | 'blocked' | 'desync' | 'local' | string;
   matched_section?: string | null;
+  matched_section_id?: string | null;
+  runtime_outbound_tag?: string;
   matched_rule?: {
     type: string;
     value: string;

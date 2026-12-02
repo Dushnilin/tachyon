@@ -169,3 +169,60 @@ describe('Traffic Conditions list parsing boundaries', () => {
     expect(db.condition.community_lists).toEqual(['youtube', 'telegram']);
   });
 });
+
+describe('Traffic Conditions time_window validation and normalization', () => {
+  it('normalizes valid schedules and rejects invalid formats', () => {
+    const { db, options } = createEditor();
+    expect(options.time_window.validate('condition', '')).toBe(true);
+    expect(options.time_window.validate('condition', '00:00 - 23:59')).toBe(
+      true,
+    );
+    expect(
+      options.time_window.validate('condition', '00:00-23:59 Mon-Sun'),
+    ).toBe(true);
+    expect(
+      options.time_window.validate('condition', 'Пн - Вс 09:00 – 18:00 UTC+3'),
+    ).toBe(true);
+    expect(
+      options.time_window.validate('condition', '00:00-23:59 -05:00'),
+    ).toBe(true);
+
+    expect(
+      typeof options.time_window.validate('condition', 'invalid-schedule'),
+    ).toBe('string');
+    expect(
+      typeof options.time_window.validate('condition', '25:00-26:00'),
+    ).toBe('string');
+
+    options.time_window.write('condition', '00:00-23:59 Mon - Sun');
+    expect(db.condition.time_window).toBe('Mon-Sun 00:00-23:59');
+  });
+
+  it('reports invalid persisted time_window in getConditionValidationIssues', () => {
+    const db = {
+      condition: {
+        '.name': 'condition',
+        '.type': 'condition',
+        time_window: 'invalid-schedule',
+      },
+    };
+    const uci = {
+      get: (_pkg, id, key) => db[id]?.[key],
+      set: vi.fn(),
+      unset: vi.fn(),
+      sections: (_pkg, type) =>
+        Object.values(db).filter((entry) => entry['.type'] === type),
+    };
+    const mod = vm.runInNewContext(`(function () {\n${source}\n})()`, {
+      uci,
+      _: (text) => text,
+      main: {},
+      localDevices: {},
+      baseclass: { extend: (exports) => exports },
+      form: { DynamicList: { prototype: { formvalue: () => [] } } },
+      document: { getElementById: () => ({ querySelectorAll: () => [] }) },
+    });
+    const issues = mod.getConditionValidationIssues('condition');
+    expect(issues.some((s) => s.includes('Invalid schedule'))).toBe(true);
+  });
+});

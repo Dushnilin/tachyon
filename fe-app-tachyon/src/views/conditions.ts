@@ -1525,6 +1525,206 @@ function configureTextareaOption(option, analyzer, normalizeFn) {
   };
 }
 
+const VALID_SINGLE_DAY_TOKENS = new Set([
+  'mon',
+  'monday',
+  '1',
+  'пн',
+  'tue',
+  'tues',
+  'tuesday',
+  '2',
+  'вт',
+  'wed',
+  'wednesday',
+  '3',
+  'ср',
+  'thu',
+  'thur',
+  'thurs',
+  'thursday',
+  '4',
+  'чт',
+  'fri',
+  'friday',
+  '5',
+  'пт',
+  'sat',
+  'saturday',
+  '6',
+  'сб',
+  'sun',
+  'sunday',
+  '7',
+  '0',
+  'вс',
+]);
+
+const VALID_DAYS_ALIASES = new Set([
+  '*',
+  'all',
+  'daily',
+  'everyday',
+  'weekdays',
+  'workdays',
+  'weekends',
+  'weekend',
+]);
+
+function isValidHhmmToken(s) {
+  const trimmed = String(s || '').trim();
+  const idx = trimmed.indexOf(':');
+  if (idx === -1) return false;
+  const hStr = trimmed.slice(0, idx);
+  const mStr = trimmed.slice(idx + 1);
+  if (!/^\d{1,2}$/.test(hStr) || !/^\d{2}$/.test(mStr)) return false;
+  const h = Number(hStr);
+  const m = Number(mStr);
+  return (h === 24 && m === 0) || (h < 24 && m < 60);
+}
+
+function isValidTimeRangeToken(s) {
+  const trimmed = String(s || '').trim();
+  const parts = trimmed.split('-');
+  if (parts.length !== 2) return false;
+  return isValidHhmmToken(parts[0]) && isValidHhmmToken(parts[1]);
+}
+
+function isValidDaysSpecToken(s) {
+  const trimmed = String(s || '').trim();
+  if (!trimmed) return false;
+  const parts = trimmed.split(',');
+  for (const part of parts) {
+    const p = part.trim().toLowerCase();
+    if (!p) return false;
+    if (VALID_DAYS_ALIASES.has(p)) continue;
+    const dashIdx = p.indexOf('-');
+    if (dashIdx !== -1) {
+      const a = p.slice(0, dashIdx);
+      const b = p.slice(dashIdx + 1);
+      if (
+        b.includes('-') ||
+        !VALID_SINGLE_DAY_TOKENS.has(a) ||
+        !VALID_SINGLE_DAY_TOKENS.has(b)
+      ) {
+        return false;
+      }
+    } else if (!VALID_SINGLE_DAY_TOKENS.has(p)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidTzSpecToken(s) {
+  const lower = String(s || '')
+    .trim()
+    .toLowerCase();
+  if (!lower) return false;
+  if (
+    lower === 'local' ||
+    lower === 'utc' ||
+    lower === 'gmt' ||
+    lower === 'z'
+  ) {
+    return true;
+  }
+  const withoutPrefix = lower.startsWith('utc') ? lower.slice(3) : lower;
+  if (!withoutPrefix.startsWith('+') && !withoutPrefix.startsWith('-')) {
+    return false;
+  }
+  const rest = withoutPrefix.slice(1);
+  const colonIdx = rest.indexOf(':');
+  let h = 0;
+  let m = 0;
+  if (colonIdx !== -1) {
+    const hStr = rest.slice(0, colonIdx);
+    const mStr = rest.slice(colonIdx + 1);
+    if (!/^\d+$/.test(hStr) || !/^\d{2}$/.test(mStr)) return false;
+    h = Number(hStr);
+    m = Number(mStr);
+  } else {
+    if (!/^\d+$/.test(rest)) return false;
+    h = Number(rest);
+  }
+  return h <= 14 && m < 60;
+}
+
+function validateAndNormalizeTimeWindow(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) {
+    return { ok: true, value: '' };
+  }
+  const replaced = trimmed.replace(/[–—]/g, '-');
+  const rawTokens = replaced.split(/\s+/).filter(Boolean);
+  const joinedTokens = [];
+  for (const tok of rawTokens) {
+    if (tok === '-' || tok === ',') {
+      if (joinedTokens.length === 0) {
+        return {
+          ok: false,
+          error: _(
+            'Invalid schedule format (expected "[days] HH:MM-HH:MM [tz]", e.g. Mon-Fri 09:00-18:00).',
+          ),
+        };
+      }
+      joinedTokens[joinedTokens.length - 1] += tok;
+      continue;
+    }
+    const lastIdx = joinedTokens.length - 1;
+    const prev = lastIdx >= 0 ? joinedTokens[lastIdx] : null;
+    if (
+      prev !== null &&
+      (prev.endsWith('-') ||
+        prev.endsWith(',') ||
+        tok.startsWith(',') ||
+        (tok.startsWith('-') &&
+          !prev.includes(':') &&
+          !isValidTimeRangeToken(prev)))
+    ) {
+      joinedTokens[lastIdx] += tok;
+      continue;
+    }
+    joinedTokens.push(tok);
+  }
+
+  let daysTok = null;
+  let rangeTok = null;
+  let tzTok = null;
+
+  for (const tok of joinedTokens) {
+    if (rangeTok === null && isValidTimeRangeToken(tok)) {
+      rangeTok = tok;
+    } else if (daysTok === null && isValidDaysSpecToken(tok)) {
+      daysTok = tok;
+    } else if (tzTok === null && isValidTzSpecToken(tok)) {
+      tzTok = tok;
+    } else {
+      return {
+        ok: false,
+        error: _(
+          'Invalid schedule token. Use format "[days] HH:MM-HH:MM [tz]", e.g. Mon-Fri 09:00-18:00.',
+        ),
+      };
+    }
+  }
+
+  if (rangeTok === null) {
+    return {
+      ok: false,
+      error: _(
+        'Time range HH:MM-HH:MM is required, e.g. 09:00-18:00 or Mon-Fri 09:00-18:00.',
+      ),
+    };
+  }
+
+  const parts = [];
+  if (daysTok) parts.push(daysTok);
+  parts.push(rangeTok);
+  if (tzTok) parts.push(tzTok);
+  return { ok: true, value: parts.join(' ') };
+}
+
 function getConditionValidationIssues(sectionId) {
   const issues = [];
   const domText = loadCombinedDomainText(sectionId);
@@ -1569,6 +1769,15 @@ function getConditionValidationIssues(sectionId) {
       if (ipAnalysis.syntaxErrorCount > 0) {
         issues.push(`${_('Invalid IPs')}: ${ipAnalysis.syntaxErrorCount}`);
       }
+    }
+  }
+  const timeWindow = String(
+    uci.get(UCI_PACKAGE, sectionId, 'time_window') || '',
+  ).trim();
+  if (timeWindow) {
+    const twRes = validateAndNormalizeTimeWindow(timeWindow);
+    if (!twRes.ok) {
+      issues.push(`${_('Invalid schedule')}: ${twRes.error}`);
     }
   }
   return issues;
@@ -2587,8 +2796,13 @@ function createConditionsContent(section) {
   o.rmempty = true;
   o.depends('condition_type', 'atomic');
   o.placeholder = '09:00-18:00, Mon-Fri 22:00-07:00';
+  o.validate = function (_sectionId, value) {
+    const res = validateAndNormalizeTimeWindow(value);
+    return res.ok ? true : res.error;
+  };
   o.write = function (sectionId, value) {
-    const next = String(value || '').trim();
+    const res = validateAndNormalizeTimeWindow(value);
+    const next = res.ok ? res.value : String(value || '').trim();
     if (next) uci.set(UCI_PACKAGE, sectionId, 'time_window', next);
     else unsetIfPresent(sectionId, 'time_window');
     syncConditionOptionToParentSection(sectionId, 'time_window', next || null);
@@ -2604,5 +2818,6 @@ export default baseclass.extend({
   createConditionsContent,
   analyzeDomainSuffixText,
   analyzeIpCidrText,
+  validateAndNormalizeTimeWindow,
   getConditionValidationIssues,
 });

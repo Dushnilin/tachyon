@@ -1645,6 +1645,18 @@ pub fn resolve_include_prerelease(channel: &str, current_version: &str) -> bool 
     }
 }
 
+/// In `auto` channel, include pre-releases if either the component itself
+/// or the orchestrator (`TACHYON_VERSION`) is running on a pre-release build.
+pub fn resolve_component_include_prerelease(
+    channel: &str,
+    current_version: &str,
+    tachyon_version: &str,
+) -> bool {
+    resolve_include_prerelease(channel, current_version)
+        || (normalize_update_channel(channel) == "auto"
+            && split_version_parts(tachyon_version).1.is_some())
+}
+
 // The API pages raw releases; the picker pages eligible releases. Accumulate
 // complete picker pages across API boundaries, including after filtering.
 fn append_release_pages(
@@ -1813,7 +1825,8 @@ pub async fn list_releases(
     } else {
         current_component_version(core, canon).await
     };
-    let include_prerelease = resolve_include_prerelease(&channel, &cur_ver);
+    let include_prerelease =
+        resolve_component_include_prerelease(&channel, &cur_ver, store::TACHYON_VERSION);
     let channel_norm = normalize_update_channel(&channel);
     let repo = component_repo(canon);
     let repo_key = format!("{:x}", Sha256::digest(repo.as_bytes()));
@@ -2019,7 +2032,8 @@ async fn fetch_component_release_json(
     } else {
         current_component_version(core, canon).await
     };
-    let include_prerelease = resolve_include_prerelease(&channel, &cur_ver);
+    let include_prerelease =
+        resolve_component_include_prerelease(&channel, &cur_ver, store::TACHYON_VERSION);
     let wanted_tag = tag.map(str::trim).filter(|s| !s.is_empty());
 
     if let Some(clean) = wanted_tag {
@@ -4176,7 +4190,205 @@ fn sync_cached_subnet_copy(persist_dst: &Path, tmp_dst: &Path) {
     if let Ok(existing) = std::fs::read(persist_dst)
         && !existing.is_empty()
     {
+        if let Some(parent) = tmp_dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let _ = crypto_gen::write_file_if_changed(tmp_dst, &existing);
+    }
+}
+
+pub(crate) fn collect_remote_plain_list_urls(d: &crate::store::RouterStoreData) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    let mut push_url = |raw: &str| {
+        let clean = raw.trim();
+        if crate::config_gen::is_remote_ruleset_url(clean)
+            && crate::config_gen::infer_ruleset_format(clean) == Some("plain")
+            && !urls.iter().any(|existing| existing == clean)
+        {
+            urls.push(clean.to_string());
+        }
+    };
+    for c in &d.conditions {
+        if !c.enabled {
+            continue;
+        }
+        for r in c
+            .rule_set
+            .iter()
+            .chain(c.rule_set_with_subnets.iter())
+            .chain(c.remote_domain_lists.iter())
+            .chain(c.remote_subnet_lists.iter())
+            .chain(c.domain_ip_lists.iter())
+        {
+            push_url(r);
+        }
+    }
+    for s in &d.sections {
+        if !s.enabled {
+            continue;
+        }
+        for r in s
+            .rule_set_urls
+            .iter()
+            .chain(s.rule_set_with_subnets.iter())
+            .chain(s.domain_ip_lists.iter())
+        {
+            push_url(r);
+        }
+    }
+    urls
+}
+
+pub(crate) async fn sync_remote_plain_lists(
+    core: &CoreManager,
+    rulesets_dir: &Path,
+    github_mirror: &str,
+    proxy_opt: Option<&str>,
+    urls: &[String],
+    dead_hosts: &mut HashSet<String>,
+    validators: &mut ListValidatorMap,
+) -> SubnetSyncOutcome {
+    let mut outcome = SubnetSyncOutcome {
+        any_changed: false,
+        downloaded: 0,
+        not_modified: 0,
+        unchanged: 0,
+        cached: 0,
+        failed: 0,
+        last_error: None,
+    };
+    if urls.is_empty() {
+        return outcome;
+    }
+    let rulesets_dir_str = rulesets_dir.to_string_lossy();
+    let _ = std::fs::create_dir_all(rulesets_dir);
+    for url in urls {
+        let candidates = build_ruleset_fetch_candidates(url, github_mirror);
+        let persist_dst =
+            crate::config_gen::remote_plain_ruleset_cache_path(&rulesets_dir_str, url);
+        let tmp_dst = crate::config_gen::remote_plain_ruleset_tmp_path(url);
+        let use_tmp_dir = cfg!(target_os = "linux") && tmp_dst != persist_dst;
+        if let Some(parent) = persist_dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if use_tmp_dir && let Some(parent) = tmp_dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let existing_ok = std::fs::read_to_string(&persist_dst)
+            .is_ok_and(|text| crate::config_gen::plain_ruleset_text_has_entries(&text));
+        let fetched = fetch_list_conditionally(
+            core,
+            &candidates,
+            &persist_dst,
+            existing_ok,
+            proxy_opt,
+            dead_hosts,
+            validators,
+            "plain",
+            |bytes| {
+                std::str::from_utf8(bytes)
+                    .is_ok_and(crate::config_gen::plain_ruleset_text_has_entries)
+            },
+        )
+        .await;
+
+        match fetched {
+            Ok(ListFetchResult::Changed(bytes)) => {
+                if use_tmp_dir
+                    && matches!(
+                        crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
+                        Ok(true)
+                    )
+                {
+                    outcome.any_changed = true;
+                }
+                if bytes.len() <= 524_288 {
+                    if matches!(
+                        crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                        Ok(true)
+                    ) {
+                        outcome.any_changed = true;
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&persist_dst);
+                }
+                outcome.downloaded += 1;
+            }
+            Ok(ListFetchResult::NotModified) => {
+                if use_tmp_dir {
+                    sync_cached_subnet_copy(&persist_dst, &tmp_dst);
+                }
+                outcome.not_modified += 1;
+            }
+            Ok(ListFetchResult::Unchanged(bytes)) => {
+                if use_tmp_dir
+                    && matches!(
+                        crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
+                        Ok(true)
+                    )
+                {
+                    outcome.any_changed = true;
+                }
+                outcome.unchanged += 1;
+            }
+            Err(last_err) => {
+                outcome.failed += 1;
+                if outcome.last_error.is_none() {
+                    outcome.last_error = Some(last_err);
+                }
+                if persist_dst.exists() {
+                    if use_tmp_dir {
+                        sync_cached_subnet_copy(&persist_dst, &tmp_dst);
+                    }
+                    outcome.cached += 1;
+                }
+            }
+        }
+    }
+    outcome
+}
+
+pub(crate) async fn sync_missing_remote_plain_lists(
+    core: &CoreManager,
+    d: &crate::store::RouterStoreData,
+) -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    let rulesets_dir = crate::diagnostics::effective_rulesets_dir(&d.settings);
+    let rulesets_dir_str = rulesets_dir.to_string_lossy().into_owned();
+    let missing: Vec<String> = collect_remote_plain_list_urls(d)
+        .into_iter()
+        .filter(|u| {
+            crate::config_gen::find_remote_plain_cached_file(&rulesets_dir_str, u).is_none()
+        })
+        .collect();
+    if missing.is_empty() {
+        return false;
+    }
+    let proxy_opt = CoreManager::resolve_lists_download_proxy_url(&core.state, d);
+    let mut dead_hosts = HashSet::new();
+    let mut validators = read_list_validators();
+    let budget_secs = (6 * missing.len() as u64).clamp(6, 18);
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(budget_secs),
+        sync_remote_plain_lists(
+            core,
+            &rulesets_dir,
+            &d.settings.github_mirror,
+            proxy_opt.as_deref(),
+            &missing,
+            &mut dead_hosts,
+            &mut validators,
+        ),
+    )
+    .await;
+    match outcome {
+        Ok(res) => {
+            write_list_validators(&validators);
+            res.any_changed
+        }
+        Err(_) => false,
     }
 }
 
@@ -4199,15 +4411,17 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
             false
         }
     };
-    let (rulesets_dir, github_mirror, list_names, subnet_services, proxy_opt) = {
+    let (rulesets_dir, github_mirror, list_names, subnet_services, remote_plain_urls, proxy_opt) = {
         let d = core.state.data.read().await;
         let (names, subnets) = collect_community_sync_targets(&d);
+        let plain_urls = collect_remote_plain_list_urls(&d);
         let px = CoreManager::resolve_lists_download_proxy_url(&core.state, &d);
         (
             crate::diagnostics::effective_rulesets_dir(&d.settings),
             d.settings.github_mirror.clone(),
             names,
             subnets,
+            plain_urls,
             px,
         )
     };
@@ -4220,7 +4434,8 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
     let mut last_error: Option<String> = None;
     let mut dead_hosts: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut validators = read_list_validators();
-    let attempted_lists = (list_names.len() + subnet_services.len()) as u64;
+    let attempted_lists =
+        (list_names.len() + subnet_services.len() + remote_plain_urls.len()) as u64;
     if !list_names.is_empty() {
         let _ = std::fs::create_dir_all(&rulesets_dir);
         for clean in &list_names {
@@ -4284,17 +4499,29 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         &mut validators,
     )
     .await;
+    let plain_outcome = sync_remote_plain_lists(
+        core.as_ref(),
+        &rulesets_dir,
+        &github_mirror,
+        proxy_opt.as_deref(),
+        &remote_plain_urls,
+        &mut dead_hosts,
+        &mut validators,
+    )
+    .await;
     write_list_validators(&validators);
-    if sub_outcome.any_changed {
-        any_changed = true;
-    }
-    downloaded_fresh += sub_outcome.downloaded;
-    unchanged_count += sub_outcome.unchanged;
-    not_modified_count += sub_outcome.not_modified;
-    kept_cached += sub_outcome.cached;
-    failed_count += sub_outcome.failed;
-    if last_error.is_none() {
-        last_error = sub_outcome.last_error;
+    for outcome in [&sub_outcome, &plain_outcome] {
+        if outcome.any_changed {
+            any_changed = true;
+        }
+        downloaded_fresh += outcome.downloaded;
+        unchanged_count += outcome.unchanged;
+        not_modified_count += outcome.not_modified;
+        kept_cached += outcome.cached;
+        failed_count += outcome.failed;
+        if last_error.is_none() {
+            last_error = outcome.last_error.clone();
+        }
     }
     if any_changed && !core.is_manually_stopped() {
         let _ = core.apply_or_reload().await;
@@ -5070,6 +5297,22 @@ mod tests {
         assert!(!resolve_include_prerelease("stable", "2.0.0-rc.1"));
         assert!(resolve_include_prerelease("beta", "2.0.0"));
         assert!(resolve_include_prerelease("rc", "0.6.3"));
+        assert!(resolve_component_include_prerelease(
+            "auto",
+            "0.6.9",
+            "2.0.0-rc.7"
+        ));
+        assert!(!resolve_component_include_prerelease(
+            "auto", "0.6.9", "2.0.0"
+        ));
+        assert!(!resolve_component_include_prerelease(
+            "stable",
+            "0.6.9",
+            "2.0.0-rc.7"
+        ));
+        assert!(resolve_component_include_prerelease(
+            "beta", "0.6.9", "2.0.0"
+        ));
 
         let core_releases = vec![
             json!({ "tag_name": "v0.6.3", "prerelease": false, "draft": false }),
@@ -5801,6 +6044,47 @@ arch mipsel-3.4_kn 20
         assert!(lists.contains(&"ru_whitelist".to_string()));
         assert!(lists.contains(&"ru_domains".to_string()));
         assert!(lists.contains(&"telemetry_block".to_string()));
+    }
+
+    #[test]
+    fn test_collect_remote_plain_list_urls_scans_conditions_and_sections() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.conditions.push(crate::store::TrafficCondition {
+            id: "c_remote".to_string(),
+            enabled: true,
+            domain_ip_lists: vec![
+                "https://example.com/domains.txt".to_string(),
+                "https://example.com/already.srs".to_string(),
+                "/etc/tachyon/local.lst".to_string(),
+            ],
+            remote_subnet_lists: vec!["https://example.com/subnets.lst?v=1".to_string()],
+            ..Default::default()
+        });
+        store.conditions.push(crate::store::TrafficCondition {
+            id: "c_disabled".to_string(),
+            enabled: false,
+            domain_ip_lists: vec!["https://example.com/disabled.txt".to_string()],
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_remote".to_string(),
+            enabled: true,
+            rule_set_urls: vec![
+                "https://example.com/domains.txt".to_string(),
+                "https://example.com/section.lst".to_string(),
+            ],
+            ..Default::default()
+        });
+
+        let urls = collect_remote_plain_list_urls(&store);
+        assert_eq!(
+            urls,
+            vec![
+                "https://example.com/subnets.lst?v=1".to_string(),
+                "https://example.com/domains.txt".to_string(),
+                "https://example.com/section.lst".to_string(),
+            ]
+        );
     }
 
     #[test]

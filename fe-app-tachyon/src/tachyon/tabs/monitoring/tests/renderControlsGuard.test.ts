@@ -86,4 +86,86 @@ describe('monitoring renderControls guard', () => {
     expect(active.replaceChildren).toHaveBeenCalledTimes(2);
     expect(closed.replaceChildren).toHaveBeenCalledTimes(2);
   });
+
+  it('updates Router Conntrack badge count while core data source filter is active', async () => {
+    const { applyCoreAndConntrackSnapshot, renderControls } = await import(
+      '../initController'
+    );
+    const ctButton = buttons['monitoring-datasource-conntrack'];
+    const allButton = buttons['monitoring-datasource-all'];
+    const coreButton = buttons['monitoring-datasource-core'];
+    buttons['monitoring-tab-active'].onclick?.();
+    ctButton.replaceChildren.mockClear();
+    allButton.replaceChildren.mockClear();
+    coreButton.replaceChildren.mockClear();
+
+    applyCoreAndConntrackSnapshot(
+      {
+        connections: [
+          {
+            id: 'core-1',
+            dataSource: 'core',
+            chains: ['sec_youtube-out'],
+            metadata: {
+              network: 'tcp',
+              sourceIP: '192.168.1.10',
+              destinationIP: '142.250.74.46',
+              destinationPort: '443',
+              host: 'youtube.com',
+              type: 'tproxy',
+            },
+          },
+        ],
+      },
+      [
+        {
+          id: 'ct:udp:192.168.1.10:5000:8.8.8.8:53',
+          dataSource: 'conntrack',
+          chains: ['direct-out'],
+          metadata: {
+            network: 'udp',
+            sourceIP: '192.168.1.10',
+            destinationIP: '8.8.8.8',
+            destinationPort: '53',
+            type: 'conntrack',
+          },
+        },
+        {
+          id: 'ct:tcp:192.168.1.10:5001:1.1.1.1:443',
+          dataSource: 'conntrack',
+          chains: ['direct-out'],
+          metadata: {
+            network: 'tcp',
+            sourceIP: '192.168.1.10',
+            destinationIP: '1.1.1.1',
+            destinationPort: '443',
+            type: 'conntrack',
+          },
+        },
+      ],
+    );
+    renderControls();
+
+    const lastCtArgs =
+      ctButton.replaceChildren.mock.calls[
+        ctButton.replaceChildren.mock.calls.length - 1
+      ];
+    const lastCoreArgs =
+      coreButton.replaceChildren.mock.calls[
+        coreButton.replaceChildren.mock.calls.length - 1
+      ];
+    const lastAllArgs =
+      allButton.replaceChildren.mock.calls[
+        allButton.replaceChildren.mock.calls.length - 1
+      ];
+    expect(lastCtArgs?.some((n: any) => String(n?.children) === '2')).toBe(
+      true,
+    );
+    expect(lastCoreArgs?.some((n: any) => String(n?.children) === '1')).toBe(
+      true,
+    );
+    expect(lastAllArgs?.some((n: any) => String(n?.children) === '3')).toBe(
+      true,
+    );
+  });
 });

@@ -1503,15 +1503,28 @@ async function handleGenerateBugReport() {
       return filtered.join('\n');
     };
 
+    let coreLogsRaw = coreLogsResult.code === 0 ? coreLogsResult.stdout : '';
+    if (!coreLogsRaw.trim()) {
+      for (const fallbackLogPath of [
+        '/tmp/tachyon-core/tachyon-core.log',
+        '/tmp/tachyon-core.log',
+      ]) {
+        const fileLog = await fs.read(fallbackLogPath).catch(() => '');
+        if (fileLog && fileLog.trim()) {
+          coreLogsRaw = fileLog.slice(-32768);
+          break;
+        }
+      }
+    }
+
     const maskedTachyonLogs =
       logsResult.code === 0
         ? maskLogText(maskGlobalCheckText(filterUdpErrors(logsResult.stdout)))
         : 'Failed to fetch tachyon logs';
-    const maskedCoreLogs =
-      coreLogsResult.code === 0
-        ? maskLogText(
-            maskGlobalCheckText(filterUdpErrors(coreLogsResult.stdout)),
-          )
+    const maskedCoreLogs = coreLogsRaw.trim()
+      ? maskLogText(maskGlobalCheckText(filterUdpErrors(coreLogsRaw)))
+      : coreLogsResult.code === 0
+        ? ''
         : 'Failed to fetch tachyon-core logs';
 
     const maskedReport = [

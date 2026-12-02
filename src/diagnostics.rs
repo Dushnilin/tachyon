@@ -883,6 +883,43 @@ fn assemble_doctor_report(
     )
 }
 
+fn keenetic_hardware_ppe_suspected() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        for p in [
+            "/proc/hwnat",
+            "/proc/ppe",
+            "/sys/kernel/debug/hnat/hnat_version",
+            "/sys/kernel/debug/hnat/all_entry",
+        ] {
+            if let Ok(raw) = std::fs::read_to_string(p) {
+                let lc = raw.to_ascii_lowercase();
+                if lc.contains("disable") || lc.contains("ppe=0") || lc.trim() == "0" {
+                    return Some(false);
+                }
+                if lc.contains("enable") || lc.contains("ppe=1") {
+                    return Some(true);
+                }
+            }
+        }
+        if let Ok(mods) = std::fs::read_to_string("/proc/modules") {
+            let has_ppe_mod = mods.lines().any(|line| {
+                let name = line.split_whitespace().next().unwrap_or("");
+                matches!(
+                    name,
+                    "hw_nat" | "mtk_hnat" | "ppe" | "fast_classifier" | "shortcut_fe"
+                )
+            });
+            return Some(has_ppe_mod);
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn assemble_doctor_report_with_platform(
@@ -2102,17 +2139,18 @@ fn assemble_doctor_report_with_platform(
                 ..Default::default()
             });
         }
-        let has_diag_issues = !live.nft_table_active
-            || !live.dns_healthy
-            || live.recent_flight_failures > 0
-            || live.anomalies_count > 0
-            || findings
-                .iter()
-                .any(|f| f.severity == "critical" || f.id.starts_with("outbound_"));
-        if pctx.platform.is_keenetic() && proxy_mode == "tproxy" && has_diag_issues {
+        let has_tproxy_hook_issues = !live.nft_table_active
+            || findings.iter().any(|f| {
+                f.severity == "critical" && (f.subsystem == "nftables" || f.subsystem == "routing")
+            });
+        if pctx.platform.is_keenetic()
+            && proxy_mode == "tproxy"
+            && has_tproxy_hook_issues
+            && keenetic_hardware_ppe_suspected() != Some(false)
+        {
             findings.push(DoctorFinding {
                 id: "keenetic_tproxy_ppe_hint".to_string(),
-                severity: "warning".to_string(),
+                severity: "info".to_string(),
                 subsystem: "nftables".to_string(),
                 title: if en {
                     "Keenetic TProxy: verify Hardware NAT acceleration (PPE)"
@@ -2121,16 +2159,9 @@ fn assemble_doctor_report_with_platform(
                 }
                 .to_string(),
                 detail: if en {
-                    "Hardware NAT offloading (PPE) on Keenetic can bypass iptables TPROXY hooks for forwarded flows. Disable hardware PPE acceleration in router settings or switch proxy mode to TUN."
+                    "Hardware NAT offloading (PPE) on Keenetic can bypass iptables TPROXY hooks for forwarded flows. If PPE is already disabled (`no ppe`), ignore this notice; otherwise disable hardware PPE acceleration in router settings or switch proxy mode to TUN."
                 } else {
-                    "Аппаратное ускорение NAT (PPE) на роутерах Keenetic может пропускать транзитные потоки мимо правил iptables TPROXY. Проверьте отключение аппаратного PPE в настройках роутера или переключите режим на TUN."
-                }
-                .to_string(),
-                quick_fix_id: "reconcile_firewall".to_string(),
-                quick_fix_label: if en {
-                    "Reconcile firewall"
-                } else {
-                    "Восстановить правила фаервола"
+                    "Аппаратное ускорение NAT (PPE) на роутерах Keenetic может пропускать транзитные потоки мимо правил iptables TPROXY. Если PPE уже отключено (`no ppe`), просто проигнорируйте эту подсказку; иначе отключите аппаратное PPE в настройках роутера или переключите режим на TUN."
                 }
                 .to_string(),
                 ..Default::default()
@@ -6679,6 +6710,15 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
         "selector"
     };
 
+    let runtime_outbound_tag = if tr.matched_section_id.trim().is_empty() {
+        String::new()
+    } else {
+        crate::config_gen::resolve_section_outbound_tags(d)
+            .get(&tr.matched_section_id)
+            .cloned()
+            .unwrap_or_default()
+    };
+
     json!({
         "success": true,
         "verdict": verdict,
@@ -6710,6 +6750,7 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
         "outbound_label": tr.selected_outbound,
         "resolved_outbound": tr.resolved_outbound,
         "selected_outbound": tr.selected_outbound,
+        "runtime_outbound_tag": runtime_outbound_tag,
         "dns_strategy": tr.dns_strategy,
         "runtime_dns_strategy": runtime_dns_strategy,
         "ipv6_effective_state": ipv6_state.as_str(),
@@ -11463,6 +11504,31 @@ IP address       HW type     Flags       HW address            Mask     Device
                 report_ok.findings
             );
         }
+
+        let mut live_with_noise = live_ok.clone();
+        live_with_noise.recent_flight_failures = 7;
+        live_with_noise.anomalies_count = 4;
+        let report_noise = assemble_doctor_report_with_platform(
+            &state,
+            &store,
+            &live_with_noise,
+            None,
+            None,
+            None,
+            None,
+            None,
+            true,
+            "",
+            false,
+            &pctx_healthy,
+        );
+        assert!(
+            !report_noise
+                .findings
+                .iter()
+                .any(|f| f.id == "keenetic_tproxy_ppe_hint"),
+            "keenetic_tproxy_ppe_hint must not trigger solely on flight failures/anomalies when TProxy hooks are active"
+        );
 
         // Now simulate broken Entware environment: FAT32 USB, /opt/tmp runtime, missing ipset, inactive iptables chains
         let live_bad = crate::store::LiveTelemetry {

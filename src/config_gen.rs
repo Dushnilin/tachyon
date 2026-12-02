@@ -22925,7 +22925,7 @@ fn custom_ruleset_tag(prefix: &str, reference: &str) -> String {
     format!("custom-{prefix}-{stem}-{hash12}")
 }
 
-fn infer_ruleset_format(reference: &str) -> Option<&'static str> {
+pub fn infer_ruleset_format(reference: &str) -> Option<&'static str> {
     let before_q = reference
         .split(['?', '#'])
         .next()
@@ -22949,6 +22949,71 @@ fn compile_plain_local_ruleset(
     enable_ipv6: bool,
 ) -> Option<String> {
     let raw = std::fs::read_to_string(src_path).ok()?;
+    compile_plain_ruleset_text(&raw, tag, rulesets_dir, enable_ipv6)
+}
+
+fn ruleset_json_out_dir(rulesets_dir: &str) -> &str {
+    if !rulesets_dir.trim().is_empty() && !rulesets_dir.trim().starts_with("/etc/") {
+        rulesets_dir.trim()
+    } else {
+        "/tmp/tachyon-core/rulesets"
+    }
+}
+
+pub fn remote_plain_ruleset_cache_path(rulesets_dir: &str, url: &str) -> std::path::PathBuf {
+    let tag = custom_ruleset_tag("remote", url);
+    std::path::Path::new(ruleset_json_out_dir(rulesets_dir)).join(format!("{tag}.lst"))
+}
+
+pub fn remote_plain_ruleset_tmp_path(url: &str) -> std::path::PathBuf {
+    let tag = custom_ruleset_tag("remote", url);
+    std::path::Path::new("/tmp/tachyon-core/rulesets").join(format!("{tag}.lst"))
+}
+
+pub fn find_remote_plain_cached_file(rulesets_dir: &str, url: &str) -> Option<std::path::PathBuf> {
+    let tmp = remote_plain_ruleset_tmp_path(url);
+    if tmp.is_file() {
+        return Some(tmp);
+    }
+    let persist = remote_plain_ruleset_cache_path(rulesets_dir, url);
+    if persist.is_file() {
+        return Some(persist);
+    }
+    if !rulesets_dir.trim().is_empty() {
+        let alt = std::path::Path::new(rulesets_dir.trim())
+            .join(format!("{}.lst", custom_ruleset_tag("remote", url)));
+        if alt.is_file() {
+            return Some(alt);
+        }
+    }
+    let tag = custom_ruleset_tag("remote", url);
+    if let Some(existing) = find_local_initial_ruleset_path(rulesets_dir, &tag, url) {
+        let p = std::path::PathBuf::from(existing);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn write_empty_source_ruleset_placeholder(tag: &str, rulesets_dir: &str) -> Option<String> {
+    let json_path =
+        std::path::Path::new(ruleset_json_out_dir(rulesets_dir)).join(format!("{tag}.json"));
+    let doc = json!({
+        "version": 3,
+        "rules": []
+    });
+    let payload = serde_json::to_vec(&doc).ok()?;
+    crate::crypto_gen::write_file_if_changed(&json_path, &payload).ok()?;
+    Some(json_path.to_string_lossy().into_owned())
+}
+
+pub fn compile_plain_ruleset_text(
+    raw: &str,
+    tag: &str,
+    rulesets_dir: &str,
+    enable_ipv6: bool,
+) -> Option<String> {
     let mut ip_cidrs: Vec<String> = Vec::new();
     let mut exact_domains: Vec<String> = Vec::new();
     let mut suffix_domains: Vec<String> = Vec::new();
@@ -23016,11 +23081,7 @@ fn compile_plain_local_ruleset(
         vec![Value::Object(rule_map)]
     };
 
-    let out_dir = if !rulesets_dir.trim().is_empty() && !rulesets_dir.trim().starts_with("/etc/") {
-        rulesets_dir.trim()
-    } else {
-        "/tmp/tachyon-core/rulesets"
-    };
+    let out_dir = ruleset_json_out_dir(rulesets_dir);
     let json_path = std::path::Path::new(out_dir).join(format!("{tag}.json"));
     let doc = json!({
         "version": 3,
@@ -23029,6 +23090,17 @@ fn compile_plain_local_ruleset(
     let payload = serde_json::to_vec(&doc).ok()?;
     crate::crypto_gen::write_file_if_changed(&json_path, &payload).ok()?;
     Some(json_path.to_string_lossy().into_owned())
+}
+
+pub fn plain_ruleset_text_has_entries(raw: &str) -> bool {
+    raw.lines().any(|raw_line| {
+        let trimmed = raw_line.trim();
+        !trimmed.is_empty()
+            && !trimmed.starts_with('#')
+            && !trimmed.starts_with(';')
+            && !trimmed.starts_with("//")
+            && !trimmed.split('#').next().unwrap_or("").trim().is_empty()
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -23148,27 +23220,48 @@ fn register_ruleset_reference(
         }
         if !seen_rule_sets.contains_key(&tag) {
             seen_rule_sets.insert(tag.clone(), true);
-            let fmt = match infer_ruleset_format(clean) {
-                Some("source") => "source",
-                Some("adblock") => "adblock",
-                _ => "binary",
-            };
-            let initial_path = find_local_initial_ruleset_path(rulesets_dir, &tag, clean);
-            let remote_url = crate::updater::apply_github_mirror(github_mirror, clean);
-            let mut obj = json!({
-                "tag": tag,
-                "type": "remote",
-                "format": fmt,
-                "url": remote_url,
-                "http_client": DIRECT_DOWNLOAD_HTTP_CLIENT_TAG,
-                "update_interval": "6h"
-            });
-            if let Some(ip) = initial_path
-                && let Some(m) = obj.as_object_mut()
-            {
-                m.insert("initial_path".into(), json!(ip));
+            if infer_ruleset_format(clean) == Some("plain") {
+                let compiled_path = find_remote_plain_cached_file(rulesets_dir, clean)
+                    .and_then(|cached| {
+                        compile_plain_local_ruleset(
+                            &cached.to_string_lossy(),
+                            &tag,
+                            rulesets_dir,
+                            enable_ipv6,
+                        )
+                    })
+                    .or_else(|| write_empty_source_ruleset_placeholder(&tag, rulesets_dir));
+                if let Some(path) = compiled_path {
+                    rule_sets.push(json!({
+                        "tag": tag,
+                        "type": "local",
+                        "format": "source",
+                        "path": path
+                    }));
+                }
+            } else {
+                let fmt = match infer_ruleset_format(clean) {
+                    Some("source") => "source",
+                    Some("adblock") => "adblock",
+                    _ => "binary",
+                };
+                let initial_path = find_local_initial_ruleset_path(rulesets_dir, &tag, clean);
+                let remote_url = crate::updater::apply_github_mirror(github_mirror, clean);
+                let mut obj = json!({
+                    "tag": tag,
+                    "type": "remote",
+                    "format": fmt,
+                    "url": remote_url,
+                    "http_client": DIRECT_DOWNLOAD_HTTP_CLIENT_TAG,
+                    "update_interval": "6h"
+                });
+                if let Some(ip) = initial_path
+                    && let Some(m) = obj.as_object_mut()
+                {
+                    m.insert("initial_path".into(), json!(ip));
+                }
+                rule_sets.push(obj);
             }
-            rule_sets.push(obj);
         }
         return true;
     }
@@ -23215,6 +23308,186 @@ fn collect_atomic_condition_parts(
             tables: None,
         },
     )
+}
+
+fn is_valid_hhmm_token(s: &str) -> bool {
+    let Some((h_s, m_s)) = s.trim().split_once(':') else {
+        return false;
+    };
+    if h_s.is_empty() || h_s.len() > 2 || m_s.len() != 2 {
+        return false;
+    }
+    let (Ok(h), Ok(m)) = (h_s.parse::<u16>(), m_s.parse::<u16>()) else {
+        return false;
+    };
+    (h == 24 && m == 0) || (h < 24 && m < 60)
+}
+
+fn is_valid_time_range_token(s: &str) -> bool {
+    let Some((start_s, end_s)) = s.trim().split_once('-') else {
+        return false;
+    };
+    is_valid_hhmm_token(start_s) && is_valid_hhmm_token(end_s)
+}
+
+fn is_valid_single_day_token(s: &str) -> bool {
+    matches!(
+        s.trim().to_lowercase().as_str(),
+        "mon"
+            | "monday"
+            | "1"
+            | "пн"
+            | "tue"
+            | "tues"
+            | "tuesday"
+            | "2"
+            | "вт"
+            | "wed"
+            | "wednesday"
+            | "3"
+            | "ср"
+            | "thu"
+            | "thur"
+            | "thurs"
+            | "thursday"
+            | "4"
+            | "чт"
+            | "fri"
+            | "friday"
+            | "5"
+            | "пт"
+            | "sat"
+            | "saturday"
+            | "6"
+            | "сб"
+            | "sun"
+            | "sunday"
+            | "7"
+            | "0"
+            | "вс"
+    )
+}
+
+fn is_valid_days_spec_token(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    for part in trimmed.split(',') {
+        let p = part.trim().to_lowercase();
+        if p.is_empty() {
+            return false;
+        }
+        if matches!(
+            p.as_str(),
+            "*" | "all" | "daily" | "everyday" | "weekdays" | "workdays" | "weekends" | "weekend"
+        ) {
+            continue;
+        }
+        if let Some((a, b)) = p.split_once('-') {
+            if !is_valid_single_day_token(a) || !is_valid_single_day_token(b) {
+                return false;
+            }
+        } else if !is_valid_single_day_token(&p) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_valid_tz_spec_token(s: &str) -> bool {
+    let lower = s.trim().to_ascii_lowercase();
+    if matches!(lower.as_str(), "local" | "utc" | "gmt" | "z") {
+        return true;
+    }
+    let rest = lower.strip_prefix("utc").unwrap_or(&lower);
+    let Some(rest) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-')) else {
+        return false;
+    };
+    let (h, m) = if let Some((h_s, m_s)) = rest.split_once(':') {
+        if h_s.is_empty() || m_s.len() != 2 {
+            return false;
+        }
+        let (Ok(h), Ok(m)) = (h_s.parse::<u32>(), m_s.parse::<u32>()) else {
+            return false;
+        };
+        (h, m)
+    } else {
+        let Ok(h) = rest.parse::<u32>() else {
+            return false;
+        };
+        (h, 0)
+    };
+    h <= 14 && m < 60
+}
+
+/// Normalize whitespace/ordering in `time_window` and validate against the core grammar
+/// (`[days] HH:MM-HH:MM [tz]`).
+pub fn normalize_and_validate_time_window(raw: &str) -> Result<String, String> {
+    let replaced = raw.trim().replace(['–', '—'], "-");
+    if replaced.is_empty() {
+        return Err("time_window cannot be empty".to_string());
+    }
+    let raw_tokens: Vec<&str> = replaced.split_whitespace().collect();
+    let mut joined_tokens: Vec<String> = Vec::with_capacity(raw_tokens.len());
+    for tok in raw_tokens {
+        if tok == "-" || tok == "," {
+            if let Some(prev) = joined_tokens.last_mut() {
+                prev.push_str(tok);
+            } else {
+                return Err(format!(
+                    "некорректный формат расписания '{raw}' (ожидается '[days] HH:MM-HH:MM [tz]')"
+                ));
+            }
+            continue;
+        }
+        if let Some(prev) = joined_tokens.last_mut()
+            && (prev.ends_with('-')
+                || prev.ends_with(',')
+                || tok.starts_with(',')
+                || (tok.starts_with('-')
+                    && !prev.contains(':')
+                    && !is_valid_time_range_token(prev)))
+        {
+            prev.push_str(tok);
+            continue;
+        }
+        joined_tokens.push(tok.to_string());
+    }
+
+    let mut days_tok: Option<String> = None;
+    let mut range_tok: Option<String> = None;
+    let mut tz_tok: Option<String> = None;
+
+    for tok in joined_tokens {
+        if range_tok.is_none() && is_valid_time_range_token(&tok) {
+            range_tok = Some(tok);
+        } else if days_tok.is_none() && is_valid_days_spec_token(&tok) {
+            days_tok = Some(tok);
+        } else if tz_tok.is_none() && is_valid_tz_spec_token(&tok) {
+            tz_tok = Some(tok);
+        } else {
+            return Err(format!(
+                "некорректный токен расписания '{tok}' в '{raw}' (ожидается '[days] HH:MM-HH:MM [tz]')"
+            ));
+        }
+    }
+
+    let Some(range) = range_tok else {
+        return Err(format!(
+            "в расписании '{raw}' не найден диапазон времени HH:MM-HH:MM"
+        ));
+    };
+
+    let mut parts = Vec::with_capacity(3);
+    if let Some(d) = days_tok {
+        parts.push(d);
+    }
+    parts.push(range);
+    if let Some(tz) = tz_tok {
+        parts.push(tz);
+    }
+    Ok(parts.join(" "))
 }
 
 fn collect_atomic_condition_parts_with_tables(
@@ -23302,7 +23575,17 @@ fn collect_atomic_condition_parts_with_tables(
         scope.insert("dscp".into(), json!(cond.dscp));
     }
     if !cond.time_window.trim().is_empty() {
-        scope.insert("time_window".into(), json!(cond.time_window.trim()));
+        match normalize_and_validate_time_window(&cond.time_window) {
+            Ok(norm_tw) => {
+                scope.insert("time_window".into(), json!(norm_tw));
+            }
+            Err(err) => {
+                eprintln!(
+                    "[tachyon] condition '{}' has invalid time_window '{}': {err} (ignoring schedule)",
+                    cond.id, cond.time_window
+                );
+            }
+        }
     }
 
     let mut rs_tags = Vec::new();
@@ -36880,5 +37163,140 @@ proxies:
             .find(|s| s["tag"] == "dns-remote-1")
             .unwrap();
         assert_eq!(primary_srv["detour"], "adaptive-desync-default");
+    }
+
+    #[test]
+    fn test_time_window_normalization_and_section_preservation_issue_635() {
+        assert_eq!(
+            normalize_and_validate_time_window("00:00 - 23:59").unwrap(),
+            "00:00-23:59"
+        );
+        assert_eq!(
+            normalize_and_validate_time_window("Mon - Sun 00:00 - 23:59").unwrap(),
+            "Mon-Sun 00:00-23:59"
+        );
+        assert_eq!(
+            normalize_and_validate_time_window("00:00-23:59 Mon-Sun").unwrap(),
+            "Mon-Sun 00:00-23:59"
+        );
+        assert_eq!(
+            normalize_and_validate_time_window("Пн - Вс 09:00 – 18:00 UTC+3").unwrap(),
+            "Пн-Вс 09:00-18:00 UTC+3"
+        );
+        assert_eq!(
+            normalize_and_validate_time_window("00:00-23:59 -05:00").unwrap(),
+            "00:00-23:59 -05:00"
+        );
+        assert!(normalize_and_validate_time_window("invalid-schedule").is_err());
+
+        let mut store = RouterStoreData::default();
+        store.settings.ipv6_mode = "off".to_string();
+        store.outbound_sources = vec![OutboundSource {
+            id: "src_p".into(),
+            enabled: true,
+            source_type: "vless".into(),
+            proxy_links: vec![
+                "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?type=tcp#P".into(),
+            ],
+            ..Default::default()
+        }];
+        store.conditions = vec![TrafficCondition {
+            id: "cond_tw".into(),
+            enabled: true,
+            name: "Bad TW".into(),
+            domains: vec!["example.org".into()],
+            time_window: "bad-schedule-format".into(),
+            ..Default::default()
+        }];
+        store.sections = vec![RoutingSection {
+            id: "sec_tw".into(),
+            enabled: true,
+            label: "TW Sec".into(),
+            action: "proxy".into(),
+            outbound_source_refs: vec!["src_p".into()],
+            condition_refs: vec!["cond_tw".into()],
+            ..Default::default()
+        }];
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(
+            rules.iter().any(|r| {
+                r.get("domain_suffix")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| a.iter().any(|d| d == "example.org"))
+                    && r.get("time_window").is_none()
+            }),
+            "invalid time_window must be dropped safely without dropping section domain rules"
+        );
+    }
+
+    #[test]
+    fn test_remote_plain_txt_lst_urls_never_emit_binary_format_issue_634() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("tachyon_remote_plain_634_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let url_cached = "https://example.test/twitter.lst";
+        let url_uncached = "https://example.test/missing-domains.txt";
+
+        let cached_lst_path =
+            remote_plain_ruleset_cache_path(&tmp_dir.to_string_lossy(), url_cached);
+        std::fs::write(&cached_lst_path, "x.com\n104.244.42.0/24\n").unwrap();
+
+        let mut store = RouterStoreData::default();
+        store.settings.ipv6_mode = "off".to_string();
+        store.settings.rulesets_dir = tmp_dir.to_string_lossy().into_owned();
+        store.outbound_sources = vec![OutboundSource {
+            id: "src_p".into(),
+            enabled: true,
+            source_type: "vless".into(),
+            proxy_links: vec![
+                "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?type=tcp#P".into(),
+            ],
+            ..Default::default()
+        }];
+        store.conditions = vec![TrafficCondition {
+            id: "cond_lst".into(),
+            enabled: true,
+            name: "Remote Plain Lists".into(),
+            domain_ip_lists: vec![url_cached.into(), url_uncached.into()],
+            ..Default::default()
+        }];
+        store.sections = vec![RoutingSection {
+            id: "sec_lst".into(),
+            enabled: true,
+            label: "List Sec".into(),
+            action: "proxy".into(),
+            outbound_source_refs: vec!["src_p".into()],
+            condition_refs: vec!["cond_lst".into()],
+            ..Default::default()
+        }];
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let rule_sets = cfg["route"]["rule_set"].as_array().unwrap();
+        let tag_cached = custom_ruleset_tag("remote", url_cached);
+        let tag_uncached = custom_ruleset_tag("remote", url_uncached);
+
+        let rs_cached = rule_sets
+            .iter()
+            .find(|r| r["tag"] == tag_cached)
+            .expect("cached remote .lst rule_set");
+        assert_eq!(rs_cached["type"], "local");
+        assert_eq!(rs_cached["format"], "source");
+        let compiled_json = std::fs::read_to_string(rs_cached["path"].as_str().unwrap()).unwrap();
+        assert!(compiled_json.contains("104.244.42.0/24"));
+        assert!(compiled_json.contains("x.com"));
+
+        let rs_uncached = rule_sets
+            .iter()
+            .find(|r| r["tag"] == tag_uncached)
+            .expect("uncached remote .txt rule_set");
+        assert_eq!(rs_uncached["type"], "local");
+        assert_eq!(rs_uncached["format"], "source");
+        assert!(std::path::Path::new(rs_uncached["path"].as_str().unwrap()).is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
