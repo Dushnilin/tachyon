@@ -877,4 +877,110 @@ describe('TachyonShellMethods.componentAction', () => {
       },
     });
   });
+
+  it('confirms cross-version Tachyon self-update early when show_version settles on the new version even if status reports running', async () => {
+    let showVersionCalls = 0;
+
+    mocks.fsRead.mockImplementation((path: string) => {
+      if (path === '/var/run/tachyon/component-actions/job-cross.json') {
+        return Promise.resolve(
+          JSON.stringify({
+            success: true,
+            running: true,
+            component: 'tachyon',
+            action: 'install',
+            message: 'Updating...',
+            job_id: 'job-cross',
+          }),
+        );
+      }
+      return Promise.reject(new Error('ENOENT'));
+    });
+
+    mocks.executeShellCommand.mockImplementation(({ args }) => {
+      if (args[0] === 'component_action_status') {
+        return Promise.resolve({
+          stdout: JSON.stringify({
+            success: true,
+            running: true,
+            component: 'tachyon',
+            action: 'install',
+            message: 'Updating...',
+            job_id: 'job-cross',
+          }),
+          stderr: '',
+          code: 0,
+        });
+      }
+
+      if (args[0] === 'show_version') {
+        showVersionCalls++;
+        return Promise.resolve({
+          stdout: showVersionCalls === 1 ? '2.0.0-rc.6\n' : '2.0.0-rc.7\n',
+          stderr: '',
+          code: 0,
+        });
+      }
+
+      return Promise.resolve({
+        stdout: '',
+        stderr: 'Unexpected command',
+        code: 1,
+      });
+    });
+
+    const responsePromise = TachyonShellMethods.waitComponentActionJob(
+      'job-cross',
+      'tachyon',
+      'install',
+      '2.0.0-rc.7',
+    );
+
+    // Confirm without waiting for the 120s hard timeout.
+    await vi.advanceTimersByTimeAsync(10000);
+
+    await expect(responsePromise).resolves.toEqual({
+      success: true,
+      data: {
+        success: true,
+        component: 'tachyon',
+        action: 'install',
+        message: 'Tachyon has been installed',
+        current_version: '2.0.0-rc.7',
+        latest_version: '2.0.0-rc.7',
+        changed: true,
+        status: 'latest',
+      },
+    });
+    expect(mocks.fsRead).toHaveBeenCalledWith(
+      '/var/run/tachyon/component-actions/job-cross.json',
+    );
+  });
+
+  it('componentActionLog uses a short 8s RPC timeout so log polling recovers quickly across restarts', async () => {
+    mocks.executeShellCommand.mockResolvedValue({
+      stdout: JSON.stringify({
+        success: true,
+        log: 'tail line\n',
+        offset: 22,
+      }),
+      stderr: '',
+      code: 0,
+    });
+
+    const res = await TachyonShellMethods.componentActionLog('job-log', 12);
+    expect(mocks.executeShellCommand).toHaveBeenCalledWith({
+      command: '/usr/bin/tachyon',
+      args: ['component_action_log', 'job-log', '12'],
+      timeout: 8000,
+    });
+    expect(res).toEqual({
+      success: true,
+      data: {
+        success: true,
+        log: 'tail line\n',
+        offset: 22,
+      },
+    });
+  });
 });

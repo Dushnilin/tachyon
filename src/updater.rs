@@ -1197,9 +1197,8 @@ fn write_job_status(job_id: &str, payload: &Value) {
     }
 }
 
-fn append_job_log(job_id: &str, phase: Option<&str>, line: &str) {
+fn append_job_log_line_only(job_id: &str, line: &str) {
     ensure_runtime_dirs();
-    let now = store::unix_now_secs();
     let p = job_log_path(job_id);
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
@@ -1209,6 +1208,11 @@ fn append_job_log(job_id: &str, phase: Option<&str>, line: &str) {
         use std::io::Write;
         let _ = writeln!(file, "{line}");
     }
+}
+
+fn append_job_log(job_id: &str, phase: Option<&str>, line: &str) {
+    append_job_log_line_only(job_id, line);
+    let now = store::unix_now_secs();
     let sp = job_status_path(job_id);
     if let Ok(raw) = std::fs::read_to_string(&sp)
         && let Ok(mut obj) = serde_json::from_str::<Value>(&raw)
@@ -1401,6 +1405,57 @@ pub fn read_component_check_cache_for(
     read_component_check_cache_from_dir(&check_cache_dir(), tachyon_ver, tachyon_sha, core_ver)
 }
 
+fn reconcile_dead_self_update_status(
+    val: &mut Value,
+    running_tachyon_version: &str,
+    now: i64,
+) -> bool {
+    if val.get("running").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    if val.get("component").and_then(Value::as_str) != Some("tachyon") {
+        return false;
+    }
+    let is_self_install = val
+        .get("action")
+        .and_then(Value::as_str)
+        .is_some_and(|a| matches!(a, "install" | "reinstall" | "install_version"));
+    if !is_self_install {
+        return false;
+    }
+    let recorded_cur = val
+        .get("current_version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let running_ver = running_tachyon_version.trim();
+    if recorded_cur.is_empty()
+        || running_ver.is_empty()
+        || running_ver == "0.0.0"
+        || running_ver.eq_ignore_ascii_case("unknown")
+    {
+        return false;
+    }
+    if compare_versions(recorded_cur, running_ver) == std::cmp::Ordering::Equal {
+        return false;
+    }
+    let msg = format!("Tachyon обновлён до версии {running_ver}");
+    if let Some(map) = val.as_object_mut() {
+        map.insert("running".to_string(), json!(false));
+        map.insert("completed".to_string(), json!(true));
+        map.insert("success".to_string(), json!(true));
+        map.insert("exit_code".to_string(), json!(0));
+        map.insert("status".to_string(), json!("latest"));
+        map.insert("phase".to_string(), json!("completed"));
+        map.insert("changed".to_string(), json!(true));
+        map.insert("current_version".to_string(), json!(running_ver));
+        map.insert("latest_version".to_string(), json!(running_ver));
+        map.insert("message".to_string(), json!(msg));
+        map.insert("updated_at".to_string(), json!(now));
+    }
+    true
+}
+
 pub fn read_job_status(raw_job_id: &str) -> Value {
     let job_id = sanitize_job_id(raw_job_id);
     if job_id.is_empty() {
@@ -1455,7 +1510,11 @@ pub fn read_job_status(raw_job_id: &str) -> Value {
         let now = store::unix_now_secs();
         let pid_alive = owner_pid > 0 && Path::new(&format!("/proc/{owner_pid}")).exists();
         if (!pid_alive && owner_pid > 0) || (hb > 0 && now.saturating_sub(hb) > STALE_JOB_SECS) {
-            if let Some(map) = val.as_object_mut() {
+            if reconcile_dead_self_update_status(&mut val, store::TACHYON_VERSION, now) {
+                if let Some(msg) = val.get("message").and_then(Value::as_str) {
+                    append_job_log_line_only(&job_id, &format!("[OK] {msg}"));
+                }
+            } else if let Some(map) = val.as_object_mut() {
                 map.insert("running".to_string(), json!(false));
                 map.insert("completed".to_string(), json!(true));
                 map.insert("success".to_string(), json!(false));
@@ -3366,6 +3425,17 @@ async fn install_core_binary_release(
     ok
 }
 
+const APK_SYNC_ARGS: &[&str] = &[
+    "add",
+    "--allow-untrusted",
+    "--no-network",
+    "--repositories-file",
+    "/dev/null",
+    "--force-overwrite",
+    "--force-reinstall",
+    "--no-scripts",
+];
+
 async fn sync_apk_pkg_db(job_id: &str, archive_path: &Path, is_core: bool) {
     if !archive_path
         .file_name()
@@ -3376,21 +3446,12 @@ async fn sync_apk_pkg_db(job_id: &str, archive_path: &Path, is_core: bool) {
         return;
     }
     let mut cmd = Command::new("apk");
-    cmd.args([
-        "add",
-        "--allow-untrusted",
-        "--no-network",
-        "--repositories-file",
-        "/dev/null",
-        "--force-overwrite",
-        "--force-reinstall",
-        "--scripts=no",
-    ])
-    .arg(archive_path)
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
+    cmd.args(APK_SYNC_ARGS)
+        .arg(archive_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     match tokio::time::timeout(Duration::from_secs(30), cmd.output()).await {
         Ok(Ok(out)) if out.status.success() => {
             if is_core {
@@ -3410,7 +3471,7 @@ async fn sync_apk_pkg_db(job_id: &str, archive_path: &Path, is_core: bool) {
             append_job_log(
                 job_id,
                 Some("installing"),
-                "[OK] База пакетов apk синхронизирована (--scripts=no)",
+                "[OK] База пакетов apk синхронизирована (--no-scripts)",
             );
         }
         Ok(Ok(out)) => {
@@ -3445,7 +3506,7 @@ fn schedule_tachyon_service_restart() {
     }
     let init_str = init.to_string_lossy().into_owned();
     let detached = std::process::Command::new("setsid")
-        .args(["sh", "-c", "sleep 2; exec \"$1\" restart", "_", &init_str])
+        .args(["sh", "-c", "sleep 3; exec \"$1\" restart", "_", &init_str])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -3454,7 +3515,7 @@ fn schedule_tachyon_service_restart() {
         let _ = std::process::Command::new("sh")
             .args([
                 "-c",
-                "(sleep 2; exec \"$1\" restart) </dev/null >/dev/null 2>&1 &",
+                "(sleep 3; exec \"$1\" restart) </dev/null >/dev/null 2>&1 &",
                 "_",
                 &init_str,
             ])
@@ -3527,11 +3588,17 @@ async fn install_tachyon_release(
     );
     let p_layout = crate::platform::paths();
     let is_entware = crate::platform::is_entware();
-    let swap_res = if is_entware {
-        install_binary_durable(&extracted_bin, &self_bin_path)
-    } else {
-        atomic_swap_binary(&extracted_bin, &self_bin_path)
-    };
+    let extracted_swap = extracted_bin.clone();
+    let target_swap = self_bin_path.clone();
+    let swap_res = tokio::task::spawn_blocking(move || {
+        if is_entware {
+            install_binary_durable(&extracted_swap, &target_swap)
+        } else {
+            atomic_swap_binary(&extracted_swap, &target_swap)
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
     if let Err(e) = swap_res {
         let _ = std::fs::remove_dir_all(&stage_dir);
         return component_error_payload(
@@ -3544,9 +3611,17 @@ async fn install_tachyon_release(
     }
 
     let luci_updated = if is_entware {
-        sync_staged_entware_assets(&stage_dir, p_layout)
+        let stage_sync = stage_dir.clone();
+        tokio::task::spawn_blocking(move || sync_staged_entware_assets(&stage_sync, p_layout))
+            .await
+            .unwrap_or(0)
     } else {
-        let updated = sync_staged_luci_assets(&stage_dir, Path::new("/"));
+        let stage_sync = stage_dir.clone();
+        let updated = tokio::task::spawn_blocking(move || {
+            sync_staged_luci_assets(&stage_sync, Path::new("/"))
+        })
+        .await
+        .unwrap_or(0);
         sync_apk_pkg_db(job_id, &archive_path, false).await;
         updated
     };
@@ -3583,15 +3658,13 @@ async fn install_tachyon_release(
     let init_script = &p_layout.init_script;
     let restart_scheduled = init_script.exists();
     if restart_scheduled {
-        append_job_log(
+        append_job_log_line_only(
             job_id,
-            Some("restarting"),
             &format!(
                 "[INFO] Планирую перезапуск службы {}...",
                 init_script.display()
             ),
         );
-        schedule_tachyon_service_restart();
     }
 
     let mut ok = json!({
@@ -3602,6 +3675,7 @@ async fn install_tachyon_release(
         "job_id": job_id,
         "component": public_component_name(canon),
         "action": action,
+        "phase": "completed",
         "message": msg,
         "current_version": target_ver,
         "latest_version": target_ver,
@@ -3622,6 +3696,10 @@ async fn install_tachyon_release(
         &staged.remote_fingerprint,
     );
     write_component_check_cache(canon, &ok);
+    write_job_status(job_id, &ok);
+    if restart_scheduled {
+        schedule_tachyon_service_restart();
+    }
     ok
 }
 
@@ -6293,5 +6371,59 @@ arch mipsel-3.4_kn 20
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reconcile_dead_self_update_status_and_apk_no_scripts_flag() {
+        assert!(APK_SYNC_ARGS.contains(&"--no-scripts"));
+        assert!(!APK_SYNC_ARGS.contains(&"--scripts=no"));
+
+        let mut upgraded = json!({
+            "running": true,
+            "completed": false,
+            "success": true,
+            "component": "tachyon",
+            "action": "install",
+            "current_version": "2.0.0-rc.6",
+            "latest_version": "2.0.0-rc.7",
+        });
+        assert!(reconcile_dead_self_update_status(
+            &mut upgraded,
+            "2.0.0-rc.7",
+            1_700_000_100
+        ));
+        assert_eq!(upgraded["running"], false);
+        assert_eq!(upgraded["completed"], true);
+        assert_eq!(upgraded["success"], true);
+        assert_eq!(upgraded["exit_code"], 0);
+        assert_eq!(upgraded["current_version"], "2.0.0-rc.7");
+        assert_eq!(upgraded["changed"], true);
+
+        let mut same_ver = json!({
+            "running": true,
+            "completed": false,
+            "success": true,
+            "component": "tachyon",
+            "action": "install",
+            "current_version": "2.0.0-rc.7",
+        });
+        assert!(!reconcile_dead_self_update_status(
+            &mut same_ver,
+            "2.0.0-rc.7",
+            1_700_000_100
+        ));
+        assert_eq!(same_ver["running"], true);
+
+        let mut other_comp = json!({
+            "running": true,
+            "component": "tachyon-core",
+            "action": "install",
+            "current_version": "0.6.9",
+        });
+        assert!(!reconcile_dead_self_update_status(
+            &mut other_comp,
+            "2.0.0-rc.7",
+            1_700_000_100
+        ));
     }
 }

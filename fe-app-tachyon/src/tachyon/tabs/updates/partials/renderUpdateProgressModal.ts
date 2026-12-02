@@ -276,7 +276,9 @@ export function showUpdateProgressModal(
   let logTrackingOffset = 0;
   let logFullText = '';
   let logPollTimer: ReturnType<typeof setTimeout> | null = null;
+  let finishRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let logPollStopped = true;
+  let modalClosed = false;
   let reloadProbeActive = false;
 
   function appendLogText(text: string) {
@@ -295,6 +297,7 @@ export function showUpdateProgressModal(
 
     const jobId = logTrackingJobId;
     const offset = logTrackingOffset;
+    let shouldFastRetry = false;
 
     try {
       const response = await TachyonShellMethods.componentActionLog(
@@ -307,12 +310,15 @@ export function showUpdateProgressModal(
       if (response.success && response.data) {
         logTrackingOffset = response.data.offset;
         appendLogText(response.data.log);
+      } else {
+        shouldFastRetry = true;
       }
     } catch (_error) {
       // A transient RPC failure must not stop the polling; the next tick retries.
+      shouldFastRetry = true;
     } finally {
       if (!logPollStopped && logTrackingJobId === jobId) {
-        logPollTimer = setTimeout(pollLog, 1500);
+        logPollTimer = setTimeout(pollLog, shouldFastRetry ? 1000 : 1500);
       }
     }
   }
@@ -322,6 +328,10 @@ export function showUpdateProgressModal(
     if (logPollTimer) {
       clearTimeout(logPollTimer);
       logPollTimer = null;
+    }
+    if (finishRetryTimer) {
+      clearTimeout(finishRetryTimer);
+      finishRetryTimer = null;
     }
     logTrackingJobId = null;
   }
@@ -333,24 +343,50 @@ export function showUpdateProgressModal(
     }
 
     const jobId = logTrackingJobId;
-    const offset = logTrackingOffset;
     logPollStopped = true;
     if (logPollTimer) {
       clearTimeout(logPollTimer);
       logPollTimer = null;
     }
+    if (finishRetryTimer) {
+      clearTimeout(finishRetryTimer);
+      finishRetryTimer = null;
+    }
 
-    void TachyonShellMethods.componentActionLog(jobId, offset)
-      .then((response) => {
+    const drain = async (attempt: number) => {
+      if (modalClosed || logTrackingJobId !== jobId) {
+        return;
+      }
+      try {
+        const response = await TachyonShellMethods.componentActionLog(
+          jobId,
+          logTrackingOffset,
+        );
+        if (modalClosed || logTrackingJobId !== jobId) {
+          return;
+        }
         if (response.success && response.data) {
           logTrackingOffset = response.data.offset;
           appendLogText(response.data.log);
+          logTrackingJobId = null;
+          return;
         }
-      })
-      .catch(() => {})
-      .finally(() => {
+      } catch {
+        // Retry briefly if the final read lands in a daemon restart window.
+      }
+      if (!modalClosed && logTrackingJobId === jobId && attempt < 2) {
+        finishRetryTimer = setTimeout(() => {
+          finishRetryTimer = null;
+          void drain(attempt + 1);
+        }, 1000);
+        return;
+      }
+      if (logTrackingJobId === jobId) {
         logTrackingJobId = null;
-      });
+      }
+    };
+
+    void drain(0);
   }
 
   function copyLog() {
@@ -627,6 +663,7 @@ export function showUpdateProgressModal(
     },
     getLogText: () => logFullText,
     close: () => {
+      modalClosed = true;
       cleanupTimers();
       stopLogTracking();
       // Stop any background probe that may still be running after modal close

@@ -578,7 +578,35 @@ async function completeComponentActionJob(
 
     if (isTransientRpcError(message)) {
       setActionLoading(key, false);
-      void refreshComponentActionState();
+      await refreshComponentActionState();
+      if (
+        modalController &&
+        getActiveProgressModalController() === modalController &&
+        !followedComponentJobs.has(jobId) &&
+        !handledComponentJobs.has(jobId)
+      ) {
+        const matchedState =
+          getCachedRuntimeUiState()?.actions?.component?.find(
+            (item) => item.job_id === jobId,
+          );
+        if (matchedState && !matchedState.running) {
+          await completeComponentActionJob(key, jobId, {
+            success: true,
+            data: matchedState,
+          });
+          return;
+        }
+        if (key === 'tachyonInstall' || key === 'tachyonReinstall') {
+          const statusRes = await TachyonShellMethods.componentActionStatus(
+            jobId,
+          ).catch(() => null);
+          if (statusRes?.success && !statusRes.data.running) {
+            await completeComponentActionJob(key, jobId, statusRes);
+            return;
+          }
+        }
+        modalController.completeError(message);
+      }
       return;
     }
 

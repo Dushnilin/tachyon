@@ -12,6 +12,7 @@ const SERVICE_ACTION_POLL_INTERVAL_MS = 1000;
 const LATENCY_TEST_TIMEOUT_MS = 60 * 1000;
 const LATENCY_TEST_POLL_INTERVAL_MS = 500;
 const COMPONENT_ACTION_RPC_TIMEOUT_MS = 45000;
+const COMPONENT_ACTION_LOG_RPC_TIMEOUT_MS = 8000;
 const COMPONENT_ACTION_POLL_INTERVAL_MS = 1000;
 const COMPONENT_ACTION_SELF_UPDATE_SETTLE_MS = 2000;
 const COMPONENT_ACTION_TRANSIENT_RPC_GRACE_MS = 30000;
@@ -955,7 +956,7 @@ export const TachyonShellMethods = {
         jobId,
         String(Math.max(0, Math.floor(offset))),
       ],
-      timeout: COMPONENT_ACTION_RPC_TIMEOUT_MS,
+      timeout: COMPONENT_ACTION_LOG_RPC_TIMEOUT_MS,
     });
     const parsedResponse =
       parseJsonObjectOutput<Tachyon.ComponentActionLogResult>(response.stdout);
@@ -1290,6 +1291,12 @@ export const TachyonShellMethods = {
 
       transientRpc.reset();
       if (parsedResponse.running) {
+        if (isSelfUpdate && isDifferentVersion) {
+          const version = await confirmedByVersion();
+          if (version && (await settleVersion(version))) {
+            return selfUpdateResult(version);
+          }
+        }
         continue;
       }
 

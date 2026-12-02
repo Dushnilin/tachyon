@@ -3214,6 +3214,7 @@ async fn handle_logout(
     if !token.is_empty() {
         state.sessions.write().await.remove(token);
         state.session_users.write().await.remove(token);
+        state.persist_sessions().await;
     }
     let body_bytes = serde_json::to_vec(&json!({"ok": true}))?;
     let head = format!(
@@ -3365,6 +3366,7 @@ async fn handle_update_credentials(
             users.insert(token.to_string(), eff_user.clone());
         }
     }
+    state.persist_sessions().await;
 
     send_json(
         stream,
@@ -3437,6 +3439,7 @@ async fn handle_login(
         users.retain(|k, _| sessions.contains_key(k));
         users.insert(token.clone(), user.to_string());
     }
+    state.persist_sessions().await;
 
     let body_bytes = serde_json::to_vec(&json!({"ok": true, "token": token}))?;
     let head = format!(

@@ -256,4 +256,58 @@ describe('renderUpdateProgressModal', () => {
     controller.close();
     vi.useRealTimers();
   });
+
+  it('retries final log drain after a transient RPC failure and appends remaining lines', async () => {
+    vi.useFakeTimers();
+    mockUi.showModal.mockReset();
+    mockUi.hideModal.mockReset();
+
+    const { TachyonShellMethods } = await import('../../../methods');
+    const { showUpdateProgressModal } = await import(
+      '../partials/renderUpdateProgressModal'
+    );
+
+    let callCount = 0;
+    const logSpy = vi
+      .spyOn(TachyonShellMethods, 'componentActionLog')
+      .mockImplementation(async (_jobId: string, offset: number = 0) => {
+        callCount++;
+        if (callCount === 1) {
+          return {
+            success: true,
+            data: { success: true, log: 'first\n', offset: 6 },
+          } as never;
+        }
+        if (callCount === 2) {
+          return {
+            success: false,
+            error: 'Connection refused',
+          } as never;
+        }
+        return {
+          success: true,
+          data: { success: true, log: 'final\n', offset: offset + 6 },
+        } as never;
+      });
+
+    const controller = showUpdateProgressModal({
+      component: 'tachyon',
+      action: 'install',
+      componentTitle: 'Tachyon',
+    });
+
+    controller.startLogTracking('job-retry');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getLogText()).toBe('first\n');
+
+    // Completion hits transient failure on first drain attempt, then succeeds on retry.
+    controller.completeSuccess('done');
+    await vi.advanceTimersByTimeAsync(1100);
+
+    expect(logSpy).toHaveBeenCalledTimes(3);
+    expect(controller.getLogText()).toBe('first\nfinal\n');
+
+    controller.close();
+    vi.useRealTimers();
+  });
 });

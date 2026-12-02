@@ -11046,6 +11046,86 @@ fn save_rejected_store_backup(path: &Path, corrupt_bytes: &[u8]) -> Option<PathB
     Some(rejected_path)
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PersistedWebSessionEntry {
+    exp: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    user: String,
+}
+
+fn web_sessions_path_in(dir: &Path) -> PathBuf {
+    dir.join("web-sessions.json")
+}
+
+pub(crate) fn load_web_sessions_in(
+    dir: &Path,
+    now: i64,
+) -> (HashMap<String, i64>, HashMap<String, String>) {
+    let mut sessions = HashMap::new();
+    let mut users = HashMap::new();
+    let Ok(raw) = std::fs::read_to_string(web_sessions_path_in(dir)) else {
+        return (sessions, users);
+    };
+    let Ok(parsed) = serde_json::from_str::<HashMap<String, PersistedWebSessionEntry>>(&raw) else {
+        return (sessions, users);
+    };
+    for (token, entry) in parsed {
+        if token.is_empty() || entry.exp <= now {
+            continue;
+        }
+        sessions.insert(token.clone(), entry.exp);
+        if !entry.user.is_empty() {
+            users.insert(token, entry.user);
+        }
+    }
+    (sessions, users)
+}
+
+pub(crate) fn persist_web_sessions_in(
+    dir: &Path,
+    sessions: &HashMap<String, i64>,
+    users: &HashMap<String, String>,
+    now: i64,
+) {
+    let path = web_sessions_path_in(dir);
+    let mut active: HashMap<&str, PersistedWebSessionEntry> = HashMap::new();
+    for (token, &exp) in sessions {
+        if token.is_empty() || exp <= now {
+            continue;
+        }
+        active.insert(
+            token.as_str(),
+            PersistedWebSessionEntry {
+                exp,
+                user: users.get(token).cloned().unwrap_or_default(),
+            },
+        );
+    }
+    if active.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return;
+    }
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(&active) else {
+        return;
+    };
+    let tmp_path = dir.join(format!("web-sessions.json.tmp.{}", std::process::id()));
+    if std::fs::write(&tmp_path, &bytes).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+    }
+    if std::fs::rename(&tmp_path, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+}
+
 pub struct AppState {
     pub path: PathBuf,
     pub lkg_path: PathBuf,
@@ -11085,6 +11165,19 @@ impl AppState {
 
     pub fn is_dirty(&self) -> bool {
         self.dirty.load(Ordering::Acquire)
+    }
+
+    pub async fn persist_sessions(&self) {
+        let (sessions, users) = {
+            // Canonical lock order (`sessions` -> `session_users`).
+            let s = self.sessions.read().await.clone();
+            let u = self.session_users.read().await.clone();
+            (s, u)
+        };
+        #[cfg(not(test))]
+        persist_web_sessions_in(&runtime_state_dir(), &sessions, &users, unix_now_secs());
+        #[cfg(test)]
+        let _ = (sessions, users);
     }
 
     pub fn refresh_disk_fingerprint(&self) {
@@ -11386,13 +11479,19 @@ impl AppState {
         }
         live.push_event("info", "store", "Configuration store initialized");
 
+        #[cfg(not(test))]
+        let (loaded_sessions, loaded_users) =
+            load_web_sessions_in(&runtime_state_dir(), unix_now_secs());
+        #[cfg(test)]
+        let (loaded_sessions, loaded_users) = (HashMap::new(), HashMap::new());
+
         Ok(Arc::new(Self {
             path,
             lkg_path,
             data: RwLock::new(data),
             live: RwLock::new(live),
-            sessions: RwLock::new(HashMap::new()),
-            session_users: RwLock::new(HashMap::new()),
+            sessions: RwLock::new(loaded_sessions),
+            session_users: RwLock::new(loaded_users),
             local_ipc_token: crypto_gen::generate_alnum(32),
             dirty: AtomicBool::new(false),
             last_telemetry_access_ts: PortableAtomicU64::new(0),
@@ -15340,5 +15439,35 @@ config section 'discord_tcp'
         let parsed: GlobalSettings =
             serde_json::from_value(obj).expect("deserialize GlobalSettings without backup key");
         assert!(!parsed.component_backup_enabled);
+    }
+
+    #[test]
+    fn test_web_sessions_tmpfs_persist_and_load_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("tachyon_web_sess_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let now = 1_700_000_000i64;
+        let mut sessions = HashMap::new();
+        sessions.insert("valid-tok".to_string(), now + 3600);
+        sessions.insert("expired-tok".to_string(), now - 10);
+        let mut users = HashMap::new();
+        users.insert("valid-tok".to_string(), "root".to_string());
+        users.insert("expired-tok".to_string(), "old".to_string());
+
+        persist_web_sessions_in(&dir, &sessions, &users, now);
+        assert!(web_sessions_path_in(&dir).is_file());
+
+        let (loaded_s, loaded_u) = load_web_sessions_in(&dir, now);
+        assert_eq!(loaded_s.get("valid-tok"), Some(&(now + 3600)));
+        assert_eq!(loaded_u.get("valid-tok").map(String::as_str), Some("root"));
+        assert!(!loaded_s.contains_key("expired-tok"));
+        assert!(!loaded_u.contains_key("expired-tok"));
+
+        // Clearing active sessions removes the file.
+        persist_web_sessions_in(&dir, &HashMap::new(), &HashMap::new(), now);
+        assert!(!web_sessions_path_in(&dir).exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

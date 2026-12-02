@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-02 10:23+0300\n"
-"PO-Revision-Date: 2026-12-02 10:23+0300\n"
+"POT-Creation-Date: 2026-12-02 10:56+0300\n"
+"PO-Revision-Date: 2026-12-02 10:56+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -361,7 +361,7 @@ msgstr ""
 msgid "AI synthesis failed"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1699
+#: src/tachyon/methods/shell/index.ts:1706
 msgid "AI synthesis timed out waiting for LLM response"
 msgstr ""
 
@@ -1375,7 +1375,7 @@ msgid "Anonymized support report copied to clipboard"
 msgstr ""
 
 #: src/tachyon/tabs/updates/initController.ts:214
-#: src/tachyon/tabs/updates/initController.ts:824
+#: src/tachyon/tabs/updates/initController.ts:852
 msgid "Another component action is already running"
 msgstr ""
 
@@ -2694,7 +2694,7 @@ msgid "Check all"
 msgstr ""
 
 #: src/tachyon/tabs/updates/initController.ts:392
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:410
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:446
 msgid "Check completed!"
 msgstr ""
 
@@ -2742,7 +2742,7 @@ msgstr ""
 msgid "Checking for updates..."
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:374
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:410
 msgid "Checking releases"
 msgstr ""
 
@@ -3220,9 +3220,9 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderSupportModal.ts:456
 #: src/tachyon/tabs/monitoring/initController.ts:1433
 #: src/tachyon/tabs/monitoring/initController.ts:1622
-#: src/tachyon/tabs/updates/initController.ts:1359
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:531
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:595
+#: src/tachyon/tabs/updates/initController.ts:1387
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:567
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:631
 #: src/tachyon/themes/themeControls.ts:546
 #: src/views/dns_speed_test.ts:140
 #: src/views/section.ts:20863
@@ -3361,11 +3361,11 @@ msgid "Compact Pipeline View"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:155
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:382
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:418
 msgid "Completed"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1222
+#: src/tachyon/methods/shell/index.ts:1223
 msgid "Component action timed out"
 msgstr ""
 
@@ -3477,7 +3477,7 @@ msgstr ""
 msgid "Configuration History & Rollback"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2065
+#: src/tachyon/methods/shell/index.ts:2072
 msgid "Configuration applied"
 msgstr ""
 
@@ -3763,7 +3763,7 @@ msgid "Copied!"
 msgstr ""
 
 #: src/partials/modal/renderModal.ts:294
-#: src/tachyon/tabs/updates/initController.ts:1341
+#: src/tachyon/tabs/updates/initController.ts:1369
 #: src/views/server.ts:3339
 #: src/views/server.ts:3408
 #: src/views/server.ts:7337
@@ -3804,7 +3804,7 @@ msgstr ""
 msgid "Copy a compact transfer code to move routes or the entire configuration to another router."
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1868
+#: src/tachyon/tabs/updates/initController.ts:1896
 msgid "Copy address"
 msgstr ""
 
@@ -3948,7 +3948,7 @@ msgstr ""
 msgid "Creates a top-priority direct bypass section with Russian DNS resolution (Yandex 77.88.8.8) so games and local services get minimal latency and connect to the nearest ISP CDN servers."
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:378
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:414
 msgid "Creating backup"
 msgstr ""
 
@@ -4140,7 +4140,7 @@ msgstr ""
 msgid "Custom strategy added!"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1443
+#: src/tachyon/tabs/updates/initController.ts:1471
 msgid "Custom tag (e.g. v1.2.3)"
 msgstr ""
 
@@ -5322,7 +5322,7 @@ msgstr ""
 msgid "Downloaded"
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:375
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:411
 msgid "Downloading"
 msgstr ""
 
@@ -6174,7 +6174,7 @@ msgstr ""
 msgid "Extra HTTP Headers"
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:376
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:412
 msgid "Extracting"
 msgstr ""
 
@@ -6293,7 +6293,7 @@ msgstr ""
 
 #: src/tachyon/configHistoryModal.ts:708
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:190
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:383
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:419
 msgid "Failed"
 msgstr ""
 
@@ -6301,7 +6301,7 @@ msgstr ""
 msgid "Failed queries count as 5000 ms in statistics. All times are measured from the router."
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2059
+#: src/tachyon/methods/shell/index.ts:2066
 msgid "Failed to apply DNS configuration"
 msgstr ""
 
@@ -6323,7 +6323,7 @@ msgstr ""
 msgid "Failed to apply section appearance"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1583
+#: src/tachyon/methods/shell/index.ts:1590
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3188
 msgid "Failed to apply strategy"
 msgstr ""
@@ -6332,7 +6332,7 @@ msgstr ""
 msgid "Failed to apply transfer code"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1912
+#: src/tachyon/methods/shell/index.ts:1919
 msgid "Failed to auto-apply strategy"
 msgstr ""
 
@@ -6355,7 +6355,7 @@ msgstr ""
 msgid "Failed to clear flight recorder"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1957
+#: src/tachyon/methods/shell/index.ts:1964
 msgid "Failed to clear fuzzer history"
 msgstr ""
 
@@ -6398,7 +6398,7 @@ msgstr ""
 msgid "Failed to delete snapshot"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1884
+#: src/tachyon/methods/shell/index.ts:1891
 msgid "Failed to detect DPI type"
 msgstr ""
 
@@ -6406,17 +6406,17 @@ msgstr ""
 msgid "Failed to detect actual exit country"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:222
-#: src/tachyon/methods/shell/index.ts:229
+#: src/tachyon/methods/shell/index.ts:223
+#: src/tachyon/methods/shell/index.ts:230
 #: src/tachyon/tabs/updates/initController.ts:576
 #: src/tachyon/tabs/updates/initController.ts:577
-#: src/tachyon/tabs/updates/initController.ts:659
-#: src/tachyon/tabs/updates/initController.ts:877
+#: src/tachyon/tabs/updates/initController.ts:687
+#: src/tachyon/tabs/updates/initController.ts:905
 msgid "Failed to execute"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2130
-#: src/tachyon/methods/shell/index.ts:2156
+#: src/tachyon/methods/shell/index.ts:2137
+#: src/tachyon/methods/shell/index.ts:2163
 msgid "Failed to execute IP and DNS leak check"
 msgstr ""
 
@@ -6428,11 +6428,11 @@ msgstr ""
 msgid "Failed to export snapshot"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2270
+#: src/tachyon/methods/shell/index.ts:2277
 msgid "Failed to export transfer ticket"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1007
+#: src/tachyon/methods/shell/index.ts:1008
 msgid "Failed to fetch releases"
 msgstr ""
 
@@ -6458,23 +6458,23 @@ msgstr ""
 msgid "Failed to generate transfer code"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2011
+#: src/tachyon/methods/shell/index.ts:2018
 msgid "Failed to get DNS benchmark status"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1934
+#: src/tachyon/methods/shell/index.ts:1941
 msgid "Failed to get fuzzer history"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1788
+#: src/tachyon/methods/shell/index.ts:1795
 msgid "Failed to get fuzzer patterns"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1526
+#: src/tachyon/methods/shell/index.ts:1533
 msgid "Failed to get fuzzer status"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1630
+#: src/tachyon/methods/shell/index.ts:1637
 msgid "Failed to get fuzzer strategies"
 msgstr ""
 
@@ -6486,11 +6486,11 @@ msgstr ""
 msgid "Failed to import theme file"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2292
+#: src/tachyon/methods/shell/index.ts:2299
 msgid "Failed to import transfer ticket"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1036
+#: src/tachyon/methods/shell/index.ts:1037
 msgid "Failed to install version"
 msgstr ""
 
@@ -6498,7 +6498,7 @@ msgstr ""
 msgid "Failed to load DNS statistics:"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2249
+#: src/tachyon/methods/shell/index.ts:2256
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1770
 msgid "Failed to load L3 scoreboard"
 msgstr ""
@@ -6511,8 +6511,8 @@ msgstr ""
 msgid "Failed to load history"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1389
-#: src/tachyon/tabs/updates/initController.ts:1395
+#: src/tachyon/tabs/updates/initController.ts:1417
+#: src/tachyon/tabs/updates/initController.ts:1423
 msgid "Failed to load release description."
 msgstr ""
 
@@ -6520,7 +6520,7 @@ msgstr ""
 msgid "Failed to load snapshots"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1086
+#: src/tachyon/tabs/updates/initController.ts:1114
 msgid "Failed to load versions"
 msgstr ""
 
@@ -6552,7 +6552,7 @@ msgstr ""
 msgid "Failed to query core API"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:969
+#: src/tachyon/methods/shell/index.ts:970
 msgid "Failed to read operation log"
 msgstr ""
 
@@ -6574,7 +6574,7 @@ msgstr ""
 msgid "Failed to reorder sections: UCI API unavailable"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1863
+#: src/tachyon/methods/shell/index.ts:1870
 msgid "Failed to reset fuzzer patterns"
 msgstr ""
 
@@ -6616,7 +6616,7 @@ msgstr ""
 msgid "Failed to save configuration:"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1821
+#: src/tachyon/methods/shell/index.ts:1828
 msgid "Failed to save fuzzer patterns"
 msgstr ""
 
@@ -6637,7 +6637,7 @@ msgid "Failed to save snapshot"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:5764
-#: src/tachyon/methods/shell/index.ts:1987
+#: src/tachyon/methods/shell/index.ts:1994
 msgid "Failed to start DNS benchmark"
 msgstr ""
 
@@ -6651,7 +6651,7 @@ msgstr ""
 msgid "Failed to start bot"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1505
+#: src/tachyon/methods/shell/index.ts:1512
 msgid "Failed to start fuzzer"
 msgstr ""
 
@@ -6664,7 +6664,7 @@ msgstr ""
 msgid "Failed to start watchdog"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2031
+#: src/tachyon/methods/shell/index.ts:2038
 msgid "Failed to stop DNS benchmark"
 msgstr ""
 
@@ -6673,7 +6673,7 @@ msgstr ""
 msgid "Failed to stop bot"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1541
+#: src/tachyon/methods/shell/index.ts:1548
 msgid "Failed to stop fuzzer"
 msgstr ""
 
@@ -6685,8 +6685,8 @@ msgstr ""
 msgid "Failed to switch proxy"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1694
-#: src/tachyon/methods/shell/index.ts:1757
+#: src/tachyon/methods/shell/index.ts:1701
+#: src/tachyon/methods/shell/index.ts:1764
 msgid "Failed to synthesize AI strategies"
 msgstr ""
 
@@ -7793,7 +7793,7 @@ msgstr ""
 msgid "Hide values"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1881
+#: src/tachyon/tabs/updates/initController.ts:1909
 msgid "Hide versions"
 msgstr ""
 
@@ -7824,7 +7824,7 @@ msgstr ""
 msgid "History"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1962
+#: src/tachyon/methods/shell/index.ts:1969
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1598
 msgid "History cleared"
 msgstr ""
@@ -7977,7 +7977,7 @@ msgstr ""
 msgid "IP addresses pinged through the primary WAN interface to verify internet connectivity (default: 77.88.8.8, 1.1.1.1, 8.8.8.8)."
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2138
+#: src/tachyon/methods/shell/index.ts:2145
 msgid "IP and DNS leak check timed out"
 msgstr ""
 
@@ -8546,22 +8546,22 @@ msgstr ""
 
 #: src/tachyon/languageSelector.ts:151
 #: src/tachyon/tabs/updates/cardDefinitions.ts:108
-#: src/tachyon/tabs/updates/initController.ts:1109
-#: src/tachyon/tabs/updates/initController.ts:1453
-#: src/tachyon/tabs/updates/initController.ts:1537
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:520
+#: src/tachyon/tabs/updates/initController.ts:1137
+#: src/tachyon/tabs/updates/initController.ts:1481
+#: src/tachyon/tabs/updates/initController.ts:1565
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:556
 msgid "Install"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1916
+#: src/tachyon/tabs/updates/initController.ts:1944
 msgid "Install another build:"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1730
+#: src/tachyon/tabs/updates/initController.ts:1758
 msgid "Installed build → Available build"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1738
+#: src/tachyon/tabs/updates/initController.ts:1766
 #: src/tachyon/tabs/updates/notifications.ts:48
 msgid "Installed version is newer than release"
 msgstr ""
@@ -8570,7 +8570,7 @@ msgstr ""
 msgid "Installing language pack and switching language..."
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:379
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:415
 msgid "Installing update"
 msgstr ""
 
@@ -9521,16 +9521,16 @@ msgstr ""
 msgid "Latency test URL"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:812
-#: src/tachyon/methods/shell/index.ts:833
+#: src/tachyon/methods/shell/index.ts:813
+#: src/tachyon/methods/shell/index.ts:834
 msgid "Latency test failed"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1310
+#: src/tachyon/tabs/updates/initController.ts:1338
 msgid "Latest release"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1736
+#: src/tachyon/tabs/updates/initController.ts:1764
 #: src/tachyon/tabs/updates/notifications.ts:51
 msgid "Latest version is installed"
 msgstr ""
@@ -9816,7 +9816,7 @@ msgstr ""
 msgid "Loading connections"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1333
+#: src/tachyon/tabs/updates/initController.ts:1361
 msgid "Loading release description..."
 msgstr ""
 
@@ -9833,14 +9833,14 @@ msgstr ""
 msgid "Loading stability metrics..."
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1485
+#: src/tachyon/tabs/updates/initController.ts:1513
 msgid "Loading versions..."
 msgstr ""
 
 #: src/tachyon/panelAuthCard.ts:314
 #: src/tachyon/tabs/updates/cardDefinitions.ts:114
-#: src/tachyon/tabs/updates/initController.ts:1681
-#: src/tachyon/tabs/updates/initController.ts:981
+#: src/tachyon/tabs/updates/initController.ts:1009
+#: src/tachyon/tabs/updates/initController.ts:1709
 #: src/tachyon/tabs/updates/notifications.ts:35
 msgid "Loading..."
 msgstr ""
@@ -10020,7 +10020,7 @@ msgstr ""
 msgid "MTU (optional)"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2232
+#: src/tachyon/methods/shell/index.ts:2239
 #: src/tachyon/tabs/diagnostic/partials/renderMtuScanModal.ts:74
 msgid "MTU scan failed"
 msgstr ""
@@ -10673,7 +10673,7 @@ msgstr ""
 msgid "New version %s is available for %s"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1573
+#: src/tachyon/tabs/updates/initController.ts:1601
 msgid "Next"
 msgstr ""
 
@@ -10897,7 +10897,7 @@ msgstr ""
 msgid "No matching items found"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1072
+#: src/tachyon/tabs/updates/initController.ts:1100
 msgid "No more versions found"
 msgstr ""
 
@@ -10917,7 +10917,7 @@ msgstr ""
 msgid "No public firewall port required"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1175
+#: src/tachyon/tabs/updates/initController.ts:1203
 msgid "No release description available."
 msgstr ""
 
@@ -10987,9 +10987,9 @@ msgstr ""
 msgid "No tiers selected — all section connections are used."
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1068
-#: src/tachyon/tabs/updates/initController.ts:1072
-#: src/tachyon/tabs/updates/initController.ts:1497
+#: src/tachyon/tabs/updates/initController.ts:1096
+#: src/tachyon/tabs/updates/initController.ts:1100
+#: src/tachyon/tabs/updates/initController.ts:1525
 msgid "No versions found"
 msgstr ""
 
@@ -11106,7 +11106,7 @@ msgstr ""
 #: src/tachyon/helpers/coreVersion.ts:28
 #: src/tachyon/helpers/coreVersion.ts:36
 #: src/tachyon/tabs/updates/cardDefinitions.ts:113
-#: src/tachyon/tabs/updates/initController.ts:1680
+#: src/tachyon/tabs/updates/initController.ts:1708
 #: src/tachyon/tabs/updates/notifications.ts:34
 msgid "Not installed"
 msgstr ""
@@ -11493,11 +11493,11 @@ msgstr ""
 msgid "OpenVPN configuration loaded successfully!"
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:413
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:449
 msgid "Operation completed successfully!"
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:590
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:626
 msgid "Operation failed"
 msgstr ""
 
@@ -11510,7 +11510,7 @@ msgstr ""
 msgid "Operation log"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:968
+#: src/tachyon/methods/shell/index.ts:969
 msgid "Operation log is not available"
 msgstr ""
 
@@ -11519,8 +11519,8 @@ msgid "Operation started. Waiting for log output..."
 msgstr ""
 
 #: src/helpers/withTimeout.ts:7
-#: src/tachyon/methods/shell/index.ts:782
-#: src/tachyon/methods/shell/index.ts:877
+#: src/tachyon/methods/shell/index.ts:783
+#: src/tachyon/methods/shell/index.ts:878
 msgid "Operation timed out"
 msgstr ""
 
@@ -11819,7 +11819,7 @@ msgstr ""
 msgid "Padding"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1570
+#: src/tachyon/tabs/updates/initController.ts:1598
 msgid "Page"
 msgstr ""
 
@@ -11987,11 +11987,11 @@ msgstr ""
 msgid "Patterns reset to defaults!"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1853
+#: src/tachyon/methods/shell/index.ts:1860
 msgid "Patterns reset to factory defaults"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1815
+#: src/tachyon/methods/shell/index.ts:1822
 msgid "Patterns saved successfully"
 msgstr ""
 
@@ -12422,7 +12422,7 @@ msgstr ""
 msgid "Preparing desync profiles and isolated tachyon-core sandbox..."
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:373
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:409
 msgid "Preparing operation"
 msgstr ""
 
@@ -12478,7 +12478,7 @@ msgstr ""
 msgid "Preview:"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1558
+#: src/tachyon/tabs/updates/initController.ts:1586
 msgid "Previous"
 msgstr ""
 
@@ -13152,7 +13152,7 @@ msgstr ""
 msgid "Rebuild firewall rules"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1724
+#: src/tachyon/tabs/updates/initController.ts:1752
 msgid "Rebuilt release"
 msgstr ""
 
@@ -13281,7 +13281,7 @@ msgstr ""
 msgid "Regular expression must not contain spaces or commas"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:937
+#: src/tachyon/tabs/updates/initController.ts:965
 msgid "Reinstall"
 msgstr ""
 
@@ -13332,13 +13332,13 @@ msgstr ""
 msgid "Release"
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:438
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:474
 msgid "Reload now"
 msgstr ""
 
 #: src/tachyon/appShell.ts:2443
 #: src/tachyon/appShell.ts:3755
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:491
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:527
 msgid "Reloading..."
 msgstr ""
 
@@ -13350,7 +13350,7 @@ msgstr ""
 msgid "Remote or local rule-set URLs or paths (domains only)."
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:412
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:448
 msgid "Removal completed successfully!"
 msgstr ""
 
@@ -13594,7 +13594,7 @@ msgstr ""
 msgid "Restart the core routing service"
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:380
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:416
 msgid "Restarting service"
 msgstr ""
 
@@ -13730,7 +13730,7 @@ msgstr ""
 msgid "Rollback to working (LKG)"
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:381
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:417
 msgid "Rolling back"
 msgstr ""
 
@@ -14638,7 +14638,7 @@ msgstr ""
 msgid "Select a preset text color or enter any HEX/CSS color (leave empty for automatic palette)"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1558
+#: src/tachyon/methods/shell/index.ts:1565
 msgid "Select a routing section or outbound source"
 msgstr ""
 
@@ -15190,8 +15190,8 @@ msgid "Service Presets"
 msgstr ""
 
 #: src/tachyon/appShell.ts:1408
-#: src/tachyon/methods/shell/index.ts:733
-#: src/tachyon/methods/shell/index.ts:754
+#: src/tachyon/methods/shell/index.ts:734
+#: src/tachyon/methods/shell/index.ts:755
 #: src/tachyon/tabs/diagnostic/initController.ts:821
 #: src/tachyon/tabs/diagnostic/initController.ts:830
 msgid "Service action failed"
@@ -15224,11 +15224,11 @@ msgstr ""
 msgid "Services & Access"
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:488
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:524
 msgid "Services are online and ready! Reloading page..."
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:507
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:543
 msgid "Services restarted. Click to reload page."
 msgstr ""
 
@@ -15682,11 +15682,11 @@ msgstr ""
 msgid "Speedtest (10–100 MB)"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2186
+#: src/tachyon/methods/shell/index.ts:2193
 msgid "Speedtest failed"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:2204
+#: src/tachyon/methods/shell/index.ts:2211
 msgid "Speedtest status failed"
 msgstr ""
 
@@ -16142,8 +16142,8 @@ msgstr ""
 msgid "Subscription settings saved. Use Save & Apply to activate them."
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1339
-#: src/tachyon/methods/shell/index.ts:1359
+#: src/tachyon/methods/shell/index.ts:1346
+#: src/tachyon/methods/shell/index.ts:1366
 msgid "Subscription update failed"
 msgstr ""
 
@@ -16780,7 +16780,7 @@ msgstr ""
 msgid "Tachyon Settings"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1159
+#: src/tachyon/methods/shell/index.ts:1160
 #: src/tachyon/tabs/updates/initController.ts:529
 msgid "Tachyon has been installed"
 msgstr ""
@@ -16809,7 +16809,7 @@ msgstr ""
 msgid "Tachyon stopped"
 msgstr ""
 
-#: src/tachyon/methods/shell/index.ts:1207
+#: src/tachyon/methods/shell/index.ts:1208
 msgid "Tachyon update did not complete within the timeout"
 msgstr ""
 
@@ -17539,7 +17539,7 @@ msgstr ""
 msgid "Transfer ticket imported"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:842
+#: src/tachyon/tabs/updates/initController.ts:870
 msgid "Transient connection error"
 msgstr ""
 
@@ -18082,11 +18082,11 @@ msgstr ""
 msgid "Update is available"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1712
+#: src/tachyon/tabs/updates/initController.ts:1740
 msgid "Update is available for current release"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1670
+#: src/tachyon/tabs/updates/initController.ts:1698
 msgid "Update is available:"
 msgstr ""
 
@@ -18604,15 +18604,15 @@ msgstr ""
 msgid "Verifying"
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:377
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:413
 msgid "Verifying checksum"
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:466
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:502
 msgid "Verifying router and service readiness..."
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1881
+#: src/tachyon/tabs/updates/initController.ts:1909
 msgid "Versions"
 msgstr ""
 
@@ -18817,7 +18817,7 @@ msgstr ""
 msgid "WG Port / Local Port"
 msgstr ""
 
-#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:433
+#: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:469
 msgid "Waiting for router services to restart..."
 msgstr ""
 
@@ -18887,12 +18887,12 @@ msgstr ""
 msgid "What Tachyon should do when this section matches"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1338
-#: src/tachyon/tabs/updates/initController.ts:1372
-#: src/tachyon/tabs/updates/initController.ts:1413
-#: src/tachyon/tabs/updates/initController.ts:1414
-#: src/tachyon/tabs/updates/initController.ts:1687
-#: src/tachyon/tabs/updates/initController.ts:1759
+#: src/tachyon/tabs/updates/initController.ts:1366
+#: src/tachyon/tabs/updates/initController.ts:1400
+#: src/tachyon/tabs/updates/initController.ts:1441
+#: src/tachyon/tabs/updates/initController.ts:1442
+#: src/tachyon/tabs/updates/initController.ts:1715
+#: src/tachyon/tabs/updates/initController.ts:1787
 msgid "What's new?"
 msgstr ""
 
@@ -19532,7 +19532,7 @@ msgstr ""
 msgid "pkts"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1523
+#: src/tachyon/tabs/updates/initController.ts:1551
 msgid "pre-release"
 msgstr ""
 
