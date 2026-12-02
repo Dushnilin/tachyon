@@ -1786,4 +1786,139 @@ describe('renderSections', () => {
     expect(emptySecBanner).not.toBeNull();
     expect(emptySecBanner.textContent).toContain('Broken custom ruleset');
   });
+
+  it('keeps distinct sourceId subscriptions separated even when sourceGroup collides on sub:1 and show_dashboard_metadata varies', () => {
+    const ps1Outbounds = Array.from({ length: 6 }, (_, i) => ({
+      code: `ps1-node-${i + 1}`,
+      displayName: `PS1 Node ${i + 1}`,
+      type: 'VLESS',
+      sourceGroup: 'sub:1',
+      sourceId: 'ps1',
+      sourceName: 'PS1',
+      selected: i === 0,
+    }));
+    const snOutbounds = Array.from({ length: 2 }, (_, i) => ({
+      code: `sn-node-${i + 1}`,
+      displayName: `SN Node ${i + 1}`,
+      type: 'VLESS',
+      // Simulated colliding local sub:1 marker
+      sourceGroup: 'sub:1',
+      sourceId: 'sn',
+      sourceName: 'sn',
+    }));
+
+    const ps1Meta = {
+      title: 'StealthSurf VPN',
+      sourceIndex: 1,
+      sourceSection: 'Main-subscription-1',
+      sourceId: 'ps1',
+      nodeCount: 6,
+    };
+    const snMeta = {
+      title: 'South Networks',
+      sourceIndex: 2,
+      sourceSection: 'Main-subscription-2',
+      sourceId: 'sn',
+      nodeCount: 2,
+    };
+
+    const cases = [
+      {
+        label: 'both_on',
+        meta: [ps1Meta, snMeta],
+        expectedTitles: ['StealthSurf VPN', 'South Networks'],
+      },
+      {
+        label: 'ps1_off_sn_on',
+        meta: [snMeta],
+        expectedTitles: ['PS1', 'South Networks'],
+      },
+      {
+        label: 'ps1_on_sn_off',
+        meta: [ps1Meta],
+        expectedTitles: ['StealthSurf VPN', 'sn'],
+      },
+      { label: 'both_off', meta: [], expectedTitles: ['PS1', 'sn'] },
+    ];
+
+    for (const tc of cases) {
+      const onUpdateSubscription = vi.fn();
+      const el = renderSections({
+        loading: false,
+        failed: false,
+        section: {
+          code: 'Main',
+          sectionName: 'Main',
+          displayName: 'Main',
+          withTagSelect: true,
+          subscriptionSourceCount: 2,
+          subscriptionMetadata: tc.meta,
+          outbounds: [...ps1Outbounds, ...snOutbounds],
+        } as any,
+        onTestLatency: vi.fn(),
+        onChooseOutbound: vi.fn(),
+        onCopyOutbound: vi.fn(),
+        onShowUrlTestInfo: vi.fn(),
+        onShowPriorityInfo: vi.fn(),
+        onUpdateSubscription,
+        latencyFetching: false,
+        subscriptionUpdating: false,
+      });
+
+      const subHeaders = Array.from(
+        el.querySelectorAll(
+          '.tachyon_dashboard-page__subscription-meta--collapsible',
+        ),
+      ) as HTMLElement[];
+      expect(subHeaders, tc.label).toHaveLength(2);
+      expect(subHeaders[0].textContent, tc.label).toContain(
+        tc.expectedTitles[0],
+      );
+      expect(subHeaders[1].textContent, tc.label).toContain(
+        tc.expectedTitles[1],
+      );
+
+      const refreshBtn2 = subHeaders[1].querySelector(
+        '.tachyon_dashboard-page__subscription-meta__action',
+      ) as HTMLButtonElement | null;
+      expect(refreshBtn2, tc.label).not.toBeNull();
+      refreshBtn2?.click();
+      expect(onUpdateSubscription).toHaveBeenCalledTimes(1);
+      expect(onUpdateSubscription).toHaveBeenCalledWith(
+        expect.objectContaining({ sectionName: 'Main' }),
+        2,
+        'sn',
+      );
+
+      const grid = el.querySelector(
+        '.tachyon_dashboard-page__outbound-grid',
+      ) as HTMLElement;
+      expect(grid, tc.label).not.toBeNull();
+      const children = Array.from(grid.children) as HTMLElement[];
+      const idx0 = children.indexOf(subHeaders[0]);
+      const idx1 = children.indexOf(subHeaders[1]);
+      expect(idx0, tc.label).toBeGreaterThanOrEqual(0);
+      expect(idx1, tc.label).toBeGreaterThan(idx0);
+      const group1Items = children
+        .slice(idx0 + 1, idx1)
+        .filter((n) =>
+          n.classList?.contains('tachyon_dashboard-page__outbound-grid__item'),
+        );
+      const group2Items = children
+        .slice(idx1 + 1)
+        .filter((n) =>
+          n.classList?.contains('tachyon_dashboard-page__outbound-grid__item'),
+        );
+      expect(group1Items, tc.label).toHaveLength(6);
+      expect(group2Items, tc.label).toHaveLength(2);
+      expect(
+        group1Items.every((n) => n.textContent?.includes('PS1 Node')),
+        tc.label,
+      ).toBe(true);
+      expect(
+        group2Items.every((n) => n.textContent?.includes('SN Node')),
+        tc.label,
+      ).toBe(true);
+    }
+  });
 });

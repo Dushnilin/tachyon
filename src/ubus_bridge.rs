@@ -5723,9 +5723,10 @@ fn build_outbound_metadata_and_links_with_prepared(
     let mut links = Map::new();
 
     let all_built = &prepared.all_built;
+    let include_all = section.is_empty() || section == "all" || section == "_sources";
     let mut sub_idx_by_sec: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
-    let allowed_tags = if !section.is_empty() && section != "all" && section != "_sources" {
+    let allowed_tags = if !include_all {
         store
             .sections
             .iter()
@@ -5746,9 +5747,13 @@ fn build_outbound_metadata_and_links_with_prepared(
             src.name.clone()
         };
         let source_group = if src.source_type == "subscription" {
-            let cnt = sub_idx_by_sec.entry(owner_sec).or_insert(0);
-            *cnt += 1;
-            format!("sub:{}", *cnt)
+            if include_all {
+                src.id.clone()
+            } else {
+                let cnt = sub_idx_by_sec.entry(owner_sec).or_insert(0);
+                *cnt += 1;
+                format!("sub:{}", *cnt)
+            }
         } else if src.source_type == "proxy_links" {
             "manual".to_string()
         } else {
@@ -5981,7 +5986,10 @@ fn read_pure_rust_outbound_metadata(store: &crate::store::RouterStoreData, secti
         let cache_dir = cache_dir_buf.as_path();
         let mut files = Vec::new();
         if section.is_empty() || section == "all" {
-            if let Ok(rd) = std::fs::read_dir(cache_dir) {
+            let sources_cache = cache_dir.join("_sources.json");
+            if sources_cache.is_file() {
+                files.push(sources_cache);
+            } else if let Ok(rd) = std::fs::read_dir(cache_dir) {
                 for entry in rd.flatten() {
                     let p = entry.path();
                     if p.extension().and_then(|e| e.to_str()) == Some("json") {
@@ -6039,6 +6047,18 @@ fn read_pure_rust_subscription_metadata_with_prepared(
         return json!([]);
     }
 
+    let owned_prepared = if prepared.is_none()
+        && store
+            .outbound_sources
+            .iter()
+            .any(|s| !s.merged_subscription_ids.is_empty())
+    {
+        Some(crate::config_gen::PreparedSources::build(store))
+    } else {
+        None
+    };
+    let effective_prepared = prepared.or(owned_prepared.as_ref());
+
     let mut items: Vec<Value> = Vec::new();
     let mut sub_idx_by_sec: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
@@ -6077,7 +6097,7 @@ fn read_pure_rust_subscription_metadata_with_prepared(
         }
         obj.insert("urls".into(), json!(src.subscription_urls));
         let owned_built;
-        let built = if let Some(prep) = prepared
+        let built = if let Some(prep) = effective_prepared
             && let Some(cached) = prep.all_built.get(&src.id)
         {
             cached.as_slice()
@@ -21280,5 +21300,279 @@ tls=TLSv1.3
             read_pure_rust_subscription_metadata(&store, "MainPrep"),
             read_pure_rust_subscription_metadata_with_prepared(&store, "MainPrep", Some(&prepared))
         );
+    }
+
+    fn make_synthetic_vless_node(tag: &str, ip_last: u8) -> crate::store::ParsedProxyNode {
+        let raw_uri = format!(
+            "vless://11111111-2222-4333-8444-{ip_last:012}@203.0.113.{ip_last}:443?encryption=none#{}",
+            tag.replace(' ', "%20")
+        );
+        crate::store::ParsedProxyNode {
+            tag: tag.to_string(),
+            protocol: "vless".to_string(),
+            server: format!("203.0.113.{ip_last}"),
+            server_port: 443,
+            country: tag.split_whitespace().next().unwrap_or("").to_string(),
+            raw_uri,
+            outbound_json: json!({
+                "type": "vless",
+                "tag": tag,
+                "server": format!("203.0.113.{ip_last}"),
+                "server_port": 443,
+                "uuid": format!("11111111-2222-4333-8444-{ip_last:012}")
+            }),
+        }
+    }
+
+    fn make_synthetic_multi_sub_store() -> crate::store::RouterStoreData {
+        let mut store = crate::store::RouterStoreData::default();
+        store.outbound_sources = vec![
+            crate::store::OutboundSource {
+                id: "ps1".to_string(),
+                enabled: true,
+                name: "PS1".to_string(),
+                source_type: "subscription".to_string(),
+                subscription_urls: vec!["https://example.invalid/ps1".to_string()],
+                sub_title: "StealthSurf VPN".to_string(),
+                show_dashboard_metadata: true,
+                cached_nodes: vec![
+                    make_synthetic_vless_node("DE Alpha", 11),
+                    make_synthetic_vless_node("NL Beta", 12),
+                    make_synthetic_vless_node("FI Gamma", 13),
+                    make_synthetic_vless_node("US Delta", 14),
+                    make_synthetic_vless_node("SG Epsilon", 15),
+                    make_synthetic_vless_node("JP Zeta", 16),
+                ],
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "sn".to_string(),
+                enabled: true,
+                name: "sn".to_string(),
+                source_type: "subscription".to_string(),
+                subscription_urls: vec!["https://example.invalid/sn".to_string()],
+                sub_title: "South Networks".to_string(),
+                show_dashboard_metadata: true,
+                cached_nodes: vec![
+                    make_synthetic_vless_node("SN Edge 1", 21),
+                    make_synthetic_vless_node("SN Edge 2", 22),
+                ],
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "agg".to_string(),
+                enabled: true,
+                name: "Aggregated".to_string(),
+                source_type: "subscription".to_string(),
+                subscription_urls: vec!["https://example.invalid/agg".to_string()],
+                sub_title: "Aggregated Pool".to_string(),
+                show_dashboard_metadata: true,
+                cached_nodes: vec![
+                    make_synthetic_vless_node("DE Alpha", 31),
+                    make_synthetic_vless_node("NL Beta", 32),
+                    make_synthetic_vless_node("FI Gamma", 33),
+                    make_synthetic_vless_node("FR Unique", 34),
+                ],
+                ..Default::default()
+            },
+        ];
+        store.sections = vec![
+            crate::store::RoutingSection {
+                id: "Main".to_string(),
+                enabled: true,
+                label: "Main".to_string(),
+                connection_type: "proxy".to_string(),
+                action: "proxy".to_string(),
+                outbound_source_refs: vec!["ps1".to_string(), "sn".to_string(), "agg".to_string()],
+                ..Default::default()
+            },
+            crate::store::RoutingSection {
+                id: "OnlySN".to_string(),
+                enabled: true,
+                label: "OnlySN".to_string(),
+                connection_type: "proxy".to_string(),
+                action: "proxy".to_string(),
+                outbound_source_refs: vec!["sn".to_string()],
+                ..Default::default()
+            },
+        ];
+        store
+    }
+
+    #[tokio::test]
+    async fn test_multi_subscription_grouping_with_shared_source_and_name_collisions() {
+        let _test_uci_guard = test_uci_snapshot_lock().lock().await;
+        let mut store = make_synthetic_multi_sub_store();
+
+        let prepared = crate::config_gen::PreparedSources::build(&store);
+        assert_eq!(
+            prepared.raw_source_tag_map.get("ps1").map(Vec::len),
+            Some(6)
+        );
+        assert_eq!(prepared.raw_source_tag_map.get("sn").map(Vec::len), Some(2));
+        assert_eq!(
+            prepared.raw_source_tag_map.get("agg").map(Vec::len),
+            Some(4)
+        );
+
+        let all_meta = read_pure_rust_outbound_metadata(&store, "all");
+        assert_eq!(all_meta["source_ids"]["DE Alpha"], json!("ps1"));
+        assert_eq!(all_meta["source_ids"]["SN Edge 1"], json!("sn"));
+        assert_eq!(all_meta["source_ids"]["SN Edge 2"], json!("sn"));
+        assert_eq!(all_meta["source_ids"]["DE Alpha-1"], json!("agg"));
+        assert_eq!(all_meta["source_ids"]["FR Unique"], json!("agg"));
+        assert_eq!(
+            all_meta["sources"]["DE Alpha"],
+            json!("ps1"),
+            "bulk metadata must preserve source_id instead of colliding sub:1"
+        );
+        assert_eq!(
+            all_meta["sources"]["SN Edge 1"],
+            json!("sn"),
+            "shared source sn must not be overwritten with sub:1 in bulk metadata"
+        );
+        assert_eq!(all_meta["sources"]["SN Edge 2"], json!("sn"));
+        assert_eq!(all_meta["sources"]["DE Alpha-1"], json!("agg"));
+
+        let main_meta = read_pure_rust_outbound_metadata(&store, "Main");
+        assert_eq!(main_meta["sources"]["DE Alpha"], json!("sub:1"));
+        assert_eq!(main_meta["sources"]["SN Edge 1"], json!("sub:2"));
+        assert_eq!(main_meta["sources"]["SN Edge 2"], json!("sub:2"));
+        assert_eq!(main_meta["sources"]["DE Alpha-1"], json!("sub:3"));
+        assert_eq!(main_meta["sources"]["FR Unique"], json!("sub:3"));
+
+        let only_sn_meta = read_pure_rust_outbound_metadata(&store, "OnlySN");
+        assert_eq!(only_sn_meta["sources"]["SN Edge 1"], json!("sub:1"));
+        assert_eq!(only_sn_meta["sources"]["SN Edge 2"], json!("sub:1"));
+
+        let main_sub_meta = read_pure_rust_subscription_metadata(&store, "Main");
+        let sub_arr = main_sub_meta.as_array().expect("sub meta array");
+        assert_eq!(sub_arr.len(), 3);
+        assert_eq!(sub_arr[0]["sourceId"], json!("ps1"));
+        assert_eq!(sub_arr[0]["sourceIndex"], json!(1));
+        assert_eq!(sub_arr[0]["nodeCount"], json!(6));
+        assert_eq!(sub_arr[1]["sourceId"], json!("sn"));
+        assert_eq!(sub_arr[1]["sourceIndex"], json!(2));
+        assert_eq!(sub_arr[1]["nodeCount"], json!(2));
+        assert_eq!(sub_arr[2]["sourceId"], json!("agg"));
+        assert_eq!(sub_arr[2]["sourceIndex"], json!(3));
+        assert_eq!(sub_arr[2]["nodeCount"], json!(4));
+
+        sync_section_cache(&store);
+        let sub_dir = virtual_sub_cache_dir();
+        let pool_ps1: Value = serde_json::from_str(
+            &std::fs::read_to_string(sub_dir.join("Pool_ps1-subscription-1.json")).unwrap(),
+        )
+        .unwrap();
+        let pool_sn: Value = serde_json::from_str(
+            &std::fs::read_to_string(sub_dir.join("Pool_sn-subscription-1.json")).unwrap(),
+        )
+        .unwrap();
+        let pool_agg: Value = serde_json::from_str(
+            &std::fs::read_to_string(sub_dir.join("Pool_agg-subscription-1.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pool_ps1["outbounds"].as_array().unwrap().len(), 6);
+        assert_eq!(pool_sn["outbounds"].as_array().unwrap().len(), 2);
+        assert_eq!(pool_agg["outbounds"].as_array().unwrap().len(), 4);
+        assert!(
+            pool_agg["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["tag"] == "DE Alpha-1")
+        );
+        assert_eq!(store.outbound_sources[2].cached_nodes[0].tag, "DE Alpha");
+
+        // Toggling show_dashboard_metadata must not alter config generation or balancer members.
+        let cfg_on = crate::config_gen::compile_core_config(&store).unwrap();
+        store.outbound_sources[0].show_dashboard_metadata = false;
+        let cfg_off = crate::config_gen::compile_core_config(&store).unwrap();
+        assert_eq!(cfg_on["outbounds"], cfg_off["outbounds"]);
+    }
+
+    #[tokio::test]
+    async fn test_subscription_metadata_cache_invalidation_on_reorder_rename_disable_and_update() {
+        let _test_uci_guard = test_uci_snapshot_lock().lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sub_meta_inval_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
+        {
+            let mut d = state.data.write().await;
+            *d = make_synthetic_multi_sub_store();
+            sync_section_cache(&d);
+        }
+        state.bump_generation();
+
+        let all_before = get_outbound_metadata_cached_json(&state, "all").await;
+        let all_before_val: Value = serde_json::from_str(all_before.trim()).unwrap();
+        assert_eq!(all_before_val["sources"]["SN Edge 1"], json!("sn"));
+
+        let main_before = get_outbound_metadata_cached_json(&state, "Main").await;
+        let main_before_val: Value = serde_json::from_str(main_before.trim()).unwrap();
+        assert_eq!(main_before_val["sources"]["DE Alpha"], json!("sub:1"));
+        assert_eq!(main_before_val["sources"]["SN Edge 1"], json!("sub:2"));
+
+        // Reorder sources in Main and rename ps1
+        {
+            let mut d = state.data.write().await;
+            d.sections[0].outbound_source_refs =
+                vec!["sn".to_string(), "ps1".to_string(), "agg".to_string()];
+            d.outbound_sources[0].name = "PS1 Renamed".to_string();
+            d.outbound_sources[0].sub_title = "StealthSurf Pro".to_string();
+            sync_section_cache(&d);
+        }
+        state.bump_generation();
+
+        let main_reordered = get_outbound_metadata_cached_json(&state, "Main").await;
+        let main_reordered_val: Value = serde_json::from_str(main_reordered.trim()).unwrap();
+        assert_eq!(main_reordered_val["sources"]["SN Edge 1"], json!("sub:1"));
+        assert_eq!(main_reordered_val["sources"]["DE Alpha"], json!("sub:2"));
+        assert_eq!(
+            main_reordered_val["source_names"]["DE Alpha"],
+            json!("PS1 Renamed")
+        );
+
+        let sub_reordered = get_subscription_metadata_cached_json(&state, "Main").await;
+        let sub_arr: Vec<Value> = serde_json::from_str(sub_reordered.trim()).unwrap();
+        assert_eq!(sub_arr[0]["sourceId"], json!("sn"));
+        assert_eq!(sub_arr[0]["sourceIndex"], json!(1));
+        assert_eq!(sub_arr[1]["sourceId"], json!("ps1"));
+        assert_eq!(sub_arr[1]["title"], json!("StealthSurf Pro"));
+
+        // Disable sn and add a 7th node to ps1
+        {
+            let mut d = state.data.write().await;
+            d.outbound_sources[1].enabled = false;
+            d.outbound_sources[0]
+                .cached_nodes
+                .push(make_synthetic_vless_node("UK Theta", 17));
+            sync_section_cache(&d);
+        }
+        state.bump_generation();
+
+        let main_updated = get_outbound_metadata_cached_json(&state, "Main").await;
+        let main_updated_val: Value = serde_json::from_str(main_updated.trim()).unwrap();
+        assert!(main_updated_val["names"].get("UK Theta").is_some());
+        assert!(main_updated_val["names"].get("SN Edge 1").is_none());
+
+        let sub_updated = get_subscription_metadata_cached_json(&state, "Main").await;
+        let sub_updated_arr: Vec<Value> = serde_json::from_str(sub_updated.trim()).unwrap();
+        let ps1_meta = sub_updated_arr
+            .iter()
+            .find(|m| m["sourceId"] == "ps1")
+            .expect("ps1 meta");
+        let sn_meta = sub_updated_arr
+            .iter()
+            .find(|m| m["sourceId"] == "sn")
+            .expect("sn meta");
+        assert_eq!(ps1_meta["nodeCount"], json!(7));
+        assert_eq!(sn_meta["nodeCount"], json!(2));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
