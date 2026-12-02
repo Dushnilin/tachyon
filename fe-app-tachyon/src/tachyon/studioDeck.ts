@@ -600,8 +600,11 @@ function resolveSectionTelemetry(sid: string): {
       if (!serviceTags.includes(tag)) serviceTags.push(tag);
     });
     const doms = [
+      ...asArray(cObj.user_domains),
       ...asArray(cObj.domain),
       ...asArray(cObj.domain_suffix),
+      ...asArray(cObj.domain_keyword),
+      ...asArray(cObj.user_subnets),
       ...asArray(cObj.ip_cidr),
     ];
     return {
@@ -5769,11 +5772,12 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
 
       const comm = asArray(raw.community_lists);
       const doms = [
+        ...asArray(raw.user_domains),
         ...asArray(raw.domain),
         ...asArray(raw.domain_suffix),
         ...asArray(raw.domain_keyword),
       ];
-      const ips = asArray(raw.ip_cidr);
+      const ips = [...asArray(raw.user_subnets), ...asArray(raw.ip_cidr)];
       const geos = asArray(raw.geoip_country);
       const ports = asArray(raw.ports);
       const inbounds = asArray(raw.source_inbounds);
@@ -5850,6 +5854,15 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
           ),
         );
       });
+      if (ips.length > 3) {
+        ruleChips.push(
+          E(
+            'span',
+            { class: 'tachyon-studio-chip tachyon-studio-chip--muted' },
+            `+${ips.length - 3} ${tr('подсетей', 'subnets')}`,
+          ),
+        );
+      }
       geos.forEach((g) => {
         ruleChips.push(
           E(

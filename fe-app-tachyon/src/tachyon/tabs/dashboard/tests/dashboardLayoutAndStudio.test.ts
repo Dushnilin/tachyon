@@ -1592,4 +1592,96 @@ xiaomi.com`,
       (globalThis as any).window = prevWindow;
     }
   });
+
+  it('renders user_domains and user_subnets chips on condition Studio Deck cards without empty placeholder (#637)', () => {
+    const prevUci = (globalThis as any).uci;
+    const condRecords: Record<string, Record<string, any>> = {
+      cond_user_domains: {
+        '.name': 'cond_user_domains',
+        '.type': 'condition',
+        name: 'User Domains Only',
+        enabled: '1',
+        condition_type: 'atomic',
+        user_domains: ['example.org', 'api.example.net'],
+      },
+      cond_user_subnets: {
+        '.name': 'cond_user_subnets',
+        '.type': 'condition',
+        name: 'User Subnets Only',
+        enabled: '1',
+        condition_type: 'atomic',
+        user_subnets: [
+          '10.10.0.0/16',
+          '172.16.1.0/24',
+          '192.168.50.0/24',
+          '100.64.0.0/10',
+        ],
+      },
+    };
+
+    (globalThis as any).uci = {
+      ...prevUci,
+      sections: (_pkg: string, type: string) =>
+        type === 'condition' ? Object.values(condRecords) : [],
+      get: (_pkg: string, sec: string, opt?: string) => {
+        const record = condRecords[sec];
+        if (!record) return undefined;
+        return opt ? record[opt] : record;
+      },
+    };
+
+    try {
+      const containerEl = createDummyElement('div');
+      const mockCondSectionRef = {
+        sectiontype: 'condition',
+        cfgsections: () => ['cond_user_domains', 'cond_user_subnets'],
+        renderMoreOptionsModal: vi.fn(),
+        remove: vi.fn(),
+      };
+
+      studioDeckMod.mountTachyonStudioDeck({
+        type: 'condition',
+        sectionRef: mockCondSectionRef,
+        containerEl,
+      });
+
+      const cards = containerEl.querySelectorAll(
+        '.tachyon-studio-card--condition',
+      );
+      expect(cards).toHaveLength(2);
+
+      const domainsCardChips = cards[0]
+        .querySelectorAll('.tachyon-studio-chip')
+        .map((c: any) => c.textContent.trim());
+      expect(domainsCardChips).toContain('example.org');
+      expect(domainsCardChips).toContain('api.example.net');
+      expect(
+        domainsCardChips.some(
+          (t: string) =>
+            t.includes('Нажмите Изменить') || t.includes('Click Configure'),
+        ),
+      ).toBe(false);
+
+      const subnetsCardChips = cards[1]
+        .querySelectorAll('.tachyon-studio-chip')
+        .map((c: any) => c.textContent.trim());
+      expect(subnetsCardChips).toContain('10.10.0.0/16');
+      expect(subnetsCardChips).toContain('172.16.1.0/24');
+      expect(subnetsCardChips).toContain('192.168.50.0/24');
+      expect(subnetsCardChips).not.toContain('100.64.0.0/10');
+      expect(
+        subnetsCardChips.some(
+          (t: string) => t === '+1 подсетей' || t === '+1 subnets',
+        ),
+      ).toBe(true);
+      expect(
+        subnetsCardChips.some(
+          (t: string) =>
+            t.includes('Нажмите Изменить') || t.includes('Click Configure'),
+        ),
+      ).toBe(false);
+    } finally {
+      (globalThis as any).uci = prevUci;
+    }
+  });
 });

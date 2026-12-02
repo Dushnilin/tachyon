@@ -26,6 +26,11 @@ import { showToast } from '../../../../helpers/showToast';
 import { TachyonShellMethods } from '../../../methods/shell';
 import { Tachyon } from '../../../types';
 import { renderFlagEmojis } from './renderFlagEmojis';
+import {
+  isPrivacyModeEnabled,
+  NodeExitCountryEntry,
+  renderNodeExitCountryCellContent,
+} from '../exitCountry';
 import { formatServiceStatusMessage } from '../../../helpers/formatServiceStatusMessage';
 import { isSubscriptionTargetUpdating } from '../../../helpers/subscriptionUpdating';
 import {
@@ -42,7 +47,10 @@ const gridHoveredSections = new Set<string>();
 const gridFrozenOutboundOrders = new Map<string, string[]>();
 const sectionTableSortState = new Map<
   string,
-  { col: 'name' | 'source' | 'type' | 'latency'; dir: 'asc' | 'desc' }
+  {
+    col: 'name' | 'source' | 'type' | 'exitCountry' | 'latency';
+    dir: 'asc' | 'desc';
+  }
 >();
 
 export function clearDashboardGridHoverFreeze(sectionCode?: string): void {
@@ -611,6 +619,9 @@ interface IRenderSectionsProps {
   nodesViewMode?: 'table' | 'tiles';
   onChangeNodesViewMode?: (mode: 'table' | 'tiles') => void;
   showHidden?: boolean;
+  getNodeExitCountry?: (nodeCode: string) => NodeExitCountryEntry | undefined;
+  onEnsureNodeExitCountries?: (nodeCodes: string[]) => void;
+  onRefreshNodeExitCountry?: (nodeCode: string) => void;
 }
 
 const CONNECTION_ACTION_LABELS: Record<string, string> = {
@@ -1783,6 +1794,9 @@ function renderDefaultState({
   hideSectionHeader,
   nodesViewMode,
   showHidden = false,
+  getNodeExitCountry,
+  onEnsureNodeExitCountries,
+  onRefreshNodeExitCountry,
 }: IRenderSectionsProps) {
   const isConnectionNode =
     !section.withTagSelect &&
@@ -2477,10 +2491,12 @@ function renderDefaultState({
     const isRu =
       typeof document !== 'undefined' &&
       (document.documentElement?.lang || '').toLowerCase().startsWith('ru');
+    const privacyEnabled = isPrivacyModeEnabled();
+    const canCheckExitCountry = !isServiceNode && !isConnectionNode;
     const sortKey = section.code || section.sectionName || 'default';
     const tbody = E('tbody', {});
     const colBtns = new Map<
-      'name' | 'source' | 'type' | 'latency',
+      'name' | 'source' | 'type' | 'exitCountry' | 'latency',
       HTMLElement
     >();
 
@@ -2647,6 +2663,45 @@ function renderDefaultState({
               '',
             ),
           ]),
+          (() => {
+            const exitEntry = canCheckExitCountry
+              ? getNodeExitCountry?.(outbound.code)
+              : undefined;
+            const exitContent = canCheckExitCountry
+              ? renderNodeExitCountryCellContent(exitEntry, {
+                  isRu,
+                  privacyEnabled,
+                })
+              : E('span', { style: 'opacity: 0.45;' }, '—');
+            const exitTitle = canCheckExitCountry
+              ? exitContent.getAttribute?.('title') || undefined
+              : undefined;
+            return E(
+              'td',
+              {
+                class: [
+                  'tachyon-dashboard-nodes-table__cell--exit-country',
+                  canCheckExitCountry
+                    ? 'tachyon-dashboard-nodes-table__cell--exit-country-clickable'
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' '),
+                ...(canCheckExitCountry && outbound.code
+                  ? {
+                      'data-exit-country-node': outbound.code,
+                      ...(exitTitle ? { title: exitTitle } : {}),
+                      click: (event: MouseEvent) => {
+                        event.stopPropagation();
+                        event.preventDefault();
+                        onRefreshNodeExitCountry?.(outbound.code);
+                      },
+                    }
+                  : {}),
+              },
+              [exitContent],
+            );
+          })(),
           E('td', { class: 'tachyon-dashboard-nodes-table__cell--latency' }, [
             E(
               'div',
@@ -2771,6 +2826,28 @@ function renderDefaultState({
               dirMul * String(a.type || '').localeCompare(String(b.type || ''))
             );
           }
+          if (sortState.col === 'exitCountry') {
+            const ca = String(
+              getNodeExitCountry?.(a.code)?.countryCode || '',
+            ).toUpperCase();
+            const cb = String(
+              getNodeExitCountry?.(b.code)?.countryCode || '',
+            ).toUpperCase();
+            if (!ca && !cb) {
+              return String(a.displayName || '').localeCompare(
+                String(b.displayName || ''),
+              );
+            }
+            if (!ca) return 1;
+            if (!cb) return -1;
+            const cmp = ca.localeCompare(cb);
+            if (cmp === 0) {
+              return String(a.displayName || '').localeCompare(
+                String(b.displayName || ''),
+              );
+            }
+            return dirMul * cmp;
+          }
           if (sortState.col === 'latency') {
             const rankLat = (v?: number) => {
               if (v && v > 0) return v;
@@ -2794,7 +2871,7 @@ function renderDefaultState({
     };
 
     const makeSortableTh = (
-      col: 'name' | 'source' | 'type' | 'latency',
+      col: 'name' | 'source' | 'type' | 'exitCountry' | 'latency',
       label: string,
     ) => {
       const ind = E('span', { class: 'tachyon-dashboard-nodes-table__sort' });
@@ -2827,6 +2904,10 @@ function renderDefaultState({
         makeSortableTh('name', isRu ? 'Сервер' : _('Server')),
         makeSortableTh('source', isRu ? 'Источник' : _('Source')),
         makeSortableTh('type', isRu ? 'Протокол' : _('Protocol')),
+        makeSortableTh(
+          'exitCountry',
+          isRu ? 'Страна выхода' : _('Exit Country'),
+        ),
         makeSortableTh('latency', isRu ? 'Задержка' : _('Latency')),
         E(
           'th',
@@ -2838,6 +2919,15 @@ function renderDefaultState({
         ),
       ]),
     ]);
+
+    if (canCheckExitCountry && onEnsureNodeExitCountries) {
+      const nodeCodes = servers
+        .map((s) => String(s.code || '').trim())
+        .filter(Boolean);
+      if (nodeCodes.length > 0) {
+        onEnsureNodeExitCountries(nodeCodes);
+      }
+    }
 
     populateRows();
 

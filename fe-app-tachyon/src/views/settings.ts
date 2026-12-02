@@ -7589,8 +7589,8 @@ function createSettingsContent(section, capabilities) {
     'smart_detect_exclude_lists',
     _('Preset exclusions for Smart Detect'),
     _tr(
-      'Выбранные пресеты исключают свои домены и поддомены из автоматического добавления Smart Detect. Для исключения российских сайтов из автодетекта выбирайте «Россия (внутри)», чтобы они не попадали в прокси-маршрут при временных сбоях; список «Россия (снаружи)» предназначен для зарубежных ресурсов с региональными ограничениями. Ручные правила и ранее добавленные домены сохраняются.',
-      'Selected presets exclude their domains and subdomains from automatic Smart Detect additions. To exclude Russian websites from auto-detection, choose "Russia (inside)" so they are not routed through a proxy during temporary outages; "Russia (outside)" is intended for foreign resources with regional restrictions. Manual routing rules and previously added domains are kept.',
+      'Выбранные пресеты исключают свои домены и поддомены из автоматического добавления Smart Detect. Для исключения российских сайтов из автодетекта выбирайте списки Direct-маршрутизации для РФ — «Белый список РФ (Direct)» (ru_whitelist) и «Только из РФ (Direct)» (ru_only_inside), чтобы они не попадали в прокси-маршрут при временных сбоях. Список «Россия (внутри)» (russia_inside) содержит ресурсы с ограничениями доступа и не предназначен для исключения российских сайтов. Ручные правила и ранее добавленные домены сохраняются.',
+      'Selected presets exclude their domains and subdomains from automatic Smart Detect additions. To exclude Russian websites from auto-detection, choose Russian Direct-routing lists — "RU Whitelist (Direct)" (ru_whitelist) and "Only from RU (Direct)" (ru_only_inside) — so they are not routed through a proxy during temporary outages. The "Russia (inside)" (russia_inside) list contains resources with access restrictions and is not intended for excluding Russian websites. Manual routing rules and previously added domains are kept.',
     ),
   );
   sdExcludeListsOpt.placeholder = _('Service list');
@@ -7606,9 +7606,11 @@ function createSettingsContent(section, capabilities) {
     ([name]) => !sdIpOnlyPresets.has(name),
   );
   const sdRecommendedLabel = _tr('Рекомендуется', 'Recommended');
+  const sdRecommendedPresets = new Set(['ru_whitelist', 'ru_only_inside']);
   sdPresetChoices.forEach(([name, label]) => {
-    const displayLabel =
-      name === 'russia_inside' ? `${label} (${sdRecommendedLabel})` : label;
+    const displayLabel = sdRecommendedPresets.has(name)
+      ? `${label} (${sdRecommendedLabel})`
+      : label;
     sdExcludeListsOpt.value(name, displayLabel);
   });
   sdExcludeListsOpt.validate = function (_section_id, value) {

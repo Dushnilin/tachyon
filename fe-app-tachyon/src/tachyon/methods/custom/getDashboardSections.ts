@@ -2986,11 +2986,33 @@ function buildPriorityInfo({
       configuredPrefixes,
     });
 
+    const childTelemetry =
+      entry?.value?.telemetry?.[childCode] ||
+      entry?.value?.telemetry?.[effectiveCode];
+    const historyArr = childEntry?.value?.history;
+    const historyDelay =
+      Array.isArray(historyArr) && historyArr.length > 0
+        ? Number(historyArr[0]?.delay)
+        : NaN;
+    const telemetryDelay = Number(
+      childTelemetry?.rtt_ms ?? childTelemetry?.ewma_rtt_ms,
+    );
+    const childLatency =
+      Number.isFinite(historyDelay) && historyDelay > 0
+        ? historyDelay
+        : Number.isFinite(telemetryDelay) && telemetryDelay > 0
+          ? Math.round(telemetryDelay)
+          : Array.isArray(historyArr) &&
+              historyArr.length > 0 &&
+              historyDelay === 0
+            ? -1
+            : 0;
+
     return {
       code: effectiveCode,
       displayName: resolved.displayName,
       prefix: resolved.prefix,
-      latency: childEntry?.value?.history?.[0]?.delay || 0,
+      latency: childLatency,
       type: dashboardOutboundType(
         childCode,
         childEntry?.value?.type,
@@ -3007,6 +3029,7 @@ function buildPriorityInfo({
       country: showDetectedCountries
         ? lookupMetadataField(outboundMetadata?.countries, childCode)
         : undefined,
+      telemetry: childTelemetry,
       levelIndex,
       levelName,
       levelId,

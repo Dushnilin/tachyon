@@ -1384,14 +1384,22 @@ input.cbi-button-action:hover:not(:disabled),
     box-sizing: border-box !important;
 }
 
-[id^="cbi-${TACHYON_CBI_PREFIX}"] .cbi-dropdown:not([open]) > ul:not(.dropdown) > li,
-.tachyon-view .cbi-dropdown:not([open]) > ul:not(.dropdown) > li,
-#modal_overlay .cbi-dropdown:not([open]) > ul:not(.dropdown) > li,
-.cbi-modal .cbi-dropdown:not([open]) > ul:not(.dropdown) > li,
-[id^="cbi-${TACHYON_CBI_PREFIX}"] .cbi-dropdown > ul.preview > li,
-.tachyon-view .cbi-dropdown > ul.preview > li,
-#modal_overlay .cbi-dropdown > ul.preview > li,
-.cbi-modal .cbi-dropdown > ul.preview > li {
+[id^="cbi-${TACHYON_CBI_PREFIX}"] .cbi-dropdown:not([open]) > ul:not(.dropdown) > li[display],
+.tachyon-view .cbi-dropdown:not([open]) > ul:not(.dropdown) > li[display],
+#modal_overlay .cbi-dropdown:not([open]) > ul:not(.dropdown) > li[display],
+.cbi-modal .cbi-dropdown:not([open]) > ul:not(.dropdown) > li[display],
+[id^="cbi-${TACHYON_CBI_PREFIX}"] .cbi-dropdown[empty]:not([open]) > ul:not(.dropdown) > li[placeholder],
+.tachyon-view .cbi-dropdown[empty]:not([open]) > ul:not(.dropdown) > li[placeholder],
+#modal_overlay .cbi-dropdown[empty]:not([open]) > ul:not(.dropdown) > li[placeholder],
+.cbi-modal .cbi-dropdown[empty]:not([open]) > ul:not(.dropdown) > li[placeholder],
+[id^="cbi-${TACHYON_CBI_PREFIX}"] .cbi-dropdown > ul.preview > li[display],
+.tachyon-view .cbi-dropdown > ul.preview > li[display],
+#modal_overlay .cbi-dropdown > ul.preview > li[display],
+.cbi-modal .cbi-dropdown > ul.preview > li[display],
+[id^="cbi-${TACHYON_CBI_PREFIX}"] .cbi-dropdown[empty] > ul.preview > li[placeholder],
+.tachyon-view .cbi-dropdown[empty] > ul.preview > li[placeholder],
+#modal_overlay .cbi-dropdown[empty] > ul.preview > li[placeholder],
+.cbi-modal .cbi-dropdown[empty] > ul.preview > li[placeholder] {
     position: static !important;
     display: block !important;
     flex: 1 1 auto !important;
@@ -1405,6 +1413,25 @@ input.cbi-button-action:hover:not(:disabled),
     white-space: nowrap !important;
     transform: none !important;
     box-sizing: border-box !important;
+}
+
+[id^="cbi-${TACHYON_CBI_PREFIX}"] .cbi-dropdown:not([open]) > ul:not(.dropdown) > li:not([display]):not([placeholder]),
+.tachyon-view .cbi-dropdown:not([open]) > ul:not(.dropdown) > li:not([display]):not([placeholder]),
+#modal_overlay .cbi-dropdown:not([open]) > ul:not(.dropdown) > li:not([display]):not([placeholder]),
+.cbi-modal .cbi-dropdown:not([open]) > ul:not(.dropdown) > li:not([display]):not([placeholder]),
+[id^="cbi-${TACHYON_CBI_PREFIX}"] .cbi-dropdown:not([open]):not([empty]) > ul:not(.dropdown) > li[placeholder]:not([display]),
+.tachyon-view .cbi-dropdown:not([open]):not([empty]) > ul:not(.dropdown) > li[placeholder]:not([display]),
+#modal_overlay .cbi-dropdown:not([open]):not([empty]) > ul:not(.dropdown) > li[placeholder]:not([display]),
+.cbi-modal .cbi-dropdown:not([open]):not([empty]) > ul:not(.dropdown) > li[placeholder]:not([display]),
+[id^="cbi-${TACHYON_CBI_PREFIX}"] .cbi-dropdown > ul.preview > li:not([display]):not([placeholder]),
+.tachyon-view .cbi-dropdown > ul.preview > li:not([display]):not([placeholder]),
+#modal_overlay .cbi-dropdown > ul.preview > li:not([display]):not([placeholder]),
+.cbi-modal .cbi-dropdown > ul.preview > li:not([display]):not([placeholder]),
+[id^="cbi-${TACHYON_CBI_PREFIX}"] .cbi-dropdown:not([empty]) > ul.preview > li[placeholder]:not([display]),
+.tachyon-view .cbi-dropdown:not([empty]) > ul.preview > li[placeholder]:not([display]),
+#modal_overlay .cbi-dropdown:not([empty]) > ul.preview > li[placeholder]:not([display]),
+.cbi-modal .cbi-dropdown:not([empty]) > ul.preview > li[placeholder]:not([display]) {
+    display: none !important;
 }
 
 [id^="cbi-${TACHYON_CBI_PREFIX}"] .cbi-dropdown input[type="text"],
@@ -1495,9 +1522,12 @@ input.cbi-button-action:hover:not(:disabled),
     width: auto !important;
 }
 
-#modal_overlay .cbi-dropdown[open] > ul.preview > li,
-.cbi-modal .cbi-dropdown[open] > ul.preview > li,
-.tachyon-view .cbi-dropdown[open] > ul.preview > li {
+#modal_overlay .cbi-dropdown[open] > ul.preview > li[display],
+.cbi-modal .cbi-dropdown[open] > ul.preview > li[display],
+.tachyon-view .cbi-dropdown[open] > ul.preview > li[display],
+#modal_overlay .cbi-dropdown[open][empty] > ul.preview > li[placeholder],
+.cbi-modal .cbi-dropdown[open][empty] > ul.preview > li[placeholder],
+.tachyon-view .cbi-dropdown[open][empty] > ul.preview > li[placeholder] {
     display: block !important;
     flex: 1 1 auto !important;
     min-width: 0 !important;

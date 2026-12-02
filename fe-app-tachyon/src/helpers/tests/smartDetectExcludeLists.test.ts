@@ -4,28 +4,34 @@ import { describe, expect, it } from 'vitest';
 import { attachCommunityListPicker } from '../communityListPicker';
 import settingsSource from '../../views/settings.ts?raw';
 
-describe('Issue #494: Smart Detect russia_inside recommendation and explanation', () => {
-  it('adds (Рекомендуется) / (Recommended) badge for russia_inside and explains russia_inside vs russia_outside in RU & EN', () => {
+describe('Issue #640: Smart Detect Direct RU list recommendations and explanation', () => {
+  it('adds (Рекомендуется) / (Recommended) badge for ru_whitelist and ru_only_inside instead of russia_inside and clarifies list roles in RU & EN', () => {
     const startIdx = settingsSource.indexOf("'smart_detect_exclude_lists'");
     expect(startIdx).toBeGreaterThan(-1);
-    const block = settingsSource.slice(startIdx, startIdx + 1600);
+    const block = settingsSource.slice(startIdx, startIdx + 2000);
 
-    // Recommendation label for russia_inside
-    expect(block).toContain("name === 'russia_inside'");
+    // Recommendation label for ru_whitelist and ru_only_inside (not russia_inside)
+    expect(block).toContain("new Set(['ru_whitelist', 'ru_only_inside'])");
+    expect(block).toContain('sdRecommendedPresets.has(name)');
+    expect(block).not.toContain("name === 'russia_inside'");
     expect(block).toContain('Рекомендуется');
     expect(block).toContain('Recommended');
 
-    // Clear Russian explanation contrasting Russia (inside) vs Russia (outside)
+    // Clear Russian explanation recommending Direct RU lists and warning against russia_inside
+    expect(block).toContain('Белый список РФ (Direct)');
+    expect(block).toContain('Только из РФ (Direct)');
+    expect(block).toContain('Direct-маршрутизации для РФ');
     expect(block).toContain('Россия (внутри)');
-    expect(block).toContain('Россия (снаружи)');
-    expect(block).toContain('временных сбоях');
-    expect(block).toContain('региональными ограничениями');
+    expect(block).toContain('ресурсы с ограничениями доступа');
+    expect(block).toContain('не предназначен для исключения российских сайтов');
 
-    // Clear English explanation contrasting Russia (inside) vs Russia (outside)
+    // Clear English explanation recommending Direct RU lists and warning against russia_inside
+    expect(block).toContain('RU Whitelist (Direct)');
+    expect(block).toContain('Only from RU (Direct)');
+    expect(block).toContain('Direct-routing lists');
     expect(block).toContain('Russia (inside)');
-    expect(block).toContain('Russia (outside)');
-    expect(block).toContain('temporary outages');
-    expect(block).toContain('regional restrictions');
+    expect(block).toContain('resources with access restrictions');
+    expect(block).toContain('not intended for excluding Russian websites');
   });
 
   it('renders a recommended badge on communityListPicker chips when recommendedKeys is passed', async () => {

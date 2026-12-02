@@ -99,9 +99,13 @@ import {
 import { getRouterUiPrefs, setRouterUiPrefs } from '../../helpers/uiPrefs';
 import {
   createExitCountryController,
+  createNodeExitCountryController,
   installPrivacyModeHotkey,
+  isPrivacyModeEnabled,
+  type NodeExitCountryEntry,
   PRIVACY_MODE_CHANGED_EVENT,
   renderExitCountryIndicator,
+  renderNodeExitCountryCellContent,
 } from './exitCountry';
 import {
   computeConnectionRates,
@@ -478,6 +482,87 @@ const exitCountryController = createExitCountryController({
   isActive: () => dashboardMounted,
 });
 
+function getNodeExitCountryContainers(): HTMLElement[] {
+  if (
+    typeof document === 'undefined' ||
+    typeof document.getElementById !== 'function'
+  ) {
+    return [];
+  }
+  const containers: HTMLElement[] = [];
+  const grid = document.getElementById('dashboard-sections-grid');
+  if (grid) containers.push(grid);
+  const modal = document.getElementById('tachyon-section-inspector-modal');
+  if (modal) containers.push(modal);
+  return containers;
+}
+
+function applyNodeExitCountryDomCell(
+  cell: Element,
+  entry: NodeExitCountryEntry | undefined,
+  isRu: boolean,
+  privacyEnabled: boolean,
+) {
+  const content = renderNodeExitCountryCellContent(entry, {
+    isRu,
+    privacyEnabled,
+  });
+  const title = content.getAttribute?.('title') || '';
+  if (title) {
+    cell.setAttribute('title', title);
+  } else {
+    cell.removeAttribute('title');
+  }
+  cell.replaceChildren(content);
+}
+
+function updateNodeExitCountryDomCell(
+  nodeCode: string,
+  entry: NodeExitCountryEntry | undefined,
+) {
+  const containers = getNodeExitCountryContainers();
+  if (containers.length === 0) return;
+  const isRu = isRussianLanguage();
+  const privacyEnabled = isPrivacyModeEnabled();
+  for (const container of containers) {
+    if (typeof container.querySelectorAll !== 'function') continue;
+    const cells = container.querySelectorAll('[data-exit-country-node]');
+    cells.forEach((cell) => {
+      if (cell.getAttribute('data-exit-country-node') !== nodeCode) return;
+      applyNodeExitCountryDomCell(cell, entry, isRu, privacyEnabled);
+    });
+  }
+}
+
+const nodeExitCountryController = createNodeExitCountryController({
+  fetcher: (opts) => TachyonShellMethods.getExitCountry(opts),
+  onNodeUpdate: (nodeCode, entry) => {
+    updateNodeExitCountryDomCell(nodeCode, entry);
+  },
+  isActive: () => dashboardMounted,
+});
+
+function refreshAllNodeExitCountryDomCells() {
+  const containers = getNodeExitCountryContainers();
+  if (containers.length === 0) return;
+  const isRu = isRussianLanguage();
+  const privacyEnabled = isPrivacyModeEnabled();
+  for (const container of containers) {
+    if (typeof container.querySelectorAll !== 'function') continue;
+    const cells = container.querySelectorAll('[data-exit-country-node]');
+    cells.forEach((cell) => {
+      const nodeCode = cell.getAttribute('data-exit-country-node') || '';
+      if (!nodeCode) return;
+      applyNodeExitCountryDomCell(
+        cell,
+        nodeExitCountryController.getEntry(nodeCode),
+        isRu,
+        privacyEnabled,
+      );
+    });
+  }
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {
     pageUnloading = true;
@@ -506,7 +591,8 @@ if (
   });
 }
 
-const probedPriorityMemberTags = new Set<string>();
+const probedPriorityMemberTags = new Map<string, number>();
+const PRIORITY_PROBED_FAILED_RETRY_MS = 30_000;
 let warmingPriorityLatencies = false;
 
 function warmPrioritySectionLatencies(
@@ -517,6 +603,7 @@ function warmPrioritySectionLatencies(
     return;
   }
 
+  const now = Date.now();
   const pendingGroups: Array<{
     healthUrl?: string;
     members: Tachyon.PriorityMember[];
@@ -529,16 +616,26 @@ function warmPrioritySectionLatencies(
       if (!info?.outbounds?.length) continue;
       const missingMembers = info.outbounds.filter((member) => {
         const code = String(member.code || '').trim();
-        if (!code || code === 'direct-out') return false;
-        if (probedPriorityMemberTags.has(code)) return false;
-        if (customProxyLatencies.has(code)) return false;
+        if (!code || code === 'direct-out' || code === 'direct') return false;
+        const cachedDelay = customProxyLatencies.get(code);
+        const lastProbedAt = probedPriorityMemberTags.get(code);
+        if (cachedDelay !== undefined && cachedDelay > 0) return false;
+        if (lastProbedAt !== undefined) {
+          if (
+            cachedDelay !== -1 ||
+            now - lastProbedAt < PRIORITY_PROBED_FAILED_RETRY_MS
+          ) {
+            return false;
+          }
+          customProxyLatencies.delete(code);
+        }
         return !member.latency || member.latency === 0;
       });
       if (missingMembers.length > 0) {
         for (const m of missingMembers) {
-          probedPriorityMemberTags.add(String(m.code || '').trim());
+          probedPriorityMemberTags.set(String(m.code || '').trim(), now);
         }
-        capSetSize(probedPriorityMemberTags);
+        capMapSize(probedPriorityMemberTags);
         pendingGroups.push({
           healthUrl: info.healthUrl,
           members: missingMembers,
@@ -566,8 +663,12 @@ function warmPrioritySectionLatencies(
         const measured = await measurePriorityLatencies(group.members, {
           healthUrl: group.healthUrl,
           existing: customProxyLatencies,
-          probe: (tag, timeout) =>
-            TachyonShellMethods.getClashApiProxyLatency(tag, timeout),
+          probe: (tag, timeout, healthUrl) =>
+            TachyonShellMethods.getClashApiProxyLatency(
+              tag,
+              timeout,
+              healthUrl,
+            ),
         });
         if (measured.size > 0) {
           anyMeasured = true;
@@ -3996,8 +4097,8 @@ function handleShowPriorityInfo(
   void measurePriorityLatencies(info.outbounds || [], {
     healthUrl: info.healthUrl,
     existing: customProxyLatencies,
-    probe: (tag, timeout) =>
-      TachyonShellMethods.getClashApiProxyLatency(tag, timeout),
+    probe: (tag, timeout, healthUrl) =>
+      TachyonShellMethods.getClashApiProxyLatency(tag, timeout, healthUrl),
     // The core says what failed: the dial, the tls handshake, the status the
     // server answered with. "An error occurred in the delay test" on its own
     // leaves the user with nothing to act on.
@@ -4488,6 +4589,15 @@ function getSectionsWithCustomLatencies(): Tachyon.OutboundGroup[] {
             })),
           }
         : undefined;
+      if (priorityInfo && (!latency || latency === 0)) {
+        const activePriorityMember =
+          priorityInfo.outbounds.find(
+            (m) => m.code === priorityInfo!.selectedCode,
+          ) || priorityInfo.outbounds.find((m) => m.selected);
+        if (activePriorityMember && activePriorityMember.latency !== 0) {
+          latency = activePriorityMember.latency;
+        }
+      }
 
       return {
         ...outbound,
@@ -4767,6 +4877,14 @@ export function renderSectionInspectorModalContent(
               void handleTestSingleOutbound(sectionName, outboundCode);
             },
             testingOutboundCodes: singleTestingOutboundCodes,
+            getNodeExitCountry: (nodeCode) =>
+              nodeExitCountryController.getEntry(nodeCode),
+            onEnsureNodeExitCountries: (nodeCodes) => {
+              nodeExitCountryController.ensureNodes(nodeCodes);
+            },
+            onRefreshNodeExitCountry: (nodeCode) => {
+              void nodeExitCountryController.refreshNode(nodeCode);
+            },
             sectionStats: getSectionConnectionStats(
               section.sectionName || 'main',
               proxySectionCount || 1,
@@ -5126,6 +5244,14 @@ export function renderSectionAccordionBody(
               void handleTestSingleOutbound(sectionName, outboundCode);
             },
             testingOutboundCodes: singleTestingOutboundCodes,
+            getNodeExitCountry: (nodeCode) =>
+              nodeExitCountryController.getEntry(nodeCode),
+            onEnsureNodeExitCountries: (nodeCodes) => {
+              nodeExitCountryController.ensureNodes(nodeCodes);
+            },
+            onRefreshNodeExitCountry: (nodeCode) => {
+              void nodeExitCountryController.refreshNode(nodeCode);
+            },
             sectionStats: getSectionConnectionStats(
               section.sectionName || 'main',
               proxySectionCount || 1,
@@ -7847,6 +7973,7 @@ export async function onPageMount() {
     window.addEventListener(PRIVACY_MODE_CHANGED_EVENT, () => {
       if (dashboardMounted) {
         scheduleSystemServicesWidgetRender();
+        refreshAllNodeExitCountryDomCells();
       }
     });
   }
@@ -7910,6 +8037,7 @@ export function onPageUnmount() {
   dashboardVisibilityPaused = false;
   movingPolicySections = false;
   exitCountryController.reset();
+  nodeExitCountryController.reset();
 
   directSocketsFailed = false;
   trafficRatesState = createInitialTrafficRatesState();

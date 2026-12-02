@@ -80,6 +80,12 @@ function createDummyElement(tag: string) {
     appendChild(node: any) {
       children.push(node);
     },
+    replaceChildren(...nodes: any[]) {
+      children.length = 0;
+      for (const n of nodes) {
+        if (n != null && n !== '') children.push(n);
+      }
+    },
   };
 }
 
@@ -1920,5 +1926,81 @@ describe('renderSections', () => {
         tc.label,
       ).toBe(true);
     }
+  });
+
+  it('renders Exit Country column in table mode, passes node codes to ensure, and refreshes cell on click without selecting node', () => {
+    const onChooseOutbound = vi.fn();
+    const onEnsureNodeExitCountries = vi.fn();
+    const onRefreshNodeExitCountry = vi.fn();
+
+    const el = renderSections({
+      loading: false,
+      failed: false,
+      nodesViewMode: 'table',
+      section: {
+        code: 'Main',
+        sectionName: 'Main',
+        displayName: 'Main',
+        withTagSelect: true,
+        outbounds: [
+          {
+            code: 'lv-node-1',
+            displayName: 'Riga 1',
+            type: 'vless',
+            latency: 45,
+            selected: false,
+          },
+          {
+            code: 'de-node-2',
+            displayName: 'Frankfurt 2',
+            type: 'vless',
+            latency: 60,
+            selected: true,
+          },
+        ],
+      } as any,
+      onTestLatency: vi.fn(),
+      onChooseOutbound,
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+      getNodeExitCountry: (code: string) =>
+        code === 'lv-node-1'
+          ? {
+              status: 'ok',
+              countryCode: 'LV',
+              ip: '198.51.100.10',
+              checkedAt: Date.now(),
+            }
+          : { status: 'error', error: 'timeout' },
+      onEnsureNodeExitCountries,
+      onRefreshNodeExitCountry,
+    });
+
+    expect(onEnsureNodeExitCountries).toHaveBeenCalledTimes(1);
+    expect(onEnsureNodeExitCountries).toHaveBeenCalledWith([
+      'lv-node-1',
+      'de-node-2',
+    ]);
+
+    const exitCells = el.querySelectorAll(
+      '.tachyon-dashboard-nodes-table__cell--exit-country',
+    );
+    expect(exitCells).toHaveLength(2);
+    expect(exitCells[0]['data-exit-country-node']).toBe('lv-node-1');
+    expect(exitCells[0].textContent).toContain('LV');
+    expect(exitCells[1]['data-exit-country-node']).toBe('de-node-2');
+    expect(exitCells[1].textContent).toBe('—');
+
+    // Simulate click on first exit country cell: triggers refresh, NOT row selection
+    const ev = { stopPropagation: vi.fn(), preventDefault: vi.fn() };
+    exitCells[0].click(ev);
+    expect(ev.stopPropagation).toHaveBeenCalledTimes(1);
+    expect(ev.preventDefault).toHaveBeenCalledTimes(1);
+    expect(onRefreshNodeExitCountry).toHaveBeenCalledWith('lv-node-1');
+    expect(onChooseOutbound).not.toHaveBeenCalled();
   });
 });

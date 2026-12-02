@@ -1771,6 +1771,39 @@ body.dark-theme .tachyon_proto-popover__desc {
     word-break: break-word;
 }
 
+.tachyon-dashboard-nodes-table__cell--exit-country {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.tachyon-dashboard-nodes-table__cell--exit-country-clickable {
+    cursor: pointer;
+}
+
+.tachyon-dashboard-nodes-table__cell--exit-country-clickable:hover {
+    background: color-mix(in srgb, var(--tachyon-accent) 8%, transparent);
+}
+
+.tachyon-dashboard-nodes-table__exit-country-value {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    line-height: 1.2;
+}
+
+.tachyon-dashboard-nodes-table__exit-country-value.is-idle,
+.tachyon-dashboard-nodes-table__exit-country-value.is-error {
+    opacity: 0.65;
+}
+
+.tachyon-dashboard-nodes-table__exit-country-value svg.lucide-loader-circle {
+    width: 12px;
+    height: 12px;
+    display: block;
+    flex: 0 0 auto;
+}
+
 .tachyon-dashboard-nodes-table__th--actions,
 .tachyon-dashboard-nodes-table__cell--actions {
     white-space: nowrap;

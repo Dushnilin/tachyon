@@ -1,8 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { svgEl } from '../../../helpers';
+import { svgEl } from '../../../helpers/svgEl';
+import { renderLoaderCircleIcon24 } from '../../../icons';
 import { countryCodeToFlagEmoji, getCountryName } from '../../helpers/country';
 import { tr } from '../../helpers/i18n';
 import type { Tachyon } from '../../types';
+import { renderFlagEmojis } from './partials/renderFlagEmojis';
 
 const PRIVACY_MODE_STORAGE_KEY = 'tachyon_privacy_mode_v1';
 export const PRIVACY_MODE_CHANGED_EVENT = 'tachyon:privacy-mode-changed';
@@ -364,6 +366,500 @@ export function createExitCountryController(deps: {
     getState: () => ({ ...state }),
     fetchExitCountry,
     syncActiveNode,
+    reset,
+  };
+}
+
+export interface NodeExitCountryEntry {
+  status: 'idle' | 'loading' | 'ok' | 'error';
+  countryCode?: string;
+  ip?: string;
+  checkedAt?: number;
+  error?: string;
+  loading?: boolean;
+}
+
+export interface NodeExitCountryControllerDeps {
+  fetcher: (opts: {
+    refresh?: boolean;
+    node: string;
+  }) => Promise<Tachyon.MethodResponse<Tachyon.ExitCountryResult>>;
+  onNodeUpdate: (nodeCode: string, entry: NodeExitCountryEntry) => void;
+  isActive?: () => boolean;
+  concurrency?: number;
+  storageKey?: string;
+  ttlMs?: number;
+  maxEntries?: number;
+}
+
+export interface NodeExitCountryController {
+  getEntry: (nodeCode: string) => NodeExitCountryEntry | undefined;
+  ensureNodes: (nodeCodes: string[]) => void;
+  refreshNode: (nodeCode: string) => Promise<NodeExitCountryEntry>;
+  reset: () => void;
+}
+
+export function renderNodeExitCountryCellContent(
+  entry: NodeExitCountryEntry | undefined,
+  options: { isRu: boolean; privacyEnabled?: boolean },
+): HTMLElement {
+  const isRu = Boolean(options?.isRu);
+  const privacyEnabled = options?.privacyEnabled ?? isPrivacyModeEnabled();
+
+  const createSpinner = () =>
+    typeof document !== 'undefined' &&
+    typeof document.createElementNS === 'function'
+      ? renderLoaderCircleIcon24()
+      : E('span', { class: 'tachyon-exit-country-spinner' }, '…');
+
+  if (entry?.loading && !entry?.countryCode) {
+    const title = isRu
+      ? 'Определение страны выхода...'
+      : 'Checking exit country...';
+    return E(
+      'span',
+      {
+        class: 'tachyon-dashboard-nodes-table__exit-country-value is-loading',
+        title,
+        'data-exit-country-state': 'loading',
+      } as any,
+      [createSpinner()],
+    );
+  }
+
+  if (entry?.status === 'ok' && entry?.countryCode) {
+    const code = String(entry.countryCode).trim().toUpperCase();
+    const countryName = getCountryName(code, isRu ? 'ru' : 'en');
+    const maskedIp = entry.ip ? maskPublicIp(entry.ip, privacyEnabled) : '';
+    const lines: string[] = [];
+    lines.push(countryName ? `${countryName} (${code})` : code);
+    if (maskedIp) {
+      lines.push(
+        `IP: ${maskedIp}${privacyEnabled ? ` (${isRu ? 'скрыт Alt+P' : 'masked Alt+P'})` : ''}`,
+      );
+    }
+    lines.push(isRu ? 'Нажмите для обновления' : 'Click to refresh');
+    const title = lines.join('\n');
+    const flag = countryCodeToFlagEmoji(code);
+    const flagNodes =
+      flag &&
+      typeof document !== 'undefined' &&
+      typeof document.createElementNS === 'function'
+        ? renderFlagEmojis(flag)
+        : flag
+          ? [flag]
+          : [];
+
+    return E(
+      'span',
+      {
+        class: [
+          'tachyon-dashboard-nodes-table__exit-country-value',
+          'is-ready',
+          entry.loading ? 'is-loading' : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
+        title,
+        'data-exit-country-state': 'ok',
+        'data-country-code': code,
+        'data-privacy-masked': privacyEnabled ? 'true' : 'false',
+      } as any,
+      [
+        ...flagNodes,
+        E(
+          'span',
+          { class: 'tachyon-dashboard-nodes-table__exit-country-code' },
+          code,
+        ),
+        ...(entry.loading ? [createSpinner()] : []),
+      ],
+    );
+  }
+
+  const isErr = entry?.status === 'error';
+  const titleLines: string[] = [];
+  if (isErr) {
+    titleLines.push(
+      isRu
+        ? 'Не удалось определить страну выхода'
+        : 'Failed to detect exit country',
+    );
+    if (entry?.error) {
+      titleLines.push(`${isRu ? 'Ошибка' : 'Error'}: ${entry.error}`);
+    }
+    titleLines.push(isRu ? 'Нажмите для повторной проверки' : 'Click to retry');
+  } else {
+    titleLines.push(isRu ? 'Нажмите для проверки' : 'Click to check');
+  }
+  const title = titleLines.join('\n');
+
+  return E(
+    'span',
+    {
+      class: `tachyon-dashboard-nodes-table__exit-country-value ${
+        isErr ? 'is-error' : 'is-idle'
+      }`,
+      title,
+      'data-exit-country-state': isErr ? 'error' : 'idle',
+    } as any,
+    '—',
+  );
+}
+
+export function createNodeExitCountryController(
+  deps: NodeExitCountryControllerDeps,
+): NodeExitCountryController {
+  const serviceNodeCodes = new Set([
+    'direct',
+    'direct-out',
+    'block',
+    'block-out',
+    'reject',
+    'dns-out',
+  ]);
+  const concurrency = Math.max(1, deps.concurrency ?? 3);
+  const storageKey = deps.storageKey || 'tachyon_node_exit_countries_v1';
+  const ttlMs = deps.ttlMs ?? 30 * 60 * 1000;
+  const maxEntries = Math.max(1, deps.maxEntries ?? 200);
+
+  interface QueuedCheck {
+    nodeCode: string;
+    refresh: boolean;
+    seq: number;
+    waiters: Array<(entry: NodeExitCountryEntry) => void>;
+  }
+
+  interface InFlightCheck {
+    refresh: boolean;
+    seq: number;
+    promise: Promise<NodeExitCountryEntry>;
+  }
+
+  const entries = new Map<string, NodeExitCountryEntry>();
+  const inFlight = new Map<string, InFlightCheck>();
+  const queue: QueuedCheck[] = [];
+  const nodeSeqs = new Map<string, number>();
+  let activeCount = 0;
+  let generation = 0;
+
+  const isActive = () => !deps.isActive || deps.isActive();
+
+  const isExpired = (entry: NodeExitCountryEntry, now = Date.now()) =>
+    typeof entry.checkedAt !== 'number' ||
+    !Number.isFinite(entry.checkedAt) ||
+    now - entry.checkedAt > ttlMs;
+
+  const persistCache = () => {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const now = Date.now();
+      const valid = Array.from(entries.entries())
+        .filter(
+          ([, entry]) =>
+            entry.status === 'ok' &&
+            Boolean(entry.countryCode) &&
+            !isExpired(entry, now),
+        )
+        .sort((a, b) => (b[1].checkedAt || 0) - (a[1].checkedAt || 0))
+        .slice(0, maxEntries);
+      const payload: Record<
+        string,
+        { countryCode: string; ip?: string; checkedAt: number }
+      > = {};
+      for (const [code, entry] of valid) {
+        payload[code] = {
+          countryCode: entry.countryCode!,
+          ...(entry.ip ? { ip: entry.ip } : {}),
+          checkedAt: entry.checkedAt!,
+        };
+      }
+      localStorage.setItem(storageKey, JSON.stringify(payload));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const loadCache = () => {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return;
+      }
+      const now = Date.now();
+      const loaded: Array<[string, NodeExitCountryEntry]> = [];
+      for (const [rawCode, rawVal] of Object.entries(parsed)) {
+        const code = String(rawCode || '').trim();
+        if (!code || serviceNodeCodes.has(code.toLowerCase())) continue;
+        if (!rawVal || typeof rawVal !== 'object') continue;
+        const val = rawVal as Record<string, unknown>;
+        const cc = String(val.countryCode || '')
+          .trim()
+          .toUpperCase();
+        const checkedAt = Number(val.checkedAt);
+        if (!cc || !Number.isFinite(checkedAt) || now - checkedAt > ttlMs) {
+          continue;
+        }
+        const ip = typeof val.ip === 'string' ? val.ip.trim() : '';
+        loaded.push([
+          code,
+          {
+            status: 'ok',
+            countryCode: cc,
+            ...(ip ? { ip } : {}),
+            checkedAt,
+          },
+        ]);
+      }
+      loaded
+        .sort((a, b) => (b[1].checkedAt || 0) - (a[1].checkedAt || 0))
+        .slice(0, maxEntries)
+        .forEach(([code, entry]) => {
+          entries.set(code, entry);
+        });
+    } catch {
+      // ignore storage/parse errors
+    }
+  };
+
+  loadCache();
+
+  const runCheck = async (
+    nodeCode: string,
+    refresh: boolean,
+    seq: number,
+    gen: number,
+  ): Promise<NodeExitCountryEntry> => {
+    activeCount += 1;
+    try {
+      const res = await deps.fetcher({
+        refresh,
+        node: nodeCode,
+      });
+      if (gen !== generation || !isActive()) {
+        const cur = entries.get(nodeCode);
+        return cur ? { ...cur } : { status: 'idle' };
+      }
+      if ((nodeSeqs.get(nodeCode) || 0) !== seq) {
+        const cur = entries.get(nodeCode);
+        return cur ? { ...cur } : { status: 'idle' };
+      }
+      if (!res || !res.success) {
+        const errEntry: NodeExitCountryEntry = {
+          status: 'error',
+          error: res?.error || 'Unavailable',
+          loading: false,
+        };
+        entries.set(nodeCode, errEntry);
+        persistCache();
+        deps.onNodeUpdate(nodeCode, { ...errEntry });
+        return { ...errEntry };
+      }
+      const data = res.data;
+      const returnedNode = String(data?.active_node || '').trim();
+      const nodeMismatch = Boolean(returnedNode && returnedNode !== nodeCode);
+      const countryCode = String(data?.country_code || '')
+        .trim()
+        .toUpperCase();
+      if (!data?.ok || !countryCode || nodeMismatch) {
+        const error = nodeMismatch
+          ? 'Node mismatch'
+          : data?.error || 'Unavailable';
+        const errEntry: NodeExitCountryEntry = {
+          status: 'error',
+          error,
+          loading: false,
+        };
+        entries.set(nodeCode, errEntry);
+        persistCache();
+        deps.onNodeUpdate(nodeCode, { ...errEntry });
+        return { ...errEntry };
+      }
+      const okEntry: NodeExitCountryEntry = {
+        status: 'ok',
+        countryCode,
+        ...(data.ip ? { ip: String(data.ip).trim() } : {}),
+        checkedAt: Date.now(),
+        loading: false,
+      };
+      entries.set(nodeCode, okEntry);
+      persistCache();
+      deps.onNodeUpdate(nodeCode, { ...okEntry });
+      return { ...okEntry };
+    } catch (err: any) {
+      if (gen !== generation || !isActive()) {
+        const cur = entries.get(nodeCode);
+        return cur ? { ...cur } : { status: 'idle' };
+      }
+      if ((nodeSeqs.get(nodeCode) || 0) !== seq) {
+        const cur = entries.get(nodeCode);
+        return cur ? { ...cur } : { status: 'idle' };
+      }
+      const errEntry: NodeExitCountryEntry = {
+        status: 'error',
+        error: err?.message || String(err || ''),
+        loading: false,
+      };
+      entries.set(nodeCode, errEntry);
+      persistCache();
+      deps.onNodeUpdate(nodeCode, { ...errEntry });
+      return { ...errEntry };
+    } finally {
+      activeCount = Math.max(0, activeCount - 1);
+      const cur = inFlight.get(nodeCode);
+      if (cur && cur.seq === seq) {
+        inFlight.delete(nodeCode);
+      }
+      if (gen === generation && isActive()) {
+        drainQueue();
+      }
+    }
+  };
+
+  function drainQueue() {
+    if (!isActive()) return;
+    while (activeCount < concurrency && queue.length > 0) {
+      const next = queue.shift()!;
+      const gen = generation;
+      const promise = runCheck(next.nodeCode, next.refresh, next.seq, gen);
+      inFlight.set(next.nodeCode, {
+        refresh: next.refresh,
+        seq: next.seq,
+        promise,
+      });
+      if (next.waiters.length > 0) {
+        void promise.then((entry) => {
+          next.waiters.forEach((resolve) => resolve(entry));
+        });
+      }
+    }
+  }
+
+  const getEntry = (nodeCode: string): NodeExitCountryEntry | undefined => {
+    const code = String(nodeCode || '').trim();
+    if (!code) return undefined;
+    const entry = entries.get(code);
+    if (!entry) return undefined;
+    if (entry.status === 'ok' && !entry.loading && isExpired(entry)) {
+      entries.delete(code);
+      return undefined;
+    }
+    return { ...entry };
+  };
+
+  const ensureNodes = (nodeCodes: string[]) => {
+    if (!isActive()) return;
+    const seen = new Set<string>();
+    let enqueued = false;
+    for (const raw of nodeCodes || []) {
+      const code = String(raw || '').trim();
+      if (!code || seen.has(code) || serviceNodeCodes.has(code.toLowerCase())) {
+        continue;
+      }
+      seen.add(code);
+      if (inFlight.has(code)) continue;
+      if (queue.some((q) => q.nodeCode === code)) continue;
+      const existing = entries.get(code);
+      if (existing) {
+        if (existing.status === 'loading' || existing.loading) continue;
+        if (existing.status === 'error') continue;
+        if (existing.status === 'ok' && !isExpired(existing)) continue;
+      }
+      const seq = (nodeSeqs.get(code) || 0) + 1;
+      nodeSeqs.set(code, seq);
+      const loadingEntry: NodeExitCountryEntry = {
+        status: 'loading',
+        loading: true,
+      };
+      entries.set(code, loadingEntry);
+      deps.onNodeUpdate(code, { ...loadingEntry });
+      queue.push({ nodeCode: code, refresh: false, seq, waiters: [] });
+      enqueued = true;
+    }
+    if (enqueued) {
+      drainQueue();
+    }
+  };
+
+  const refreshNode = (nodeCode: string): Promise<NodeExitCountryEntry> => {
+    const code = String(nodeCode || '').trim();
+    if (!code) {
+      return Promise.resolve({ status: 'error', error: 'Invalid node' });
+    }
+    if (!isActive()) {
+      const cur = entries.get(code);
+      return Promise.resolve(cur ? { ...cur } : { status: 'idle' });
+    }
+    const existingInFlight = inFlight.get(code);
+    if (existingInFlight && existingInFlight.refresh) {
+      return existingInFlight.promise;
+    }
+    const existingQueuedIdx = queue.findIndex((q) => q.nodeCode === code);
+    if (existingQueuedIdx !== -1 && queue[existingQueuedIdx].refresh) {
+      return new Promise<NodeExitCountryEntry>((resolve) => {
+        queue[existingQueuedIdx].waiters.push(resolve);
+      });
+    }
+    if (existingQueuedIdx !== -1) {
+      queue.splice(existingQueuedIdx, 1);
+    }
+
+    const seq = (nodeSeqs.get(code) || 0) + 1;
+    nodeSeqs.set(code, seq);
+
+    const existing = entries.get(code);
+    const loadingEntry: NodeExitCountryEntry =
+      existing && existing.status === 'ok' && existing.countryCode
+        ? {
+            ...existing,
+            loading: true,
+          }
+        : {
+            status: 'loading',
+            loading: true,
+          };
+    entries.set(code, loadingEntry);
+    deps.onNodeUpdate(code, { ...loadingEntry });
+
+    return new Promise<NodeExitCountryEntry>((resolve) => {
+      queue.unshift({
+        nodeCode: code,
+        refresh: true,
+        seq,
+        waiters: [resolve],
+      });
+      drainQueue();
+    });
+  };
+
+  const reset = () => {
+    generation += 1;
+    const pending = queue.splice(0, queue.length);
+    for (const item of pending) {
+      const current = entries.get(item.nodeCode);
+      const fallback: NodeExitCountryEntry = current
+        ? { ...current, loading: false }
+        : { status: 'idle' };
+      item.waiters.forEach((resolve) => resolve(fallback));
+    }
+    inFlight.clear();
+    for (const [code, entry] of entries.entries()) {
+      if (entry.status === 'loading') {
+        entries.delete(code);
+      } else if (entry.loading) {
+        entries.set(code, { ...entry, loading: false });
+      }
+    }
+    persistCache();
+  };
+
+  return {
+    getEntry,
+    ensureNodes,
+    refreshNode,
     reset,
   };
 }
