@@ -1,5 +1,5 @@
 //! Autonomous Diagnostics Engine:
-//! - Local Rule Doctor (16 subsystem checks) & 25 automated Quick Fixes (`apply_quick_fix`)
+//! - Local Rule Doctor (17 subsystem checks) & 25 automated Quick Fixes (`apply_quick_fix`)
 //! - AI Doctor v3.0 with privacy redaction, RAG knowledge base search, and LLM provider client
 //! - Packet path simulator (`route_explain`) + `tachyon-core` `/tachyon/route-check` bridge
 //! - Parallel Native Desync Strategy Fuzzer
@@ -632,6 +632,8 @@ async fn build_doctor_report(
             };
         (present, raw, guard_ok)
     };
+    let legacy_notrack_active =
+        !pctx.platform.is_entware() && net_stack::legacy_bypass_notrack_active().await;
     assemble_doctor_report_with_platform(
         state,
         &d,
@@ -644,6 +646,7 @@ async fn build_doctor_report(
         odhcpd_present,
         &dhcp_raw,
         fw4_guard_ok,
+        legacy_notrack_active,
         &pctx,
     )
 }
@@ -879,6 +882,7 @@ fn assemble_doctor_report(
         odhcpd_present,
         dhcp_raw,
         fw4_guard_ok,
+        false,
         &pctx,
     )
 }
@@ -936,6 +940,7 @@ fn assemble_doctor_report_with_platform(
     odhcpd_present: bool,
     dhcp_raw: &str,
     fw4_guard_ok: bool,
+    legacy_notrack_active: bool,
     pctx: &PlatformDoctorContext,
 ) -> DoctorReport {
     let inbound_only_wireguard_tags =
@@ -969,7 +974,7 @@ fn assemble_doctor_report_with_platform(
     let enabled_servers = d.servers.iter().filter(|s| s.enabled).count();
     let total_servers = d.servers.len();
     let sys = sys_info::collect_host_info();
-    let checks_total = 16usize;
+    let checks_total = 17usize;
 
     let eff_bin_path = resolved_bin_path
         .filter(|s| !s.is_empty())
@@ -1828,6 +1833,37 @@ fn assemble_doctor_report_with_platform(
                 "Установить защиту Flow Offloading"
             }
             .to_string(),
+            ..Default::default()
+        });
+    }
+
+    // 10b. Legacy `inet tachyon_raw` notrack table (older builds): untracked BYPASS_FWMARK
+    // sockets lose their replies in fw4, so DNS/DoH/rule-sets/proxy dials time out while WAN works.
+    if legacy_notrack_active {
+        findings.push(DoctorFinding {
+            id: "legacy_bypass_notrack_active".to_string(),
+            severity: "critical".to_string(),
+            subsystem: "firewall".to_string(),
+            title: if en {
+                "Legacy tachyon_raw notrack table breaks core outbound connections"
+            } else {
+                "Устаревшая таблица notrack tachyon_raw обрывает исходящие соединения ядра"
+            }
+            .to_string(),
+            detail: if en {
+                "Table inet tachyon_raw removes conntrack from sockets marked 0x40000000 (BYPASS_FWMARK). fw4 drops the replies as invalid: DNS, DoH, rule-set downloads and all proxy dials fail while WAN itself is healthy. The fix deletes the table and rebuilds the network stack."
+            } else {
+                "Таблица inet tachyon_raw снимает conntrack с сокетов с меткой 0x40000000 (BYPASS_FWMARK). Ответные пакеты fw4 отбрасывает как invalid: DNS, DoH, загрузка rule-set и все прокси-соединения ядра падают, хотя WAN работает. Исправление удаляет таблицу и пересобирает сетевой стек."
+            }
+            .to_string(),
+            quick_fix_id: "heal_network_stack".to_string(),
+            quick_fix_label: if en {
+                "Rebuild network stack"
+            } else {
+                "Пересобрать сетевой стек"
+            }
+            .to_string(),
+            root_cause: true,
             ..Default::default()
         });
     }
@@ -2927,6 +2963,31 @@ fn assemble_doctor_report_with_platform(
             "Configure IPv6/DNS stack"
         } else {
             "Настроить стек IPv6/DNS"
+        },
+    ));
+    subsystems.push(make_sub(
+        if en {
+            "17. Bypass-mark conntrack"
+        } else {
+            "17. Conntrack метки bypass"
+        },
+        if legacy_notrack_active { "warn" } else { "ok" },
+        if legacy_notrack_active {
+            if en {
+                "Legacy tachyon_raw notrack table is active"
+            } else {
+                "Активна устаревшая таблица notrack tachyon_raw"
+            }
+        } else if en {
+            "No legacy notrack table interfering with core sockets"
+        } else {
+            "Устаревших notrack-таблиц, ломающих сокеты ядра, нет"
+        },
+        "heal_network_stack",
+        if en {
+            "Rebuild network stack"
+        } else {
+            "Пересобрать сетевой стек"
         },
     ));
 
@@ -11488,6 +11549,7 @@ IP address       HW type     Flags       HW address            Mask     Device
             true,
             "",
             false,
+            false,
             &pctx_healthy,
         );
         for forbidden in [
@@ -11521,6 +11583,7 @@ IP address       HW type     Flags       HW address            Mask     Device
             None,
             true,
             "",
+            false,
             false,
             &pctx_healthy,
         );
@@ -11557,7 +11620,8 @@ IP address       HW type     Flags       HW address            Mask     Device
             has_dev_tun: false,
         };
         let report_bad = assemble_doctor_report_with_platform(
-            &state, &store, &live_bad, None, None, None, None, None, true, "", false, &pctx_bad,
+            &state, &store, &live_bad, None, None, None, None, None, true, "", false, false,
+            &pctx_bad,
         );
         for expected in [
             "entware_iptables_missing",
@@ -11678,6 +11742,7 @@ IP address       HW type     Flags       HW address            Mask     Device
             None,
             true,
             "",
+            false,
             false,
             &pctx_healthy,
         );

@@ -1285,6 +1285,22 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
             }
         }
     } else if core_alive {
+        // A legacy notrack table silently breaks every core dial (DNS, DoH, rule-sets,
+        // proxy upstream). Purge it before any restart/flush so it cannot escalate.
+        let allow_purge =
+            core.watchdog
+                .lock()
+                .await
+                .cooldown_ready("l1_bypass_notrack_purge", now, 120);
+        if allow_purge && net_stack::purge_legacy_bypass_notrack().await {
+            core.state.live.write().await.push_event(
+                "warn",
+                "watchdog",
+                "Удалена устаревшая nft-таблица tachyon_raw: notrack обрывал исходящие соединения ядра",
+            );
+            action_taken = Some("L1_bypass_notrack_purge");
+        }
+
         if !reload_in_progress && should_trigger_drift_reload(config_drift, safe_minimal_active) {
             let (allow, prev_streak) = {
                 let mut wd = core.watchdog.lock().await;

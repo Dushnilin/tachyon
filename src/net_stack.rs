@@ -35,6 +35,10 @@ pub const FPTN_TUNNEL_BYPASS_MARK: &str = "0x00300000";
 pub const TPROXY6_LISTEN_ADDR: &str = "::1";
 pub const KILL_SWITCH_TABLE: &str = "TachyonKillSwitch";
 pub const KILL_SWITCH_GATE_SET: &str = "open";
+/// Legacy runtime-only table that applied `notrack` to `BYPASS_FWMARK` sockets.
+/// Untracked core connections get their replies dropped by fw4 as invalid, which
+/// kills DNS, DoH, rule-set downloads and every proxy dial while WAN stays fine.
+pub const LEGACY_BYPASS_NOTRACK_TABLE: &str = "tachyon_raw";
 const DEFAULT_FW4_INCLUDE_ROOT: &str = "/usr/share/nftables.d";
 const KILL_SWITCH_INCLUDE_FILE: &str = "90-tachyon-kill-switch.nft";
 const FLOW_OFFLOAD_INCLUDE_FILE: &str = "10-tachyon-offload.nft";
@@ -6013,6 +6017,43 @@ pub async fn remove_kill_switch() {
     }
 }
 
+/// `true` when the legacy table exists and untracks sockets carrying `BYPASS_FWMARK`.
+pub(crate) fn nft_text_has_legacy_bypass_notrack(text: &str) -> bool {
+    text.contains("notrack") && text.contains("40000000")
+}
+
+/// Detect the runtime-only `inet tachyon_raw` notrack table left by older builds.
+pub async fn legacy_bypass_notrack_active() -> bool {
+    if cfg!(not(target_os = "linux"))
+        || crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables
+    {
+        return false;
+    }
+    let Ok(out) = Command::new("nft")
+        .args(["list", "table", "inet", LEGACY_BYPASS_NOTRACK_TABLE])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+    else {
+        return false;
+    };
+    out.status.success()
+        && nft_text_has_legacy_bypass_notrack(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Remove the legacy notrack table. Returns `true` only when it was actually deleted.
+pub async fn purge_legacy_bypass_notrack() -> bool {
+    if !legacy_bypass_notrack_active().await {
+        return false;
+    }
+    run_nft_quiet(
+        &["delete", "table", "inet", LEGACY_BYPASS_NOTRACK_TABLE],
+        None,
+    )
+    .await
+}
+
 async fn tun_guard_clear() {
     if cfg!(not(target_os = "linux")) {
         return;
@@ -6365,6 +6406,9 @@ async fn apply_network_stack_inner(
         apply_sqm_qdisc(store).await;
         return Ok(());
     }
+    // A legacy notrack table (from older builds) silently breaks every core dial,
+    // so it must never survive a network stack apply.
+    let _ = purge_legacy_bypass_notrack().await;
     if store.settings.proxy_mode == "socks" {
         teardown_network_stack_with_mode(false).await;
         sync_openwrt_firewall_rules(store).await;
@@ -7398,6 +7442,19 @@ pub async fn check_nft_table_active() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_legacy_bypass_notrack_detection() {
+        let bad = "table inet tachyon_raw {\n chain output {\n  meta mark & 0x40000000 == 0x40000000 notrack\n }\n}";
+        assert!(nft_text_has_legacy_bypass_notrack(bad));
+        assert!(!nft_text_has_legacy_bypass_notrack(
+            "table inet tachyon_raw {\n meta mark & 0x60000000 == 0x60000000 notrack\n}"
+        ));
+        assert!(!nft_text_has_legacy_bypass_notrack(
+            "table inet TachyonTable {\n meta mark & 0x04000000 == 0x04000000 accept\n}"
+        ));
+        assert!(!nft_text_has_legacy_bypass_notrack(""));
+    }
 
     #[test]
     fn test_collect_dnsmasq_conf_dirs_includes_instance_dirs_and_fallback() {
