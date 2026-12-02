@@ -3444,8 +3444,36 @@ fn resolve_section_mixed_proxy_url(
     resolve_section_mixed_proxy_url_from_raw(d, raw.as_deref(), section_id)
 }
 
-fn resolve_primary_exit_section_id(
+fn is_exit_proxy_section(sec: &crate::store::RoutingSection) -> bool {
+    if !sec.enabled {
+        return false;
+    }
+    let action = sec.action.trim().to_ascii_lowercase();
+    if matches!(
+        action.as_str(),
+        "bypass" | "block" | "direct" | "hosts" | "dns" | "desync" | "reject"
+    ) {
+        return false;
+    }
+    let conn_type = sec.connection_type.trim().to_ascii_lowercase();
+    !matches!(
+        conn_type.as_str(),
+        "bypass"
+            | "block"
+            | "direct"
+            | "hosts"
+            | "dns"
+            | "desync"
+            | "zapret"
+            | "zapret2"
+            | "byedpi"
+            | "reject"
+    )
+}
+
+fn resolve_primary_exit_section_id_with_proxies(
     d: &crate::store::RouterStoreData,
+    proxies_map: Option<&Map<String, Value>>,
     requested_node: Option<&str>,
 ) -> String {
     if let Some(req) = requested_node.map(str::trim).filter(|s| !s.is_empty()) {
@@ -3466,11 +3494,29 @@ fn resolve_primary_exit_section_id(
             return sec.id.clone();
         }
     }
+    if let Some(map) = proxies_map
+        && let Some(sec) = d.sections.iter().find(|s| {
+            if !is_exit_proxy_section(s) {
+                return false;
+            }
+            let group = resolve_clash_group_for_target(d, Some(map), &s.id);
+            map.contains_key(&group)
+        })
+    {
+        return sec.id.clone();
+    }
     d.sections
         .iter()
-        .find(|s| s.enabled && !matches!(s.action.as_str(), "bypass" | "block" | "direct"))
+        .find(|s| is_exit_proxy_section(s))
         .map(|s| s.id.clone())
         .unwrap_or_else(|| "Main".to_string())
+}
+
+fn resolve_primary_exit_section_id(
+    d: &crate::store::RouterStoreData,
+    requested_node: Option<&str>,
+) -> String {
+    resolve_primary_exit_section_id_with_proxies(d, None, requested_node)
 }
 
 fn resolve_local_proxy_url_from_core_config(d: &crate::store::RouterStoreData) -> Option<String> {
@@ -3531,6 +3577,47 @@ fn resolve_local_proxy_url_from_core_config(d: &crate::store::RouterStoreData) -
     None
 }
 
+fn resolve_active_exit_node_tag_from_proxies(
+    d: &crate::store::RouterStoreData,
+    proxies_map: Option<&Map<String, Value>>,
+    requested_node: Option<&str>,
+) -> String {
+    if let Some(node) = requested_node.map(str::trim).filter(|s| !s.is_empty()) {
+        return node.to_string();
+    }
+    if let Some(map) = proxies_map {
+        let primary_target = resolve_primary_exit_section_id_with_proxies(d, Some(map), None);
+        let mut cur = resolve_clash_group_for_target(d, Some(map), &primary_target);
+        if map.contains_key(&cur) {
+            let mut visited = std::collections::HashSet::new();
+            visited.insert(cur.clone());
+            for _ in 0..8 {
+                let Some(next) = map
+                    .get(&cur)
+                    .and_then(|v| v.get("now"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != cur)
+                else {
+                    break;
+                };
+                if !visited.insert(next.to_string()) {
+                    break;
+                }
+                cur = next.to_string();
+            }
+            if !cur.is_empty() {
+                return cur;
+            }
+        }
+    }
+    d.sections
+        .iter()
+        .find(|s| is_exit_proxy_section(s) && !s.active_selected_tag.trim().is_empty())
+        .map(|s| s.active_selected_tag.trim().to_string())
+        .unwrap_or_default()
+}
+
 async fn resolve_active_exit_node_tag(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -3539,43 +3626,13 @@ async fn resolve_active_exit_node_tag(
     if let Some(node) = requested_node.map(str::trim).filter(|s| !s.is_empty()) {
         return node.to_string();
     }
-    let primary_target = {
-        let d = state.data.read().await;
-        d.sections
-            .iter()
-            .find(|s| s.enabled && !matches!(s.action.as_str(), "bypass" | "block" | "direct"))
-            .map(|s| s.id.clone())
-            .unwrap_or_else(|| "Main".to_string())
-    };
-    if let Ok(proxies_val) = core.clash_request("GET", "/proxies", None).await
-        && let Some(proxies_map) = proxies_val.get("proxies").and_then(Value::as_object)
-    {
-        let mut cur = {
-            let d = state.data.read().await;
-            resolve_clash_group_for_target(&d, Some(proxies_map), &primary_target)
-        };
-        for _ in 0..8 {
-            let Some(next) = proxies_map
-                .get(&cur)
-                .and_then(|v| v.get("now"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != cur)
-            else {
-                break;
-            };
-            cur = next.to_string();
-        }
-        if !cur.is_empty() {
-            return cur;
-        }
-    }
+    let proxies_val = core.clash_request("GET", "/proxies", None).await.ok();
+    let proxies_map = proxies_val
+        .as_ref()
+        .and_then(|v| v.get("proxies"))
+        .and_then(Value::as_object);
     let d = state.data.read().await;
-    d.sections
-        .iter()
-        .find(|s| s.enabled && !s.active_selected_tag.trim().is_empty())
-        .map(|s| s.active_selected_tag.trim().to_string())
-        .unwrap_or_default()
+    resolve_active_exit_node_tag_from_proxies(&d, proxies_map, requested_node)
 }
 
 async fn run_exit_country_curl_probe(url: &str, proxy_url: Option<&str>) -> Result<String, String> {
@@ -3669,7 +3726,11 @@ pub async fn get_exit_country(
         if is_direct_exit {
             resolve_local_proxy_url_from_core_config(&d)
         } else {
-            let target_section_id = resolve_primary_exit_section_id(&d, requested_node);
+            let hint = requested_node
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(Some(active_node.as_str()));
+            let target_section_id = resolve_primary_exit_section_id(&d, hint);
             resolve_section_mixed_proxy_url(&d, &target_section_id)
         }
     };
@@ -20658,6 +20719,100 @@ tls=TLSv1.3
         assert_eq!(
             resolve_primary_exit_section_id(&store, Some("UK-Node-1")),
             "fallback"
+        );
+
+        let store_636 = crate::store::RouterStoreData {
+            sections: vec![
+                crate::store::RoutingSection {
+                    id: "Hosts".to_string(),
+                    enabled: true,
+                    action: "hosts".to_string(),
+                    connection_type: "hosts".to_string(),
+                    ..Default::default()
+                },
+                crate::store::RoutingSection {
+                    id: "Desync".to_string(),
+                    enabled: true,
+                    action: "desync".to_string(),
+                    connection_type: "desync".to_string(),
+                    ..Default::default()
+                },
+                crate::store::RoutingSection {
+                    id: "VPN_Dead".to_string(),
+                    enabled: true,
+                    action: "proxy".to_string(),
+                    connection_type: "vless".to_string(),
+                    ..Default::default()
+                },
+                crate::store::RoutingSection {
+                    id: "VPN_Live".to_string(),
+                    enabled: true,
+                    action: "proxy".to_string(),
+                    connection_type: "vless".to_string(),
+                    active_selected_tag: "NL-Node-1".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let proxies_636_val = json!({
+            "sel-VPN_Live": { "type": "Selector", "now": "NL-Node-1" },
+            "NL-Node-1": { "type": "VLESS" }
+        });
+        let proxies_636 = proxies_636_val.as_object().expect("proxies object");
+        assert_eq!(
+            resolve_primary_exit_section_id(&store_636, None),
+            "VPN_Dead"
+        );
+        assert_eq!(
+            resolve_primary_exit_section_id_with_proxies(&store_636, Some(proxies_636), None),
+            "VPN_Live"
+        );
+        assert_eq!(
+            resolve_active_exit_node_tag_from_proxies(&store_636, Some(proxies_636), None),
+            "NL-Node-1"
+        );
+        assert_eq!(
+            resolve_active_exit_node_tag_from_proxies(
+                &store_636,
+                Some(proxies_636),
+                Some("sel-Custom")
+            ),
+            "sel-Custom"
+        );
+
+        let simple_order = crate::store::RouterStoreData {
+            sections: vec![
+                crate::store::RoutingSection {
+                    id: "Hosts".to_string(),
+                    enabled: true,
+                    connection_type: "hosts".to_string(),
+                    ..Default::default()
+                },
+                crate::store::RoutingSection {
+                    id: "Desync".to_string(),
+                    enabled: true,
+                    connection_type: "desync".to_string(),
+                    ..Default::default()
+                },
+                crate::store::RoutingSection {
+                    id: "VPN".to_string(),
+                    enabled: true,
+                    action: "proxy".to_string(),
+                    connection_type: "vless".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let simple_proxies_val = json!({
+            "sel-VPN": { "type": "Selector", "now": "DE-Node-1" },
+            "DE-Node-1": { "type": "VLESS" }
+        });
+        let simple_proxies = simple_proxies_val.as_object().expect("simple proxies");
+        assert_eq!(
+            resolve_active_exit_node_tag_from_proxies(&simple_order, Some(simple_proxies), None),
+            "DE-Node-1"
         );
 
         let cfg_with_service_only = json!({
