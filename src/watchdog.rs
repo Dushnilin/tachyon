@@ -1331,9 +1331,18 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
         }
 
         let core_rss_bytes = core.state.live.read().await.core_rss_bytes;
+        let effective_limit_mb = crate::core_mgr::CoreManager::effective_core_memory_limit_mb(
+            memory_limit_mb,
+            crate::core_mgr::CoreManager::read_total_ram_kb(),
+        );
+        let limit_for_threshold_mb = if effective_limit_mb > 0 {
+            effective_limit_mb
+        } else {
+            memory_limit_mb
+        };
         let rss_over_configured = core_rss_bytes > 0
-            && memory_limit_mb > 0
-            && core_rss_bytes >= u64::from(memory_limit_mb) * 1024 * 1024 * 80 / 100;
+            && limit_for_threshold_mb > 0
+            && core_rss_bytes >= u64::from(limit_for_threshold_mb) * 1024 * 1024 * 80 / 100;
         let rss_over_sys = if !rss_over_configured && core_rss_bytes >= 24 * 1024 * 1024 {
             let sys = Box::pin(crate::sys_info::collect_system_info()).await;
             sys.mem_total_bytes > 0 && sys.mem_used_bytes * 100 >= sys.mem_total_bytes * 85
@@ -1356,15 +1365,17 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
                     .is_ok()
             {
                 action_taken = Some("L1_memory_trim");
-                core.state.live.write().await.push_event(
-                    "info",
-                    "watchdog",
-                    &format!(
-                        "Сжатие памяти ядра (pressure={pressure_level}, core_rss={} МБ, limit={} МБ)",
-                        core_rss_bytes / (1024 * 1024),
-                        memory_limit_mb
-                    ),
+                let msg = format_memory_trim_event_message(
+                    &pressure_level,
+                    core_rss_bytes,
+                    memory_limit_mb,
+                    limit_for_threshold_mb,
                 );
+                core.state
+                    .live
+                    .write()
+                    .await
+                    .push_event("info", "watchdog", &msg);
             }
         }
 
@@ -1546,6 +1557,24 @@ pub async fn check_and_repair_nft_drift(
 
 fn should_trigger_drift_reload(config_drift: bool, safe_minimal_active: bool) -> bool {
     config_drift && !safe_minimal_active
+}
+
+pub(crate) fn format_memory_trim_event_message(
+    pressure_level: &str,
+    core_rss_bytes: u64,
+    configured_limit_mb: u32,
+    effective_limit_mb: u32,
+) -> String {
+    let rss_mb = core_rss_bytes / (1024 * 1024);
+    if configured_limit_mb == 0 && effective_limit_mb > 0 {
+        format!(
+            "Сжатие памяти ядра (pressure={pressure_level}, core_rss={rss_mb} МБ, limit={effective_limit_mb} МБ авто)"
+        )
+    } else {
+        format!(
+            "Сжатие памяти ядра (pressure={pressure_level}, core_rss={rss_mb} МБ, limit={effective_limit_mb} МБ)"
+        )
+    }
 }
 
 pub(crate) fn should_allow_drift_reload(
@@ -2154,6 +2183,21 @@ mod tests {
         assert_eq!(
             l4_dns_rollback_action(&Ok(true)),
             Some("L4_dns_lkg_rollback")
+        );
+    }
+
+    #[test]
+    fn format_memory_trim_event_shows_effective_auto_limit() {
+        let msg = format_memory_trim_event_message("elevated", 101 * 1024 * 1024, 0, 135);
+        assert_eq!(
+            msg,
+            "Сжатие памяти ядра (pressure=elevated, core_rss=101 МБ, limit=135 МБ авто)"
+        );
+
+        let manual = format_memory_trim_event_message("critical", 120 * 1024 * 1024, 128, 128);
+        assert_eq!(
+            manual,
+            "Сжатие памяти ядра (pressure=critical, core_rss=120 МБ, limit=128 МБ)"
         );
     }
 }

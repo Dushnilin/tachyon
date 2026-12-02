@@ -2183,11 +2183,13 @@ pub(crate) fn classify_event_notification(
     ru: bool,
 ) -> Option<(&'static str, String)> {
     let sub_low = subsystem.to_ascii_lowercase();
-    let msg_low = message.to_ascii_lowercase();
+    let msg_low = message.to_lowercase();
     let watchdog_maintenance = sub_low == "watchdog"
         && (msg_low.contains("l2_config_drift_reload")
             || msg_low.contains("l1_memory_trim")
-            || msg_low.contains("l1_dns_flush"));
+            || msg_low.contains("l1_dns_flush")
+            || msg_low.contains("сжатие памяти ядра")
+            || msg_low.contains("core memory trim"));
     if sub_low == "watchdog" && msg_low.contains("l2_config_drift_reload") {
         if !obs.should_emit_restart_alert("watchdog:l2_config_drift_reload", now) {
             return None;

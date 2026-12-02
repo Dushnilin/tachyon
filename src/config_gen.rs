@@ -5862,6 +5862,7 @@ struct DesyncParams<'a> {
     opts: &'a str,
     preset: &'a str,
     mode: &'a str,
+    auto_tune: bool,
     fooling: &'a str,
     split_pos: &'a str,
     fake_ttl: u8,
@@ -5903,6 +5904,21 @@ fn build_desync_outbound_json(tag: &str, p: &DesyncParams<'_>, with_defaults: bo
     if !p.opts.trim().is_empty() {
         let mut parsed = crate::fuzzer::parse_desync_args_to_outbound(p.opts, tag, false);
         if let Some(obj) = parsed.as_object_mut() {
+            if p.auto_tune && !obj.contains_key("auto_tune") {
+                obj.insert("auto_tune".into(), json!(true));
+            }
+            if p.udp_fake && !obj.contains_key("udp_fake") {
+                obj.insert("udp_fake".into(), json!(true));
+            }
+            if p.udp_repeats > 0 && !obj.contains_key("udp_repeats") {
+                obj.insert("udp_repeats".into(), json!(p.udp_repeats));
+            }
+            if p.udp_fake_ttl > 0 && !obj.contains_key("udp_fake_ttl") {
+                obj.insert("udp_fake_ttl".into(), json!(p.udp_fake_ttl.min(128)));
+            }
+            if p.udplen > 0 && !obj.contains_key("udplen") {
+                obj.insert("udplen".into(), json!(p.udplen));
+            }
             if !obj.contains_key("udp_fake_payload") {
                 crate::fuzzer::insert_desync_udp_fake_payload(obj, p.udp_fake_payload);
             }
@@ -6078,6 +6094,9 @@ fn build_desync_outbound_json(tag: &str, p: &DesyncParams<'_>, with_defaults: bo
         if p.ipfrag {
             obj.insert("ipfrag".into(), json!(true));
         }
+        if p.auto_tune {
+            obj.insert("auto_tune".into(), json!(true));
+        }
     }
     if let Some((default_repeats, default_range)) = gt_profile {
         obj.insert("udp_fake".into(), json!(true));
@@ -6221,6 +6240,7 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
                     opts: &src.desync_opts,
                     preset: &src.desync_preset,
                     mode: &src.desync_mode,
+                    auto_tune: src.desync_auto_tune,
                     fooling: &src.desync_fooling,
                     split_pos: &src.desync_split_pos,
                     fake_ttl: src.desync_ttl,
@@ -21673,6 +21693,7 @@ fn resolve_section_outbound(
                             opts: &sec.desync_opts,
                             preset: &sec.desync_preset,
                             mode: &sec.desync_mode,
+                            auto_tune: sec.desync_auto_tune,
                             fooling: &sec.desync_fooling,
                             split_pos: &sec.desync_split_pos,
                             fake_ttl: sec.desync_fake_ttl,
@@ -37298,5 +37319,53 @@ proxies:
         assert!(std::path::Path::new(rs_uncached["path"].as_str().unwrap()).is_file());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn build_desync_outbound_preserves_auto_tune_and_udp_fake_with_opts() {
+        let src = OutboundSource {
+            id: "Desync".to_string(),
+            enabled: true,
+            source_type: "desync".to_string(),
+            desync_preset: "custom".to_string(),
+            desync_mode: "fake_split".to_string(),
+            desync_opts: "mode=fake_split split_pos=midsld fooling=md5_badack".to_string(),
+            desync_auto_tune: true,
+            desync_quic_fake: true,
+            desync_udp_repeats: 4,
+            desync_udp_fake_ttl: 5,
+            desync_udplen: 64,
+            ..Default::default()
+        };
+        let ob = &build_source_outbounds(&src)[0].1;
+        assert_eq!(ob["auto_tune"], true);
+        assert_eq!(ob["udp_fake"], true);
+        assert_eq!(ob["udp_repeats"], 4);
+        assert_eq!(ob["udp_fake_ttl"], 5);
+        assert_eq!(ob["udplen"], 64);
+
+        let src_explicit_off = OutboundSource {
+            desync_opts: "mode=oob split_pos=midsld auto_tune=false udp_fake=false".to_string(),
+            ..src
+        };
+        let ob_off = &build_source_outbounds(&src_explicit_off)[0].1;
+        assert_eq!(ob_off["auto_tune"], false);
+        assert_eq!(ob_off["udp_fake"], false);
+    }
+
+    #[test]
+    fn build_desync_outbound_emits_auto_tune_for_custom_mode() {
+        let src = OutboundSource {
+            id: "CustomAuto".to_string(),
+            enabled: true,
+            source_type: "desync".to_string(),
+            desync_preset: "custom".to_string(),
+            desync_mode: "fake_split".to_string(),
+            desync_auto_tune: true,
+            ..Default::default()
+        };
+        let ob = &build_source_outbounds(&src)[0].1;
+        assert_eq!(ob["mode"], "fake_split");
+        assert_eq!(ob["auto_tune"], true);
     }
 }

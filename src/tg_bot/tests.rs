@@ -2962,3 +2962,18 @@ fn test_update_available_notice_uses_tachyon_core_display_name() {
     assert!(en_text.contains("tachyon-core"), "{en_text}");
     assert!(!en_text.contains("sing_box"), "{en_text}");
 }
+
+#[test]
+fn classify_event_notification_suppresses_russian_memory_trim_maintenance() {
+    let mut obs = BotEventObserver::default();
+    let trim_msg = "Сжатие памяти ядра (pressure=elevated, core_rss=101 МБ, limit=135 МБ авто)";
+    let res = classify_event_notification(&mut obs, "watchdog", trim_msg, 1_700_000_000, true);
+    assert!(
+        res.is_none(),
+        "expected memory trim maintenance to stay silent, got {res:?}"
+    );
+
+    let crash_msg = "stopped unexpectedly: signal 11";
+    let crash = classify_event_notification(&mut obs, "watchdog", crash_msg, 1_700_000_001, true);
+    assert_eq!(crash.as_ref().map(|(k, _)| *k), Some("crash"));
+}

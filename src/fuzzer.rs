@@ -541,6 +541,18 @@ pub fn builtin_desync_strategies() -> Vec<StrategySpec> {
             "Комбинированный профиль для потокового видео TCP 443 и инициализации QUIC UDP 443",
         ),
         (
+            "ds_fakesplit_md5_badack_quic",
+            "FakeSplit + MD5BadAck @ MidSLD + QUIC Burst",
+            "mode=fake_split split_pos=midsld fooling=md5_badack repeats=2 udp_fake=true udp_repeats=4 udp_fake_ttl=5",
+            "Боевой профиль для потокового видео с обходом постобработки через MD5+BadAck и серией QUIC-пакетов",
+        ),
+        (
+            "ds_hostfakesplit_md5_badack_quic",
+            "HostFakeSplit + MD5BadAck + QUIC Burst",
+            "mode=hostfakesplit split_pos=sni,endhost-1 fooling=md5_badack fake_sni=ozon.ru repeats=2 udp_fake=true udp_repeats=4 udp_fake_ttl=5",
+            "Подмена заголовка SNI с MD5+BadAck против заморозки медиа-потоков и поддержкой QUIC",
+        ),
+        (
             "ds_discord_voice_hybrid",
             "Discord Gateway + Voice UDP (udplen=64, 6x)",
             "mode=fake_split split_pos=midsld fooling=autottl fake_sni=cloudflare.com repeats=2 udp_fake=true udp_repeats=6 udp_fake_ttl=6 udplen=64",
@@ -1013,6 +1025,8 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
     obj.insert("tag".into(), json!(tag));
 
     let mut has_preset_or_mode = false;
+    let mut is_auto_preset = false;
+    let mut explicit_auto_tune = false;
     let mut is_hostfakesplit = false;
     let mut explicit_host_fake = false;
 
@@ -1028,6 +1042,9 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
         match key {
             "preset" => {
                 let p = if val == "adaptive" { "auto" } else { val };
+                if p.eq_ignore_ascii_case("auto") {
+                    is_auto_preset = true;
+                }
                 obj.insert("preset".into(), json!(p));
                 has_preset_or_mode = true;
             }
@@ -1123,6 +1140,7 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
                 obj.insert("tlsrec_first".into(), json!(val == "true" || val == "1"));
             }
             "auto_tune" => {
+                explicit_auto_tune = true;
                 obj.insert("auto_tune".into(), json!(val == "true" || val == "1"));
             }
             "host_fake" => {
@@ -1160,6 +1178,8 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
     }
     if !has_preset_or_mode {
         obj.insert("preset".into(), json!("auto"));
+    } else if sandbox_mark && !explicit_auto_tune && !is_auto_preset {
+        obj.insert("auto_tune".into(), json!(false));
     }
     if sandbox_mark {
         obj.insert("routing_mark".into(), json!(SANDBOX_ROUTING_MARK));
@@ -1200,6 +1220,13 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
         "desync_fake_payload",
         "desync_fake_tls",
     ];
+    let prev_udp_fake = ["desync_udp_fake", "desync_quic_fake"].iter().any(|k| {
+        sec_obj.get(*k).is_some_and(|v| {
+            v == &json!(true)
+                || v.as_str()
+                    .is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+        })
+    });
     for k in stale_keys {
         sec_obj.remove(k);
     }
@@ -1208,6 +1235,8 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
     let mut explicit_preset = false;
     let mut is_hostfakesplit = false;
     let mut explicit_host_fake = false;
+    let mut explicit_auto_tune = false;
+    let mut explicit_udp_fake = false;
     for tok in args_str.split_whitespace() {
         let Some((k, v)) = tok.split_once('=') else {
             continue;
@@ -1283,6 +1312,7 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
                 sec_obj.insert("desync_ipfrag".into(), json!(b));
             }
             "udp_fake" | "quic_fake" => {
+                explicit_udp_fake = true;
                 let b = if val == "true" || val == "1" {
                     "1"
                 } else {
@@ -1306,6 +1336,7 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
                 sec_obj.insert("desync_udplen".into(), json!(val));
             }
             "auto_tune" => {
+                explicit_auto_tune = true;
                 let b = if val == "true" || val == "1" {
                     "1"
                 } else {
@@ -1362,6 +1393,13 @@ pub fn apply_desync_args_to_section_map(sec_obj: &mut Map<String, Value>, args_s
     }
     if !explicit_preset {
         sec_obj.insert("desync_preset".into(), json!("custom"));
+    }
+    if !explicit_auto_tune {
+        sec_obj.insert("desync_auto_tune".into(), json!("1"));
+    }
+    if !explicit_udp_fake && prev_udp_fake {
+        sec_obj.insert("desync_udp_fake".into(), json!("1"));
+        sec_obj.insert("desync_quic_fake".into(), json!("1"));
     }
 }
 
@@ -4364,6 +4402,10 @@ fn score_strategy_metrics(
     let avg_spd =
         (ok_items.iter().map(|m| m.speed_kbps as u64).sum::<u64>() / passed as u64) as u32;
     let total_bytes = ok_items.iter().map(|m| m.data_bytes).sum::<u64>();
+    let has_streaming_ep = sub.iter().any(|m| is_streaming_url(&m.url));
+    let streaming_verified_256k = ok_items
+        .iter()
+        .any(|m| is_streaming_url(&m.url) && m.data_verified && m.data_bytes >= 196_608);
     let verified_256k = ok_items
         .iter()
         .any(|m| m.data_verified && m.data_bytes >= 196_608);
@@ -4373,7 +4415,7 @@ fn score_strategy_metrics(
     // Engineering composite score: rewards fast TTFB, verified payload depth, and throughput
     let latency_pts = 500i64 - (avg_ttfb as i64 / 3).min(380);
     let speed_pts = (avg_spd as i64 / 20).min(350);
-    let stream_bonus = if verified_256k {
+    let stream_bonus = if verified_256k && (!has_streaming_ep || streaming_verified_256k) {
         260
     } else if verified_32k {
         150
@@ -4383,7 +4425,17 @@ fn score_strategy_metrics(
         0
     };
     let suite_bonus = (passed as i64 - 1) * 60;
-    let optional_bonus = (ok_items.iter().filter(|m| m.optional).count() as i64) * 80;
+    let optional_bonus: i64 = ok_items
+        .iter()
+        .filter(|m| m.optional)
+        .map(|m| {
+            if m.url.starts_with("quic://") {
+                160
+            } else {
+                80
+            }
+        })
+        .sum();
     let total_score =
         (latency_pts + speed_pts + stream_bonus + suite_bonus + optional_bonus).max(50) as i32;
     let verdict = if verified_256k {
@@ -4406,6 +4458,24 @@ fn score_strategy_metrics(
         total_score,
         String::new(),
     )
+}
+
+fn adjust_strategy_score_for_suite(base_score: i32, args: &str, sub: &[SingleProbeMetrics]) -> i32 {
+    let has_streaming = sub.iter().any(|m| is_streaming_url(&m.url));
+    let streaming_verified = sub
+        .iter()
+        .any(|m| is_streaming_url(&m.url) && m.success && m.data_verified);
+    let uses_oob = args.split_whitespace().any(|tok| {
+        matches!(
+            tok.trim().to_ascii_lowercase().as_str(),
+            "mode=oob" | "mode=disoob" | "preset=oob" | "preset=disoob"
+        )
+    });
+    if has_streaming && !streaming_verified && uses_oob {
+        base_score.saturating_sub(180).max(50)
+    } else {
+        base_score
+    }
 }
 
 fn rank_and_badge_results(results: &mut [Value]) -> Option<Value> {
@@ -4917,6 +4987,11 @@ pub async fn start_benchmark(
                 })
                 .collect();
 
+            let adjusted_score = if ok {
+                adjust_strategy_score_for_suite(score, &strat.args, &sub)
+            } else {
+                0
+            };
             results.push(json!({
                 "id": strat.id,
                 "index": idx + 1,
@@ -4934,7 +5009,7 @@ pub async fn start_benchmark(
                 "data_bytes": data_bytes,
                 "data_verified": data_verified,
                 "dpi_verdict": verdict,
-                "score": if ok { score } else { 0 },
+                "score": adjusted_score,
                 "error": err_msg,
                 "passed_endpoints": passed_endpoints,
                 "total_endpoints": endpoints.len(),
@@ -6560,5 +6635,130 @@ nameserver 213.180.193.3
             &diag_pass,
         );
         assert_eq!(dtype_pass, "none");
+    }
+
+    #[test]
+    fn sandbox_outbound_disables_implicit_auto_tune_unless_requested() {
+        let manual = parse_desync_args_to_outbound(
+            "mode=oob split_pos=midsld split_delay_ms=1",
+            "fuzzer-out",
+            true,
+        );
+        assert_eq!(manual["mode"], "oob");
+        assert_eq!(manual["auto_tune"], false);
+
+        let auto_preset = parse_desync_args_to_outbound("preset=auto", "fuzzer-out", true);
+        assert_eq!(auto_preset["preset"], "auto");
+        assert!(auto_preset.get("auto_tune").is_none());
+
+        let non_sandbox =
+            parse_desync_args_to_outbound("mode=fake_split split_pos=midsld", "desync-prod", false);
+        assert!(non_sandbox.get("auto_tune").is_none());
+    }
+
+    #[test]
+    fn apply_desync_args_preserves_auto_tune_and_existing_udp_fake() {
+        let mut sec = Map::new();
+        sec.insert("desync_udp_fake".into(), json!("1"));
+        apply_desync_args_to_section_map(&mut sec, "mode=oob split_pos=midsld split_delay_ms=1");
+        assert_eq!(sec["desync_auto_tune"], "1");
+        assert_eq!(sec["desync_udp_fake"], "1");
+        assert_eq!(sec["desync_quic_fake"], "1");
+
+        apply_desync_args_to_section_map(
+            &mut sec,
+            "mode=fake_split split_pos=sni auto_tune=false udp_fake=false",
+        );
+        assert_eq!(sec["desync_auto_tune"], "0");
+        assert_eq!(sec["desync_udp_fake"], "0");
+        assert_eq!(sec["desync_quic_fake"], "0");
+    }
+
+    #[test]
+    fn youtube_suite_scoring_penalizes_unverified_oob_and_rewards_quic() {
+        let web_ok = SingleProbeMetrics {
+            target_name: "www.youtube.com".to_string(),
+            url: "https://www.youtube.com".to_string(),
+            success: true,
+            optional: false,
+            http_code: 200,
+            handshake_ms: 40,
+            ttfb_ms: 90,
+            speed_kbps: 1500,
+            data_bytes: 262_144,
+            data_verified: true,
+            dpi_verdict: "verified_256k",
+            exit_code: 0,
+            error: String::new(),
+        };
+        let gv_404 = SingleProbeMetrics {
+            target_name: "googlevideo.com".to_string(),
+            url: "https://googlevideo.com/videoplayback".to_string(),
+            success: true,
+            optional: true,
+            http_code: 404,
+            handshake_ms: 35,
+            ttfb_ms: 70,
+            speed_kbps: 20,
+            data_bytes: 1574,
+            data_verified: false,
+            dpi_verdict: "ok",
+            exit_code: 0,
+            error: String::new(),
+        };
+        let quic_ok = SingleProbeMetrics {
+            target_name: "www.youtube.com (QUIC)".to_string(),
+            url: "quic://www.youtube.com:443".to_string(),
+            success: true,
+            optional: true,
+            http_code: 200,
+            handshake_ms: 25,
+            ttfb_ms: 25,
+            speed_kbps: 0,
+            data_bytes: 0,
+            data_verified: false,
+            dpi_verdict: "ok",
+            exit_code: 0,
+            error: String::new(),
+        };
+        let other_opt_ok = SingleProbeMetrics {
+            target_name: "alt.example.com".to_string(),
+            url: "https://alt.example.com".to_string(),
+            success: true,
+            optional: true,
+            http_code: 200,
+            handshake_ms: 25,
+            ttfb_ms: 25,
+            speed_kbps: 0,
+            data_bytes: 0,
+            data_verified: false,
+            dpi_verdict: "ok",
+            exit_code: 0,
+            error: String::new(),
+        };
+        let sub_no_quic = vec![web_ok.clone(), gv_404.clone()];
+        let sub_with_alt_opt = vec![web_ok.clone(), gv_404.clone(), other_opt_ok];
+        let sub_with_quic = vec![web_ok, gv_404, quic_ok];
+        let (_, _, _, _, _, _, _, _, s_no_quic, _) =
+            score_strategy_metrics(&sub_no_quic, sub_no_quic.len());
+        let (_, _, _, _, _, _, _, _, s_with_alt_opt, _) =
+            score_strategy_metrics(&sub_with_alt_opt, sub_with_alt_opt.len());
+        let (_, _, _, _, _, _, _, _, s_with_quic, _) =
+            score_strategy_metrics(&sub_with_quic, sub_with_quic.len());
+        assert_eq!(s_with_quic - s_with_alt_opt, 80);
+        assert!(s_with_quic >= s_no_quic + 160);
+
+        let adj_oob = adjust_strategy_score_for_suite(
+            s_no_quic,
+            "mode=oob split_pos=midsld split_delay_ms=1",
+            &sub_no_quic,
+        );
+        let adj_fs = adjust_strategy_score_for_suite(
+            s_no_quic,
+            "mode=fake_split split_pos=midsld fooling=md5_badack",
+            &sub_no_quic,
+        );
+        assert!(adj_fs > adj_oob);
+        assert_eq!(s_no_quic - adj_oob, 180);
     }
 }

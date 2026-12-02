@@ -2178,7 +2178,7 @@ impl CoreManager {
         }
     }
 
-    fn read_total_ram_kb() -> Option<u64> {
+    pub(crate) fn read_total_ram_kb() -> Option<u64> {
         let content = std::fs::read_to_string("/proc/meminfo").ok()?;
         for line in content.lines() {
             if let Some(rest) = line.strip_prefix("MemTotal:") {
