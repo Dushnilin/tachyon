@@ -3200,6 +3200,12 @@ fn compile_nftables_ruleset_full_with_opts(
         for scoped in &targets.scoped_rules {
             append_selective_scoped_nft_rules(&mut out, scoped, ipv6_active);
         }
+        if store.settings.route_router_traffic {
+            let _ = writeln!(
+                out,
+                "        meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta mark set meta mark xor {ROUTER_TPROXY_FWMARK} counter return comment \"tachyon-selective-router-bypass\""
+            );
+        }
     } else {
         if store.settings.fakeip_enabled {
             let _ = writeln!(
@@ -3351,10 +3357,47 @@ fn compile_nftables_ruleset_full_with_opts(
         );
     }
     if store.settings.route_router_traffic {
-        let _ = writeln!(
-            out,
-            "        meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
-        );
+        if let Some(ref targets) = selective_targets {
+            if !targets.dst_v4.is_empty() {
+                if targets.dst_v4.len() > INLINE_DST_LIMIT {
+                    let _ = writeln!(
+                        out,
+                        "        ip daddr @selective_dst_v4 meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "        ip daddr {{ {} }} meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept",
+                        targets.dst_v4.join(", ")
+                    );
+                }
+            }
+            if ipv6_active && !targets.dst_v6.is_empty() {
+                if targets.dst_v6.len() > INLINE_DST_LIMIT {
+                    let _ = writeln!(
+                        out,
+                        "        ip6 daddr @selective_dst_v6 meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "        ip6 daddr {{ {} }} meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept",
+                        targets.dst_v6.join(", ")
+                    );
+                }
+            }
+            if !targets.scoped_rules.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "        meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
+                );
+            }
+        } else {
+            let _ = writeln!(
+                out,
+                "        meta l4proto {{ tcp, udp }} meta mark set {ROUTER_TPROXY_FWMARK} counter accept"
+            );
+        }
     }
     let _ = writeln!(out, "    }}");
 
@@ -3453,6 +3496,41 @@ fn append_guest_download_postrouting_chain(
         }
     }
     let _ = writeln!(out, "    }}");
+}
+
+#[cfg(test)]
+mod p5_bug011_nft_tests {
+    use super::*;
+    use crate::store::RoutingSection;
+
+    #[test]
+    fn test_bug011_selective_tproxy_router_traffic_avoids_blackhole() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.route_router_traffic = true;
+        store.settings.selective_tproxy = true;
+        store.settings.fakeip_enabled = true;
+        store.sections.push(RoutingSection {
+            id: "sec_sel".into(),
+            enabled: true,
+            action: "connection".into(),
+            connection_type: "proxy".into(),
+            user_subnets: vec!["198.51.100.10/32".into()],
+            ..Default::default()
+        });
+
+        let nft = compile_nftables_ruleset(&store);
+        assert!(nft.contains("tachyon-selective-router-bypass"));
+        let mangle = nft
+            .split("chain mangle_output")
+            .nth(1)
+            .expect("mangle_output");
+        assert!(mangle.contains("198.51.100.10/32"));
+        assert!(
+            !mangle.contains("\n        meta l4proto { tcp, udp } meta mark set 0x10000000"),
+            "selective_tproxy without catch-all scoped rules must not blindly mark all router traffic"
+        );
+    }
 }
 
 pub fn compile_tun_guard_ruleset_with_wan6(

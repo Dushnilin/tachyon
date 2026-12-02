@@ -5426,7 +5426,7 @@ fn match_list_tag_against_domain(tag_lower: &str, target_lower: &str) -> bool {
             "cloudflare-dns.com",
             "one.one.one.one",
         ]),
-        "russia_inside" | "ru" | "category-gov-ru" => {
+        "ru" | "category-gov-ru" | "ru_whitelist" | "ru_only_inside" | "ru_domains" => {
             has(&[
                 "ya.ru",
                 "yandex.ru",
@@ -6942,6 +6942,604 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
     })
 }
 
+fn extract_engine_evidence_text(val: Option<&Value>) -> Option<String> {
+    let val = val?;
+    match val {
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        }
+        Value::Array(items) => {
+            let parts: Vec<String> = items
+                .iter()
+                .filter_map(|item| extract_engine_evidence_text(Some(item)))
+                .collect();
+            if parts.is_empty() {
+                None
+            } else {
+                Some(parts.join(", "))
+            }
+        }
+        Value::Object(map) if !map.is_empty() => serde_json::to_string(val).ok(),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn strip_engine_outbound_prefix(outbound: &str) -> String {
+    for prefix in ["desync-sec-", "tailscale-sec-", "sel-", "desync-", "bal-"] {
+        if let Some(rest) = outbound.strip_prefix(prefix)
+            && !rest.is_empty()
+        {
+            return rest.to_string();
+        }
+    }
+    outbound.to_string()
+}
+
+fn find_section_by_engine_outbound<'a>(
+    store: &'a RouterStoreData,
+    outbound: &str,
+) -> Option<&'a crate::store::RoutingSection> {
+    let find_sec_by_id = |id: &str| {
+        store
+            .sections
+            .iter()
+            .find(|s| s.enabled && s.id == id)
+            .or_else(|| store.sections.iter().find(|s| s.id == id))
+    };
+
+    for prefix in ["desync-sec-", "sel-", "tailscale-sec-"] {
+        if let Some(sec_id) = outbound.strip_prefix(prefix) {
+            if let Some(sec) = find_sec_by_id(sec_id) {
+                return Some(sec);
+            }
+        }
+    }
+
+    if let Some(rest) = outbound.strip_prefix("bal-") {
+        let best_enabled = store
+            .sections
+            .iter()
+            .filter(|s| s.enabled && rest.starts_with(&format!("{}-", s.id)))
+            .max_by_key(|s| s.id.len());
+        if let Some(sec) = best_enabled {
+            return Some(sec);
+        }
+        let best_any = store
+            .sections
+            .iter()
+            .filter(|s| rest.starts_with(&format!("{}-", s.id)))
+            .max_by_key(|s| s.id.len());
+        if let Some(sec) = best_any {
+            return Some(sec);
+        }
+    }
+
+    if let Some(rest) = outbound.strip_prefix("desync-") {
+        if let Some(sec) = find_sec_by_id(rest) {
+            return Some(sec);
+        }
+        if let Some(sec) = store
+            .sections
+            .iter()
+            .find(|s| s.enabled && s.outbound_source_refs.iter().any(|r| r == rest))
+            .or_else(|| {
+                store
+                    .sections
+                    .iter()
+                    .find(|s| s.outbound_source_refs.iter().any(|r| r == rest))
+            })
+        {
+            return Some(sec);
+        }
+    }
+
+    let tag_map = crate::config_gen::resolve_section_outbound_tags(store);
+    if let Some((sec_id, _)) = tag_map.iter().find(|(_, tag)| tag.as_str() == outbound)
+        && let Some(sec) = find_sec_by_id(sec_id)
+    {
+        return Some(sec);
+    }
+
+    if outbound == "adaptive-desync-default"
+        && let Some(sec) = store
+            .sections
+            .iter()
+            .find(|s| s.enabled && s.connection_type.eq_ignore_ascii_case("desync"))
+    {
+        return Some(sec);
+    }
+
+    store
+        .sections
+        .iter()
+        .find(|s| {
+            s.enabled
+                && (s.outbound_source_refs.iter().any(|r| r == outbound)
+                    || resolve_section_explain_outbound(s, store) == outbound)
+        })
+        .or_else(|| {
+            store.sections.iter().find(|s| {
+                s.outbound_source_refs.iter().any(|r| r == outbound)
+                    || resolve_section_explain_outbound(s, store) == outbound
+            })
+        })
+}
+
+fn update_route_trace_stage3(
+    out: &mut Value,
+    matched_section: &str,
+    action_str: &str,
+    rule_type: Option<&str>,
+    rule_val: Option<&str>,
+    details: &str,
+) {
+    let Some(stages) = out.get_mut("stages").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for stage_key in ["3_section_matching", "3_routing_decision"] {
+        if let Some(stage3) = stages.get_mut(stage_key).and_then(Value::as_object_mut) {
+            stage3.insert("matched_section".to_string(), json!(matched_section));
+            stage3.insert("section_label".to_string(), json!(matched_section));
+            stage3.insert("action".to_string(), json!(action_str));
+            if let Some(rt) = rule_type {
+                stage3.insert("rule_type".to_string(), json!(rt));
+            }
+            if let Some(rv) = rule_val {
+                stage3.insert("rule_value".to_string(), json!(rv));
+            }
+            stage3.insert("details".to_string(), json!(details));
+        }
+    }
+}
+
+fn update_route_trace_explanation(
+    out: &mut Value,
+    matched_section: &str,
+    reason_ru: &str,
+    reason_en: &str,
+    selected_outbound: &str,
+) {
+    let client_ip = out
+        .get("client")
+        .or_else(|| out.get("client_ip"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let target = out.get("target").and_then(Value::as_str).unwrap_or("");
+    let port = out.get("port").and_then(Value::as_u64).unwrap_or(0);
+    let proto = out
+        .get("protocol")
+        .or_else(|| out.get("proto"))
+        .and_then(Value::as_str)
+        .unwrap_or("tcp")
+        .to_uppercase();
+    out["explanation"] = json!({
+        "ru": format!(
+            "Трафик от {client_ip} к {target}:{port} ({proto}) попал в секцию '{matched_section}' ({reason_ru}) и направлен через '{selected_outbound}'."
+        ),
+        "en": format!(
+            "Traffic from {client_ip} to {target}:{port} ({proto}) matched section '{matched_section}' ({reason_en}) and routed via '{selected_outbound}'."
+        )
+    });
+}
+
+/// Reconciles the static route trace JSON with the live `tachyon-core` `/tachyon/route-check` response.
+pub fn reconcile_route_trace_with_engine_check(
+    out: &mut Value,
+    store: &RouterStoreData,
+    engine_res: &Value,
+    en: bool,
+) {
+    let Some(engine_outbound) = engine_res
+        .get("outbound")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+
+    let matched_rule_text = extract_engine_evidence_text(engine_res.get("matched_rule"));
+    let rule_evidence_text = extract_engine_evidence_text(engine_res.get("rule_evidence"));
+    let mut evidence_en = Vec::new();
+    let mut evidence_ru = Vec::new();
+    if let Some(ref mr) = matched_rule_text {
+        evidence_en.push(format!("rule: {mr}"));
+        evidence_ru.push(format!("правило: {mr}"));
+    }
+    if let Some(ref ev) = rule_evidence_text {
+        evidence_en.push(format!("evidence: {ev}"));
+        evidence_ru.push(format!("подтверждение: {ev}"));
+    }
+    let evidence_suffix_en = if evidence_en.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", evidence_en.join("; "))
+    };
+    let evidence_suffix_ru = if evidence_ru.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", evidence_ru.join("; "))
+    };
+
+    let out_lc = engine_outbound.to_ascii_lowercase();
+    let is_engine_direct = matches!(
+        out_lc.as_str(),
+        "direct" | "direct-out" | "lo-direct-out" | "lan-direct-out"
+    );
+    let is_engine_block = matches!(out_lc.as_str(), "block" | "block-out" | "reject");
+    let matched_sec = if is_engine_direct || is_engine_block {
+        None
+    } else {
+        find_section_by_engine_outbound(store, engine_outbound)
+    };
+
+    let prev_section_id = out
+        .get("matched_section_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let prev_section = out
+        .get("matched_section")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let prev_outbound = out
+        .get("selected_outbound")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let prev_runtime_tag = out
+        .get("runtime_outbound_tag")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let prev_verdict = out
+        .get("verdict")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let prev_action = out
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let prev_reason = out
+        .get("matched_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    let changed = if is_engine_direct {
+        !(prev_outbound.eq_ignore_ascii_case("direct")
+            && prev_verdict != "unknown"
+            && prev_section_id != "unknown")
+    } else if is_engine_block {
+        !(prev_outbound.eq_ignore_ascii_case("block") && prev_verdict == "block")
+    } else {
+        let same_out = prev_outbound.eq_ignore_ascii_case(engine_outbound)
+            || (!prev_runtime_tag.is_empty()
+                && prev_runtime_tag.eq_ignore_ascii_case(engine_outbound));
+        let same_sec = matched_sec.is_none_or(|s| s.id == prev_section_id);
+        !(prev_verdict != "unknown"
+            && !prev_outbound.eq_ignore_ascii_case("direct")
+            && !prev_outbound.eq_ignore_ascii_case("block")
+            && same_out
+            && same_sec)
+    };
+
+    out["engine_reconciled"] = json!(changed);
+
+    if !changed {
+        if !evidence_suffix_en.is_empty() {
+            let active_suffix = if en {
+                &evidence_suffix_en
+            } else {
+                &evidence_suffix_ru
+            };
+            let updated_reason = if prev_reason.contains(active_suffix.trim()) {
+                prev_reason.clone()
+            } else {
+                format!("{prev_reason}{active_suffix}")
+            };
+            let reason_ru = format!("{prev_reason}{evidence_suffix_ru}");
+            let reason_en = format!("{prev_reason}{evidence_suffix_en}");
+            out["matched_reason"] = json!(updated_reason);
+            out["reason"] = json!(updated_reason);
+            update_route_trace_stage3(
+                out,
+                &prev_section,
+                &prev_action,
+                None,
+                matched_rule_text.as_deref(),
+                &updated_reason,
+            );
+            update_route_trace_explanation(
+                out,
+                &prev_section,
+                &reason_ru,
+                &reason_en,
+                &prev_outbound,
+            );
+        }
+        return;
+    }
+
+    let (
+        new_section_id,
+        new_section_label,
+        new_selected_outbound,
+        new_resolved_outbound,
+        new_verdict,
+        new_action,
+        new_group_type,
+        srv_proto,
+        srv_addr,
+        srv_port,
+    ) = if is_engine_direct {
+        let label = if en {
+            "Direct Route (Direct)"
+        } else {
+            "Прямой маршрут (Direct)"
+        };
+        (
+            "final".to_string(),
+            label.to_string(),
+            "direct".to_string(),
+            "direct".to_string(),
+            "direct".to_string(),
+            "direct".to_string(),
+            "direct".to_string(),
+            "direct".to_string(),
+            String::new(),
+            0u16,
+        )
+    } else if is_engine_block {
+        let label = if en {
+            "Blocked (Block)"
+        } else {
+            "Блокировка (Block)"
+        };
+        (
+            "block".to_string(),
+            label.to_string(),
+            "block".to_string(),
+            "block".to_string(),
+            "block".to_string(),
+            "block".to_string(),
+            "block".to_string(),
+            "block".to_string(),
+            String::new(),
+            0u16,
+        )
+    } else {
+        let sec_id = matched_sec
+            .map(|s| s.id.clone())
+            .unwrap_or_else(|| strip_engine_outbound_prefix(engine_outbound));
+        let sec_label = matched_sec
+            .map(|s| s.label.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| sec_id.clone());
+        let is_desync = out_lc.starts_with("desync-")
+            || out_lc == "adaptive-desync-default"
+            || matched_sec.is_some_and(|s| s.connection_type.eq_ignore_ascii_case("desync"));
+        let resolved_out = extract_engine_evidence_text(
+            engine_res
+                .get("resolved_outbound")
+                .or_else(|| engine_res.get("selected_node")),
+        )
+        .unwrap_or_else(|| engine_outbound.to_string());
+        let sec_src = matched_sec
+            .and_then(|s| s.outbound_source_refs.first())
+            .and_then(|ref_id| store.outbound_sources.iter().find(|o| &o.id == ref_id))
+            .or_else(|| store.outbound_sources.first());
+        let target_str = out.get("target").and_then(Value::as_str).unwrap_or("");
+        let port_num = out.get("port").and_then(Value::as_u64).unwrap_or(443) as u16;
+        let addr = if is_desync {
+            target_str.to_string()
+        } else {
+            sec_src
+                .map(|s| s.server.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "127.0.0.1".to_string())
+        };
+        let port = if is_desync {
+            port_num
+        } else {
+            sec_src.map(|s| s.server_port).unwrap_or(443)
+        };
+        let proto = if is_desync {
+            "desync".to_string()
+        } else {
+            sec_src
+                .map(|s| s.source_type.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    matched_sec
+                        .map(|s| s.connection_type.clone())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_else(|| "proxy".to_string())
+        };
+        (
+            sec_id,
+            sec_label,
+            engine_outbound.to_string(),
+            resolved_out,
+            if is_desync {
+                "desync".to_string()
+            } else {
+                "proxied".to_string()
+            },
+            "proxy".to_string(),
+            "selector".to_string(),
+            proto,
+            addr,
+            port,
+        )
+    };
+
+    let reason_en = format!(
+        "Confirmed by tachyon-core route check: '{new_section_label}' ({new_selected_outbound}){evidence_suffix_en}"
+    );
+    let reason_ru = format!(
+        "Подтверждено проверкой ядра tachyon-core: '{new_section_label}' ({new_selected_outbound}){evidence_suffix_ru}"
+    );
+    let reason_active = if en { &reason_en } else { &reason_ru };
+    let rule_val = matched_rule_text.as_deref().unwrap_or("engine_route_check");
+
+    out["verdict"] = json!(new_verdict);
+    out["action"] = json!(new_action);
+    out["section"] = json!(new_section_label);
+    out["matched_section_id"] = json!(new_section_id);
+    out["matched_section_label"] = json!(new_section_label);
+    out["matched_section"] = json!(new_section_label);
+    out["matched_condition_id"] = json!(rule_val);
+    out["rule_matched"] = json!(rule_val);
+    out["matched_rule"] = json!({
+        "type": "engine_route_check",
+        "value": rule_val,
+        "section": new_section_label,
+        "action": new_action
+    });
+    out["outbound"] = json!(new_selected_outbound);
+    out["outbound_label"] = json!(new_selected_outbound);
+    out["selected_outbound"] = json!(new_selected_outbound);
+    out["resolved_outbound"] = json!(new_resolved_outbound);
+    out["runtime_outbound_tag"] = json!(engine_outbound);
+    out["matched_reason"] = json!(reason_active);
+    out["reason"] = json!(reason_active);
+
+    update_route_trace_stage3(
+        out,
+        &new_section_label,
+        &new_action,
+        Some("engine_route_check"),
+        Some(rule_val),
+        reason_active,
+    );
+
+    let is_ip_target = out.pointer("/query/target_type").and_then(Value::as_str) == Some("ip");
+    if let Some(stage4) = out
+        .pointer_mut("/stages/4_dns_decision")
+        .and_then(Value::as_object_mut)
+        && store.settings.fakeip_enabled
+        && !is_ip_target
+    {
+        let fakeip_active = !is_engine_direct && !is_engine_block;
+        stage4.insert("fakeip_active".to_string(), json!(fakeip_active));
+        stage4.insert(
+            "mode".to_string(),
+            json!(if fakeip_active { "fakeip" } else { "realip" }),
+        );
+    }
+
+    if let Some(stage5) = out
+        .pointer_mut("/stages/5_nftables_interception")
+        .and_then(Value::as_object_mut)
+    {
+        let curr_action = stage5
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if !matches!(
+            curr_action.as_str(),
+            "socks" | "nft_inactive" | "iptables_inactive" | "return"
+        ) {
+            let (intercepted, nft_action) = if is_engine_direct {
+                (false, "accept")
+            } else if is_engine_block {
+                (true, "reject")
+            } else if store.settings.proxy_mode == "tun" {
+                (true, "tun")
+            } else {
+                (true, "tproxy")
+            };
+            stage5.insert("intercepted".to_string(), json!(intercepted));
+            stage5.insert("action".to_string(), json!(nft_action));
+        }
+    }
+
+    if let Some(stage7) = out
+        .pointer_mut("/stages/7_engine_outbound")
+        .and_then(Value::as_object_mut)
+    {
+        let stage7_details = if is_engine_direct {
+            if en {
+                "Traffic routed directly via direct".to_string()
+            } else {
+                "Трафик направлен напрямую через direct".to_string()
+            }
+        } else if is_engine_block {
+            if en {
+                "Traffic blocked by core routing rule (block)".to_string()
+            } else {
+                "Трафик заблокирован правилом ядра (block)".to_string()
+            }
+        } else if en {
+            format!(
+                "Traffic routed via {new_selected_outbound} ({})",
+                srv_proto.to_uppercase()
+            )
+        } else {
+            format!(
+                "Трафик отправлен через узел {new_selected_outbound} ({})",
+                srv_proto.to_uppercase()
+            )
+        };
+        stage7.insert("group_tag".to_string(), json!(new_section_label));
+        stage7.insert("group_type".to_string(), json!(new_group_type));
+        stage7.insert("outbound_tag".to_string(), json!(new_selected_outbound));
+        stage7.insert("selected_node".to_string(), json!(new_resolved_outbound));
+        stage7.insert("node_type".to_string(), json!(srv_proto));
+        stage7.insert("server_address".to_string(), json!(srv_addr));
+        stage7.insert("server_port".to_string(), json!(srv_port));
+        stage7.insert("details".to_string(), json!(stage7_details));
+    }
+
+    update_route_trace_explanation(
+        out,
+        &new_section_label,
+        &reason_ru,
+        &reason_en,
+        &new_selected_outbound,
+    );
+
+    if let Some(steps) = out.get_mut("steps").and_then(Value::as_array_mut) {
+        for step in steps {
+            match step.get("stage").and_then(Value::as_str) {
+                Some("rule") => {
+                    step["detail"] = json!(rule_val);
+                }
+                Some("outbound") => {
+                    step["detail"] = json!(new_selected_outbound);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if let Some(trace_steps) = out.get_mut("trace_steps").and_then(Value::as_array_mut) {
+        let note = if en {
+            format!(
+                "Core route check reconciled decision: {new_section_label} -> {new_selected_outbound}"
+            )
+        } else {
+            format!(
+                "Проверка ядра уточнила маршрут: {new_section_label} -> {new_selected_outbound}"
+            )
+        };
+        trace_steps.push(json!(note));
+    }
+}
+
 /// Explain packet route + live `tachyon-core` `/tachyon/route-check` dual probe (`routed` vs `direct`).
 pub async fn explain_route_with_engine(
     core: &Arc<CoreManager>,
@@ -6984,6 +7582,8 @@ pub async fn explain_route_with_engine(
             || engine_res.get("action").is_some()
             || engine_res.get("ok").is_some())
     {
+        let en = is_en_lang(&store.settings.lang);
+        reconcile_route_trace_with_engine_check(&mut out, store, &engine_res, en);
         out["engine_route_check"] = engine_res;
     }
     out
@@ -12150,5 +12750,186 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert_eq!(MTU_SCAN_SIZES.last().copied(), Some(1280));
         let st = get_speedtest_status();
         assert!(st.get("running").is_some());
+    }
+
+    #[test]
+    fn test_match_list_tag_against_domain_excludes_russia_inside_from_ru_direct() {
+        assert!(!match_list_tag_against_domain("russia_inside", "ya.ru"));
+        assert!(!match_list_tag_against_domain(
+            "russia_inside",
+            "gosuslugi.ru"
+        ));
+        assert!(!match_list_tag_against_domain(
+            "russia_inside",
+            "example.su"
+        ));
+
+        for ru_tag in [
+            "ru",
+            "category-gov-ru",
+            "ru_whitelist",
+            "ru_only_inside",
+            "ru_domains",
+        ] {
+            assert!(
+                match_list_tag_against_domain(ru_tag, "ya.ru"),
+                "tag {ru_tag} must match ya.ru"
+            );
+            assert!(
+                match_list_tag_against_domain(ru_tag, "gosuslugi.ru"),
+                "tag {ru_tag} must match gosuslugi.ru"
+            );
+        }
+    }
+
+    #[test]
+    fn test_reconcile_route_trace_with_engine_check_corrects_static_mismatch() {
+        let mut store = RouterStoreData::default();
+        store.settings.lang = "en".to_string();
+        store.settings.fakeip_enabled = true;
+        store.outbound_sources = vec![crate::store::OutboundSource {
+            id: "vless_1".to_string(),
+            enabled: true,
+            source_type: "vless".to_string(),
+            server: "198.51.100.10".to_string(),
+            server_port: 443,
+            ..Default::default()
+        }];
+        store.sections = vec![
+            RoutingSection {
+                id: "dynamic_vpn".to_string(),
+                enabled: true,
+                label: "Dynamic VPN".to_string(),
+                action: "connection".to_string(),
+                connection_type: "vless".to_string(),
+                community_lists: vec!["russia_inside".to_string()],
+                outbound_source_refs: vec!["vless_1".to_string()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_bal".to_string(),
+                enabled: true,
+                label: "Balanced Group".to_string(),
+                action: "connection".to_string(),
+                connection_type: "proxy".to_string(),
+                user_domains: vec!["balanced.example".to_string()],
+                balancer_refs: vec!["auto_best".to_string()],
+                outbound_source_refs: vec!["vless_1".to_string()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_desync".to_string(),
+                enabled: true,
+                label: "Packet Tune".to_string(),
+                action: "connection".to_string(),
+                connection_type: "desync".to_string(),
+                user_domains: vec!["desync.example".to_string()],
+                ..Default::default()
+            },
+        ];
+
+        // 1. Static falls back to Direct, core routes instagram.com through sel-dynamic_vpn.
+        let mut ig_trace = build_route_trace_json(
+            &store,
+            "192.168.1.50",
+            "instagram.com",
+            "",
+            443,
+            "tcp",
+            true,
+        );
+        assert_eq!(ig_trace["selected_outbound"], "direct");
+        let engine_proxy = json!({
+            "outbound": "sel-dynamic_vpn",
+            "matched_rule": "rule_set=trs-russia_inside",
+            "rule_evidence": "domain_suffix:instagram.com"
+        });
+        reconcile_route_trace_with_engine_check(&mut ig_trace, &store, &engine_proxy, true);
+        assert_eq!(ig_trace["engine_reconciled"], true);
+        assert_eq!(ig_trace["matched_section_id"], "dynamic_vpn");
+        assert_eq!(ig_trace["matched_section"], "Dynamic VPN");
+        assert_eq!(ig_trace["selected_outbound"], "sel-dynamic_vpn");
+        assert_eq!(ig_trace["verdict"], "proxied");
+        assert_eq!(
+            ig_trace["stages"]["7_engine_outbound"]["outbound_tag"],
+            "sel-dynamic_vpn"
+        );
+        assert_eq!(
+            ig_trace["stages"]["7_engine_outbound"]["server_address"],
+            "198.51.100.10"
+        );
+        assert!(
+            ig_trace["matched_reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("trs-russia_inside")
+        );
+        assert!(
+            ig_trace["stages"]["3_section_matching"]["details"]
+                .as_str()
+                .unwrap_or("")
+                .contains("domain_suffix:instagram.com")
+        );
+        assert!(
+            ig_trace["explanation"]["en"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Dynamic VPN")
+        );
+
+        // 2. Static mistakenly routes ya.ru via proxy, core sends it direct.
+        store.sections[0].match_all = true;
+        let mut ya_trace =
+            build_route_trace_json(&store, "192.168.1.50", "ya.ru", "", 443, "tcp", true);
+        assert_eq!(ya_trace["selected_outbound"], "vless_1");
+        let engine_direct = json!({
+            "outbound": "direct",
+            "matched_rule": "rule_set=trs-ru_whitelist"
+        });
+        reconcile_route_trace_with_engine_check(&mut ya_trace, &store, &engine_direct, true);
+        assert_eq!(ya_trace["engine_reconciled"], true);
+        assert_eq!(ya_trace["matched_section"], "Direct Route (Direct)");
+        assert_eq!(ya_trace["selected_outbound"], "direct");
+        assert_eq!(ya_trace["verdict"], "direct");
+        assert_eq!(
+            ya_trace["stages"]["7_engine_outbound"]["outbound_tag"],
+            "direct"
+        );
+        assert!(
+            ya_trace["matched_reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("trs-ru_whitelist")
+        );
+
+        // 3. RU locale direct label + bal-/desync-/block tags + no-op when already direct.
+        let mut ru_trace =
+            build_route_trace_json(&store, "192.168.1.50", "ya.ru", "", 443, "tcp", true);
+        reconcile_route_trace_with_engine_check(&mut ru_trace, &store, &engine_direct, false);
+        assert_eq!(ru_trace["matched_section"], "Прямой маршрут (Direct)");
+        assert_eq!(ru_trace["selected_outbound"], "direct");
+
+        // Reconciling already-direct trace with direct keeps engine_reconciled = false.
+        reconcile_route_trace_with_engine_check(&mut ru_trace, &store, &engine_direct, false);
+        assert_eq!(ru_trace["engine_reconciled"], false);
+
+        let engine_bal = json!({ "outbound": "bal-sec_bal-auto_best" });
+        reconcile_route_trace_with_engine_check(&mut ru_trace, &store, &engine_bal, true);
+        assert_eq!(ru_trace["engine_reconciled"], true);
+        assert_eq!(ru_trace["matched_section"], "Balanced Group");
+        assert_eq!(ru_trace["selected_outbound"], "bal-sec_bal-auto_best");
+
+        let engine_desync = json!({ "outbound": "desync-sec-sec_desync" });
+        reconcile_route_trace_with_engine_check(&mut ru_trace, &store, &engine_desync, true);
+        assert_eq!(ru_trace["engine_reconciled"], true);
+        assert_eq!(ru_trace["matched_section"], "Packet Tune");
+        assert_eq!(ru_trace["selected_outbound"], "desync-sec-sec_desync");
+        assert_eq!(ru_trace["verdict"], "desync");
+
+        let engine_block = json!({ "outbound": "block" });
+        reconcile_route_trace_with_engine_check(&mut ru_trace, &store, &engine_block, true);
+        assert_eq!(ru_trace["engine_reconciled"], true);
+        assert_eq!(ru_trace["selected_outbound"], "block");
+        assert_eq!(ru_trace["verdict"], "block");
     }
 }

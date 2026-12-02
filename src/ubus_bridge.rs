@@ -3255,6 +3255,8 @@ pub async fn build_status_json(state: &Arc<AppState>) -> Value {
 }
 
 const EXIT_COUNTRY_CACHE_TTL_SECS: u64 = 120;
+const EXIT_COUNTRY_CACHE_MAX_ENTRIES: usize = 256;
+const EXIT_COUNTRY_DEFAULT_CACHE_KEY: &str = "__default__";
 
 #[derive(Debug, Clone)]
 struct ExitCountryCache {
@@ -3275,11 +3277,74 @@ impl ExitCountryCache {
     }
 }
 
-static EXIT_COUNTRY_CACHE: OnceLock<tokio::sync::Mutex<Option<(ExitCountryCache, u64, u64)>>> =
-    OnceLock::new();
+type ExitCountryCacheMap = std::collections::HashMap<String, (ExitCountryCache, u64, u64)>;
 
-fn exit_country_cache_slot() -> &'static tokio::sync::Mutex<Option<(ExitCountryCache, u64, u64)>> {
-    EXIT_COUNTRY_CACHE.get_or_init(|| tokio::sync::Mutex::new(None))
+static EXIT_COUNTRY_CACHE: OnceLock<tokio::sync::Mutex<ExitCountryCacheMap>> = OnceLock::new();
+
+fn exit_country_cache_slot() -> &'static tokio::sync::Mutex<ExitCountryCacheMap> {
+    EXIT_COUNTRY_CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn exit_country_cache_key(active_node: &str) -> String {
+    let trimmed = active_node.trim();
+    if trimmed.is_empty() {
+        EXIT_COUNTRY_DEFAULT_CACHE_KEY.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn exit_country_cache_get(
+    cache: &ExitCountryCacheMap,
+    active_node: &str,
+    store_gen: u64,
+    cred_epoch: u64,
+    refresh: bool,
+    ttl: Duration,
+) -> Option<ExitCountryCache> {
+    if refresh {
+        return None;
+    }
+    let key = exit_country_cache_key(active_node);
+    let (entry, cached_gen, cached_epoch) = cache.get(&key)?;
+    if *cached_gen == store_gen
+        && *cached_epoch == cred_epoch
+        && entry.is_valid_for(active_node, refresh, ttl)
+    {
+        Some(entry.clone())
+    } else {
+        None
+    }
+}
+
+fn exit_country_cache_insert(
+    cache: &mut ExitCountryCacheMap,
+    entry: ExitCountryCache,
+    store_gen: u64,
+    cred_epoch: u64,
+    ttl: Duration,
+    max_entries: usize,
+) {
+    let key = exit_country_cache_key(&entry.active_node);
+    cache.retain(|k, (cached, cached_gen, cached_epoch)| {
+        k != &key
+            && *cached_gen == store_gen
+            && *cached_epoch == cred_epoch
+            && cached.cached_at.elapsed() < ttl
+    });
+    while max_entries > 0 && cache.len() >= max_entries {
+        let Some(oldest_key) = cache
+            .iter()
+            .min_by_key(|(_, (cached, _, _))| cached.cached_at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        cache.remove(&oldest_key);
+    }
+    if max_entries > 0 {
+        cache.insert(key, (entry, store_gen, cred_epoch));
+    }
 }
 
 fn normalize_iso_country_code(raw: &str) -> Option<String> {
@@ -3666,15 +3731,16 @@ pub async fn get_exit_country(
 ) -> Value {
     let store_gen = state.store_generation();
     let cred_epoch = CoreManager::clash_cred_epoch();
-    let active_node = resolve_active_exit_node_tag(state, core, requested_node).await;
+    let requested_trimmed = requested_node.map(str::trim).filter(|s| !s.is_empty());
+    let has_explicit_proxy_node =
+        requested_trimmed.is_some_and(|n| !n.eq_ignore_ascii_case("direct"));
+    let active_node = resolve_active_exit_node_tag(state, core, requested_trimmed).await;
     let ttl = Duration::from_secs(EXIT_COUNTRY_CACHE_TTL_SECS);
 
     {
         let guard = exit_country_cache_slot().lock().await;
-        if let Some((entry, cached_gen, cached_epoch)) = guard.as_ref()
-            && *cached_gen == store_gen
-            && *cached_epoch == cred_epoch
-            && entry.is_valid_for(&active_node, refresh, ttl)
+        if let Some(entry) =
+            exit_country_cache_get(&guard, &active_node, store_gen, cred_epoch, refresh, ttl)
         {
             return json!({
                 "ok": true,
@@ -3695,7 +3761,7 @@ pub async fn get_exit_country(
 
     if !is_direct_exit {
         let mut exit_candidates = vec![active_node.clone()];
-        if let Some(req) = requested_node.map(str::trim).filter(|s| !s.is_empty())
+        if let Some(req) = requested_trimmed
             && !exit_candidates.iter().any(|c| c == req)
         {
             exit_candidates.push(req.to_string());
@@ -3721,60 +3787,62 @@ pub async fn get_exit_country(
         }
     }
 
-    let proxy_url = {
-        let d = state.data.read().await;
-        if is_direct_exit {
-            resolve_local_proxy_url_from_core_config(&d)
-        } else {
-            let hint = requested_node
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or(Some(active_node.as_str()));
-            let target_section_id = resolve_primary_exit_section_id(&d, hint);
-            resolve_section_mixed_proxy_url(&d, &target_section_id)
-        }
-    };
-
-    if resolved.is_none() && (is_direct_exit || proxy_url.is_some()) {
-        match run_exit_country_curl_probe(
-            "https://cloudflare.com/cdn-cgi/trace",
-            proxy_url.as_deref(),
-        )
-        .await
-        {
-            Ok(raw) => {
-                if let Some((ip, cc)) = parse_cloudflare_trace(&raw) {
-                    resolved = Some((ip, cc, "cloudflare"));
-                } else {
-                    last_err = "cloudflare trace response missing ip/loc".to_string();
-                }
+    if resolved.is_none() && !has_explicit_proxy_node {
+        let proxy_url = {
+            let d = state.data.read().await;
+            if is_direct_exit {
+                resolve_local_proxy_url_from_core_config(&d)
+            } else {
+                let target_section_id =
+                    resolve_primary_exit_section_id(&d, Some(active_node.as_str()));
+                resolve_section_mixed_proxy_url(&d, &target_section_id)
             }
-            Err(e) => {
-                last_err = e;
-            }
-        }
+        };
 
-        if resolved.is_none() {
-            match run_exit_country_curl_probe("https://ipwho.is/", proxy_url.as_deref()).await {
+        if is_direct_exit || proxy_url.is_some() {
+            match run_exit_country_curl_probe(
+                "https://cloudflare.com/cdn-cgi/trace",
+                proxy_url.as_deref(),
+            )
+            .await
+            {
                 Ok(raw) => {
-                    if let Some((ip, cc)) = parse_ipwhois_json(&raw) {
-                        resolved = Some((ip, cc, "ipwhois"));
-                    } else if last_err.is_empty() {
-                        last_err = "ipwhois response missing ip/country_code".to_string();
+                    if let Some((ip, cc)) = parse_cloudflare_trace(&raw) {
+                        resolved = Some((ip, cc, "cloudflare"));
                     } else {
-                        last_err = format!("{last_err}; ipwhois response missing ip/country_code");
+                        last_err = "cloudflare trace response missing ip/loc".to_string();
                     }
                 }
                 Err(e) => {
-                    if last_err.is_empty() {
-                        last_err = e;
-                    } else {
-                        last_err = format!("{last_err}; {e}");
+                    last_err = e;
+                }
+            }
+
+            if resolved.is_none() {
+                match run_exit_country_curl_probe("https://ipwho.is/", proxy_url.as_deref()).await {
+                    Ok(raw) => {
+                        if let Some((ip, cc)) = parse_ipwhois_json(&raw) {
+                            resolved = Some((ip, cc, "ipwhois"));
+                        } else if last_err.is_empty() {
+                            last_err = "ipwhois response missing ip/country_code".to_string();
+                        } else {
+                            last_err =
+                                format!("{last_err}; ipwhois response missing ip/country_code");
+                        }
+                    }
+                    Err(e) => {
+                        if last_err.is_empty() {
+                            last_err = e;
+                        } else {
+                            last_err = format!("{last_err}; {e}");
+                        }
                     }
                 }
             }
         }
-    } else if resolved.is_none() && last_err.is_empty() {
+    }
+
+    if resolved.is_none() && last_err.is_empty() {
         last_err = format!("Failed to probe exit route for '{active_node}'");
     }
 
@@ -3790,7 +3858,14 @@ pub async fn get_exit_country(
         };
         {
             let mut guard = exit_country_cache_slot().lock().await;
-            *guard = Some((entry, store_gen, cred_epoch));
+            exit_country_cache_insert(
+                &mut guard,
+                entry,
+                store_gen,
+                cred_epoch,
+                ttl,
+                EXIT_COUNTRY_CACHE_MAX_ENTRIES,
+            );
         }
         json!({
             "ok": true,
@@ -20411,6 +20486,278 @@ tls=TLSv1.3
         assert!(!entry.is_valid_for("NL-01", true, ttl));
         // Zero TTL simulates expiry.
         assert!(!entry.is_valid_for("NL-01", false, Duration::ZERO));
+    }
+
+    #[test]
+    fn exit_country_per_node_cache_isolates_nodes_and_evicts_stale_or_excess_entries() {
+        let mut cache = ExitCountryCacheMap::new();
+        let ttl = Duration::from_secs(EXIT_COUNTRY_CACHE_TTL_SECS);
+        let now = std::time::Instant::now();
+
+        let make_entry =
+            |node: &str, cc: &str, ip: &str, cached_at: std::time::Instant| ExitCountryCache {
+                active_node: node.to_string(),
+                country_code: cc.to_string(),
+                ip: ip.to_string(),
+                source: "clash-exit".to_string(),
+                checked_at: 1_700_000_000,
+                cached_at,
+            };
+
+        assert_eq!(exit_country_cache_key(""), EXIT_COUNTRY_DEFAULT_CACHE_KEY);
+        assert_eq!(exit_country_cache_key("node-a"), "node-a");
+
+        exit_country_cache_insert(
+            &mut cache,
+            make_entry(
+                "node-a",
+                "NL",
+                "198.51.100.1",
+                now - Duration::from_secs(30),
+            ),
+            1,
+            1,
+            ttl,
+            EXIT_COUNTRY_CACHE_MAX_ENTRIES,
+        );
+        exit_country_cache_insert(
+            &mut cache,
+            make_entry("node-b", "DE", "203.0.113.2", now - Duration::from_secs(20)),
+            1,
+            1,
+            ttl,
+            EXIT_COUNTRY_CACHE_MAX_ENTRIES,
+        );
+        exit_country_cache_insert(
+            &mut cache,
+            make_entry("", "US", "192.0.2.3", now - Duration::from_secs(10)),
+            1,
+            1,
+            ttl,
+            EXIT_COUNTRY_CACHE_MAX_ENTRIES,
+        );
+
+        assert_eq!(cache.len(), 3);
+        let hit_a = exit_country_cache_get(&cache, "node-a", 1, 1, false, ttl).expect("node-a hit");
+        assert_eq!(hit_a.country_code, "NL");
+        assert_eq!(hit_a.ip, "198.51.100.1");
+
+        let hit_b = exit_country_cache_get(&cache, "node-b", 1, 1, false, ttl).expect("node-b hit");
+        assert_eq!(hit_b.country_code, "DE");
+        assert_eq!(hit_b.ip, "203.0.113.2");
+
+        let hit_default =
+            exit_country_cache_get(&cache, "", 1, 1, false, ttl).expect("default hit");
+        assert_eq!(hit_default.country_code, "US");
+        assert_eq!(hit_default.ip, "192.0.2.3");
+
+        assert!(exit_country_cache_get(&cache, "node-a", 1, 1, true, ttl).is_none());
+        assert!(exit_country_cache_get(&cache, "node-a", 2, 1, false, ttl).is_none());
+        assert!(exit_country_cache_get(&cache, "node-a", 1, 2, false, ttl).is_none());
+
+        // Inserting with a bounded size evicts the oldest entry first.
+        exit_country_cache_insert(
+            &mut cache,
+            make_entry("node-c", "FI", "198.51.100.4", now),
+            1,
+            1,
+            ttl,
+            3,
+        );
+        assert_eq!(cache.len(), 3);
+        assert!(exit_country_cache_get(&cache, "node-a", 1, 1, false, ttl).is_none());
+        assert!(exit_country_cache_get(&cache, "node-b", 1, 1, false, ttl).is_some());
+        assert!(exit_country_cache_get(&cache, "", 1, 1, false, ttl).is_some());
+        assert!(exit_country_cache_get(&cache, "node-c", 1, 1, false, ttl).is_some());
+
+        // Bumping store_gen or cred_epoch purges stale entries on insert.
+        exit_country_cache_insert(
+            &mut cache,
+            make_entry("node-d", "GB", "203.0.113.5", now),
+            2,
+            1,
+            ttl,
+            EXIT_COUNTRY_CACHE_MAX_ENTRIES,
+        );
+        assert_eq!(cache.len(), 1);
+        assert!(exit_country_cache_get(&cache, "node-d", 2, 1, false, ttl).is_some());
+    }
+
+    #[tokio::test]
+    async fn exit_country_explicit_node_skips_curl_fallback_and_caches_per_node() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let clash_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock clash api");
+        let clash_addr = clash_listener.local_addr().expect("mock clash addr");
+
+        let clash_task = tokio::spawn(async move {
+            for _ in 0..16 {
+                let Ok((mut stream, _)) = clash_listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("");
+                let body = if path == "/proxies" {
+                    json!({
+                        "proxies": {
+                            "sel-Main": { "type": "Selector", "now": "node-a" },
+                            "node-a": { "type": "VLESS" },
+                            "node-b": { "type": "VLESS" },
+                            "node-fail": { "type": "VLESS" }
+                        }
+                    })
+                    .to_string()
+                } else if path.starts_with("/proxies/node-a/exit") {
+                    json!({
+                        "outbound": "node-a",
+                        "ipv4": { "address": "198.51.100.11", "country": "NL" }
+                    })
+                    .to_string()
+                } else if path.starts_with("/proxies/node-b/exit") {
+                    json!({
+                        "outbound": "node-b",
+                        "ipv4": { "address": "203.0.113.22", "country": "DE" }
+                    })
+                    .to_string()
+                } else if path.starts_with("/proxies/node-fail/exit") {
+                    json!({
+                        "ok": false,
+                        "error": "probe failed for node-fail"
+                    })
+                    .to_string()
+                } else {
+                    json!({ "ok": false, "error": format!("unexpected path: {path}") }).to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        // Dummy section mixed proxy listener to prove curl fallback is never attempted on explicit node failure.
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind dummy proxy");
+        let proxy_port = proxy_listener
+            .local_addr()
+            .expect("dummy proxy addr")
+            .port();
+        let proxy_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let proxy_hits_srv = Arc::clone(&proxy_hits);
+        let proxy_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = proxy_listener.accept().await {
+                proxy_hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_exit_country_test_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let cfg_path = dir.join("config.json");
+        std::fs::write(
+            &cfg_path,
+            json!({
+                "experimental": {
+                    "clash_api": {
+                        "external_controller": clash_addr.to_string(),
+                        "secret": ""
+                    }
+                },
+                "inbounds": [
+                    {
+                        "type": "mixed",
+                        "tag": "mixed-sec-Main",
+                        "listen": "127.0.0.1",
+                        "listen_port": proxy_port
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .expect("write mock config.json");
+
+        let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_config_path = cfg_path.to_string_lossy().into_owned();
+            d.settings.clash_api_addr = clash_addr.to_string();
+            d.sections = vec![crate::store::RoutingSection {
+                id: "Main".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "vless".to_string(),
+                active_selected_tag: "node-a".to_string(),
+                mixed_proxy_enabled: true,
+                mixed_proxy_port: proxy_port,
+                ..Default::default()
+            }];
+        }
+        state.bump_generation();
+        let core = CoreManager::new(Arc::clone(&state));
+
+        assert_eq!(
+            resolve_active_exit_node_tag(&state, &core, None).await,
+            "node-a"
+        );
+        assert_eq!(
+            resolve_active_exit_node_tag(&state, &core, Some("node-fail")).await,
+            "node-fail"
+        );
+
+        let res_a = get_exit_country(&state, &core, true, Some("node-a")).await;
+        assert_eq!(res_a["ok"], true);
+        assert_eq!(res_a["active_node"], "node-a");
+        assert_eq!(res_a["country_code"], "NL");
+        assert_eq!(res_a["ip"], "198.51.100.11");
+        assert_eq!(res_a["cached"], false);
+
+        let res_b = get_exit_country(&state, &core, true, Some("node-b")).await;
+        assert_eq!(res_b["ok"], true);
+        assert_eq!(res_b["active_node"], "node-b");
+        assert_eq!(res_b["country_code"], "DE");
+        assert_eq!(res_b["ip"], "203.0.113.22");
+        assert_eq!(res_b["cached"], false);
+
+        // Per-node cache must keep node-a intact after querying node-b.
+        let res_a_cached = get_exit_country(&state, &core, false, Some("node-a")).await;
+        assert_eq!(res_a_cached["ok"], true);
+        assert_eq!(res_a_cached["active_node"], "node-a");
+        assert_eq!(res_a_cached["country_code"], "NL");
+        assert_eq!(res_a_cached["ip"], "198.51.100.11");
+        assert_eq!(res_a_cached["cached"], true);
+
+        // Explicit requested node failure must NOT fall back to curl via active section mixed proxy.
+        let res_fail = get_exit_country(&state, &core, false, Some("node-fail")).await;
+        assert_eq!(res_fail["ok"], false);
+        assert_eq!(res_fail["country_code"], "");
+        assert_eq!(res_fail["ip"], "");
+        assert_eq!(res_fail["active_node"], "node-fail");
+        assert_eq!(res_fail["error"], "probe failed for node-fail");
+        assert_eq!(
+            proxy_hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "curl fallback must not run when explicit requested_node fails"
+        );
+
+        clash_task.abort();
+        proxy_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
