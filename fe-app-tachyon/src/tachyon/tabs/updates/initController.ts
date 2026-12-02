@@ -31,6 +31,7 @@ import {
 } from './checkResultLifecycle';
 import { getReleaseForNotes } from './releaseNotes';
 import { describeSameReleaseBuild } from './sameReleaseBuild';
+import { createVersionPickerCache } from './versionPickerCache';
 import {
   confirmReinstallAction,
   shouldConfirmComponentAction,
@@ -120,9 +121,7 @@ let versionPickerPage = 1;
 let versionPickerLoading = false;
 let versionPickerError: string | null = null;
 let versionPickerReleases: Tachyon.ComponentRelease[] = [];
-const versionPickerReleasesCache: Partial<
-  Record<string, Tachyon.ComponentRelease[]>
-> = {};
+const versionPickerReleasesCache = createVersionPickerCache();
 
 for (const savedJob of loadHandledJobsFromSession()) {
   handledComponentJobs.add(savedJob);
@@ -391,6 +390,14 @@ async function applyCompletedComponentAction({
 
   if (result.action === 'check_update') {
     setActionLoading(key, false);
+    versionPickerReleasesCache.invalidate(result.component);
+    componentUpdateCheckCacheSnapshot = null;
+    if (
+      activeVersionPickerComponent === result.component &&
+      !versionPickerLoading
+    ) {
+      void loadVersionPickerReleases(result.component, versionPickerPage);
+    }
 
     if (!shouldApplyCompletedComponentActionResult(result, notify)) {
       modalController?.completeSuccess(_('Check completed!'));
@@ -464,6 +471,8 @@ async function applyCompletedComponentAction({
   }
 
   if (isNoOpInstallResult(result)) {
+    versionPickerReleasesCache.invalidate(result.component);
+    componentUpdateCheckCacheSnapshot = null;
     const nextStatus = result.status === 'dev' ? 'dev' : 'latest';
     setCheckResult(
       result.component,
@@ -518,6 +527,8 @@ async function applyCompletedComponentAction({
     resetCheckResult(result.component);
   }
 
+  versionPickerReleasesCache.invalidate(result.component);
+  componentUpdateCheckCacheSnapshot = null;
   patchSystemInfoAfterMutation(result);
   setActionLoading(key, false);
 
@@ -1076,12 +1087,12 @@ async function loadVersionPickerReleases(
   component: Tachyon.ComponentName,
   page: number,
 ) {
-  const cacheKey = `${component}:${page}`;
   versionPickerError = null;
   versionPickerPage = page;
 
-  if (versionPickerReleasesCache[cacheKey]) {
-    versionPickerReleases = versionPickerReleasesCache[cacheKey]!;
+  const cachedReleases = versionPickerReleasesCache.get(component, page);
+  if (cachedReleases) {
+    versionPickerReleases = cachedReleases;
     versionPickerLoading = false;
     renderUpdatesComponents();
     return;
@@ -1114,7 +1125,7 @@ async function loadVersionPickerReleases(
       versionPickerReleases = [];
     } else {
       versionPickerReleases = response.data;
-      versionPickerReleasesCache[cacheKey] = response.data;
+      versionPickerReleasesCache.set(component, page, response.data);
       versionPickerError = null;
     }
   } catch (_error) {

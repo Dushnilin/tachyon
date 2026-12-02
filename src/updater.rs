@@ -37,7 +37,7 @@ fn list_validators_path() -> PathBuf {
 }
 const TACHYON_CORE_REPO: &str = "Dushnilin/tachyon-core";
 const TACHYON_LISTS_REPO: &str = "Dushnilin/tachyon-lists";
-const RELEASES_CACHE_TTL_SECS: i64 = 300;
+const RELEASES_CACHE_TTL_SECS: i64 = 60;
 const STALE_JOB_SECS: i64 = 300;
 
 static AUTO_UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
@@ -1242,6 +1242,27 @@ fn write_component_check_cache(comp: &str, result: &Value) {
     }
 }
 
+fn invalidate_releases_cache_in_dir(dir: &Path, comp: &str) {
+    let canon = canonical_component(comp);
+    let prefix = format!("v3_{canon}_");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && name.starts_with(&prefix)
+            && name.ends_with(".json")
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn invalidate_releases_cache_for_component(comp: &str) {
+    invalidate_releases_cache_in_dir(&releases_cache_dir(), comp);
+}
+
 fn format_check_update_msg(
     disp: &str,
     status: &str,
@@ -1688,6 +1709,161 @@ fn map_github_release_to_item(rel: &Value) -> Option<Value> {
     }))
 }
 
+fn github_request_headers(is_rest_api: bool) -> Vec<(String, String)> {
+    let mut headers = vec![
+        ("Cache-Control".to_string(), "no-cache".to_string()),
+        ("Pragma".to_string(), "no-cache".to_string()),
+    ];
+    if is_rest_api {
+        headers.push((
+            "Accept".to_string(),
+            "application/vnd.github+json".to_string(),
+        ));
+        headers.push(("X-GitHub-Api-Version".to_string(), "2022-11-28".to_string()));
+    }
+    headers
+}
+
+async fn fetch_github_no_cache(
+    core: &Arc<CoreManager>,
+    url: &str,
+    timeout_secs: u64,
+    proxy: Option<&str>,
+    is_rest_api: bool,
+) -> anyhow::Result<Vec<u8>> {
+    let headers = github_request_headers(is_rest_api);
+    core.curl_fetch_with_headers(url, false, timeout_secs, proxy, None, &headers)
+        .await
+}
+
+fn release_tag_str(rel: &Value) -> &str {
+    rel.get("tag_name")
+        .or_else(|| rel.get("tag"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+}
+
+pub(crate) fn release_matches_policy(
+    rel: &Value,
+    include_prerelease: bool,
+    require_tachyon_v2: bool,
+) -> bool {
+    if rel.get("draft").and_then(Value::as_bool).unwrap_or(false) {
+        return false;
+    }
+    let tag = release_tag_str(rel);
+    if tag.is_empty() || (require_tachyon_v2 && !is_tachyon_v2_or_newer(tag)) {
+        return false;
+    }
+    let (_, tag_pre) = split_version_parts(tag);
+    let is_pre = rel
+        .get("prerelease")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || tag_pre.is_some();
+    !is_pre || include_prerelease
+}
+
+pub(crate) fn pick_fresher_release_candidate(
+    rest: Option<Value>,
+    atom: Option<Value>,
+) -> Option<(Value, bool)> {
+    match (rest, atom) {
+        (Some(r), Some(a)) => {
+            let rest_ver = release_tag_str(&r).trim_start_matches(['v', 'V']);
+            let atom_ver = release_tag_str(&a).trim_start_matches(['v', 'V']);
+            if !atom_ver.is_empty()
+                && (rest_ver.is_empty()
+                    || compare_versions(rest_ver, atom_ver) == std::cmp::Ordering::Less)
+            {
+                Some((a, true))
+            } else {
+                Some((r, false))
+            }
+        }
+        (Some(r), None) => Some((r, false)),
+        (None, Some(a)) => Some((a, true)),
+        (None, None) => None,
+    }
+}
+
+pub(crate) fn merge_atom_fresh_releases(
+    rest_page: Vec<Value>,
+    atom_items: Vec<Value>,
+    per_page: usize,
+) -> Vec<Value> {
+    if per_page == 0 {
+        return Vec::new();
+    }
+    if rest_page.is_empty() {
+        return atom_items.into_iter().take(per_page).collect();
+    }
+    let mut seen_tags: HashSet<String> = HashSet::new();
+    let mut max_rest_ver: Option<String> = None;
+    for item in &rest_page {
+        let tag = release_tag_str(item);
+        if tag.is_empty() {
+            continue;
+        }
+        seen_tags.insert(tag.to_ascii_lowercase());
+        let ver = tag.trim_start_matches(['v', 'V']).to_string();
+        if max_rest_ver
+            .as_deref()
+            .is_none_or(|best| compare_versions(best, &ver) == std::cmp::Ordering::Less)
+        {
+            max_rest_ver = Some(ver);
+        }
+    }
+    let mut fresh = Vec::new();
+    for item in atom_items {
+        let tag = release_tag_str(&item);
+        if tag.is_empty() {
+            continue;
+        }
+        let key = tag.to_ascii_lowercase();
+        if seen_tags.contains(&key) {
+            continue;
+        }
+        let ver = tag.trim_start_matches(['v', 'V']);
+        let newer = max_rest_ver
+            .as_deref()
+            .is_none_or(|best| compare_versions(best, ver) == std::cmp::Ordering::Less);
+        if newer {
+            seen_tags.insert(key);
+            fresh.push(item);
+        }
+    }
+    fresh.extend(rest_page);
+    fresh.truncate(per_page);
+    fresh
+}
+
+fn build_check_update_error_payload(
+    canon: &str,
+    current: &str,
+    err_msg: String,
+    job_id: Option<&str>,
+    now: i64,
+) -> Value {
+    json!({
+        "success": false,
+        "running": false,
+        "completed": true,
+        "kind": "component",
+        "job_id": job_id.unwrap_or(""),
+        "component": public_component_name(canon),
+        "action": "check_update",
+        "message": err_msg,
+        "current_version": current,
+        "latest_version": current,
+        "changed": false,
+        "status": "",
+        "exit_code": 1,
+        "updated_at": now,
+    })
+}
+
 pub fn normalize_update_channel(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "stable" => "stable",
@@ -1908,11 +2084,12 @@ pub async fn list_releases(
     }
 
     let proxy = resolve_component_proxy(core).await;
+    let atom_url = format!("https://github.com/{repo}/releases.atom");
     // Keep requests bounded. Cache nearby complete picker pages from the same
     // response, so Next need not fetch the same raw page again. Do not prefetch
-    // one-item pages used by the Telegram status checker.
-    let rest = tokio::time::timeout(Duration::from_secs(12), async {
-        const RAW_PAGE_SIZE: usize = 30;
+    // one-item pages used by the status checker.
+    let rest_fut = tokio::time::timeout(Duration::from_secs(20), async {
+        const RAW_PAGE_SIZE: usize = 15;
         const MAX_RAW_PAGES: usize = 10;
         let mut pending = Vec::new();
         let mut picker_page = 1;
@@ -1920,8 +2097,7 @@ pub async fn list_releases(
             let api_url = format!(
                 "https://api.github.com/repos/{repo}/releases?per_page={RAW_PAGE_SIZE}&page={raw_page}"
             );
-            let bytes = core
-                .curl_fetch_with_doh_fallback(&api_url, false, 10, proxy.as_deref())
+            let bytes = fetch_github_no_cache(core, &api_url, 15, proxy.as_deref(), true)
                 .await
                 .ok()?;
             let raw_list: Vec<Value> = serde_json::from_slice(&bytes).ok()?;
@@ -1938,7 +2114,8 @@ pub async fn list_releases(
             let mut selected = None;
             for items in complete {
                 let out = Value::Array(items);
-                if should_cache_release_page(page, picker_page, per_page)
+                if !(page == 1 && picker_page == 1)
+                    && should_cache_release_page(page, picker_page, per_page)
                     && let Ok(raw) = serde_json::to_string(&out)
                 {
                     let _ = std::fs::write(page_cache_path(picker_page), raw);
@@ -1957,7 +2134,9 @@ pub async fn list_releases(
                 } else {
                     json!([])
                 };
-                if let Ok(raw) = serde_json::to_string(&out) {
+                if page > 1
+                    && let Ok(raw) = serde_json::to_string(&out)
+                {
                     let _ = std::fs::write(&cache_path, raw);
                 }
                 return Some(out);
@@ -1966,34 +2145,64 @@ pub async fn list_releases(
         // The hard raw-page cap is not catalogue exhaustion. Preserve a final
         // partial picker page for this request, but do not cache it as complete.
         final_partial_release_page(page, picker_page, pending)
-    })
-    .await;
-    if let Ok(Some(out)) = rest {
-        return out;
-    }
+    });
 
-    // Fallback without GitHub REST API rate limits: Atom feed on github.com.
-    let atom_url = format!("https://github.com/{repo}/releases.atom");
-    if let Ok(Ok(atom_bytes)) = tokio::time::timeout(
-        Duration::from_secs(10),
-        core.curl_fetch_with_doh_fallback(&atom_url, false, 10, proxy.as_deref()),
-    )
-    .await
-    {
-        let xml = String::from_utf8_lossy(&atom_bytes);
-        let parsed: Vec<Value> = parse_releases_atom(&xml, &repo)
-            .into_iter()
-            .filter(|item| release_catalog_matches(item, canon, include_prerelease))
-            .skip(offset)
-            .take(per_page)
-            .collect();
-        // An Atom feed is a limited recent history, not proof of exhaustion.
-        // Do not cache it as an authoritative REST page.
-        if parsed.len() == per_page || (page == 1 && !parsed.is_empty()) {
-            return Value::Array(parsed);
+    if page == 1 {
+        let atom_fut = tokio::time::timeout(
+            Duration::from_secs(12),
+            fetch_github_no_cache(core, &atom_url, 10, proxy.as_deref(), false),
+        );
+        let (rest_res, atom_res) = tokio::join!(rest_fut, atom_fut);
+        let atom_matched: Vec<Value> = match atom_res {
+            Ok(Ok(atom_bytes)) => {
+                let xml = String::from_utf8_lossy(&atom_bytes);
+                parse_releases_atom(&xml, &repo)
+                    .into_iter()
+                    .filter(|item| release_catalog_matches(item, canon, include_prerelease))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        if let Ok(Some(Value::Array(rest_items))) = rest_res {
+            let merged = Value::Array(merge_atom_fresh_releases(
+                rest_items,
+                atom_matched,
+                per_page,
+            ));
+            if !merged.as_array().is_some_and(Vec::is_empty)
+                && let Ok(raw) = serde_json::to_string(&merged)
+            {
+                let _ = std::fs::write(&cache_path, raw);
+            }
+            return merged;
         }
-    }
-    if page > 1 {
+        if !atom_matched.is_empty() {
+            return Value::Array(atom_matched.into_iter().take(per_page).collect());
+        }
+    } else {
+        if let Ok(Some(out)) = rest_fut.await {
+            return out;
+        }
+        // Fallback without GitHub REST API rate limits: Atom feed on github.com.
+        if let Ok(Ok(atom_bytes)) = tokio::time::timeout(
+            Duration::from_secs(12),
+            fetch_github_no_cache(core, &atom_url, 10, proxy.as_deref(), false),
+        )
+        .await
+        {
+            let xml = String::from_utf8_lossy(&atom_bytes);
+            let parsed: Vec<Value> = parse_releases_atom(&xml, &repo)
+                .into_iter()
+                .filter(|item| release_catalog_matches(item, canon, include_prerelease))
+                .skip(offset)
+                .take(per_page)
+                .collect();
+            // An Atom feed is a limited recent history, not proof of exhaustion.
+            // Do not cache it as an authoritative REST page.
+            if parsed.len() == per_page {
+                return Value::Array(parsed);
+            }
+        }
         return json!({"error": "release catalog page unavailable"});
     }
 
@@ -2031,27 +2240,10 @@ pub fn pick_best_release(
 ) -> Option<Value> {
     let mut best: Option<(String, Value)> = None;
     for rel in releases {
-        if rel.get("draft").and_then(Value::as_bool).unwrap_or(false) {
+        if !release_matches_policy(rel, include_prerelease, require_tachyon_v2) {
             continue;
         }
-        let tag = rel
-            .get("tag_name")
-            .or_else(|| rel.get("tag"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        if tag.is_empty() || (require_tachyon_v2 && !is_tachyon_v2_or_newer(tag)) {
-            continue;
-        }
-        let (_, tag_pre) = split_version_parts(tag);
-        let is_pre = rel
-            .get("prerelease")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || tag_pre.is_some();
-        if is_pre && !include_prerelease {
-            continue;
-        }
+        let tag = release_tag_str(rel);
         let ver = tag.trim_start_matches(['v', 'V']).to_string();
         let take = match &best {
             None => true,
@@ -2067,6 +2259,39 @@ pub fn pick_best_release(
 #[cfg(test)]
 pub fn pick_best_tachyon_v2_release(releases: &[Value], include_prerelease: bool) -> Option<Value> {
     pick_best_release(releases, include_prerelease, true)
+}
+
+async fn build_release_json_from_atom_entry(
+    core: &Arc<CoreManager>,
+    repo: &str,
+    resolved_tag: &str,
+    picked_entry: Option<&Value>,
+    proxy: Option<&str>,
+) -> Value {
+    let assets_url = format!("https://github.com/{repo}/releases/expanded_assets/{resolved_tag}");
+    let assets = match fetch_github_no_cache(core, &assets_url, 15, proxy, false).await {
+        Ok(b) => parse_expanded_assets_html(&String::from_utf8_lossy(&b), repo, resolved_tag),
+        Err(_) => Vec::new(),
+    };
+    let prerelease = picked_entry
+        .and_then(|e| e.get("prerelease").and_then(Value::as_bool))
+        .unwrap_or_else(|| split_version_parts(resolved_tag).1.is_some());
+
+    json!({
+        "tag_name": resolved_tag,
+        "name": picked_entry
+            .and_then(|e| e.get("name").and_then(Value::as_str))
+            .unwrap_or(resolved_tag),
+        "prerelease": prerelease,
+        "html_url": format!("https://github.com/{repo}/releases/tag/{resolved_tag}"),
+        "body": picked_entry
+            .and_then(|e| e.get("body").and_then(Value::as_str))
+            .unwrap_or(""),
+        "published_at": picked_entry
+            .and_then(|e| e.get("published_at").and_then(Value::as_str))
+            .unwrap_or(""),
+        "assets": assets,
+    })
 }
 
 async fn fetch_component_release_json(
@@ -2094,119 +2319,129 @@ async fn fetch_component_release_json(
     let include_prerelease =
         resolve_component_include_prerelease(&channel, &cur_ver, store::TACHYON_VERSION);
     let wanted_tag = tag.map(str::trim).filter(|s| !s.is_empty());
+    let atom_url = format!("https://github.com/{repo}/releases.atom");
 
     if let Some(clean) = wanted_tag {
         let url = format!("https://api.github.com/repos/{repo}/releases/tags/{clean}");
-        if let Ok(bytes) = core
-            .curl_fetch_with_doh_fallback(&url, false, 10, proxy)
-            .await
+        if let Ok(bytes) = fetch_github_no_cache(core, &url, 12, proxy, true).await
             && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
             && val.get("tag_name").is_some()
         {
             return Ok(val);
         }
-    } else {
-        if !include_prerelease {
-            let latest_url = format!("https://api.github.com/repos/{repo}/releases/latest");
-            if let Ok(bytes) = core
-                .curl_fetch_with_doh_fallback(&latest_url, false, 10, proxy)
-                .await
-                && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
-                && let Some(latest_tag) = val.get("tag_name").and_then(Value::as_str)
-                && (!is_tachyon_self || is_tachyon_v2_or_newer(latest_tag))
-            {
-                return Ok(val);
-            }
-        }
-        let list_url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
-        if let Ok(bytes) = core
-            .curl_fetch_with_doh_fallback(&list_url, false, 10, proxy)
-            .await
-            && let Ok(list) = serde_json::from_slice::<Vec<Value>>(&bytes)
-        {
-            if let Some(best) = pick_best_release(&list, include_prerelease, is_tachyon_self) {
-                return Ok(best);
-            }
-            if is_tachyon_self {
-                anyhow::bail!("В репозитории {repo} нет релиза Tachyon 2.x для текущего канала");
-            }
-        }
-    }
 
-    // Fallback without GitHub REST API rate limits: Atom feed + expanded_assets fragment.
-    let atom_url = format!("https://github.com/{repo}/releases.atom");
-    let atom_bytes = core
-        .curl_fetch_with_doh_fallback(&atom_url, false, 12, proxy)
-        .await?;
-    let atom_xml = String::from_utf8_lossy(&atom_bytes);
-    let entries = parse_releases_atom(&atom_xml, repo);
-    let picked_entry: Option<Value> = match wanted_tag {
-        Some(wt) => entries
+        // Fallback without GitHub REST API rate limits: Atom feed + expanded_assets fragment.
+        let atom_bytes = fetch_github_no_cache(core, &atom_url, 12, proxy, false).await?;
+        let atom_xml = String::from_utf8_lossy(&atom_bytes);
+        let entries = parse_releases_atom(&atom_xml, repo);
+        let picked_entry = entries
             .iter()
             .find(|e| {
                 let t = e.get("tag").and_then(Value::as_str).unwrap_or("");
                 let v = e.get("version").and_then(Value::as_str).unwrap_or("");
-                t.eq_ignore_ascii_case(wt)
-                    || v.eq_ignore_ascii_case(wt.trim_start_matches(['v', 'V']))
+                t.eq_ignore_ascii_case(clean)
+                    || v.eq_ignore_ascii_case(clean.trim_start_matches(['v', 'V']))
             })
-            .cloned(),
-        None if is_tachyon_self || include_prerelease => {
+            .cloned();
+        let resolved_tag = picked_entry
+            .as_ref()
+            .and_then(|e| e.get("tag").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .unwrap_or(clean)
+            .to_string();
+        return Ok(build_release_json_from_atom_entry(
+            core,
+            repo,
+            &resolved_tag,
+            picked_entry.as_ref(),
+            proxy,
+        )
+        .await);
+    }
+
+    let atom_best = match fetch_github_no_cache(core, &atom_url, 10, proxy, false).await {
+        Ok(atom_bytes) => {
+            let atom_xml = String::from_utf8_lossy(&atom_bytes);
+            let entries = parse_releases_atom(&atom_xml, repo);
             pick_best_release(&entries, include_prerelease, is_tachyon_self)
         }
-        None => entries
-            .iter()
-            .find(|e| {
-                !e.get("prerelease")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
-            })
-            .cloned()
-            .or_else(|| entries.first().cloned()),
-    };
-    let resolved_tag = match picked_entry
-        .as_ref()
-        .and_then(|e| e.get("tag").and_then(Value::as_str))
-        .map(str::to_string)
-        .or_else(|| wanted_tag.map(str::to_string))
-    {
-        Some(t) if !t.is_empty() => t,
-        _ => anyhow::bail!("Не найден релиз в Atom-ленте {repo}"),
+        Err(_) => None,
     };
 
-    let assets_url = format!("https://github.com/{repo}/releases/expanded_assets/{resolved_tag}");
-    let assets = match core
-        .curl_fetch_with_doh_fallback(&assets_url, false, 15, proxy)
-        .await
-    {
-        Ok(b) => parse_expanded_assets_html(&String::from_utf8_lossy(&b), repo, &resolved_tag),
-        Err(_) => Vec::new(),
-    };
-    let prerelease = picked_entry
-        .as_ref()
-        .and_then(|e| e.get("prerelease").and_then(Value::as_bool))
-        .unwrap_or_else(|| split_version_parts(&resolved_tag).1.is_some());
+    let mut rest_best: Option<Value> = None;
+    if !include_prerelease {
+        let latest_url = format!("https://api.github.com/repos/{repo}/releases/latest");
+        if let Ok(bytes) = fetch_github_no_cache(core, &latest_url, 10, proxy, true).await
+            && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+            && release_matches_policy(&val, false, is_tachyon_self)
+        {
+            rest_best = Some(val);
+        }
+    }
 
-    Ok(json!({
-        "tag_name": resolved_tag,
-        "name": picked_entry
-            .as_ref()
-            .and_then(|e| e.get("name").and_then(Value::as_str))
-            .unwrap_or(&resolved_tag),
-        "prerelease": prerelease,
-        "html_url": format!("https://github.com/{repo}/releases/tag/{resolved_tag}"),
-        "body": picked_entry
-            .as_ref()
-            .and_then(|e| e.get("body").and_then(Value::as_str))
-            .unwrap_or(""),
-        "published_at": picked_entry
-            .as_ref()
-            .and_then(|e| e.get("published_at").and_then(Value::as_str))
-            .unwrap_or(""),
-        "assets": assets,
-    }))
+    if let Some(atom_tag) = atom_best
+        .as_ref()
+        .map(release_tag_str)
+        .filter(|s| !s.is_empty())
+    {
+        let atom_ver = atom_tag.trim_start_matches(['v', 'V']);
+        let need_tag_fetch = rest_best.as_ref().is_none_or(|r| {
+            let rest_ver = release_tag_str(r).trim_start_matches(['v', 'V']);
+            rest_ver.is_empty() || compare_versions(rest_ver, atom_ver) == std::cmp::Ordering::Less
+        });
+        if need_tag_fetch {
+            let tag_url = format!("https://api.github.com/repos/{repo}/releases/tags/{atom_tag}");
+            if let Ok(bytes) = fetch_github_no_cache(core, &tag_url, 10, proxy, true).await
+                && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+                && release_matches_policy(&val, include_prerelease, is_tachyon_self)
+            {
+                rest_best = Some(val);
+            }
+        }
+    }
+
+    if rest_best.is_none() && atom_best.is_none() {
+        for (per_page, timeout_secs) in [(15usize, 15u64), (30usize, 18u64)] {
+            let list_url =
+                format!("https://api.github.com/repos/{repo}/releases?per_page={per_page}");
+            if let Ok(bytes) =
+                fetch_github_no_cache(core, &list_url, timeout_secs, proxy, true).await
+                && let Ok(list) = serde_json::from_slice::<Vec<Value>>(&bytes)
+                && let Some(best) = pick_best_release(&list, include_prerelease, is_tachyon_self)
+            {
+                rest_best = Some(best);
+                break;
+            }
+        }
+    }
+
+    match pick_fresher_release_candidate(rest_best, atom_best) {
+        Some((val, false)) => Ok(val),
+        Some((picked_entry, true)) => {
+            let resolved_tag = release_tag_str(&picked_entry).to_string();
+            if resolved_tag.is_empty() {
+                anyhow::bail!("Не найден релиз в Atom-ленте {repo}");
+            }
+            Ok(build_release_json_from_atom_entry(
+                core,
+                repo,
+                &resolved_tag,
+                Some(&picked_entry),
+                proxy,
+            )
+            .await)
+        }
+        None => {
+            if is_tachyon_self {
+                anyhow::bail!("В репозитории {repo} нет релиза Tachyon 2.x для текущего канала");
+            }
+            anyhow::bail!("В репозитории {repo} нет доступного релиза для текущего канала");
+        }
+    }
 }
 
 async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Option<&str>) -> Value {
+    invalidate_releases_cache_for_component(canon);
     let disp = component_display_name(canon);
     let current = current_component_version(core, canon).await;
     let repo = component_repo(canon);
@@ -2275,57 +2510,11 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
             payload
         }
         Err(e) => {
-            if canon == "tachyon" {
-                let (local_sha, local_fp) = resolve_local_build_identity(core, canon, &current);
-                let msg = format!(
-                    "{disp}: установлена локальная сборка {current} (внешний репозиторий {repo} не опубликован)"
-                );
-                if let Some(jid) = job_id {
-                    append_job_log(jid, Some("completed"), &format!("[OK] {msg}"));
-                }
-                let mut payload = json!({
-                    "success": true,
-                    "running": false,
-                    "completed": true,
-                    "kind": "component",
-                    "job_id": job_id.unwrap_or(""),
-                    "component": canon,
-                    "action": "check_update",
-                    "message": msg,
-                    "current_version": current,
-                    "latest_version": current,
-                    "release_url": format!("https://github.com/{repo}"),
-                    "release_notes": "",
-                    "changed": false,
-                    "status": "latest",
-                    "exit_code": 0,
-                    "updated_at": now,
-                });
-                attach_build_metadata(&mut payload, &local_sha, "", &local_fp, "");
-                write_component_check_cache(canon, &payload);
-                payload
-            } else {
-                let err_msg = format!("Не удалось проверить обновления для {disp}: {e}");
-                if let Some(jid) = job_id {
-                    append_job_log(jid, Some("failed"), &format!("[ERR] {err_msg}"));
-                }
-                json!({
-                    "success": false,
-                    "running": false,
-                    "completed": true,
-                    "kind": "component",
-                    "job_id": job_id.unwrap_or(""),
-                    "component": canon,
-                    "action": "check_update",
-                    "message": err_msg,
-                    "current_version": current,
-                    "latest_version": current,
-                    "changed": false,
-                    "status": "",
-                    "exit_code": 1,
-                    "updated_at": now,
-                })
+            let err_msg = format!("Не удалось проверить обновления для {disp}: {e}");
+            if let Some(jid) = job_id {
+                append_job_log(jid, Some("failed"), &format!("[ERR] {err_msg}"));
             }
+            build_check_update_error_payload(canon, &current, err_msg, job_id, now)
         }
     }
 }
@@ -2960,6 +3149,7 @@ async fn stage_release_binary(
             });
             attach_build_metadata(&mut ok, &local_sha, &remote_sha, &local_fp, &remote_fp);
             write_component_check_cache(canon, &ok);
+            invalidate_releases_cache_for_component(canon);
             return Err(ok);
         }
         InstallPrecheckDecision::Proceed => {}
@@ -3422,6 +3612,7 @@ async fn install_core_binary_release(
         &staged.remote_fingerprint,
     );
     write_component_check_cache(canon, &ok);
+    invalidate_releases_cache_for_component(canon);
     ok
 }
 
@@ -3696,6 +3887,7 @@ async fn install_tachyon_release(
         &staged.remote_fingerprint,
     );
     write_component_check_cache(canon, &ok);
+    invalidate_releases_cache_for_component(canon);
     write_job_status(job_id, &ok);
     if restart_scheduled {
         schedule_tachyon_service_restart();
@@ -6425,5 +6617,149 @@ arch mipsel-3.4_kn 20
             "2.0.0-rc.7",
             1_700_000_100
         ));
+    }
+
+    #[test]
+    fn test_release_matches_policy_and_fresher_candidate() {
+        let stable = json!({ "tag_name": "v2.0.0", "prerelease": false, "draft": false });
+        let rc8 = json!({ "tag_name": "v2.0.0-rc.8", "prerelease": true, "draft": false });
+        let draft_rc9 = json!({ "tag_name": "v2.0.0-rc.9", "prerelease": true, "draft": true });
+        let legacy = json!({ "tag_name": "1.8.9", "prerelease": false, "draft": false });
+        let atom_rc9 = json!({ "tag": "v2.0.0-rc.9", "prerelease": true });
+
+        assert!(release_matches_policy(&stable, false, true));
+        assert!(!release_matches_policy(&rc8, false, true));
+        assert!(release_matches_policy(&rc8, true, true));
+        assert!(!release_matches_policy(&draft_rc9, true, true));
+        assert!(!release_matches_policy(&legacy, true, true));
+        assert!(release_matches_policy(&legacy, false, false));
+
+        // Stale REST (rc.8) vs fresh Atom (rc.9) -> picks Atom
+        let (picked, from_atom) =
+            pick_fresher_release_candidate(Some(rc8.clone()), Some(atom_rc9.clone())).unwrap();
+        assert!(from_atom);
+        assert_eq!(picked["tag"], "v2.0.0-rc.9");
+
+        // Equal versions -> keeps REST (preserves SHA256 asset digests and metadata)
+        let atom_rc8 = json!({ "tag": "v2.0.0-rc.8", "prerelease": true });
+        let (picked_eq, from_atom_eq) =
+            pick_fresher_release_candidate(Some(rc8.clone()), Some(atom_rc8)).unwrap();
+        assert!(!from_atom_eq);
+        assert_eq!(picked_eq["tag_name"], "v2.0.0-rc.8");
+
+        // Atom only -> picks Atom
+        let (picked_atom, from_atom_only) =
+            pick_fresher_release_candidate(None, Some(atom_rc9)).unwrap();
+        assert!(from_atom_only);
+        assert_eq!(picked_atom["tag"], "v2.0.0-rc.9");
+
+        assert!(pick_fresher_release_candidate(None, None).is_none());
+    }
+
+    #[test]
+    fn test_merge_atom_fresh_releases_prepends_newer_without_duplicates() {
+        let rest_stale = vec![
+            json!({ "tag": "v2.0.0-rc.8" }),
+            json!({ "tag": "v2.0.0-rc.7" }),
+            json!({ "tag": "v2.0.0-rc.6" }),
+            json!({ "tag": "v2.0.0-rc.5" }),
+            json!({ "tag": "v2.0.0-rc.3" }),
+        ];
+        let atom = vec![
+            json!({ "tag": "v2.0.0-rc.9" }),
+            json!({ "tag": "v2.0.0-rc.8" }),
+            json!({ "tag": "v2.0.0-rc.7" }),
+        ];
+
+        let merged = merge_atom_fresh_releases(rest_stale, atom.clone(), 5);
+        let tags: Vec<&str> = merged.iter().filter_map(|v| v["tag"].as_str()).collect();
+        assert_eq!(
+            tags,
+            vec![
+                "v2.0.0-rc.9",
+                "v2.0.0-rc.8",
+                "v2.0.0-rc.7",
+                "v2.0.0-rc.6",
+                "v2.0.0-rc.5"
+            ]
+        );
+
+        let rest_fresh = vec![
+            json!({ "tag": "v2.0.0-rc.9" }),
+            json!({ "tag": "v2.0.0-rc.8" }),
+            json!({ "tag": "v2.0.0-rc.7" }),
+            json!({ "tag": "v2.0.0-rc.6" }),
+            json!({ "tag": "v2.0.0-rc.5" }),
+        ];
+        let merged_unchanged = merge_atom_fresh_releases(rest_fresh, atom, 5);
+        let tags_unchanged: Vec<&str> = merged_unchanged
+            .iter()
+            .filter_map(|v| v["tag"].as_str())
+            .collect();
+        assert_eq!(
+            tags_unchanged,
+            vec![
+                "v2.0.0-rc.9",
+                "v2.0.0-rc.8",
+                "v2.0.0-rc.7",
+                "v2.0.0-rc.6",
+                "v2.0.0-rc.5"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_invalidate_releases_cache_removes_only_target_component() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_rel_cache_inval_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let t1 = dir.join("v3_tachyon_abc_auto_true_5_1.json");
+        let t2 = dir.join("v3_tachyon_abc_auto_true_5_2.json");
+        let c1 = dir.join("v3_sing_box_def_auto_true_5_1.json");
+        std::fs::write(&t1, "[]").unwrap();
+        std::fs::write(&t2, "[]").unwrap();
+        std::fs::write(&c1, "[]").unwrap();
+
+        invalidate_releases_cache_in_dir(&dir, "tachyon");
+
+        assert!(!t1.exists());
+        assert!(!t2.exists());
+        assert!(c1.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_check_update_error_payload_reports_failure_for_tachyon_and_core() {
+        let t_err = build_check_update_error_payload(
+            "tachyon",
+            "2.0.0-rc.8",
+            "timeout".to_string(),
+            Some("job-t"),
+            1_700_000_200,
+        );
+        assert_eq!(t_err["success"], false);
+        assert_eq!(t_err["status"], "");
+        assert_eq!(t_err["exit_code"], 1);
+        assert_eq!(t_err["component"], "tachyon");
+        assert_eq!(t_err["current_version"], "2.0.0-rc.8");
+
+        let c_err = build_check_update_error_payload(
+            "sing_box",
+            "0.7.0-rc.4",
+            "rate limit".to_string(),
+            Some("job-c"),
+            1_700_000_201,
+        );
+        assert_eq!(c_err["success"], false);
+        assert_eq!(c_err["status"], "");
+        assert_eq!(c_err["exit_code"], 1);
+        assert_eq!(c_err["component"], "tachyon-core");
+        assert_eq!(c_err["current_version"], "0.7.0-rc.4");
     }
 }

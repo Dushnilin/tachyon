@@ -6995,10 +6995,10 @@ fn find_section_by_engine_outbound<'a>(
     };
 
     for prefix in ["desync-sec-", "sel-", "tailscale-sec-"] {
-        if let Some(sec_id) = outbound.strip_prefix(prefix) {
-            if let Some(sec) = find_sec_by_id(sec_id) {
-                return Some(sec);
-            }
+        if let Some(sec_id) = outbound.strip_prefix(prefix)
+            && let Some(sec) = find_sec_by_id(sec_id)
+        {
+            return Some(sec);
         }
     }
 
