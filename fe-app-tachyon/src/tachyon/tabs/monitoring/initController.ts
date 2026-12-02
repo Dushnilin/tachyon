@@ -32,10 +32,12 @@ import {
   getConnectionDataSource,
   mergeCoreAndConntrackConnections,
   isExcludedRoutingName,
+  isInternalOrRouterConnection,
   buildRouteDisplayNames,
   getRouteDisplayNameByTag,
   getRouteSections,
   hasExplicitDirectSection,
+  shouldShowRouterConnections,
   isDirectOrDnsCoreRoute,
   getRoute,
   getRouteTooltip,
@@ -253,7 +255,7 @@ let latestCoreConnections: ClashConnection[] = [];
 let conntrackLoaded = false;
 
 let activeTab: MonitoringTabId = 'active';
-let selectedDataSourceFilter: ConnectionSourceFilter = 'core';
+let selectedDataSourceFilter: ConnectionSourceFilter = 'all';
 const selectedDeviceFilters = new Set<string>();
 const selectedRouteFilters = new Set<string>();
 const selectedNetworkFilters = new Set<string>();
@@ -349,6 +351,7 @@ function getVisibleConnections(): MonitoredConnection[] {
     routeFilters: selectedRouteFilters,
     networkFilters: selectedNetworkFilters,
     hideUnmatchedDirectInCore: !hasExplicitDirectSection(),
+    hideInternalRouterConnections: !shouldShowRouterConnections(),
     searchQuery,
     tab: activeTab,
     activeConnections: Array.from(activeConnections.values()),
@@ -410,9 +413,12 @@ function applyConnectionsPayload(payload: ClashConnectionsPayload) {
   const mountId = monitoringMountId;
   const now = Date.now();
   const incomingIds = new Set<string>();
-  const baseConnections = Array.isArray(payload.connections)
+  const baseConnectionsRaw = Array.isArray(payload.connections)
     ? payload.connections
     : [];
+  const baseConnections = shouldShowRouterConnections()
+    ? baseConnectionsRaw
+    : baseConnectionsRaw.filter((c) => !isInternalOrRouterConnection(c));
   latestCoreConnections = baseConnections;
   const rawConnections =
     latestConntrackConnections.length > 0
@@ -1054,9 +1060,7 @@ function renderDataSourceFilterControls() {
       coreCount++;
     }
   });
-  const totalDisplayCount = allowDirectInCore
-    ? allTabList.length
-    : coreCount + ctCount;
+  const totalDisplayCount = allTabList.length;
 
   const signature = [
     activeTab,
@@ -2183,6 +2187,24 @@ async function loadRouteDisplayNames() {
       sections,
       outMetaRes && outMetaRes.success ? outMetaRes.data : undefined,
     );
+    if (!shouldShowRouterConnections()) {
+      for (const [id, conn] of Array.from(activeConnections.entries())) {
+        if (
+          getConnectionDataSource(conn) === 'core' &&
+          isInternalOrRouterConnection(conn)
+        ) {
+          activeConnections.delete(id);
+        }
+      }
+      for (const [id, conn] of Array.from(closedConnections.entries())) {
+        if (
+          getConnectionDataSource(conn) === 'core' &&
+          isInternalOrRouterConnection(conn)
+        ) {
+          closedConnections.delete(id);
+        }
+      }
+    }
   } catch (error) {
     logger.warn('[MONITORING]', 'loadRouteDisplayNames: failed', error);
     buildRouteDisplayNames([]);
@@ -2704,7 +2726,7 @@ function watchServiceState() {
 
 function resetMonitoringState() {
   activeTab = 'active';
-  selectedDataSourceFilter = 'core';
+  selectedDataSourceFilter = 'all';
   visibleRowsLimit = DEFAULT_VISIBLE_ROWS_LIMIT;
   lastConnectionsPayloadTruncated = false;
   lastHttpConnectionsAvailable = null;

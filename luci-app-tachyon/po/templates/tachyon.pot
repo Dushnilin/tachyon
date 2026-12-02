@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-02 05:52+0300\n"
-"PO-Revision-Date: 2026-12-02 05:52+0300\n"
+"POT-Creation-Date: 2026-12-02 10:23+0300\n"
+"PO-Revision-Date: 2026-12-02 10:23+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -238,7 +238,7 @@ msgstr ""
 msgid "30 min — Standard"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1374
+#: src/tachyon/tabs/monitoring/initController.ts:1378
 msgid "32 KB verified"
 msgstr ""
 
@@ -497,7 +497,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:121
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:141
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:122
-#: src/tachyon/tabs/monitoring/initController.ts:1144
+#: src/tachyon/tabs/monitoring/initController.ts:1148
 #: src/tachyon/tabs/monitoring/render.ts:24
 #: src/tachyon/themes/themeControls.ts:1239
 #: src/views/parental.ts:520
@@ -945,8 +945,8 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:1355
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:866
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:25
-#: src/tachyon/tabs/monitoring/initController.ts:1076
-#: src/tachyon/tabs/monitoring/render.ts:61
+#: src/tachyon/tabs/monitoring/initController.ts:1080
+#: src/tachyon/tabs/monitoring/render.ts:62
 msgid "All"
 msgstr ""
 
@@ -991,8 +991,8 @@ msgstr ""
 msgid "All Protocols"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:692
-#: src/tachyon/tabs/monitoring/initController.ts:734
+#: src/tachyon/tabs/monitoring/initController.ts:698
+#: src/tachyon/tabs/monitoring/initController.ts:740
 #: src/tachyon/tabs/monitoring/render.ts:150
 msgid "All Routes"
 msgstr ""
@@ -1077,8 +1077,8 @@ msgstr ""
 msgid "All services"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:841
-#: src/tachyon/tabs/monitoring/initController.ts:884
+#: src/tachyon/tabs/monitoring/initController.ts:847
+#: src/tachyon/tabs/monitoring/initController.ts:890
 #: src/tachyon/tabs/monitoring/render.ts:106
 msgid "All sources"
 msgstr ""
@@ -2248,8 +2248,8 @@ msgstr ""
 
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:173
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:212
-#: src/tachyon/tabs/monitoring/initController.ts:1157
-#: src/tachyon/tabs/monitoring/initController.ts:185
+#: src/tachyon/tabs/monitoring/initController.ts:1161
+#: src/tachyon/tabs/monitoring/initController.ts:187
 #: src/tachyon/tabs/monitoring/render.ts:42
 msgid "Blocked"
 msgstr ""
@@ -2625,7 +2625,7 @@ msgstr ""
 msgid "Channel"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1376
+#: src/tachyon/tabs/monitoring/initController.ts:1380
 msgid "Channel Profile"
 msgstr ""
 
@@ -3218,8 +3218,8 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1066
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3246
 #: src/tachyon/tabs/diagnostic/partials/renderSupportModal.ts:456
-#: src/tachyon/tabs/monitoring/initController.ts:1429
-#: src/tachyon/tabs/monitoring/initController.ts:1618
+#: src/tachyon/tabs/monitoring/initController.ts:1433
+#: src/tachyon/tabs/monitoring/initController.ts:1622
 #: src/tachyon/tabs/updates/initController.ts:1359
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:531
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:595
@@ -3248,8 +3248,8 @@ msgstr ""
 msgid "Close all connections"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1332
-#: src/tachyon/tabs/monitoring/initController.ts:1333
+#: src/tachyon/tabs/monitoring/initController.ts:1336
+#: src/tachyon/tabs/monitoring/initController.ts:1337
 msgid "Close connection"
 msgstr ""
 
@@ -3258,7 +3258,7 @@ msgstr ""
 msgid "Close menu"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1150
+#: src/tachyon/tabs/monitoring/initController.ts:1154
 #: src/tachyon/tabs/monitoring/render.ts:33
 msgid "Closed"
 msgstr ""
@@ -3296,7 +3296,7 @@ msgstr ""
 msgid "Code type"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1560
+#: src/tachyon/tabs/monitoring/initController.ts:1564
 msgid "Collapse"
 msgstr ""
 
@@ -3681,7 +3681,7 @@ msgstr ""
 msgid "Connections"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1716
+#: src/tachyon/tabs/monitoring/initController.ts:1720
 msgid "Connections are unavailable"
 msgstr ""
 
@@ -4733,7 +4733,7 @@ msgstr ""
 msgid "Desync Preset"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1373
+#: src/tachyon/tabs/monitoring/initController.ts:1377
 msgid "Desync Strategy"
 msgstr ""
 
@@ -5316,9 +5316,9 @@ msgstr ""
 msgid "Download through"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1422
-#: src/tachyon/tabs/monitoring/initController.ts:1615
-#: src/tachyon/tabs/monitoring/initController.ts:1854
+#: src/tachyon/tabs/monitoring/initController.ts:1426
+#: src/tachyon/tabs/monitoring/initController.ts:1619
+#: src/tachyon/tabs/monitoring/initController.ts:1858
 msgid "Downloaded"
 msgstr ""
 
@@ -6346,7 +6346,7 @@ msgstr ""
 msgid "Failed to clear DNS block stats"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:173
+#: src/tachyon/tabs/monitoring/initController.ts:175
 msgid "Failed to clear DNS stats"
 msgstr ""
 
@@ -6359,13 +6359,13 @@ msgstr ""
 msgid "Failed to clear fuzzer history"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1925
-#: src/tachyon/tabs/monitoring/initController.ts:1940
+#: src/tachyon/tabs/monitoring/initController.ts:1929
+#: src/tachyon/tabs/monitoring/initController.ts:1944
 msgid "Failed to close connection"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1959
-#: src/tachyon/tabs/monitoring/initController.ts:1974
+#: src/tachyon/tabs/monitoring/initController.ts:1963
+#: src/tachyon/tabs/monitoring/initController.ts:1978
 msgid "Failed to close connections"
 msgstr ""
 
@@ -7839,8 +7839,8 @@ msgid "Home Router / Office / Dacha"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:298
-#: src/tachyon/tabs/monitoring/initController.ts:1416
-#: src/tachyon/tabs/monitoring/initController.ts:1611
+#: src/tachyon/tabs/monitoring/initController.ts:1420
+#: src/tachyon/tabs/monitoring/initController.ts:1615
 msgid "Host"
 msgstr ""
 
@@ -9811,7 +9811,7 @@ msgstr ""
 msgid "Loading connected LAN devices..."
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1706
+#: src/tachyon/tabs/monitoring/initController.ts:1710
 #: src/tachyon/tabs/monitoring/render.ts:250
 msgid "Loading connections"
 msgstr ""
@@ -10141,7 +10141,7 @@ msgstr ""
 msgid "Matched Services, Domains & Subnets"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/filters.ts:936
+#: src/tachyon/tabs/monitoring/filters.ts:1089
 msgid "Matched condition"
 msgstr ""
 
@@ -10742,8 +10742,8 @@ msgid "No active clients"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1067
-#: src/tachyon/tabs/monitoring/initController.ts:1730
-#: src/tachyon/tabs/monitoring/initController.ts:961
+#: src/tachyon/tabs/monitoring/initController.ts:1734
+#: src/tachyon/tabs/monitoring/initController.ts:967
 msgid "No active connections"
 msgstr ""
 
@@ -10811,7 +10811,7 @@ msgstr ""
 msgid "No check targets found in the configuration."
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1731
+#: src/tachyon/tabs/monitoring/initController.ts:1735
 msgid "No closed connections"
 msgstr ""
 
@@ -10925,7 +10925,7 @@ msgstr ""
 msgid "No response from rule tracer."
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:811
+#: src/tachyon/tabs/monitoring/initController.ts:817
 msgid "No routes"
 msgstr ""
 
@@ -10997,7 +10997,7 @@ msgstr ""
 msgid "No working strategy to apply"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/filters.ts:967
+#: src/tachyon/tabs/monitoring/filters.ts:1120
 msgid "Node"
 msgstr ""
 
@@ -11999,7 +11999,7 @@ msgstr ""
 msgid "Patterns saved successfully!"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1220
+#: src/tachyon/tabs/monitoring/initController.ts:1224
 #: src/tachyon/tabs/monitoring/render.ts:229
 #: src/tachyon/tabs/monitoring/render.ts:230
 msgid "Pause updates"
@@ -13427,8 +13427,8 @@ msgid "Requires other AND operands"
 msgstr ""
 
 #: src/tachyon/configHistoryModal.ts:685
-#: src/tachyon/tabs/monitoring/initController.ts:751
-#: src/tachyon/tabs/monitoring/initController.ts:901
+#: src/tachyon/tabs/monitoring/initController.ts:757
+#: src/tachyon/tabs/monitoring/initController.ts:907
 #: src/views/dns_speed_test.ts:349
 #: src/views/settings.ts:1234
 msgid "Reset"
@@ -13664,7 +13664,7 @@ msgstr ""
 msgid "Restricted users (auth_user)"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1220
+#: src/tachyon/tabs/monitoring/initController.ts:1224
 msgid "Resume updates"
 msgstr ""
 
@@ -13746,8 +13746,8 @@ msgstr ""
 
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2375
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:453
-#: src/tachyon/tabs/monitoring/initController.ts:1418
-#: src/tachyon/tabs/monitoring/initController.ts:1613
+#: src/tachyon/tabs/monitoring/initController.ts:1422
+#: src/tachyon/tabs/monitoring/initController.ts:1617
 msgid "Route"
 msgstr ""
 
@@ -13903,7 +13903,7 @@ msgstr ""
 msgid "Router API unavailable"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1090
+#: src/tachyon/tabs/monitoring/initController.ts:1094
 #: src/tachyon/tabs/monitoring/render.ts:80
 msgid "Router Conntrack"
 msgstr ""
@@ -13955,7 +13955,7 @@ msgid "Router network interface"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:147
-#: src/tachyon/tabs/monitoring/initController.ts:696
+#: src/tachyon/tabs/monitoring/initController.ts:702
 msgid "Routes"
 msgstr ""
 
@@ -14045,7 +14045,7 @@ msgstr ""
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:319
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:355
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:391
-#: src/tachyon/tabs/monitoring/filters.ts:942
+#: src/tachyon/tabs/monitoring/filters.ts:1095
 #: src/views/section.ts:20532
 msgid "Rule"
 msgstr ""
@@ -14454,7 +14454,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/initController.ts:5172
 #: src/tachyon/tabs/dashboard/initController.ts:6401
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:852
-#: src/tachyon/tabs/monitoring/filters.ts:929
+#: src/tachyon/tabs/monitoring/filters.ts:1082
 #: src/views/settings.ts:6974
 #: src/views/tachyon.ts:3271
 msgid "Section"
@@ -15343,7 +15343,7 @@ msgstr ""
 msgid "Show Tachyon Core config failed"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1548
+#: src/tachyon/tabs/monitoring/initController.ts:1552
 msgid "Show all"
 msgstr ""
 
@@ -15426,7 +15426,7 @@ msgstr ""
 msgid "Show widget on dashboard"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1526
+#: src/tachyon/tabs/monitoring/initController.ts:1530
 msgid "Showing"
 msgstr ""
 
@@ -15599,9 +15599,9 @@ msgstr ""
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:320
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:363
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:392
-#: src/tachyon/tabs/monitoring/initController.ts:1428
-#: src/tachyon/tabs/monitoring/initController.ts:1617
-#: src/tachyon/tabs/monitoring/initController.ts:846
+#: src/tachyon/tabs/monitoring/initController.ts:1432
+#: src/tachyon/tabs/monitoring/initController.ts:1621
+#: src/tachyon/tabs/monitoring/initController.ts:852
 #: src/views/conditions.ts:239
 #: src/views/outbounds.ts:3198
 #: src/views/section.ts:20544
@@ -16701,7 +16701,7 @@ msgstr ""
 msgid "Tachyon Connection Wizard"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1081
+#: src/tachyon/tabs/monitoring/initController.ts:1085
 #: src/tachyon/tabs/monitoring/render.ts:71
 #: src/views/settings.ts:6652
 msgid "Tachyon Core"
@@ -16793,7 +16793,7 @@ msgstr ""
 msgid "Tachyon restarted"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1695
+#: src/tachyon/tabs/monitoring/initController.ts:1699
 msgid "Tachyon service is stopped. Start the service to display connections."
 msgstr ""
 
@@ -17265,7 +17265,7 @@ msgid "Ticket too large for QR — copy URI below."
 msgstr ""
 
 #: src/helpers/priorityTiersEditor.ts:456
-#: src/tachyon/tabs/monitoring/initController.ts:1374
+#: src/tachyon/tabs/monitoring/initController.ts:1378
 msgid "Tier"
 msgstr ""
 
@@ -17282,9 +17282,9 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:956
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:340
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:388
-#: src/tachyon/tabs/monitoring/initController.ts:1419
-#: src/tachyon/tabs/monitoring/initController.ts:1614
-#: src/tachyon/tabs/monitoring/initController.ts:1853
+#: src/tachyon/tabs/monitoring/initController.ts:1423
+#: src/tachyon/tabs/monitoring/initController.ts:1618
+#: src/tachyon/tabs/monitoring/initController.ts:1857
 msgid "Time"
 msgstr ""
 
@@ -17680,14 +17680,14 @@ msgstr ""
 #: src/tachyon/connectionWizard.ts:1794
 #: src/tachyon/connectionWizard.ts:1800
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:853
-#: src/tachyon/tabs/monitoring/initController.ts:1417
-#: src/tachyon/tabs/monitoring/initController.ts:1612
+#: src/tachyon/tabs/monitoring/initController.ts:1421
+#: src/tachyon/tabs/monitoring/initController.ts:1616
 #: src/tachyon/tabs/monitoring/render.ts:177
 #: src/views/server.ts:3051
 msgid "Type"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1511
+#: src/tachyon/tabs/monitoring/initController.ts:1515
 msgid "UBUS response is capped at 56 KiB — showing a partial snapshot."
 msgstr ""
 
@@ -18195,9 +18195,9 @@ msgstr ""
 msgid "Upload an OpenVPN .ovpn file from your computer to populate all settings and certificates."
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1425
-#: src/tachyon/tabs/monitoring/initController.ts:1616
-#: src/tachyon/tabs/monitoring/initController.ts:1855
+#: src/tachyon/tabs/monitoring/initController.ts:1429
+#: src/tachyon/tabs/monitoring/initController.ts:1620
+#: src/tachyon/tabs/monitoring/initController.ts:1859
 msgid "Uploaded"
 msgstr ""
 
@@ -19329,7 +19329,7 @@ msgstr ""
 msgid "failed"
 msgstr ""
 
-#: src/tachyon/tabs/monitoring/initController.ts:1374
+#: src/tachyon/tabs/monitoring/initController.ts:1378
 msgid "fails"
 msgstr ""
 
@@ -19489,7 +19489,7 @@ msgstr ""
 
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:306
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:381
-#: src/tachyon/tabs/monitoring/initController.ts:1526
+#: src/tachyon/tabs/monitoring/initController.ts:1530
 msgid "of"
 msgstr ""
 

@@ -6731,21 +6731,26 @@ async fn handle_clash_get_connections(
             }
         }
     }
-    let (fakeip_cidr_owned, show_router_connections) = {
+    let (fakeip_cidr_owned, show_router_connections, infra_ips, infra_hosts) = {
         let d = state.data.read().await;
+        let (ips, hosts) = collect_infra_outbound_endpoints(&d);
         (
             d.settings.fakeip_inet4_range.clone(),
             d.settings.show_router_connections,
+            ips,
+            hosts,
         )
     };
     let fakeip_cidr = (!fakeip_cidr_owned.trim().is_empty()).then_some(fakeip_cidr_owned.trim());
     if conntrack_only {
-        let ct_conns = read_pure_rust_conntrack_connections(
+        let ct_conns = read_pure_rust_conntrack_connections_with_infra(
             &ip_host_map,
             &std::collections::HashSet::new(),
             &std::collections::HashSet::new(),
             fakeip_cidr,
             show_router_connections,
+            &infra_ips,
+            &infra_hosts,
             150,
         );
         let out = json!({ "connections": ct_conns });
@@ -6772,6 +6777,7 @@ async fn handle_clash_get_connections(
         let mut seen_client_sockets: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         if let Some(conns) = val.get_mut("connections").and_then(Value::as_array_mut) {
+            filter_core_connections_array(conns, show_router_connections, &infra_ips, &infra_hosts);
             for c in conns.iter_mut() {
                 if let Some(obj) = c.as_object_mut() {
                     obj.entry("dataSource".to_string())
@@ -6827,12 +6833,14 @@ async fn handle_clash_get_connections(
                     }
                 }
             }
-            let ct_conns = read_pure_rust_conntrack_connections(
+            let ct_conns = read_pure_rust_conntrack_connections_with_infra(
                 &ip_host_map,
                 &seen_tuples,
                 &seen_client_sockets,
                 fakeip_cidr,
                 show_router_connections,
+                &infra_ips,
+                &infra_hosts,
                 120,
             );
             conns.extend(ct_conns);
@@ -6888,12 +6896,14 @@ async fn handle_clash_get_connections(
     {
         return Some((0, format!("{}\n", cached.trim()), String::new()));
     }
-    let ct_conns = read_pure_rust_conntrack_connections(
+    let ct_conns = read_pure_rust_conntrack_connections_with_infra(
         &ip_host_map,
         &std::collections::HashSet::new(),
         &std::collections::HashSet::new(),
         fakeip_cidr,
         show_router_connections,
+        &infra_ips,
+        &infra_hosts,
         120,
     );
     let fallback = json!({
@@ -10171,6 +10181,237 @@ fn is_public_routable_ip(ip_str: &str) -> bool {
     }
 }
 
+fn push_infra_endpoint(
+    raw: &str,
+    ips: &mut std::collections::HashSet<String>,
+    hosts: &mut std::collections::HashSet<String>,
+) {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return;
+    }
+    if let Some((_, after_scheme)) = s.split_once("://") {
+        s = after_scheme;
+    }
+    s = s.split(['/', '?', '#']).next().unwrap_or(s).trim();
+    if let Some((_, after_at)) = s.rsplit_once('@') {
+        s = after_at.trim();
+    }
+    let host = if let Some(rest) = s.strip_prefix('[') {
+        rest.split_once(']')
+            .map(|(ip6, _)| ip6)
+            .unwrap_or(rest)
+            .trim()
+    } else if s.parse::<std::net::IpAddr>().is_ok() {
+        s
+    } else if let Some((h, port_part)) = s.rsplit_once(':')
+        && port_part.chars().all(|c| c.is_ascii_digit())
+    {
+        h.trim()
+    } else {
+        s
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" {
+        return;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if !ip.is_loopback() && !ip.is_unspecified() {
+            ips.insert(ip.to_string());
+        }
+    } else {
+        hosts.insert(host);
+    }
+}
+
+fn collect_infra_from_json_value(
+    val: &Value,
+    ips: &mut std::collections::HashSet<String>,
+    hosts: &mut std::collections::HashSet<String>,
+) {
+    match val {
+        Value::Object(map) => {
+            for key in ["server", "address", "server_address", "endpoint"] {
+                if let Some(s) = map.get(key).and_then(Value::as_str) {
+                    push_infra_endpoint(s, ips, hosts);
+                }
+            }
+            if let Some(peers) = map.get("peers").and_then(Value::as_array) {
+                for peer in peers {
+                    collect_infra_from_json_value(peer, ips, hosts);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_infra_from_json_value(item, ips, hosts);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn collect_infra_outbound_endpoints(
+    d: &crate::store::RouterStoreData,
+) -> (
+    std::collections::HashSet<String>,
+    std::collections::HashSet<String>,
+) {
+    let mut ips = std::collections::HashSet::new();
+    let mut hosts = std::collections::HashSet::new();
+    for ip in crate::config_gen::extract_fptn_server_ips(d) {
+        push_infra_endpoint(&ip, &mut ips, &mut hosts);
+    }
+    for src in d.outbound_sources.iter().filter(|s| s.enabled) {
+        for field in [
+            &src.server,
+            &src.wg_endpoint,
+            &src.warp_server,
+            &src.fptn_preferred_server,
+            &src.csqtt_server,
+            &src.csqtt_turn_server,
+        ] {
+            push_infra_endpoint(field, &mut ips, &mut hosts);
+        }
+        for node in &src.cached_nodes {
+            push_infra_endpoint(&node.server, &mut ips, &mut hosts);
+        }
+        for link in &src.proxy_links {
+            if let Some(parsed) = crate::config_gen::parse_proxy_uri(link, 0) {
+                push_infra_endpoint(&parsed.server, &mut ips, &mut hosts);
+            } else {
+                push_infra_endpoint(link, &mut ips, &mut hosts);
+            }
+        }
+        for raw_conf in src
+            .amnezia_configs
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(src.amnezia_conf_text.as_str()))
+        {
+            for line in raw_conf.lines() {
+                if let Some((k, v)) = line.split_once('=')
+                    && k.trim().eq_ignore_ascii_case("endpoint")
+                {
+                    push_infra_endpoint(v, &mut ips, &mut hosts);
+                }
+            }
+        }
+        for raw_json in src
+            .outbound_jsons
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(src.custom_json.as_str()))
+        {
+            if !raw_json.trim().is_empty()
+                && let Ok(val) = serde_json::from_str::<Value>(raw_json)
+            {
+                collect_infra_from_json_value(&val, &mut ips, &mut hosts);
+            }
+        }
+    }
+    (ips, hosts)
+}
+
+fn is_loopback_ip_str(ip: &str) -> bool {
+    let t = ip.trim().trim_start_matches('[').trim_end_matches(']');
+    t.is_empty()
+        || t == "127.0.0.1"
+        || t == "::1"
+        || t == "0.0.0.0"
+        || t == "::"
+        || t.starts_with("127.")
+}
+
+fn is_dns_only_core_connection(obj: &serde_json::Map<String, Value>) -> bool {
+    let meta = obj.get("metadata").and_then(Value::as_object);
+    if meta
+        .and_then(|m| m.get("type"))
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("dns"))
+    {
+        return true;
+    }
+    if let Some(chains) = obj.get("chains").and_then(Value::as_array)
+        && !chains.is_empty()
+        && chains.iter().all(|c| {
+            c.as_str()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .is_some_and(|s| s == "dns" || s == "dns-out")
+        })
+    {
+        return true;
+    }
+    false
+}
+
+pub(crate) fn filter_core_connections_array(
+    conns: &mut Vec<Value>,
+    show_router_connections: bool,
+    infra_ips: &std::collections::HashSet<String>,
+    infra_hosts: &std::collections::HashSet<String>,
+) {
+    if show_router_connections {
+        return;
+    }
+    conns.retain(|item| {
+        let Some(obj) = item.as_object() else {
+            return false;
+        };
+        if is_dns_only_core_connection(obj) {
+            return false;
+        }
+        let Some(meta) = obj.get("metadata").and_then(Value::as_object) else {
+            return true;
+        };
+        let src_ip = meta.get("sourceIP").and_then(Value::as_str).unwrap_or("");
+        if is_loopback_ip_str(src_ip) {
+            return false;
+        }
+        if meta
+            .get("inbound")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("service-mixed-in"))
+        {
+            return false;
+        }
+        let dst_ip = meta
+            .get("destinationIP")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !dst_ip.is_empty() && infra_ips.contains(&dst_ip.to_ascii_lowercase()) {
+            return false;
+        }
+        let host = meta
+            .get("host")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        host.is_empty() || (!infra_hosts.contains(&host) && !infra_ips.contains(&host))
+    });
+}
+
+pub(crate) async fn filter_core_connections_for_state(
+    state: &Arc<AppState>,
+    clash_val: &mut Value,
+) {
+    let (show_router_connections, infra_ips, infra_hosts) = {
+        let d = state.data.read().await;
+        let (ips, hosts) = collect_infra_outbound_endpoints(&d);
+        (d.settings.show_router_connections, ips, hosts)
+    };
+    if let Some(conns) = clash_val
+        .get_mut("connections")
+        .and_then(Value::as_array_mut)
+    {
+        filter_core_connections_array(conns, show_router_connections, &infra_ips, &infra_hosts);
+    }
+}
+
+#[cfg(test)]
 fn parse_conntrack_connections_text(
     raw: &str,
     ip_host_map: &std::collections::HashMap<String, String>,
@@ -10178,6 +10419,31 @@ fn parse_conntrack_connections_text(
     seen_client_sockets: &std::collections::HashSet<String>,
     fakeip_cidr: Option<&str>,
     show_router_connections: bool,
+    max_entries: usize,
+) -> Vec<Value> {
+    parse_conntrack_connections_text_with_infra(
+        raw,
+        ip_host_map,
+        seen_tuples,
+        seen_client_sockets,
+        fakeip_cidr,
+        show_router_connections,
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        max_entries,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_conntrack_connections_text_with_infra(
+    raw: &str,
+    ip_host_map: &std::collections::HashMap<String, String>,
+    seen_tuples: &std::collections::HashSet<String>,
+    seen_client_sockets: &std::collections::HashSet<String>,
+    fakeip_cidr: Option<&str>,
+    show_router_connections: bool,
+    infra_ips: &std::collections::HashSet<String>,
+    infra_hosts: &std::collections::HashSet<String>,
     max_entries: usize,
 ) -> Vec<Value> {
     let fakeip_cidr = fakeip_cidr.map(str::trim).filter(|c| !c.is_empty());
@@ -10303,7 +10569,21 @@ fn parse_conntrack_connections_text(
         {
             continue;
         }
-        if (mark_val & 0x5c00_0000) != 0 {
+        let is_infra_mark = (mark_val & 0x5c00_0000) != 0
+            || mark_val == 0x2022
+            || (mark_val & 0x0008_0000) != 0
+            || (mark_val & 0x00ff_0000) == 0x0030_0000;
+        if is_infra_mark {
+            continue;
+        }
+        let resolved_host = ip_host_map.get(orig_dst).cloned().unwrap_or_default();
+        if !show_router_connections
+            && (orig_dport == "53"
+                || infra_ips.contains(&orig_dst.to_ascii_lowercase())
+                || (!resolved_host.is_empty()
+                    && infra_hosts
+                        .contains(&resolved_host.trim_end_matches('.').to_ascii_lowercase())))
+        {
             continue;
         }
         let tkey = format!("{proto}|{orig_src}|{orig_sport}|{orig_dst}|{orig_dport}");
@@ -10326,7 +10606,6 @@ fn parse_conntrack_connections_text(
             "direct-out"
         };
         let rule_str = format!("conntrack => {route_tag}");
-        let resolved_host = ip_host_map.get(orig_dst).cloned().unwrap_or_default();
         let mut meta = serde_json::Map::new();
         meta.insert("network".into(), json!(proto));
         meta.insert(
@@ -10358,24 +10637,29 @@ fn parse_conntrack_connections_text(
     result
 }
 
-pub(crate) fn read_pure_rust_conntrack_connections(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn read_pure_rust_conntrack_connections_with_infra(
     ip_host_map: &std::collections::HashMap<String, String>,
     seen_tuples: &std::collections::HashSet<String>,
     seen_client_sockets: &std::collections::HashSet<String>,
     fakeip_cidr: Option<&str>,
     show_router_connections: bool,
+    infra_ips: &std::collections::HashSet<String>,
+    infra_hosts: &std::collections::HashSet<String>,
     max_entries: usize,
 ) -> Vec<Value> {
     let Ok(raw) = std::fs::read_to_string("/proc/net/nf_conntrack") else {
         return Vec::new();
     };
-    parse_conntrack_connections_text(
+    parse_conntrack_connections_text_with_infra(
         &raw,
         ip_host_map,
         seen_tuples,
         seen_client_sockets,
         fakeip_cidr,
         show_router_connections,
+        infra_ips,
+        infra_hosts,
         max_entries,
     )
 }
@@ -10398,20 +10682,25 @@ pub(crate) async fn read_filtered_conntrack_for_state(
             }
         }
     }
-    let (fakeip_cidr_owned, show_router_connections) = {
+    let (fakeip_cidr_owned, show_router_connections, infra_ips, infra_hosts) = {
         let d = state.data.read().await;
+        let (ips, hosts) = collect_infra_outbound_endpoints(&d);
         (
             d.settings.fakeip_inet4_range.clone(),
             d.settings.show_router_connections,
+            ips,
+            hosts,
         )
     };
     let fakeip_cidr = (!fakeip_cidr_owned.trim().is_empty()).then_some(fakeip_cidr_owned.trim());
-    read_pure_rust_conntrack_connections(
+    read_pure_rust_conntrack_connections_with_infra(
         &ip_host_map,
         &std::collections::HashSet::new(),
         &std::collections::HashSet::new(),
         fakeip_cidr,
         show_router_connections,
+        &infra_ips,
+        &infra_hosts,
         limit,
     )
 }
@@ -18977,6 +19266,103 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=203.0.113.5 dst=1.1.1.1 sport=41004 dport=44
             ],
             "only user router flows appear; marked and core-owned sockets stay hidden"
         );
+    }
+
+    #[test]
+    fn conntrack_parser_filters_tun_mark_and_infra_vps_endpoints() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.outbound_sources.clear();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_vps".to_string(),
+            enabled: true,
+            source_type: "vless".to_string(),
+            server: "198.51.100.77".to_string(),
+            server_port: 443,
+            proxy_links: vec![
+                "vless://11111111-1111-1111-1111-111111111111@vps.example.org:443#VPS".to_string(),
+            ],
+            amnezia_conf_text: "[Peer]\nEndpoint = 203.0.113.99:51820\n".to_string(),
+            ..Default::default()
+        });
+        let (infra_ips, infra_hosts) = collect_infra_outbound_endpoints(&store);
+        assert!(infra_ips.contains("198.51.100.77"));
+        assert!(infra_ips.contains("203.0.113.99"));
+        assert!(infra_hosts.contains("vps.example.org"));
+
+        let mut ip_host_map = std::collections::HashMap::new();
+        ip_host_map.insert("198.51.100.88".to_string(), "vps.example.org".to_string());
+        let seen_tuples = std::collections::HashSet::new();
+        let seen_client_sockets = std::collections::HashSet::new();
+
+        let raw = "\
+ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=198.51.100.77 sport=51000 dport=443 packets=5 bytes=100 src=198.51.100.77 dst=203.0.113.5 sport=443 dport=51000 packets=5 bytes=200 [ASSURED] mark=0 use=1
+ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=198.51.100.88 sport=51001 dport=443 packets=5 bytes=100 src=198.51.100.88 dst=203.0.113.5 sport=443 dport=51001 packets=5 bytes=200 [ASSURED] mark=0 use=1
+ipv4 2 udp 17 120 src=192.168.1.50 dst=8.8.8.8 sport=51002 dport=53 packets=2 bytes=80 src=8.8.8.8 dst=203.0.113.5 sport=53 dport=51002 packets=2 bytes=160 [ASSURED] mark=0 use=1
+ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.34 sport=51003 dport=443 packets=5 bytes=100 src=93.184.216.34 dst=203.0.113.5 sport=443 dport=51003 packets=5 bytes=200 [ASSURED] mark=0x2022 use=1
+ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.35 sport=51004 dport=443 packets=5 bytes=100 src=93.184.216.35 dst=203.0.113.5 sport=443 dport=51004 packets=5 bytes=200 [ASSURED] mark=0x00080000 use=1
+ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 dport=443 packets=5 bytes=100 src=93.184.216.36 dst=203.0.113.5 sport=443 dport=51005 packets=5 bytes=200 [ASSURED] mark=0 use=1
+";
+        let hidden = parse_conntrack_connections_text_with_infra(
+            raw,
+            &ip_host_map,
+            &seen_tuples,
+            &seen_client_sockets,
+            None,
+            false,
+            &infra_ips,
+            &infra_hosts,
+            50,
+        );
+        assert_eq!(hidden.len(), 1, "unexpected conntrack: {hidden:?}");
+        assert_eq!(
+            hidden[0]["id"],
+            "ct:tcp:192.168.1.50:51005:93.184.216.36:443"
+        );
+    }
+
+    #[test]
+    fn filter_core_connections_drops_loopback_service_dns_and_vps_when_router_hidden() {
+        let mut infra_ips = std::collections::HashSet::new();
+        infra_ips.insert("198.51.100.77".to_string());
+        let mut infra_hosts = std::collections::HashSet::new();
+        infra_hosts.insert("vps.example.org".to_string());
+
+        let original = vec![
+            json!({
+                "id": "bot-loopback",
+                "chains": ["sec_tg-out"],
+                "metadata": { "sourceIP": "127.0.0.1", "destinationIP": "149.154.167.220", "host": "api.telegram.org", "inbound": "service-mixed-in", "type": "socks" }
+            }),
+            json!({
+                "id": "dns-flow",
+                "chains": ["dns-out"],
+                "metadata": { "sourceIP": "192.168.1.50", "destinationIP": "8.8.8.8", "host": "dns.google", "type": "dns" }
+            }),
+            json!({
+                "id": "vps-flow",
+                "chains": ["direct-out"],
+                "metadata": { "sourceIP": "192.168.1.50", "destinationIP": "198.51.100.77", "host": "vps.example.org", "type": "tproxy" }
+            }),
+            json!({
+                "id": "client-direct",
+                "chains": ["direct-out"],
+                "metadata": { "sourceIP": "192.168.1.50", "destinationIP": "93.184.216.34", "host": "example.com", "type": "tproxy" }
+            }),
+            json!({
+                "id": "client-vpn",
+                "chains": ["sel-Main", "Node1"],
+                "metadata": { "sourceIP": "192.168.1.50", "destinationIP": "162.159.135.42", "host": "discord.com", "type": "tproxy" }
+            }),
+        ];
+
+        let mut filtered = original.clone();
+        filter_core_connections_array(&mut filtered, false, &infra_ips, &infra_hosts);
+        let ids: Vec<&str> = filtered.iter().filter_map(|v| v["id"].as_str()).collect();
+        assert_eq!(ids, vec!["client-direct", "client-vpn"]);
+
+        let mut shown = original;
+        filter_core_connections_array(&mut shown, true, &infra_ips, &infra_hosts);
+        assert_eq!(shown.len(), 5);
     }
 
     #[tokio::test]

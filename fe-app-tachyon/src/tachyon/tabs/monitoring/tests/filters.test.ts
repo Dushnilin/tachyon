@@ -26,6 +26,7 @@ import {
   sortConnections,
   normalizeSearchValue,
   getSearchValues,
+  isInternalOrRouterConnection,
   filterVisibleConnections,
   MonitoredConnection,
 } from '../filters';
@@ -969,5 +970,109 @@ describe('monitoring filters and resolution', () => {
       searchQuery: '',
     });
     expect(filtered.map((c) => c.id)).toEqual(['warp-1', 'warp-2']);
+  });
+
+  it('hides loopback, service-mixed-in, dns-out and VPS infra endpoints when hideInternalRouterConnections is enabled', () => {
+    buildRouteDisplayNames([
+      {
+        '.name': 'vps_src',
+        '.type': 'outbound_source',
+        source_type: 'vless',
+        enabled: '1',
+        server: '198.51.100.77',
+        proxy_links: [
+          'vless://11111111-1111-1111-1111-111111111111@vps.example.org:443#Node',
+        ],
+      } as any,
+      {
+        '.name': 'sec_vpn',
+        '.type': 'section',
+        label: 'sec_vpn',
+        action: 'proxy',
+        enabled: '1',
+      } as any,
+    ]);
+
+    const conns: MonitoredConnection[] = [
+      {
+        id: 'loopback-bot',
+        dataSource: 'core',
+        lastSeenAt: 1000,
+        chains: ['sec_vpn-out'],
+        metadata: {
+          network: 'tcp',
+          sourceIP: '127.0.0.1',
+          inbound: 'service-mixed-in',
+          host: 'api.telegram.org',
+        },
+      },
+      {
+        id: 'dns-out-flow',
+        dataSource: 'core',
+        lastSeenAt: 1000,
+        chains: ['dns-out'],
+        metadata: {
+          network: 'udp',
+          sourceIP: '192.168.1.50',
+          destinationIP: '8.8.8.8',
+          type: 'dns',
+        },
+      },
+      {
+        id: 'vps-tunnel',
+        dataSource: 'core',
+        lastSeenAt: 1000,
+        chains: ['direct-out'],
+        metadata: {
+          network: 'tcp',
+          sourceIP: '192.168.1.50',
+          destinationIP: '198.51.100.77',
+          host: 'vps.example.org',
+        },
+      },
+      {
+        id: 'client-direct',
+        dataSource: 'core',
+        lastSeenAt: 1000,
+        chains: ['direct-out'],
+        metadata: {
+          network: 'tcp',
+          sourceIP: '192.168.1.50',
+          destinationIP: '93.184.216.34',
+          host: 'example.com',
+        },
+      },
+      {
+        id: 'client-vpn',
+        dataSource: 'core',
+        lastSeenAt: 1000,
+        chains: ['sec_vpn-out'],
+        metadata: {
+          network: 'tcp',
+          sourceIP: '192.168.1.50',
+          destinationIP: '162.159.135.42',
+          host: 'discord.com',
+        },
+      },
+    ];
+
+    expect(isInternalOrRouterConnection(conns[0])).toBe(true);
+    expect(isInternalOrRouterConnection(conns[1])).toBe(true);
+    expect(isInternalOrRouterConnection(conns[2])).toBe(true);
+    expect(isInternalOrRouterConnection(conns[3])).toBe(false);
+    expect(isInternalOrRouterConnection(conns[4])).toBe(false);
+
+    const visibleInAll = filterVisibleConnections({
+      dataSourceFilter: 'all',
+      hideInternalRouterConnections: true,
+      tab: 'active',
+      activeConnections: conns,
+      closedConnections: [],
+      searchQuery: '',
+    });
+    expect(visibleInAll.map((c) => c.id)).toEqual([
+      'client-direct',
+      'client-vpn',
+    ]);
   });
 });

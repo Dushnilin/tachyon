@@ -873,12 +873,13 @@ async fn dispatch_api(
         | ("GET", "/api/diagnostics/connections")
         | ("GET", "/api/conntrack") => {
             state.touch_telemetry_access();
-            let clash_conns = core
+            let mut clash_conns = core
                 .clash_request("GET", "/connections", None)
                 .await
                 .unwrap_or_else(
                     |_| json!({"connections": [], "uploadTotal": 0, "downloadTotal": 0}),
                 );
+            crate::ubus_bridge::filter_core_connections_for_state(state, &mut clash_conns).await;
             let conntrack = crate::ubus_bridge::read_filtered_conntrack_for_state(state, 150).await;
             let honeypot = state.live.read().await.honeypot_hits.clone();
             let mut merged = Vec::new();

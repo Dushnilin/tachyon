@@ -87,7 +87,7 @@ describe('monitoring renderControls guard', () => {
     expect(closed.replaceChildren).toHaveBeenCalledTimes(2);
   });
 
-  it('updates Router Conntrack badge count while core data source filter is active', async () => {
+  it('updates All, Tachyon Core and Router Conntrack badge counts accurately across data source filters', async () => {
     const { applyCoreAndConntrackSnapshot, renderControls } = await import(
       '../initController'
     );
@@ -95,6 +95,7 @@ describe('monitoring renderControls guard', () => {
     const allButton = buttons['monitoring-datasource-all'];
     const coreButton = buttons['monitoring-datasource-core'];
     buttons['monitoring-tab-active'].onclick?.();
+    coreButton.onclick?.();
     ctButton.replaceChildren.mockClear();
     allButton.replaceChildren.mockClear();
     coreButton.replaceChildren.mockClear();
@@ -115,29 +116,56 @@ describe('monitoring renderControls guard', () => {
               type: 'tproxy',
             },
           },
+          {
+            id: 'core-direct',
+            dataSource: 'core',
+            chains: ['direct-out'],
+            metadata: {
+              network: 'tcp',
+              sourceIP: '192.168.1.10',
+              destinationIP: '93.184.216.34',
+              destinationPort: '443',
+              host: 'example.com',
+              type: 'tproxy',
+            },
+          },
+          {
+            id: 'core-loopback',
+            dataSource: 'core',
+            chains: ['sec_youtube-out'],
+            metadata: {
+              network: 'tcp',
+              sourceIP: '127.0.0.1',
+              destinationIP: '149.154.167.220',
+              destinationPort: '443',
+              host: 'api.telegram.org',
+              inbound: 'service-mixed-in',
+              type: 'socks',
+            },
+          },
         ],
       },
       [
         {
-          id: 'ct:udp:192.168.1.10:5000:8.8.8.8:53',
+          id: 'ct:udp:192.168.1.10:5000:1.1.1.1:443',
           dataSource: 'conntrack',
           chains: ['direct-out'],
           metadata: {
             network: 'udp',
             sourceIP: '192.168.1.10',
-            destinationIP: '8.8.8.8',
-            destinationPort: '53',
+            destinationIP: '1.1.1.1',
+            destinationPort: '443',
             type: 'conntrack',
           },
         },
         {
-          id: 'ct:tcp:192.168.1.10:5001:1.1.1.1:443',
+          id: 'ct:tcp:192.168.1.10:5001:8.8.4.4:443',
           dataSource: 'conntrack',
           chains: ['direct-out'],
           metadata: {
             network: 'tcp',
             sourceIP: '192.168.1.10',
-            destinationIP: '1.1.1.1',
+            destinationIP: '8.8.4.4',
             destinationPort: '443',
             type: 'conntrack',
           },
@@ -164,7 +192,7 @@ describe('monitoring renderControls guard', () => {
     expect(lastCoreArgs?.some((n: any) => String(n?.children) === '1')).toBe(
       true,
     );
-    expect(lastAllArgs?.some((n: any) => String(n?.children) === '3')).toBe(
+    expect(lastAllArgs?.some((n: any) => String(n?.children) === '4')).toBe(
       true,
     );
   });

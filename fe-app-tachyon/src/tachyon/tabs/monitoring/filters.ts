@@ -206,6 +206,8 @@ let routeDisplayNames: Record<string, string> = {};
 let serverDisplayNames: Record<string, string> = {};
 let routeSections: Array<{ sectionName: string; displayName: string }> = [];
 let explicitDirectSection = false;
+let showRouterConnectionsEnabled = false;
+let infraOutboundEndpoints = new Set<string>();
 
 export function getRouteDisplayNames(): Record<string, string> {
   return routeDisplayNames;
@@ -224,6 +226,106 @@ export function getRouteSections(): Array<{
 
 export function hasExplicitDirectSection(): boolean {
   return explicitDirectSection;
+}
+
+export function shouldShowRouterConnections(): boolean {
+  return showRouterConnectionsEnabled;
+}
+
+export function setShowRouterConnections(enabled: boolean): void {
+  showRouterConnectionsEnabled = Boolean(enabled);
+}
+
+export function setInfraOutboundEndpoints(endpoints: Iterable<string>): void {
+  const next = new Set<string>();
+  for (const ep of endpoints) {
+    const clean = normalizeString(ep).toLowerCase().replace(/\.$/, '');
+    if (clean) next.add(clean);
+  }
+  infraOutboundEndpoints = next;
+}
+
+function addInfraEndpointToken(target: Set<string>, raw: unknown): void {
+  let s = normalizeString(raw);
+  if (!s) return;
+  const schemeIdx = s.indexOf('://');
+  if (schemeIdx !== -1) {
+    s = s.slice(schemeIdx + 3);
+  }
+  s = s.split(/[/?#]/)[0]?.trim() || '';
+  const atIdx = s.lastIndexOf('@');
+  if (atIdx !== -1) {
+    s = s.slice(atIdx + 1).trim();
+  }
+  let host = s;
+  if (s.startsWith('[')) {
+    const endIdx = s.indexOf(']');
+    host = (endIdx !== -1 ? s.slice(1, endIdx) : s.slice(1)).trim();
+  } else {
+    const colonIdx = s.lastIndexOf(':');
+    const firstColonIdx = s.indexOf(':');
+    if (colonIdx !== -1 && colonIdx === firstColonIdx) {
+      const portPart = s.slice(colonIdx + 1);
+      if (/^\d+$/.test(portPart)) {
+        host = s.slice(0, colonIdx).trim();
+      }
+    }
+  }
+  host = host.replace(/\.$/, '').toLowerCase();
+  if (host && host !== 'localhost' && host !== '127.0.0.1' && host !== '::1') {
+    target.add(host);
+  }
+}
+
+function isLoopbackAddress(ip: string): boolean {
+  const clean = normalizeString(ip).replace(/^\[|\]$/g, '');
+  return (
+    !clean ||
+    clean === '127.0.0.1' ||
+    clean === '::1' ||
+    clean === '0.0.0.0' ||
+    clean === '::' ||
+    clean.startsWith('127.')
+  );
+}
+
+export function isInternalOrRouterConnection(
+  connection: ClashConnection,
+  infraEndpoints: Set<string> = infraOutboundEndpoints,
+): boolean {
+  const meta = connection.metadata;
+  const srcIp = normalizeString(meta?.sourceIP);
+  if (isLoopbackAddress(srcIp)) {
+    return true;
+  }
+  const inbound = normalizeString(meta?.inbound).toLowerCase();
+  if (inbound === 'service-mixed-in') {
+    return true;
+  }
+  const connType = normalizeString(meta?.type).toLowerCase();
+  if (connType === 'dns') {
+    return true;
+  }
+  const chains = Array.isArray(connection.chains)
+    ? connection.chains
+        .map((c) => normalizeString(c).toLowerCase())
+        .filter(Boolean)
+    : [];
+  if (
+    chains.length > 0 &&
+    chains.every((c) => c === 'dns' || c === 'dns-out')
+  ) {
+    return true;
+  }
+  const dstIp = normalizeString(meta?.destinationIP).toLowerCase();
+  if (dstIp && infraEndpoints.has(dstIp)) {
+    return true;
+  }
+  const host = normalizeString(meta?.host).replace(/\.$/, '').toLowerCase();
+  if (host && infraEndpoints.has(host)) {
+    return true;
+  }
+  return false;
 }
 
 export function setRouteDisplayNames(
@@ -565,12 +667,63 @@ export function buildRouteDisplayNames(
       serverMap[`server-${sectionName}-in-inner`] = displayName;
     });
 
+  const nextInfraEndpoints = new Set<string>();
+  const settingsSec = sections.find(
+    (section) => section['.type'] === 'settings',
+  ) as Record<string, unknown> | undefined;
+  if (settingsSec && 'show_router_connections' in settingsSec) {
+    const rawShow = settingsSec.show_router_connections;
+    showRouterConnectionsEnabled =
+      rawShow === '1' || rawShow === 1 || rawShow === true;
+  }
+
+  sections
+    .filter(
+      (section) =>
+        section['.type'] === 'outbound_source' && section.enabled !== '0',
+    )
+    .forEach((source) => {
+      const rec = source as unknown as Record<string, unknown>;
+      for (const field of [
+        'server',
+        'wg_endpoint',
+        'warp_server',
+        'fptn_preferred_server',
+        'csqtt_server',
+        'csqtt_turn_server',
+      ]) {
+        addInfraEndpointToken(nextInfraEndpoints, rec[field]);
+      }
+      for (const link of getListValues(
+        rec.proxy_links as string[] | string | undefined,
+      )) {
+        addInfraEndpointToken(nextInfraEndpoints, link);
+      }
+      const confItems = [
+        ...getListValues(rec.amnezia_configs as string[] | string | undefined),
+        normalizeString(rec.amnezia_conf_text),
+      ];
+      for (const confText of confItems) {
+        if (!confText) continue;
+        for (const line of confText.split(/\r?\n/)) {
+          const eqIdx = line.indexOf('=');
+          if (
+            eqIdx !== -1 &&
+            line.slice(0, eqIdx).trim().toLowerCase() === 'endpoint'
+          ) {
+            addInfraEndpointToken(nextInfraEndpoints, line.slice(eqIdx + 1));
+          }
+        }
+      }
+    });
+
   routeDisplayNames = map;
   serverDisplayNames = serverMap;
   routeSections = routeSectionItems.sort(
     (a, b) => b.sectionName.length - a.sectionName.length,
   );
   explicitDirectSection = foundExplicitDirectSection;
+  infraOutboundEndpoints = nextInfraEndpoints;
 
   return {
     routeDisplayNames: map,
@@ -1028,6 +1181,7 @@ export interface FilterConnectionsOptions {
   routeFilters?: Iterable<string>;
   networkFilters?: Iterable<string>;
   hideUnmatchedDirectInCore?: boolean;
+  hideInternalRouterConnections?: boolean;
   searchQuery: string;
   tab: MonitoringTabId;
   activeConnections: MonitoredConnection[];
@@ -1067,6 +1221,7 @@ export function filterVisibleConnections(
     routeFilters,
     networkFilters,
     hideUnmatchedDirectInCore = false,
+    hideInternalRouterConnections = false,
     searchQuery,
     tab,
     activeConnections,
@@ -1107,9 +1262,17 @@ export function filterVisibleConnections(
   const normalizedSearch = normalizeSearchValue(searchQuery);
 
   return sorted.filter((connection) => {
+    const sourceKind = getConnectionDataSource(connection);
+    if (
+      hideInternalRouterConnections &&
+      sourceKind === 'core' &&
+      isInternalOrRouterConnection(connection)
+    ) {
+      return false;
+    }
     if (
       normalizedSourceFilter !== 'all' &&
-      getConnectionDataSource(connection) !== normalizedSourceFilter
+      sourceKind !== normalizedSourceFilter
     ) {
       return false;
     }
