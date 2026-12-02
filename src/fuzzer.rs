@@ -3843,6 +3843,38 @@ fn classify_filter_diagnosis(
     )
 }
 
+fn reconcile_detection_with_filter_diagnosis(
+    dtype: &'static str,
+    conf: u8,
+    details: String,
+    diag: &FilterDiagnosisReport,
+) -> (&'static str, u8, String) {
+    match diag.transport_class.as_str() {
+        "sandbox_error" => ("sandbox_error", 95, diag.summary.clone()),
+        "dns" => ("dns_block", 90, diag.summary.clone()),
+        "ipdrop" => ("ip_block", 88, diag.summary.clone()),
+        "pass" => {
+            if matches!(dtype, "ip_block" | "dns_block" | "sandbox_error") {
+                ("none", 88, diag.summary.clone())
+            } else {
+                (dtype, conf, details)
+            }
+        }
+        _ => {
+            if matches!(dtype, "none" | "ip_block" | "dns_block" | "sandbox_error") {
+                let next_type = if diag.traits.iter().any(|t| t == "active_tcp_rst") {
+                    "rst"
+                } else {
+                    "throttle"
+                };
+                (next_type, 86, diag.summary.clone())
+            } else {
+                (dtype, conf, details)
+            }
+        }
+    }
+}
+
 fn strategy_family(args: &str) -> (&'static str, bool, u16, u32) {
     let mut mode = String::new();
     let mut has_fake = false;
@@ -4088,7 +4120,7 @@ async fn detect_wan_filtering_with_cache(
     };
 
     let probes = probe_endpoints_with_port(sb.port, &probe_list, dns_cache, true).await;
-    let (url, mut dtype, mut conf, mut details) = classify_wan_probe_list(&probe_list, &probes);
+    let (url, dtype, conf, details) = classify_wan_probe_list(&probe_list, &probes);
 
     // Choose an HTTPS/TCP endpoint for TLS 1.2 + TLS 1.3 + Control-SNI analysis (never QUIC/UDP)
     let primary_ep = probes
@@ -4229,35 +4261,8 @@ async fn detect_wan_filtering_with_cache(
     );
 
     // Keep top-level banner strictly consistent with filter_diagnosis
-    match diag.transport_class.as_str() {
-        "sandbox_error" => {
-            dtype = "sandbox_error";
-            conf = 95;
-            details = diag.summary.clone();
-        }
-        "dns" => {
-            dtype = "dns_block";
-            conf = 90;
-            details = diag.summary.clone();
-        }
-        "ipdrop" => {
-            dtype = "ip_block";
-            conf = 88;
-            details = diag.summary.clone();
-        }
-        "pass" => {}
-        _ => {
-            if dtype == "none" {
-                dtype = if diag.traits.iter().any(|t| t == "active_tcp_rst") {
-                    "rst"
-                } else {
-                    "throttle"
-                };
-                conf = 86;
-                details = diag.summary.clone();
-            }
-        }
-    }
+    let (dtype, conf, details) =
+        reconcile_detection_with_filter_diagnosis(dtype, conf, details, &diag);
 
     eprintln!(
         "[fuzzer] filter_diagnosis target={} host={} class={} filter_class={} minimal={} summary={}",
@@ -6460,5 +6465,100 @@ nameserver 213.180.193.3
         fail_req_quic.dpi_verdict = "timeout";
         let (ok_req_fail, _, _, _, _, _, _, _, _, _) = score_strategy_metrics(&[fail_req_quic], 1);
         assert!(!ok_req_fail, "required endpoint failure must still fail");
+    }
+
+    #[test]
+    fn test_reconcile_detection_with_filter_diagnosis_prevents_ip_block_on_phase0_pass() {
+        let diag_sni = classify_filter_diagnosis_detailed(
+            &FilterDiagnosisInput {
+                control_ok: true,
+                tls13_ok: false,
+                tls12_ok: false,
+                tls13_unsupported: false,
+                tls12_unsupported: false,
+                repeat_ok: false,
+                main_verdict: "timeout",
+                main_handshake_ms: 0,
+                main_exit_code: 28,
+            },
+            json!({}),
+        );
+        assert_eq!(diag_sni.transport_class, "sni");
+        let (dtype, conf, details) = reconcile_detection_with_filter_diagnosis(
+            "ip_block",
+            84,
+            "raw ip_block".to_string(),
+            &diag_sni,
+        );
+        assert_eq!(dtype, "throttle");
+        assert_eq!(conf, 86);
+        assert_eq!(details, diag_sni.summary);
+
+        let diag_rst = classify_filter_diagnosis_detailed(
+            &FilterDiagnosisInput {
+                control_ok: true,
+                tls13_ok: false,
+                tls12_ok: false,
+                tls13_unsupported: false,
+                tls12_unsupported: false,
+                repeat_ok: false,
+                main_verdict: "rst",
+                main_handshake_ms: 15,
+                main_exit_code: 35,
+            },
+            json!({}),
+        );
+        let (dtype_rst, _, _) = reconcile_detection_with_filter_diagnosis(
+            "ip_block",
+            84,
+            "raw ip_block".to_string(),
+            &diag_rst,
+        );
+        assert_eq!(dtype_rst, "rst");
+
+        let diag_ipdrop = classify_filter_diagnosis_detailed(
+            &FilterDiagnosisInput {
+                control_ok: false,
+                tls13_ok: false,
+                tls12_ok: false,
+                tls13_unsupported: false,
+                tls12_unsupported: false,
+                repeat_ok: false,
+                main_verdict: "timeout",
+                main_handshake_ms: 0,
+                main_exit_code: 28,
+            },
+            json!({}),
+        );
+        assert_eq!(diag_ipdrop.transport_class, "ipdrop");
+        let (dtype_ip, _, _) = reconcile_detection_with_filter_diagnosis(
+            "ip_block",
+            84,
+            "raw ip_block".to_string(),
+            &diag_ipdrop,
+        );
+        assert_eq!(dtype_ip, "ip_block");
+
+        let diag_pass = classify_filter_diagnosis_detailed(
+            &FilterDiagnosisInput {
+                control_ok: true,
+                tls13_ok: true,
+                tls12_ok: true,
+                tls13_unsupported: false,
+                tls12_unsupported: false,
+                repeat_ok: true,
+                main_verdict: "ok",
+                main_handshake_ms: 25,
+                main_exit_code: 0,
+            },
+            json!({}),
+        );
+        let (dtype_pass, _, _) = reconcile_detection_with_filter_diagnosis(
+            "ip_block",
+            84,
+            "raw ip_block".to_string(),
+            &diag_pass,
+        );
+        assert_eq!(dtype_pass, "none");
     }
 }

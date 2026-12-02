@@ -31,6 +31,10 @@ import {
 } from './checkResultLifecycle';
 import { getReleaseForNotes } from './releaseNotes';
 import { describeSameReleaseBuild } from './sameReleaseBuild';
+import {
+  confirmReinstallAction,
+  shouldConfirmComponentAction,
+} from './reinstallConfirm';
 import { TachyonShellMethods } from '../../methods';
 import {
   logger,
@@ -1870,7 +1874,15 @@ function renderComponentCard(card: ComponentCard) {
       loading,
       disabled:
         action.disabled || systemInfoLoading || (anyActionLoading && !loading),
-      onClick: () => void handleComponentAction(action),
+      onClick: () => {
+        if (shouldConfirmComponentAction(action)) {
+          confirmReinstallAction(action, () => {
+            void handleComponentAction(action);
+          });
+          return;
+        }
+        void handleComponentAction(action);
+      },
     });
   });
 
@@ -1884,7 +1896,15 @@ function renderComponentCard(card: ComponentCard) {
       loading,
       disabled:
         action.disabled || systemInfoLoading || (anyActionLoading && !loading),
-      onClick: () => void handleComponentAction(action),
+      onClick: () => {
+        if (shouldConfirmComponentAction(action)) {
+          confirmReinstallAction(action, () => {
+            void handleComponentAction(action);
+          });
+          return;
+        }
+        void handleComponentAction(action);
+      },
     });
   });
 
@@ -1932,7 +1952,15 @@ function renderComponentCard(card: ComponentCard) {
         icon: action.icon,
         loading,
         disabled: systemInfoLoading || (anyActionLoading && !loading),
-        onClick: () => void handleComponentAction(action),
+        onClick: () => {
+          if (shouldConfirmComponentAction(action)) {
+            confirmReinstallAction(action, () => {
+              void handleComponentAction(action);
+            });
+            return;
+          }
+          void handleComponentAction(action);
+        },
       });
     });
 

@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-02 10:56+0300\n"
-"PO-Revision-Date: 2026-12-02 10:56+0300\n"
+"POT-Creation-Date: 2026-12-02 13:05+0300\n"
+"PO-Revision-Date: 2026-12-02 13:05+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -341,7 +341,7 @@ msgstr ""
 msgid "AI Strategy Synthesizer"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3109
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3112
 msgid "AI Synthesis Error"
 msgstr ""
 
@@ -353,11 +353,11 @@ msgstr ""
 msgid "AI service error"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3066
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3069
 msgid "AI successfully synthesized custom strategies!"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3108
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3111
 msgid "AI synthesis failed"
 msgstr ""
 
@@ -1374,8 +1374,8 @@ msgstr ""
 msgid "Anonymized support report copied to clipboard"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:214
-#: src/tachyon/tabs/updates/initController.ts:852
+#: src/tachyon/tabs/updates/initController.ts:218
+#: src/tachyon/tabs/updates/initController.ts:856
 msgid "Another component action is already running"
 msgstr ""
 
@@ -1407,7 +1407,7 @@ msgstr ""
 msgid "App Version"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3175
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3178
 msgid "Applied"
 msgstr ""
 
@@ -2105,7 +2105,7 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2314
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2330
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2887
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2890
 msgid "Benchmark stopped"
 msgstr ""
 
@@ -2113,7 +2113,7 @@ msgstr ""
 msgid "Benchmarking DNS..."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2964
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2967
 msgid "Benchmarking desync profiles in isolated sandbox..."
 msgstr ""
 
@@ -2505,6 +2505,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1796
 #: src/tachyon/tabs/diagnostic/initController.ts:1370
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:207
+#: src/tachyon/tabs/updates/reinstallConfirm.ts:19
 #: src/tachyon/themes/themeControls.ts:619
 #: src/views/dns_speed_test.ts:355
 #: src/views/outbounds.ts:2215
@@ -2523,7 +2524,7 @@ msgstr ""
 msgid "Cancelled"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3150
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3153
 msgid "Cannot apply"
 msgstr ""
 
@@ -2693,7 +2694,7 @@ msgstr ""
 msgid "Check all"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:392
+#: src/tachyon/tabs/updates/initController.ts:396
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:446
 msgid "Check completed!"
 msgstr ""
@@ -3216,11 +3217,11 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:263
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:295
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1066
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3246
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3249
 #: src/tachyon/tabs/diagnostic/partials/renderSupportModal.ts:456
 #: src/tachyon/tabs/monitoring/initController.ts:1433
 #: src/tachyon/tabs/monitoring/initController.ts:1622
-#: src/tachyon/tabs/updates/initController.ts:1387
+#: src/tachyon/tabs/updates/initController.ts:1391
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:567
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:631
 #: src/tachyon/themes/themeControls.ts:546
@@ -3763,7 +3764,7 @@ msgid "Copied!"
 msgstr ""
 
 #: src/partials/modal/renderModal.ts:294
-#: src/tachyon/tabs/updates/initController.ts:1369
+#: src/tachyon/tabs/updates/initController.ts:1373
 #: src/views/server.ts:3339
 #: src/views/server.ts:3408
 #: src/views/server.ts:7337
@@ -3804,7 +3805,7 @@ msgstr ""
 msgid "Copy a compact transfer code to move routes or the entire configuration to another router."
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1896
+#: src/tachyon/tabs/updates/initController.ts:1916
 msgid "Copy address"
 msgstr ""
 
@@ -4140,7 +4141,7 @@ msgstr ""
 msgid "Custom strategy added!"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1471
+#: src/tachyon/tabs/updates/initController.ts:1475
 msgid "Custom tag (e.g. v1.2.3)"
 msgstr ""
 
@@ -6324,7 +6325,7 @@ msgid "Failed to apply section appearance"
 msgstr ""
 
 #: src/tachyon/methods/shell/index.ts:1590
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3188
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3191
 msgid "Failed to apply strategy"
 msgstr ""
 
@@ -6369,7 +6370,7 @@ msgstr ""
 msgid "Failed to close connections"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3112
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3115
 msgid "Failed to communicate with AI provider"
 msgstr ""
 
@@ -6408,10 +6409,10 @@ msgstr ""
 
 #: src/tachyon/methods/shell/index.ts:223
 #: src/tachyon/methods/shell/index.ts:230
-#: src/tachyon/tabs/updates/initController.ts:576
-#: src/tachyon/tabs/updates/initController.ts:577
-#: src/tachyon/tabs/updates/initController.ts:687
-#: src/tachyon/tabs/updates/initController.ts:905
+#: src/tachyon/tabs/updates/initController.ts:580
+#: src/tachyon/tabs/updates/initController.ts:581
+#: src/tachyon/tabs/updates/initController.ts:691
+#: src/tachyon/tabs/updates/initController.ts:909
 msgid "Failed to execute"
 msgstr ""
 
@@ -6511,8 +6512,8 @@ msgstr ""
 msgid "Failed to load history"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1417
-#: src/tachyon/tabs/updates/initController.ts:1423
+#: src/tachyon/tabs/updates/initController.ts:1421
+#: src/tachyon/tabs/updates/initController.ts:1427
 msgid "Failed to load release description."
 msgstr ""
 
@@ -6520,7 +6521,7 @@ msgstr ""
 msgid "Failed to load snapshots"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1114
+#: src/tachyon/tabs/updates/initController.ts:1118
 msgid "Failed to load versions"
 msgstr ""
 
@@ -6642,7 +6643,7 @@ msgid "Failed to start DNS benchmark"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:429
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3012
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3015
 msgid "Failed to start benchmark"
 msgstr ""
 
@@ -7793,7 +7794,7 @@ msgstr ""
 msgid "Hide values"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1909
+#: src/tachyon/tabs/updates/initController.ts:1929
 msgid "Hide versions"
 msgstr ""
 
@@ -7989,7 +7990,7 @@ msgstr ""
 msgid "IP-Level Loss"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2863
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2866
 msgid "IP-level filtering detected! The resource is unreachable at the network layer (no TCP SYN response). Packet desynchronization (Native Desync) cannot traverse an IP-level limit — configure proxy/VPN routing for this domain."
 msgstr ""
 
@@ -8511,7 +8512,7 @@ msgstr ""
 msgid "Initial selection"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2938
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2941
 msgid "Initializing benchmark in sandbox..."
 msgstr ""
 
@@ -8546,22 +8547,22 @@ msgstr ""
 
 #: src/tachyon/languageSelector.ts:151
 #: src/tachyon/tabs/updates/cardDefinitions.ts:108
-#: src/tachyon/tabs/updates/initController.ts:1137
-#: src/tachyon/tabs/updates/initController.ts:1481
-#: src/tachyon/tabs/updates/initController.ts:1565
+#: src/tachyon/tabs/updates/initController.ts:1141
+#: src/tachyon/tabs/updates/initController.ts:1485
+#: src/tachyon/tabs/updates/initController.ts:1569
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:556
 msgid "Install"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1944
+#: src/tachyon/tabs/updates/initController.ts:1972
 msgid "Install another build:"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1758
+#: src/tachyon/tabs/updates/initController.ts:1762
 msgid "Installed build → Available build"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1766
+#: src/tachyon/tabs/updates/initController.ts:1770
 #: src/tachyon/tabs/updates/notifications.ts:48
 msgid "Installed version is newer than release"
 msgstr ""
@@ -9526,11 +9527,11 @@ msgstr ""
 msgid "Latency test failed"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1338
+#: src/tachyon/tabs/updates/initController.ts:1342
 msgid "Latest release"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1764
+#: src/tachyon/tabs/updates/initController.ts:1768
 #: src/tachyon/tabs/updates/notifications.ts:51
 msgid "Latest version is installed"
 msgstr ""
@@ -9816,7 +9817,7 @@ msgstr ""
 msgid "Loading connections"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1361
+#: src/tachyon/tabs/updates/initController.ts:1365
 msgid "Loading release description..."
 msgstr ""
 
@@ -9833,14 +9834,14 @@ msgstr ""
 msgid "Loading stability metrics..."
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1513
+#: src/tachyon/tabs/updates/initController.ts:1517
 msgid "Loading versions..."
 msgstr ""
 
 #: src/tachyon/panelAuthCard.ts:314
 #: src/tachyon/tabs/updates/cardDefinitions.ts:114
-#: src/tachyon/tabs/updates/initController.ts:1009
-#: src/tachyon/tabs/updates/initController.ts:1709
+#: src/tachyon/tabs/updates/initController.ts:1013
+#: src/tachyon/tabs/updates/initController.ts:1713
 #: src/tachyon/tabs/updates/notifications.ts:35
 msgid "Loading..."
 msgstr ""
@@ -10673,7 +10674,7 @@ msgstr ""
 msgid "New version %s is available for %s"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1601
+#: src/tachyon/tabs/updates/initController.ts:1605
 msgid "Next"
 msgstr ""
 
@@ -10897,7 +10898,7 @@ msgstr ""
 msgid "No matching items found"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1100
+#: src/tachyon/tabs/updates/initController.ts:1104
 msgid "No more versions found"
 msgstr ""
 
@@ -10917,7 +10918,7 @@ msgstr ""
 msgid "No public firewall port required"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1203
+#: src/tachyon/tabs/updates/initController.ts:1207
 msgid "No release description available."
 msgstr ""
 
@@ -10987,13 +10988,13 @@ msgstr ""
 msgid "No tiers selected — all section connections are used."
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1096
 #: src/tachyon/tabs/updates/initController.ts:1100
-#: src/tachyon/tabs/updates/initController.ts:1525
+#: src/tachyon/tabs/updates/initController.ts:1104
+#: src/tachyon/tabs/updates/initController.ts:1529
 msgid "No versions found"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3197
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3200
 msgid "No working strategy to apply"
 msgstr ""
 
@@ -11106,7 +11107,7 @@ msgstr ""
 #: src/tachyon/helpers/coreVersion.ts:28
 #: src/tachyon/helpers/coreVersion.ts:36
 #: src/tachyon/tabs/updates/cardDefinitions.ts:113
-#: src/tachyon/tabs/updates/initController.ts:1708
+#: src/tachyon/tabs/updates/initController.ts:1712
 #: src/tachyon/tabs/updates/notifications.ts:34
 msgid "Not installed"
 msgstr ""
@@ -11819,7 +11820,7 @@ msgstr ""
 msgid "Padding"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1598
+#: src/tachyon/tabs/updates/initController.ts:1602
 msgid "Page"
 msgstr ""
 
@@ -12173,7 +12174,7 @@ msgstr ""
 msgid "Please paste at least one share link"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3134
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3137
 msgid "Please select an applicable rule section to apply this strategy"
 msgstr ""
 
@@ -12418,7 +12419,7 @@ msgstr ""
 msgid "Preparing"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2943
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2946
 msgid "Preparing desync profiles and isolated tachyon-core sandbox..."
 msgstr ""
 
@@ -12478,7 +12479,7 @@ msgstr ""
 msgid "Preview:"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1586
+#: src/tachyon/tabs/updates/initController.ts:1590
 msgid "Previous"
 msgstr ""
 
@@ -13152,7 +13153,7 @@ msgstr ""
 msgid "Rebuild firewall rules"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1752
+#: src/tachyon/tabs/updates/initController.ts:1756
 msgid "Rebuilt release"
 msgstr ""
 
@@ -13281,8 +13282,14 @@ msgstr ""
 msgid "Regular expression must not contain spaces or commas"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:965
+#: src/tachyon/tabs/updates/initController.ts:969
+#: src/tachyon/tabs/updates/reinstallConfirm.ts:24
+#: src/tachyon/tabs/updates/reinstallConfirm.ts:49
 msgid "Reinstall"
+msgstr ""
+
+#: src/tachyon/tabs/updates/reinstallConfirm.ts:35
+msgid "Reinstall the current component package? The service will restart briefly during installation."
 msgstr ""
 
 #: src/views/section.ts:13598
@@ -15793,7 +15800,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:289
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1050
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2434
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3016
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3019
 msgid "Start Benchmark"
 msgstr ""
 
@@ -15918,8 +15925,8 @@ msgid "Stop"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2423
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2921
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3083
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2924
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3086
 msgid "Stop Benchmark"
 msgstr ""
 
@@ -15967,7 +15974,7 @@ msgid "Stopped"
 msgstr ""
 
 #: src/tachyon/appShell.ts:1450
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2884
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2887
 msgid "Stopping..."
 msgstr ""
 
@@ -16002,9 +16009,9 @@ msgstr ""
 msgid "Strategy / State"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3258
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3273
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3312
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3261
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3276
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3315
 msgid "Strategy Fuzzer & Auto-Tuner"
 msgstr ""
 
@@ -16012,12 +16019,12 @@ msgstr ""
 msgid "Strategy Name"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3169
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3172
 msgid "Strategy applied successfully and service reloaded!"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2983
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2999
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2986
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3002
 msgid "Strategy benchmark started"
 msgstr ""
 
@@ -16310,15 +16317,15 @@ msgid "Syntax errors"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1490
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3117
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3120
 msgid "Synthesize with AI"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3056
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3059
 msgid "Synthesizing custom desync profiles..."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3046
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3049
 msgid "Synthesizing..."
 msgstr ""
 
@@ -16688,7 +16695,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:452
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:466
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:477
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3165
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3168
 #: src/views/settings.ts:6651
 msgid "Tachyon"
 msgstr ""
@@ -16781,7 +16788,7 @@ msgid "Tachyon Settings"
 msgstr ""
 
 #: src/tachyon/methods/shell/index.ts:1160
-#: src/tachyon/tabs/updates/initController.ts:529
+#: src/tachyon/tabs/updates/initController.ts:533
 msgid "Tachyon has been installed"
 msgstr ""
 
@@ -16813,7 +16820,7 @@ msgstr ""
 msgid "Tachyon update did not complete within the timeout"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:528
+#: src/tachyon/tabs/updates/initController.ts:532
 msgid "Tachyon updated to"
 msgstr ""
 
@@ -17539,7 +17546,7 @@ msgstr ""
 msgid "Transfer ticket imported"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:870
+#: src/tachyon/tabs/updates/initController.ts:874
 msgid "Transient connection error"
 msgstr ""
 
@@ -17968,7 +17975,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/initController.ts:1106
 #: src/tachyon/tabs/diagnostic/initController.ts:1155
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2499
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3011
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3014
 msgid "Unknown error"
 msgstr ""
 
@@ -18082,11 +18089,11 @@ msgstr ""
 msgid "Update is available"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1740
+#: src/tachyon/tabs/updates/initController.ts:1744
 msgid "Update is available for current release"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1698
+#: src/tachyon/tabs/updates/initController.ts:1702
 msgid "Update is available:"
 msgstr ""
 
@@ -18612,7 +18619,7 @@ msgstr ""
 msgid "Verifying router and service readiness..."
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1909
+#: src/tachyon/tabs/updates/initController.ts:1929
 msgid "Versions"
 msgstr ""
 
@@ -18887,12 +18894,12 @@ msgstr ""
 msgid "What Tachyon should do when this section matches"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1366
-#: src/tachyon/tabs/updates/initController.ts:1400
-#: src/tachyon/tabs/updates/initController.ts:1441
-#: src/tachyon/tabs/updates/initController.ts:1442
-#: src/tachyon/tabs/updates/initController.ts:1715
-#: src/tachyon/tabs/updates/initController.ts:1787
+#: src/tachyon/tabs/updates/initController.ts:1370
+#: src/tachyon/tabs/updates/initController.ts:1404
+#: src/tachyon/tabs/updates/initController.ts:1445
+#: src/tachyon/tabs/updates/initController.ts:1446
+#: src/tachyon/tabs/updates/initController.ts:1719
+#: src/tachyon/tabs/updates/initController.ts:1791
 msgid "What's new?"
 msgstr ""
 
@@ -19532,7 +19539,7 @@ msgstr ""
 msgid "pkts"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1551
+#: src/tachyon/tabs/updates/initController.ts:1555
 msgid "pre-release"
 msgstr ""
 
@@ -19629,15 +19636,15 @@ msgstr ""
 msgid "stopped"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3150
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3153
 msgid "strategy to section configured for"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:2562
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1282
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1322
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2896
-#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3026
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2899
+#: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3029
 msgid "tachyon-core binary is not installed on the router"
 msgstr ""
 

@@ -2847,7 +2847,10 @@ export function renderStrategyFuzzerModal(
       bannerChildren.push(diagCard);
     }
 
-    if (detection.type === 'ip_block') {
+    if (
+      detection.type === 'ip_block' &&
+      (!diag || diag.transport_class === 'ipdrop')
+    ) {
       const ipNotice = E(
         'div',
         {

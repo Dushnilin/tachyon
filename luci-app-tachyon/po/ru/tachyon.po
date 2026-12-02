@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-02 13:56+0300\n"
-"PO-Revision-Date: 2026-12-02 13:56+0300\n"
+"POT-Creation-Date: 2026-12-02 16:05+0300\n"
+"PO-Revision-Date: 2026-12-02 16:05+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -9157,6 +9157,9 @@ msgstr "Регулярное выражение не должно содержа
 
 msgid "Reinstall"
 msgstr "Переустановить"
+
+msgid "Reinstall the current component package? The service will restart briefly during installation."
+msgstr "Переустановить текущий пакет компонента? Во время установки служба ненадолго перезапустится."
 
 msgid "Reject After Time"
 msgstr "Время до сброса (Reject After Time)"
