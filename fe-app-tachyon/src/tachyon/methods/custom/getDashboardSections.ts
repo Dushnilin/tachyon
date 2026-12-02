@@ -3407,6 +3407,14 @@ function buildProxyGroupOutbounds(
     let sourceGroup = isGroupType
       ? undefined
       : outboundMetadata?.sources?.[code];
+    if (!isGroupType && sourceId && sectionSubUrls.length > 0) {
+      const matchedBySid = sectionSubUrls.findIndex(
+        (u) => sectionSubSettings[u]?.source_id === sourceId,
+      );
+      if (matchedBySid >= 0) {
+        sourceGroup = `sub:${matchedBySid + 1}`;
+      }
+    }
     if (
       sourceGroup &&
       sourceGroup !== 'manual' &&
@@ -3635,25 +3643,82 @@ function getSubscriptionMetadataSourceIndex(
   return sourceCount <= 1 ? 1 : undefined;
 }
 
-function isSubscriptionMetadataVisible(
+function findSubscriptionSettingsForMetadata(
   section: Tachyon.ConfigSection,
   sourceCount: number,
   metadata: Tachyon.SubscriptionMetadata,
-) {
+): {
+  sourceIndex?: number;
+  settings?: ItemSettings;
+  metaSourceId?: string;
+} {
+  const settingsMap = itemSettingsMap(section.subscription_url_settings);
+  const subUrls = getListValues(section.subscription_urls);
+  const metaAny = metadata as Tachyon.SubscriptionMetadata & {
+    sourceId?: string;
+    source_id?: string;
+  };
+  const metaSourceId = String(
+    metaAny.sourceId || metaAny.source_id || '',
+  ).trim();
+
+  if (metaSourceId) {
+    const matchedIdx = subUrls.findIndex(
+      (u) => settingsMap[u]?.source_id === metaSourceId,
+    );
+    if (matchedIdx >= 0) {
+      return {
+        sourceIndex: matchedIdx + 1,
+        settings: settingsMap[subUrls[matchedIdx]],
+        metaSourceId,
+      };
+    }
+    const matchedSettings = Object.values(settingsMap).find(
+      (st) => st?.source_id === metaSourceId,
+    );
+    if (matchedSettings) {
+      return {
+        sourceIndex: getSubscriptionMetadataSourceIndex(
+          section['.name'],
+          sourceCount,
+          metadata,
+        ),
+        settings: matchedSettings,
+        metaSourceId,
+      };
+    }
+  }
+
   const sourceIndex = getSubscriptionMetadataSourceIndex(
     section['.name'],
     sourceCount,
     metadata,
   );
-
   if (!sourceIndex || sourceIndex < 1 || sourceIndex > sourceCount) {
-    return true;
+    return {
+      sourceIndex,
+      settings: undefined,
+      metaSourceId: metaSourceId || undefined,
+    };
   }
+  const sourceEntry = subUrls[sourceIndex - 1];
+  return {
+    sourceIndex,
+    settings: sourceEntry ? settingsMap[sourceEntry] : undefined,
+    metaSourceId: metaSourceId || undefined,
+  };
+}
 
-  const sourceEntry = getListValues(section.subscription_urls)[sourceIndex - 1];
-  const settings = itemSettingsMap(section.subscription_url_settings)[
-    sourceEntry
-  ];
+function isSubscriptionMetadataVisible(
+  section: Tachyon.ConfigSection,
+  sourceCount: number,
+  metadata: Tachyon.SubscriptionMetadata,
+) {
+  const { settings } = findSubscriptionSettingsForMetadata(
+    section,
+    sourceCount,
+    metadata,
+  );
 
   return settings?.show_dashboard_metadata !== '0';
 }
@@ -3671,8 +3736,6 @@ function getSubscriptionMetadata(
   const metadataItems = Array.isArray(dashboardCache.subscriptionMetadata)
     ? dashboardCache.subscriptionMetadata
     : [dashboardCache.subscriptionMetadata];
-  const settingsMap = itemSettingsMap(section.subscription_url_settings);
-  const subUrls = getListValues(section.subscription_urls);
   const visibleMetadataItems = metadataItems
     .filter(
       (metadata) =>
@@ -3682,19 +3745,13 @@ function getSubscriptionMetadata(
         isSubscriptionMetadataVisible(section, sourceCount, metadata),
     )
     .map((metadata) => {
-      const sourceIndex = getSubscriptionMetadataSourceIndex(
-        section['.name'],
-        sourceCount,
-        metadata,
-      );
-      const sourceEntry =
-        sourceIndex && sourceIndex >= 1 ? subUrls[sourceIndex - 1] : undefined;
-      const srcSettings = sourceEntry ? settingsMap[sourceEntry] : undefined;
+      const { settings: srcSettings, metaSourceId } =
+        findSubscriptionSettingsForMetadata(section, sourceCount, metadata);
       const sourceId =
-        typeof srcSettings?.source_id === 'string' &&
+        (typeof srcSettings?.source_id === 'string' &&
         srcSettings.source_id.trim()
           ? srcSettings.source_id.trim()
-          : undefined;
+          : undefined) || metaSourceId;
       const isHidden =
         srcSettings?.hidden === '1' ||
         Boolean(sourceId && hiddenSourceIds.has(sourceId));
@@ -4058,7 +4115,17 @@ async function loadDashboardSectionCacheWithRpc(
       : Promise.resolve(undefined),
   ]);
 
-  const effectiveRpcOrBulkOut = hasBulkOut ? filteredBulkOut : rpcOutMeta;
+  const effectiveRpcOrBulkOut = hasBulkOut
+    ? fileCache?.outboundMetadata?.sources && filteredBulkOut
+      ? {
+          ...filteredBulkOut,
+          sources: {
+            ...filteredBulkOut.sources,
+            ...fileCache.outboundMetadata.sources,
+          },
+        }
+      : filteredBulkOut
+    : rpcOutMeta;
   const mergedOutMeta = mergeOutboundMetaRecords(
     fileCache?.outboundMetadata,
     effectiveRpcOrBulkOut,
