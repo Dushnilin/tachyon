@@ -910,7 +910,9 @@ fn keenetic_hardware_ppe_suspected() -> Option<bool> {
                     "hw_nat" | "mtk_hnat" | "ppe" | "fast_classifier" | "shortcut_fe"
                 )
             });
-            return Some(has_ppe_mod);
+            if has_ppe_mod {
+                return Some(true);
+            }
         }
         None
     }
