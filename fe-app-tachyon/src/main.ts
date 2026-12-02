@@ -86,6 +86,11 @@ export {
   createSearchableCheckboxMultiSelect,
   normalizeMultiSelectChoices,
 } from './helpers/searchableCheckboxMultiSelect';
+export {
+  attachPriorityTiersEditor,
+  reorderPriorityTierValues,
+  resolvePriorityTierDescriptor,
+} from './helpers/priorityTiersEditor';
 export { TachyonShellMethods } from './tachyon/methods/shell';
 export { coreService } from './tachyon/services/core.service';
 export { store } from './tachyon/services/store.service';

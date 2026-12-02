@@ -6,6 +6,9 @@ export interface MultiSelectChoice {
   label: string;
   badge?: string;
   secondaryBadge?: string;
+  tierKind?: 'server' | 'source' | 'group' | 'balancer' | 'direct' | 'other';
+  tierName?: string;
+  sourceBadge?: string;
 }
 
 export interface SearchableCheckboxMultiSelectOptions {
@@ -62,6 +65,7 @@ export interface AttachSearchableMultiSelectOptions {
   selectVisibleLimit?: number;
   validateItem?: (value: string) => true | string;
   onBeforeOpen?: () => void | Promise<void>;
+  onValuesChange?: (values: string[]) => void;
   option?: any;
   sectionId?: string;
   inputName?: string;
@@ -70,6 +74,7 @@ export interface AttachSearchableMultiSelectOptions {
 export interface AttachedDynamicListHandle
   extends SearchableCheckboxMultiSelectHandle {
   syncFromWidget: () => void;
+  setOrderedValues: (nextValues: string[]) => void;
 }
 
 const DEFAULT_BATCH_SIZE = 120;
@@ -1825,6 +1830,7 @@ export function attachSearchableCheckboxMultiSelect(
       latest.some((v, idx) => v !== cur[idx])
     ) {
       ms.setValues(latest, { silent: true });
+      config.onValuesChange?.(latest.slice());
     }
   };
 
@@ -1881,6 +1887,37 @@ export function attachSearchableCheckboxMultiSelect(
       ? (val: string) => activeWidget.options.validate(val)
       : undefined);
 
+  const commitToWidget = (nextValues: string[]) => {
+    internalSync = true;
+    try {
+      const w = resolveWidget();
+      if (w) {
+        w.choices = currentLabelMap;
+      }
+      if (w && typeof w.setValue === 'function') {
+        w.setValue(nextValues);
+      }
+      ensureDynListDomItems(node, nextValues, currentLabelMap, inputName, w);
+      dispatchDynListEvents(node);
+      if (
+        config.option &&
+        typeof config.option.onchange === 'function' &&
+        config.sectionId !== undefined
+      ) {
+        config.option.onchange(
+          typeof Event === 'function'
+            ? new Event('change')
+            : ({ type: 'change' } as any),
+          config.sectionId,
+          nextValues,
+        );
+      }
+    } finally {
+      observer?.takeRecords?.();
+      internalSync = false;
+    }
+  };
+
   const ms = createSearchableCheckboxMultiSelect({
     choices: initialChoices,
     values: initialValues,
@@ -1902,34 +1939,8 @@ export function attachSearchableCheckboxMultiSelect(
     onBeforeOpen: config.onBeforeOpen,
     onChange: (nextValues, meta) => {
       if (meta.source !== 'user') return;
-      internalSync = true;
-      try {
-        const w = resolveWidget();
-        if (w) {
-          w.choices = currentLabelMap;
-        }
-        if (w && typeof w.setValue === 'function') {
-          w.setValue(nextValues);
-        }
-        ensureDynListDomItems(node, nextValues, currentLabelMap, inputName, w);
-        dispatchDynListEvents(node);
-        if (
-          config.option &&
-          typeof config.option.onchange === 'function' &&
-          config.sectionId !== undefined
-        ) {
-          config.option.onchange(
-            typeof Event === 'function'
-              ? new Event('change')
-              : ({ type: 'change' } as any),
-            config.sectionId,
-            nextValues,
-          );
-        }
-      } finally {
-        observer?.takeRecords?.();
-        internalSync = false;
-      }
+      commitToWidget(nextValues);
+      config.onValuesChange?.(nextValues.slice());
     },
   });
 
@@ -1983,11 +1994,19 @@ export function attachSearchableCheckboxMultiSelect(
     /* ignore in minimal mock DOMs */
   }
 
+  const setOrderedValues = (nextValues: string[]) => {
+    const deduped = dedupeValues(nextValues);
+    ms.setValues(deduped, { silent: true });
+    commitToWidget(deduped);
+    config.onValuesChange?.(deduped.slice());
+  };
+
   const handle: AttachedDynamicListHandle = {
     ...ms,
     refreshChoices: wrappedRefreshChoices,
     updateChoices: wrappedRefreshChoices,
     syncFromWidget,
+    setOrderedValues,
     destroy: () => {
       observer?.disconnect();
       node.removeEventListener?.('cbi-dynlist-change', onExternalDynlistChange);

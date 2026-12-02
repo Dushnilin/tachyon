@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-01 01:42+0300\n"
-"PO-Revision-Date: 2026-12-01 01:42+0300\n"
+"POT-Creation-Date: 2026-12-02 03:48+0300\n"
+"PO-Revision-Date: 2026-12-02 03:48+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -3656,6 +3656,9 @@ msgstr "Перетаскивайте блоки мышью (⠿) или кноп
 msgid "Drag rows to change priority. The rule at the top is checked first."
 msgstr "Перетащите строки для изменения приоритета. Правило вверху проверяется первым."
 
+msgid "Drag to change priority"
+msgstr "Перетащите для изменения порядка"
+
 msgid "Drag to reorder"
 msgstr "Перетащите для изменения порядка"
 
@@ -7178,6 +7181,9 @@ msgstr "Поднять выше"
 msgid "Move down"
 msgstr "Вниз"
 
+msgid "Move down (Alt+↓)"
+msgstr "Переместить ниже (Alt+↓)"
+
 msgid "Move left / up in grid"
 msgstr "Сдвинуть влево / выше по сетке"
 
@@ -7186,6 +7192,9 @@ msgstr "Сдвинуть вправо / ниже по сетке"
 
 msgid "Move up"
 msgstr "Вверх"
+
+msgid "Move up (Alt+↑)"
+msgstr "Переместить выше (Alt+↑)"
 
 msgid "Moving..."
 msgstr "Перемещение..."
@@ -7561,6 +7570,9 @@ msgstr "Тестовые DNS-имена не обнаружены на порт�
 
 msgid "No tested servers recorded yet. Click \"Probe All Servers\" to evaluate node latency and reliability."
 msgstr "Протестированных серверов пока нет. Нажмите «Проверить все серверы», чтобы оценить задержку и надёжность узлов."
+
+msgid "No tiers selected — all section connections are used."
+msgstr "Уровни не выбраны — используются все подключения секции."
 
 msgid "No versions found"
 msgstr "Версии не найдены"
@@ -8020,6 +8032,9 @@ msgstr "Оранжевый"
 
 msgid "Ordered list of Outbound Groups, Sources, individual Servers from subscriptions/pool, or 'direct' for direct fallback. Tier 1 is tried first, then Tier 2, etc."
 msgstr "Упорядоченный список групп серверов, источников, отдельных серверов из подписок/пула или «direct» для резервного прямого выхода. Сначала проверяется ступень 1, затем ступень 2 и т.д."
+
+msgid "Ordered list of priority tiers"
+msgstr "Упорядоченный список уровней приоритета"
 
 msgid "Other"
 msgstr "Другое"
@@ -8639,6 +8654,9 @@ msgstr "Настройки уровня приоритета"
 msgid "Priority levels"
 msgstr "Уровни приоритета"
 
+msgid "Priority order · 1 = primary, then fallback"
+msgstr "Порядок приоритетов · 1 — основной, далее резерв"
+
 msgid "Priority settings"
 msgstr "Настройки приоритета"
 
@@ -9184,6 +9202,9 @@ msgstr "Удалить"
 
 msgid "Remove duplicates"
 msgstr "Удалить дубликаты"
+
+msgid "Remove from list"
+msgstr "Удалить из списка"
 
 msgid "Remove servers from the specified countries from this level."
 msgstr "Удалить серверы из указанных стран с этого уровня."
