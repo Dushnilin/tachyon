@@ -812,23 +812,23 @@ pub fn commit_transaction_boxed_in_history_dir<'a>(
                 );
             }
 
-        #[cfg(feature = "config-history")]
-        {
-            match hist_dir.as_deref() {
-                Some(dir) => crate::config_history::record_commit_revision_in(
-                    dir, &previous, &committed, source,
-                ),
-                None => {
-                    crate::config_history::record_commit_revision(&previous, &committed, source)
+            #[cfg(feature = "config-history")]
+            {
+                match hist_dir.as_deref() {
+                    Some(dir) => crate::config_history::record_commit_revision_in(
+                        dir, &previous, &committed, source,
+                    ),
+                    None => {
+                        crate::config_history::record_commit_revision(&previous, &committed, source)
+                    }
                 }
+                .map(|s| s.id)
             }
-            .map(|s| s.id)
-        }
-        #[cfg(not(feature = "config-history"))]
-        {
-            let _ = (&hist_dir, &previous, &source);
-            None
-        }
+            #[cfg(not(feature = "config-history"))]
+            {
+                let _ = (&hist_dir, &previous, &source);
+                None
+            }
         };
 
         // Phase 6-8: ACTIVATE & COMMIT (start LKG 180s observation window unless auto_rollback)

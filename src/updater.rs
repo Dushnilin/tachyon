@@ -404,7 +404,13 @@ pub fn compute_release_build_fingerprint(
     prefer_ext: &str,
     remote_sha: &str,
 ) -> String {
-    compute_release_build_fingerprint_for_edition(rel, arch_keywords, prefer_ext, remote_sha, "full")
+    compute_release_build_fingerprint_for_edition(
+        rel,
+        arch_keywords,
+        prefer_ext,
+        remote_sha,
+        "full",
+    )
 }
 
 pub fn same_release_build_differs(
@@ -3331,9 +3337,7 @@ async fn stage_release_binary(
             "tachyon" => {
                 select_entware_tachyon_asset_for_edition(assets, &arch_kws, &target_edition)
             }
-            "sing_box" => {
-                select_entware_core_asset_for_edition(assets, &arch_kws, &target_edition)
-            }
+            "sing_box" => select_entware_core_asset_for_edition(assets, &arch_kws, &target_edition),
             _ => select_release_asset_for_edition(assets, &arch_kws, &target_edition),
         }
     } else {
@@ -4343,7 +4347,10 @@ pub async fn switch_edition(
     append_job_log(
         &job_id,
         Some("starting"),
-        &format!("[INFO] Переключение редакции: {} -> {target} (with_core={with_core})", store::TACHYON_EDITION),
+        &format!(
+            "[INFO] Переключение редакции: {} -> {target} (with_core={with_core})",
+            store::TACHYON_EDITION
+        ),
     );
 
     let core_c = core.clone();
@@ -4366,8 +4373,7 @@ pub async fn switch_edition(
                 return;
             }
         }
-        let mut tachyon_res =
-            install_tachyon_release(&core_c, &jid_c, "reinstall", None).await;
+        let mut tachyon_res = install_tachyon_release(&core_c, &jid_c, "reinstall", None).await;
         if let Some(obj) = tachyon_res.as_object_mut() {
             obj.insert("target_edition".to_string(), json!(target_s));
             obj.insert("with_core".to_string(), json!(with_core));

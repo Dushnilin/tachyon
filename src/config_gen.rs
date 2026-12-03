@@ -11,8 +11,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use serde_json::{Map, Value, json};
 
-#[cfg(feature = "server-inbounds")]
-use crate::store::{InboundClient, InboundServer};
 #[cfg(any(feature = "parental", feature = "server-inbounds"))]
 use crate::store::unix_now_secs;
 use crate::store::{
@@ -20,6 +18,8 @@ use crate::store::{
     RouterStoreData, RoutingSection, TrafficCondition, parse_csqtt_hashes_tokens,
     url_encode_component,
 };
+#[cfg(feature = "server-inbounds")]
+use crate::store::{InboundClient, InboundServer};
 
 const DIRECT_DOWNLOAD_HTTP_CLIENT_TAG: &str = "tachyon-download-direct";
 pub(crate) const SOURCE_DNS_INBOUND_PORT: u16 = 1603;
@@ -19100,7 +19100,8 @@ fn push_adguard_rules_for_tier(
 pub(crate) fn collect_inline_static_hosts_map(
     store: &RouterStoreData,
 ) -> std::collections::BTreeMap<String, Vec<String>> {
-    let mut map: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    let mut map: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
     let mut push_entry = |dom: &str, ip: &str| {
         let clean_dom = dom.trim().trim_start_matches('.').to_ascii_lowercase();
         let clean_ip = ip.trim();
@@ -19170,12 +19171,14 @@ pub(crate) fn collect_inline_static_hosts_map(
 fn append_adguard_and_hosts_dns_rules(
     store: &RouterStoreData,
     #[cfg_attr(not(feature = "adguard-hosts"), allow(unused_variables))] rt_dir: &std::path::Path,
-    #[cfg_attr(not(feature = "adguard-hosts"), allow(unused_variables))]
-    use_rt_dir_always: bool,
+    #[cfg_attr(not(feature = "adguard-hosts"), allow(unused_variables))] use_rt_dir_always: bool,
     ipv6_active: bool,
     dns_servers_vec: &mut Vec<Value>,
     dns_rules_vec: &mut Vec<Value>,
-    #[cfg_attr(not(feature = "adguard-hosts"), allow(unused_variables))]
+    #[cfg_attr(
+        not(feature = "adguard-hosts"),
+        allow(unused_variables, clippy::ptr_arg)
+    )]
     rule_sets: &mut Vec<Value>,
     #[cfg_attr(not(feature = "adguard-hosts"), allow(unused_variables))]
     seen_rule_sets: &mut HashMap<String, bool>,

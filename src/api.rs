@@ -22,8 +22,6 @@ use crate::diagnostics;
 use crate::mcp;
 use crate::net_stack;
 use crate::snapshots;
-#[cfg(feature = "parental")]
-use crate::store::{GuestModeConfig, ParentalProfile, ScheduleRule};
 #[cfg(feature = "server-inbounds")]
 use crate::store::InboundServer;
 #[cfg(feature = "tg-bot")]
@@ -32,6 +30,8 @@ use crate::store::{
     AppState, BalancerConfig, MAX_SESSIONS, OutboundGroup, OutboundSource, RouterStoreData,
     RoutingSection, TrafficCondition, unix_now_secs,
 };
+#[cfg(feature = "parental")]
+use crate::store::{GuestModeConfig, ParentalProfile, ScheduleRule};
 use crate::sys_info;
 #[cfg(feature = "tg-bot")]
 use crate::tg_bot;
@@ -1485,7 +1485,8 @@ async fn dispatch_api(
             #[cfg(feature = "server-inbounds")]
             {
                 let Ok(srv) = serde_json::from_slice::<InboundServer>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid inbound server"})).await;
+                    return send_json(stream, 400, &json!({"error": "invalid inbound server"}))
+                        .await;
                 };
                 let mut candidate = state.data.read().await.clone();
                 if let Some(existing) = candidate.servers.iter_mut().find(|s| s.id == srv.id) {
@@ -1752,7 +1753,8 @@ async fn dispatch_api(
             #[cfg(feature = "tg-bot")]
             {
                 let Ok(tg) = serde_json::from_slice::<TgBotConfig>(body) else {
-                    return send_json(stream, 400, &json!({"error": "invalid telegram config"})).await;
+                    return send_json(stream, 400, &json!({"error": "invalid telegram config"}))
+                        .await;
                 };
                 let mut candidate = state.data.read().await.clone();
                 let proxy_changed =
@@ -1784,7 +1786,9 @@ async fn dispatch_api(
             #[cfg(feature = "tg-bot")]
             match tg_bot::send_test_notification(state).await {
                 Ok(sent) => send_json(stream, 200, &json!({"ok": true, "sent": sent})).await,
-                Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
             }
         }
         ("POST", "/api/telegram/diagnose") | ("GET", "/api/telegram/diagnose") => {
@@ -3984,18 +3988,19 @@ fn has_active_tailscale_interface(store: &crate::store::RouterStoreData) -> bool
     let has_server_ts = false;
     has_server_ts
         || store.sections.iter().any(|s| {
-        check_custom(
-            s.enabled && s.is_embedded_tailscale(),
-            s.tailscale_system_interface,
-            &s.tailscale_system_interface_name,
-        )
-    }) || store.outbound_sources.iter().any(|s| {
-        check_custom(
-            s.enabled && s.is_embedded_tailscale(),
-            s.tailscale_system_interface,
-            &s.tailscale_system_interface_name,
-        )
-    })
+            check_custom(
+                s.enabled && s.is_embedded_tailscale(),
+                s.tailscale_system_interface,
+                &s.tailscale_system_interface_name,
+            )
+        })
+        || store.outbound_sources.iter().any(|s| {
+            check_custom(
+                s.enabled && s.is_embedded_tailscale(),
+                s.tailscale_system_interface,
+                &s.tailscale_system_interface_name,
+            )
+        })
 }
 
 fn has_tailscale_firewall_zone_in(firewall_cfg: Option<&str>) -> bool {
@@ -4796,10 +4801,8 @@ fn rollback_config_history_boxed<'a>(
                     config_history::preserve_live_cached_nodes(&mut d, Some(&cur_guard));
                     #[cfg(not(feature = "config-history"))]
                     for src in &mut d.outbound_sources {
-                        if let Some(cur_src) = cur_guard
-                            .outbound_sources
-                            .iter()
-                            .find(|s| s.id == src.id)
+                        if let Some(cur_src) =
+                            cur_guard.outbound_sources.iter().find(|s| s.id == src.id)
                             && !cur_src.cached_nodes.is_empty()
                         {
                             src.cached_nodes = cur_src.cached_nodes.clone();
@@ -5160,8 +5163,9 @@ mod tests {
             assert_eq!(gm_false.guest_devices, vec!["192.168.4.5"]);
 
             // Omitted allow_proxy in subsequent partial save must preserve allow_proxy=false
-            let gm_preserved = apply_guest_mode_save_payload(&gm_false, br#"{"isolate_lan":false}"#)
-                .expect("preserve allow_proxy");
+            let gm_preserved =
+                apply_guest_mode_save_payload(&gm_false, br#"{"isolate_lan":false}"#)
+                    .expect("preserve allow_proxy");
             assert!(!gm_preserved.allow_proxy);
             assert!(!gm_preserved.isolate_lan);
         }

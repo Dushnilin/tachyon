@@ -15800,7 +15800,10 @@ config section 'discord_tcp'
         let reloaded_val: Value =
             serde_json::from_str(&saved_from_light).expect("parse back as generic json");
 
-        assert_eq!(reloaded_val["outbound_sources"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            reloaded_val["outbound_sources"].as_array().unwrap().len(),
+            1
+        );
         assert_eq!(reloaded_val["outbound_sources"][0]["name"], "My Node");
         assert_eq!(reloaded_val["servers"][0]["id"], "srv_1");
         assert_eq!(reloaded_val["servers"][0]["label"], "Home VLESS");
@@ -15812,7 +15815,10 @@ config section 'discord_tcp'
         assert_eq!(reloaded_val["telegram"]["enabled"], true);
         assert_eq!(reloaded_val["telegram"]["bot_token"], "123:ABC");
         assert_eq!(reloaded_val["telegram"]["router_name"], "LivingRoom");
-        assert_eq!(reloaded_val["device_registry"]["aa:bb:cc:dd:ee:ff"]["custom_name"], "phone");
+        assert_eq!(
+            reloaded_val["device_registry"]["aa:bb:cc:dd:ee:ff"]["custom_name"],
+            "phone"
+        );
         assert_eq!(reloaded_val["settings"]["preferred_edition"], "light");
         assert_eq!(reloaded_val["settings"]["preferred_core_edition"], "light");
     }

@@ -17,11 +17,6 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-#[cfg(feature = "parental")]
-use crate::net_stack::{
-    collect_router_admin_ports, format_guest_allowed_ports, guest_mode_has_active_rules,
-    is_guest_mode_zero_trust, parse_guest_device_buckets,
-};
 use crate::net_stack::{
     BYPASS_FWMARK, DIRECT_PROBE_SKGID, FPTN_TUNNEL_BYPASS_MARK, ROUTER_TPROXY_FWMARK,
     ROUTER_TPROXY_FWMARK_MASKED, TAILSCALE_DAEMON_BYPASS_MARK, TPROXY_FWMARK, TPROXY_FWMARK_MASKED,
@@ -31,6 +26,11 @@ use crate::net_stack::{
     direct_fallback_veto, embedded_tailscale_enabled, ensure_bridge_netfilter_disabled,
     has_source_aware_dns, kill_switch_source_interfaces, native_tailscale_enabled, run_checked_ip,
     run_status_with_timeout, sanitize_iface_name, try_modprobe_quiet,
+};
+#[cfg(feature = "parental")]
+use crate::net_stack::{
+    collect_router_admin_ports, format_guest_allowed_ports, guest_mode_has_active_rules,
+    is_guest_mode_zero_trust, parse_guest_device_buckets,
 };
 use crate::store::RouterStoreData;
 
@@ -2909,12 +2909,12 @@ mod tests {
         store.settings.disable_quic = true;
         store.settings.entware_dns_mode = "redirect".to_string();
         store.settings.entware_dns_port = 1053;
-    #[cfg(feature = "parental")]
-    {
-        store.guest_mode.enabled = true;
-        store.guest_mode.mode = "zero_trust".to_string();
-        store.guest_mode.isolate_lan = true;
-    }
+        #[cfg(feature = "parental")]
+        {
+            store.guest_mode.enabled = true;
+            store.guest_mode.mode = "zero_trust".to_string();
+            store.guest_mode.isolate_lan = true;
+        }
 
         let keenetic_caps = parse_entware_net_caps_from_signals(
             Some("/opt/sbin/iptables".to_string()),

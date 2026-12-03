@@ -4244,8 +4244,8 @@ async fn try_fast_core_and_crypto(
             #[cfg(not(feature = "adguard-hosts"))]
             {
                 let _ = rest;
-                let s =
-                    serde_json::to_string(&requires_full_json()).unwrap_or_else(|_| "{}".to_string());
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
                 Some((0, format!("{s}\n"), String::new()))
             }
             #[cfg(feature = "adguard-hosts")]
@@ -4268,8 +4268,8 @@ async fn try_fast_core_and_crypto(
         "dns_block_stats_clear" => {
             #[cfg(not(feature = "adguard-hosts"))]
             {
-                let s =
-                    serde_json::to_string(&requires_full_json()).unwrap_or_else(|_| "{}".to_string());
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
                 Some((0, format!("{s}\n"), String::new()))
             }
             #[cfg(feature = "adguard-hosts")]
@@ -11043,7 +11043,7 @@ async fn build_ubus_ai_doctor_payload(
     #[cfg(not(feature = "ai-doctor"))]
     {
         let _ = (state, core, method, rest);
-        return requires_full_json();
+        requires_full_json()
     }
     #[cfg(feature = "ai-doctor")]
     {
@@ -11062,98 +11062,99 @@ async fn build_ubus_ai_doctor_payload(
         let query = extract_ai_doctor_query(rest);
 
         let ai_res = Box::pin(crate::ai_doctor::run_ai_doctor_v4(state, core, query)).await;
-    let doc = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
-    let score = ((doc.checks_passed * 100) / doc.checks_total.max(1)) as u32;
+        let doc = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
+        let score = ((doc.checks_passed * 100) / doc.checks_total.max(1)) as u32;
 
-    let wan_status = map_pipeline_node_status(&doc, "wan");
-    let dns_status = map_pipeline_node_status(&doc, "dns_fakeip");
-    let out_status = map_pipeline_node_status(&doc, "outbounds");
-    let core_status = [
-        "core_process",
-        "config_sync",
-        "nftables",
-        "resources",
-        "binary",
-        "clock",
-    ]
-    .iter()
-    .map(|id| map_pipeline_node_status(&doc, id))
-    .max_by_key(|st| status_severity_rank(st))
-    .unwrap_or("OK");
+        let wan_status = map_pipeline_node_status(&doc, "wan");
+        let dns_status = map_pipeline_node_status(&doc, "dns_fakeip");
+        let out_status = map_pipeline_node_status(&doc, "outbounds");
+        let core_status = [
+            "core_process",
+            "config_sync",
+            "nftables",
+            "resources",
+            "binary",
+            "clock",
+        ]
+        .iter()
+        .map(|id| map_pipeline_node_status(&doc, id))
+        .max_by_key(|st| status_severity_rank(st))
+        .unwrap_or("OK");
 
-    let nodes = json!([
-        { "name": "WAN", "status": wan_status },
-        { "name": "DNS", "status": dns_status },
-        { "name": "Core", "status": core_status },
-        { "name": "Outbound", "status": out_status },
-    ]);
+        let nodes = json!([
+            { "name": "WAN", "status": wan_status },
+            { "name": "DNS", "status": dns_status },
+            { "name": "Core", "status": core_status },
+            { "name": "Outbound", "status": out_status },
+        ]);
 
-    let mut quick_fixes: Vec<String> = Vec::new();
-    if let Some(plan) = ai_res.get("remediation_plan").and_then(Value::as_array) {
-        for item in plan {
-            if item.get("advisory_only").and_then(Value::as_bool) == Some(true) {
-                continue;
-            }
-            if let Some(fix_id) = item
-                .get("fix_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && !quick_fixes.iter().any(|existing| existing == fix_id)
-            {
-                quick_fixes.push(fix_id.to_string());
-            }
-        }
-    }
-    if quick_fixes.is_empty() {
-        for f in &doc.findings {
-            if f.suppressed_by.is_none() {
-                let fix_id = f.quick_fix_id.trim();
-                if !fix_id.is_empty() && !quick_fixes.iter().any(|existing| existing == fix_id) {
+        let mut quick_fixes: Vec<String> = Vec::new();
+        if let Some(plan) = ai_res.get("remediation_plan").and_then(Value::as_array) {
+            for item in plan {
+                if item.get("advisory_only").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                if let Some(fix_id) = item
+                    .get("fix_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    && !quick_fixes.iter().any(|existing| existing == fix_id)
+                {
                     quick_fixes.push(fix_id.to_string());
                 }
             }
         }
-    }
+        if quick_fixes.is_empty() {
+            for f in &doc.findings {
+                if f.suppressed_by.is_none() {
+                    let fix_id = f.quick_fix_id.trim();
+                    if !fix_id.is_empty() && !quick_fixes.iter().any(|existing| existing == fix_id)
+                    {
+                        quick_fixes.push(fix_id.to_string());
+                    }
+                }
+            }
+        }
 
-    let report = ai_res
-        .get("analysis")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&doc.summary);
+        let report = ai_res
+            .get("analysis")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&doc.summary);
 
-    let payload = json!({
-        "success": true,
-        "async": false,
-        "running": false,
-        "completed": true,
-        "status": "completed",
-        "job_id": "rust-ai-doc-1",
-        "score": score,
-        "report": report,
-        "quick_fixes": quick_fixes,
-        "nodes": nodes,
-        "mode": ai_res.get("mode").cloned().unwrap_or(Value::Null),
-        "provider": ai_res.get("provider").cloned().unwrap_or(Value::Null),
-        "model": ai_res.get("model").cloned().unwrap_or(Value::Null),
-        "root_cause": ai_res.get("root_cause").cloned().unwrap_or(Value::Null),
-        "confidence": ai_res.get("confidence").cloned().unwrap_or(Value::Null),
-        "tool_trace": ai_res.get("tool_trace").cloned().unwrap_or_else(|| json!([])),
-        "rag_docs": ai_res.get("rag_docs").cloned().unwrap_or_else(|| json!([])),
-        "remediation_plan": ai_res.get("remediation_plan").cloned().unwrap_or_else(|| json!([])),
-        "similar_incidents": ai_res.get("similar_incidents").cloned().unwrap_or_else(|| json!([])),
-        "pipeline_nodes": doc.pipeline_nodes,
-        "llm_error": ai_res.get("llm_error").cloned().unwrap_or(Value::Null),
-    });
+        let payload = json!({
+            "success": true,
+            "async": false,
+            "running": false,
+            "completed": true,
+            "status": "completed",
+            "job_id": "rust-ai-doc-1",
+            "score": score,
+            "report": report,
+            "quick_fixes": quick_fixes,
+            "nodes": nodes,
+            "mode": ai_res.get("mode").cloned().unwrap_or(Value::Null),
+            "provider": ai_res.get("provider").cloned().unwrap_or(Value::Null),
+            "model": ai_res.get("model").cloned().unwrap_or(Value::Null),
+            "root_cause": ai_res.get("root_cause").cloned().unwrap_or(Value::Null),
+            "confidence": ai_res.get("confidence").cloned().unwrap_or(Value::Null),
+            "tool_trace": ai_res.get("tool_trace").cloned().unwrap_or_else(|| json!([])),
+            "rag_docs": ai_res.get("rag_docs").cloned().unwrap_or_else(|| json!([])),
+            "remediation_plan": ai_res.get("remediation_plan").cloned().unwrap_or_else(|| json!([])),
+            "similar_incidents": ai_res.get("similar_incidents").cloned().unwrap_or_else(|| json!([])),
+            "pipeline_nodes": doc.pipeline_nodes,
+            "llm_error": ai_res.get("llm_error").cloned().unwrap_or(Value::Null),
+        });
 
-    if let Some(parent) = cache_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(raw) = serde_json::to_string(&payload) {
-        let _ = crypto_gen::write_file_if_changed(cache_path, raw.as_bytes());
-    }
-    payload
+        if let Some(parent) = cache_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(raw) = serde_json::to_string(&payload) {
+            let _ = crypto_gen::write_file_if_changed(cache_path, raw.as_bytes());
+        }
+        payload
     }
 }
 
@@ -14369,37 +14370,39 @@ async fn execute_cli_part_routes_state(
             }
             #[cfg(feature = "tg-bot")]
             {
-            let (tg_action, tg_args): (&str, &[String]) = if method == "telegram" {
-                match rest.first().map(String::as_str).unwrap_or("status") {
-                    "start" | "start-runtime" => ("telegram_start", rest.get(1..).unwrap_or(&[])),
-                    "stop" | "stop-runtime" => ("telegram_stop", rest.get(1..).unwrap_or(&[])),
-                    "diagnose" => ("telegram_diagnose", rest.get(1..).unwrap_or(&[])),
-                    "test" => ("telegram_test", rest.get(1..).unwrap_or(&[])),
-                    "set_lang" | "set-lang" | "lang" => {
-                        ("telegram_set_lang", rest.get(1..).unwrap_or(&[]))
+                let (tg_action, tg_args): (&str, &[String]) = if method == "telegram" {
+                    match rest.first().map(String::as_str).unwrap_or("status") {
+                        "start" | "start-runtime" => {
+                            ("telegram_start", rest.get(1..).unwrap_or(&[]))
+                        }
+                        "stop" | "stop-runtime" => ("telegram_stop", rest.get(1..).unwrap_or(&[])),
+                        "diagnose" => ("telegram_diagnose", rest.get(1..).unwrap_or(&[])),
+                        "test" => ("telegram_test", rest.get(1..).unwrap_or(&[])),
+                        "set_lang" | "set-lang" | "lang" => {
+                            ("telegram_set_lang", rest.get(1..).unwrap_or(&[]))
+                        }
+                        _ => ("telegram_status", rest.get(1..).unwrap_or(&[])),
                     }
-                    _ => ("telegram_status", rest.get(1..).unwrap_or(&[])),
-                }
-            } else {
-                (method, rest)
-            };
+                } else {
+                    (method, rest)
+                };
 
-            match tg_action {
-                "telegram_status" => {
-                    if crate::tg_bot::is_bot_effectively_running(d) {
-                        return (
-                            0,
-                            format!("running (pid {})\n", std::process::id()),
-                            String::new(),
-                        );
+                match tg_action {
+                    "telegram_status" => {
+                        if crate::tg_bot::is_bot_effectively_running(d) {
+                            return (
+                                0,
+                                format!("running (pid {})\n", std::process::id()),
+                                String::new(),
+                            );
+                        }
+                        return (0, "stopped\n".to_string(), String::new());
                     }
-                    return (0, "stopped\n".to_string(), String::new());
-                }
-                "telegram_test" => {
-                    return match Box::pin(crate::tg_bot::send_test_notification(state)).await {
-                        Ok(sent) => (
-                            0,
-                            format!(
+                    "telegram_test" => {
+                        return match Box::pin(crate::tg_bot::send_test_notification(state)).await {
+                            Ok(sent) => (
+                                0,
+                                format!(
                                 "{}\n",
                                 serde_json::to_string(&json!({
                                     "success": true,
@@ -14408,85 +14411,85 @@ async fn execute_cli_part_routes_state(
                                 }))
                                 .unwrap_or_default()
                             ),
-                            String::new(),
-                        ),
-                        Err(e) => (
-                            0,
-                            format!(
-                                "{}\n",
-                                serde_json::to_string(&json!({
-                                    "success": false,
-                                    "error": format!("{e}"),
-                                    "message": format!("{e}")
-                                }))
-                                .unwrap_or_default()
+                                String::new(),
                             ),
-                            String::new(),
-                        ),
-                    };
-                }
-                "telegram_diagnose" => {
-                    Box::pin(crate::tg_bot::diagnose_bot_connection(state, core)).await
-                }
-                "telegram_set_lang" => {
-                    let raw = tg_args.first().map(String::as_str).unwrap_or("ru");
-                    let lang = if raw.trim().eq_ignore_ascii_case("en") {
-                        "en"
-                    } else {
-                        "ru"
-                    };
-                    if d.telegram.language != lang {
-                        let mut candidate = Box::new(d.clone());
-                        candidate.telegram.language = lang.to_string();
-                        let tg_copy = candidate.telegram.clone();
-                        let _ = Box::pin(transaction::commit_transaction_boxed(
-                            state, candidate, "save",
-                        ))
-                        .await;
-                        sync_telegram_section_to_json(&tg_copy);
-                        crate::tg_bot::notify_bot_wakeup();
+                            Err(e) => (
+                                0,
+                                format!(
+                                    "{}\n",
+                                    serde_json::to_string(&json!({
+                                        "success": false,
+                                        "error": format!("{e}"),
+                                        "message": format!("{e}")
+                                    }))
+                                    .unwrap_or_default()
+                                ),
+                                String::new(),
+                            ),
+                        };
                     }
-                    json!({
-                        "success": true,
-                        "ok": true,
-                        "language": lang
-                    })
+                    "telegram_diagnose" => {
+                        Box::pin(crate::tg_bot::diagnose_bot_connection(state, core)).await
+                    }
+                    "telegram_set_lang" => {
+                        let raw = tg_args.first().map(String::as_str).unwrap_or("ru");
+                        let lang = if raw.trim().eq_ignore_ascii_case("en") {
+                            "en"
+                        } else {
+                            "ru"
+                        };
+                        if d.telegram.language != lang {
+                            let mut candidate = Box::new(d.clone());
+                            candidate.telegram.language = lang.to_string();
+                            let tg_copy = candidate.telegram.clone();
+                            let _ = Box::pin(transaction::commit_transaction_boxed(
+                                state, candidate, "save",
+                            ))
+                            .await;
+                            sync_telegram_section_to_json(&tg_copy);
+                            crate::tg_bot::notify_bot_wakeup();
+                        }
+                        json!({
+                            "success": true,
+                            "ok": true,
+                            "language": lang
+                        })
+                    }
+                    "telegram_start" | "telegram_stop" => {
+                        let target = tg_action == "telegram_start";
+                        crate::tg_bot::set_runtime_override(Some(target));
+                        crate::tg_bot::notify_bot_wakeup();
+                        let (running, configured) = if d.telegram.enabled != target {
+                            let mut effective = Box::new(d.clone());
+                            effective.telegram.enabled = target;
+                            let tg_copy = effective.telegram.clone();
+                            let run = crate::tg_bot::is_bot_effectively_running(&effective);
+                            let cfgd = !effective.telegram.bot_token.trim().is_empty()
+                                && !effective.telegram.admin_ids.is_empty();
+                            let _ = Box::pin(transaction::commit_transaction_boxed(
+                                state, effective, "save",
+                            ))
+                            .await;
+                            sync_telegram_section_to_json(&tg_copy);
+                            (run, cfgd)
+                        } else {
+                            (
+                                crate::tg_bot::is_bot_effectively_running(d),
+                                !d.telegram.bot_token.trim().is_empty()
+                                    && !d.telegram.admin_ids.is_empty(),
+                            )
+                        };
+                        json!({
+                            "success": true,
+                            "ok": true,
+                            "enabled": target,
+                            "running": running,
+                            "configured": configured,
+                            "status": if running { "running" } else { "stopped" }
+                        })
+                    }
+                    _ => json!({ "success": false }),
                 }
-                "telegram_start" | "telegram_stop" => {
-                    let target = tg_action == "telegram_start";
-                    crate::tg_bot::set_runtime_override(Some(target));
-                    crate::tg_bot::notify_bot_wakeup();
-                    let (running, configured) = if d.telegram.enabled != target {
-                        let mut effective = Box::new(d.clone());
-                        effective.telegram.enabled = target;
-                        let tg_copy = effective.telegram.clone();
-                        let run = crate::tg_bot::is_bot_effectively_running(&effective);
-                        let cfgd = !effective.telegram.bot_token.trim().is_empty()
-                            && !effective.telegram.admin_ids.is_empty();
-                        let _ = Box::pin(transaction::commit_transaction_boxed(
-                            state, effective, "save",
-                        ))
-                        .await;
-                        sync_telegram_section_to_json(&tg_copy);
-                        (run, cfgd)
-                    } else {
-                        (
-                            crate::tg_bot::is_bot_effectively_running(d),
-                            !d.telegram.bot_token.trim().is_empty()
-                                && !d.telegram.admin_ids.is_empty(),
-                        )
-                    };
-                    json!({
-                        "success": true,
-                        "ok": true,
-                        "enabled": target,
-                        "running": running,
-                        "configured": configured,
-                        "status": if running { "running" } else { "stopped" }
-                    })
-                }
-                _ => json!({ "success": false }),
-            }
             }
         }
         "snapshot_list" => crate::snapshots::snapshot_list(state),
