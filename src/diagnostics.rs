@@ -8576,6 +8576,7 @@ pub async fn build_support_bundle(state: &Arc<AppState>) -> Value {
 }
 
 /// Assemble a Support Bundle querying live `tachyon-core` state via `CoreManager`.
+#[cfg_attr(not(feature = "mcp"), allow(dead_code))]
 pub async fn build_support_bundle_with_core(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,

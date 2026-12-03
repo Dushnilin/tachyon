@@ -4286,6 +4286,14 @@ pub async fn check_edition_switch_preflight(
     })
 }
 
+async fn snapshot_edition_preferences(state: &Arc<store::AppState>) -> (String, String) {
+    let d = state.data.read().await;
+    (
+        d.settings.preferred_edition.clone(),
+        d.settings.preferred_core_edition.clone(),
+    )
+}
+
 async fn apply_edition_preferences(
     state: &Arc<store::AppState>,
     target: &str,
@@ -4305,6 +4313,26 @@ async fn apply_edition_preferences(
         .map_err(|e| format!("Не удалось сохранить preferred_edition в конфигурации: {e:#}"))
 }
 
+async fn restore_edition_preferences(
+    state: &Arc<store::AppState>,
+    prev_edition: &str,
+    prev_core_edition: &str,
+    restore_core: bool,
+) -> Result<(), String> {
+    {
+        let mut d = state.data.write().await;
+        d.settings.preferred_edition = prev_edition.to_string();
+        if restore_core {
+            d.settings.preferred_core_edition = prev_core_edition.to_string();
+        }
+    }
+    state
+        .save()
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("Не удалось восстановить preferred_edition в конфигурации: {e:#}"))
+}
+
 pub async fn switch_edition(
     core: &Arc<CoreManager>,
     target_edition: &str,
@@ -4315,6 +4343,7 @@ pub async fn switch_edition(
         return Err("Укажите редакцию 'full' или 'light'".to_string());
     }
     let target = normalize_edition(&trimmed);
+    let (prev_edition, prev_core_edition) = snapshot_edition_preferences(&core.state).await;
     apply_edition_preferences(&core.state, target, with_core).await?;
 
     let now = store::unix_now_secs();
@@ -4357,6 +4386,7 @@ pub async fn switch_edition(
     let jid_c = job_id.clone();
     let target_s = target.to_string();
     tokio::spawn(async move {
+        let mut core_switched = false;
         if with_core {
             append_job_log(
                 &jid_c,
@@ -4369,11 +4399,37 @@ pub async fn switch_edition(
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
             {
+                if let Err(e) = restore_edition_preferences(
+                    &core_c.state,
+                    &prev_edition,
+                    &prev_core_edition,
+                    true,
+                )
+                .await
+                {
+                    append_job_log(&jid_c, None, &format!("[WARN] {e}"));
+                }
                 write_job_status(&jid_c, &core_res);
                 return;
             }
+            core_switched = true;
         }
         let mut tachyon_res = install_tachyon_release(&core_c, &jid_c, "reinstall", None).await;
+        let tachyon_ok = tachyon_res
+            .get("success")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !tachyon_ok
+            && let Err(e) = restore_edition_preferences(
+                &core_c.state,
+                &prev_edition,
+                &prev_core_edition,
+                with_core && !core_switched,
+            )
+            .await
+        {
+            append_job_log(&jid_c, None, &format!("[WARN] {e}"));
+        }
         if let Some(obj) = tachyon_res.as_object_mut() {
             obj.insert("target_edition".to_string(), json!(target_s));
             obj.insert("with_core".to_string(), json!(with_core));
@@ -4395,14 +4451,18 @@ pub async fn switch_edition_cli(
         return Err("Expected edition 'full' or 'light'".to_string());
     }
     let target = normalize_edition(&trimmed);
+    let (prev_edition, prev_core_edition) = snapshot_edition_preferences(state).await;
     apply_edition_preferences(state, target, with_core).await?;
 
     let now = store::unix_now_secs();
     let job_id = format!("cli-edition-{target}-{now}");
     let mut core_result = Value::Null;
+    let mut core_switched = false;
     if with_core {
         let res = install_core_binary_release(core, &job_id, "reinstall", None).await;
         if !res.get("success").and_then(Value::as_bool).unwrap_or(false) {
+            let _ =
+                restore_edition_preferences(state, &prev_edition, &prev_core_edition, true).await;
             let err = res
                 .get("error")
                 .or_else(|| res.get("message"))
@@ -4412,6 +4472,7 @@ pub async fn switch_edition_cli(
             return Err(err);
         }
         core_result = res;
+        core_switched = true;
     }
 
     let tachyon_res = install_tachyon_release(core, &job_id, "reinstall", None).await;
@@ -4420,6 +4481,13 @@ pub async fn switch_edition_cli(
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
+        let _ = restore_edition_preferences(
+            state,
+            &prev_edition,
+            &prev_core_edition,
+            with_core && !core_switched,
+        )
+        .await;
         let err = tachyon_res
             .get("error")
             .or_else(|| tachyon_res.get("message"))
@@ -7284,5 +7352,64 @@ arch mipsel-3.4_kn 20
                 .0,
             "tachyon-core-mipsel-v0.7.0_light.tar.gz"
         );
+    }
+
+    #[tokio::test]
+    async fn test_edition_preferences_snapshot_and_restore_on_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_edition_restore_{}_{}",
+            std::process::id(),
+            store::unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store_path = dir.join("store.json");
+        let state = store::AppState::load_or_create(&store_path).unwrap();
+        {
+            let mut d = state.data.write().await;
+            d.settings.preferred_edition = "full".to_string();
+            d.settings.preferred_core_edition = "full".to_string();
+        }
+        state.save().await.unwrap();
+
+        let (prev_ed, prev_core_ed) = snapshot_edition_preferences(&state).await;
+        apply_edition_preferences(&state, "light", true)
+            .await
+            .unwrap();
+        {
+            let d = state.data.read().await;
+            assert_eq!(d.settings.preferred_edition, "light");
+            assert_eq!(d.settings.preferred_core_edition, "light");
+        }
+
+        // Core installation failed: both preferences must roll back.
+        restore_edition_preferences(&state, &prev_ed, &prev_core_ed, true)
+            .await
+            .unwrap();
+        {
+            let d = state.data.read().await;
+            assert_eq!(d.settings.preferred_edition, "full");
+            assert_eq!(d.settings.preferred_core_edition, "full");
+        }
+
+        // Core switched to light, then tachyon package failed: keep new core edition, revert panel edition.
+        apply_edition_preferences(&state, "light", true)
+            .await
+            .unwrap();
+        restore_edition_preferences(&state, &prev_ed, &prev_core_ed, false)
+            .await
+            .unwrap();
+        {
+            let d = state.data.read().await;
+            assert_eq!(d.settings.preferred_edition, "full");
+            assert_eq!(d.settings.preferred_core_edition, "light");
+        }
+        let reloaded = store::AppState::load_or_create(&store_path).unwrap();
+        {
+            let d_disk = reloaded.data.read().await;
+            assert_eq!(d_disk.settings.preferred_edition, "full");
+            assert_eq!(d_disk.settings.preferred_core_edition, "light");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

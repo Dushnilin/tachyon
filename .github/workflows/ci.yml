@@ -41,12 +41,16 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Run Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --all-targets --no-default-features --features light -- -D warnings
 
       - name: Run unit tests
         run: |
           cargo test --all-targets --locked --no-run
+          cargo test --all-targets --locked --no-run --no-default-features --features light
           RUST_MIN_STACK=524288 cargo test --all-targets --locked
+          RUST_MIN_STACK=524288 cargo test --all-targets --locked --no-default-features --features light
 
       - name: Verify service-probe integration prerequisites
         run: |
@@ -121,6 +125,7 @@ jobs:
         run: |
           npm run locales:actualize
           npm run ci
+          npm run build:light
 
       - name: Ensure generated frontend and locale files are committed
         run: |

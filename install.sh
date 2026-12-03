@@ -1413,6 +1413,7 @@ prepare_tachyon_core() {
     PREPARED_CORE_BIN=""
     PREPARED_CORE_VER=""
     PREPARED_CORE_PKG=""
+    PREPARED_CORE_EDITION=""
     [ "$SKIP_CORE" -eq 1 ] && return 0
 
     msg "Resolving latest tachyon-core release from ${CORE_REPO}..."
@@ -1427,8 +1428,6 @@ prepare_tachyon_core() {
     fi
 
     _core_ver="${_core_tag#v}"
-    _ed_suffix=""
-    [ "$EDITION" = "light" ] && _ed_suffix="_light"
     _need_core_update=1
     if [ -x /usr/bin/tachyon-core ]; then
         _cur_core="$(/usr/bin/tachyon-core version 2>/dev/null | awk 'NR==1 {print $NF}' | tr -d 'vV')"
@@ -1462,29 +1461,46 @@ prepare_tachyon_core() {
         _has_sums=1
     fi
 
-    _core_base="tachyon-core-${_arch}-${_core_tag}${_ed_suffix}"
+    _try_editions="$EDITION"
+    [ "$EDITION" = "light" ] && _try_editions="light full"
+
+    _core_base=""
     _core_asset=""
     _core_is_pkg=0
     _core_ext=""
-    if [ "$_fmt" = "apk" ] || [ "$_fmt" = "ipk" ]; then
-        _pkg_asset="${_core_base}.${_fmt}"
-        _pkg_url="https://github.com/${CORE_REPO}/releases/download/${_core_tag}/${_pkg_asset}"
-        if download_file "$_pkg_url" "$TMP_DIR/$_pkg_asset" "tachyon-core ${_core_tag} (.${_fmt})"; then
-            _core_asset="$_pkg_asset"
-            _core_is_pkg=1
-            _core_ext="$_fmt"
+    _prepared_core_ed="$EDITION"
+    for _try_ed in $_try_editions; do
+        _try_suffix=""
+        [ "$_try_ed" = "light" ] && _try_suffix="_light"
+        if [ "$_try_ed" != "$EDITION" ]; then
+            warn "Light edition archive for tachyon-core (${_core_tag}) is unavailable; falling back to full edition binary"
         fi
-    fi
+        _core_base="tachyon-core-${_arch}-${_core_tag}${_try_suffix}"
+        if [ "$_fmt" = "apk" ] || [ "$_fmt" = "ipk" ]; then
+            _pkg_asset="${_core_base}.${_fmt}"
+            _pkg_url="https://github.com/${CORE_REPO}/releases/download/${_core_tag}/${_pkg_asset}"
+            if download_file "$_pkg_url" "$TMP_DIR/$_pkg_asset" "tachyon-core ${_core_tag} (.${_fmt})"; then
+                _core_asset="$_pkg_asset"
+                _core_is_pkg=1
+                _core_ext="$_fmt"
+                _prepared_core_ed="$_try_ed"
+                break
+            fi
+        fi
 
-    if [ -z "$_core_asset" ]; then
         _tgz_asset="${_core_base}.tar.gz"
         _tgz_url="https://github.com/${CORE_REPO}/releases/download/${_core_tag}/${_tgz_asset}"
-        if ! download_file "$_tgz_url" "$TMP_DIR/$_tgz_asset" "tachyon-core ${_core_tag} (.tar.gz)"; then
-            err "Failed to download tachyon-core (${_core_base})"
-            return 1
+        if download_file "$_tgz_url" "$TMP_DIR/$_tgz_asset" "tachyon-core ${_core_tag} (.tar.gz)"; then
+            _core_asset="$_tgz_asset"
+            _core_ext="tar.gz"
+            _prepared_core_ed="$_try_ed"
+            break
         fi
-        _core_asset="$_tgz_asset"
-        _core_ext="tar.gz"
+    done
+
+    if [ -z "$_core_asset" ]; then
+        err "Failed to download tachyon-core (${_core_base})"
+        return 1
     fi
 
     _verified_archive=0
@@ -1539,6 +1555,7 @@ prepare_tachyon_core() {
 
     PREPARED_CORE_BIN="$_core_bin"
     PREPARED_CORE_VER="$_core_ver"
+    PREPARED_CORE_EDITION="$_prepared_core_ed"
     if [ "$_core_is_pkg" -eq 1 ]; then
         PREPARED_CORE_PKG="$TMP_DIR/$_core_asset"
     fi
@@ -1567,15 +1584,16 @@ apply_tachyon_core() {
                 ;;
         esac
     fi
+    _core_ed_val="${PREPARED_CORE_EDITION:-$EDITION}"
     mkdir -p /etc/tachyon /etc/tachyon-core /var/run/tachyon
     printf '%s\n' "$PREPARED_CORE_VER" > /var/run/tachyon/tachyon-core-version
-    printf '%s\n' "$EDITION" > /var/run/tachyon/tachyon-core-edition
-    printf '%s\n' "$EDITION" > /etc/tachyon/tachyon-core-edition
+    printf '%s\n' "$_core_ed_val" > /var/run/tachyon/tachyon-core-edition
+    printf '%s\n' "$_core_ed_val" > /etc/tachyon/tachyon-core-edition
     if [ -x /etc/init.d/tachyon-core ]; then
         /etc/init.d/tachyon-core disable >/dev/null 2>&1 || true
     fi
     rm -f /etc/rc.d/S*tachyon-core /etc/rc.d/K*tachyon-core 2>/dev/null || true
-    ok "Installed tachyon-core ${PREPARED_CORE_VER} (${EDITION}) -> /usr/bin/tachyon-core"
+    ok "Installed tachyon-core ${PREPARED_CORE_VER} (${_core_ed_val}) -> /usr/bin/tachyon-core"
 }
 
 package_asset_name() {
@@ -1924,6 +1942,7 @@ entware_prepare_tachyon_core() {
     PREPARED_CORE_BIN=""
     PREPARED_CORE_VER=""
     PREPARED_CORE_PKG=""
+    PREPARED_CORE_EDITION=""
     [ "$SKIP_CORE" -eq 1 ] && return 0
 
     msg "Resolving latest tachyon-core release from ${CORE_REPO}..."
@@ -1938,8 +1957,6 @@ entware_prepare_tachyon_core() {
     fi
 
     _core_ver="${_core_tag#v}"
-    _ed_suffix=""
-    [ "$EDITION" = "light" ] && _ed_suffix="_light"
 
     if [ "$FORCE_REINSTALL" -eq 0 ] && [ -x "${ENTWARE_ROOT}/bin/tachyon-core" ]; then
         _cur_core="$("${ENTWARE_ROOT}/bin/tachyon-core" version 2>/dev/null | awk 'NR==1 {print $NF}' | tr -d 'vV')"
@@ -1963,23 +1980,39 @@ entware_prepare_tachyon_core() {
         _has_sums=1
     fi
 
-    _musl_asset="tachyon-core-${_arch}-musl${_ed_suffix}.tar.gz"
-    _tag_asset="tachyon-core-${_arch}-${_core_tag}${_ed_suffix}.tar.gz"
-    if [ "$_has_sums" -eq 1 ] && has_sha256_entry "$TMP_DIR/core.SHA256SUMS" "$_musl_asset"; then
-        _core_candidates="${_musl_asset} ${_tag_asset}"
-    elif [ "$_has_sums" -eq 1 ] && has_sha256_entry "$TMP_DIR/core.SHA256SUMS" "$_tag_asset"; then
-        _core_candidates="${_tag_asset} ${_musl_asset}"
-    else
-        _core_candidates="${_musl_asset} ${_tag_asset}"
-    fi
+    _try_editions="$EDITION"
+    [ "$EDITION" = "light" ] && _try_editions="light full"
 
     _core_asset=""
-    for _cand in $_core_candidates; do
-        _cand_url="https://github.com/${CORE_REPO}/releases/download/${_core_tag}/${_cand}"
-        if download_file "$_cand_url" "$TMP_DIR/$_cand" "tachyon-core ${_core_tag} (${_cand})"; then
-            _core_asset="$_cand"
-            break
+    _musl_asset=""
+    _tag_asset=""
+    _prepared_core_ed="$EDITION"
+    for _try_ed in $_try_editions; do
+        _try_suffix=""
+        [ "$_try_ed" = "light" ] && _try_suffix="_light"
+        if [ "$_try_ed" != "$EDITION" ]; then
+            warn "Light edition archive for tachyon-core (${_core_tag}) is unavailable; falling back to full edition binary"
         fi
+
+        _musl_asset="tachyon-core-${_arch}-musl${_try_suffix}.tar.gz"
+        _tag_asset="tachyon-core-${_arch}-${_core_tag}${_try_suffix}.tar.gz"
+        if [ "$_has_sums" -eq 1 ] && has_sha256_entry "$TMP_DIR/core.SHA256SUMS" "$_musl_asset"; then
+            _core_candidates="${_musl_asset} ${_tag_asset}"
+        elif [ "$_has_sums" -eq 1 ] && has_sha256_entry "$TMP_DIR/core.SHA256SUMS" "$_tag_asset"; then
+            _core_candidates="${_tag_asset} ${_musl_asset}"
+        else
+            _core_candidates="${_musl_asset} ${_tag_asset}"
+        fi
+
+        for _cand in $_core_candidates; do
+            _cand_url="https://github.com/${CORE_REPO}/releases/download/${_core_tag}/${_cand}"
+            if download_file "$_cand_url" "$TMP_DIR/$_cand" "tachyon-core ${_core_tag} (${_cand})"; then
+                _core_asset="$_cand"
+                _prepared_core_ed="$_try_ed"
+                break
+            fi
+        done
+        [ -n "$_core_asset" ] && break
     done
 
     if [ -z "$_core_asset" ]; then
@@ -2024,6 +2057,7 @@ entware_prepare_tachyon_core() {
 
     PREPARED_CORE_BIN="$_core_bin"
     PREPARED_CORE_VER="$_core_ver"
+    PREPARED_CORE_EDITION="$_prepared_core_ed"
 }
 
 entware_install_hooks() {
@@ -2246,12 +2280,13 @@ run_entware_install() {
     chmod 755 "${ENTWARE_ROOT}/bin/tachyon" "${ENTWARE_ROOT}/etc/init.d/S99tachyon" 2>/dev/null || true
 
     if [ -n "$PREPARED_CORE_BIN" ] && [ -f "$PREPARED_CORE_BIN" ]; then
+        _core_ed_val="${PREPARED_CORE_EDITION:-$EDITION}"
         mkdir -p "${ENTWARE_ROOT}/bin" "${ENTWARE_ROOT}/etc/tachyon-core" "${ENTWARE_ROOT}/etc/tachyon"
         mv -f "$PREPARED_CORE_BIN" "${ENTWARE_ROOT}/bin/tachyon-core.new" && \
             mv -f "${ENTWARE_ROOT}/bin/tachyon-core.new" "${ENTWARE_ROOT}/bin/tachyon-core"
         chmod 755 "${ENTWARE_ROOT}/bin/tachyon-core"
-        printf '%s\n' "$EDITION" > "${ENTWARE_ROOT}/etc/tachyon/tachyon-core-edition"
-        ok "Installed tachyon-core ${PREPARED_CORE_VER} (${EDITION}) -> ${ENTWARE_ROOT}/bin/tachyon-core"
+        printf '%s\n' "$_core_ed_val" > "${ENTWARE_ROOT}/etc/tachyon/tachyon-core-edition"
+        ok "Installed tachyon-core ${PREPARED_CORE_VER} (${_core_ed_val}) -> ${ENTWARE_ROOT}/bin/tachyon-core"
     fi
 
     if [ ! -x "${ENTWARE_ROOT}/bin/tachyon" ] || ! "${ENTWARE_ROOT}/bin/tachyon" --version >/dev/null 2>&1; then

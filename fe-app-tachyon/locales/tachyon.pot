@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-03 18:51+0300\n"
-"PO-Revision-Date: 2026-12-03 18:51+0300\n"
+"POT-Creation-Date: 2026-12-03 18:54+0300\n"
+"PO-Revision-Date: 2026-12-03 18:54+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -904,7 +904,7 @@ msgstr ""
 msgid "Adult content"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2693
+#: src/tachyon/appShell.ts:2696
 #: src/tachyon/commandPalette.ts:196
 msgid "Advanced"
 msgstr ""
@@ -917,16 +917,16 @@ msgstr ""
 msgid "Advanced Boolean Expression"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2995
+#: src/tachyon/appShell.ts:2998
 msgid "Advanced Mode"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3342
+#: src/tachyon/appShell.ts:3345
 #: src/views/settings.ts:3943
 msgid "Advanced System"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2682
+#: src/tachyon/appShell.ts:2685
 msgid "Advanced mode: all tabs, conditions, balancers and expert settings"
 msgstr ""
 
@@ -1370,7 +1370,7 @@ msgstr ""
 msgid "Analyzing transit route behavior..."
 msgstr ""
 
-#: src/tachyon/appShell.ts:2868
+#: src/tachyon/appShell.ts:2871
 msgid "Animation"
 msgstr ""
 
@@ -1963,19 +1963,19 @@ msgstr ""
 msgid "BYPASS"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2804
+#: src/tachyon/appShell.ts:2807
 msgid "Background animation: Disabled"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2798
+#: src/tachyon/appShell.ts:2801
 msgid "Background animation: Disabled (click to enable)"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2803
+#: src/tachyon/appShell.ts:2806
 msgid "Background animation: Enabled"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2794
+#: src/tachyon/appShell.ts:2797
 msgid "Background animation: Enabled (click to disable)"
 msgstr ""
 
@@ -3267,8 +3267,8 @@ msgstr ""
 msgid "Close connection"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3006
 #: src/tachyon/appShell.ts:3009
+#: src/tachyon/appShell.ts:3012
 msgid "Close menu"
 msgstr ""
 
@@ -3314,8 +3314,8 @@ msgstr ""
 msgid "Collapse"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2947
 #: src/tachyon/appShell.ts:2950
+#: src/tachyon/appShell.ts:2953
 msgid "Collapse menu to icons"
 msgstr ""
 
@@ -3323,8 +3323,8 @@ msgstr ""
 msgid "Collapse non-errors"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3278
 #: src/tachyon/appShell.ts:3281
+#: src/tachyon/appShell.ts:3284
 msgid "Collapse top toolbar"
 msgstr ""
 
@@ -3628,7 +3628,7 @@ msgstr ""
 msgid "Connected clients and active connections"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2607
+#: src/tachyon/appShell.ts:2610
 #: src/tachyon/connectionWizard.ts:1796
 #: src/tachyon/studioDeck.ts:660
 #: src/tachyon/tabs/diagnostic/initController.ts:1282
@@ -5065,8 +5065,8 @@ msgstr ""
 msgid "Discord (Gateway + Voice + CDN)"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3625
-#: src/tachyon/appShell.ts:3626
+#: src/tachyon/appShell.ts:3631
+#: src/tachyon/appShell.ts:3632
 msgid "Dismiss notice"
 msgstr ""
 
@@ -5428,13 +5428,13 @@ msgstr ""
 msgid "Each entry must be \"proto\", \"proto:port\" or \"proto:port-port\" (tcp/udp), e.g. tcp:6881,udp:6881-6889"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3255
-#: src/tachyon/appShell.ts:3778
+#: src/tachyon/appShell.ts:3258
+#: src/tachyon/appShell.ts:3789
 msgid "Eco Mode"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3254
-#: src/tachyon/appShell.ts:3777
+#: src/tachyon/appShell.ts:3257
+#: src/tachyon/appShell.ts:3788
 msgid "Eco Mode: On"
 msgstr ""
 
@@ -6098,18 +6098,18 @@ msgstr ""
 msgid "Expand detected subdomains to root domain"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2946
 #: src/tachyon/appShell.ts:2949
+#: src/tachyon/appShell.ts:2952
 msgid "Expand menu"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2907
 #: src/tachyon/appShell.ts:2910
+#: src/tachyon/appShell.ts:2913
 msgid "Expand sidebar"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3277
 #: src/tachyon/appShell.ts:3280
+#: src/tachyon/appShell.ts:3283
 msgid "Expand top toolbar"
 msgstr ""
 
@@ -6732,8 +6732,8 @@ msgstr ""
 msgid "Failed to synthesize AI strategies"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3227
-#: src/tachyon/appShell.ts:3237
+#: src/tachyon/appShell.ts:3230
+#: src/tachyon/appShell.ts:3240
 msgid "Failed to toggle Eco Mode"
 msgstr ""
 
@@ -7478,7 +7478,7 @@ msgstr ""
 msgid "Global rules"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2908
+#: src/tachyon/appShell.ts:2911
 msgid "Go to Dashboard"
 msgstr ""
 
@@ -8644,7 +8644,7 @@ msgstr ""
 msgid "Interface IPv4/IPv6 addresses (e.g. 10.8.1.2/32)."
 msgstr ""
 
-#: src/tachyon/appShell.ts:2656
+#: src/tachyon/appShell.ts:2659
 msgid "Interface Mode"
 msgstr ""
 
@@ -10647,7 +10647,7 @@ msgstr ""
 msgid "Native packet desynchronization inside Tachyon Core"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3433
+#: src/tachyon/appShell.ts:3436
 msgid "Need expert knobs? Advanced Mode →"
 msgstr ""
 
@@ -10809,7 +10809,7 @@ msgstr ""
 msgid "No addresses returned"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2869
+#: src/tachyon/appShell.ts:2872
 msgid "No animation"
 msgstr ""
 
@@ -11473,7 +11473,7 @@ msgstr ""
 msgid "Open Project Page"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3617
+#: src/tachyon/appShell.ts:3623
 msgid "Open Updates"
 msgstr ""
 
@@ -11490,8 +11490,8 @@ msgstr ""
 msgid "Open inbound settings"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3007
 #: src/tachyon/appShell.ts:3010
+#: src/tachyon/appShell.ts:3013
 msgid "Open navigation menu"
 msgstr ""
 
@@ -12975,7 +12975,7 @@ msgstr ""
 msgid "Quick Routing Presets (tachyon-lists)"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3472
+#: src/tachyon/appShell.ts:3478
 msgid "Quick Setup Wizard"
 msgstr ""
 
@@ -13394,7 +13394,7 @@ msgid "Reload now"
 msgstr ""
 
 #: src/tachyon/appShell.ts:2445
-#: src/tachyon/appShell.ts:3757
+#: src/tachyon/appShell.ts:3768
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:527
 msgid "Reloading..."
 msgstr ""
@@ -14199,7 +14199,7 @@ msgid "Run the DNS speed test to see results."
 msgstr ""
 
 #: src/tachyon/appShell.ts:2448
-#: src/tachyon/appShell.ts:3760
+#: src/tachyon/appShell.ts:3771
 #: src/tachyon/methods/custom/getDashboardSections.ts:4273
 #: src/tachyon/methods/custom/getDashboardSections.ts:4290
 #: src/tachyon/methods/custom/getDashboardSections.ts:4702
@@ -15264,7 +15264,7 @@ msgid "Service list"
 msgstr ""
 
 #: src/tachyon/appShell.ts:2452
-#: src/tachyon/appShell.ts:3764
+#: src/tachyon/appShell.ts:3775
 msgid "Service stopped"
 msgstr ""
 
@@ -15491,26 +15491,26 @@ msgstr ""
 msgid "Showing a cached proxy snapshot. The current state may differ."
 msgstr ""
 
-#: src/tachyon/appShell.ts:2779
+#: src/tachyon/appShell.ts:2782
 msgid "Sidebar"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2617
-#: src/tachyon/appShell.ts:2618
+#: src/tachyon/appShell.ts:2620
+#: src/tachyon/appShell.ts:2621
 #: src/tachyon/panelAuthCard.ts:632
 msgid "Sign out"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2675
+#: src/tachyon/appShell.ts:2678
 #: src/tachyon/commandPalette.ts:197
 msgid "Simple"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2994
+#: src/tachyon/appShell.ts:2997
 msgid "Simple Mode"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2664
+#: src/tachyon/appShell.ts:2667
 msgid "Simple mode: basic settings and quick connection wizard"
 msgstr ""
 
@@ -16003,7 +16003,7 @@ msgid "Stop checking when URLTest group is not used. Use duration format like 1d
 msgstr ""
 
 #: src/tachyon/appShell.ts:2451
-#: src/tachyon/appShell.ts:3763
+#: src/tachyon/appShell.ts:3774
 #: src/tachyon/methods/custom/getDashboardSections.ts:4273
 #: src/tachyon/methods/custom/getDashboardSections.ts:4706
 #: src/tachyon/studioDeck.ts:6505
@@ -16341,13 +16341,13 @@ msgstr ""
 msgid "Switch to auto-selection"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2706
-#: src/tachyon/appShell.ts:2716
+#: src/tachyon/appShell.ts:2709
+#: src/tachyon/appShell.ts:2719
 msgid "Switch to left sidebar menu"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2710
-#: src/tachyon/appShell.ts:2720
+#: src/tachyon/appShell.ts:2713
+#: src/tachyon/appShell.ts:2723
 msgid "Switch to top horizontal menu"
 msgstr ""
 
@@ -16393,8 +16393,8 @@ msgstr ""
 msgid "Synthesizing..."
 msgstr ""
 
-#: src/tachyon/appShell.ts:3125
-#: src/tachyon/appShell.ts:3340
+#: src/tachyon/appShell.ts:3128
+#: src/tachyon/appShell.ts:3343
 msgid "System & Backup"
 msgstr ""
 
@@ -16435,7 +16435,7 @@ msgid "System information"
 msgstr ""
 
 #: src/tachyon/appShell.ts:2449
-#: src/tachyon/appShell.ts:3761
+#: src/tachyon/appShell.ts:3772
 msgid "System running"
 msgstr ""
 
@@ -16826,12 +16826,12 @@ msgstr ""
 msgid "Tachyon Lite"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3218
+#: src/tachyon/appShell.ts:3221
 #: src/tachyon/tabs/dashboard/initController.ts:6650
 msgid "Tachyon Lite eco mode disabled"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3214
+#: src/tachyon/appShell.ts:3217
 msgid "Tachyon Lite eco mode enabled"
 msgstr ""
 
@@ -16856,7 +16856,7 @@ msgstr ""
 msgid "Tachyon has been installed"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3066
+#: src/tachyon/appShell.ts:3069
 msgid "Tachyon navigation"
 msgstr ""
 
@@ -17428,7 +17428,7 @@ msgstr ""
 msgid "Tolerance (ms)"
 msgstr ""
 
-#: src/tachyon/appShell.ts:2780
+#: src/tachyon/appShell.ts:2783
 msgid "Top bar"
 msgstr ""
 
@@ -18130,7 +18130,7 @@ msgstr ""
 msgid "Update Lists Now"
 msgstr ""
 
-#: src/tachyon/appShell.ts:3599
+#: src/tachyon/appShell.ts:3605
 msgid "Update available:"
 msgstr ""
 

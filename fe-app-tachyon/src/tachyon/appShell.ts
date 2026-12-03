@@ -2590,7 +2590,10 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
             closeMobileDrawerIfOpen();
             openConnectionWizardModal({
               onComplete: ({ direction }) => {
-                if (direction === 'inbound') {
+                if (
+                  direction === 'inbound' &&
+                  isTabAllowedInEdition('server')
+                ) {
                   const srvItem = NAV_ITEMS.find((i) => i.key === 'server');
                   if (srvItem) activateNavItem(srvItem);
                 } else {
@@ -3448,7 +3451,10 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
                       openConnectionWizardModal({
                         initialDirection: wizardDir,
                         onComplete: ({ direction }) => {
-                          if (direction === 'inbound') {
+                          if (
+                            direction === 'inbound' &&
+                            isTabAllowedInEdition('server')
+                          ) {
                             const srvItem = NAV_ITEMS.find(
                               (i) => i.key === 'server',
                             );
@@ -3654,17 +3660,20 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
     const item = NAV_ITEMS.find(
       (i) => i.key === navKey || i.luciTab === navKey,
     );
-    if (!item) return false;
+    if (!item || !isTabAllowedInEdition(item.luciTab || item.key)) return false;
     activateNavItem(item);
     return true;
   });
   initCommandPalette({
-    getNavItems: () => NAV_ITEMS,
+    getNavItems: () =>
+      NAV_ITEMS.filter((i) => isTabAllowedInEdition(i.luciTab || i.key)),
     activateNav: (navKey: string) => {
       const item = NAV_ITEMS.find(
         (i) => i.key === navKey || i.luciTab === navKey,
       );
-      if (item) activateNavItem(item);
+      if (item && isTabAllowedInEdition(item.luciTab || item.key)) {
+        activateNavItem(item);
+      }
     },
     openWizard: () => {
       if (sidebarEl.classList.contains('is-mobile-open')) {
@@ -3675,7 +3684,9 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
       openConnectionWizardModal({
         onComplete: ({ direction }) => {
           const targetKey =
-            direction === 'inbound' ? 'server' : 'section:sections';
+            direction === 'inbound' && isTabAllowedInEdition('server')
+              ? 'server'
+              : 'section:sections';
           const targetNav = NAV_ITEMS.find((i) => i.key === targetKey);
           if (targetNav) activateNavItem(targetNav);
           options.onReloadMap?.();
