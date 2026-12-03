@@ -59,10 +59,10 @@ Complete user and engineering documentation for **Tachyon 2.0** with Web UI scre
   <img src="./assets/readme/install_terminal.svg" width="100%" alt="Tachyon transactional installer command">
 </p>
 
-Run the transactional installer in a single SSH command on the router (branch `2.0`):
+Run the transactional installer in a single SSH command on the router:
 
 ```bash
-wget -O /tmp/tachyon-setup.sh https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh && sh /tmp/tachyon-setup.sh
 ```
 
 To install `2.0` pre-release builds (`--channel beta`), target Entware explicitly, or perform a dry run:
@@ -116,16 +116,16 @@ Branch `2.0` builds statically linked binaries for 8 target architectures in `.a
 
 ```bash
 # Mirror 1 (jsDelivr CDN: cdn / gcore / fastly):
-wget -O /tmp/tachyon-setup.sh https://cdn.jsdelivr.net/gh/Dushnilin/tachyon@2.0/install.sh && sh /tmp/tachyon-setup.sh
-wget -O /tmp/tachyon-setup.sh https://gcore.jsdelivr.net/gh/Dushnilin/tachyon@2.0/install.sh && sh /tmp/tachyon-setup.sh
-wget -O /tmp/tachyon-setup.sh https://fastly.jsdelivr.net/gh/Dushnilin/tachyon@2.0/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://cdn.jsdelivr.net/gh/Dushnilin/tachyon@main/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://gcore.jsdelivr.net/gh/Dushnilin/tachyon@main/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://fastly.jsdelivr.net/gh/Dushnilin/tachyon@main/install.sh && sh /tmp/tachyon-setup.sh
 
 # Mirror 2 (gh-proxy.com / gh-proxy.org):
-wget -O /tmp/tachyon-setup.sh https://gh-proxy.com/https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh && sh /tmp/tachyon-setup.sh
-wget -O /tmp/tachyon-setup.sh https://gh-proxy.org/https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://gh-proxy.com/https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://gh-proxy.org/https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh && sh /tmp/tachyon-setup.sh
 
 # Mirror 3 (ghfast.top):
-wget -O /tmp/tachyon-setup.sh https://ghfast.top/https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://ghfast.top/https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh && sh /tmp/tachyon-setup.sh
 
 # Install via an external proxy or custom mirror:
 sh /tmp/tachyon-setup.sh --proxy socks5h://192.168.1.10:10808
@@ -331,7 +331,7 @@ curl http://192.168.1.1:1680/api/agent/v1/openapi.json
 The uninstaller stops active services, cleans up `nftables` (`inet TachyonTable`) or `iptables`/`ipset`, removes Policy Routing table `100` rules (`0x04000000` / `0x10000000`), clears `tc qdisc`, removes Entware/Keenetic/Merlin hooks, restores default `dnsmasq` settings on OpenWrt, and saves a configuration backup (under `/etc/tachyon-backup-<timestamp>` on OpenWrt or `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>` on Entware):
 
 ```bash
-wget -O /tmp/tachyon-uninstall.sh https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/uninstall.sh && sh /tmp/tachyon-uninstall.sh
+wget -O /tmp/tachyon-uninstall.sh https://raw.githubusercontent.com/Dushnilin/tachyon/main/uninstall.sh && sh /tmp/tachyon-uninstall.sh
 ```
 
 | Flag | Action |
@@ -348,10 +348,10 @@ wget -O /tmp/tachyon-uninstall.sh https://raw.githubusercontent.com/Dushnilin/ta
 
 ```bash
 # Mirror 1 (jsdelivr.net CDN):
-wget -O /tmp/tachyon-uninstall.sh https://cdn.jsdelivr.net/gh/Dushnilin/tachyon@2.0/uninstall.sh && sh /tmp/tachyon-uninstall.sh
+wget -O /tmp/tachyon-uninstall.sh https://cdn.jsdelivr.net/gh/Dushnilin/tachyon@main/uninstall.sh && sh /tmp/tachyon-uninstall.sh
 
 # Mirror 2 (gh-proxy.com):
-wget -O /tmp/tachyon-uninstall.sh https://gh-proxy.com/https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/uninstall.sh && sh /tmp/tachyon-uninstall.sh
+wget -O /tmp/tachyon-uninstall.sh https://gh-proxy.com/https://raw.githubusercontent.com/Dushnilin/tachyon/main/uninstall.sh && sh /tmp/tachyon-uninstall.sh
 ```
 
 </details>

@@ -32,17 +32,17 @@
 Run the installer as `root` over SSH:
 
 ```sh
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y
 ```
 
 To track pre-release builds (`beta` / `rc`) or install into Entware:
 
 ```sh
 # Pre-release channel (beta / rc):
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --channel beta
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --channel beta
 
 # Explicit Entware installation (Keenetic / Asuswrt-Merlin / Padavan):
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --platform entware --root /opt
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --platform entware --root /opt
 ```
 
 If direct access to GitHub is degraded, the installer automatically tries 6 built-in GitHub mirrors, `cdn.jsdelivr.net`, and DoH fallback in `curl`, and accepts explicit `--proxy` / `--mirror` overrides.
@@ -115,7 +115,7 @@ To remove Tachyon while preserving a configuration backup:
 - on Entware, a backup is saved to `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>`, and `S99tachyon`, Keenetic NDM hooks, and `/jffs/scripts/firewall-start` entries are cleaned up.
 
 ```sh
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/uninstall.sh)" -- -y
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/uninstall.sh)" -- -y
 ```
 
 Additional `uninstall.sh` options:

@@ -59,10 +59,10 @@
   <img src="./assets/readme/install_terminal.svg" width="100%" alt="Команда транзакционной установки Tachyon через install.sh">
 </p>
 
-Установка выполняется одной командой в SSH-сессии роутера через транзакционный скрипт `install.sh` (ветка `2.0`):
+Установка выполняется одной командой в SSH-сессии роутера через транзакционный скрипт `install.sh`:
 
 ```bash
-wget -O /tmp/tachyon-setup.sh https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh && sh /tmp/tachyon-setup.sh
 ```
 
 Для неинтерактивной установки сборок `2.0` (`--channel beta`), явного выбора платформы Entware или сухого прогона:
@@ -116,16 +116,16 @@ sh /tmp/tachyon-setup.sh --dry-run --channel beta
 
 ```bash
 # Зеркало 1 (jsDelivr CDN: cdn / gcore / fastly):
-wget -O /tmp/tachyon-setup.sh https://cdn.jsdelivr.net/gh/Dushnilin/tachyon@2.0/install.sh && sh /tmp/tachyon-setup.sh
-wget -O /tmp/tachyon-setup.sh https://gcore.jsdelivr.net/gh/Dushnilin/tachyon@2.0/install.sh && sh /tmp/tachyon-setup.sh
-wget -O /tmp/tachyon-setup.sh https://fastly.jsdelivr.net/gh/Dushnilin/tachyon@2.0/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://cdn.jsdelivr.net/gh/Dushnilin/tachyon@main/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://gcore.jsdelivr.net/gh/Dushnilin/tachyon@main/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://fastly.jsdelivr.net/gh/Dushnilin/tachyon@main/install.sh && sh /tmp/tachyon-setup.sh
 
 # Зеркало 2 (gh-proxy.com / gh-proxy.org):
-wget -O /tmp/tachyon-setup.sh https://gh-proxy.com/https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh && sh /tmp/tachyon-setup.sh
-wget -O /tmp/tachyon-setup.sh https://gh-proxy.org/https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://gh-proxy.com/https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://gh-proxy.org/https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh && sh /tmp/tachyon-setup.sh
 
 # Зеркало 3 (ghfast.top):
-wget -O /tmp/tachyon-setup.sh https://ghfast.top/https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh && sh /tmp/tachyon-setup.sh
+wget -O /tmp/tachyon-setup.sh https://ghfast.top/https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh && sh /tmp/tachyon-setup.sh
 
 # Установка через внешний прокси или собственное зеркало:
 sh /tmp/tachyon-setup.sh --proxy socks5h://192.168.1.10:10808
@@ -331,7 +331,7 @@ curl http://192.168.1.1:1680/api/agent/v1/openapi.json
 Скрипт удаления останавливает службы, очищает правила `nftables` (`inet TachyonTable`) или `iptables`/`ipset`, удаляет Policy Routing таблицы `100` (`0x04000000` / `0x10000000`), сбрасывает `tc qdisc`, очищает хуки Entware/Keenetic/Merlin, восстанавливает штатные настройки `dnsmasq` на OpenWrt и сохраняет резервную копию (на OpenWrt в `/etc/tachyon-backup-<timestamp>`, на Entware в `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>`):
 
 ```bash
-wget -O /tmp/tachyon-uninstall.sh https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/uninstall.sh && sh /tmp/tachyon-uninstall.sh
+wget -O /tmp/tachyon-uninstall.sh https://raw.githubusercontent.com/Dushnilin/tachyon/main/uninstall.sh && sh /tmp/tachyon-uninstall.sh
 ```
 
 | Флаг | Действие |
@@ -348,10 +348,10 @@ wget -O /tmp/tachyon-uninstall.sh https://raw.githubusercontent.com/Dushnilin/ta
 
 ```bash
 # Зеркало 1 (jsdelivr.net CDN):
-wget -O /tmp/tachyon-uninstall.sh https://cdn.jsdelivr.net/gh/Dushnilin/tachyon@2.0/uninstall.sh && sh /tmp/tachyon-uninstall.sh
+wget -O /tmp/tachyon-uninstall.sh https://cdn.jsdelivr.net/gh/Dushnilin/tachyon@main/uninstall.sh && sh /tmp/tachyon-uninstall.sh
 
 # Зеркало 2 (gh-proxy.com):
-wget -O /tmp/tachyon-uninstall.sh https://gh-proxy.com/https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/uninstall.sh && sh /tmp/tachyon-uninstall.sh
+wget -O /tmp/tachyon-uninstall.sh https://gh-proxy.com/https://raw.githubusercontent.com/Dushnilin/tachyon/main/uninstall.sh && sh /tmp/tachyon-uninstall.sh
 ```
 
 </details>

@@ -17,10 +17,10 @@ on:
         type: boolean
         default: false
       make_latest:
-        description: 'Mark release as GitHub Latest (keep false while 1.8.x owns Latest)'
+        description: 'Mark manual release as GitHub Latest (for stable releases)'
         required: false
         type: boolean
-        default: false
+        default: true
       publish:
         description: 'Create or update GitHub Release on workflow_dispatch'
         required: false
@@ -83,8 +83,12 @@ jobs:
           fi
 
           make_latest="false"
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] && [[ "${{ inputs.make_latest }}" == "true" ]] && [[ "$is_pre" != "true" ]]; then
-            make_latest="true"
+          if [[ "$is_pre" != "true" ]]; then
+            if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+              [[ "${{ inputs.make_latest }}" == "true" ]] && make_latest="true"
+            else
+              make_latest="true"
+            fi
           fi
 
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
@@ -359,5 +363,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
+          curl -fsS --max-time 15 "https://purge.jsdelivr.net/gh/Dushnilin/tachyon@main/install.sh" || true
+          curl -fsS --max-time 15 "https://purge.jsdelivr.net/gh/Dushnilin/tachyon@main/uninstall.sh" || true
           curl -fsS --max-time 15 "https://purge.jsdelivr.net/gh/Dushnilin/tachyon@2.0/install.sh" || true
           curl -fsS --max-time 15 "https://purge.jsdelivr.net/gh/Dushnilin/tachyon@2.0/uninstall.sh" || true
