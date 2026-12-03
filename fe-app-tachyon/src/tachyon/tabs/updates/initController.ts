@@ -36,6 +36,7 @@ import {
   confirmReinstallAction,
   shouldConfirmComponentAction,
 } from './reinstallConfirm';
+import { renderEditionCard } from './editionCard';
 import { TachyonShellMethods } from '../../methods';
 import {
   logger,
@@ -2051,7 +2052,16 @@ function renderUpdatesComponents() {
     isComponentCardVisible(card, systemInfo),
   );
 
-  const allCards = visibleCards.map((card) => renderComponentCard(card));
+  const anyActionLoading = isAnyActionLoading();
+  const editionCard = renderEditionCard({
+    systemInfo,
+    disabled: anyActionLoading,
+    onRerender: () => renderUpdatesComponents(),
+  });
+  const allCards = [
+    editionCard,
+    ...visibleCards.map((card) => renderComponentCard(card)),
+  ];
 
   return preserveScrollForPage(() => {
     const activeEl =

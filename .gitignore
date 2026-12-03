@@ -2,6 +2,7 @@
 /data
 /dist
 /node_modules
+/luci-app-tachyon-light
 fe-app-tachyon/node_modules
 fe-app-tachyon/.vitest
 fe-app-tachyon/locales/calls.json

@@ -73,6 +73,22 @@ function applyServiceState(uiState: Tachyon.UiState) {
     uiState.capabilities.tachyon_core_tailscale;
   nextSystemInfo.tachyon_core_cert_pin =
     uiState.capabilities.tachyon_core_cert_pin ?? 0;
+  if (uiState.tachyon_edition || uiState.capabilities.tachyon_edition) {
+    nextSystemInfo.tachyon_edition =
+      uiState.tachyon_edition || uiState.capabilities.tachyon_edition;
+  }
+  if (typeof uiState.core_edition === 'string' && uiState.core_edition) {
+    nextSystemInfo.core_edition = uiState.core_edition;
+  }
+  if (typeof uiState.core_edition_mismatch === 'boolean') {
+    nextSystemInfo.core_edition_mismatch = uiState.core_edition_mismatch;
+  }
+  if (uiState.preserved_full_config) {
+    nextSystemInfo.preserved_full_config = uiState.preserved_full_config;
+  }
+  if (uiState.capabilities.edition) {
+    nextSystemInfo.edition_capabilities = uiState.capabilities.edition;
+  }
   const resolvedPlatformInfo =
     uiState.service.tachyon.platform_info ||
     uiState.capabilities.platform_info ||

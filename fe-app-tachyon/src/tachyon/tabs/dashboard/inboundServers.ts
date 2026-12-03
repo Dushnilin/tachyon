@@ -7,6 +7,7 @@ import {
 import { prettyBytes } from '../../../helpers/prettyBytes';
 import { fetchHostnames } from '../../fetchers/fetchHostnames';
 import { ensureOutboundDisplayFlag } from '../../helpers/country';
+import { hasEditionFeature } from '../../helpers/edition';
 import { humanizeRuntimeTag } from '../../helpers/humanizeTag';
 import { tr } from '../../helpers/i18n';
 import { isActiveLuciTab } from '../../helpers/isActiveLuciTab';
@@ -1766,6 +1767,13 @@ export function renderInboundServersDashboardWidget(options?: {
   }
   const container = document.getElementById('dashboard-widget-inbounds');
   if (!container) return;
+
+  if (!hasEditionFeature('server_inbounds')) {
+    container.replaceChildren();
+    container.style.display = 'none';
+    return;
+  }
+  container.style.display = '';
 
   const servers = options?.serversOverride ?? getConfiguredServerInbounds();
   const enabledServers = servers.filter((s) => s.enabled);

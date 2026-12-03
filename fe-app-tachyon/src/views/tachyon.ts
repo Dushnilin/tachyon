@@ -1377,12 +1377,21 @@ const EntryPoint = {
             ? document.documentElement.lang.trim()
             : 'auto',
       serverInboundsEnabledCount: -1,
+      edition: null,
+      tachyonEdition:
+        typeof main.getBuildEdition === 'function'
+          ? main.getBuildEdition()
+          : 'full',
     };
     let uiCapabilitiesPromise = null;
     let serverSectionRef = null;
 
+    const hasEditionFeature = (feature) =>
+      typeof main.hasEditionFeature !== 'function' ||
+      main.hasEditionFeature(feature, uiCapabilities.edition);
+
     const applyUiCapabilities = function () {
-      if (serverSectionRef) {
+      if (serverSectionRef && typeof server !== 'undefined') {
         server.applyServerCapabilities(serverSectionRef, uiCapabilities);
       }
 
@@ -1403,6 +1412,10 @@ const EntryPoint = {
             tachyon_core_tailscale: uiCapabilities.tachyonCoreTailscale ? 1 : 0,
             server_inbounds_enabled_count:
               uiCapabilities.serverInboundsEnabledCount,
+            tachyon_edition: uiCapabilities.tachyonEdition,
+            ...(uiCapabilities.edition
+              ? { edition_capabilities: uiCapabilities.edition }
+              : {}),
           },
         });
       }
@@ -1453,6 +1466,23 @@ const EntryPoint = {
       )
         ? serverInboundsEnabledCount
         : -1;
+      if (data?.edition && typeof data.edition === 'object') {
+        uiCapabilities.edition = data.edition;
+      }
+      if (
+        typeof data?.tachyon_edition === 'string' &&
+        data.tachyon_edition.trim()
+      ) {
+        uiCapabilities.tachyonEdition =
+          data.tachyon_edition.trim().toLowerCase() === 'light'
+            ? 'light'
+            : 'full';
+      } else if (uiCapabilities.edition?.edition) {
+        uiCapabilities.tachyonEdition =
+          String(uiCapabilities.edition.edition).toLowerCase() === 'light'
+            ? 'light'
+            : 'full';
+      }
 
       applyUiCapabilities();
 
@@ -1582,10 +1612,13 @@ const EntryPoint = {
         if (!uci.get(self.config, 'settings')) {
           uci.add(self.config, 'settings', 'settings');
         }
-        if (!uci.get(self.config, 'telegram')) {
+        if (hasEditionFeature('tg_bot') && !uci.get(self.config, 'telegram')) {
           uci.add(self.config, 'telegram', 'telegram');
         }
-        if (!uci.get(self.config, 'guest_mode')) {
+        if (
+          hasEditionFeature('parental') &&
+          !uci.get(self.config, 'guest_mode')
+        ) {
           uci.add(self.config, 'guest_mode', 'guest_mode');
         }
         // Sync any section outbound connections & child urltest/priority_group items into outbound_source / balancer sections
@@ -2635,6 +2668,12 @@ const EntryPoint = {
         : 'dashboard';
 
     const isTabVisible = (id) => {
+      if (
+        typeof main.isTabAllowedInEdition === 'function' &&
+        !main.isTabAllowedInEdition(id, uiCapabilities.edition)
+      ) {
+        return false;
+      }
       if (typeof main.isTabVisibleInUci === 'function') {
         return main.isTabVisibleInUci(id, function (opt) {
           return uci.get(UCI_PACKAGE, 'settings', opt);
@@ -3334,6 +3373,12 @@ const EntryPoint = {
         return s;
       },
       server: () => {
+        if (
+          typeof server === 'undefined' ||
+          !hasEditionFeature('server_inbounds')
+        ) {
+          return null;
+        }
         const s = tachyonMap.section(
           form.GridSection,
           'server',
@@ -3359,6 +3404,9 @@ const EntryPoint = {
         return s;
       },
       profile: () => {
+        if (typeof parental === 'undefined' || !hasEditionFeature('parental')) {
+          return null;
+        }
         const s = tachyonMap.section(
           form.GridSection,
           'profile',
@@ -3378,6 +3426,9 @@ const EntryPoint = {
         return s;
       },
       schedule: () => {
+        if (typeof parental === 'undefined' || !hasEditionFeature('parental')) {
+          return null;
+        }
         const s = tachyonMap.section(
           form.GridSection,
           'schedule',
@@ -3397,6 +3448,9 @@ const EntryPoint = {
         return s;
       },
       guest_mode: () => {
+        if (typeof parental === 'undefined' || !hasEditionFeature('parental')) {
+          return null;
+        }
         const s = tachyonMap.section(
           form.TypedSection,
           'guest_mode',
@@ -3470,6 +3524,9 @@ const EntryPoint = {
         return s;
       },
       telegram: () => {
+        if (!hasEditionFeature('tg_bot')) {
+          return null;
+        }
         const s = tachyonMap.section(
           form.TypedSection,
           'telegram',

@@ -252,6 +252,8 @@ export const TACHYON_RPC_METHODS = [
   'watchdog',
   'watchdog_start',
   'watchdog_stop',
+  'edition_preflight',
+  'switch_edition',
 ] as const;
 
 export type TachyonRpcMethodName = (typeof TACHYON_RPC_METHODS)[number];
@@ -1907,6 +1909,26 @@ export type WatchdogstopParams = Record<string, never>;
 
 export type WatchdogstopResult = Record<string, unknown>;
 
+/** Check edition switch readiness and preserved configuration summary */
+export interface EditionpreflightParams {
+  /** target edition (full or light) */
+  arg1?: string;
+  /** also switch tachyon-core (true or false) */
+  arg2?: string;
+}
+
+export type EditionpreflightResult = Record<string, unknown>;
+
+/** Switch installed Tachyon (and optionally tachyon-core) edition between full and light */
+export interface SwitcheditionParams {
+  /** target edition (full or light) */
+  arg1: string;
+  /** also switch tachyon-core (true or false) */
+  arg2?: string;
+}
+
+export type SwitcheditionResult = Record<string, unknown>;
+
 export interface TachyonRpcRegistry {
   agent_cgi: {
     params: AgentcgiParams;
@@ -2851,6 +2873,14 @@ export interface TachyonRpcRegistry {
   watchdog_stop: {
     params: WatchdogstopParams;
     result: WatchdogstopResult;
+  };
+  edition_preflight: {
+    params: EditionpreflightParams;
+    result: EditionpreflightResult;
+  };
+  switch_edition: {
+    params: SwitcheditionParams;
+    result: SwitcheditionResult;
   };
 }
 
@@ -6346,6 +6376,54 @@ export const RPC_METADATA_MAP: Record<TachyonRpcMethodName, RpcMethodMetadata> =
       async: false,
       timeout_ms: 60000,
       params: [],
+    },
+    edition_preflight: {
+      name: 'edition_preflight',
+      cli_command: 'edition_preflight',
+      category: 'system',
+      acl: 'read',
+      description:
+        'Check edition switch readiness and preserved configuration summary',
+      async: false,
+      timeout_ms: 15000,
+      params: [
+        {
+          name: 'arg1',
+          type: 'string',
+          required: false,
+          description: 'target edition (full or light)',
+        },
+        {
+          name: 'arg2',
+          type: 'string',
+          required: false,
+          description: 'also switch tachyon-core (true or false)',
+        },
+      ],
+    },
+    switch_edition: {
+      name: 'switch_edition',
+      cli_command: 'switch_edition',
+      category: 'system',
+      acl: 'admin',
+      description:
+        'Switch installed Tachyon (and optionally tachyon-core) edition between full and light',
+      async: false,
+      timeout_ms: 60000,
+      params: [
+        {
+          name: 'arg1',
+          type: 'string',
+          required: true,
+          description: 'target edition (full or light)',
+        },
+        {
+          name: 'arg2',
+          type: 'string',
+          required: false,
+          description: 'also switch tachyon-core (true or false)',
+        },
+      ],
     },
   };
 

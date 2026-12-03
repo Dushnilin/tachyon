@@ -2302,4 +2302,67 @@ export const TachyonShellMethods = {
     }
     return { success: true, data: parsed };
   },
+
+  editionPreflight: async (
+    targetEdition: Tachyon.EditionName,
+    withCore: boolean,
+  ): Promise<
+    | Tachyon.MethodSuccessResponse<Tachyon.EditionPreflightResult>
+    | Tachyon.MethodFailureResponse
+  > => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [
+        Tachyon.AvailableMethods.EDITION_PREFLIGHT,
+        targetEdition,
+        withCore ? 'true' : 'false',
+      ],
+      timeout: UI_ACTION_RPC_TIMEOUT_MS,
+    });
+    const parsed = parseJsonObjectOutput<Tachyon.EditionPreflightResult>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed?.success) {
+      return {
+        success: false,
+        error:
+          (parsed as { error?: string } | null)?.error ||
+          response.stderr ||
+          _('Failed to check edition switch readiness'),
+      };
+    }
+    return { success: true, data: parsed };
+  },
+
+  switchEdition: async (
+    targetEdition: Tachyon.EditionName,
+    withCore: boolean,
+  ): Promise<
+    | Tachyon.MethodSuccessResponse<Tachyon.SwitchEditionResult>
+    | Tachyon.MethodFailureResponse
+  > => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [
+        Tachyon.AvailableMethods.SWITCH_EDITION,
+        targetEdition,
+        withCore ? 'true' : 'false',
+      ],
+      timeout: COMPONENT_ACTION_RPC_TIMEOUT_MS,
+    });
+    const parsed = parseJsonObjectOutput<Tachyon.SwitchEditionResult>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed?.success) {
+      return {
+        success: false,
+        error:
+          parsed?.error ||
+          parsed?.message ||
+          response.stderr ||
+          _('Failed to start edition switch'),
+      };
+    }
+    return { success: true, data: parsed };
+  },
 };

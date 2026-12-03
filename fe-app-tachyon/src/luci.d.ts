@@ -115,6 +115,7 @@ declare global {
   const dom: Record<string, any>;
   const network: Record<string, any>;
   const widgets: Record<string, any>;
+  const __TACHYON_EDITION__: 'full' | 'light' | undefined;
 }
 
 export {};

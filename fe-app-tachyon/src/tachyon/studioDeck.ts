@@ -8,6 +8,7 @@ import { decodeSubHeaderValue } from '../helpers/decodeSubHeader';
 import { openConnectionWizardModal } from './connectionWizard';
 import { openSwitchHistory } from './switchHistory';
 import { tr } from './helpers/i18n';
+import { hasEditionFeature } from './helpers/edition';
 import { getRouterUiPrefs, setRouterUiPrefs } from './helpers/uiPrefs';
 import { ensureOutboundDisplayFlag } from './helpers/country';
 import { renderFlagEmojis } from './tabs/dashboard/partials/renderFlagEmojis';
@@ -3305,7 +3306,7 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
     }
 
     const extraButtons: HTMLElement[] = [];
-    if (type === 'balancer') {
+    if (type === 'balancer' && hasEditionFeature('switch_history')) {
       extraButtons.push(
         E(
           'button',

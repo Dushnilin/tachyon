@@ -2,10 +2,19 @@ import { defineConfig } from 'tsup';
 import fs from 'fs';
 import path from 'path';
 
+const edition =
+    (process.env.TACHYON_EDITION || 'full').toLowerCase() === 'light'
+        ? 'light'
+        : 'full';
+const viewsOutDir =
+    edition === 'light'
+        ? '../luci-app-tachyon-light/htdocs/luci-static/resources/view/tachyon'
+        : '../luci-app-tachyon/htdocs/luci-static/resources/view/tachyon';
+
 export default defineConfig({
     entry: ['src/main.ts'],
     format: ['esm'], // пусть tsup генерит export {...}
-    outDir: '../luci-app-tachyon/htdocs/luci-static/resources/view/tachyon',
+    outDir: viewsOutDir,
     outExtension: () => ({ js: '.js' }),
     dts: false,
     clean: false,
@@ -18,11 +27,13 @@ export default defineConfig({
         options.charset = 'utf8';
         options.minifyWhitespace = true;
         options.minifyIdentifiers = true;
+        options.define = {
+            ...(options.define || {}),
+            __TACHYON_EDITION__: JSON.stringify(edition),
+        };
     },
     onSuccess: () => {
-        const outDir =
-            '../luci-app-tachyon/htdocs/luci-static/resources/view/tachyon';
-        const file = path.join(outDir, 'main.js');
+        const file = path.join(viewsOutDir, 'main.js');
         let code = fs.readFileSync(file, 'utf8');
 
         const originalCode = code;

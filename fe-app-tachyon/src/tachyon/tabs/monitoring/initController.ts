@@ -1,5 +1,6 @@
 import { canUseDirectClashApi, getClashWsUrl, onMount } from '../../../helpers';
 import { tr } from '../../helpers/i18n';
+import { hasEditionFeature } from '../../helpers/edition';
 import { isActiveLuciTab } from '../../helpers/isActiveLuciTab';
 import { showToast } from '../../../helpers/showToast';
 import {
@@ -482,7 +483,7 @@ function setTab(tab: MonitoringTabId) {
   activeTab = tab;
   visibleRowsLimit = DEFAULT_VISIBLE_ROWS_LIMIT;
   renderControls();
-  if (tab === 'blocked') {
+  if (tab === 'blocked' && hasEditionFeature('adguard_hosts')) {
     void dnsBlockStatsController.refresh();
   }
   renderConnections();
@@ -2771,7 +2772,9 @@ async function onPageMount() {
   bindControls();
   renderControls();
   renderConnections();
-  dnsBlockStatsController.mount();
+  if (hasEditionFeature('adguard_hosts')) {
+    dnsBlockStatsController.mount();
+  }
   watchServiceState();
 
   void loadLocalDevices();

@@ -1,4 +1,5 @@
 import { renderChevronDownIcon } from '../../../icons';
+import { hasEditionFeature } from '../../helpers/edition';
 import { tr } from '../../helpers/i18n';
 import { renderDnsBlockStatsPanel } from './dnsBlockStatsPanel';
 
@@ -38,6 +39,9 @@ export function render() {
                 id: 'monitoring-tab-blocked',
                 class: 'btn cbi-button tachyon_monitoring-page__tab',
                 type: 'button',
+                style: hasEditionFeature('adguard_hosts')
+                  ? undefined
+                  : 'display:none',
               },
               `${tr('Заблокированные', 'Blocked')} 0`,
             ),
@@ -252,7 +256,9 @@ export function render() {
           ],
         ),
       ]),
-      renderDnsBlockStatsPanel(),
+      ...(hasEditionFeature('adguard_hosts')
+        ? [renderDnsBlockStatsPanel()]
+        : []),
     ],
   );
 }

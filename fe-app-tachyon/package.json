@@ -10,6 +10,7 @@
     "lint:fix": "eslint src --ext .ts,.tsx --fix",
     "build:views": "node --no-warnings build-views.js",
     "build": "tsc --noEmit && tsup src/main.ts && npm run build:views",
+    "build:light": "node build-light.js",
     "dev": "tsup src/main.ts --watch",
     "test": "vitest",
     "ci": "npm run contracts:generate && npm run format && npm run lint -- --max-warnings=0 && npm run test -- --run && npm run build",

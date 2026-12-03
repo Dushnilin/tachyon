@@ -157,6 +157,14 @@ export {
 } from './tachyon/appShell';
 export { openConnectionWizardModal } from './tachyon/connectionWizard';
 export { isTabVisibleInUci } from './tachyon/helpers/tabVisibility';
+export {
+  getBuildEdition,
+  getEditionCapabilities,
+  getRuntimeEdition,
+  hasEditionFeature,
+  isLightEdition,
+  isTabAllowedInEdition,
+} from './tachyon/helpers/edition';
 export { detectOutboundCountry } from './tachyon/helpers/country';
 export {
   formatPlatformBadge,

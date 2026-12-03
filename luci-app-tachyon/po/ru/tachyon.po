@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-02 21:35+0300\n"
-"PO-Revision-Date: 2026-12-02 21:35+0300\n"
+"POT-Creation-Date: 2026-12-03 09:38+0300\n"
+"PO-Revision-Date: 2026-12-03 09:38+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -713,6 +713,9 @@ msgstr "Все проверки пройдены — бот должен раб�
 msgid "All components"
 msgstr "Все компоненты"
 
+msgid "All configuration is preserved without data loss. You can switch back at any time."
+msgstr "Конфигурация сохраняется без потерь. Обратный переход доступен в любой момент."
+
 msgid "All devices"
 msgstr "Все устройства"
 
@@ -841,6 +844,9 @@ msgstr "Дополнить выбранную секцию новыми спис
 
 msgid "Also route IP/CIDR subnets included in the selected community lists (in addition to domains)."
 msgstr "Также маршрутизировать подсети IP/CIDR из выбранных списков сообщества (помимо доменов)."
+
+msgid "Also switch tachyon-core"
+msgstr "Также переключить tachyon-core"
 
 msgid "Alter ID"
 msgstr "Alter ID"
@@ -2183,6 +2189,9 @@ msgstr "QR-код клиентской ссылки"
 msgid "Client link is not available yet"
 msgstr "Клиентская ссылка пока недоступна"
 
+msgid "Client-only Light edition: routing, subscriptions, balancers, Split-DNS and network diagnostics without inbound server hosting or extra modules."
+msgstr "Клиентская редакция Light: маршрутизация, подписки, балансировщики, Split-DNS и диагностика сети без серверных входящих соединений и дополнительных сервисов."
+
 msgid "Client:"
 msgstr "Клиент:"
 
@@ -2620,6 +2629,9 @@ msgstr "Скопировать отчёт"
 
 msgid "Copy to Clipboard"
 msgstr "Скопировать в буфер"
+
+msgid "Core"
+msgstr "Ядро"
 
 msgid "Core Resources, DNS Caches & Outbounds"
 msgstr "Ресурсы ядра, DNS-кэши и узлы"
@@ -3722,6 +3734,15 @@ msgstr "Редактировать группу серверов"
 msgid "Edit theme"
 msgstr "Редактировать тему"
 
+msgid "Edition switch complete. Reloading page."
+msgstr "Переключение редакции завершено. Страница обновляется."
+
+msgid "Edition switch failed"
+msgstr "Ошибка переключения редакции"
+
+msgid "Edition switched. Reloading page."
+msgstr "Редакция переключена. Страница будет перезагружена."
+
 msgid "Eligible components for auto-update"
 msgstr "Разрешенные компоненты для автообновления"
 
@@ -4337,6 +4358,9 @@ msgstr "Не удалось автоматически применить стр
 msgid "Failed to change language"
 msgstr "Не удалось сменить язык"
 
+msgid "Failed to check edition switch readiness"
+msgstr "Не удалось проверить готовность переключения редакции"
+
 msgid "Failed to clear DNS block stats"
 msgstr "Не удалось очистить статистику DNS-блокировок"
 
@@ -4552,6 +4576,9 @@ msgstr "Не удалось запустить бенчмарк"
 
 msgid "Failed to start bot"
 msgstr "Не удалось запустить бота"
+
+msgid "Failed to start edition switch"
+msgstr "Не удалось запустить переключение редакции"
 
 msgid "Failed to start fuzzer"
 msgstr "Не удалось запустить фаззер"
@@ -4960,6 +4987,9 @@ msgstr "Полный конфиг (включая системные настр�
 
 msgid "Full dashboard width (100%)"
 msgstr "На всю ширину дашборда (100%)"
+
+msgid "Full edition: client routing, inbound servers, family profiles, Telegram bot and extended diagnostic modules."
+msgstr "Полная редакция Full: клиентская маршрутизация, входящие серверы, семейные профили, Telegram-бот и расширенные модули анализа."
 
 msgid "Full width (100%)"
 msgstr "Во всю ширину (100%)"
@@ -8147,6 +8177,9 @@ msgstr "Страница"
 msgid "Palette applied to editor."
 msgstr "Палитра применена к редактору."
 
+msgid "Panel & Core Edition"
+msgstr "Редакция панели и ядра"
+
 msgid "Panel Login & Password"
 msgstr "Авторизация и пароль панели"
 
@@ -11153,6 +11186,9 @@ msgstr "Переключить"
 msgid "Switch DNS to DoH"
 msgstr "Переключить DNS на DoH"
 
+msgid "Switch core to Full"
+msgstr "Переключить ядро на Full"
+
 msgid "Switch history"
 msgstr "История переключений"
 
@@ -11161,6 +11197,12 @@ msgstr "История переключений недоступна"
 
 msgid "Switch to Advanced Mode"
 msgstr "Включить расширенный режим"
+
+msgid "Switch to Full"
+msgstr "Переключить на Full"
+
+msgid "Switch to Light"
+msgstr "Переключить на Light"
 
 msgid "Switch to Simple Mode"
 msgstr "Включить обычный режим"
@@ -13232,11 +13274,17 @@ msgstr "Сервис gRPC"
 msgid "guard on"
 msgstr "защита вкл"
 
+msgid "guest mode"
+msgstr "гостевой режим"
+
 msgid "h"
 msgstr "ч"
 
 msgid "host+1 (1 byte into hostname)"
 msgstr "host+1 (1-й байт имени хоста)"
+
+msgid "hosts lists"
+msgstr "списки hosts"
 
 msgid "iptables chains"
 msgstr "Цепочки iptables"
@@ -13343,6 +13391,9 @@ msgstr "пакетов"
 msgid "pre-release"
 msgstr "пре-релиз"
 
+msgid "profiles"
+msgstr "профили"
+
 msgid "quarantine"
 msgstr "карантин"
 
@@ -13366,6 +13417,9 @@ msgstr "правил"
 
 msgid "s"
 msgstr "с"
+
+msgid "schedules"
+msgstr "расписания"
 
 msgid "selected"
 msgstr "выбран сейчас"
@@ -13408,6 +13462,9 @@ msgstr "стратегия настроена для секции с дейст�
 
 msgid "subnets"
 msgstr "подсетей"
+
+msgid "tachyon-core Light is installed while inbound servers are enabled in config. Switch tachyon-core to Full to start inbound servers."
+msgstr "Установлена Light-версия tachyon-core при активных входящих серверах в конфигурации. Для запуска входящих серверов переключите ядро на Full."
 
 msgid "tachyon-core binary is not installed on the router"
 msgstr "Бинарный файл tachyon-core не установлен на роутере"

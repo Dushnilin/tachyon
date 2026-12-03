@@ -1,4 +1,5 @@
 import { TachyonShellMethods } from '../methods';
+import type { Tachyon } from '../types';
 import { logger } from './logger.service';
 import { store, StoreType } from './store.service';
 
@@ -66,14 +67,23 @@ export async function ensureSystemInfo({
       }
 
       if (systemInfo.success) {
+        const rawData =
+          systemInfo.data as StoreType['diagnosticsSystemInfo'] & {
+            capabilities?: Tachyon.EditionCapabilities;
+          };
         const nextSystemInfo: StoreType['diagnosticsSystemInfo'] = {
           ...UNKNOWN_SYSTEM_INFO,
+          ...rawData,
+          server_inbounds_enabled_count:
+            rawData.server_inbounds_enabled_count ??
+            currentSystemInfo.server_inbounds_enabled_count,
           loading: false,
           loaded: true,
           providerInfoLoaded: true,
-          server_inbounds_enabled_count:
-            currentSystemInfo.server_inbounds_enabled_count,
-          ...systemInfo.data,
+          edition_capabilities:
+            rawData.capabilities ||
+            rawData.edition_capabilities ||
+            currentSystemInfo.edition_capabilities,
         };
 
         store.set({

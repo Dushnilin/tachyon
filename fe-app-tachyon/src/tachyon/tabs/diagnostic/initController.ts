@@ -5,6 +5,7 @@ import {
 } from '../../../helpers';
 import { showToast } from '../../../helpers/showToast';
 import { notifyActionFailure } from '../../helpers/notifyActionFailure';
+import { hasEditionFeature } from '../../helpers/edition';
 import { capSetSize } from '../../helpers/capCollectionSize';
 import { getIPv6RuntimeSnapshot } from '../../helpers/ipv6Summary';
 import { runDnsCheck } from './checks/runDnsCheck';
@@ -1679,7 +1680,7 @@ function renderDiagnosticAvailableActionsWidget() {
     },
     aiDoctor: {
       loading: diagnosticsActions.aiDoctor.loading,
-      visible: true,
+      visible: hasEditionFeature('ai_doctor'),
       onClick: handleRunAiDoctor,
       disabled: diagnosticsActions.aiDoctor.loading,
     },
@@ -1691,13 +1692,16 @@ function renderDiagnosticAvailableActionsWidget() {
     },
     aiChat: {
       loading: false,
-      visible: true,
+      visible: hasEditionFeature('ai_doctor'),
       onClick: handleOpenAiChat,
       disabled: false,
     },
     strategyFuzzer: {
       loading: false,
       visible: (() => {
+        if (!hasEditionFeature('fuzzer')) {
+          return false;
+        }
         const fuzzerEngines = getInstalledFuzzerEngines();
         return (
           !fuzzerEngines.loaded ||

@@ -548,4 +548,88 @@ export const styles = `
         flex-wrap: wrap;
     }
 }
+
+.tachyon_updates-page__edition-card {
+    grid-column: 1 / -1;
+}
+
+.tachyon-edition-badge {
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--hover);
+    color: var(--text);
+}
+
+.tachyon-edition-badge--light {
+    background: color-mix(in srgb, var(--tachyon-accent) 12%, transparent);
+    border-color: color-mix(in srgb, var(--tachyon-accent) 32%, transparent);
+}
+
+.tachyon-edition-card__desc {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text2, var(--text-color-medium));
+}
+
+.tachyon-edition-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.45;
+    border: 1px solid var(--border);
+    background: var(--hover);
+    color: var(--text);
+}
+
+.tachyon-edition-banner--warn {
+    border-color: rgba(245, 158, 11, 0.35);
+    background: rgba(245, 158, 11, 0.08);
+}
+
+.tachyon-edition-banner--info {
+    border-color: rgba(148, 163, 184, 0.28);
+    background: rgba(148, 163, 184, 0.08);
+}
+
+.tachyon-edition-banner__text {
+    flex: 1 1 260px;
+    min-width: 0;
+}
+
+.tachyon-edition-card__controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-color-low, rgba(128, 128, 128, 0.14));
+}
+
+.tachyon-edition-card__checkbox-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text);
+    cursor: pointer;
+    user-select: none;
+}
+
+.tachyon-edition-confirm-warnings {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text2, var(--text-color-medium));
+}
 `;

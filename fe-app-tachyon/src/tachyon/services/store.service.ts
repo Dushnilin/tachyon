@@ -243,6 +243,11 @@ export interface StoreType {
     tachyon_version: string;
     tachyon_commit_sha: string;
     tachyon_latest_version: string;
+    tachyon_edition?: Tachyon.EditionName;
+    core_edition?: string;
+    core_edition_mismatch?: boolean;
+    preserved_full_config?: Tachyon.PreservedFullConfig;
+    edition_capabilities?: Tachyon.EditionCapabilities;
     tachyon_update_available?: 0 | 1 | boolean;
     tachyon_release_url?: string;
     tachyon_backup_version?: string;

@@ -126,6 +126,9 @@ export namespace Tachyon {
     DNS_SPEED_TEST_STATUS = 'dns_speed_test_status',
     // dnsmasq
     DNSMASQ_RESTORE = 'dnsmasq_restore',
+    // edition
+    EDITION_PREFLIGHT = 'edition_preflight',
+    SWITCH_EDITION = 'switch_edition',
     // doctor
     DOCTOR = 'doctor',
     // emergency
@@ -1104,10 +1107,71 @@ export namespace Tachyon {
     dns_configured: number;
   }
 
+  export type EditionName = 'full' | 'light';
+
+  export interface EditionCapabilities {
+    edition: EditionName;
+    server_inbounds: boolean;
+    tg_bot: boolean;
+    ai_doctor: boolean;
+    mcp: boolean;
+    parental: boolean;
+    adguard_hosts: boolean;
+    fuzzer: boolean;
+    smart_detect: boolean;
+    switch_history: boolean;
+    config_history: boolean;
+    monitoring_full: boolean;
+  }
+
+  export type EditionFeatureKey = keyof Omit<EditionCapabilities, 'edition'>;
+
+  export interface PreservedFullConfig {
+    has_preserved: boolean;
+    servers: number;
+    enabled_servers: number;
+    profiles: number;
+    schedules: number;
+    guest_mode_enabled: boolean;
+    telegram_enabled: boolean;
+    hosts_lists: number;
+    smart_detect?: boolean;
+  }
+
+  export interface EditionPreflightResult {
+    success: boolean;
+    can_switch: boolean;
+    reversible: boolean;
+    config_preserved: boolean;
+    current_edition: EditionName;
+    current_core_edition: string;
+    target_edition: EditionName;
+    with_core: boolean;
+    warnings: string[];
+    preserved_full_config: PreservedFullConfig;
+  }
+
+  export interface SwitchEditionResult {
+    success: boolean;
+    ok?: boolean;
+    running?: boolean;
+    completed?: boolean;
+    job_id?: string;
+    target_edition?: EditionName;
+    with_core?: boolean;
+    message?: string;
+    error?: string;
+  }
+
   export interface GetSystemInfo {
     tachyon_version: string;
     tachyon_commit_sha?: string;
     tachyon_latest_version: string;
+    tachyon_edition?: EditionName;
+    core_edition?: string;
+    core_edition_mismatch?: boolean;
+    preserved_full_config?: PreservedFullConfig;
+    capabilities?: EditionCapabilities;
     luci_app_version: string;
     tachyon_core_version: string;
     tachyon_core_fptn?: 0 | 1;
@@ -1189,6 +1253,8 @@ export namespace Tachyon {
     luci_lang?: string;
     server_inbounds_enabled_count: number;
     platform_info?: PlatformInfo;
+    tachyon_edition?: EditionName;
+    edition?: EditionCapabilities;
   }
 
   export type ServiceAction = 'start' | 'stop' | 'restart' | 'reload';
@@ -1228,6 +1294,10 @@ export namespace Tachyon {
 
   export interface UiState {
     active_engine?: string;
+    tachyon_edition?: EditionName;
+    core_edition?: string;
+    core_edition_mismatch?: boolean;
+    preserved_full_config?: PreservedFullConfig;
     service: {
       tachyon: GetStatus;
       tachyon_core: GetTachyonCoreStatus;

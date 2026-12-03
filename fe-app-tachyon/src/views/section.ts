@@ -12452,318 +12452,326 @@ function createSectionContent(section) {
     ]);
   };
 
-  o = section.taboption(
-    'settings',
-    form.DynamicList,
-    'hosts_list_urls',
-    _('Remote Hosts & AdGuard Filter Lists'),
-    _(
-      'URLs of remote hosts or AdGuard Home filter lists to download and apply. Supports hosts (<code>0.0.0.0 domain</code>, <code>IP domain</code>) and AdGuard syntax (<code>||domain^</code>, <code>@@||domain^</code>, <code>$important</code>).',
-    ),
-  );
-  o.depends('action', 'hosts');
-  o.placeholder = 'https://raw.githubusercontent.com/.../hosts';
-  o.modalonly = true;
-  o.renderWidget = function (section_id, _option_index, _cfgvalue) {
-    const pkg = UCI_PACKAGE;
+  if (
+    typeof main === 'undefined' ||
+    typeof main.hasEditionFeature !== 'function' ||
+    main.hasEditionFeature('adguard_hosts')
+  ) {
+    o = section.taboption(
+      'settings',
+      form.DynamicList,
+      'hosts_list_urls',
+      _('Remote Hosts & AdGuard Filter Lists'),
+      _(
+        'URLs of remote hosts or AdGuard Home filter lists to download and apply. Supports hosts (<code>0.0.0.0 domain</code>, <code>IP domain</code>) and AdGuard syntax (<code>||domain^</code>, <code>@@||domain^</code>, <code>$important</code>).',
+      ),
+    );
+    o.depends('action', 'hosts');
+    o.placeholder = 'https://raw.githubusercontent.com/.../hosts';
+    o.modalonly = true;
+    o.renderWidget = function (section_id, _option_index, _cfgvalue) {
+      const pkg = UCI_PACKAGE;
 
-    function getUrls() {
-      let v = uci.get(pkg, section_id, 'hosts_list_urls') || [];
-      if (!Array.isArray(v)) v = v ? [v] : [];
-      return v;
-    }
+      function getUrls() {
+        let v = uci.get(pkg, section_id, 'hosts_list_urls') || [];
+        if (!Array.isArray(v)) v = v ? [v] : [];
+        return v;
+      }
 
-    function getDisabled() {
-      let v = uci.get(pkg, section_id, 'hosts_list_disabled') || [];
-      if (!Array.isArray(v)) v = v ? [v] : [];
-      return v;
-    }
+      function getDisabled() {
+        let v = uci.get(pkg, section_id, 'hosts_list_disabled') || [];
+        if (!Array.isArray(v)) v = v ? [v] : [];
+        return v;
+      }
 
-    function setUrls(urls) {
-      uci.set(pkg, section_id, 'hosts_list_urls', urls.length ? urls : null);
-    }
+      function setUrls(urls) {
+        uci.set(pkg, section_id, 'hosts_list_urls', urls.length ? urls : null);
+      }
 
-    function setDisabled(disabled) {
-      uci.set(
-        pkg,
-        section_id,
-        'hosts_list_disabled',
-        disabled.length ? disabled : null,
-      );
-    }
-
-    const container = E('div', { class: 'cbi-section-node' });
-
-    function render() {
-      container.innerHTML = '';
-      const urls = getUrls();
-      const disabled = getDisabled();
-
-      const table = E('table', {
-        class: 'cbi-section-table',
-        style: 'width:100%;',
-      });
-      const tbody = E('tbody');
-
-      urls.forEach(function (url, idx) {
-        const isOff = disabled.includes(url);
-        const tr = E('tr', { class: 'cbi-section-table-row' });
-
-        const tdCheck = E('td', {
-          class: 'cbi-section-table-cell',
-          style: 'width:30px;text-align:center;',
-        });
-        const cb = E('input', {
-          type: 'checkbox',
-          class: 'cbi-input-checkbox',
-          checked: !isOff,
-          change: function () {
-            const nowEnabled = this.checked;
-            let d = getDisabled();
-            if (nowEnabled) {
-              d = d.filter(function (x) {
-                return x !== url;
-              });
-            } else {
-              if (!d.includes(url)) d.push(url);
-            }
-            setDisabled(d);
-            uci.save();
-            render();
-          },
-        });
-        tdCheck.appendChild(cb);
-        tr.appendChild(tdCheck);
-
-        const tdUrl = E('td', {
-          class: 'cbi-section-table-cell',
-          style:
-            'word-break:break-all;overflow-wrap:anywhere;font-size:12px;line-height:1.3;max-width:320px;',
-        });
-        let displayUrl = url;
-        try {
-          displayUrl = decodeURIComponent(url);
-        } catch (e) {}
-        const urlSpan = E(
-          'span',
-          {
-            style: isOff ? 'text-decoration:line-through;opacity:0.6;' : '',
-            title: url,
-          },
-          displayUrl,
+      function setDisabled(disabled) {
+        uci.set(
+          pkg,
+          section_id,
+          'hosts_list_disabled',
+          disabled.length ? disabled : null,
         );
-        tdUrl.appendChild(urlSpan);
-        tr.appendChild(tdUrl);
+      }
 
-        const tdStatus = E('td', {
-          class: 'cbi-section-table-cell',
-          style: 'width:60px;text-align:center;white-space:nowrap;',
-        });
-        tdStatus.appendChild(
-          E(
-            'span',
-            {
-              style: isOff ? 'color:#e53935;' : 'color:#2e7d32;',
-            },
-            isOff ? 'OFF' : 'ON',
-          ),
-        );
-        tr.appendChild(tdStatus);
+      const container = E('div', { class: 'cbi-section-node' });
 
-        const tdDel = E('td', {
-          class: 'cbi-section-table-cell',
-          style: 'width:40px;text-align:center;',
+      function render() {
+        container.innerHTML = '';
+        const urls = getUrls();
+        const disabled = getDisabled();
+
+        const table = E('table', {
+          class: 'cbi-section-table',
+          style: 'width:100%;',
         });
-        const delBtn = E(
-          'button',
-          {
-            class: 'btn cbi-button cbi-button-remove',
-            type: 'button',
-            title: _('Remove'),
-            click: function () {
-              let u = getUrls();
+        const tbody = E('tbody');
+
+        urls.forEach(function (url, idx) {
+          const isOff = disabled.includes(url);
+          const tr = E('tr', { class: 'cbi-section-table-row' });
+
+          const tdCheck = E('td', {
+            class: 'cbi-section-table-cell',
+            style: 'width:30px;text-align:center;',
+          });
+          const cb = E('input', {
+            type: 'checkbox',
+            class: 'cbi-input-checkbox',
+            checked: !isOff,
+            change: function () {
+              const nowEnabled = this.checked;
               let d = getDisabled();
-              u.splice(idx, 1);
-              d = d.filter(function (x) {
-                return x !== url;
-              });
-              setUrls(u);
+              if (nowEnabled) {
+                d = d.filter(function (x) {
+                  return x !== url;
+                });
+              } else {
+                if (!d.includes(url)) d.push(url);
+              }
               setDisabled(d);
               uci.save();
               render();
             },
-          },
-          '\u2715',
-        );
-        tdDel.appendChild(delBtn);
-        tr.appendChild(tdDel);
+          });
+          tdCheck.appendChild(cb);
+          tr.appendChild(tdCheck);
 
-        tbody.appendChild(tr);
-      });
+          const tdUrl = E('td', {
+            class: 'cbi-section-table-cell',
+            style:
+              'word-break:break-all;overflow-wrap:anywhere;font-size:12px;line-height:1.3;max-width:320px;',
+          });
+          let displayUrl = url;
+          try {
+            displayUrl = decodeURIComponent(url);
+          } catch (e) {}
+          const urlSpan = E(
+            'span',
+            {
+              style: isOff ? 'text-decoration:line-through;opacity:0.6;' : '',
+              title: url,
+            },
+            displayUrl,
+          );
+          tdUrl.appendChild(urlSpan);
+          tr.appendChild(tdUrl);
 
-      table.appendChild(tbody);
-      container.appendChild(table);
+          const tdStatus = E('td', {
+            class: 'cbi-section-table-cell',
+            style: 'width:60px;text-align:center;white-space:nowrap;',
+          });
+          tdStatus.appendChild(
+            E(
+              'span',
+              {
+                style: isOff ? 'color:#e53935;' : 'color:#2e7d32;',
+              },
+              isOff ? 'OFF' : 'ON',
+            ),
+          );
+          tr.appendChild(tdStatus);
 
-      const addRow = E('div', {
-        class: 'cbi-section-create',
-        style: 'margin-top:8px;display:flex;gap:4px;align-items:center;',
-      });
+          const tdDel = E('td', {
+            class: 'cbi-section-table-cell',
+            style: 'width:40px;text-align:center;',
+          });
+          const delBtn = E(
+            'button',
+            {
+              class: 'btn cbi-button cbi-button-remove',
+              type: 'button',
+              title: _('Remove'),
+              click: function () {
+                let u = getUrls();
+                let d = getDisabled();
+                u.splice(idx, 1);
+                d = d.filter(function (x) {
+                  return x !== url;
+                });
+                setUrls(u);
+                setDisabled(d);
+                uci.save();
+                render();
+              },
+            },
+            '\u2715',
+          );
+          tdDel.appendChild(delBtn);
+          tr.appendChild(tdDel);
 
-      const input = E('input', {
-        type: 'text',
-        class: 'cbi-input-text',
-        placeholder: 'https://raw.githubusercontent.com/.../hosts',
-        style: 'flex:1;',
-      });
-
-      const addBtn = E(
-        'button',
-        {
-          class: 'btn cbi-button cbi-button-action',
-          type: 'button',
-          click: function () {
-            let val = (input.value || '').trim();
-            if (!val) return;
-            val = val.replace(
-              /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/(.+)$/,
-              'https://raw.githubusercontent.com/$1/$2/$3',
-            );
-            val = val.replace(
-              /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/raw\/(.+)$/,
-              'https://raw.githubusercontent.com/$1/$2/$3',
-            );
-            let u = getUrls();
-            if (u.includes(val)) {
-              input.value = '';
-              return;
-            }
-            u.push(val);
-            setUrls(u);
-            uci.save();
-            input.value = '';
-            render();
-          },
-        },
-        '+',
-      );
-
-      input.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter') addBtn.click();
-      });
-
-      addRow.appendChild(input);
-      addRow.appendChild(addBtn);
-      container.appendChild(addRow);
-
-      if (urls.length > 0) {
-        const updateRow = E('div', {
-          style: 'margin-top:8px;display:flex;justify-content:flex-end;',
+          tbody.appendChild(tr);
         });
-        const updateBtn = E(
+
+        table.appendChild(tbody);
+        container.appendChild(table);
+
+        const addRow = E('div', {
+          class: 'cbi-section-create',
+          style: 'margin-top:8px;display:flex;gap:4px;align-items:center;',
+        });
+
+        const input = E('input', {
+          type: 'text',
+          class: 'cbi-input-text',
+          placeholder: 'https://raw.githubusercontent.com/.../hosts',
+          style: 'flex:1;',
+        });
+
+        const addBtn = E(
           'button',
           {
-            class: 'cbi-button cbi-button-action',
+            class: 'btn cbi-button cbi-button-action',
             type: 'button',
             click: function () {
-              updateBtn.disabled = true;
-              updateBtn.textContent = _('Updating…');
-              fs.exec('/usr/bin/tachyon', ['hosts_list_update'])
-                .then(function (res) {
-                  updateBtn.disabled = false;
-                  updateBtn.textContent = _('Update Lists Now');
-                  let ok = false;
-                  let msg = '';
-                  try {
-                    const data = JSON.parse(res.stdout || '{}');
-                    if (data.success) {
-                      ok = true;
-                      if (
-                        typeof data.block_rules === 'number' ||
-                        typeof data.allow_rules === 'number'
-                      ) {
-                        msg = _(
-                          'Updated %d entries (%d block, %d exceptions)',
-                        ).format(
-                          data.entries || 0,
-                          data.block_rules || 0,
-                          data.allow_rules || 0,
-                        );
-                      } else {
-                        msg = _('Successfully updated %d hosts entries').format(
-                          data.entries,
-                        );
-                      }
-                    } else {
-                      msg =
-                        _('Update failed:') +
-                        ' ' +
-                        (data.error || res.stderr || '');
-                    }
-                  } catch (e) {
-                    msg =
-                      res.stdout ||
-                      res.stderr ||
-                      _('Finished with code') + ' ' + res.code;
-                  }
-                  ui.addNotification(
-                    null,
-                    E('p', {}, msg),
-                    ok ? 'info' : 'danger',
-                  );
-                })
-                .catch(function (err) {
-                  updateBtn.disabled = false;
-                  updateBtn.textContent = _('Update Lists Now');
-                  ui.addNotification(
-                    null,
-                    E('p', {}, err.message || err),
-                    'danger',
-                  );
-                });
+              let val = (input.value || '').trim();
+              if (!val) return;
+              val = val.replace(
+                /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/(.+)$/,
+                'https://raw.githubusercontent.com/$1/$2/$3',
+              );
+              val = val.replace(
+                /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/raw\/(.+)$/,
+                'https://raw.githubusercontent.com/$1/$2/$3',
+              );
+              let u = getUrls();
+              if (u.includes(val)) {
+                input.value = '';
+                return;
+              }
+              u.push(val);
+              setUrls(u);
+              uci.save();
+              input.value = '';
+              render();
             },
           },
-          _('Update Lists Now'),
+          '+',
         );
-        updateRow.appendChild(updateBtn);
-        container.appendChild(updateRow);
+
+        input.addEventListener('keydown', function (ev) {
+          if (ev.key === 'Enter') addBtn.click();
+        });
+
+        addRow.appendChild(input);
+        addRow.appendChild(addBtn);
+        container.appendChild(addRow);
+
+        if (urls.length > 0) {
+          const updateRow = E('div', {
+            style: 'margin-top:8px;display:flex;justify-content:flex-end;',
+          });
+          const updateBtn = E(
+            'button',
+            {
+              class: 'cbi-button cbi-button-action',
+              type: 'button',
+              click: function () {
+                updateBtn.disabled = true;
+                updateBtn.textContent = _('Updating…');
+                fs.exec('/usr/bin/tachyon', ['hosts_list_update'])
+                  .then(function (res) {
+                    updateBtn.disabled = false;
+                    updateBtn.textContent = _('Update Lists Now');
+                    let ok = false;
+                    let msg = '';
+                    try {
+                      const data = JSON.parse(res.stdout || '{}');
+                      if (data.success) {
+                        ok = true;
+                        if (
+                          typeof data.block_rules === 'number' ||
+                          typeof data.allow_rules === 'number'
+                        ) {
+                          msg = _(
+                            'Updated %d entries (%d block, %d exceptions)',
+                          ).format(
+                            data.entries || 0,
+                            data.block_rules || 0,
+                            data.allow_rules || 0,
+                          );
+                        } else {
+                          msg = _(
+                            'Successfully updated %d hosts entries',
+                          ).format(data.entries);
+                        }
+                      } else {
+                        msg =
+                          _('Update failed:') +
+                          ' ' +
+                          (data.error || res.stderr || '');
+                      }
+                    } catch (e) {
+                      msg =
+                        res.stdout ||
+                        res.stderr ||
+                        _('Finished with code') + ' ' + res.code;
+                    }
+                    ui.addNotification(
+                      null,
+                      E('p', {}, msg),
+                      ok ? 'info' : 'danger',
+                    );
+                  })
+                  .catch(function (err) {
+                    updateBtn.disabled = false;
+                    updateBtn.textContent = _('Update Lists Now');
+                    ui.addNotification(
+                      null,
+                      E('p', {}, err.message || err),
+                      'danger',
+                    );
+                  });
+              },
+            },
+            _('Update Lists Now'),
+          );
+          updateRow.appendChild(updateBtn);
+          container.appendChild(updateRow);
+        }
       }
-    }
 
-    render();
-    return container;
-  };
+      render();
+      return container;
+    };
 
-  o = section.taboption(
-    'settings',
-    form.Flag,
-    'hosts_list_auto_update',
-    _('Auto-update Hosts Lists'),
-    _('Automatically update remote hosts lists on schedule'),
-  );
-  o.depends('action', 'hosts');
-  o.default = '0';
-  o.rmempty = false;
-  o.modalonly = true;
+    o = section.taboption(
+      'settings',
+      form.Flag,
+      'hosts_list_auto_update',
+      _('Auto-update Hosts Lists'),
+      _('Automatically update remote hosts lists on schedule'),
+    );
+    o.depends('action', 'hosts');
+    o.default = '0';
+    o.rmempty = false;
+    o.modalonly = true;
 
-  o = section.taboption(
-    'settings',
-    form.Value,
-    'hosts_list_update_interval',
-    _('Hosts Lists Update Interval'),
-    _('Use duration format like 1d, 12h or 6h'),
-  );
-  o.depends('action', 'hosts');
-  o.depends({ action: 'hosts', hosts_list_auto_update: '1' });
-  o.placeholder = '24h';
-  o.default = '24h';
-  o.rmempty = false;
-  o.modalonly = true;
-  o.validate = function (_section_id, value) {
-    if (!value) return true;
-    return /^(?=.*[1-9])([0-9]+(?:\.[0-9]+)?(?:ns|us|ms|s|m|h|d))+$/.test(value)
-      ? true
-      : _('Use duration format like 1d, 12h or 6h');
-  };
+    o = section.taboption(
+      'settings',
+      form.Value,
+      'hosts_list_update_interval',
+      _('Hosts Lists Update Interval'),
+      _('Use duration format like 1d, 12h or 6h'),
+    );
+    o.depends('action', 'hosts');
+    o.depends({ action: 'hosts', hosts_list_auto_update: '1' });
+    o.placeholder = '24h';
+    o.default = '24h';
+    o.rmempty = false;
+    o.modalonly = true;
+    o.validate = function (_section_id, value) {
+      if (!value) return true;
+      return /^(?=.*[1-9])([0-9]+(?:\.[0-9]+)?(?:ns|us|ms|s|m|h|d))+$/.test(
+        value,
+      )
+        ? true
+        : _('Use duration format like 1d, 12h or 6h');
+    };
+  }
 
   // Keep tag chains (<b 0x..>, <t>, <r..>, etc.) and plain hex intact
   // Normalizes plain hex to <b 0xHEX> and auto-heals previously truncated tags

@@ -3113,7 +3113,12 @@ function createMenuTabsOrderWidget(option, section_id) {
       defaultVisible: true,
       fixed: true,
     },
-  ];
+  ].filter(
+    (t) =>
+      typeof main === 'undefined' ||
+      typeof main.isTabAllowedInEdition !== 'function' ||
+      main.isTabAllowedInEdition(t.id),
+  );
 
   const rawTabOrder = uci.get(UCI_PACKAGE, section_id, 'tab_order');
   const savedOrder = Array.isArray(rawTabOrder)
@@ -7076,130 +7081,141 @@ function createSettingsContent(section, capabilities) {
   o.default = '1';
   o.rmempty = false;
 
-  // AI Agent API Settings
-  o = section.taboption(
-    'ai',
-    form.Value,
-    'agent_api_token',
-    _('AI Agent REST API Bearer Token'),
-    _(
-      'Secret token for authorizing WRITE operations (POST/PUT) on /cgi-bin/tachyon-agent/. Leave empty if auth is not required.',
-    ),
-  );
-  o.password = true;
-  o.rmempty = true;
-  disablePasswordAutofill(o);
+  const hasAiDoctorFeature =
+    typeof main === 'undefined' ||
+    typeof main.hasEditionFeature !== 'function' ||
+    main.hasEditionFeature('ai_doctor', capabilities?.edition);
+  const hasSmartDetectFeature =
+    typeof main === 'undefined' ||
+    typeof main.hasEditionFeature !== 'function' ||
+    main.hasEditionFeature('smart_detect', capabilities?.edition);
 
-  // AI Doctor (ChatGPT / LLM Integration)
-  o = section.taboption(
-    'ai',
-    form.Flag,
-    'enable_ai_doctor',
-    _('Enable AI Doctor (ChatGPT / LLM Analysis)'),
-    _(
-      'Allows Tachyon to send diagnostic snapshots to ChatGPT or DeepSeek API for intelligent root-cause analysis and auto-repair recommendations.',
-    ),
-  );
-  o.default = '0';
-  o.rmempty = false;
+  if (hasAiDoctorFeature) {
+    // AI Agent API Settings
+    o = section.taboption(
+      'ai',
+      form.Value,
+      'agent_api_token',
+      _('AI Agent REST API Bearer Token'),
+      _(
+        'Secret token for authorizing WRITE operations (POST/PUT) on /cgi-bin/tachyon-agent/. Leave empty if auth is not required.',
+      ),
+    );
+    o.password = true;
+    o.rmempty = true;
+    disablePasswordAutofill(o);
 
-  o = section.taboption(
-    'ai',
-    form.ListValue,
-    'ai_doctor_provider',
-    _('AI Provider'),
-    _('Select AI LLM provider for diagnostics'),
-  );
-  o.depends('enable_ai_doctor', '1');
-  o.value('openai', 'OpenAI (ChatGPT)');
-  o.value('anthropic', 'Anthropic (Claude API)');
-  o.value('deepseek', 'DeepSeek API');
-  o.value('openrouter', 'OpenRouter (openrouter.ai)');
-  o.value('gemini', _('Google Gemini API (gemini-2.5-flash / pro)'));
-  o.value('ollama', _('Ollama (Local PC / Server)'));
-  o.value('lmstudio', _('LM Studio (Local PC / Server)'));
-  o.value('custom', _('Custom OpenAI-Compatible API'));
-  o.default = 'openai';
+    // AI Doctor (ChatGPT / LLM Integration)
+    o = section.taboption(
+      'ai',
+      form.Flag,
+      'enable_ai_doctor',
+      _('Enable AI Doctor (ChatGPT / LLM Analysis)'),
+      _(
+        'Allows Tachyon to send diagnostic snapshots to ChatGPT or DeepSeek API for intelligent root-cause analysis and auto-repair recommendations.',
+      ),
+    );
+    o.default = '0';
+    o.rmempty = false;
 
-  o = section.taboption(
-    'ai',
-    form.Value,
-    'ai_doctor_model',
-    _('AI Model'),
-    _(
-      'Model name to use. Leave empty to auto-detect or use provider default (gpt-4o-mini / claude-haiku-4-5 / deepseek-chat / gemini-2.5-flash / llama3.2).',
-    ),
-  );
-  o.depends('enable_ai_doctor', '1');
-  o.rmempty = true;
-  o.placeholder = _('(provider default)');
+    o = section.taboption(
+      'ai',
+      form.ListValue,
+      'ai_doctor_provider',
+      _('AI Provider'),
+      _('Select AI LLM provider for diagnostics'),
+    );
+    o.depends('enable_ai_doctor', '1');
+    o.value('openai', 'OpenAI (ChatGPT)');
+    o.value('anthropic', 'Anthropic (Claude API)');
+    o.value('deepseek', 'DeepSeek API');
+    o.value('openrouter', 'OpenRouter (openrouter.ai)');
+    o.value('gemini', _('Google Gemini API (gemini-2.5-flash / pro)'));
+    o.value('ollama', _('Ollama (Local PC / Server)'));
+    o.value('lmstudio', _('LM Studio (Local PC / Server)'));
+    o.value('custom', _('Custom OpenAI-Compatible API'));
+    o.default = 'openai';
 
-  o = section.taboption(
-    'ai',
-    form.ListValue,
-    'ai_doctor_lang',
-    _('AI Doctor Language'),
-    _('Language for AI Doctor diagnosis responses'),
-  );
-  o.depends('enable_ai_doctor', '1');
-  o.value('ru', 'Русский (Russian)');
-  o.value('en', 'English');
-  o.default = 'ru';
+    o = section.taboption(
+      'ai',
+      form.Value,
+      'ai_doctor_model',
+      _('AI Model'),
+      _(
+        'Model name to use. Leave empty to auto-detect or use provider default (gpt-4o-mini / claude-haiku-4-5 / deepseek-chat / gemini-2.5-flash / llama3.2).',
+      ),
+    );
+    o.depends('enable_ai_doctor', '1');
+    o.rmempty = true;
+    o.placeholder = _('(provider default)');
 
-  o = section.taboption(
-    'ai',
-    form.Value,
-    'ai_doctor_timeout',
-    _tr('Таймаут запроса AI Doctor (сек)', 'AI Doctor Request Timeout (s)'),
-    _tr(
-      'Максимальное время ожидания ответа от LLM-провайдера в секундах (от 10 до 300). Полезно увеличить для локальных моделей (Ollama / LM Studio).',
-      'Maximum HTTP timeout waiting for the LLM provider response in seconds (10 to 300). Increase for slower local models.',
-    ),
-  );
-  o.depends('enable_ai_doctor', '1');
-  o.datatype = 'range(10,300)';
-  o.default = '30';
-  o.rmempty = true;
+    o = section.taboption(
+      'ai',
+      form.ListValue,
+      'ai_doctor_lang',
+      _('AI Doctor Language'),
+      _('Language for AI Doctor diagnosis responses'),
+    );
+    o.depends('enable_ai_doctor', '1');
+    o.value('ru', 'Русский (Russian)');
+    o.value('en', 'English');
+    o.default = 'ru';
 
-  o = section.taboption(
-    'ai',
-    form.Value,
-    'ai_doctor_api_key',
-    _('AI API Key'),
-    _(
-      'API Key for OpenAI (sk-...), Anthropic, DeepSeek, OpenRouter, or Gemini (optional for Ollama / LM Studio)',
-    ),
-  );
-  o.depends('enable_ai_doctor', '1');
-  o.password = true;
-  o.rmempty = true;
-  disablePasswordAutofill(o);
+    o = section.taboption(
+      'ai',
+      form.Value,
+      'ai_doctor_timeout',
+      _tr('Таймаут запроса AI Doctor (сек)', 'AI Doctor Request Timeout (s)'),
+      _tr(
+        'Максимальное время ожидания ответа от LLM-провайдера в секундах (от 10 до 300). Полезно увеличить для локальных моделей (Ollama / LM Studio).',
+        'Maximum HTTP timeout waiting for the LLM provider response in seconds (10 to 300). Increase for slower local models.',
+      ),
+    );
+    o.depends('enable_ai_doctor', '1');
+    o.datatype = 'range(10,300)';
+    o.default = '30';
+    o.rmempty = true;
 
-  o = section.taboption(
-    'ai',
-    form.Value,
-    'ai_doctor_custom_url',
-    _('Custom API Endpoint URL'),
-    _(
-      'Custom OpenAI-compatible API endpoint or base URL (e.g. http://192.168.1.100:1234 or http://192.168.1.100:11434/v1/chat/completions). Leave empty to use official provider URL.',
-    ),
-  );
-  o.depends('enable_ai_doctor', '1');
-  o.rmempty = true;
-  o.placeholder = 'http://192.168.1.100:1234/v1/chat/completions';
+    o = section.taboption(
+      'ai',
+      form.Value,
+      'ai_doctor_api_key',
+      _('AI API Key'),
+      _(
+        'API Key for OpenAI (sk-...), Anthropic, DeepSeek, OpenRouter, or Gemini (optional for Ollama / LM Studio)',
+      ),
+    );
+    o.depends('enable_ai_doctor', '1');
+    o.password = true;
+    o.rmempty = true;
+    disablePasswordAutofill(o);
 
-  // RAG (Knowledge Base Retrieval)
-  o = section.taboption(
-    'ai',
-    form.Flag,
-    'enable_rag',
-    _('Enable RAG (Knowledge Base Retrieval)'),
-    _(
-      'Pre-built index of Tachyon documentation chunks. When enabled, AI Doctor searches relevant docs before generating a diagnosis.',
-    ),
-  );
-  o.default = '0';
-  o.rmempty = false;
+    o = section.taboption(
+      'ai',
+      form.Value,
+      'ai_doctor_custom_url',
+      _('Custom API Endpoint URL'),
+      _(
+        'Custom OpenAI-compatible API endpoint or base URL (e.g. http://192.168.1.100:1234 or http://192.168.1.100:11434/v1/chat/completions). Leave empty to use official provider URL.',
+      ),
+    );
+    o.depends('enable_ai_doctor', '1');
+    o.rmempty = true;
+    o.placeholder = 'http://192.168.1.100:1234/v1/chat/completions';
+
+    // RAG (Knowledge Base Retrieval)
+    o = section.taboption(
+      'ai',
+      form.Flag,
+      'enable_rag',
+      _('Enable RAG (Knowledge Base Retrieval)'),
+      _(
+        'Pre-built index of Tachyon documentation chunks. When enabled, AI Doctor searches relevant docs before generating a diagnosis.',
+      ),
+    );
+    o.default = '0';
+    o.rmempty = false;
+  }
 
   // Watchdog runtime status & controls
   const wdStatusOpt = section.taboption(
@@ -7390,19 +7406,21 @@ function createSettingsContent(section, capabilities) {
   o.rmempty = false;
   o.depends('enable_watchdog', '1');
 
-  // Persistent Smart Detect
-  o = section.taboption(
-    'ai',
-    form.Flag,
-    'ai_persistent_smart_detect',
-    _('Persistent Smart Detect'),
-    _(
-      'Store auto-detected domains in /etc instead of /tmp to survive reboots.',
-    ),
-  );
-  o.default = '1';
-  o.rmempty = false;
-  o.depends('enable_watchdog', '1');
+  if (hasSmartDetectFeature) {
+    // Persistent Smart Detect
+    o = section.taboption(
+      'ai',
+      form.Flag,
+      'ai_persistent_smart_detect',
+      _('Persistent Smart Detect'),
+      _(
+        'Store auto-detected domains in /etc instead of /tmp to survive reboots.',
+      ),
+    );
+    o.default = '1';
+    o.rmempty = false;
+    o.depends('enable_watchdog', '1');
+  }
 
   // Adaptive Intervals
   o = section.taboption(
@@ -7445,231 +7463,236 @@ function createSettingsContent(section, capabilities) {
 
   // ─── End AI Watchdog Settings ──────────────────────────────────────────────
 
-  // Smart Detect
-  o = section.taboption(
-    'services',
-    form.Flag,
-    'smart_detect',
-    _('Enable Smart Detect'),
-    _(
-      'Auto-detects domains unreachable directly and adds them to the selected target proxy section below (or the first working section from the test list). Block, Bypass, Direct, DNS, and Core Desync sections are never used.',
-    ),
-  );
-  o.default = '0';
-  o.rmempty = false;
-
-  // Default is the upstream 1.4.4 detector; Plus is explicitly opt-in.
-  const smartDetectDescriptions = {
-    default: _(
-      'Default: uses Tachyon Core error logs and HTTPS HEAD probes. Adds the detected hostname after repeated Direct failures confirmed at least 120 seconds apart and a successful shared proxy probe.',
-    ),
-    plus: _(
-      'Plus: also watches stalled LAN HTTP/HTTPS connections and checks full GET responses. Two failed Direct GET probes and a successful shared proxy GET are required. Saves the main domain with its subdomains using the Public Suffix List. DNS resolution and local certificate errors defer detection.',
-    ),
-  };
-  o = section.taboption(
-    'services',
-    form.ListValue,
-    'smart_detect_mode',
-    _('Smart Detect mode'),
-    smartDetectDescriptions.default,
-  );
-  o.value('default', _('Default (upstream)'));
-  o.value('plus', _('Plus'));
-  o.default = 'default';
-  o.rmempty = false;
-  o.depends('smart_detect', '1');
-  o.cfgvalue = function (section_id) {
-    return uci.get(UCI_PACKAGE, section_id, 'smart_detect_mode') === 'plus'
-      ? 'plus'
-      : 'default';
-  };
-  const smartDetectRenderWidget = o.renderWidget;
-  o.renderWidget = function (section_id, option_index, cfgvalue) {
-    this.description =
-      smartDetectDescriptions[cfgvalue === 'plus' ? 'plus' : 'default'];
-    return smartDetectRenderWidget.call(
-      this,
-      section_id,
-      option_index,
-      cfgvalue,
+  if (hasSmartDetectFeature) {
+    // Smart Detect
+    o = section.taboption(
+      'services',
+      form.Flag,
+      'smart_detect',
+      _('Enable Smart Detect'),
+      _(
+        'Auto-detects domains unreachable directly and adds them to the selected target proxy section below (or the first working section from the test list). Block, Bypass, Direct, DNS, and Core Desync sections are never used.',
+      ),
     );
-  };
-  o.onchange = function (_ev, section_id, value) {
-    this.description =
-      smartDetectDescriptions[value === 'plus' ? 'plus' : 'default'];
-    const field = this.map.findElement('data-field', this.cbid(section_id));
-    const description = field && field.querySelector('.cbi-value-description');
-    if (description) description.textContent = this.description;
-  };
+    o.default = '0';
+    o.rmempty = false;
 
-  // Smart Detect target section (explicit single destination or Auto priority list)
-  const sdTargetOpt = section.taboption(
-    'services',
-    form.ListValue,
-    'smart_detect_section',
-    _('Target section for detected domains'),
-    _(
-      'Choose a specific proxy section where all detected domains will be added, or leave Auto to test the checked sections below top-to-bottom. Block, Bypass, Direct, DNS, and Core Desync sections are excluded.',
-    ),
-  );
-  sdTargetOpt.value('', _('Auto (first working from test list below)'));
-  getEligibleSmartDetectSections().forEach(function (sec) {
-    const secName = sec['.name'];
-    const secLabel =
-      sec.label && sec.label !== secName
-        ? `${sec.label} (${secName})`
-        : secName;
-    sdTargetOpt.value(secName, secLabel);
-  });
-  sdTargetOpt.default = '';
-  sdTargetOpt.rmempty = true;
-  sdTargetOpt.depends('smart_detect', '1');
-
-  // Smart Detect sections (domain test order)
-  const sdSectionsOpt = section.taboption(
-    'services',
-    form.Value,
-    '_smart_detect_sections',
-    _('Domain test sections'),
-    _(
-      'Select and order proxy sections tested top-to-bottom when Target section is set to Auto. Non-tunnel sections (Block, Bypass, Direct, DNS, Core Desync) are excluded automatically.',
-    ),
-  );
-  sdSectionsOpt.rawhtml = true;
-  sdSectionsOpt.depends({ smart_detect: '1', smart_detect_section: '' });
-  sdSectionsOpt.renderWidget = function (section_id, option_index, cfgvalue) {
-    return createSmartDetectSectionsWidget(section_id);
-  };
-  sdSectionsOpt.formvalue = function (section_id) {
-    const el = document.getElementById(
-      'smart-detect-sections-widget-' + section_id,
+    // Default is the upstream 1.4.4 detector; Plus is explicitly opt-in.
+    const smartDetectDescriptions = {
+      default: _(
+        'Default: uses Tachyon Core error logs and HTTPS HEAD probes. Adds the detected hostname after repeated Direct failures confirmed at least 120 seconds apart and a successful shared proxy probe.',
+      ),
+      plus: _(
+        'Plus: also watches stalled LAN HTTP/HTTPS connections and checks full GET responses. Two failed Direct GET probes and a successful shared proxy GET are required. Saves the main domain with its subdomains using the Public Suffix List. DNS resolution and local certificate errors defer detection.',
+      ),
+    };
+    o = section.taboption(
+      'services',
+      form.ListValue,
+      'smart_detect_mode',
+      _('Smart Detect mode'),
+      smartDetectDescriptions.default,
     );
-    return el ? el.value : [];
-  };
-  sdSectionsOpt.write = function (section_id, formvalue) {
-    if (Array.isArray(formvalue) && formvalue.length > 0) {
-      uci.set(UCI_PACKAGE, section_id, 'smart_detect_sections', formvalue);
-    } else {
+    o.value('default', _('Default (upstream)'));
+    o.value('plus', _('Plus'));
+    o.default = 'default';
+    o.rmempty = false;
+    o.depends('smart_detect', '1');
+    o.cfgvalue = function (section_id) {
+      return uci.get(UCI_PACKAGE, section_id, 'smart_detect_mode') === 'plus'
+        ? 'plus'
+        : 'default';
+    };
+    const smartDetectRenderWidget = o.renderWidget;
+    o.renderWidget = function (section_id, option_index, cfgvalue) {
+      this.description =
+        smartDetectDescriptions[cfgvalue === 'plus' ? 'plus' : 'default'];
+      return smartDetectRenderWidget.call(
+        this,
+        section_id,
+        option_index,
+        cfgvalue,
+      );
+    };
+    o.onchange = function (_ev, section_id, value) {
+      this.description =
+        smartDetectDescriptions[value === 'plus' ? 'plus' : 'default'];
+      const field = this.map.findElement('data-field', this.cbid(section_id));
+      const description =
+        field && field.querySelector('.cbi-value-description');
+      if (description) description.textContent = this.description;
+    };
+
+    // Smart Detect target section (explicit single destination or Auto priority list)
+    const sdTargetOpt = section.taboption(
+      'services',
+      form.ListValue,
+      'smart_detect_section',
+      _('Target section for detected domains'),
+      _(
+        'Choose a specific proxy section where all detected domains will be added, or leave Auto to test the checked sections below top-to-bottom. Block, Bypass, Direct, DNS, and Core Desync sections are excluded.',
+      ),
+    );
+    sdTargetOpt.value('', _('Auto (first working from test list below)'));
+    getEligibleSmartDetectSections().forEach(function (sec) {
+      const secName = sec['.name'];
+      const secLabel =
+        sec.label && sec.label !== secName
+          ? `${sec.label} (${secName})`
+          : secName;
+      sdTargetOpt.value(secName, secLabel);
+    });
+    sdTargetOpt.default = '';
+    sdTargetOpt.rmempty = true;
+    sdTargetOpt.depends('smart_detect', '1');
+
+    // Smart Detect sections (domain test order)
+    const sdSectionsOpt = section.taboption(
+      'services',
+      form.Value,
+      '_smart_detect_sections',
+      _('Domain test sections'),
+      _(
+        'Select and order proxy sections tested top-to-bottom when Target section is set to Auto. Non-tunnel sections (Block, Bypass, Direct, DNS, Core Desync) are excluded automatically.',
+      ),
+    );
+    sdSectionsOpt.rawhtml = true;
+    sdSectionsOpt.depends({ smart_detect: '1', smart_detect_section: '' });
+    sdSectionsOpt.renderWidget = function (section_id, option_index, cfgvalue) {
+      return createSmartDetectSectionsWidget(section_id);
+    };
+    sdSectionsOpt.formvalue = function (section_id) {
+      const el = document.getElementById(
+        'smart-detect-sections-widget-' + section_id,
+      );
+      return el ? el.value : [];
+    };
+    sdSectionsOpt.write = function (section_id, formvalue) {
+      if (Array.isArray(formvalue) && formvalue.length > 0) {
+        uci.set(UCI_PACKAGE, section_id, 'smart_detect_sections', formvalue);
+      } else {
+        uci.unset(UCI_PACKAGE, section_id, 'smart_detect_sections');
+      }
+    };
+    sdSectionsOpt.remove = function (section_id) {
       uci.unset(UCI_PACKAGE, section_id, 'smart_detect_sections');
+    };
+
+    const sdExpandOpt = section.taboption(
+      'services',
+      form.Flag,
+      'smart_detect_expand_to_root',
+      _('Expand detected subdomains to root domain'),
+      _(
+        'When enabled, detecting a blocked subdomain (e.g. sub.example.com) adds the entire base domain (example.com), unless this would include an excluded subdomain. When disabled, only the specific subdomain is routed through the proxy.',
+      ),
+    );
+    sdExpandOpt.default = '1';
+    sdExpandOpt.rmempty = false;
+    sdExpandOpt.depends('smart_detect', '1');
+
+    const sdExcludeOpt = section.taboption(
+      'services',
+      form.DynamicList,
+      'smart_detect_exclude',
+      _('Excluded domains from Smart Detect'),
+      _(
+        'Domains and subdomains that should never be automatically proxied by Smart Detect (e.g. yandex.net, mail.ru, vk.com).',
+      ),
+    );
+    sdExcludeOpt.placeholder = 'example.com';
+    sdExcludeOpt.depends('smart_detect', '1');
+
+    const sdExcludeListsOpt = section.taboption(
+      'services',
+      form.DynamicList,
+      'smart_detect_exclude_lists',
+      _('Preset exclusions for Smart Detect'),
+      _tr(
+        'Выбранные пресеты исключают свои домены и поддомены из автоматического добавления Smart Detect. Для исключения российских сайтов из автодетекта выбирайте списки Direct-маршрутизации для РФ — «Белый список РФ (Direct)» (ru_whitelist) и «Только из РФ (Direct)» (ru_only_inside), чтобы они не попадали в прокси-маршрут при временных сбоях. Список «Россия (внутри)» (russia_inside) содержит ресурсы с ограничениями доступа и не предназначен для исключения российских сайтов. Ручные правила и ранее добавленные домены сохраняются.',
+        'Selected presets exclude their domains and subdomains from automatic Smart Detect additions. To exclude Russian websites from auto-detection, choose Russian Direct-routing lists — "RU Whitelist (Direct)" (ru_whitelist) and "Only from RU (Direct)" (ru_only_inside) — so they are not routed through a proxy during temporary outages. The "Russia (inside)" (russia_inside) list contains resources with access restrictions and is not intended for excluding Russian websites. Manual routing rules and previously added domains are kept.',
+      ),
+    );
+    sdExcludeListsOpt.placeholder = _('Service list');
+    sdExcludeListsOpt.depends('smart_detect', '1');
+    const sdIpOnlyPresets = new Set([
+      'cloudflare',
+      'cloudfront',
+      'hetzner',
+      'ovh',
+      'digitalocean',
+    ]);
+    const sdPresetChoices = Object.entries(main.DOMAIN_LIST_OPTIONS).filter(
+      ([name]) => !sdIpOnlyPresets.has(name),
+    );
+    const sdRecommendedLabel = _tr('Рекомендуется', 'Recommended');
+    const sdRecommendedPresets = new Set(['ru_whitelist', 'ru_only_inside']);
+    sdPresetChoices.forEach(([name, label]) => {
+      const displayLabel = sdRecommendedPresets.has(name)
+        ? `${label} (${sdRecommendedLabel})`
+        : label;
+      sdExcludeListsOpt.value(name, displayLabel);
+    });
+    sdExcludeListsOpt.validate = function (_section_id, value) {
+      const names = Array.isArray(value) ? value : value ? [value] : [];
+      return names.every((name) =>
+        sdPresetChoices.some(([key]) => key === name),
+      )
+        ? true
+        : _('Select a predefined domain list');
+    };
+    if (
+      typeof main !== 'undefined' &&
+      main &&
+      typeof main.attachSearchableMultiSelectToOption === 'function'
+    ) {
+      main.attachSearchableMultiSelectToOption(sdExcludeListsOpt);
     }
-  };
-  sdSectionsOpt.remove = function (section_id) {
-    uci.unset(UCI_PACKAGE, section_id, 'smart_detect_sections');
-  };
 
-  const sdExpandOpt = section.taboption(
-    'services',
-    form.Flag,
-    'smart_detect_expand_to_root',
-    _('Expand detected subdomains to root domain'),
-    _(
-      'When enabled, detecting a blocked subdomain (e.g. sub.example.com) adds the entire base domain (example.com), unless this would include an excluded subdomain. When disabled, only the specific subdomain is routed through the proxy.',
-    ),
-  );
-  sdExpandOpt.default = '1';
-  sdExpandOpt.rmempty = false;
-  sdExpandOpt.depends('smart_detect', '1');
-
-  const sdExcludeOpt = section.taboption(
-    'services',
-    form.DynamicList,
-    'smart_detect_exclude',
-    _('Excluded domains from Smart Detect'),
-    _(
-      'Domains and subdomains that should never be automatically proxied by Smart Detect (e.g. yandex.net, mail.ru, vk.com).',
-    ),
-  );
-  sdExcludeOpt.placeholder = 'example.com';
-  sdExcludeOpt.depends('smart_detect', '1');
-
-  const sdExcludeListsOpt = section.taboption(
-    'services',
-    form.DynamicList,
-    'smart_detect_exclude_lists',
-    _('Preset exclusions for Smart Detect'),
-    _tr(
-      'Выбранные пресеты исключают свои домены и поддомены из автоматического добавления Smart Detect. Для исключения российских сайтов из автодетекта выбирайте списки Direct-маршрутизации для РФ — «Белый список РФ (Direct)» (ru_whitelist) и «Только из РФ (Direct)» (ru_only_inside), чтобы они не попадали в прокси-маршрут при временных сбоях. Список «Россия (внутри)» (russia_inside) содержит ресурсы с ограничениями доступа и не предназначен для исключения российских сайтов. Ручные правила и ранее добавленные домены сохраняются.',
-      'Selected presets exclude their domains and subdomains from automatic Smart Detect additions. To exclude Russian websites from auto-detection, choose Russian Direct-routing lists — "RU Whitelist (Direct)" (ru_whitelist) and "Only from RU (Direct)" (ru_only_inside) — so they are not routed through a proxy during temporary outages. The "Russia (inside)" (russia_inside) list contains resources with access restrictions and is not intended for excluding Russian websites. Manual routing rules and previously added domains are kept.',
-    ),
-  );
-  sdExcludeListsOpt.placeholder = _('Service list');
-  sdExcludeListsOpt.depends('smart_detect', '1');
-  const sdIpOnlyPresets = new Set([
-    'cloudflare',
-    'cloudfront',
-    'hetzner',
-    'ovh',
-    'digitalocean',
-  ]);
-  const sdPresetChoices = Object.entries(main.DOMAIN_LIST_OPTIONS).filter(
-    ([name]) => !sdIpOnlyPresets.has(name),
-  );
-  const sdRecommendedLabel = _tr('Рекомендуется', 'Recommended');
-  const sdRecommendedPresets = new Set(['ru_whitelist', 'ru_only_inside']);
-  sdPresetChoices.forEach(([name, label]) => {
-    const displayLabel = sdRecommendedPresets.has(name)
-      ? `${label} (${sdRecommendedLabel})`
-      : label;
-    sdExcludeListsOpt.value(name, displayLabel);
-  });
-  sdExcludeListsOpt.validate = function (_section_id, value) {
-    const names = Array.isArray(value) ? value : value ? [value] : [];
-    return names.every((name) => sdPresetChoices.some(([key]) => key === name))
-      ? true
-      : _('Select a predefined domain list');
-  };
-  if (
-    typeof main !== 'undefined' &&
-    main &&
-    typeof main.attachSearchableMultiSelectToOption === 'function'
-  ) {
-    main.attachSearchableMultiSelectToOption(sdExcludeListsOpt);
-  }
-
-  const sdDomainsOpt = section.taboption(
-    'services',
-    form.DummyValue,
-    '_smart_detect_domains',
-    _('Auto-detected domains'),
-    _(
-      'List of domains automatically detected and the section they were added to. To edit or remove them, open the routing rules of the respective section.',
-    ),
-  );
-  sdDomainsOpt.depends('smart_detect', '1');
-  sdDomainsOpt.rawhtml = true;
-  sdDomainsOpt.cfgvalue = function (section_id) {
-    const allDomains = [];
-    const allSections = uci.sections(UCI_PACKAGE, 'section') || [];
-    allSections.forEach(function (s) {
-      const ud = L.toArray(s.user_domains || []);
-      ud.forEach(function (d) {
-        allDomains.push({ domain: d, section: s['.name'] });
+    const sdDomainsOpt = section.taboption(
+      'services',
+      form.DummyValue,
+      '_smart_detect_domains',
+      _('Auto-detected domains'),
+      _(
+        'List of domains automatically detected and the section they were added to. To edit or remove them, open the routing rules of the respective section.',
+      ),
+    );
+    sdDomainsOpt.depends('smart_detect', '1');
+    sdDomainsOpt.rawhtml = true;
+    sdDomainsOpt.cfgvalue = function (section_id) {
+      const allDomains = [];
+      const allSections = uci.sections(UCI_PACKAGE, 'section') || [];
+      allSections.forEach(function (s) {
+        const ud = L.toArray(s.user_domains || []);
+        ud.forEach(function (d) {
+          allDomains.push({ domain: d, section: s['.name'] });
+        });
       });
-    });
 
-    if (allDomains.length === 0) {
-      return '<em>' + _('No domains detected yet') + '</em>';
-    }
+      if (allDomains.length === 0) {
+        return '<em>' + _('No domains detected yet') + '</em>';
+      }
 
-    function esc(s) {
-      return String(s || '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-    }
-    let html = '<ul style="margin:0;padding-left:1.5rem;">';
-    allDomains.forEach(function (item) {
-      html +=
-        '<li><code>' +
-        esc(item.domain) +
-        '</code> &rarr; <b>' +
-        esc(item.section) +
-        '</b></li>';
-    });
-    html += '</ul>';
-    return html;
-  };
+      function esc(s) {
+        return String(s || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      }
+      let html = '<ul style="margin:0;padding-left:1.5rem;">';
+      allDomains.forEach(function (item) {
+        html +=
+          '<li><code>' +
+          esc(item.domain) +
+          '</code> &rarr; <b>' +
+          esc(item.section) +
+          '</b></li>';
+      });
+      html += '</ul>';
+      return html;
+    };
+  }
 
   preserveHiddenTabOptions(section);
 }

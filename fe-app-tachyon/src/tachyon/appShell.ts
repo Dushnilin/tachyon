@@ -2,6 +2,7 @@
 import { svgEl } from '../helpers';
 import { writeLocalStorageIfChanged } from '../helpers/storage';
 import { isTabVisibleInUci } from './helpers/tabVisibility';
+import { isTabAllowedInEdition } from './helpers/edition';
 import {
   showToast,
   installLuciNotificationInterceptor,
@@ -787,6 +788,7 @@ function isLuciTabVisibleInUci(
   tabId: string,
   customCheck?: (id: string) => boolean,
 ): boolean {
+  if (!isTabAllowedInEdition(tabId)) return false;
   if (tabId === 'settings' || tabId === 'settings:navigation') return true;
   if (typeof customCheck === 'function') {
     try {
