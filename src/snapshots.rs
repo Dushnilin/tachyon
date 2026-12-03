@@ -1591,10 +1591,17 @@ fn apply_profile_to_state_data(
         incoming.store_data.conditions.clone(),
         |c| &c.id,
     );
+    #[cfg(feature = "server-inbounds")]
     merge_vec_by_id(
         &mut next_store.servers,
         incoming.store_data.servers.clone(),
         |s| &s.id,
+    );
+    #[cfg(not(feature = "server-inbounds"))]
+    merge_vec_by_id(
+        &mut next_store.servers,
+        incoming.store_data.servers.clone(),
+        |s| s.get("id").and_then(Value::as_str).unwrap_or(""),
     );
 
     let mut next_sections = current_sections.clone();
@@ -2234,8 +2241,9 @@ pub async fn build_client_transfer_ticket(state: &AppState) -> Value {
     }
 
     let (lan_ip, _) = crate::sys_info::detect_router_ips();
-    let router_name = if !d.telegram.router_name.trim().is_empty() {
-        d.telegram.router_name.trim().to_string()
+    let tg_router_name = d.preserved_telegram_router_name();
+    let router_name = if !tg_router_name.is_empty() {
+        tg_router_name
     } else if !d.settings.server_subscription_title.trim().is_empty() {
         d.settings.server_subscription_title.trim().to_string()
     } else {

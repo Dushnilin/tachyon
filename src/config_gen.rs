@@ -11,10 +11,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use serde_json::{Map, Value, json};
 
+#[cfg(feature = "server-inbounds")]
+use crate::store::{InboundClient, InboundServer};
+#[cfg(any(feature = "parental", feature = "server-inbounds"))]
+use crate::store::unix_now_secs;
 use crate::store::{
-    BalancerConfig, GlobalSettings, InboundClient, InboundServer, OutboundGroup, OutboundSource,
-    ParsedProxyNode, RouterStoreData, RoutingSection, TrafficCondition, parse_csqtt_hashes_tokens,
-    unix_now_secs, url_encode_component,
+    BalancerConfig, GlobalSettings, OutboundGroup, OutboundSource, ParsedProxyNode,
+    RouterStoreData, RoutingSection, TrafficCondition, parse_csqtt_hashes_tokens,
+    url_encode_component,
 };
 
 const DIRECT_DOWNLOAD_HTTP_CLIENT_TAG: &str = "tachyon-download-direct";
@@ -7933,6 +7937,7 @@ impl<'a> TailscaleEndpointParams<'a> {
         }
     }
 
+    #[cfg(feature = "server-inbounds")]
     fn from_server(srv: &'a InboundServer) -> Self {
         Self {
             auth_key: &srv.tailscale_auth_key,
@@ -13275,6 +13280,7 @@ fn detect_lan_interface_cidrs(lan_iface: &str, ipv6_active: bool) -> Vec<String>
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 fn server_effective_inbound_tag(srv: &InboundServer) -> String {
     if srv.protocol == "shadowtls" {
         format!("srv-{}-inner", srv.id)
@@ -15128,7 +15134,7 @@ fn compile_core_config_inner(
     compile_core_config_with_rt_dir(store, wan6_available, None, section_tags_out, None)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(all(test, feature = "adguard-hosts"))]
 pub(crate) fn compile_core_config_with_adguard_dir(
     store: &RouterStoreData,
     wan6_available: bool,
@@ -15137,7 +15143,7 @@ pub(crate) fn compile_core_config_with_adguard_dir(
     compile_core_config_with_rt_dir(store, wan6_available, None, None, Some(rt_dir))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(all(test, feature = "server-inbounds"))]
 fn compile_core_config_with_lan_env(
     store: &RouterStoreData,
     wan6_available: bool,
@@ -15691,6 +15697,7 @@ fn compile_core_config_with_rt_dir(
     }
 
     // Parental control (7 categories, SafeSearch, pause/quota, DoH block) & Schedule rules
+    #[cfg(feature = "parental")]
     #[cfg(feature = "parental")]
     let safe_search_ips: Vec<String> = {
         let now_unix = unix_now_secs();
@@ -20640,6 +20647,7 @@ fn collect_custom_dns_section_rules(
     }
 }
 
+#[cfg(feature = "parental")]
 fn parental_category_domains(cat: &str) -> &'static [&'static str] {
     match cat.trim().to_ascii_lowercase().as_str() {
         "social" => &[
@@ -24678,6 +24686,7 @@ fn build_condition_rules(
     out_rules
 }
 
+#[cfg(feature = "server-inbounds")]
 fn active_inbound_clients(srv: &InboundServer) -> Vec<&InboundClient> {
     let now_secs = unix_now_secs();
     let now_ms = now_secs.saturating_mul(1000);
@@ -24702,6 +24711,7 @@ fn active_inbound_clients(srv: &InboundServer) -> Vec<&InboundClient> {
         .collect()
 }
 
+#[cfg(feature = "server-inbounds")]
 fn build_inbound_transport(srv: &InboundServer) -> Option<Value> {
     let net = srv.transport.trim();
     if net.is_empty() || net == "tcp" {
@@ -24730,6 +24740,7 @@ fn build_inbound_transport(srv: &InboundServer) -> Option<Value> {
     Some(Value::Object(t))
 }
 
+#[cfg(feature = "server-inbounds")]
 fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
     let tag = format!("srv-{}", srv.id);
     match srv.protocol.as_str() {
@@ -24875,6 +24886,7 @@ pub fn server_safe_cert_name(raw: &str) -> String {
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 fn server_protocol_requires_cert_tls(protocol: &str) -> bool {
     matches!(
         protocol,
@@ -24890,10 +24902,12 @@ fn server_protocol_requires_cert_tls(protocol: &str) -> bool {
     )
 }
 
+#[cfg(feature = "server-inbounds")]
 fn server_protocol_supports_reality(protocol: &str) -> bool {
     matches!(protocol, "vless" | "trojan")
 }
 
+#[cfg(feature = "server-inbounds")]
 pub fn server_requires_tls(srv: &InboundServer) -> bool {
     if matches!(
         srv.protocol.as_str(),
@@ -24910,6 +24924,7 @@ pub fn server_requires_tls(srv: &InboundServer) -> bool {
     srv.security == "tls" || srv.protocol == "trojan"
 }
 
+#[cfg(feature = "server-inbounds")]
 pub fn server_tls_cert_key_paths(srv: &InboundServer) -> (String, String) {
     let safe_id = server_safe_cert_name(&srv.id);
     let cert_base = if crate::platform::is_entware() {
@@ -24939,6 +24954,7 @@ pub fn server_tls_cert_key_paths(srv: &InboundServer) -> (String, String) {
     (cert_path, key_path)
 }
 
+#[cfg(feature = "server-inbounds")]
 fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
     if srv.protocol == "json_inbound" && !srv.inbound_json.trim().is_empty() {
         return serde_json::from_str::<Value>(&srv.inbound_json)
@@ -25518,6 +25534,7 @@ mod bug002_config_gen_tests {
 }
 
 /// Build a shareable client URI for a router-hosted `InboundServer`.
+#[cfg(feature = "server-inbounds")]
 pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) -> String {
     let raw_host = host_override
         .filter(|h| !h.trim().is_empty())
@@ -25970,6 +25987,7 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
 }
 
 /// Build an AmneziaWG / WireGuard `.conf` file for a router-hosted `InboundServer`.
+#[cfg(feature = "server-inbounds")]
 pub fn build_server_wg_conf(srv: &InboundServer, host_override: Option<&str>) -> String {
     let raw_host = host_override
         .filter(|h| !h.trim().is_empty())
@@ -26092,6 +26110,7 @@ pub fn build_server_wg_conf(srv: &InboundServer, host_override: Option<&str>) ->
 
 /// Build the router's universal subscription payload (`/sub/:token`) across all enabled `InboundServer`s.
 /// Supports formats/apps: `raw`/`plain`, `base64`, `happ`, `v2rayng`, `streisand`, `hiddify`, `clash`, `tachyon`, `json`, `amnezia`, `wireguard`.
+#[cfg(feature = "server-inbounds")]
 pub fn build_router_subscription_payload(
     store: &RouterStoreData,
     host_override: Option<&str>,
@@ -26183,6 +26202,7 @@ pub fn build_router_subscription_payload(
     }
 }
 
+#[cfg(feature = "parental")]
 fn format_schedule_time_window(days: &[String], start: &str, end: &str) -> String {
     let range = format!("{start}-{end}");
     if days.is_empty() {
@@ -26575,6 +26595,7 @@ mod tests {
         assert!(serialized.contains("roblox.com"));
     }
 
+    #[cfg(feature = "server-inbounds")]
     #[test]
     fn test_inbound_client_quota_filter_and_share_uris() {
         let srv = InboundServer {
@@ -26719,6 +26740,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "server-inbounds")]
     #[test]
     fn test_mtproto_inbound_matches_tachyon_core_schema() {
         let srv = InboundServer {
@@ -26825,6 +26847,7 @@ mod tests {
         assert_eq!(parsed[5].outbound_json["raw_port"], 47000);
     }
 
+    #[cfg(feature = "server-inbounds")]
     #[test]
     fn test_wdtt_inbound_and_share_uri_formats() {
         let mut srv = InboundServer {
@@ -27230,6 +27253,7 @@ config timeserver 'ntp'
     fn test_service_mixed_inbound_generated_in_tproxy_mode() {
         let mut store = RouterStoreData::default();
         store.settings.proxy_mode = "tproxy".to_string();
+        #[cfg(feature = "tg-bot")]
         store.telegram.bot_proxy_section.clear();
 
         let cfg = compile_core_config(&store).expect("compile tproxy config");
@@ -27387,7 +27411,10 @@ config timeserver 'ntp'
             mixed_proxy_port: 4536,
             ..Default::default()
         });
-        store.telegram.bot_proxy_section = "sec_vpn".to_string();
+        #[cfg(feature = "tg-bot")]
+        {
+            store.telegram.bot_proxy_section = "sec_vpn".to_string();
+        }
         store.settings.warp_proxy_section = "sec_vpn".to_string();
 
         let cfg = compile_core_config(&store).expect("compile config with warp_proxy_section");
@@ -27497,26 +27524,29 @@ config timeserver 'ntp'
             user_domains: vec!["youtube.com".to_string()],
             ..Default::default()
         });
-        store.schedules.push(crate::store::ScheduleRule {
-            id: "Nahui".to_string(),
-            enabled: true,
-            label: "Nahui".to_string(),
-            start_time: String::new(),
-            end_time: String::new(),
-            blocked_categories: vec!["social".to_string()],
-            action: "block".to_string(),
-            ..Default::default()
-        });
-        store.schedules.push(crate::store::ScheduleRule {
-            id: "OfflineMac".to_string(),
-            enabled: true,
-            label: "Offline".to_string(),
-            start_time: "08:00".to_string(),
-            end_time: "22:00".to_string(),
-            device_ips: vec!["ff:ee:dd:cc:bb:01".to_string()],
-            action: "block".to_string(),
-            ..Default::default()
-        });
+        #[cfg(feature = "parental")]
+        {
+            store.schedules.push(crate::store::ScheduleRule {
+                id: "Nahui".to_string(),
+                enabled: true,
+                label: "Nahui".to_string(),
+                start_time: String::new(),
+                end_time: String::new(),
+                blocked_categories: vec!["social".to_string()],
+                action: "block".to_string(),
+                ..Default::default()
+            });
+            store.schedules.push(crate::store::ScheduleRule {
+                id: "OfflineMac".to_string(),
+                enabled: true,
+                label: "Offline".to_string(),
+                start_time: "08:00".to_string(),
+                end_time: "22:00".to_string(),
+                device_ips: vec!["ff:ee:dd:cc:bb:01".to_string()],
+                action: "block".to_string(),
+                ..Default::default()
+            });
+        }
 
         let cfg = compile_core_config(&store).expect("compile Zapret2 + schedules");
         let rules = cfg["route"]["rules"].as_array().unwrap();
@@ -27801,6 +27831,7 @@ config timeserver 'ntp'
             tailscale_accept_default_resolvers: true,
             ..Default::default()
         });
+        #[cfg(feature = "server-inbounds")]
         store.servers.push(crate::store::InboundServer {
             id: "srv_nat".to_string(),
             enabled: true,
@@ -27934,22 +27965,25 @@ config timeserver 'ntp'
         assert!(parse_proxy_uri("mierus://u:p@203.0.113.10?port=20200-20100", 9).is_none());
         assert!(parse_proxy_uri("mierus://u:p@203.0.113.10?port=70000", 10).is_none());
 
-        let srv = crate::store::InboundServer {
-            id: "srv_m".to_string(),
-            enabled: true,
-            label: "Node1".to_string(),
-            protocol: "mieru".to_string(),
-            listen_port: 20500,
-            server_username: "u".to_string(),
-            password: "p".to_string(),
-            mieru_transport: "UDP".to_string(),
-            ..Default::default()
-        };
-        let srv_uri = build_server_share_uri(&srv, Some("203.0.113.50"));
-        assert!(srv_uri.starts_with("mierus://u:p@203.0.113.50?"));
-        assert!(!srv_uri.contains("203.0.113.50:20500"));
-        assert!(srv_uri.contains("port=20500"));
-        assert!(srv_uri.contains("protocol=UDP"));
+        #[cfg(feature = "server-inbounds")]
+        {
+            let srv = crate::store::InboundServer {
+                id: "srv_m".to_string(),
+                enabled: true,
+                label: "Node1".to_string(),
+                protocol: "mieru".to_string(),
+                listen_port: 20500,
+                server_username: "u".to_string(),
+                password: "p".to_string(),
+                mieru_transport: "UDP".to_string(),
+                ..Default::default()
+            };
+            let srv_uri = build_server_share_uri(&srv, Some("203.0.113.50"));
+            assert!(srv_uri.starts_with("mierus://u:p@203.0.113.50?"));
+            assert!(!srv_uri.contains("203.0.113.50:20500"));
+            assert!(srv_uri.contains("port=20500"));
+            assert!(srv_uri.contains("protocol=UDP"));
+        }
 
         let mut store = RouterStoreData::default();
         store.outbound_sources.push(crate::store::OutboundSource {
@@ -28062,109 +28096,112 @@ config timeserver 'ntp'
         assert_eq!(extract_host_only("2001:db8::1"), "2001:db8::1");
         assert_eq!(extract_host_only("vpn.example.com:8443"), "vpn.example.com");
 
-        for proto in [
-            "vless",
-            "trojan",
-            "hysteria2",
-            "tuic",
-            "shadowsocks",
-            "tewfai",
-        ] {
-            let srv = crate::store::InboundServer {
-                id: format!("srv_{proto}"),
-                enabled: true,
-                label: "V6Node".to_string(),
-                protocol: proto.to_string(),
-                listen_port: 8443,
-                server_uuid: "11111111-1111-1111-1111-111111111111".to_string(),
-                password: "secret".to_string(),
-                method: "2022-blake3-aes-128-gcm".to_string(),
-                ..Default::default()
-            };
-            for raw_host in ["[2001:db8::1]:443", "[2001:db8::1]", "2001:db8::1"] {
-                let uri = build_server_share_uri(&srv, Some(raw_host));
-                assert!(
-                    uri.contains("@[2001:db8::1]:8443"),
-                    "{proto} with {raw_host} produced invalid URI: {uri}"
-                );
-                assert!(!uri.contains("[["));
-                assert!(!uri.contains("sni=["));
-                if proto != "shadowsocks" {
+        #[cfg(feature = "server-inbounds")]
+        {
+            for proto in [
+                "vless",
+                "trojan",
+                "hysteria2",
+                "tuic",
+                "shadowsocks",
+                "tewfai",
+            ] {
+                let srv = crate::store::InboundServer {
+                    id: format!("srv_{proto}"),
+                    enabled: true,
+                    label: "V6Node".to_string(),
+                    protocol: proto.to_string(),
+                    listen_port: 8443,
+                    server_uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                    password: "secret".to_string(),
+                    method: "2022-blake3-aes-128-gcm".to_string(),
+                    ..Default::default()
+                };
+                for raw_host in ["[2001:db8::1]:443", "[2001:db8::1]", "2001:db8::1"] {
+                    let uri = build_server_share_uri(&srv, Some(raw_host));
                     assert!(
-                        uri.contains("sni=2001:db8::1"),
-                        "{proto} fallback sni must be unbracketed: {uri}"
+                        uri.contains("@[2001:db8::1]:8443"),
+                        "{proto} with {raw_host} produced invalid URI: {uri}"
                     );
+                    assert!(!uri.contains("[["));
+                    assert!(!uri.contains("sni=["));
+                    if proto != "shadowsocks" {
+                        assert!(
+                            uri.contains("sni=2001:db8::1"),
+                            "{proto} fallback sni must be unbracketed: {uri}"
+                        );
+                    }
                 }
             }
+
+            // ShadowTLS with empty handshake server falls back to unbracketed SNI
+            let stls_srv = crate::store::InboundServer {
+                id: "srv_stls".to_string(),
+                enabled: true,
+                label: "V6STLS".to_string(),
+                protocol: "shadowtls".to_string(),
+                listen_port: 443,
+                password: "secret".to_string(),
+                ..Default::default()
+            };
+            let stls_uri = build_server_share_uri(&stls_srv, Some("[2001:db8::1]:443"));
+            assert!(stls_uri.contains("@[2001:db8::1]:443"), "stls={stls_uri}");
+            assert!(stls_uri.contains("sni=2001:db8::1"), "stls={stls_uri}");
+            assert!(!stls_uri.contains("sni=["), "stls={stls_uri}");
+
+            // VMess stores unbracketed host inside base64 JSON "add" field
+            let vmess_srv = crate::store::InboundServer {
+                id: "srv_vmess".to_string(),
+                enabled: true,
+                label: "V6VMess".to_string(),
+                protocol: "vmess".to_string(),
+                listen_port: 443,
+                server_uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                ..Default::default()
+            };
+            let vmess_uri = build_server_share_uri(&vmess_srv, Some("[2001:db8::2]:8443"));
+            let b64 = vmess_uri.strip_prefix("vmess://").expect("vmess scheme");
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .expect("valid vmess base64");
+            let vmess_json: Value = serde_json::from_slice(&decoded).expect("vmess json");
+            assert_eq!(vmess_json["add"], "2001:db8::2");
+            assert_eq!(vmess_json["sni"], "2001:db8::2");
+            assert_eq!(vmess_json["host"], "2001:db8::2");
+            assert_eq!(vmess_json["port"], "443");
+
+            // MTProto keeps bare IPv6 in tg://proxy?server=...
+            let mt_srv = crate::store::InboundServer {
+                id: "srv_mt".to_string(),
+                enabled: true,
+                label: "V6MT".to_string(),
+                protocol: "mtproto".to_string(),
+                listen_port: 443,
+                mtproto_secret: "dd000102030405060708090a0b0c0d0e0f".to_string(),
+                ..Default::default()
+            };
+            let mt_uri = build_server_share_uri(&mt_srv, Some("[2001:db8::3]:443"));
+            assert!(
+                mt_uri.contains("server=2001:db8::3&port=443"),
+                "mt={mt_uri}"
+            );
+
+            // WireGuard / AWG client config puts [ipv6]:port in Endpoint
+            let wg_srv = crate::store::InboundServer {
+                id: "srv_wg".to_string(),
+                enabled: true,
+                label: "V6WG".to_string(),
+                protocol: "wireguard".to_string(),
+                listen_port: 51820,
+                awg_server_public_key: "PUBKEY".to_string(),
+                ..Default::default()
+            };
+            let wg_conf = build_server_wg_conf(&wg_srv, Some("[2001:db8::4]:443"));
+            assert!(
+                wg_conf.contains("Endpoint = [2001:db8::4]:51820"),
+                "wg_conf={wg_conf}"
+            );
         }
-
-        // ShadowTLS with empty handshake server falls back to unbracketed SNI
-        let stls_srv = crate::store::InboundServer {
-            id: "srv_stls".to_string(),
-            enabled: true,
-            label: "V6STLS".to_string(),
-            protocol: "shadowtls".to_string(),
-            listen_port: 443,
-            password: "secret".to_string(),
-            ..Default::default()
-        };
-        let stls_uri = build_server_share_uri(&stls_srv, Some("[2001:db8::1]:443"));
-        assert!(stls_uri.contains("@[2001:db8::1]:443"), "stls={stls_uri}");
-        assert!(stls_uri.contains("sni=2001:db8::1"), "stls={stls_uri}");
-        assert!(!stls_uri.contains("sni=["), "stls={stls_uri}");
-
-        // VMess stores unbracketed host inside base64 JSON "add" field
-        let vmess_srv = crate::store::InboundServer {
-            id: "srv_vmess".to_string(),
-            enabled: true,
-            label: "V6VMess".to_string(),
-            protocol: "vmess".to_string(),
-            listen_port: 443,
-            server_uuid: "11111111-1111-1111-1111-111111111111".to_string(),
-            ..Default::default()
-        };
-        let vmess_uri = build_server_share_uri(&vmess_srv, Some("[2001:db8::2]:8443"));
-        let b64 = vmess_uri.strip_prefix("vmess://").expect("vmess scheme");
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .expect("valid vmess base64");
-        let vmess_json: Value = serde_json::from_slice(&decoded).expect("vmess json");
-        assert_eq!(vmess_json["add"], "2001:db8::2");
-        assert_eq!(vmess_json["sni"], "2001:db8::2");
-        assert_eq!(vmess_json["host"], "2001:db8::2");
-        assert_eq!(vmess_json["port"], "443");
-
-        // MTProto keeps bare IPv6 in tg://proxy?server=...
-        let mt_srv = crate::store::InboundServer {
-            id: "srv_mt".to_string(),
-            enabled: true,
-            label: "V6MT".to_string(),
-            protocol: "mtproto".to_string(),
-            listen_port: 443,
-            mtproto_secret: "dd000102030405060708090a0b0c0d0e0f".to_string(),
-            ..Default::default()
-        };
-        let mt_uri = build_server_share_uri(&mt_srv, Some("[2001:db8::3]:443"));
-        assert!(
-            mt_uri.contains("server=2001:db8::3&port=443"),
-            "mt={mt_uri}"
-        );
-
-        // WireGuard / AWG client config puts [ipv6]:port in Endpoint
-        let wg_srv = crate::store::InboundServer {
-            id: "srv_wg".to_string(),
-            enabled: true,
-            label: "V6WG".to_string(),
-            protocol: "wireguard".to_string(),
-            listen_port: 51820,
-            awg_server_public_key: "PUBKEY".to_string(),
-            ..Default::default()
-        };
-        let wg_conf = build_server_wg_conf(&wg_srv, Some("[2001:db8::4]:443"));
-        assert!(
-            wg_conf.contains("Endpoint = [2001:db8::4]:51820"),
-            "wg_conf={wg_conf}"
-        );
     }
 
     #[test]
@@ -29086,26 +29123,29 @@ config timeserver 'ntp'
             outbound_source_refs: vec!["src_wg2".to_string()],
             ..Default::default()
         });
-        store.servers.push(InboundServer {
-            id: "vless_srv".to_string(),
-            enabled: true,
-            label: "Home".to_string(),
-            protocol: "vless".to_string(),
-            listen_port: 8443,
-            server_uuid: "11111111-2222-3333-4444-555555555555".to_string(),
-            routing_mode: "direct".to_string(),
-            ..Default::default()
-        });
-        store.servers.push(InboundServer {
-            id: "st_srv".to_string(),
-            enabled: true,
-            label: "Shadow".to_string(),
-            protocol: "shadowtls".to_string(),
-            listen_port: 9443,
-            password: "pw".to_string(),
-            routing_mode: "rules".to_string(),
-            ..Default::default()
-        });
+        #[cfg(feature = "server-inbounds")]
+        {
+            store.servers.push(InboundServer {
+                id: "vless_srv".to_string(),
+                enabled: true,
+                label: "Home".to_string(),
+                protocol: "vless".to_string(),
+                listen_port: 8443,
+                server_uuid: "11111111-2222-3333-4444-555555555555".to_string(),
+                routing_mode: "direct".to_string(),
+                ..Default::default()
+            });
+            store.servers.push(InboundServer {
+                id: "st_srv".to_string(),
+                enabled: true,
+                label: "Shadow".to_string(),
+                protocol: "shadowtls".to_string(),
+                listen_port: 9443,
+                password: "pw".to_string(),
+                routing_mode: "rules".to_string(),
+                ..Default::default()
+            });
+        }
 
         let cfg = compile_core_config_with_wan6(&store, false).expect("compile config");
         let outs = cfg["outbounds"].as_array().unwrap();
@@ -29139,6 +29179,7 @@ config timeserver 'ntp'
                 && r["action"] == "reject"
                 && r["port"] == json!([443, 853])
         }));
+        #[cfg(feature = "server-inbounds")]
         assert!(
             rules
                 .iter()
@@ -29164,19 +29205,22 @@ config timeserver 'ntp'
                 })
         }));
 
-        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
-        let idx_srv_dns = dns_rules
-            .iter()
-            .position(|r| {
-                r["server"] == "dns-remote"
-                    && r["inbound"] == json!(["srv-vless_srv", "srv-st_srv-inner"])
-            })
-            .expect("server inbound real DNS rule before dns-fakeip");
-        let idx_fakeip = dns_rules
-            .iter()
-            .position(|r| r["server"] == "dns-fakeip")
-            .expect("dns-fakeip rule");
-        assert!(idx_srv_dns < idx_fakeip);
+        #[cfg(feature = "server-inbounds")]
+        {
+            let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+            let idx_srv_dns = dns_rules
+                .iter()
+                .position(|r| {
+                    r["server"] == "dns-remote"
+                        && r["inbound"] == json!(["srv-vless_srv", "srv-st_srv-inner"])
+                })
+                .expect("server inbound real DNS rule before dns-fakeip");
+            let idx_fakeip = dns_rules
+                .iter()
+                .position(|r| r["server"] == "dns-fakeip")
+                .expect("dns-fakeip rule");
+            assert!(idx_srv_dns < idx_fakeip);
+        }
 
         let rule_sets = cfg["route"]["rule_set"].as_array().unwrap();
         assert!(rule_sets.iter().any(|rs| {
@@ -29190,9 +29234,13 @@ config timeserver 'ntp'
                 .is_some_and(|u| u.contains("MetaCubeX/meta-rules-dat/sing/geo/geosite/google.srs"))
         }));
 
-        let sub_plain = build_router_subscription_payload(&store, Some("127.0.0.1:1680"), "plain");
-        assert!(sub_plain.contains("@192.168.1.205:8443"));
-        assert!(!sub_plain.contains("@127.0.0.1"));
+        #[cfg(feature = "server-inbounds")]
+        {
+            let sub_plain =
+                build_router_subscription_payload(&store, Some("127.0.0.1:1680"), "plain");
+            assert!(sub_plain.contains("@192.168.1.205:8443"));
+            assert!(!sub_plain.contains("@127.0.0.1"));
+        }
     }
 
     #[test]
@@ -30785,6 +30833,7 @@ AllowedIPs = 0.0.0.0/0
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
+    #[cfg(feature = "server-inbounds")]
     #[test]
     fn test_server_tls_cert_key_paths_use_server_id_not_label() {
         let hy2 = InboundServer {
@@ -32343,28 +32392,31 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
 
     #[test]
     fn test_hysteria2_stale_reality_requires_cert_tls_and_no_dns_independent_cache() {
-        let srv = InboundServer {
-            id: "srv_in_H2".into(),
-            enabled: true,
-            protocol: "hysteria2".into(),
-            security: "reality".into(), // stale value left after protocol switch
-            listen_port: 8443,
-            password: "secret".into(),
-            ..Default::default()
-        };
-        assert!(server_requires_tls(&srv));
-        let built = build_inbound_servers(&srv);
-        assert_eq!(built.len(), 1);
-        assert_eq!(built[0]["type"], "hysteria2");
-        assert!(built[0]["tls"].get("reality").is_none());
-        assert_eq!(
-            built[0]["tls"]["certificate_path"],
-            "/etc/tachyon/server-certs/srv_in_H2.crt"
-        );
-        assert_eq!(
-            built[0]["tls"]["key_path"],
-            "/etc/tachyon/server-certs/srv_in_H2.key"
-        );
+        #[cfg(feature = "server-inbounds")]
+        {
+            let srv = InboundServer {
+                id: "srv_in_H2".into(),
+                enabled: true,
+                protocol: "hysteria2".into(),
+                security: "reality".into(), // stale value left after protocol switch
+                listen_port: 8443,
+                password: "secret".into(),
+                ..Default::default()
+            };
+            assert!(server_requires_tls(&srv));
+            let built = build_inbound_servers(&srv);
+            assert_eq!(built.len(), 1);
+            assert_eq!(built[0]["type"], "hysteria2");
+            assert!(built[0]["tls"].get("reality").is_none());
+            assert_eq!(
+                built[0]["tls"]["certificate_path"],
+                "/etc/tachyon/server-certs/srv_in_H2.crt"
+            );
+            assert_eq!(
+                built[0]["tls"]["key_path"],
+                "/etc/tachyon/server-certs/srv_in_H2.key"
+            );
+        }
 
         let mut store = RouterStoreData::default();
         store.settings.dns_local_cache = true;

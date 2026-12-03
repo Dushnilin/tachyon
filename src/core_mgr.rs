@@ -428,11 +428,13 @@ impl CoreManager {
         CLASH_CRED_EPOCH.load(Ordering::Acquire)
     }
 
+    #[cfg(feature = "smart-detect")]
     pub fn is_telemetry_active(&self) -> bool {
         self.state
             .is_telemetry_active(crate::store::unix_now_u64(), TELEMETRY_ACTIVE_WINDOW_SECS)
     }
 
+    #[cfg(feature = "smart-detect")]
     pub async fn is_data_plane_busy(&self) -> bool {
         let lite_mode = { self.state.data.read().await.settings.lite_mode };
         sys_info::is_lite_data_plane_busy(lite_mode)
@@ -2444,6 +2446,10 @@ impl CoreManager {
         }
     }
 
+    #[cfg(not(feature = "server-inbounds"))]
+    async fn ensure_server_tls_certs(&self, _store_snapshot: &crate::store::RouterStoreData) {}
+
+    #[cfg(feature = "server-inbounds")]
     async fn ensure_server_tls_certs(&self, store_snapshot: &crate::store::RouterStoreData) {
         let bin_path = self.resolve_bin_path().await;
         for srv in &store_snapshot.servers {

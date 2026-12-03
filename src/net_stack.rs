@@ -2162,6 +2162,7 @@ fn append_localv4_set(out: &mut String) {
     );
 }
 
+#[cfg(feature = "parental")]
 pub(crate) fn parse_guest_device_buckets(
     items: &[String],
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
@@ -2213,6 +2214,7 @@ pub(crate) fn parse_guest_device_buckets(
     (v4, v6, macs)
 }
 
+#[cfg(feature = "parental")]
 pub(crate) fn collect_router_admin_ports(store: &RouterStoreData) -> String {
     let mut ports: Vec<u16> = vec![22, 80, 443, 1680, 9090];
     if store.settings.listen_port > 0 {
@@ -2233,6 +2235,7 @@ pub(crate) fn collect_router_admin_ports(store: &RouterStoreData) -> String {
         .join(", ")
 }
 
+#[cfg(feature = "parental")]
 pub(crate) fn is_guest_mode_zero_trust(gm: &crate::store::GuestModeConfig) -> bool {
     matches!(
         gm.mode.trim().to_ascii_lowercase().as_str(),
@@ -2240,10 +2243,8 @@ pub(crate) fn is_guest_mode_zero_trust(gm: &crate::store::GuestModeConfig) -> bo
     )
 }
 
+#[cfg(feature = "parental")]
 pub(crate) fn guest_mode_has_active_rules(gm: &crate::store::GuestModeConfig) -> bool {
-    if !cfg!(feature = "parental") {
-        return false;
-    }
     if !gm.enabled {
         return false;
     }
@@ -2269,6 +2270,7 @@ pub(crate) fn has_source_aware_dns(store: &RouterStoreData, ipv6_active: bool) -
     !v4.is_empty() || !v6.is_empty()
 }
 
+#[cfg(feature = "parental")]
 pub(crate) fn format_guest_allowed_ports(
     gm: &crate::store::GuestModeConfig,
     include_source_dns_port: bool,
@@ -2294,6 +2296,7 @@ pub(crate) fn format_guest_allowed_ports(
     )
 }
 
+#[cfg(feature = "parental")]
 fn append_guest_zero_trust_chain(
     out: &mut String,
     store: &RouterStoreData,
@@ -2396,6 +2399,7 @@ fn append_guest_zero_trust_chain(
     let _ = writeln!(out, "    }}");
 }
 
+#[cfg(feature = "parental")]
 fn append_selected_guest_rules(
     out: &mut String,
     store: &RouterStoreData,
@@ -2542,10 +2546,8 @@ fn append_selected_guest_rules(
     }
 }
 
+#[cfg(feature = "parental")]
 pub(crate) fn collect_parental_blocked_macs(store: &RouterStoreData) -> Vec<String> {
-    if !cfg!(feature = "parental") {
-        return Vec::new();
-    }
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -2567,6 +2569,11 @@ pub(crate) fn collect_parental_blocked_macs(store: &RouterStoreData) -> Vec<Stri
         }
     }
     blocked_macs
+}
+
+#[cfg(not(feature = "parental"))]
+pub(crate) fn collect_parental_blocked_macs(_store: &RouterStoreData) -> Vec<String> {
+    Vec::new()
 }
 
 pub(crate) fn collect_bypass_macs(store: &RouterStoreData, blocked_macs: &[String]) -> Vec<String> {
@@ -2864,6 +2871,7 @@ fn compile_nftables_ruleset_full_with_opts(
         &lan_ifaces_literal,
         store.settings.fakeip_enabled.then_some(fakeip_v4),
     );
+    #[cfg(feature = "parental")]
     if guest_mode_has_active_rules(&store.guest_mode) && is_guest_mode_zero_trust(&store.guest_mode)
     {
         append_guest_zero_trust_chain(&mut out, store, need_localv6, ipv6_active, fakeip_v6, true);
@@ -2964,6 +2972,7 @@ fn compile_nftables_ruleset_full_with_opts(
     }
 
     // Guest mode LAN isolation, router admin protection, port allowlist & rate shaping (IPv4 + IPv6 + MAC)
+    #[cfg(feature = "parental")]
     if guest_mode_has_active_rules(&store.guest_mode) {
         if is_guest_mode_zero_trust(&store.guest_mode) {
             let _ = writeln!(out, "        jump guest_guard");
@@ -3433,6 +3442,8 @@ fn compile_nftables_ruleset_full_with_opts(
     }}"
         );
     }
+    #[cfg(feature = "parental")]
+    #[cfg(feature = "parental")]
     append_guest_download_postrouting_chain(&mut out, store, &lan_ifaces_literal, ipv6_active);
     append_lan_ipv6_isolation_chains(&mut out, &lan_ifaces, ipv6_active, forward_guard);
     append_mss_clamp_chain(&mut out);
@@ -3441,6 +3452,7 @@ fn compile_nftables_ruleset_full_with_opts(
     out
 }
 
+#[cfg(feature = "parental")]
 fn append_guest_download_postrouting_chain(
     out: &mut String,
     store: &RouterStoreData,
@@ -3573,7 +3585,10 @@ fn compile_tun_guard_ruleset_full(
     let eff_dns_intercept = crate::store::effective_dns_intercept_all(store);
     let has_source_dns = has_source_aware_dns(store, ipv6_active);
     let fail_closed = direct_fallback_veto(store).is_some();
+    #[cfg(feature = "parental")]
     let guest_active = guest_mode_has_active_rules(&store.guest_mode);
+    #[cfg(not(feature = "parental"))]
+    let guest_active = false;
     let blocked_macs = collect_parental_blocked_macs(store);
     let bypass_macs = collect_bypass_macs(store, &blocked_macs);
     if !eff_webrtc
@@ -3638,6 +3653,7 @@ fn compile_tun_guard_ruleset_full(
     }}"
         );
     }
+    #[cfg(feature = "parental")]
     if guest_active {
         let zero_trust = is_guest_mode_zero_trust(&store.guest_mode);
         if zero_trust {
@@ -3780,6 +3796,7 @@ fn compile_tun_guard_ruleset_full(
     }}"
         );
     }
+    #[cfg(feature = "parental")]
     append_guest_download_postrouting_chain(&mut out, store, &lan_ifaces_literal, ipv6_active);
     append_lan_ipv6_isolation_chains(&mut out, &lan_ifaces, ipv6_active, forward_guard);
     append_mss_clamp_chain(&mut out);
@@ -3880,6 +3897,7 @@ fn json_contains_tailscale_type(raw: &str) -> bool {
 }
 
 pub fn embedded_tailscale_enabled(store: &RouterStoreData) -> bool {
+    #[cfg(feature = "server-inbounds")]
     if store.servers.iter().any(|s| {
         s.enabled && (s.is_embedded_tailscale() || json_contains_tailscale_type(&s.inbound_json))
     }) {
@@ -3904,14 +3922,18 @@ pub fn embedded_tailscale_enabled(store: &RouterStoreData) -> bool {
 }
 
 pub fn native_tailscale_enabled(store: &RouterStoreData) -> bool {
+    #[cfg(feature = "server-inbounds")]
     if store
         .servers
         .iter()
         .any(|s| s.enabled && s.is_native_tailscale())
-        || store
-            .sections
-            .iter()
-            .any(|s| s.enabled && s.is_native_tailscale())
+    {
+        return true;
+    }
+    if store
+        .sections
+        .iter()
+        .any(|s| s.enabled && s.is_native_tailscale())
         || store
             .outbound_sources
             .iter()
@@ -3926,10 +3948,14 @@ pub fn native_tailscale_magicdns_enabled(store: &RouterStoreData) -> bool {
     if !native_tailscale_enabled(store) {
         return false;
     }
-    let any_native_accept = store
+    #[cfg(feature = "server-inbounds")]
+    let srv_native_accept = store
         .servers
         .iter()
-        .any(|s| s.enabled && s.is_native_tailscale() && s.tailscale_accept_dns)
+        .any(|s| s.enabled && s.is_native_tailscale() && s.tailscale_accept_dns);
+    #[cfg(not(feature = "server-inbounds"))]
+    let srv_native_accept = false;
+    let any_native_accept = srv_native_accept
         || store
             .sections
             .iter()
@@ -3941,10 +3967,14 @@ pub fn native_tailscale_magicdns_enabled(store: &RouterStoreData) -> bool {
     if any_native_accept {
         return true;
     }
-    let any_native_node = store
+    #[cfg(feature = "server-inbounds")]
+    let srv_native_node = store
         .servers
         .iter()
-        .any(|s| s.enabled && s.is_native_tailscale())
+        .any(|s| s.enabled && s.is_native_tailscale());
+    #[cfg(not(feature = "server-inbounds"))]
+    let srv_native_node = false;
+    let any_native_node = srv_native_node
         || store
             .sections
             .iter()
@@ -3976,6 +4006,7 @@ pub(crate) fn collect_tailscale_bypass_ifaces(store: &RouterStoreData) -> Vec<St
             ifaces.push(clean);
         }
     };
+    #[cfg(feature = "server-inbounds")]
     for srv in &store.servers {
         push_iface(
             srv.enabled && srv.is_embedded_tailscale(),
@@ -6713,6 +6744,7 @@ fn parse_uci_firewall_show(raw: &str) -> FirewallSectionMap {
     out
 }
 
+#[cfg(feature = "server-inbounds")]
 fn sanitize_firewall_section_id(raw: &str) -> String {
     let clean: String = raw
         .chars()
@@ -7685,8 +7717,11 @@ mod tests {
     #[test]
     fn test_compile_nftables_guest_isolation_and_shaping() {
         let mut store = RouterStoreData::default();
-        store.guest_mode.enabled = true;
-        store.guest_mode.guest_devices = vec!["192.168.4.10".to_string()];
+        #[cfg(feature = "parental")]
+        {
+            store.guest_mode.enabled = true;
+            store.guest_mode.guest_devices = vec!["192.168.4.10".to_string()];
+        }
         store.guest_mode.isolate_lan = true;
         store.guest_mode.block_router_admin = true;
         store.guest_mode.allowed_ports = vec![80, 443];
@@ -7701,7 +7736,10 @@ mod tests {
     #[test]
     fn test_fw4_tproxy_input_guard_precedes_guest_iot_zone_reject() {
         let mut store = RouterStoreData::default();
-        store.guest_mode.enabled = true;
+        #[cfg(feature = "parental")]
+        {
+            store.guest_mode.enabled = true;
+        }
         store.settings.source_network_interfaces = vec![
             "br-lan".to_string(),
             "br-guest".to_string(),
@@ -7908,17 +7946,20 @@ mod tests {
         );
 
         // 3) Guest isolation supports IPv4, IPv6, and MAC separately without syntax collision
-        store.guest_mode.enabled = true;
-        store.guest_mode.guest_devices = vec![
-            "192.168.4.10".to_string(),
-            "2001:db8:4::10".to_string(),
-            "aa:bb:cc:dd:ee:ff".to_string(),
-        ];
-        store.guest_mode.isolate_lan = true;
-        let guest_nft = compile_nftables_ruleset_with_wan6(&store, true, &[]);
-        assert!(guest_nft.contains("ip saddr { 192.168.4.10 }"));
-        assert!(guest_nft.contains("ip6 saddr { 2001:db8:4::10 }"));
-        assert!(guest_nft.contains("ether saddr { aa:bb:cc:dd:ee:ff }"));
+        #[cfg(feature = "parental")]
+        {
+            store.guest_mode.enabled = true;
+            store.guest_mode.guest_devices = vec![
+                "192.168.4.10".to_string(),
+                "2001:db8:4::10".to_string(),
+                "aa:bb:cc:dd:ee:ff".to_string(),
+            ];
+            store.guest_mode.isolate_lan = true;
+            let guest_nft = compile_nftables_ruleset_with_wan6(&store, true, &[]);
+            assert!(guest_nft.contains("ip saddr { 192.168.4.10 }"));
+            assert!(guest_nft.contains("ip6 saddr { 2001:db8:4::10 }"));
+            assert!(guest_nft.contains("ether saddr { aa:bb:cc:dd:ee:ff }"));
+        }
     }
 
     #[test]
@@ -8435,6 +8476,7 @@ fd001122334455660000000000000001 05 40 00 80   br-lan
             tailscale_mode: "singbox".to_string(),
             ..Default::default()
         });
+        #[cfg(feature = "parental")]
         store.profiles.push(crate::store::ParentalProfile {
             id: "p1".to_string(),
             enabled: true,
@@ -8449,12 +8491,14 @@ fd001122334455660000000000000001 05 40 00 80   br-lan
         let pre = &nft[pre_start..out_start];
         let out = &nft[out_start..];
 
+        #[cfg(feature = "parental")]
         let pre_block_mac = pre
             .find("ether saddr aa:bb:cc:dd:ee:01 drop")
             .expect("pre block mac");
         let pre_doh = pre.find("ip daddr { 1.1.1.1").expect("pre doh");
         let pre_ts = pre.find("ip daddr 100.64.0.0/10").expect("pre ts");
         let pre_fake6 = pre.find("ip6 daddr fc00::/18").expect("pre fake6");
+        #[cfg(feature = "parental")]
         assert!(pre_block_mac < pre_ts);
         assert!(pre_doh < pre_ts);
         assert!(pre_doh < pre_fake6);
@@ -9391,21 +9435,24 @@ table inet fw4 {
             )
         );
 
-        store.servers.push(crate::store::InboundServer {
-            id: "wdtt_srv".to_string(),
-            enabled: true,
-            protocol: "wdtt".to_string(),
-            listen_port: 46000,
-            wdtt_raw_port: 46001,
-            open_firewall_port: true,
-            ..Default::default()
-        });
-        let cmds = build_firewall_sync_commands(&store, "");
-        assert!(
-            cmds.iter()
-                .any(|c| c.iter().any(|a| a.contains("dest_port=46000 46001"))),
-            "wdtt raw port must be opened alongside listen_port: {cmds:?}"
-        );
+        #[cfg(feature = "server-inbounds")]
+        {
+            store.servers.push(crate::store::InboundServer {
+                id: "wdtt_srv".to_string(),
+                enabled: true,
+                protocol: "wdtt".to_string(),
+                listen_port: 46000,
+                wdtt_raw_port: 46001,
+                open_firewall_port: true,
+                ..Default::default()
+            });
+            let cmds = build_firewall_sync_commands(&store, "");
+            assert!(
+                cmds.iter()
+                    .any(|c| c.iter().any(|a| a.contains("dest_port=46000 46001"))),
+                "wdtt raw port must be opened alongside listen_port: {cmds:?}"
+            );
+        }
     }
 
     #[test]
@@ -9601,9 +9648,12 @@ config host
             fully_routed_ips: vec!["192.168.1.77".to_string()],
             ..Default::default()
         });
-        store.guest_mode.enabled = true;
-        store.guest_mode.guest_devices = vec!["192.168.4.10".to_string()];
-        store.guest_mode.bandwidth_limit_mbps = 8;
+        #[cfg(feature = "parental")]
+        {
+            store.guest_mode.enabled = true;
+            store.guest_mode.guest_devices = vec!["192.168.4.10".to_string()];
+            store.guest_mode.bandwidth_limit_mbps = 8;
+        }
 
         assert!(selective_tproxy_active(&store));
         let nft = compile_nftables_ruleset(&store);
@@ -9635,14 +9685,20 @@ config host
             "selective_tproxy must not emit catch-all tproxy rule"
         );
 
-        let guest_dl_start = nft
-            .find("chain guest_download {")
-            .expect("guest_download chain");
-        let guest_dl = &nft[guest_dl_start..];
-        assert!(guest_dl.contains("type filter hook postrouting priority filter; policy accept;"));
-        assert!(
-            guest_dl.contains("ip daddr { 192.168.4.10 } limit rate over 1000 kbytes/second drop")
-        );
+        #[cfg(feature = "parental")]
+        {
+            let guest_dl_start = nft
+                .find("chain guest_download {")
+                .expect("guest_download chain");
+            let guest_dl = &nft[guest_dl_start..];
+            assert!(
+                guest_dl.contains("type filter hook postrouting priority filter; policy accept;")
+            );
+            assert!(
+                guest_dl
+                    .contains("ip daddr { 192.168.4.10 } limit rate over 1000 kbytes/second drop")
+            );
+        }
     }
 
     #[test]
@@ -10069,8 +10125,11 @@ table inet TachyonTable {
         store.settings.block_doh = true;
         store.settings.fakeip_enabled = true;
         store.settings.enable_ipv6 = true;
-        store.guest_mode.enabled = true;
-        store.guest_mode.guest_devices = vec!["192.168.4.10".to_string()];
+        #[cfg(feature = "parental")]
+        {
+            store.guest_mode.enabled = true;
+            store.guest_mode.guest_devices = vec!["192.168.4.10".to_string()];
+        }
 
         let tproxy_nft = compile_nftables_ruleset_full(&store, true, &[], &[], &[]);
         store.settings.proxy_mode = "tun".to_string();
@@ -10176,34 +10235,40 @@ table inet TachyonTable {
             "a234567890123456".to_string(),
             "wg*".to_string(),
         ];
-        store.guest_mode.enabled = true;
-        store.guest_mode.mode = "inverted".to_string();
-        store.guest_mode.block_router_admin = true;
-        store.guest_mode.isolate_lan = true;
-        store.guest_mode.trusted_devices = vec!["192.168.1.50".to_string()];
-        store.profiles.push(crate::store::ParentalProfile {
-            id: "paused".to_string(),
-            enabled: true,
-            paused_until_unix: i64::MAX,
-            device_ips: vec!["AA:BB:CC:DD:EE:11".to_string()],
-            ..Default::default()
-        });
+        #[cfg(feature = "parental")]
+        {
+            store.guest_mode.enabled = true;
+            store.guest_mode.mode = "inverted".to_string();
+            store.guest_mode.block_router_admin = true;
+            store.guest_mode.isolate_lan = true;
+            store.guest_mode.trusted_devices = vec!["192.168.1.50".to_string()];
+            store.profiles.push(crate::store::ParentalProfile {
+                id: "paused".to_string(),
+                enabled: true,
+                paused_until_unix: i64::MAX,
+                device_ips: vec!["AA:BB:CC:DD:EE:11".to_string()],
+                ..Default::default()
+            });
+        }
 
         let nft = compile_nftables_ruleset(&store);
         assert!(!nft.contains("drop table"));
         assert!(!nft.contains("chain injected"));
         assert!(!nft.contains("a234567890123456"));
         assert!(nft.contains("\"wg*\""));
-        let pre_start = nft.find("chain prerouting").expect("prerouting");
-        let pre = &nft[pre_start..];
-        let blocked_pos = pre
-            .find("ether saddr aa:bb:cc:dd:ee:11 drop")
-            .expect("blocked mac drop");
-        let guest_pos = pre.find("jump guest_guard").expect("jump guest_guard");
-        assert!(
-            blocked_pos < guest_pos,
-            "blocked MAC drop must execute before guest_guard"
-        );
+        #[cfg(feature = "parental")]
+        {
+            let pre_start = nft.find("chain prerouting").expect("prerouting");
+            let pre = &nft[pre_start..];
+            let blocked_pos = pre
+                .find("ether saddr aa:bb:cc:dd:ee:11 drop")
+                .expect("blocked mac drop");
+            let guest_pos = pre.find("jump guest_guard").expect("jump guest_guard");
+            assert!(
+                blocked_pos < guest_pos,
+                "blocked MAC drop must execute before guest_guard"
+            );
+        }
         assert!(magicdns_release_on_teardown(false));
         assert!(!magicdns_release_on_teardown(true));
     }

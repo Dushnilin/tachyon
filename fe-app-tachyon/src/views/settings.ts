@@ -2633,6 +2633,7 @@ function createSnapshotsWidget() {
   return wrapper;
 }
 
+/* @tachyon-full-only:start */
 function getEligibleSmartDetectSections() {
   const TESTABLE_ACTIONS = [
     'connection',
@@ -2862,6 +2863,7 @@ function createSmartDetectSectionsWidget(section_id) {
   wrapper.appendChild(listEl);
   return wrapper;
 }
+/* @tachyon-full-only:end */
 
 function createMenuTabsOrderWidget(option, section_id) {
   const MENU_GROUPS = [
@@ -7090,6 +7092,7 @@ function createSettingsContent(section, capabilities) {
     typeof main.hasEditionFeature !== 'function' ||
     main.hasEditionFeature('smart_detect', capabilities?.edition);
 
+  /* @tachyon-full-only:start */
   if (hasAiDoctorFeature) {
     // AI Agent API Settings
     o = section.taboption(
@@ -7216,6 +7219,7 @@ function createSettingsContent(section, capabilities) {
     o.default = '0';
     o.rmempty = false;
   }
+  /* @tachyon-full-only:end */
 
   // Watchdog runtime status & controls
   const wdStatusOpt = section.taboption(
@@ -7406,6 +7410,7 @@ function createSettingsContent(section, capabilities) {
   o.rmempty = false;
   o.depends('enable_watchdog', '1');
 
+  /* @tachyon-full-only:start */
   if (hasSmartDetectFeature) {
     // Persistent Smart Detect
     o = section.taboption(
@@ -7421,6 +7426,7 @@ function createSettingsContent(section, capabilities) {
     o.rmempty = false;
     o.depends('enable_watchdog', '1');
   }
+  /* @tachyon-full-only:end */
 
   // Adaptive Intervals
   o = section.taboption(
@@ -7463,6 +7469,7 @@ function createSettingsContent(section, capabilities) {
 
   // ─── End AI Watchdog Settings ──────────────────────────────────────────────
 
+  /* @tachyon-full-only:start */
   if (hasSmartDetectFeature) {
     // Smart Detect
     o = section.taboption(
@@ -7693,10 +7700,12 @@ function createSettingsContent(section, capabilities) {
       return html;
     };
   }
+  /* @tachyon-full-only:end */
 
   preserveHiddenTabOptions(section);
 }
 
+/* @tachyon-full-only:start */
 function createTelegramStatusWidget() {
   const wrapper = E('div', {
     id: 'tachyon-telegram-status-widget',
@@ -8816,10 +8825,14 @@ function createTelegramContent(section) {
 
   preserveHiddenTabOptions(section);
 }
+/* @tachyon-full-only:end */
 
 const EntryPoint = {
   createSettingsContent,
-  createTelegramContent,
+  createTelegramContent:
+    typeof createTelegramContent === 'function'
+      ? createTelegramContent
+      : () => {},
   preserveHiddenTabOptions,
 };
 

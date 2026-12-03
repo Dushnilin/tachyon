@@ -232,6 +232,7 @@ pub fn set_json_sections_snapshot(map: Map<String, Value>) {
     }
 }
 
+#[cfg(feature = "tg-bot")]
 fn apply_telegram_config_to_sections_map(
     store: &mut Map<String, Value>,
     tg: &crate::store::TgBotConfig,
@@ -315,6 +316,7 @@ fn apply_telegram_config_to_sections_map(
 }
 
 /// Synchronize `TgBotConfig` back into `json_sections_store()["telegram"]` without unnecessary flash writes.
+#[cfg(feature = "tg-bot")]
 pub fn sync_telegram_section_to_json(tg: &crate::store::TgBotConfig) {
     if let Ok(mut store) = json_sections_store().write()
         && apply_telegram_config_to_sections_map(&mut store, tg)
@@ -323,6 +325,7 @@ pub fn sync_telegram_section_to_json(tg: &crate::store::TgBotConfig) {
     }
 }
 
+#[cfg(feature = "smart-detect")]
 fn apply_user_domains_to_json_obj(
     obj: &mut serde_json::Map<String, Value>,
     domains: &[String],
@@ -341,6 +344,7 @@ fn apply_user_domains_to_json_obj(
 }
 
 /// Synchronize a section's (and optionally its linked condition's) `user_domains` back into `config_sections.json`.
+#[cfg(feature = "smart-detect")]
 pub fn sync_section_user_domains_to_json(
     section_id: &str,
     domains: &[String],
@@ -364,6 +368,7 @@ pub fn sync_section_user_domains_to_json(
 }
 
 /// Synchronize `settings.smart_detect_exclude` back into `config_sections.json`.
+#[cfg(feature = "smart-detect")]
 pub fn sync_smart_detect_exclude_to_json(excludes: &[String]) {
     if let Ok(mut store) = json_sections_store().write()
         && let Some(set_obj) = store.get_mut("settings").and_then(Value::as_object_mut)
@@ -4672,7 +4677,7 @@ fn build_capabilities_json_from_parts(
 }
 
 fn build_capabilities_json(d: &crate::store::RouterStoreData, ui_prefs: Value) -> Value {
-    let enabled_servers = d.servers.iter().filter(|i| i.enabled).count();
+    let (_, enabled_servers) = d.preserved_servers_counts();
     let tailscale_enabled = net_stack::embedded_tailscale_enabled(d);
     build_capabilities_json_from_parts(
         &d.settings.lang,
@@ -4936,16 +4941,16 @@ fn collect_active_subscription_jobs() -> Vec<Value> {
 }
 
 fn build_preserved_full_config_json(d: &crate::store::RouterStoreData) -> Value {
-    let servers = d.servers.len();
-    let enabled_servers = d.servers.iter().filter(|s| s.enabled).count();
-    let profiles = d.profiles.len();
-    let schedules = d.schedules.len();
-    let telegram_enabled = d.telegram.enabled;
+    let (servers, enabled_servers) = d.preserved_servers_counts();
+    let profiles = d.preserved_profiles_count();
+    let schedules = d.preserved_schedules_count();
+    let guest_mode_enabled = d.is_guest_mode_enabled();
+    let telegram_enabled = d.is_telegram_enabled();
     let hosts_lists = d.settings.hosts_list_urls.len();
     let total_items = servers
         + profiles
         + schedules
-        + usize::from(d.guest_mode.enabled)
+        + usize::from(guest_mode_enabled)
         + usize::from(telegram_enabled)
         + hosts_lists;
     json!({
@@ -4954,7 +4959,7 @@ fn build_preserved_full_config_json(d: &crate::store::RouterStoreData) -> Value 
         "enabled_servers": enabled_servers,
         "profiles": profiles,
         "schedules": schedules,
-        "guest_mode_enabled": d.guest_mode.enabled,
+        "guest_mode_enabled": guest_mode_enabled,
         "telegram_enabled": telegram_enabled,
         "hosts_lists": hosts_lists,
     })
@@ -5065,7 +5070,7 @@ async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
         // yields a mutually consistent snapshot while holding both read guards only for microseconds.
         let d = state.data.read().await;
         let live = state.live.read().await;
-        let enabled_servers = d.servers.iter().filter(|i| i.enabled).count();
+        let (_, enabled_servers) = d.preserved_servers_counts();
         UiStateSnapshot {
             default_ui_mode: d.settings.ui_mode.clone(),
             lite_mode: d.settings.lite_mode,
@@ -5481,7 +5486,7 @@ async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
         {
             // Read-lock only for the sync field fill; the whole store is never cloned.
             let d = state.data.read().await;
-            let enabled_servers = d.servers.iter().filter(|i| i.enabled).count();
+            let (_, enabled_servers) = d.preserved_servers_counts();
             obj.insert(
                 "tachyon_edition".to_string(),
                 json!(crate::store::TACHYON_EDITION),
@@ -8195,6 +8200,7 @@ pub(crate) fn build_telemetry_tag_display_map(
         map.entry(src_id.to_string()).or_insert(src_label);
     }
 
+    #[cfg(feature = "server-inbounds")]
     for srv in &d.servers {
         let srv_id = srv.id.trim();
         if srv_id.is_empty() {
@@ -8281,6 +8287,7 @@ pub(crate) fn resolve_telemetry_tag_display_name(
     if let Some(rest) = tag.strip_prefix("tailscale-sec-") {
         return find_section_label(rest);
     }
+    #[cfg(feature = "server-inbounds")]
     if let Some(rest) = tag.strip_prefix("srv-") {
         let srv_id = rest.strip_suffix("-inner").unwrap_or(rest);
         if let Some(srv) = d.servers.iter().find(|s| s.id.eq_ignore_ascii_case(srv_id)) {
@@ -8293,6 +8300,7 @@ pub(crate) fn resolve_telemetry_tag_display_name(
         }
         return srv_id.to_string();
     }
+    #[cfg(feature = "server-inbounds")]
     if let Some(rest) = tag.strip_prefix("server-")
         && let Some(srv_id) = rest
             .strip_suffix("-in-inner")
@@ -9226,7 +9234,7 @@ fn nft_extract_dport_expr(clean_lc: &str) -> &str {
     ""
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(all(feature = "server-inbounds", any(target_os = "linux", test)))]
 fn nft_ip_is_local(dest_ip: &str, local_ips: &[String]) -> bool {
     let d = dest_ip.trim();
     d == "127.0.0.1"
@@ -9250,7 +9258,7 @@ fn fw4_line_matches_port(line: &str, proto: &str, port: u16) -> bool {
     nft_port_expr_contains(port_spec, port)
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(all(feature = "server-inbounds", any(target_os = "linux", test)))]
 fn nft_dstnat_chain_allows_port_proto(
     fw4_dstnat: &str,
     port: u16,
@@ -9318,7 +9326,7 @@ fn nft_dstnat_chain_allows_port_proto(
     false
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(all(feature = "server-inbounds", any(target_os = "linux", test)))]
 fn uci_proto_spec_contains(spec: &str, proto_lc: &str) -> bool {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
@@ -9336,7 +9344,7 @@ fn uci_proto_spec_contains(spec: &str, proto_lc: &str) -> bool {
     false
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(all(feature = "server-inbounds", any(target_os = "linux", test)))]
 fn unquote_uci_show_val(raw: &str) -> String {
     let mut s = raw.trim().to_string();
     if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
@@ -9347,7 +9355,7 @@ fn unquote_uci_show_val(raw: &str) -> String {
     s
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(all(feature = "server-inbounds", any(target_os = "linux", test)))]
 fn uci_firewall_allows_port_proto(
     uci_show: &str,
     port: u16,
@@ -9444,7 +9452,7 @@ fn uci_firewall_allows_port_proto(
     false
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(all(feature = "server-inbounds", any(target_os = "linux", test)))]
 fn clean_dnat_src_port_label(raw: &str, fallback_port: u16) -> String {
     let trimmed = raw
         .trim()
@@ -9466,7 +9474,7 @@ fn clean_dnat_src_port_label(raw: &str, fallback_port: u16) -> String {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(all(feature = "server-inbounds", any(target_os = "linux", test)))]
 fn detect_nft_dnat_src_port(
     fw4_dstnat: &str,
     port: u16,
@@ -9533,7 +9541,7 @@ fn detect_nft_dnat_src_port(
     None
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(all(feature = "server-inbounds", any(target_os = "linux", test)))]
 fn detect_uci_dnat_src_port(
     uci_show: &str,
     port: u16,
@@ -9621,7 +9629,7 @@ fn detect_uci_dnat_src_port(
     None
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(all(feature = "server-inbounds", any(target_os = "linux", test)))]
 fn detect_firewall_dnat_summary(
     fw4_dstnat: &str,
     uci_fw: &str,
@@ -9655,7 +9663,7 @@ fn detect_firewall_dnat_summary(
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(all(feature = "server-inbounds", any(target_os = "linux", test)))]
 #[allow(clippy::too_many_arguments)]
 fn assess_inbound_firewall(
     is_ts: bool,
@@ -9695,7 +9703,7 @@ fn assess_inbound_firewall(
     (1, fw_open, dnat_summary, "")
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(all(feature = "server-inbounds", any(target_os = "linux", test)))]
 fn check_fw4_port_open_with_redirects(
     fw4_in: &str,
     fw4_dstnat: &str,
@@ -9729,6 +9737,7 @@ fn check_fw4_port_open_with_redirects(
     1
 }
 
+#[cfg(feature = "server-inbounds")]
 fn inbound_expected_type(protocol: &str) -> &str {
     match protocol {
         "awg" | "wireguard" => "wireguard",
@@ -9739,6 +9748,7 @@ fn inbound_expected_type(protocol: &str) -> &str {
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 fn inbound_required_proto(srv: &crate::store::InboundServer) -> &'static str {
     match srv.protocol.as_str() {
         "tailscale" => "",
@@ -9748,6 +9758,7 @@ fn inbound_required_proto(srv: &crate::store::InboundServer) -> &'static str {
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 fn has_route_rule_for_inbound(sb_config: Option<&Value>, tag: &str) -> bool {
     let Some(rules) = sb_config
         .and_then(|c| c.get("route"))
@@ -9763,8 +9774,10 @@ fn has_route_rule_for_inbound(sb_config: Option<&Value>, tag: &str) -> bool {
     })
 }
 
+#[cfg(feature = "server-inbounds")]
 const EXTERNAL_PUBLIC_DNS_SERVERS: &[&str] = &["8.8.8.8:53", "1.1.1.1:53", "77.88.8.8:53"];
 
+#[cfg(feature = "server-inbounds")]
 fn is_fakeip_addr(ip_str: &str, fakeip4_cidr: &str, fakeip6_cidr: &str) -> bool {
     let ip = ip_str.trim();
     if ip.is_empty() {
@@ -9784,6 +9797,7 @@ fn is_fakeip_addr(ip_str: &str, fakeip4_cidr: &str, fakeip6_cidr: &str) -> bool 
     crate::store::ip_in_cidr(ip, "fc00::/18")
 }
 
+#[cfg(feature = "server-inbounds")]
 fn skip_dns_wire_name(buf: &[u8], start: usize) -> Option<usize> {
     let mut pos = start;
     for _ in 0..128 {
@@ -9806,6 +9820,7 @@ fn skip_dns_wire_name(buf: &[u8], start: usize) -> Option<usize> {
     None
 }
 
+#[cfg(feature = "server-inbounds")]
 fn parse_dns_response_ips(buf: &[u8], expected_txid: [u8; 2]) -> Option<Vec<String>> {
     if buf.len() < 12 || buf[0] != expected_txid[0] || buf[1] != expected_txid[1] {
         return None;
@@ -9856,6 +9871,7 @@ fn parse_dns_response_ips(buf: &[u8], expected_txid: [u8; 2]) -> Option<Vec<Stri
     Some(ips)
 }
 
+#[cfg(feature = "server-inbounds")]
 fn query_single_udp_dns(
     server: &str,
     host: &str,
@@ -9878,6 +9894,7 @@ fn query_single_udp_dns(
     parse_dns_response_ips(&buf[..n], [pkt[0], pkt[1]])
 }
 
+#[cfg(feature = "server-inbounds")]
 fn resolve_domain_via_udp_dns(host: &str, servers: &[&str], timeout: Duration) -> Vec<String> {
     for server in servers {
         let Some(a_ips) = query_single_udp_dns(server, host, 1, timeout) else {
@@ -9898,6 +9915,7 @@ fn resolve_domain_via_udp_dns(host: &str, servers: &[&str], timeout: Duration) -
     Vec::new()
 }
 
+#[cfg(feature = "server-inbounds")]
 fn resolve_public_host_ips_list_with_fakeip(
     host: &str,
     fakeip4_cidr: &str,
@@ -10059,6 +10077,7 @@ fn parse_nft_table_summary(text: &str) -> NftTableSummary {
     summary
 }
 
+#[cfg(feature = "server-inbounds")]
 fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
     let config_path = if d.settings.core_config_path.trim().is_empty() {
         crate::platform::paths()
@@ -10982,6 +11001,7 @@ fn write_uci_ui_prefs(patch: &Value) -> Value {
     current
 }
 
+#[cfg(feature = "ai-doctor")]
 fn map_pipeline_node_status(doc: &diagnostics::DoctorReport, node_id: &str) -> &'static str {
     let raw = doc
         .pipeline_nodes
@@ -10997,6 +11017,7 @@ fn map_pipeline_node_status(doc: &diagnostics::DoctorReport, node_id: &str) -> &
     }
 }
 
+#[cfg(feature = "ai-doctor")]
 fn status_severity_rank(status: &str) -> u8 {
     match status {
         "FAIL" => 2,
@@ -11005,6 +11026,7 @@ fn status_severity_rank(status: &str) -> u8 {
     }
 }
 
+#[cfg(feature = "ai-doctor")]
 fn extract_ai_doctor_query(rest: &[String]) -> Option<&str> {
     rest.iter()
         .map(String::as_str)
@@ -11649,13 +11671,26 @@ async fn execute_cli_part_early(
         }
         "check_inbounds_config" => json!({
             "success": true,
-            "enabled_count": d.servers.iter().filter(|s| s.enabled).count(),
+            "enabled_count": d.preserved_servers_counts().1,
         }),
         "check_inbounds" => {
-            let d_clone = Box::new(d.clone());
-            tokio::task::spawn_blocking(move || build_check_inbounds_result(&d_clone))
-                .await
-                .unwrap_or_else(|e| json!({ "success": false, "error": e.to_string() }))
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = d;
+                json!({
+                    "success": true,
+                    "enabled_count": 0,
+                    "items": [],
+                    "requires_full": true
+                })
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let d_clone = Box::new(d.clone());
+                tokio::task::spawn_blocking(move || build_check_inbounds_result(&d_clone))
+                    .await
+                    .unwrap_or_else(|e| json!({ "success": false, "error": e.to_string() }))
+            }
         }
         "check_zapret_runtime"
         | "check_zapret2_runtime"
@@ -12943,6 +12978,7 @@ async fn execute_cli_part_components(
     Some((0, format!("{s}\n"), String::new()))
 }
 
+#[cfg(feature = "fuzzer")]
 fn is_fuzzer_engine_arg(s: &str) -> bool {
     matches!(
         s.trim().to_ascii_lowercase().as_str(),
@@ -12950,6 +12986,7 @@ fn is_fuzzer_engine_arg(s: &str) -> bool {
     )
 }
 
+#[cfg(feature = "fuzzer")]
 fn is_fuzzer_target_arg(s: &str) -> bool {
     let lc = s.trim().to_ascii_lowercase();
     !lc.is_empty()
@@ -12973,6 +13010,7 @@ fn is_fuzzer_target_arg(s: &str) -> bool {
             || lc.starts_with("udp://"))
 }
 
+#[cfg(feature = "fuzzer")]
 pub(crate) fn normalize_fuzzer_start_args<'a>(arg0: &'a str, arg1: &'a str) -> (&'a str, &'a str) {
     let a0 = arg0.trim();
     let a1 = arg1.trim();
@@ -15800,6 +15838,7 @@ async fn sync_uci_to_rust_store_inner(
             let d = state.data.read().await;
             (serde_json::to_value(&*d).ok(), d.clone())
         };
+        #[cfg(feature = "tg-bot")]
         let old_telegram = candidate.telegram.clone();
         let imported = candidate.import_from_json_sections(&snapshot);
         apply_entware_dns_from_json_sections(&snapshot, &mut candidate);
@@ -15835,8 +15874,14 @@ async fn sync_uci_to_rust_store_inner(
                 }
                 return Ok(());
             }
-            let tg_changed = candidate.telegram != old_telegram;
-            drop(old_telegram);
+            #[cfg(feature = "tg-bot")]
+            let tg_changed = {
+                let changed = candidate.telegram != old_telegram;
+                drop(old_telegram);
+                changed
+            };
+            #[cfg(not(feature = "tg-bot"))]
+            let tg_changed = false;
             let has_empty_sub = candidate.outbound_sources.iter().any(|s| {
                 s.enabled
                     && s.source_type == "subscription"
@@ -16230,8 +16275,8 @@ fn uci_json_sections_need_resync(
         d.sections.len()
             + d.balancers.len()
             + d.outbound_groups.len()
-            + d.servers.len()
-            + d.profiles.len()
+            + d.preserved_servers_counts().0
+            + d.preserved_profiles_count()
             + d.conditions.len()
             + d.outbound_sources.len(),
     );
@@ -16250,11 +16295,13 @@ fn uci_json_sections_need_resync(
             expected.push((g.id.trim(), "outbound_group"));
         }
     }
+    #[cfg(feature = "server-inbounds")]
     for s in &d.servers {
         if !s.id.trim().is_empty() {
             expected.push((s.id.trim(), "server"));
         }
     }
+    #[cfg(feature = "parental")]
     for p in &d.profiles {
         if !p.id.trim().is_empty() {
             expected.push((p.id.trim(), "profile"));
@@ -17721,15 +17768,6 @@ pub async fn sync_router_luci_launcher(port: u16, web_base_path: &str) {
     }
 }
 
-#[cfg(not(feature = "fuzzer"))]
-fn apply_desync_strategy_to_store(
-    _store: &mut Map<String, Value>,
-    _target_rule: &str,
-    _args_str: &str,
-) -> Result<String, String> {
-    Err("Feature requires tachyon full edition".to_string())
-}
-
 #[cfg(feature = "fuzzer")]
 fn apply_desync_strategy_to_store(
     store: &mut Map<String, Value>,
@@ -17842,6 +17880,7 @@ fn apply_desync_strategy_to_store(
     ))
 }
 
+#[cfg(feature = "fuzzer")]
 fn extract_string_list(val: Option<&Value>) -> Vec<String> {
     match val {
         Some(Value::Array(arr)) => arr
@@ -18695,6 +18734,7 @@ mod tests {
         assert_eq!(store["mod_dpi_sec"]["desync_mode"], "tlsrec");
     }
 
+    #[cfg(feature = "tg-bot")]
     #[test]
     fn sync_telegram_section_skips_unchanged_and_roundtrips() {
         let mut sections = Map::new();
@@ -18822,9 +18862,12 @@ mod tests {
         assert_eq!(obj["fakeip_inet6_range"], "fd00:f::/48");
         assert_eq!(obj["webrtc_leak_protect"], 1);
 
-        let inbounds = build_check_inbounds_result(&store);
-        assert!(inbounds.get("wan_ipv6_public").is_some());
-        assert_eq!(inbounds["wan_ipv6_public"], 0);
+        #[cfg(feature = "server-inbounds")]
+        {
+            let inbounds = build_check_inbounds_result(&store);
+            assert!(inbounds.get("wan_ipv6_public").is_some());
+            assert_eq!(inbounds["wan_ipv6_public"], 0);
+        }
 
         let dns_probe_engine = json!({
             "domain": "www.youtube.com",
@@ -18892,95 +18935,98 @@ mod tests {
         assert!(local_ips.contains(&"192.168.1.1".to_string()));
         assert!(!local_ips.contains(&"0.0.0.0".to_string()));
 
-        assert_eq!(
-            check_fw4_port_open_with_redirects(
-                "",
-                "\t\ttcp dport 8443 redirect to :8443",
-                "",
-                8443,
-                "tcp",
-                &local_ips
-            ),
-            1
-        );
-        assert_eq!(
-            check_fw4_port_open_with_redirects(
-                "",
-                "\t\ttcp dport 8443 dnat ip to 192.168.1.1:8443",
-                "",
-                8443,
-                "tcp",
-                &local_ips
-            ),
-            1
-        );
-        assert_eq!(
-            check_fw4_port_open_with_redirects(
-                "",
-                "\t\ttcp dport 8443 dnat ip to 192.168.1.50:8443",
-                "",
-                8443,
-                "tcp",
-                &local_ips
-            ),
-            0
-        );
-        let uci_redirect = "firewall.r1=redirect\nfirewall.r1.target='DNAT'\nfirewall.r1.src='wan'\nfirewall.r1.proto='tcp'\nfirewall.r1.src_dport='8444'\nfirewall.r1.dest_ip='192.168.1.1'\nfirewall.r2=redirect\nfirewall.r2.target='DNAT'\nfirewall.r2.src='wan'\nfirewall.r2.proto='tcp'\nfirewall.r2.src_dport='8445'\nfirewall.r2.dest_ip='192.168.1.50'\n";
-        assert_eq!(
-            check_fw4_port_open_with_redirects("", "", uci_redirect, 8444, "tcp", &local_ips),
-            1
-        );
-        assert_eq!(
-            check_fw4_port_open_with_redirects("", "", uci_redirect, 8445, "tcp", &local_ips),
-            0
-        );
+        #[cfg(feature = "server-inbounds")]
+        {
+            assert_eq!(
+                check_fw4_port_open_with_redirects(
+                    "",
+                    "\t\ttcp dport 8443 redirect to :8443",
+                    "",
+                    8443,
+                    "tcp",
+                    &local_ips
+                ),
+                1
+            );
+            assert_eq!(
+                check_fw4_port_open_with_redirects(
+                    "",
+                    "\t\ttcp dport 8443 dnat ip to 192.168.1.1:8443",
+                    "",
+                    8443,
+                    "tcp",
+                    &local_ips
+                ),
+                1
+            );
+            assert_eq!(
+                check_fw4_port_open_with_redirects(
+                    "",
+                    "\t\ttcp dport 8443 dnat ip to 192.168.1.50:8443",
+                    "",
+                    8443,
+                    "tcp",
+                    &local_ips
+                ),
+                0
+            );
+            let uci_redirect = "firewall.r1=redirect\nfirewall.r1.target='DNAT'\nfirewall.r1.src='wan'\nfirewall.r1.proto='tcp'\nfirewall.r1.src_dport='8444'\nfirewall.r1.dest_ip='192.168.1.1'\nfirewall.r2=redirect\nfirewall.r2.target='DNAT'\nfirewall.r2.src='wan'\nfirewall.r2.proto='tcp'\nfirewall.r2.src_dport='8445'\nfirewall.r2.dest_ip='192.168.1.50'\n";
+            assert_eq!(
+                check_fw4_port_open_with_redirects("", "", uci_redirect, 8444, "tcp", &local_ips),
+                1
+            );
+            assert_eq!(
+                check_fw4_port_open_with_redirects("", "", uci_redirect, 8445, "tcp", &local_ips),
+                0
+            );
 
-        assert_eq!(
-            detect_firewall_dnat_summary(
-                "\t\ttcp dport 443 dnat ip to 192.168.1.1:10443",
-                "",
-                10443,
-                "tcp",
-                &local_ips
-            ),
-            Some("WAN TCP/443 → TCP/10443".to_string())
-        );
-        assert_eq!(
-            assess_inbound_firewall(
-                false,
-                "vless",
-                "::",
-                10443,
-                false,
-                "tcp",
-                "",
-                "\t\ttcp dport 443 dnat ip to 192.168.1.1:10443",
-                "",
-                &local_ips
-            ),
-            (1, 1, "WAN TCP/443 → TCP/10443".to_string(), "")
-        );
-        assert_eq!(
-            assess_inbound_firewall(
-                false, "vless", "::", 10443, false, "tcp", "", "", "", &local_ips
-            ),
-            (0, -1, String::new(), "auto_open_disabled")
-        );
-        assert_eq!(
-            assess_inbound_firewall(
-                false,
-                "vless",
-                "127.0.0.1",
-                10443,
-                false,
-                "tcp",
-                "",
-                "",
-                "",
-                &local_ips
-            ),
-            (0, -1, String::new(), "local_listen")
-        );
+            assert_eq!(
+                detect_firewall_dnat_summary(
+                    "\t\ttcp dport 443 dnat ip to 192.168.1.1:10443",
+                    "",
+                    10443,
+                    "tcp",
+                    &local_ips
+                ),
+                Some("WAN TCP/443 → TCP/10443".to_string())
+            );
+            assert_eq!(
+                assess_inbound_firewall(
+                    false,
+                    "vless",
+                    "::",
+                    10443,
+                    false,
+                    "tcp",
+                    "",
+                    "\t\ttcp dport 443 dnat ip to 192.168.1.1:10443",
+                    "",
+                    &local_ips
+                ),
+                (1, 1, "WAN TCP/443 → TCP/10443".to_string(), "")
+            );
+            assert_eq!(
+                assess_inbound_firewall(
+                    false, "vless", "::", 10443, false, "tcp", "", "", "", &local_ips
+                ),
+                (0, -1, String::new(), "auto_open_disabled")
+            );
+            assert_eq!(
+                assess_inbound_firewall(
+                    false,
+                    "vless",
+                    "127.0.0.1",
+                    10443,
+                    false,
+                    "tcp",
+                    "",
+                    "",
+                    "",
+                    &local_ips
+                ),
+                (0, -1, String::new(), "local_listen")
+            );
+        }
     }
 
     #[test]
@@ -19207,21 +19253,24 @@ mod tests {
         assert_eq!(arr[0]["traffic"]["total"], 1000);
         assert_eq!(arr[0]["hidden"], true);
 
-        let mut sec_map = Map::new();
-        let tg = crate::store::TgBotConfig {
-            notify_route_alert: false,
-            notify_smart_detect: false,
-            ..Default::default()
-        };
-        assert!(apply_telegram_config_to_sections_map(&mut sec_map, &tg));
-        let tg_sec = sec_map["telegram"]
-            .as_object()
-            .expect("telegram section map");
-        assert_eq!(tg_sec["notify_route_alert"], "0");
-        assert_eq!(tg_sec["notify_smart_detect"], "0");
-        assert_eq!(tg_sec["notify_failover"], "1");
-        assert_eq!(tg_sec["notify_wan"], "1");
-        assert_eq!(tg_sec["notify_update_available"], "1");
+        #[cfg(feature = "tg-bot")]
+        {
+            let mut sec_map = Map::new();
+            let tg = crate::store::TgBotConfig {
+                notify_route_alert: false,
+                notify_smart_detect: false,
+                ..Default::default()
+            };
+            assert!(apply_telegram_config_to_sections_map(&mut sec_map, &tg));
+            let tg_sec = sec_map["telegram"]
+                .as_object()
+                .expect("telegram section map");
+            assert_eq!(tg_sec["notify_route_alert"], "0");
+            assert_eq!(tg_sec["notify_smart_detect"], "0");
+            assert_eq!(tg_sec["notify_failover"], "1");
+            assert_eq!(tg_sec["notify_wan"], "1");
+            assert_eq!(tg_sec["notify_update_available"], "1");
+        }
     }
 
     #[test]
@@ -19923,6 +19972,7 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
         }))));
     }
 
+    #[cfg(feature = "server-inbounds")]
     #[test]
     fn test_is_fakeip_addr_default_and_custom_ranges() {
         assert!(is_fakeip_addr("198.18.0.238", "", ""));
@@ -19938,6 +19988,7 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
         assert!(!is_fakeip_addr("2001:4860:4860::8888", "", ""));
     }
 
+    #[cfg(feature = "server-inbounds")]
     #[test]
     fn test_parse_dns_response_ips_cname_a_and_aaaa() {
         // Query for "my.duckdns.org" (18 bytes QNAME + 4 bytes QTYPE/QCLASS)
@@ -19991,6 +20042,7 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
         assert_eq!(parse_dns_response_ips(&nxdomain, [0x54, 0x43]), None);
     }
 
+    #[cfg(feature = "server-inbounds")]
     #[test]
     fn test_resolve_domain_via_udp_dns_local_mock() {
         let srv = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind mock dns");
@@ -20035,6 +20087,7 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
         assert_eq!(ips, vec!["84.201.1.2".to_string()]);
     }
 
+    #[cfg(feature = "ai-doctor")]
     #[test]
     fn test_extract_ai_doctor_query_skips_cli_flags() {
         assert_eq!(extract_ai_doctor_query(&["--async".to_string()]), None);
@@ -20152,6 +20205,7 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
             ..Default::default()
         });
 
+        #[cfg(feature = "server-inbounds")]
         data.servers.push(crate::store::InboundServer {
             id: "srv_awg".into(),
             protocol: "awg".into(),
@@ -20161,6 +20215,15 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
             reality_short_id: "0123456789abcdef".into(),
             ..Default::default()
         });
+        #[cfg(not(feature = "server-inbounds"))]
+        data.servers.push(json!({
+            "id": "srv_awg",
+            "protocol": "awg",
+            "password": "srv-pass-secret",
+            "awg_preshared_key": "psk-secret",
+            "awg_header_protection_key": "hpk-secret",
+            "reality_short_id": "0123456789abcdef"
+        }));
 
         let masked = format_show_config_value(&data, false);
         assert_eq!(masked["settings"]["clash_api_secret"], "[REDACTED]");
@@ -20575,18 +20638,21 @@ config interface 'wg_peer'
         }
 
         // 2. Flexible fuzzer_start argument ordering
-        assert_eq!(
-            normalize_fuzzer_start_args("desync", "youtube_suite"),
-            ("desync", "youtube_suite")
-        );
-        assert_eq!(
-            normalize_fuzzer_start_args("youtube_suite", "desync"),
-            ("desync", "youtube_suite")
-        );
-        assert_eq!(
-            normalize_fuzzer_start_args("youtube_suite", ""),
-            ("desync", "youtube_suite")
-        );
+        #[cfg(feature = "fuzzer")]
+        {
+            assert_eq!(
+                normalize_fuzzer_start_args("desync", "youtube_suite"),
+                ("desync", "youtube_suite")
+            );
+            assert_eq!(
+                normalize_fuzzer_start_args("youtube_suite", "desync"),
+                ("desync", "youtube_suite")
+            );
+            assert_eq!(
+                normalize_fuzzer_start_args("youtube_suite", ""),
+                ("desync", "youtube_suite")
+            );
+        }
 
         // 3. `engine_status`, `config_validate`, `diagnose_json`
         let (es_code, es_out, _) = Box::pin(execute_tachyon_cli(
@@ -21583,20 +21649,23 @@ tls=TLSv1.3
         );
         let _ = std::fs::remove_dir_all(&dir);
 
-        let mut store = crate::store::RouterStoreData::default();
-        store.servers.push(crate::store::InboundServer {
-            id: "srv_vless".into(),
-            ..Default::default()
-        });
-        let Value::Object(sections) = crate::store::sync_store_to_json_sections(&store, None)
-        else {
-            panic!("expected object");
-        };
-        assert_eq!(sections["srv_vless"][".type"], "server");
-        assert!(
-            !uci_json_sections_need_resync(&store, &sections),
-            "non-empty servers must not trigger resync on every uci.get"
-        );
+        #[cfg(feature = "server-inbounds")]
+        {
+            let mut store = crate::store::RouterStoreData::default();
+            store.servers.push(crate::store::InboundServer {
+                id: "srv_vless".into(),
+                ..Default::default()
+            });
+            let Value::Object(sections) = crate::store::sync_store_to_json_sections(&store, None)
+            else {
+                panic!("expected object");
+            };
+            assert_eq!(sections["srv_vless"][".type"], "server");
+            assert!(
+                !uci_json_sections_need_resync(&store, &sections),
+                "non-empty servers must not trigger resync on every uci.get"
+            );
+        }
     }
 
     #[tokio::test]
@@ -21726,6 +21795,7 @@ tls=TLSv1.3
         {
             let d = state.data.read().await;
             assert_eq!(d.settings.update_interval, "12h");
+            #[cfg(feature = "parental")]
             assert!(d.guest_mode.enabled);
         }
         assert!(

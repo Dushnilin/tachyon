@@ -69,6 +69,12 @@ async function buildViews() {
     const outPath = path.join(viewsOutDir, outFile);
 
     let rawTs = await fs.readFile(srcPath, 'utf8');
+    if (isLightEdition) {
+      rawTs = rawTs.replace(
+        /\/\*\s*@tachyon-full-only:start\s*\*\/[\s\S]*?\/\*\s*@tachyon-full-only:end\s*\*\//g,
+        '',
+      );
+    }
     if (isLightEdition && tsFile === 'tachyon.ts') {
       // Remove LuCI require directives for excluded Full-only view modules so LuCI loader does not 404
       rawTs = rawTs.replace(
@@ -100,6 +106,12 @@ async function buildViews() {
     });
 
     let cleanedJs = minifiedJs.replace(/\n*\/\/# sourceURL=[^\n]+\n*/g, '\n');
+    if (isLightEdition) {
+      rawTs = rawTs.replace(
+        /\/\*\s*@tachyon-full-only:start\s*\*\/[\s\S]*?\/\*\s*@tachyon-full-only:end\s*\*\//g,
+        '',
+      );
+    }
     if (isLightEdition && tsFile === 'tachyon.ts') {
       cleanedJs = cleanedJs.replace(
         /(['"])require view\.tachyon\.(?:server|parental) as [^'"]+\1;?/g,

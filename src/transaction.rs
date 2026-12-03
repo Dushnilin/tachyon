@@ -520,6 +520,7 @@ pub(crate) fn analyze_config_plan_with_compiled(
     let mut used_ports: HashSet<u16> = HashSet::new();
     used_ports.insert(candidate.settings.listen_port);
     used_ports.insert(1602);
+    #[cfg(feature = "server-inbounds")]
     for srv in candidate.servers.iter().filter(|s| s.enabled) {
         if srv.is_tailscale() {
             if let Err(msg) = crate::store::validate_tailscale_network_options(
@@ -667,9 +668,9 @@ pub(crate) fn analyze_config_plan_with_compiled(
             "conditions_total": candidate.conditions.len(),
             "outbound_sources_total": candidate.outbound_sources.len(),
             "balancers_total": candidate.balancers.len(),
-            "servers_enabled": candidate.servers.iter().filter(|s| s.enabled).count(),
-            "profiles_enabled": candidate.profiles.iter().filter(|p| p.enabled).count(),
-            "schedules_enabled": candidate.schedules.iter().filter(|s| s.enabled).count(),
+            "servers_enabled": candidate.preserved_servers_counts().1,
+            "profiles_enabled": candidate.preserved_enabled_profiles_count(),
+            "schedules_enabled": candidate.preserved_enabled_schedules_count(),
         }),
     };
     (report, compiled_core)
@@ -685,19 +686,24 @@ pub fn analyze_config_plan(candidate: &RouterStoreData) -> ConfigPlanReport {
 /// disabling a routing section also disables enabled inbound servers with
 /// `routing_mode == "section"` and matching `routing_section`.
 pub fn enforce_section_server_cascade(data: &mut RouterStoreData) {
-    let disabled_sections: HashSet<String> = data
-        .sections
-        .iter()
-        .filter(|s| !s.enabled)
-        .map(|s| s.id.clone())
-        .collect();
+    #[cfg(not(feature = "server-inbounds"))]
+    let _ = data;
+    #[cfg(feature = "server-inbounds")]
+    {
+        let disabled_sections: HashSet<String> = data
+            .sections
+            .iter()
+            .filter(|s| !s.enabled)
+            .map(|s| s.id.clone())
+            .collect();
 
-    for srv in &mut data.servers {
-        if srv.enabled
-            && srv.routing_mode == "section"
-            && disabled_sections.contains(&srv.routing_section)
-        {
-            srv.enabled = false;
+        for srv in &mut data.servers {
+            if srv.enabled
+                && srv.routing_mode == "section"
+                && disabled_sections.contains(&srv.routing_section)
+            {
+                srv.enabled = false;
+            }
         }
     }
 }
@@ -925,7 +931,9 @@ mod bug005_transaction_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{InboundServer, OutboundSource};
+    #[cfg(feature = "server-inbounds")]
+    use crate::store::InboundServer;
+    use crate::store::OutboundSource;
 
     #[tokio::test]
     async fn test_locked_transaction_core_write_failure_rolls_back_store() {
@@ -1065,6 +1073,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
+    #[cfg(feature = "server-inbounds")]
     #[test]
     fn test_section_disable_cascades_to_bound_server() {
         let mut data = RouterStoreData::default();

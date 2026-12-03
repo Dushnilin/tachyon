@@ -971,15 +971,10 @@ fn assemble_doctor_report_with_platform(
         .collect();
     let sources_len = d.outbound_sources.len();
     let balancers_len = d.balancers.len();
-    let enabled_servers = if crate::store::HAS_SERVER_INBOUNDS {
-        d.servers.iter().filter(|s| s.enabled).count()
+    let (total_servers, enabled_servers) = if crate::store::HAS_SERVER_INBOUNDS {
+        d.preserved_servers_counts()
     } else {
-        0
-    };
-    let total_servers = if crate::store::HAS_SERVER_INBOUNDS {
-        d.servers.len()
-    } else {
-        0
+        (0, 0)
     };
     let sys = sys_info::collect_host_info();
     let checks_total = 17usize;
@@ -4408,6 +4403,7 @@ fn client_matches_entry(
 }
 
 /// Trace packet route across `RouterStoreData` (`route_explain`).
+#[cfg(any(feature = "mcp", test))]
 pub fn explain_route(
     store: &RouterStoreData,
     client_ip: &str,
@@ -4722,6 +4718,7 @@ fn explain_route_with_mac_table(
     }
 
     // Check parental profiles first
+    #[cfg(feature = "parental")]
     for prof in store.profiles.iter().filter(|p| p.enabled) {
         if prof.device_ips.iter().any(|ip| {
             client_matches_entry(ip, client_ip, resolved_client_mac.as_deref(), mac_table)
@@ -12725,14 +12722,18 @@ IP address       HW type     Flags       HW address            Mask     Device
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let state = AppState::load_or_create(dir.join("store.json")).unwrap();
+        #[cfg(feature = "tg-bot")]
         {
             let mut w = state.data.write().await;
             w.telegram.bot_token = "123456:SECRET_TELEGRAM_TOKEN".to_string();
         }
         let core = crate::core_mgr::CoreManager::new(Arc::clone(&state));
         let diag = build_diag_report(&state, &core, true).await;
-        let rendered = serde_json::to_string(&diag).unwrap();
-        assert!(!rendered.contains("SECRET_TELEGRAM_TOKEN"));
+        #[cfg(feature = "tg-bot")]
+        {
+            let rendered = serde_json::to_string(&diag).unwrap();
+            assert!(!rendered.contains("SECRET_TELEGRAM_TOKEN"));
+        }
         assert!(diag.get("config_plan").is_some());
         assert!(diag.get("doctor").is_some());
         assert!(diag.get("nodes_status").is_some());

@@ -12452,6 +12452,7 @@ function createSectionContent(section) {
     ]);
   };
 
+  /* @tachyon-full-only:start */
   if (
     typeof main === 'undefined' ||
     typeof main.hasEditionFeature !== 'function' ||
@@ -12772,6 +12773,7 @@ function createSectionContent(section) {
         : _('Use duration format like 1d, 12h or 6h');
     };
   }
+  /* @tachyon-full-only:end */
 
   // Keep tag chains (<b 0x..>, <t>, <r..>, etc.) and plain hex intact
   // Normalizes plain hex to <b 0xHEX> and auto-heals previously truncated tags

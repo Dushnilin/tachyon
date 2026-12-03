@@ -397,10 +397,12 @@ fn default_routing_strategy() -> String {
     "split".to_string()
 }
 
+#[cfg(feature = "tg-bot")]
 fn default_quiet_start() -> String {
     "23:00".to_string()
 }
 
+#[cfg(feature = "tg-bot")]
 fn default_quiet_end() -> String {
     "07:00".to_string()
 }
@@ -3336,6 +3338,7 @@ impl Default for OutboundGroup {
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InboundClient {
     #[serde(default)]
@@ -3370,6 +3373,7 @@ pub struct InboundClient {
     pub wg_client_ip: String,
 }
 
+#[cfg(feature = "server-inbounds")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InboundServer {
     pub id: String,
@@ -3699,6 +3703,7 @@ pub struct InboundServer {
     pub inbound_json: String,
 }
 
+#[cfg(feature = "parental")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ParentalProfile {
     pub id: String,
@@ -3748,6 +3753,7 @@ pub struct DeviceMeta {
     pub limit_down_bps: u64,
 }
 
+#[cfg(feature = "parental")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScheduleRule {
     pub id: String,
@@ -3787,6 +3793,7 @@ pub struct ScheduleRule {
     pub notify: bool,
 }
 
+#[cfg(feature = "parental")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GuestModeConfig {
     #[serde(default)]
@@ -3825,6 +3832,7 @@ pub struct GuestModeConfig {
     pub notify: bool,
 }
 
+#[cfg(feature = "parental")]
 impl Default for GuestModeConfig {
     fn default() -> Self {
         Self {
@@ -3849,6 +3857,7 @@ impl Default for GuestModeConfig {
     }
 }
 
+#[cfg(feature = "tg-bot")]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct ManagedRouter {
     pub id: String,
@@ -3859,6 +3868,7 @@ pub struct ManagedRouter {
     pub enabled: bool,
 }
 
+#[cfg(feature = "tg-bot")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TgBotConfig {
     #[serde(default)]
@@ -3925,6 +3935,7 @@ pub struct TgBotConfig {
     pub managed_routers: Vec<ManagedRouter>,
 }
 
+#[cfg(feature = "tg-bot")]
 impl Default for TgBotConfig {
     fn default() -> Self {
         Self {
@@ -3972,16 +3983,36 @@ pub struct RouterStoreData {
     pub balancers: Vec<BalancerConfig>,
     #[serde(default)]
     pub outbound_groups: Vec<OutboundGroup>,
+    #[cfg(feature = "server-inbounds")]
     #[serde(default)]
     pub servers: Vec<InboundServer>,
+    #[cfg(not(feature = "server-inbounds"))]
+    #[serde(default)]
+    pub servers: Vec<Value>,
+    #[cfg(feature = "parental")]
     #[serde(default)]
     pub profiles: Vec<ParentalProfile>,
+    #[cfg(not(feature = "parental"))]
+    #[serde(default)]
+    pub profiles: Vec<Value>,
+    #[cfg(feature = "parental")]
     #[serde(default)]
     pub schedules: Vec<ScheduleRule>,
+    #[cfg(not(feature = "parental"))]
+    #[serde(default)]
+    pub schedules: Vec<Value>,
+    #[cfg(feature = "parental")]
     #[serde(default)]
     pub guest_mode: GuestModeConfig,
+    #[cfg(not(feature = "parental"))]
+    #[serde(default)]
+    pub guest_mode: Value,
+    #[cfg(feature = "tg-bot")]
     #[serde(default)]
     pub telegram: TgBotConfig,
+    #[cfg(not(feature = "tg-bot"))]
+    #[serde(default)]
+    pub telegram: Value,
     #[serde(default)]
     pub device_registry: HashMap<String, DeviceMeta>,
     #[serde(default)]
@@ -3989,7 +4020,7 @@ pub struct RouterStoreData {
 }
 
 impl RouterStoreData {
-    fn empty_base() -> Self {
+    pub fn empty_base() -> Self {
         Self {
             settings: GlobalSettings::default(),
             sections: Vec::new(),
@@ -4000,10 +4031,115 @@ impl RouterStoreData {
             servers: Vec::new(),
             profiles: Vec::new(),
             schedules: Vec::new(),
+            #[cfg(feature = "parental")]
             guest_mode: GuestModeConfig::default(),
+            #[cfg(not(feature = "parental"))]
+            guest_mode: Value::Object(serde_json::Map::new()),
+            #[cfg(feature = "tg-bot")]
             telegram: TgBotConfig::default(),
+            #[cfg(not(feature = "tg-bot"))]
+            telegram: Value::Object(serde_json::Map::new()),
             device_registry: HashMap::new(),
             applied_migrations: Vec::new(),
+        }
+    }
+
+    pub fn preserved_servers_counts(&self) -> (usize, usize) {
+        #[cfg(feature = "server-inbounds")]
+        {
+            (
+                self.servers.len(),
+                self.servers.iter().filter(|s| s.enabled).count(),
+            )
+        }
+        #[cfg(not(feature = "server-inbounds"))]
+        {
+            let enabled = self
+                .servers
+                .iter()
+                .filter(|s| s.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+                .count();
+            (self.servers.len(), enabled)
+        }
+    }
+
+    pub fn preserved_profiles_count(&self) -> usize {
+        self.profiles.len()
+    }
+
+    pub fn preserved_enabled_profiles_count(&self) -> usize {
+        #[cfg(feature = "parental")]
+        {
+            self.profiles.iter().filter(|p| p.enabled).count()
+        }
+        #[cfg(not(feature = "parental"))]
+        {
+            self.profiles
+                .iter()
+                .filter(|p| p.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+                .count()
+        }
+    }
+
+    pub fn preserved_schedules_count(&self) -> usize {
+        self.schedules.len()
+    }
+
+    pub fn preserved_enabled_schedules_count(&self) -> usize {
+        #[cfg(feature = "parental")]
+        {
+            self.schedules.iter().filter(|s| s.enabled).count()
+        }
+        #[cfg(not(feature = "parental"))]
+        {
+            self.schedules
+                .iter()
+                .filter(|s| s.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+                .count()
+        }
+    }
+
+    pub fn is_guest_mode_enabled(&self) -> bool {
+        #[cfg(feature = "parental")]
+        {
+            self.guest_mode.enabled
+        }
+        #[cfg(not(feature = "parental"))]
+        {
+            self.guest_mode
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        }
+    }
+
+    pub fn is_telegram_enabled(&self) -> bool {
+        #[cfg(feature = "tg-bot")]
+        {
+            self.telegram.enabled
+        }
+        #[cfg(not(feature = "tg-bot"))]
+        {
+            self.telegram
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        }
+    }
+
+    pub fn preserved_telegram_router_name(&self) -> String {
+        #[cfg(feature = "tg-bot")]
+        {
+            self.telegram.router_name.trim().to_string()
+        }
+        #[cfg(not(feature = "tg-bot"))]
+        {
+            self.telegram
+                .get("router_name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string()
         }
     }
 
@@ -4360,6 +4496,7 @@ impl RoutingSection {
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 impl InboundServer {
     pub fn is_tailscale(&self) -> bool {
         self.protocol.trim().eq_ignore_ascii_case("tailscale")
@@ -5255,8 +5392,11 @@ impl RouterStoreData {
         self.conditions.clear();
         self.outbound_groups.clear();
         self.balancers.clear();
+        #[cfg(feature = "server-inbounds")]
         self.servers.clear();
+        #[cfg(feature = "parental")]
         self.profiles.clear();
+        #[cfg(feature = "parental")]
         self.schedules.clear();
         self.applied_migrations.clear();
 
@@ -6035,6 +6175,7 @@ impl RouterStoreData {
                     self.settings.subscription_engine = "core".to_string();
                     imported += 1;
                 }
+                #[cfg(feature = "tg-bot")]
                 "telegram" => {
                     if reset_omitted_fields {
                         let prev_managed_routers =
@@ -7579,6 +7720,7 @@ impl RouterStoreData {
                     });
                     imported += 1;
                 }
+                #[cfg(feature = "server-inbounds")]
                 "server" => {
                     let proto = b.opt("protocol").unwrap_or("vless").to_string();
                     let default_port_str = if proto == "wdtt" {
@@ -8054,6 +8196,7 @@ impl RouterStoreData {
                     });
                     imported += 1;
                 }
+                #[cfg(feature = "parental")]
                 "profile" | "parental_profile" => {
                     let mut device_ips = b.list("device_ip");
                     for extra in b.list("device_ips") {
@@ -8102,6 +8245,7 @@ impl RouterStoreData {
                     });
                     imported += 1;
                 }
+                #[cfg(feature = "parental")]
                 "schedule" | "parental_schedule" => {
                     let mut profile_refs = b.list("profile");
                     for extra in b.list("profile_refs") {
@@ -8148,6 +8292,7 @@ impl RouterStoreData {
                     });
                     imported += 1;
                 }
+                #[cfg(feature = "parental")]
                 "guest_mode" => {
                     self.guest_mode = GuestModeConfig {
                         enabled: b.opt("enabled").is_some_and(parse_bool),
@@ -8777,6 +8922,36 @@ fn struct_to_json_section<T: Serialize>(
 /// Reverse-converts `RouterStoreData` (`tachyon.json`) back into a UCI-compatible
 /// `config_sections.json` map (`Value::Object`), preserving frontend-only fields
 /// (such as `ui_prefs_json`) and non-managed custom section types from `existing`.
+#[cfg(any(
+    not(feature = "server-inbounds"),
+    not(feature = "parental"),
+    not(feature = "tg-bot")
+))]
+fn json_passthrough_section(
+    stype: &str,
+    name: &str,
+    idx: usize,
+    raw: &Value,
+    existing: Option<&serde_json::Map<String, Value>>,
+) -> Value {
+    let mut map = serde_json::Map::new();
+    if let Some(ex) = existing {
+        for (k, v) in ex {
+            map.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(obj) = raw.as_object() {
+        for (k, v) in obj {
+            map.insert(k.clone(), v.clone());
+        }
+    }
+    map.insert(".type".to_string(), json!(stype));
+    map.insert(".name".to_string(), json!(name));
+    map.insert(".index".to_string(), json!(idx));
+    map.insert(".anonymous".to_string(), json!(false));
+    Value::Object(map)
+}
+
 pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Value>) -> Value {
     let existing_map = existing.and_then(Value::as_object);
     let mut out = serde_json::Map::new();
@@ -8869,6 +9044,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
     );
     idx += 1;
 
+    #[cfg(feature = "tg-bot")]
     out.insert(
         "telegram".to_string(),
         struct_to_json_section(
@@ -8883,8 +9059,20 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             &[],
         ),
     );
+    #[cfg(not(feature = "tg-bot"))]
+    out.insert(
+        "telegram".to_string(),
+        json_passthrough_section(
+            "telegram",
+            "telegram",
+            idx,
+            &store.telegram,
+            existing_obj("telegram"),
+        ),
+    );
     idx += 1;
 
+    #[cfg(feature = "parental")]
     out.insert(
         "guest_mode".to_string(),
         struct_to_json_section(
@@ -8897,6 +9085,17 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             &[],
             existing_obj("guest_mode"),
             &[],
+        ),
+    );
+    #[cfg(not(feature = "parental"))]
+    out.insert(
+        "guest_mode".to_string(),
+        json_passthrough_section(
+            "guest_mode",
+            "guest_mode",
+            idx,
+            &store.guest_mode,
+            existing_obj("guest_mode"),
         ),
     );
     idx += 1;
@@ -9148,6 +9347,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         idx += 1;
     }
 
+    #[cfg(feature = "server-inbounds")]
     for srv in &store.servers {
         if srv.id.trim().is_empty() {
             continue;
@@ -9168,7 +9368,20 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         );
         idx += 1;
     }
+    #[cfg(not(feature = "server-inbounds"))]
+    for srv in &store.servers {
+        let id = srv.get("id").and_then(Value::as_str).unwrap_or("").trim();
+        if id.is_empty() {
+            continue;
+        }
+        out.insert(
+            id.to_string(),
+            json_passthrough_section("server", id, idx, srv, existing_obj(id)),
+        );
+        idx += 1;
+    }
 
+    #[cfg(feature = "parental")]
     for prof in &store.profiles {
         if prof.id.trim().is_empty() {
             continue;
@@ -9189,7 +9402,20 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         );
         idx += 1;
     }
+    #[cfg(not(feature = "parental"))]
+    for prof in &store.profiles {
+        let id = prof.get("id").and_then(Value::as_str).unwrap_or("").trim();
+        if id.is_empty() {
+            continue;
+        }
+        out.insert(
+            id.to_string(),
+            json_passthrough_section("profile", id, idx, prof, existing_obj(id)),
+        );
+        idx += 1;
+    }
 
+    #[cfg(feature = "parental")]
     for sched in &store.schedules {
         if sched.id.trim().is_empty() {
             continue;
@@ -9207,6 +9433,18 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 existing_obj(&sched.id),
                 &[],
             ),
+        );
+        idx += 1;
+    }
+    #[cfg(not(feature = "parental"))]
+    for sched in &store.schedules {
+        let id = sched.get("id").and_then(Value::as_str).unwrap_or("").trim();
+        if id.is_empty() {
+            continue;
+        }
+        out.insert(
+            id.to_string(),
+            json_passthrough_section("schedule", id, idx, sched, existing_obj(id)),
         );
         idx += 1;
     }
@@ -11639,26 +11877,12 @@ config telegram 'telegram'
 "#;
         std::fs::write(&backup_uci, uci_content).expect("write backup uci");
 
-        let mut store = RouterStoreData {
-            settings: GlobalSettings::default(),
-            sections: Vec::new(),
-            conditions: Vec::new(),
-            outbound_sources: Vec::new(),
-            balancers: Vec::new(),
-            outbound_groups: Vec::new(),
-            servers: Vec::new(),
-            profiles: Vec::new(),
-            schedules: Vec::new(),
-            guest_mode: GuestModeConfig::default(),
-            telegram: TgBotConfig::default(),
-            device_registry: HashMap::new(),
-            applied_migrations: Vec::new(),
-        };
+        let mut store = RouterStoreData::empty_base();
 
         let imported = store.import_legacy_router_files_from(&missing_primary, &backup_uci);
         let _ = std::fs::remove_dir_all(&tmp_dir);
 
-        assert!(imported >= 5);
+        assert!(imported >= 3);
         assert_eq!(store.settings.proxy_mode, "tun");
         assert_eq!(store.settings.dns_type, "dot");
         assert_eq!(store.outbound_sources.len(), 1);
@@ -11666,14 +11890,20 @@ config telegram 'telegram'
         assert_eq!(store.sections.len(), 1);
         assert_eq!(store.sections[0].id, "Main");
         assert_eq!(store.sections[0].label, "Main Section");
-        assert_eq!(store.servers.len(), 1);
-        assert_eq!(store.servers[0].id, "srv_vless");
-        assert_eq!(store.servers[0].listen_port, 8443);
-        assert!(store.telegram.enabled);
-        assert_eq!(store.telegram.bot_token, "123456:TESTTOKEN");
-        assert_eq!(store.telegram.admin_ids, vec![1001, 1002]);
-        assert_eq!(store.telegram.router_name, "BackupRouter");
-        assert_eq!(store.telegram.poll_interval, 7);
+        #[cfg(feature = "server-inbounds")]
+        {
+            assert_eq!(store.servers.len(), 1);
+            assert_eq!(store.servers[0].id, "srv_vless");
+            assert_eq!(store.servers[0].listen_port, 8443);
+        }
+        #[cfg(feature = "tg-bot")]
+        {
+            assert!(store.telegram.enabled);
+            assert_eq!(store.telegram.bot_token, "123456:TESTTOKEN");
+            assert_eq!(store.telegram.admin_ids, vec![1001, 1002]);
+            assert_eq!(store.telegram.router_name, "BackupRouter");
+            assert_eq!(store.telegram.poll_interval, 7);
+        }
     }
 
     #[test]
@@ -11880,6 +12110,7 @@ config schedule 'Nahui'
         assert_eq!(zapret2.connection_type, "desync");
         assert!(zapret2.include_countries.is_empty());
 
+        #[cfg(feature = "parental")]
         assert!(store.schedules.iter().any(|s| s.id == "Nahui"));
     }
 
@@ -11970,23 +12201,26 @@ config schedule 'Nahui'
         assert!(!src_native.is_embedded_tailscale());
         assert!(src_native.is_native_tailscale());
 
-        let srv_singbox = InboundServer {
-            protocol: "tailscale".to_string(),
-            tailscale_mode: "singbox".to_string(),
-            ..Default::default()
-        };
-        assert!(srv_singbox.is_tailscale());
-        assert!(srv_singbox.is_embedded_tailscale());
-        assert!(!srv_singbox.is_native_tailscale());
+        #[cfg(feature = "server-inbounds")]
+        {
+            let srv_singbox = InboundServer {
+                protocol: "tailscale".to_string(),
+                tailscale_mode: "singbox".to_string(),
+                ..Default::default()
+            };
+            assert!(srv_singbox.is_tailscale());
+            assert!(srv_singbox.is_embedded_tailscale());
+            assert!(!srv_singbox.is_native_tailscale());
 
-        let srv_native = InboundServer {
-            protocol: "tailscale".to_string(),
-            tailscale_mode: "native".to_string(),
-            ..Default::default()
-        };
-        assert!(srv_native.is_tailscale());
-        assert!(!srv_native.is_embedded_tailscale());
-        assert!(srv_native.is_native_tailscale());
+            let srv_native = InboundServer {
+                protocol: "tailscale".to_string(),
+                tailscale_mode: "native".to_string(),
+                ..Default::default()
+            };
+            assert!(srv_native.is_tailscale());
+            assert!(!srv_native.is_embedded_tailscale());
+            assert!(srv_native.is_native_tailscale());
+        }
 
         let sec_singbox = RoutingSection {
             action: "tailscale".to_string(),
@@ -12248,17 +12482,20 @@ config schedule 'Nahui'
 
     #[test]
     fn test_guest_mode_defaults_and_uci_import() {
-        let gm = GuestModeConfig::default();
-        assert_eq!(gm.mode, "selected");
-        assert!(gm.isolate_lan);
-        assert!(gm.block_router_admin);
-        assert!(gm.allow_proxy);
+        #[cfg(feature = "parental")]
+        {
+            let gm = GuestModeConfig::default();
+            assert_eq!(gm.mode, "selected");
+            assert!(gm.isolate_lan);
+            assert!(gm.block_router_admin);
+            assert!(gm.allow_proxy);
 
-        let deser: GuestModeConfig =
-            serde_json::from_str("{}").expect("empty GuestModeConfig JSON");
-        assert!(deser.isolate_lan);
-        assert!(deser.block_router_admin);
-        assert!(deser.allow_proxy);
+            let deser: GuestModeConfig =
+                serde_json::from_str("{}").expect("empty GuestModeConfig JSON");
+            assert!(deser.isolate_lan);
+            assert!(deser.block_router_admin);
+            assert!(deser.allow_proxy);
+        }
 
         let rt_empty: RuntimeIpv6Cache =
             serde_json::from_str("{}").expect("empty RuntimeIpv6Cache JSON");
@@ -12281,36 +12518,28 @@ config section 'sec_v6'
     option ipv6_support 'auto'
 "#;
         let blocks = parse_legacy_uci_blocks(uci_explicit);
-        let mut store = RouterStoreData {
-            settings: GlobalSettings::default(),
-            sections: Vec::new(),
-            conditions: Vec::new(),
-            outbound_sources: Vec::new(),
-            balancers: Vec::new(),
-            outbound_groups: Vec::new(),
-            servers: Vec::new(),
-            profiles: Vec::new(),
-            schedules: Vec::new(),
-            guest_mode: GuestModeConfig::default(),
-            telegram: TgBotConfig::default(),
-            device_registry: HashMap::new(),
-            applied_migrations: Vec::new(),
-        };
+        let mut store = RouterStoreData::empty_base();
         store.import_from_blocks_with_cache(&blocks, Path::new("/nonexistent"));
-        assert!(!store.guest_mode.allow_proxy);
-        assert_eq!(store.guest_mode.mode, "all");
+        #[cfg(feature = "parental")]
+        {
+            assert!(!store.guest_mode.allow_proxy);
+            assert_eq!(store.guest_mode.mode, "all");
+        }
         assert_eq!(store.sections.len(), 1);
         assert_eq!(store.sections[0].ipv6_support, "auto");
 
-        let uci_omitted = r#"
+        #[cfg(feature = "parental")]
+        {
+            let uci_omitted = r#"
 config guest_mode 'guest'
     option enabled '1'
 "#;
-        store.import_from_blocks_with_cache(
-            &parse_legacy_uci_blocks(uci_omitted),
-            Path::new("/nonexistent"),
-        );
-        assert!(store.guest_mode.allow_proxy);
+            store.import_from_blocks_with_cache(
+                &parse_legacy_uci_blocks(uci_omitted),
+                Path::new("/nonexistent"),
+            );
+            assert!(store.guest_mode.allow_proxy);
+        }
     }
 
     #[test]
@@ -12419,7 +12648,6 @@ config guest_mode 'guest'
         }
 
         let mut store = RouterStoreData {
-            settings: GlobalSettings::default(),
             sections: vec![RoutingSection {
                 id: "sec_1".to_string(),
                 enabled: true,
@@ -12435,16 +12663,7 @@ config guest_mode 'guest'
                 ..Default::default()
             }],
             conditions,
-            outbound_sources: Vec::new(),
-            balancers: Vec::new(),
-            outbound_groups: Vec::new(),
-            servers: Vec::new(),
-            profiles: Vec::new(),
-            schedules: Vec::new(),
-            guest_mode: GuestModeConfig::default(),
-            telegram: TgBotConfig::default(),
-            device_registry: HashMap::new(),
-            applied_migrations: Vec::new(),
+            ..RouterStoreData::empty_base()
         };
 
         let removed = store.deduplicate_cloned_conditions();
@@ -13319,8 +13538,11 @@ config section 'TEST'
         store.settings.log_level = "panic".to_string();
         store.settings.excluded_ips = vec!["192.168.1.50".to_string()];
         store.settings.dns_fallback_servers = vec!["9.9.9.9".to_string()];
-        store.telegram.notify_crash = false;
-        store.telegram.quiet_hours_start = "22:00".to_string();
+        #[cfg(feature = "tg-bot")]
+        {
+            store.telegram.notify_crash = false;
+            store.telegram.quiet_hours_start = "22:00".to_string();
+        }
 
         // Simulate UI `uci delete` (resetting options back to default / clearing DynamicList)
         let sections = serde_json::json!({
@@ -13340,7 +13562,7 @@ config section 'TEST'
         });
 
         let imported = store.import_from_json_sections(sections.as_object().unwrap());
-        assert_eq!(imported, 2);
+        assert_eq!(imported, if cfg!(feature = "tg-bot") { 2 } else { 1 });
         assert_eq!(store.settings.log_level, "error");
         assert!(!store.settings.block_doh);
         assert!(!store.settings.disable_quic);
@@ -13348,9 +13570,12 @@ config section 'TEST'
         assert!(store.settings.dns_fallback_servers.is_empty());
         assert_eq!(store.settings.admin_pass_hash, "keep-hash");
         assert_eq!(store.settings.session_secret, "keep-secret");
-        assert!(store.telegram.enabled);
-        assert!(store.telegram.notify_crash);
-        assert_eq!(store.telegram.quiet_hours_start, "23:00");
+        #[cfg(feature = "tg-bot")]
+        {
+            assert!(store.telegram.enabled);
+            assert!(store.telegram.notify_crash);
+            assert_eq!(store.telegram.quiet_hours_start, "23:00");
+        }
     }
 
     #[test]
@@ -15518,68 +15743,77 @@ config section 'discord_tcp'
 
     #[test]
     fn test_light_lossless_store_roundtrip() {
-        let mut orig = RouterStoreData::empty_base();
-        orig.settings.preferred_edition = "light".to_string();
-        orig.settings.preferred_core_edition = "light".to_string();
-        orig.servers.push(InboundServer {
-            id: "srv_1".to_string(),
-            enabled: true,
-            label: "Home VLESS".to_string(),
-            protocol: "vless".to_string(),
-            listen_port: 8443,
-            ..Default::default()
-        });
-        orig.profiles.push(ParentalProfile {
-            id: "prof_kids".to_string(),
-            label: "Kids".to_string(),
-            ..Default::default()
-        });
-        orig.schedules.push(ScheduleRule {
-            id: "sched_1".to_string(),
-            label: "Bedtime".to_string(),
-            ..Default::default()
-        });
-        orig.guest_mode.enabled = true;
-        orig.guest_mode.mode = "isolated".to_string();
-        orig.telegram.enabled = true;
-        orig.telegram.bot_token = "123:ABC".to_string();
-        orig.device_registry.insert(
-            "aa:bb:cc:dd:ee:ff".to_string(),
-            DeviceMeta {
-                custom_name: "phone".to_string(),
-                ..Default::default()
+        let mut settings_val = serde_json::to_value(GlobalSettings::default()).unwrap();
+        settings_val["preferred_edition"] = Value::String("light".to_string());
+        settings_val["preferred_core_edition"] = Value::String("light".to_string());
+        let full_json = serde_json::json!({
+            "settings": settings_val,
+            "servers": [{
+                "id": "srv_1",
+                "enabled": true,
+                "label": "Home VLESS",
+                "protocol": "vless",
+                "listen_port": 8443
+            }],
+            "profiles": [{
+                "id": "prof_kids",
+                "enabled": true,
+                "label": "Kids"
+            }],
+            "schedules": [{
+                "id": "sched_1",
+                "enabled": true,
+                "label": "Bedtime"
+            }],
+            "guest_mode": {
+                "enabled": true,
+                "mode": "isolated"
             },
-        );
+            "telegram": {
+                "enabled": true,
+                "bot_token": "123:ABC",
+                "router_name": "LivingRoom"
+            },
+            "device_registry": {
+                "aa:bb:cc:dd:ee:ff": {
+                    "custom_name": "phone"
+                }
+            }
+        })
+        .to_string();
 
-        let serialized_full = serde_json::to_string(&orig).expect("serialize full");
-        let mut loaded_in_light: RouterStoreData =
-            serde_json::from_str(&serialized_full).expect("deserialize in current edition");
+        let mut loaded: RouterStoreData =
+            serde_json::from_str(&full_json).expect("deserialize full json into current edition");
+        assert_eq!(loaded.preserved_servers_counts(), (1, 1));
+        assert_eq!(loaded.preserved_profiles_count(), 1);
+        assert_eq!(loaded.preserved_schedules_count(), 1);
+        assert!(loaded.is_guest_mode_enabled());
+        assert!(loaded.is_telegram_enabled());
+        assert_eq!(loaded.preserved_telegram_router_name(), "LivingRoom");
 
-        loaded_in_light.outbound_sources.push(OutboundSource {
+        loaded.outbound_sources.push(OutboundSource {
             id: "src_1".to_string(),
             name: "My Node".to_string(),
             ..Default::default()
         });
-        let saved_from_light =
-            serde_json::to_string(&loaded_in_light).expect("serialize after light edit");
-        let reloaded_in_full: RouterStoreData =
-            serde_json::from_str(&saved_from_light).expect("deserialize back");
+        let saved_from_light = serde_json::to_string(&loaded).expect("serialize after light edit");
+        let reloaded_val: Value =
+            serde_json::from_str(&saved_from_light).expect("parse back as generic json");
 
-        assert_eq!(reloaded_in_full.outbound_sources.len(), 1);
-        assert_eq!(reloaded_in_full.outbound_sources[0].name, "My Node");
-        assert_eq!(reloaded_in_full.servers.len(), 1);
-        assert_eq!(reloaded_in_full.servers[0].id, "srv_1");
-        assert_eq!(reloaded_in_full.servers[0].listen_port, 8443);
-        assert_eq!(reloaded_in_full.profiles.len(), 1);
-        assert_eq!(reloaded_in_full.profiles[0].id, "prof_kids");
-        assert_eq!(reloaded_in_full.schedules.len(), 1);
-        assert_eq!(reloaded_in_full.schedules[0].id, "sched_1");
-        assert!(reloaded_in_full.guest_mode.enabled);
-        assert_eq!(reloaded_in_full.guest_mode.mode, "isolated");
-        assert!(reloaded_in_full.telegram.enabled);
-        assert_eq!(reloaded_in_full.telegram.bot_token, "123:ABC");
-        assert!(reloaded_in_full.device_registry.contains_key("aa:bb:cc:dd:ee:ff"));
-        assert_eq!(reloaded_in_full.settings.preferred_edition, "light");
-        assert_eq!(reloaded_in_full.settings.preferred_core_edition, "light");
+        assert_eq!(reloaded_val["outbound_sources"].as_array().unwrap().len(), 1);
+        assert_eq!(reloaded_val["outbound_sources"][0]["name"], "My Node");
+        assert_eq!(reloaded_val["servers"][0]["id"], "srv_1");
+        assert_eq!(reloaded_val["servers"][0]["label"], "Home VLESS");
+        assert_eq!(reloaded_val["servers"][0]["listen_port"], 8443);
+        assert_eq!(reloaded_val["profiles"][0]["id"], "prof_kids");
+        assert_eq!(reloaded_val["schedules"][0]["id"], "sched_1");
+        assert_eq!(reloaded_val["guest_mode"]["enabled"], true);
+        assert_eq!(reloaded_val["guest_mode"]["mode"], "isolated");
+        assert_eq!(reloaded_val["telegram"]["enabled"], true);
+        assert_eq!(reloaded_val["telegram"]["bot_token"], "123:ABC");
+        assert_eq!(reloaded_val["telegram"]["router_name"], "LivingRoom");
+        assert_eq!(reloaded_val["device_registry"]["aa:bb:cc:dd:ee:ff"]["custom_name"], "phone");
+        assert_eq!(reloaded_val["settings"]["preferred_edition"], "light");
+        assert_eq!(reloaded_val["settings"]["preferred_core_edition"], "light");
     }
 }

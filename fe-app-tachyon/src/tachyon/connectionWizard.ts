@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { tr } from './helpers/i18n';
+import { hasEditionFeature } from './helpers/edition';
 import { getIPv6ModeLabel, normalizeIpv6Mode } from './helpers/ipv6Summary';
 import { showToast } from '../helpers/showToast';
 import {
@@ -2901,7 +2902,7 @@ export function openConnectionWizardModal(
           }
         }
       }
-      if (dpiEngineAvailable) {
+      if (dpiEngineAvailable && hasEditionFeature('fuzzer')) {
         formFields.push(
           E('div', { class: 'tachyon-wizard__field' }, [
             E(

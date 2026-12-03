@@ -1691,6 +1691,7 @@ pub fn read_job_log(raw_job_id: &str, offset: usize) -> Value {
     })
 }
 
+#[cfg(feature = "tg-bot")]
 pub fn active_component_job_ids() -> Vec<String> {
     let mut ids = Vec::new();
     let Ok(rd) = std::fs::read_dir(action_dir()) else {
@@ -4215,12 +4216,11 @@ pub async fn check_edition_switch_preflight(
     let current = store::TACHYON_EDITION;
     let core_edition = core.detect_core_edition().await;
     let d = state.data.read().await;
-    let servers = d.servers.len();
-    let enabled_servers = d.servers.iter().filter(|s| s.enabled).count();
-    let profiles = d.profiles.len();
-    let schedules = d.schedules.len();
-    let guest_enabled = d.guest_mode.enabled;
-    let telegram_enabled = d.telegram.enabled;
+    let (servers, enabled_servers) = d.preserved_servers_counts();
+    let profiles = d.preserved_profiles_count();
+    let schedules = d.preserved_schedules_count();
+    let guest_enabled = d.is_guest_mode_enabled();
+    let telegram_enabled = d.is_telegram_enabled();
     let hosts_lists = d.settings.hosts_list_urls.len();
     let smart_detect = d.settings.smart_detect;
     drop(d);
@@ -5425,6 +5425,7 @@ fn interval_to_secs(spec: &str) -> i64 {
     12 * 3600
 }
 
+#[cfg(feature = "tg-bot")]
 pub(crate) fn should_notify_update_available(d: &store::RouterStoreData, comp: &str) -> bool {
     if !d.telegram.enabled || !d.telegram.notify_update_available {
         return false;
@@ -5441,6 +5442,12 @@ pub(crate) fn should_notify_update_available(d: &store::RouterStoreData, comp: &
         }
     }
     true
+}
+
+#[cfg(not(feature = "tg-bot"))]
+#[allow(dead_code)]
+pub(crate) fn should_notify_update_available(_d: &store::RouterStoreData, _comp: &str) -> bool {
+    false
 }
 
 fn is_check_cache_stale_for(
@@ -6143,6 +6150,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tg-bot")]
     #[test]
     fn test_should_notify_update_available_respects_auto_update_suppression() {
         let mut d = store::RouterStoreData::default();

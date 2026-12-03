@@ -23,14 +23,14 @@ use crate::mcp;
 use crate::net_stack;
 use crate::snapshots;
 #[cfg(feature = "parental")]
-use crate::store::{ParentalProfile, ScheduleRule};
+use crate::store::{GuestModeConfig, ParentalProfile, ScheduleRule};
 #[cfg(feature = "server-inbounds")]
 use crate::store::InboundServer;
 #[cfg(feature = "tg-bot")]
 use crate::store::TgBotConfig;
 use crate::store::{
-    AppState, BalancerConfig, GuestModeConfig, MAX_SESSIONS, OutboundGroup, OutboundSource,
-    RouterStoreData, RoutingSection, TrafficCondition, unix_now_secs,
+    AppState, BalancerConfig, MAX_SESSIONS, OutboundGroup, OutboundSource, RouterStoreData,
+    RoutingSection, TrafficCondition, unix_now_secs,
 };
 use crate::sys_info;
 #[cfg(feature = "tg-bot")]
@@ -356,6 +356,7 @@ async fn handle_conn(
         raw_path
     };
 
+    #[cfg(feature = "parental")]
     {
         let (gm_snap, lang_snap, reg_snap, tailscale_enabled) = {
             let d = state.data.read().await;
@@ -635,8 +636,8 @@ async fn handle_conn(
     if method == "GET" && path == "/api/discovery" {
         let d = state.data.read().await.clone();
         let (lan_ip, _) = crate::sys_info::detect_router_ips();
-        let router_name = if !d.telegram.router_name.trim().is_empty() {
-            d.telegram.router_name.trim().to_string()
+        let router_name = if !d.preserved_telegram_router_name().trim().is_empty() {
+            d.preserved_telegram_router_name().trim().to_string()
         } else if !d.settings.server_subscription_title.trim().is_empty() {
             d.settings.server_subscription_title.trim().to_string()
         } else {
@@ -2843,6 +2844,7 @@ async fn dispatch_api(
                 .unwrap_or("section");
             let target_id = val.get("target_id").and_then(Value::as_str).unwrap_or("");
             let mut candidate = state.data.read().await.clone();
+            #[cfg(feature = "parental")]
             if target_type == "profile" {
                 for p in &mut candidate.profiles {
                     p.device_ips.retain(|x| x != &ip);
@@ -2851,6 +2853,15 @@ async fn dispatch_api(
                     }
                 }
             } else {
+                for s in &mut candidate.sections {
+                    s.fully_routed_ips.retain(|x| x != &ip);
+                    if s.id == target_id && !ip.is_empty() {
+                        s.fully_routed_ips.push(ip.clone());
+                    }
+                }
+            }
+            #[cfg(not(feature = "parental"))]
+            if target_type != "profile" {
                 for s in &mut candidate.sections {
                     s.fully_routed_ips.retain(|x| x != &ip);
                     if s.id == target_id && !ip.is_empty() {
@@ -3728,6 +3739,7 @@ fn is_trusted_lan_addr(addr: std::net::IpAddr) -> bool {
     }
 }
 
+#[cfg(feature = "parental")]
 fn normalize_ip_addr(addr: std::net::IpAddr) -> std::net::IpAddr {
     match addr {
         std::net::IpAddr::V6(v6) => v6
@@ -3738,6 +3750,7 @@ fn normalize_ip_addr(addr: std::net::IpAddr) -> std::net::IpAddr {
     }
 }
 
+#[cfg(feature = "parental")]
 fn is_guest_zero_trust_mode(gm: &crate::store::GuestModeConfig) -> bool {
     matches!(
         gm.mode.trim().to_ascii_lowercase().as_str(),
@@ -3745,6 +3758,7 @@ fn is_guest_zero_trust_mode(gm: &crate::store::GuestModeConfig) -> bool {
     )
 }
 
+#[cfg(feature = "parental")]
 fn peer_matches_device_list(
     list: &[String],
     peer_addr: Option<std::net::IpAddr>,
@@ -3780,6 +3794,7 @@ fn peer_matches_device_list(
     false
 }
 
+#[cfg(feature = "server-inbounds")]
 fn is_router_sub_authorized(sub_tok: &str, configured_token: &str) -> bool {
     !configured_token.is_empty() && crypto_gen::constant_time_eq(sub_tok, configured_token)
 }
@@ -3793,6 +3808,7 @@ fn is_safe_clash_connection_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '@' | '-'))
 }
 
+#[cfg(feature = "parental")]
 fn is_peer_blocked_by_guest_mode(
     gm: &crate::store::GuestModeConfig,
     peer_ip: &str,
@@ -3822,6 +3838,7 @@ fn is_peer_blocked_by_guest_mode(
     }
 }
 
+#[cfg(feature = "parental")]
 fn resolve_peer_mac_from_tables(
     peer_ip: &str,
     arp_raw: &str,
@@ -3867,6 +3884,7 @@ fn resolve_peer_mac_from_tables(
     None
 }
 
+#[cfg(feature = "parental")]
 async fn resolve_peer_mac_if_needed(
     peer_ip: &str,
     list: &[String],
@@ -3954,13 +3972,18 @@ fn has_active_tailscale_interface(store: &crate::store::RouterStoreData) -> bool
     let check_custom = |enabled: bool, sys_iface: bool, raw_name: &str| {
         enabled && sys_iface && !raw_name.trim().is_empty() && net_iface_is_up(raw_name.trim())
     };
-    store.servers.iter().any(|s| {
+    #[cfg(feature = "server-inbounds")]
+    let has_server_ts = store.servers.iter().any(|s| {
         check_custom(
             s.enabled && s.is_embedded_tailscale(),
             s.tailscale_system_interface,
             &s.tailscale_system_interface_name,
         )
-    }) || store.sections.iter().any(|s| {
+    });
+    #[cfg(not(feature = "server-inbounds"))]
+    let has_server_ts = false;
+    has_server_ts
+        || store.sections.iter().any(|s| {
         check_custom(
             s.enabled && s.is_embedded_tailscale(),
             s.tailscale_system_interface,
@@ -4161,6 +4184,7 @@ async fn send_json(stream: &mut TcpStream, status: u16, val: &Value) -> anyhow::
     Ok(())
 }
 
+#[cfg(feature = "parental")]
 async fn send_html_forbidden(stream: &mut TcpStream, lang: &str) -> anyhow::Result<()> {
     let en = lang.trim().eq_ignore_ascii_case("en");
     let (title, body_msg) = if en {
@@ -4211,6 +4235,7 @@ async fn send_html(stream: &mut TcpStream, html: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "server-inbounds")]
 async fn send_plain(stream: &mut TcpStream, text: &str) -> anyhow::Result<()> {
     let bytes = text.as_bytes();
     let head = format!(
@@ -4324,6 +4349,7 @@ async fn stream_static_file(
     Ok(())
 }
 
+#[cfg(feature = "server-inbounds")]
 fn is_usable_external_host(raw: &str) -> bool {
     let bare = config_gen::extract_host_only(raw.trim()).to_ascii_lowercase();
     !bare.is_empty()
@@ -4350,6 +4376,7 @@ fn extract_router_sub_token<'a>(path: &'a str, query: &'a str) -> Option<&'a str
     None
 }
 
+#[cfg(feature = "server-inbounds")]
 fn resolve_effective_sub_host(d: &RouterStoreData, host_hdr: Option<&str>) -> Option<String> {
     if is_usable_external_host(&d.settings.server_subscription_host) {
         return Some(d.settings.server_subscription_host.trim().to_string());
@@ -4655,6 +4682,7 @@ fn apply_section_save_payload(
     Ok(sec)
 }
 
+#[cfg(feature = "parental")]
 fn apply_guest_mode_save_payload(
     current: &GuestModeConfig,
     body: &[u8],
@@ -5121,19 +5149,22 @@ mod tests {
         let invalid_v6 = br#"{"id":"Main","ipv6_support":"prefer_v6"}"#;
         assert!(apply_section_save_payload(Some(&prev_sec), invalid_v6).is_err());
 
-        let gm_false = apply_guest_mode_save_payload(
-            &GuestModeConfig::default(),
-            br#"{"enabled":true,"allow_proxy":false,"guest_devices":[" 192.168.4.5 "]}"#,
-        )
-        .expect("guest allow_proxy=false");
-        assert!(!gm_false.allow_proxy);
-        assert_eq!(gm_false.guest_devices, vec!["192.168.4.5"]);
+        #[cfg(feature = "parental")]
+        {
+            let gm_false = apply_guest_mode_save_payload(
+                &GuestModeConfig::default(),
+                br#"{"enabled":true,"allow_proxy":false,"guest_devices":[" 192.168.4.5 "]}"#,
+            )
+            .expect("guest allow_proxy=false");
+            assert!(!gm_false.allow_proxy);
+            assert_eq!(gm_false.guest_devices, vec!["192.168.4.5"]);
 
-        // Omitted allow_proxy in subsequent partial save must preserve allow_proxy=false
-        let gm_preserved = apply_guest_mode_save_payload(&gm_false, br#"{"isolate_lan":false}"#)
-            .expect("preserve allow_proxy");
-        assert!(!gm_preserved.allow_proxy);
-        assert!(!gm_preserved.isolate_lan);
+            // Omitted allow_proxy in subsequent partial save must preserve allow_proxy=false
+            let gm_preserved = apply_guest_mode_save_payload(&gm_false, br#"{"isolate_lan":false}"#)
+                .expect("preserve allow_proxy");
+            assert!(!gm_preserved.allow_proxy);
+            assert!(!gm_preserved.isolate_lan);
+        }
 
         // Broken vpn:// link returns structured error from diagnose_amnezia_vpn_uri
         let bad_links = vec!["vpn://not-valid-base64-payload!!!".to_string()];
@@ -5162,22 +5193,25 @@ mod tests {
             None
         );
 
-        let mut d = RouterStoreData::default();
-        d.settings.server_subscription_host = "192.168.1.205".to_string();
-        assert_eq!(
-            resolve_effective_sub_host(&d, Some("127.0.0.1:1680")).as_deref(),
-            Some("192.168.1.205")
-        );
-        assert_eq!(
-            resolve_effective_sub_host(&d, Some("router.example.org:1680")).as_deref(),
-            Some("192.168.1.205")
-        );
+        #[cfg(feature = "server-inbounds")]
+        {
+            let mut d = RouterStoreData::default();
+            d.settings.server_subscription_host = "192.168.1.205".to_string();
+            assert_eq!(
+                resolve_effective_sub_host(&d, Some("127.0.0.1:1680")).as_deref(),
+                Some("192.168.1.205")
+            );
+            assert_eq!(
+                resolve_effective_sub_host(&d, Some("router.example.org:1680")).as_deref(),
+                Some("192.168.1.205")
+            );
 
-        d.settings.server_subscription_host.clear();
-        assert_eq!(
-            resolve_effective_sub_host(&d, Some("10.0.0.1:1680")).as_deref(),
-            Some("10.0.0.1:1680")
-        );
+            d.settings.server_subscription_host.clear();
+            assert_eq!(
+                resolve_effective_sub_host(&d, Some("10.0.0.1:1680")).as_deref(),
+                Some("10.0.0.1:1680")
+            );
+        }
     }
 
     #[tokio::test]
@@ -5302,6 +5336,7 @@ mod tests {
         .await;
     }
 
+    #[cfg(feature = "parental")]
     #[test]
     fn test_guest_mode_panel_access_zero_trust_and_selected() {
         use std::collections::HashMap;
@@ -5683,15 +5718,26 @@ mod tests {
         store.settings.agent_api_token = "agent123".to_string();
         store.settings.ai_doctor_api_key = "ai123".to_string();
         store.settings.server_subscription_token = "sub123".to_string();
-        store.telegram.bot_token = "123:ABC".to_string();
-        store.telegram.webhook_secret = "whsec".to_string();
-        store
-            .telegram
-            .managed_routers
-            .push(crate::store::ManagedRouter {
-                api_token: "mr_tok".to_string(),
-                ..Default::default()
+        #[cfg(feature = "tg-bot")]
+        {
+            store.telegram.bot_token = "123:ABC".to_string();
+            store.telegram.webhook_secret = "whsec".to_string();
+            store
+                .telegram
+                .managed_routers
+                .push(crate::store::ManagedRouter {
+                    api_token: "mr_tok".to_string(),
+                    ..Default::default()
+                });
+        }
+        #[cfg(not(feature = "tg-bot"))]
+        {
+            store.telegram = json!({
+                "bot_token": "123:ABC",
+                "webhook_secret": "whsec",
+                "managed_routers": [{ "api_token": "mr_tok" }]
             });
+        }
 
         let redacted = redact_store_for_bootstrap(&store);
         assert!(redacted["settings"].get("admin_pass_hash").is_none());
@@ -5760,10 +5806,13 @@ mod tests {
 
     #[test]
     fn test_sub_auth_and_clash_connection_id_validation() {
-        assert!(!is_router_sub_authorized("", ""));
-        assert!(!is_router_sub_authorized("anything", ""));
-        assert!(!is_router_sub_authorized("wrong", "sub-secret"));
-        assert!(is_router_sub_authorized("sub-secret", "sub-secret"));
+        #[cfg(feature = "server-inbounds")]
+        {
+            assert!(!is_router_sub_authorized("", ""));
+            assert!(!is_router_sub_authorized("anything", ""));
+            assert!(!is_router_sub_authorized("wrong", "sub-secret"));
+            assert!(is_router_sub_authorized("sub-secret", "sub-secret"));
+        }
 
         assert!(is_safe_clash_connection_id("conn-123_abc:443"));
         assert!(!is_safe_clash_connection_id(""));
