@@ -9118,7 +9118,7 @@ fn check_proc_port_listening(_listen: &str, _port: u16, _required_proto: &str) -
     -1
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", feature = "server-inbounds"), test))]
 fn collect_local_router_ips(
     wan_ip: &str,
     wan_ipv6: &str,
@@ -9158,7 +9158,7 @@ fn collect_local_router_ips(
     ips
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", feature = "server-inbounds"), test))]
 fn nft_strip_comment(line: &str) -> &str {
     match line.find("comment \"") {
         Some(pos) => line[..pos].trim(),
@@ -9166,7 +9166,7 @@ fn nft_strip_comment(line: &str) -> &str {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", feature = "server-inbounds"), test))]
 fn nft_extract_port_expr(text: &str) -> &str {
     let t = text.trim();
     if t.is_empty() {
@@ -9180,7 +9180,7 @@ fn nft_extract_port_expr(text: &str) -> &str {
     t.split_whitespace().next().unwrap_or("")
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", feature = "server-inbounds"), test))]
 fn nft_port_expr_contains(expr: &str, port: u16) -> bool {
     if port == 0 {
         return false;
@@ -9204,7 +9204,7 @@ fn nft_port_expr_contains(expr: &str, port: u16) -> bool {
     false
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", feature = "server-inbounds"), test))]
 fn nft_line_matches_proto(clean_lc: &str, proto_lc: &str) -> bool {
     if proto_lc != "tcp" && proto_lc != "udp" {
         return false;
@@ -9223,7 +9223,7 @@ fn nft_line_matches_proto(clean_lc: &str, proto_lc: &str) -> bool {
     false
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", feature = "server-inbounds"), test))]
 fn nft_extract_dport_expr(clean_lc: &str) -> &str {
     if let Some(pos) = clean_lc.find(" dport ") {
         return nft_extract_port_expr(&clean_lc[pos + 7..]);
@@ -9244,7 +9244,7 @@ fn nft_ip_is_local(dest_ip: &str, local_ips: &[String]) -> bool {
             .any(|ip| !d.is_empty() && ip.eq_ignore_ascii_case(d))
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(target_os = "linux", feature = "server-inbounds"), test))]
 fn fw4_line_matches_port(line: &str, proto: &str, port: u16) -> bool {
     let l = nft_strip_comment(line).to_ascii_lowercase();
     if l.is_empty() || !l.contains("accept") || l.contains(" sport ") {
