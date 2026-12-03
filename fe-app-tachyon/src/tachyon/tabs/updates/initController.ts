@@ -4,14 +4,16 @@ import { normalizeCompiledVersion } from '../../../helpers/normalizeCompiledVers
 import { capSetSize } from '../../helpers/capCollectionSize';
 import { showToast } from '../../../helpers/showToast';
 import {
-  renderCopyIcon24,
   renderDownloadIcon24,
   renderFileTextIcon14,
-  renderGlobeIcon24,
+  renderMoreHorizontalIcon,
+  renderRefreshCwIcon,
   renderRotateCcwIcon24,
   renderXIcon24,
 } from '../../../icons';
 import { renderButton } from '../../../partials';
+import { normalizeEditionName } from '../../helpers/edition';
+import { tr } from '../../helpers/i18n';
 import { getComponentActionKey } from '../../helpers/getComponentActionKey';
 import type { UpdatesActionKey } from '../../helpers/getComponentActionKey';
 import { isTransientRpcError } from '../../helpers/isTransientRpcError';
@@ -122,6 +124,9 @@ let versionPickerPage = 1;
 let versionPickerLoading = false;
 let versionPickerError: string | null = null;
 let versionPickerReleases: Tachyon.ComponentRelease[] = [];
+let versionPickerModalBody: HTMLElement | null = null;
+let checkingAllUpdates = false;
+let openMenuComponent: Tachyon.ComponentName | null = null;
 const versionPickerReleasesCache = createVersionPickerCache();
 
 for (const savedJob of loadHandledJobsFromSession()) {
@@ -187,7 +192,10 @@ function getGitHubReleaseUrl(component: Tachyon.ComponentName) {
 }
 
 function isAnyActionLoading() {
-  return Object.values(store.get().updatesActions).some((item) => item.loading);
+  return (
+    checkingAllUpdates ||
+    Object.values(store.get().updatesActions).some((item) => item.loading)
+  );
 }
 
 function isSystemInfoLoading() {
@@ -382,10 +390,12 @@ async function applyCompletedComponentAction({
   key,
   result,
   notify,
+  silent = false,
 }: {
   key: UpdatesActionKey;
   result: Tachyon.ComponentActionResult;
   notify: boolean;
+  silent?: boolean;
 }) {
   const modalController = getActiveProgressModalController();
 
@@ -395,13 +405,16 @@ async function applyCompletedComponentAction({
     componentUpdateCheckCacheSnapshot = null;
     if (
       activeVersionPickerComponent === result.component &&
+      versionPickerModalBody &&
       !versionPickerLoading
     ) {
       void loadVersionPickerReleases(result.component, versionPickerPage);
     }
 
     if (!shouldApplyCompletedComponentActionResult(result, notify)) {
-      modalController?.completeSuccess(_('Check completed!'));
+      if (!silent) {
+        modalController?.completeSuccess(_('Check completed!'));
+      }
       return;
     }
 
@@ -434,14 +447,16 @@ async function applyCompletedComponentAction({
         result.release_notes || '',
         result.current_version || '',
       );
-      modalController?.updateVersions({
-        currentVersion:
-          result.current_version ||
-          getComponentCurrentVersion(result.component),
-        targetVersion: result.latest_version || '',
-        currentSha: result.current_sha || '',
-        targetSha: result.latest_sha || '',
-      });
+      if (!silent) {
+        modalController?.updateVersions({
+          currentVersion:
+            result.current_version ||
+            getComponentCurrentVersion(result.component),
+          targetVersion: result.latest_version || '',
+          currentSha: result.current_sha || '',
+          targetSha: result.latest_sha || '',
+        });
+      }
     }
 
     const currVerForToast =
@@ -452,21 +467,23 @@ async function applyCompletedComponentAction({
       result.latest_version || '',
     );
 
-    if (notify) {
+    if (notify && !silent) {
       showToast(toastMsg, 'success');
     }
 
-    if (hasUpdate) {
-      const installButton = getComponentInstallAction(result.component);
-      modalController?.completeSuccess(toastMsg, {
-        autoCloseMs: 0,
-        installText: installButton.text,
-        onInstall: () => {
-          void handleComponentAction(installButton);
-        },
-      });
-    } else {
-      modalController?.completeSuccess(toastMsg);
+    if (!silent) {
+      if (hasUpdate) {
+        const installButton = getComponentInstallAction(result.component);
+        modalController?.completeSuccess(toastMsg, {
+          autoCloseMs: 0,
+          installText: installButton.text,
+          onInstall: () => {
+            void handleComponentAction(installButton);
+          },
+        });
+      } else {
+        modalController?.completeSuccess(toastMsg);
+      }
     }
     return;
   }
@@ -571,17 +588,18 @@ async function completeComponentActionJob(
   key: UpdatesActionKey,
   jobId: string,
   response: Tachyon.MethodResponse<Tachyon.ComponentActionResult>,
-) {
+  opts?: { silent?: boolean },
+): Promise<boolean> {
   if (pageUnloading) {
     setActionLoading(key, false);
-    return;
+    return false;
   }
 
   const alreadyHandled = handledComponentJobs.has(jobId);
 
   if (alreadyHandled) {
     setActionLoading(key, false);
-    return;
+    return true;
   }
 
   const shouldNotify = shouldNotifyOwnedUiAction('component', jobId);
@@ -606,36 +624,44 @@ async function completeComponentActionJob(
             (item) => item.job_id === jobId,
           );
         if (matchedState && !matchedState.running) {
-          await completeComponentActionJob(key, jobId, {
-            success: true,
-            data: matchedState,
-          });
-          return;
+          return await completeComponentActionJob(
+            key,
+            jobId,
+            {
+              success: true,
+              data: matchedState,
+            },
+            opts,
+          );
         }
         if (key === 'tachyonInstall' || key === 'tachyonReinstall') {
           const statusRes = await TachyonShellMethods.componentActionStatus(
             jobId,
           ).catch(() => null);
           if (statusRes?.success && !statusRes.data.running) {
-            await completeComponentActionJob(key, jobId, statusRes);
-            return;
+            return await completeComponentActionJob(
+              key,
+              jobId,
+              statusRes,
+              opts,
+            );
           }
         }
         modalController.completeError(message);
       }
-      return;
+      return false;
     }
 
     handledComponentJobs.add(jobId);
     capSetSize(handledComponentJobs);
     saveHandledJobToSession(jobId);
     setActionLoading(key, false);
-    if (shouldNotify) {
+    if (shouldNotify && !opts?.silent) {
       showToast(message, 'error');
     }
     modalController?.completeError(message);
     await ackComponentActionJob(jobId);
-    return;
+    return false;
   }
 
   handledComponentJobs.add(jobId);
@@ -646,7 +672,9 @@ async function completeComponentActionJob(
     key,
     result: response.data,
     notify: shouldNotify,
+    silent: opts?.silent,
   });
+  return true;
 }
 
 async function followComponentActionState(
@@ -817,9 +845,11 @@ function stopComponentActionStateWatcher() {
   componentActionStateUnsubscribe = null;
 }
 
-async function handleComponentAction(button: ComponentActionButton) {
+async function handleComponentAction(
+  button: ComponentActionButton,
+): Promise<boolean> {
   if (!beginComponentAction(button)) {
-    return;
+    return false;
   }
 
   const cardTitle = getComponentCardTitle(button.component);
@@ -856,37 +886,37 @@ async function handleComponentAction(button: ComponentActionButton) {
       if (isComponentActionAlreadyRunningError(startResponse.error)) {
         if (await followAlreadyRunningComponentAction(button)) {
           setActionLoading(button.key, false);
-          return;
+          return true;
         }
         await new Promise((resolve) => setTimeout(resolve, 800));
         if (await followAlreadyRunningComponentAction(button)) {
           setActionLoading(button.key, false);
-          return;
+          return true;
         }
         setActionLoading(button.key, false);
         modalController.completeError(
           _('Another component action is already running'),
         );
         await refreshComponentActionState();
-        return;
+        return false;
       }
 
       if (isTransientRpcError(startResponse.error)) {
         if (await followAlreadyRunningComponentAction(button)) {
           setActionLoading(button.key, false);
-          return;
+          return true;
         }
         await new Promise((resolve) => setTimeout(resolve, 800));
         if (await followAlreadyRunningComponentAction(button)) {
           setActionLoading(button.key, false);
-          return;
+          return true;
         }
         setActionLoading(button.key, false);
         modalController.completeError(
           startResponse.error || _('Transient connection error'),
         );
         await refreshComponentActionState();
-        return;
+        return false;
       }
 
       throw new Error(startResponse.error);
@@ -895,7 +925,7 @@ async function handleComponentAction(button: ComponentActionButton) {
     jobId = startResponse.data.job_id;
     if (followedComponentJobs.has(jobId) || handledComponentJobs.has(jobId)) {
       setActionLoading(button.key, false);
-      return;
+      return true;
     }
 
     followedComponentJobs.add(jobId);
@@ -914,7 +944,7 @@ async function handleComponentAction(button: ComponentActionButton) {
       },
     );
 
-    await completeComponentActionJob(button.key, jobId, response);
+    return await completeComponentActionJob(button.key, jobId, response);
   } catch (error) {
     logger.error('[UPDATES]', 'handleComponentAction failed', error);
     if (!pageUnloading) {
@@ -927,10 +957,159 @@ async function handleComponentAction(button: ComponentActionButton) {
       modalController.completeError(message);
       void refreshComponentActionState();
     }
+    return false;
   } finally {
     if (ownsJobFollow) {
       followedComponentJobs.delete(jobId);
     }
+  }
+}
+
+async function runSilentCheckForComponent(
+  component: Tachyon.ComponentName,
+  showSingleToast = false,
+): Promise<{
+  success: boolean;
+  status?: UpdateStatus;
+  latestVersion?: string;
+  error?: string;
+}> {
+  const key: UpdatesActionKey =
+    component === 'tachyon' ? 'tachyonCheck' : 'tachyonCoreCheck';
+  const prevLoading = store.get().updatesActions[key]?.loading;
+  if (prevLoading) {
+    return {
+      success: false,
+      error: _('Another component action is already running'),
+    };
+  }
+
+  setActionLoading(key, true, true);
+  let jobId = '';
+  let ownsJobFollow = false;
+
+  try {
+    const startResponse = await TachyonShellMethods.componentActionStart(
+      component,
+      'check_update',
+    );
+    if (!startResponse.success) {
+      setActionLoading(key, false);
+      const errMsg = startResponse.error || _('Failed to execute');
+      if (showSingleToast) {
+        showToast(errMsg, 'error');
+      }
+      return { success: false, error: errMsg };
+    }
+
+    jobId = startResponse.data.job_id;
+    followedComponentJobs.add(jobId);
+    ownsJobFollow = true;
+    markUiActionOwned('component', jobId);
+
+    const response = await TachyonShellMethods.waitComponentActionJob(
+      jobId,
+      component,
+      'check_update',
+    );
+
+    const ok = await completeComponentActionJob(key, jobId, response, {
+      silent: !showSingleToast,
+    });
+
+    if (!ok) {
+      const errMsg = response.success
+        ? response.data.message || _('Failed to execute')
+        : response.error || _('Failed to execute');
+      return { success: false, error: errMsg };
+    }
+
+    const resultData = response.success ? response.data : null;
+    return {
+      success: true,
+      status: resultData?.status || null,
+      latestVersion: resultData?.latest_version || '',
+    };
+  } catch (error) {
+    const message = getErrorMessage(error, _('Failed to execute'));
+    setActionLoading(key, false);
+    if (showSingleToast && !isTransientRpcError(message)) {
+      showToast(message, 'error');
+    }
+    return { success: false, error: message };
+  } finally {
+    if (ownsJobFollow) {
+      followedComponentJobs.delete(jobId);
+    }
+  }
+}
+
+async function checkAllUpdates() {
+  if (isAnyActionLoading()) {
+    return;
+  }
+
+  checkingAllUpdates = true;
+  openMenuComponent = null;
+  renderUpdatesComponents();
+
+  try {
+    const targets: Tachyon.ComponentName[] = ['tachyon'];
+    const sys = store.get().diagnosticsSystemInfo;
+    if (!isNotInstalled(sys.tachyon_core_version)) {
+      targets.push('tachyon-core');
+    }
+
+    const updatesFound: string[] = [];
+    const errors: string[] = [];
+
+    for (const component of targets) {
+      const res = await runSilentCheckForComponent(component, false);
+      if (!res.success) {
+        if (res.error) {
+          errors.push(`${getComponentCardTitle(component)}: ${res.error}`);
+        }
+        continue;
+      }
+      if (res.status === 'outdated') {
+        const label = res.latestVersion
+          ? `${getComponentCardTitle(component)} ${res.latestVersion}`
+          : getComponentCardTitle(component);
+        updatesFound.push(label);
+      } else if (res.status === 'outdated_same_release') {
+        updatesFound.push(getComponentCardTitle(component));
+      }
+    }
+
+    if (errors.length > 0 && updatesFound.length === 0) {
+      showToast(errors.join('; '), 'error');
+    } else if (updatesFound.length > 0) {
+      showToast(
+        `${tr('Доступно обновление:', 'Updates available:')} ${updatesFound.join(', ')}`,
+        'info',
+      );
+    } else {
+      showToast(
+        tr('Все компоненты актуальны', 'All components are up to date'),
+        'success',
+      );
+    }
+  } finally {
+    checkingAllUpdates = false;
+    renderUpdatesComponents();
+  }
+}
+
+async function updateAllOutdated() {
+  if (isAnyActionLoading()) {
+    return;
+  }
+  openMenuComponent = null;
+  const coreOk = await handleComponentAction(
+    getComponentInstallAction('tachyon-core'),
+  );
+  if (coreOk) {
+    await handleComponentAction(getComponentInstallAction('tachyon'));
   }
 }
 
@@ -1070,17 +1249,36 @@ function getComponentCards(): ComponentCard[] {
   return cards;
 }
 
-async function toggleVersionPicker(component: Tachyon.ComponentName) {
-  if (activeVersionPickerComponent === component) {
-    activeVersionPickerComponent = null;
-    versionPickerLoading = false;
-    versionPickerError = null;
-    renderUpdatesComponents();
+function refreshVersionPickerModalContent() {
+  if (!versionPickerModalBody || !activeVersionPickerComponent) {
     return;
   }
+  if (
+    typeof document !== 'undefined' &&
+    !document.body.contains(versionPickerModalBody)
+  ) {
+    versionPickerModalBody = null;
+    activeVersionPickerComponent = null;
+    return;
+  }
+  versionPickerModalBody.replaceChildren(
+    renderVersionPickerDropdown(activeVersionPickerComponent),
+  );
+}
 
+async function openVersionPickerModal(component: Tachyon.ComponentName) {
+  openMenuComponent = null;
   activeVersionPickerComponent = component;
   versionPickerPage = 1;
+  versionPickerError = null;
+  versionPickerModalBody = E('div', {
+    class: 'tachyon-version-picker-modal-host',
+  });
+
+  ui.showModal(
+    `${getComponentCardTitle(component)} — ${_('Versions')}`,
+    versionPickerModalBody,
+  );
   await loadVersionPickerReleases(component, 1);
 }
 
@@ -1095,13 +1293,13 @@ async function loadVersionPickerReleases(
   if (cachedReleases) {
     versionPickerReleases = cachedReleases;
     versionPickerLoading = false;
-    renderUpdatesComponents();
+    refreshVersionPickerModalContent();
     return;
   }
 
   versionPickerLoading = true;
   versionPickerReleases = [];
-  renderUpdatesComponents();
+  refreshVersionPickerModalContent();
 
   try {
     const response = await TachyonShellMethods.componentListReleases(
@@ -1144,7 +1342,7 @@ async function loadVersionPickerReleases(
       versionPickerPage === page
     ) {
       versionPickerLoading = false;
-      renderUpdatesComponents();
+      refreshVersionPickerModalContent();
     }
   }
 }
@@ -1154,6 +1352,8 @@ async function handleInstallVersion(
   tag: string,
 ) {
   activeVersionPickerComponent = null;
+  versionPickerModalBody = null;
+  ui.hideModal();
   renderUpdatesComponents();
 
   const key = getComponentInstallKey(component);
@@ -1637,389 +1837,536 @@ function renderVersionPickerDropdown(
   return container;
 }
 
-function renderComponentCard(card: ComponentCard) {
+function getComponentSubtitle(component: Tachyon.ComponentName): string {
+  switch (component) {
+    case 'tachyon':
+      return tr(
+        'Панель и сервис управления',
+        'Web panel and management daemon',
+      );
+    case 'tachyon-core':
+      return tr('Сетевое ядро маршрутизации', 'Network routing core');
+    default:
+      return '';
+  }
+}
+
+function getComponentEditionTag(
+  component: Tachyon.ComponentName,
+  systemInfo: StoreType['diagnosticsSystemInfo'],
+): 'Full' | 'Light' | null {
+  const raw =
+    component === 'tachyon'
+      ? systemInfo.tachyon_edition || systemInfo.edition_capabilities?.edition
+      : systemInfo.core_edition;
+  const trimmed = String(raw || '')
+    .trim()
+    .toLowerCase();
+  if (!trimmed || trimmed === 'unknown') {
+    return null;
+  }
+  return normalizeEditionName(trimmed) === 'light' ? 'Light' : 'Full';
+}
+
+function renderComponentStatusCell(card: ComponentCard): HTMLElement {
+  const sys = store.get().diagnosticsSystemInfo;
+  const checkResult = getVisibleCheckResult(card.component);
+  const notInstalled =
+    card.component === 'tachyon-core' &&
+    isNotInstalled(sys.tachyon_core_version);
+
+  if (notInstalled) {
+    return E('div', { class: 'tachyon_updates-row__status' }, [
+      E('span', {
+        class: 'tachyon_updates-status-dot tachyon_updates-status-dot--warn',
+      }),
+      E(
+        'span',
+        { class: 'tachyon_updates-row__status-text' },
+        tr('Не установлен', 'Not installed'),
+      ),
+    ]);
+  }
+
+  if (!checkResult || !checkResult.status) {
+    return E('div', { class: 'tachyon_updates-row__status' }, [
+      E('span', {
+        class: 'tachyon_updates-status-dot tachyon_updates-status-dot--neutral',
+      }),
+      E(
+        'span',
+        { class: 'tachyon_updates-row__status-text' },
+        tr('Не проверялось', 'Not checked'),
+      ),
+    ]);
+  }
+
+  if (checkResult.status === 'latest') {
+    return E('div', { class: 'tachyon_updates-row__status' }, [
+      E('span', {
+        class: 'tachyon_updates-status-dot tachyon_updates-status-dot--ok',
+      }),
+      E(
+        'span',
+        { class: 'tachyon_updates-row__status-text' },
+        tr('Актуально', 'Up to date'),
+      ),
+    ]);
+  }
+
+  if (checkResult.status === 'outdated') {
+    const versionToShow =
+      checkResult.latest_version || card.latestVersion || card.version;
+    return E('div', { class: 'tachyon_updates-row__status' }, [
+      E('span', {
+        class: 'tachyon_updates-status-dot tachyon_updates-status-dot--update',
+      }),
+      E(
+        'span',
+        { class: 'tachyon_updates-row__status-text' },
+        tr('Доступна', 'Available'),
+      ),
+      E(
+        'a',
+        {
+          class: 'tachyon_updates-row__status-link',
+          href: '#',
+          click: (e: Event) => {
+            e.preventDefault();
+            void openReleaseNotesModal({
+              component: card.component,
+              title: card.title,
+              version: versionToShow,
+              notes: checkResult.release_notes,
+              releaseUrl: checkResult.release_url,
+            });
+          },
+        },
+        versionToShow,
+      ),
+    ]);
+  }
+
+  if (checkResult.status === 'outdated_same_release') {
+    const build = describeSameReleaseBuild({
+      currentSha: checkResult.current_sha,
+      latestSha: checkResult.latest_sha,
+    });
+    const buildLabel = build.kind === 'sha' ? build.text : _('Rebuilt release');
+    return E('div', { class: 'tachyon_updates-row__status' }, [
+      E('span', {
+        class: 'tachyon_updates-status-dot tachyon_updates-status-dot--update',
+      }),
+      E(
+        'span',
+        { class: 'tachyon_updates-row__status-text' },
+        tr('Новая сборка', 'New build'),
+      ),
+      E(
+        'span',
+        {
+          class: 'tachyon_updates-page__component__sha-info',
+          title: _('Installed build → Available build'),
+        },
+        buildLabel,
+      ),
+    ]);
+  }
+
+  const versionToShow = checkResult.latest_version || card.latestVersion;
+  const nodes: Node[] = [
+    E('span', {
+      class: 'tachyon_updates-status-dot tachyon_updates-status-dot--neutral',
+    }),
+    E(
+      'span',
+      { class: 'tachyon_updates-row__status-text' },
+      tr('Новее релиза', 'Newer than release'),
+    ),
+  ];
+  if (versionToShow) {
+    nodes.push(
+      E(
+        'a',
+        {
+          class: 'tachyon_updates-row__status-link',
+          href: '#',
+          click: (e: Event) => {
+            e.preventDefault();
+            void openReleaseNotesModal({
+              component: card.component,
+              title: card.title,
+              version: versionToShow,
+              notes: checkResult.release_notes,
+              releaseUrl: checkResult.release_url,
+            });
+          },
+        },
+        versionToShow,
+      ),
+    );
+  }
+  return E('div', { class: 'tachyon_updates-row__status' }, nodes);
+}
+
+function renderComponentActionMenu(
+  card: ComponentCard,
+  disabled: boolean,
+): HTMLElement {
+  const checkResult = getVisibleCheckResult(card.component);
+  const reinstallAction = card.actions.find((a) => a.action === 'reinstall');
+  const rollbackAction = card.actions.find((a) => a.action === 'rollback');
+  const sys = store.get().diagnosticsSystemInfo;
+  const isInstalled = !(
+    card.component === 'tachyon-core' &&
+    isNotInstalled(sys.tachyon_core_version)
+  );
+
+  const items: Node[] = [
+    E(
+      'button',
+      {
+        type: 'button',
+        class: 'tachyon_updates-menu__item',
+        click: () => {
+          openMenuComponent = null;
+          renderUpdatesComponents();
+          void openReleaseNotesModal({
+            component: card.component,
+            title: card.title,
+            version:
+              checkResult?.latest_version || card.latestVersion || card.version,
+            notes: checkResult?.release_notes,
+            releaseUrl: checkResult?.release_url,
+          });
+        },
+      },
+      tr('Что нового', "What's new"),
+    ),
+  ];
+
+  if (isInstalled) {
+    items.push(
+      E(
+        'button',
+        {
+          type: 'button',
+          class: 'tachyon_updates-menu__item',
+          disabled: disabled || undefined,
+          click: () => {
+            openMenuComponent = null;
+            renderUpdatesComponents();
+            void runSilentCheckForComponent(card.component, true);
+          },
+        },
+        tr('Проверить обновление', 'Check update'),
+      ),
+    );
+  }
+
+  if (reinstallAction) {
+    items.push(
+      E(
+        'button',
+        {
+          type: 'button',
+          class: 'tachyon_updates-menu__item',
+          disabled: disabled || undefined,
+          click: () => {
+            openMenuComponent = null;
+            renderUpdatesComponents();
+            if (shouldConfirmComponentAction(reinstallAction)) {
+              confirmReinstallAction(reinstallAction, () => {
+                void handleComponentAction(reinstallAction);
+              });
+              return;
+            }
+            void handleComponentAction(reinstallAction);
+          },
+        },
+        reinstallAction.text,
+      ),
+    );
+  }
+
+  if (rollbackAction) {
+    items.push(
+      E(
+        'button',
+        {
+          type: 'button',
+          class: 'tachyon_updates-menu__item',
+          disabled: disabled || undefined,
+          click: () => {
+            openMenuComponent = null;
+            renderUpdatesComponents();
+            if (shouldConfirmComponentAction(rollbackAction)) {
+              confirmReinstallAction(rollbackAction, () => {
+                void handleComponentAction(rollbackAction);
+              });
+              return;
+            }
+            void handleComponentAction(rollbackAction);
+          },
+        },
+        rollbackAction.text,
+      ),
+    );
+  }
+
+  items.push(E('div', { class: 'tachyon_updates-menu__divider' }));
+
+  items.push(
+    E(
+      'button',
+      {
+        type: 'button',
+        class: 'tachyon_updates-menu__item',
+        click: () => {
+          openMenuComponent = null;
+          renderUpdatesComponents();
+          void copyToClipboard(`${card.title} ${card.version}`);
+        },
+      },
+      tr('Скопировать версию', 'Copy version'),
+    ),
+  );
+
+  if (card.repoUrl) {
+    items.push(
+      E(
+        'a',
+        {
+          class: 'tachyon_updates-menu__item',
+          href: card.repoUrl,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          click: () => {
+            openMenuComponent = null;
+            renderUpdatesComponents();
+          },
+        },
+        tr('Открыть на GitHub', 'Open on GitHub'),
+      ),
+    );
+  }
+
+  return E('div', { class: 'tachyon_updates-menu', role: 'menu' }, items);
+}
+
+function renderComponentRow(card: ComponentCard): HTMLElement {
   const updatesActions = store.get().updatesActions;
   const anyActionLoading = isAnyActionLoading();
   const systemInfoLoading = isSystemInfoLoading();
-
+  const systemInfo = store.get().diagnosticsSystemInfo;
   const checkResult = getVisibleCheckResult(card.component);
-  const canShowWhatsNew = Boolean(card.supportsVersions || card.repoUrl);
+  const notInstalled =
+    card.component === 'tachyon-core' &&
+    isNotInstalled(systemInfo.tachyon_core_version);
+  const hasUpdate =
+    checkResult?.status === 'outdated' ||
+    checkResult?.status === 'outdated_same_release';
+  const editionTag = notInstalled
+    ? null
+    : getComponentEditionTag(card.component, systemInfo);
 
-  const headerMainChildren: Node[] = [
-    E('b', { class: 'tachyon_updates-page__component__title' }, card.title),
-  ];
-  if (card.badgeNode) {
-    headerMainChildren.push(card.badgeNode);
-  }
-  headerMainChildren.push(
+  const titleChildren: Node[] = [
+    E('span', { class: 'tachyon_updates-row__name' }, card.title),
     E(
       'span',
       {
-        class: 'tachyon_updates-page__component__header-version',
+        class: 'tachyon_updates-row__version',
         title: card.version,
       },
       card.version,
     ),
-  );
-
-  const headerToolsChildren: Node[] = [];
-  if (card.repoUrl) {
-    headerToolsChildren.push(
+  ];
+  if (editionTag) {
+    titleChildren.push(
       E(
-        'a',
+        'span',
         {
-          class: 'tachyon_updates-page__component__repo-link',
-          href: card.repoUrl,
-          target: '_blank',
-          rel: 'noopener noreferrer',
-          title: card.repoUrl,
+          class: `tachyon-badge tachyon-edition-badge tachyon-edition-badge--${editionTag.toLowerCase()}`,
         },
-        renderGlobeIcon24(),
+        editionTag,
       ),
     );
   }
-  if (canShowWhatsNew) {
-    headerToolsChildren.push(
-      renderWhatsNewIconButton({
-        component: card.component,
-        title: card.title,
-        version:
-          checkResult?.latest_version || card.latestVersion || card.version,
-        notes: checkResult?.release_notes,
-        releaseUrl: checkResult?.release_url,
-      }),
-    );
-  }
 
-  const headerChildren: Node[] = [
+  const identityCol = E('div', { class: 'tachyon_updates-row__identity' }, [
+    E('div', { class: 'tachyon_updates-row__title-line' }, titleChildren),
     E(
       'div',
-      { class: 'tachyon_updates-page__component__header-main' },
-      headerMainChildren,
+      { class: 'tachyon_updates-row__subtitle' },
+      getComponentSubtitle(card.component),
     ),
-  ];
-  if (headerToolsChildren.length > 0) {
-    headerChildren.push(
-      E(
-        'div',
-        { class: 'tachyon_updates-page__component__header-tools' },
-        headerToolsChildren,
-      ),
-    );
-  }
-  const header = E(
-    'div',
-    { class: 'tachyon_updates-page__component__header' },
-    headerChildren,
-  );
+  ]);
 
-  const detailsChildren: Node[] = [];
+  const statusCol = renderComponentStatusCell(card);
 
-  if (checkResult && checkResult.status) {
-    let labelText = '';
-    const latestValueNodes: Node[] = [];
+  const actionNodes: Node[] = [];
+  const installAction = getComponentInstallAction(card.component);
+  const installLoading = updatesActions[installAction.key]?.loading;
 
-    if (checkResult.status === 'outdated') {
-      labelText = _('Update is available:');
-      const versionToShow =
-        checkResult.latest_version || card.latestVersion || card.version;
-      const rawCurrent =
-        checkResult.current_version ||
-        getComponentCurrentVersion(card.component) ||
-        card.version;
-      const cleanCurrent =
-        rawCurrent &&
-        rawCurrent !== 'not installed' &&
-        rawCurrent !== _('Not installed') &&
-        rawCurrent !== _('Loading...')
-          ? rawCurrent
-          : '';
-      const transitionLabel =
-        cleanCurrent && versionToShow && cleanCurrent !== versionToShow
-          ? `${cleanCurrent} → ${versionToShow}`
-          : versionToShow || _("What's new?");
-
-      if (versionToShow || checkResult.release_url) {
-        latestValueNodes.push(
-          E(
-            'a',
-            {
-              class: 'tachyon_updates-page__component__release-version-link',
-              href: '#',
-              click: (e: Event) => {
-                e.preventDefault();
-                void openReleaseNotesModal({
-                  component: card.component,
-                  title: card.title,
-                  version: versionToShow,
-                  notes: checkResult.release_notes,
-                  releaseUrl: checkResult.release_url,
-                });
-              },
-            },
-            transitionLabel,
-          ),
-        );
-      }
-    } else if (checkResult.status === 'outdated_same_release') {
-      labelText = _('Update is available for current release');
-      // Show short commit SHAs so user understands it's the same version, different build
-      const build = describeSameReleaseBuild({
-        currentSha: checkResult.current_sha,
-        latestSha: checkResult.latest_sha,
-      });
-      const sameVer =
-        checkResult.latest_version ||
-        checkResult.current_version ||
-        getComponentCurrentVersion(card.component) ||
-        '';
-      const buildLabel =
-        build.kind === 'sha' ? build.text : _('Rebuilt release');
-      latestValueNodes.push(
-        E(
-          'span',
-          {
-            class: 'tachyon_updates-page__component__sha-info',
-            title: _('Installed build → Available build'),
-          },
-          sameVer ? `${sameVer} (${buildLabel})` : buildLabel,
-        ),
-      );
-    } else if (checkResult.status === 'latest') {
-      labelText = _('Latest version is installed');
-    } else if (checkResult.status === 'dev') {
-      labelText = _('Installed version is newer than release');
-      const versionToShow = checkResult.latest_version || card.latestVersion;
-
-      if (versionToShow || checkResult.release_url) {
-        latestValueNodes.push(
-          E(
-            'a',
-            {
-              class: 'tachyon_updates-page__component__release-version-link',
-              href: '#',
-              click: (e: Event) => {
-                e.preventDefault();
-                void openReleaseNotesModal({
-                  component: card.component,
-                  title: card.title,
-                  version: versionToShow,
-                  notes: checkResult.release_notes,
-                  releaseUrl: checkResult.release_url,
-                });
-              },
-            },
-            versionToShow || _("What's new?"),
-          ),
-        );
-      }
-    }
-
-    if (labelText) {
-      const rowChildren: Node[] = [
-        E(
-          'span',
-          { class: 'tachyon_updates-page__component__info-label' },
-          labelText,
-        ),
-      ];
-      if (latestValueNodes.length > 0) {
-        rowChildren.push(
-          E(
-            'span',
-            {
-              class:
-                'tachyon_updates-page__component__info-value tachyon_updates-page__component__info-value--latest',
-              style:
-                'display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;',
-            },
-            latestValueNodes,
-          ),
-        );
-      }
-
-      const rowStatusMod =
-        checkResult.status === 'outdated' ||
-        checkResult.status === 'outdated_same_release'
-          ? ' tachyon_updates-page__component__info-row--outdated'
-          : checkResult.status === 'latest'
-            ? ' tachyon_updates-page__component__info-row--latest'
-            : '';
-
-      detailsChildren.push(
-        E(
-          'div',
-          {
-            class: `tachyon_updates-page__component__info-row${rowStatusMod}`,
-          },
-          rowChildren,
-        ),
-      );
-    }
-  }
-
-  const detailsContainer =
-    detailsChildren.length > 0
-      ? E(
-          'div',
-          { class: 'tachyon_updates-page__component__details' },
-          detailsChildren,
-        )
-      : null;
-
-  const primaryActions: ComponentActionButton[] = [];
-  const dangerActions: ComponentActionButton[] = [];
-  const variantActions: ComponentActionButton[] = [];
-
-  card.actions.forEach((action) => {
-    if (action.action === 'remove') {
-      dangerActions.push(action);
-    } else if (action.action.startsWith('install_')) {
-      variantActions.push(action);
-    } else {
-      primaryActions.push(action);
-    }
-  });
-
-  const actionElements: Node[] = [];
-
-  const primaryButtons = primaryActions.map((action) => {
-    const loading = updatesActions[action.key].loading;
-    const isUpdateOrInstall =
-      action.action === 'install' || action.action === 'reinstall';
-
-    return renderButton({
-      classNames: isUpdateOrInstall ? ['cbi-button-save'] : [],
-      text: action.text,
-      icon: action.icon,
-      loading,
-      disabled:
-        action.disabled || systemInfoLoading || (anyActionLoading && !loading),
-      onClick: () => {
-        if (shouldConfirmComponentAction(action)) {
-          confirmReinstallAction(action, () => {
-            void handleComponentAction(action);
-          });
-          return;
-        }
-        void handleComponentAction(action);
-      },
-    });
-  });
-
-  const dangerButtons = dangerActions.map((action) => {
-    const loading = updatesActions[action.key].loading;
-
-    return renderButton({
-      classNames: ['cbi-button-remove'],
-      text: action.text,
-      icon: action.icon,
-      loading,
-      disabled:
-        action.disabled || systemInfoLoading || (anyActionLoading && !loading),
-      onClick: () => {
-        if (shouldConfirmComponentAction(action)) {
-          confirmReinstallAction(action, () => {
-            void handleComponentAction(action);
-          });
-          return;
-        }
-        void handleComponentAction(action);
-      },
-    });
-  });
-
-  const mainRowButtons: Node[] = [...primaryButtons, ...dangerButtons];
-
-  if (card.copyValue) {
-    mainRowButtons.push(
+  if (notInstalled || hasUpdate) {
+    actionNodes.push(
       renderButton({
-        text: _('Copy address'),
-        icon: renderCopyIcon24,
-        disabled: anyActionLoading,
-        onClick: () => copyToClipboard(card.copyValue || ''),
-      }),
-    );
-  }
-
-  const isPickerOpen =
-    card.supportsVersions && activeVersionPickerComponent === card.component;
-  if (card.supportsVersions) {
-    mainRowButtons.push(
-      renderButton({
-        text: isPickerOpen ? _('Hide versions') : _('Versions'),
-        loading: isPickerOpen && versionPickerLoading,
-        disabled: systemInfoLoading || anyActionLoading,
-        onClick: () => void toggleVersionPicker(card.component),
-      }),
-    );
-  }
-
-  if (mainRowButtons.length > 0) {
-    actionElements.push(
-      E(
-        'div',
-        { class: 'tachyon_updates-page__component__actions-main' },
-        mainRowButtons,
-      ),
-    );
-  }
-
-  if (variantActions.length > 0) {
-    const variantButtons = variantActions.map((action) => {
-      const loading = updatesActions[action.key].loading;
-      return renderButton({
-        text: action.text,
-        icon: action.icon,
-        loading,
-        disabled: systemInfoLoading || (anyActionLoading && !loading),
+        classNames: ['cbi-button-save', 'tachyon_updates-row__btn'],
+        text: notInstalled ? _('Install') : _('Update'),
+        loading: installLoading,
+        disabled: systemInfoLoading || (anyActionLoading && !installLoading),
         onClick: () => {
-          if (shouldConfirmComponentAction(action)) {
-            confirmReinstallAction(action, () => {
-              void handleComponentAction(action);
+          if (shouldConfirmComponentAction(installAction)) {
+            confirmReinstallAction(installAction, () => {
+              void handleComponentAction(installAction);
             });
             return;
           }
-          void handleComponentAction(action);
+          void handleComponentAction(installAction);
         },
-      });
-    });
-
-    actionElements.push(
-      E('div', { class: 'tachyon_updates-page__component__variants' }, [
-        E(
-          'div',
-          { class: 'tachyon_updates-page__component__variants-title' },
-          _('Install another build:'),
-        ),
-        E(
-          'div',
-          { class: 'tachyon_updates-page__component__variants-buttons' },
-          variantButtons,
-        ),
-      ]),
+      }),
     );
   }
 
-  if (isPickerOpen) {
-    actionElements.push(renderVersionPickerDropdown(card.component));
+  if (card.supportsVersions) {
+    actionNodes.push(
+      renderButton({
+        classNames: ['tachyon_updates-row__btn'],
+        text: _('Versions'),
+        disabled: systemInfoLoading || anyActionLoading,
+        onClick: () => void openVersionPickerModal(card.component),
+      }),
+    );
   }
 
-  const actionsContainer = E(
-    'div',
+  const menuOpen = openMenuComponent === card.component;
+  const menuTriggerBtn = E(
+    'button',
     {
-      class: 'tachyon_updates-page__component__actions',
+      type: 'button',
+      class: `tachyon_updates-menu-trigger ${menuOpen ? 'is-open' : ''}`,
+      title: tr('Дополнительные действия', 'More actions'),
+      'aria-label': tr('Дополнительные действия', 'More actions'),
+      disabled: systemInfoLoading || undefined,
+      click: (e: Event) => {
+        e.stopPropagation();
+        openMenuComponent = menuOpen ? null : card.component;
+        renderUpdatesComponents();
+      },
     },
-    actionElements,
+    renderMoreHorizontalIcon(16),
+  );
+  menuTriggerBtn.setAttribute('aria-expanded', menuOpen ? 'true' : 'false');
+  const menuChildren: Node[] = [menuTriggerBtn];
+  if (menuOpen) {
+    menuChildren.push(
+      renderComponentActionMenu(card, systemInfoLoading || anyActionLoading),
+    );
+  }
+  actionNodes.push(
+    E('div', { class: 'tachyon_updates-menu-wrap' }, menuChildren),
   );
 
-  const cardChildren: Node[] = [header];
-  if (detailsContainer) {
-    cardChildren.push(detailsContainer);
-  }
-  cardChildren.push(actionsContainer);
+  const actionsCol = E(
+    'div',
+    { class: 'tachyon_updates-row__actions' },
+    actionNodes,
+  );
 
-  return E('div', { class: 'tachyon_updates-page__component' }, cardChildren);
+  return E('div', { class: 'tachyon_updates-row' }, [
+    identityCol,
+    statusCol,
+    actionsCol,
+  ]);
+}
+
+function renderUpdatesPanelHeader(): HTMLElement {
+  const sys = store.get().diagnosticsSystemInfo;
+  const systemInfoLoading = isSystemInfoLoading();
+  const anyActionLoading = isAnyActionLoading();
+  const tachyonCheck = getVisibleCheckResult('tachyon');
+  const coreInstalled = !isNotInstalled(sys.tachyon_core_version);
+  const coreCheck = coreInstalled
+    ? getVisibleCheckResult('tachyon-core')
+    : null;
+
+  const tachyonOutdated =
+    tachyonCheck?.status === 'outdated' ||
+    tachyonCheck?.status === 'outdated_same_release';
+  const coreOutdated =
+    coreInstalled &&
+    (coreCheck?.status === 'outdated' ||
+      coreCheck?.status === 'outdated_same_release');
+  const bothOutdated = tachyonOutdated && coreOutdated;
+  const anyOutdated = tachyonOutdated || coreOutdated;
+  const allCheckedLatest =
+    tachyonCheck?.status === 'latest' &&
+    (!coreInstalled || coreCheck?.status === 'latest');
+
+  let summaryText = '';
+  let summaryMod = 'neutral';
+  if (checkingAllUpdates) {
+    summaryText = tr('Проверка…', 'Checking…');
+    summaryMod = 'checking';
+  } else if (anyOutdated) {
+    summaryText = tr('Доступно обновление', 'Update available');
+    summaryMod = 'update';
+  } else if (allCheckedLatest) {
+    summaryText = tr('Всё актуально', 'All up to date');
+    summaryMod = 'ok';
+  }
+
+  const leftChildren: Node[] = [
+    E(
+      'h4',
+      { class: 'tachyon_updates-panel__title' },
+      tr('Компоненты и ядро', 'Components & Core'),
+    ),
+  ];
+  if (summaryText) {
+    leftChildren.push(
+      E(
+        'span',
+        {
+          class: `tachyon_updates-summary-pill tachyon_updates-summary-pill--${summaryMod}`,
+        },
+        [
+          E('span', {
+            class: `tachyon_updates-status-dot tachyon_updates-status-dot--${summaryMod === 'checking' ? 'neutral' : summaryMod}`,
+          }),
+          summaryText,
+        ],
+      ),
+    );
+  }
+
+  const rightChildren: Node[] = [];
+  if (bothOutdated) {
+    rightChildren.push(
+      renderButton({
+        classNames: ['cbi-button-save', 'tachyon_updates-panel__btn'],
+        text: tr('Обновить всё', 'Update all'),
+        disabled: systemInfoLoading || anyActionLoading,
+        onClick: () => void updateAllOutdated(),
+      }),
+    );
+  }
+
+  rightChildren.push(
+    renderButton({
+      classNames: ['tachyon_updates-panel__btn'],
+      text: tr('Проверить обновления', 'Check updates'),
+      icon: () => renderRefreshCwIcon(14),
+      loading: checkingAllUpdates,
+      disabled: systemInfoLoading || (anyActionLoading && !checkingAllUpdates),
+      onClick: () => void checkAllUpdates(),
+    }),
+  );
+
+  return E('div', { class: 'tachyon_updates-panel__header' }, [
+    E('div', { class: 'tachyon_updates-panel__header-left' }, leftChildren),
+    E('div', { class: 'tachyon_updates-panel__header-actions' }, rightChildren),
+  ]);
 }
 
 function isComponentCardVisible(
@@ -2053,15 +2400,21 @@ function renderUpdatesComponents() {
   );
 
   const anyActionLoading = isAnyActionLoading();
+  const componentsPanel = E('div', { class: 'tachyon_updates-panel' }, [
+    renderUpdatesPanelHeader(),
+    E(
+      'div',
+      { class: 'tachyon_updates-list' },
+      visibleCards.map((card) => renderComponentRow(card)),
+    ),
+  ]);
+
   const editionCard = renderEditionCard({
     systemInfo,
     disabled: anyActionLoading,
     onRerender: () => renderUpdatesComponents(),
   });
-  const allCards = [
-    editionCard,
-    ...visibleCards.map((card) => renderComponentCard(card)),
-  ];
+  const allBlocks = [componentsPanel, editionCard];
 
   return preserveScrollForPage(() => {
     const activeEl =
@@ -2076,7 +2429,7 @@ function renderUpdatesComponents() {
     const selectionEnd =
       activeEl instanceof HTMLInputElement ? activeEl.selectionEnd : null;
 
-    container.replaceChildren(...allCards);
+    container.replaceChildren(...allBlocks);
 
     if (activeId) {
       const nextFocusEl = document.getElementById(activeId);
@@ -2135,12 +2488,38 @@ function applyComponentUpdateCheckCache(
   }
 }
 
+function handleDocumentClickForMenu(e: MouseEvent) {
+  if (!openMenuComponent) {
+    return;
+  }
+  const target = e.target;
+  if (
+    target instanceof Element &&
+    target.closest('.tachyon_updates-menu-wrap')
+  ) {
+    return;
+  }
+  openMenuComponent = null;
+  renderUpdatesComponents();
+}
+
+function handleKeydownForMenu(e: KeyboardEvent) {
+  if (e.key === 'Escape' && openMenuComponent) {
+    openMenuComponent = null;
+    renderUpdatesComponents();
+  }
+}
+
 async function onPageMount() {
   onPageUnmount();
 
   updatesMounted = true;
   updatesMountId += 1;
   const mountId = updatesMountId;
+  if (typeof document !== 'undefined') {
+    document.addEventListener('click', handleDocumentClickForMenu);
+    document.addEventListener('keydown', handleKeydownForMenu);
+  }
   const cachedRuntimeState = getCachedRuntimeUiState();
   const hasRuntimeSnapshot = Boolean(cachedRuntimeState);
   const needsFreshStateBeforeRender =
@@ -2195,6 +2574,12 @@ function onPageUnmount() {
   updatesMounted = false;
   updatesMountId += 1;
   activeVersionPickerComponent = null;
+  versionPickerModalBody = null;
+  openMenuComponent = null;
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('click', handleDocumentClickForMenu);
+    document.removeEventListener('keydown', handleKeydownForMenu);
+  }
   stopComponentActionStateWatcher();
   store.unsubscribe(onStoreUpdate);
 }

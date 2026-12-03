@@ -165,22 +165,49 @@ async function executeEditionSwitch(
 function showEditionConfirmModal(
   preflight: Tachyon.EditionPreflightResult,
   targetEdition: Tachyon.EditionName,
-  withCore: boolean,
+  initialWithCore: boolean,
 ): void {
   const targetLabel = targetEdition === 'light' ? 'Light' : 'Full';
   const currentLabel = preflight.current_edition === 'light' ? 'Light' : 'Full';
-  const summaryText = withCore
-    ? tr(
-        `Переключить панель (${currentLabel} -> ${targetLabel}) и ядро tachyon-core на редакцию ${targetLabel}?`,
-        `Switch panel (${currentLabel} -> ${targetLabel}) and tachyon-core to the ${targetLabel} edition?`,
-      )
-    : tr(
-        `Переключить панель (${currentLabel} -> ${targetLabel}) без изменения редакции ядра tachyon-core?`,
-        `Switch panel (${currentLabel} -> ${targetLabel}) while keeping the current tachyon-core edition?`,
+  editionSwitchWithCore = initialWithCore;
+
+  const getSummaryText = (withCore: boolean) =>
+    withCore
+      ? tr(
+          `Переключить панель (${currentLabel} → ${targetLabel}) и ядро tachyon-core на редакцию ${targetLabel}?`,
+          `Switch panel (${currentLabel} → ${targetLabel}) and tachyon-core to the ${targetLabel} edition?`,
+        )
+      : tr(
+          `Переключить панель (${currentLabel} → ${targetLabel}) без изменения редакции ядра tachyon-core?`,
+          `Switch panel (${currentLabel} → ${targetLabel}) while keeping the current tachyon-core edition?`,
+        );
+
+  const summaryEl = E(
+    'p',
+    { style: 'margin:0 0 10px;line-height:1.5;' },
+    getSummaryText(editionSwitchWithCore),
+  );
+
+  const withCoreCheckbox = E('input', {
+    id: 'tachyon-edition-with-core',
+    type: 'checkbox',
+    checked: editionSwitchWithCore ? true : undefined,
+    change: (ev: Event) => {
+      editionSwitchWithCore = Boolean(
+        (ev.currentTarget as HTMLInputElement | null)?.checked,
       );
+      summaryEl.textContent = getSummaryText(editionSwitchWithCore);
+    },
+  });
+  if (
+    typeof HTMLInputElement !== 'undefined' &&
+    withCoreCheckbox instanceof HTMLInputElement
+  ) {
+    withCoreCheckbox.checked = editionSwitchWithCore;
+  }
 
   const children: Node[] = [
-    E('p', { style: 'margin:0 0 12px;line-height:1.5;' }, summaryText),
+    summaryEl,
     E(
       'p',
       {
@@ -192,13 +219,31 @@ function showEditionConfirmModal(
         'All configuration is preserved without data loss. You can switch back at any time.',
       ),
     ),
+    E(
+      'label',
+      {
+        class: 'tachyon-edition-bar__checkbox-label',
+        htmlFor: 'tachyon-edition-with-core',
+      },
+      [
+        withCoreCheckbox,
+        E(
+          'span',
+          {},
+          tr('Также переключить tachyon-core', 'Also switch tachyon-core'),
+        ),
+      ],
+    ),
   ];
 
   if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
     children.push(
       E(
         'ul',
-        { class: 'tachyon-edition-confirm-warnings' },
+        {
+          class: 'tachyon-edition-confirm-warnings',
+          style: 'margin-top:10px;',
+        },
         preflight.warnings.map((w) => E('li', {}, w)),
       ),
     );
@@ -216,7 +261,7 @@ function showEditionConfirmModal(
         : tr('Переключить на Full', 'Switch to Full'),
     onClick: () => {
       ui.hideModal();
-      void executeEditionSwitch(targetEdition, withCore);
+      void executeEditionSwitch(targetEdition, editionSwitchWithCore);
     },
   });
 
@@ -278,7 +323,7 @@ export function renderEditionCard(opts: {
 }): HTMLElement {
   const sysInfo = opts.systemInfo || store.get().diagnosticsSystemInfo;
   const state = deriveEditionCardState(sysInfo);
-  const currentBadgeLabel = state.currentEdition === 'light' ? 'Light' : 'Full';
+  const busy = Boolean(opts.disabled) || editionPreflightBusy;
   const coreLabel =
     state.coreEdition === 'light'
       ? 'Light'
@@ -286,43 +331,97 @@ export function renderEditionCard(opts: {
         ? 'Full'
         : state.coreEdition;
 
-  const bodyNodes: Node[] = [
-    E('div', { class: 'tachyon_updates-page__component__header' }, [
-      E('div', { class: 'tachyon_updates-page__component__header-main' }, [
-        E(
-          'b',
-          { class: 'tachyon_updates-page__component__title' },
-          tr('Редакция панели и ядра', 'Panel & Core Edition'),
-        ),
-        E(
-          'span',
-          {
-            class: `tachyon-badge tachyon-edition-badge tachyon-edition-badge--${state.currentEdition}`,
+  const editionOptions: Array<{
+    value: Tachyon.EditionName;
+    label: string;
+    title: string;
+  }> = [
+    {
+      value: 'full',
+      label: 'Full',
+      title: tr(
+        'Полная редакция: клиентская маршрутизация, входящие серверы, семейные профили и Telegram-бот',
+        'Full edition: client routing, inbound servers, family profiles and Telegram bot',
+      ),
+    },
+    {
+      value: 'light',
+      label: 'Light',
+      title: tr(
+        'Облегчённая клиентская редакция без входящих серверов и дополнительных модулей',
+        'Client-only Light edition without inbound server hosting or extra modules',
+      ),
+    },
+  ];
+
+  const modeSwitcher = E(
+    'div',
+    {
+      class: 'tachyon-mode-switcher',
+      role: 'group',
+      'aria-label': tr('Редакция сборки', 'Build edition'),
+    },
+    editionOptions.map((opt) => {
+      const active = state.currentEdition === opt.value;
+      return E(
+        'button',
+        {
+          type: 'button',
+          class: `tachyon-mode-switcher__btn ${active ? 'is-active' : ''}`,
+          title: opt.title,
+          disabled: busy || undefined,
+          click: () => {
+            if (active || busy) return;
+            void handleSwitchClick(
+              opt.value,
+              editionSwitchWithCore,
+              opts.onRerender,
+            );
           },
-          currentBadgeLabel,
-        ),
-      ]),
-      E('div', { class: 'tachyon_updates-page__component__header-tools' }, [
-        E(
-          'span',
-          { class: 'tachyon_updates-page__component__header-version' },
-          `${tr('Ядро', 'Core')}: ${coreLabel}`,
-        ),
-      ]),
-    ]),
+        },
+        opt.label,
+      );
+    }),
+  );
+
+  const leftChildren: Node[] = [
     E(
-      'div',
-      { class: 'tachyon-edition-card__desc' },
+      'span',
+      { class: 'tachyon-edition-bar__label' },
+      tr('Редакция', 'Edition'),
+    ),
+    modeSwitcher,
+    E(
+      'span',
+      { class: 'tachyon-edition-bar__desc' },
       state.currentEdition === 'light'
         ? tr(
-            'Клиентская редакция Light: маршрутизация, подписки, балансировщики, Split-DNS и диагностика сети без серверных входящих соединений и дополнительных сервисов.',
-            'Client-only Light edition: routing, subscriptions, balancers, Split-DNS and network diagnostics without inbound server hosting or extra modules.',
+            'Клиентская: маршруты, подписки, балансировщики и диагностика без серверов',
+            'Client-only: routing, subscriptions, balancers and diagnostics without servers',
           )
         : tr(
-            'Полная редакция Full: клиентская маршрутизация, входящие серверы, семейные профили, Telegram-бот и расширенные модули анализа.',
-            'Full edition: client routing, inbound servers, family profiles, Telegram bot and extended diagnostic modules.',
+            'Полная: маршрутизация, входящие серверы, профили, Telegram-бот и диагностика',
+            'Full: routing, inbound servers, profiles, Telegram bot and diagnostics',
           ),
     ),
+  ];
+
+  const mainRowChildren: Node[] = [
+    E('div', { class: 'tachyon-edition-bar__left' }, leftChildren),
+  ];
+
+  if (state.coreEditionMismatch) {
+    mainRowChildren.push(
+      E(
+        'span',
+        { class: 'tachyon-edition-badge tachyon-edition-badge--warn' },
+        `${tr('Ядро', 'Core')}: ${coreLabel}`,
+      ),
+    );
+  }
+
+  const bodyNodes: Node[] = [
+    E('div', { class: 'tachyon-edition-bar__main' }, mainRowChildren),
   ];
 
   if (state.coreEditionMismatch) {
@@ -341,7 +440,7 @@ export function renderEditionCard(opts: {
           ),
           renderButton({
             text: tr('Переключить ядро на Full', 'Switch core to Full'),
-            disabled: Boolean(opts.disabled) || editionPreflightBusy,
+            disabled: busy,
             onClick: () =>
               void handleSwitchClick('full', true, opts.onRerender),
           }),
@@ -369,66 +468,11 @@ export function renderEditionCard(opts: {
     );
   }
 
-  const withCoreCheckbox = E('input', {
-    id: 'tachyon-edition-with-core',
-    type: 'checkbox',
-    checked: editionSwitchWithCore ? true : undefined,
-    disabled: Boolean(opts.disabled) || editionPreflightBusy || undefined,
-    change: (ev: Event) => {
-      editionSwitchWithCore = Boolean(
-        (ev.currentTarget as HTMLInputElement | null)?.checked,
-      );
-    },
-  });
-  if (
-    typeof HTMLInputElement !== 'undefined' &&
-    withCoreCheckbox instanceof HTMLInputElement
-  ) {
-    withCoreCheckbox.checked = editionSwitchWithCore;
-  }
-
-  const switchButton = renderButton({
-    text:
-      state.targetEdition === 'light'
-        ? tr('Переключить на Light', 'Switch to Light')
-        : tr('Переключить на Full', 'Switch to Full'),
-    loading: editionPreflightBusy,
-    disabled: Boolean(opts.disabled) || editionPreflightBusy,
-    onClick: () =>
-      void handleSwitchClick(
-        state.targetEdition,
-        editionSwitchWithCore,
-        opts.onRerender,
-      ),
-  });
-
-  bodyNodes.push(
-    E('div', { class: 'tachyon-edition-card__controls' }, [
-      E(
-        'label',
-        {
-          class: 'tachyon-edition-card__checkbox-label',
-          htmlFor: 'tachyon-edition-with-core',
-        },
-        [
-          withCoreCheckbox,
-          E(
-            'span',
-            {},
-            tr('Также переключить tachyon-core', 'Also switch tachyon-core'),
-          ),
-        ],
-      ),
-      switchButton,
-    ]),
-  );
-
   return E(
     'div',
     {
       id: 'tachyon_updates-edition-card',
-      class:
-        'tachyon_updates-page__component tachyon_updates-page__edition-card',
+      class: 'tachyon_updates-edition-bar',
     },
     bodyNodes,
   );

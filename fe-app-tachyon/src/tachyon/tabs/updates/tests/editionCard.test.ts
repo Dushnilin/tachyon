@@ -213,5 +213,9 @@ describe('edition helpers and edition card', () => {
     expect(
       lightEl.querySelector('.tachyon-edition-banner--info'),
     ).not.toBeNull();
+    expect(lightEl.querySelector('.tachyon-mode-switcher')).not.toBeNull();
+    expect(
+      lightEl.querySelector('.tachyon-edition-bar__checkbox-label'),
+    ).toBeNull();
   });
 });

@@ -1363,3 +1363,15 @@ export function renderChevronUpIcon(size = 14, className = '') {
     { width: size, height: size },
   );
 }
+
+export function renderMoreHorizontalIcon(size = 16, className = '') {
+  return createIcon(
+    `lucide lucide-ellipsis-icon lucide-ellipsis ${className}`.trim(),
+    [
+      svgEl('circle', { cx: '12', cy: '12', r: '1.2' }),
+      svgEl('circle', { cx: '19', cy: '12', r: '1.2' }),
+      svgEl('circle', { cx: '5', cy: '12', r: '1.2' }),
+    ],
+    { width: size, height: size },
+  );
+}

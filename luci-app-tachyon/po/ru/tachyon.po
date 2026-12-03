@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-03 22:12+0300\n"
-"PO-Revision-Date: 2026-12-03 22:12+0300\n"
+"POT-Creation-Date: 2026-12-03 00:33+0300\n"
+"PO-Revision-Date: 2026-12-03 00:33+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -713,6 +713,9 @@ msgstr "Все проверки пройдены — бот должен раб�
 msgid "All components"
 msgstr "Все компоненты"
 
+msgid "All components are up to date"
+msgstr "Все компоненты актуальны"
+
 msgid "All configuration is preserved without data loss. You can switch back at any time."
 msgstr "Конфигурация сохраняется без потерь. Обратный переход доступен в любой момент."
 
@@ -772,6 +775,9 @@ msgstr "Весь трафик от этих IP-адресов будет мар�
 
 msgid "All traffic through selected section"
 msgstr "Весь трафик через выбранную секцию"
+
+msgid "All up to date"
+msgstr "Всё актуально"
 
 msgid "Allow / Enable ONLY in scheduled hours (White period)"
 msgstr "Разрешать / Включать ТОЛЬКО в указанные часы (Белый список)"
@@ -1643,6 +1649,9 @@ msgstr "Веб-серфинг (Browsing)"
 msgid "Bug report downloaded"
 msgstr "Отчёт об ошибке загружен"
 
+msgid "Build edition"
+msgstr "Редакция сборки"
+
 msgid "Built-in Cloudflare WARP tunnel with Amnezia obfuscation"
 msgstr "Встроенный туннель Cloudflare WARP с обфускацией заголовков Amnezia"
 
@@ -1897,6 +1906,9 @@ msgstr "Таймаут проверки, после которого серве�
 
 msgid "Check update"
 msgstr "Проверить обновление"
+
+msgid "Check updates"
+msgstr "Проверить обновления"
 
 msgid "Checking"
 msgstr "Проверяется"
@@ -2189,8 +2201,11 @@ msgstr "QR-код клиентской ссылки"
 msgid "Client link is not available yet"
 msgstr "Клиентская ссылка пока недоступна"
 
-msgid "Client-only Light edition: routing, subscriptions, balancers, Split-DNS and network diagnostics without inbound server hosting or extra modules."
-msgstr "Клиентская редакция Light: маршрутизация, подписки, балансировщики, Split-DNS и диагностика сети без серверных входящих соединений и дополнительных сервисов."
+msgid "Client-only Light edition without inbound server hosting or extra modules"
+msgstr "Облегчённая клиентская редакция без входящих серверов и дополнительных модулей"
+
+msgid "Client-only: routing, subscriptions, balancers and diagnostics without servers"
+msgstr "Клиентская: маршруты, подписки, балансировщики и диагностика без серверов"
 
 msgid "Client:"
 msgstr "Клиент:"
@@ -2323,6 +2338,9 @@ msgstr "Интервал проверки обновлений компонен�
 
 msgid "Components"
 msgstr "Компоненты"
+
+msgid "Components & Core"
+msgstr "Компоненты и ядро"
 
 msgid "Composite Boolean Rule (AND / OR / NOT)"
 msgstr "Составное булево правило (И / ИЛИ / НЕ)"
@@ -2612,9 +2630,6 @@ msgstr "Копировать URI"
 msgid "Copy a compact transfer code to move routes or the entire configuration to another router."
 msgstr "Скопируйте компактную строку-код для переноса маршрутов или всей конфигурации на другой роутер."
 
-msgid "Copy address"
-msgstr "Копировать адрес"
-
 msgid "Copy link"
 msgstr "Копировать"
 
@@ -2629,6 +2644,9 @@ msgstr "Скопировать отчёт"
 
 msgid "Copy to Clipboard"
 msgstr "Скопировать в буфер"
+
+msgid "Copy version"
+msgstr "Скопировать версию"
 
 msgid "Core"
 msgstr "Ядро"
@@ -3733,6 +3751,9 @@ msgstr "Редактировать группу серверов"
 
 msgid "Edit theme"
 msgstr "Редактировать тему"
+
+msgid "Edition"
+msgstr "Редакция"
 
 msgid "Edition switch complete. Reloading page."
 msgstr "Переключение редакции завершено. Страница обновляется."
@@ -4988,14 +5009,17 @@ msgstr "Полный конфиг (включая системные настр�
 msgid "Full dashboard width (100%)"
 msgstr "На всю ширину дашборда (100%)"
 
-msgid "Full edition: client routing, inbound servers, family profiles, Telegram bot and extended diagnostic modules."
-msgstr "Полная редакция Full: клиентская маршрутизация, входящие серверы, семейные профили, Telegram-бот и расширенные модули анализа."
+msgid "Full edition: client routing, inbound servers, family profiles and Telegram bot"
+msgstr "Полная редакция: клиентская маршрутизация, входящие серверы, семейные профили и Telegram-бот"
 
 msgid "Full width (100%)"
 msgstr "Во всю ширину (100%)"
 
 msgid "Full-device VPN tunnel with junk packet & header obfuscation"
 msgstr "Полноценный VPN-сервер с обфускацией заголовков и шумовыми пакетами"
+
+msgid "Full: routing, inbound servers, profiles, Telegram bot and diagnostics"
+msgstr "Полная: маршрутизация, входящие серверы, профили, Telegram-бот и диагностика"
 
 msgid "Fully Routed IPs / Hostnames (Direct NFT)"
 msgstr "Полностью маршрутизируемые IP / хосты (напрямую в NFT)"
@@ -5374,9 +5398,6 @@ msgstr "Скрыть эту подписку или сервер на Дашбо
 
 msgid "Hide values"
 msgstr "Скрывать значения"
-
-msgid "Hide versions"
-msgstr "Скрыть версии"
 
 msgid "Hide widget from dashboard"
 msgstr "Скрыть виджет с дашборда"
@@ -5911,9 +5932,6 @@ msgstr "Instagram / Meta (веб + CDN)"
 
 msgid "Install"
 msgstr "Установить"
-
-msgid "Install another build:"
-msgstr "Установить другую сборку:"
 
 msgid "Installed build → Available build"
 msgstr "Установленная сборка → Доступная сборка"
@@ -7196,6 +7214,9 @@ msgstr "Отслеживает частоту переподключений Tac
 msgid "Monospace font"
 msgstr "Моноширинный шрифт"
 
+msgid "More actions"
+msgstr "Дополнительные действия"
+
 msgid "More details"
 msgstr "Подробнее"
 
@@ -7373,8 +7394,14 @@ msgstr "Сетевая ошибка при проверке"
 msgid "Network interface settings"
 msgstr "Настройки сетевого интерфейса"
 
+msgid "Network routing core"
+msgstr "Сетевое ядро маршрутизации"
+
 msgid "New Section Name"
 msgstr "Название новой секции"
+
+msgid "New build"
+msgstr "Новая сборка"
 
 msgid "New domains:"
 msgstr "Новые домены:"
@@ -7384,6 +7411,9 @@ msgstr "Новый пароль панели"
 
 msgid "New version %s is available for %s"
 msgstr "Доступна новая версия %s для %s"
+
+msgid "Newer than release"
+msgstr "Новее релиза"
 
 msgid "Next"
 msgstr "Вперед"
@@ -7661,6 +7691,9 @@ msgstr "Не привязано к секциям"
 msgid "Not available in demo mode — enter WARP private key manually"
 msgstr "Недоступно в демо-режиме — введите приватный ключ WARP вручную"
 
+msgid "Not checked"
+msgstr "Не проверялось"
+
 msgid "Not configured"
 msgstr "Не настроено"
 
@@ -7903,6 +7936,9 @@ msgstr "Открыть настройки инбаунда"
 
 msgid "Open navigation menu"
 msgstr "Открыть меню разделов"
+
+msgid "Open on GitHub"
+msgstr "Открыть на GitHub"
 
 msgid "Open priority settings and enter a display name"
 msgstr "Откройте настройки приоритета и введите отображаемое имя"
@@ -8176,9 +8212,6 @@ msgstr "Страница"
 
 msgid "Palette applied to editor."
 msgstr "Палитра применена к редактору."
-
-msgid "Panel & Core Edition"
-msgstr "Редакция панели и ядра"
 
 msgid "Panel Login & Password"
 msgstr "Авторизация и пароль панели"
@@ -12407,6 +12440,9 @@ msgstr "Не проверен"
 msgid "Up to 10 snapshots are kept; the oldest ones are removed automatically."
 msgstr "Хранится до 10 снапшотов; самые старые удаляются автоматически."
 
+msgid "Up to date"
+msgstr "Актуально"
+
 msgid "Update"
 msgstr "Обновить"
 
@@ -12422,6 +12458,12 @@ msgstr "Случайный разброс интервала обновлени�
 msgid "Update Lists Now"
 msgstr "Обновить списки сейчас"
 
+msgid "Update all"
+msgstr "Обновить всё"
+
+msgid "Update available"
+msgstr "Доступно обновление"
+
 msgid "Update available:"
 msgstr "Доступно обновление:"
 
@@ -12436,12 +12478,6 @@ msgstr "Ошибка обновления:"
 
 msgid "Update is available"
 msgstr "Доступно обновление"
-
-msgid "Update is available for current release"
-msgstr "Доступно обновление текущего релиза"
-
-msgid "Update is available:"
-msgstr "Доступна новая версия:"
 
 msgid "Update lists now"
 msgstr "Обновить списки сейчас"
@@ -12472,6 +12508,9 @@ msgstr "Обновлено/дубликаты:"
 
 msgid "Updates & Downloads"
 msgstr "Обновления и загрузки"
+
+msgid "Updates available:"
+msgstr "Доступно обновление:"
 
 msgid "Updating"
 msgstr "Обновление"
@@ -12926,6 +12965,9 @@ msgstr "Watchdog: активен"
 msgid "Watchdog: off"
 msgstr "Watchdog: выкл"
 
+msgid "Web panel and management daemon"
+msgstr "Панель и сервис управления"
+
 msgid "WebRTC Leak Protection"
 msgstr "Защита от утечек WebRTC"
 
@@ -12949,6 +12991,9 @@ msgstr "Взвешенный (плавный WRR пропорционально 
 
 msgid "What Tachyon should do when this section matches"
 msgstr "Что должен делать Tachyon при совпадении этой секции"
+
+msgid "What's new"
+msgstr "Что нового"
 
 msgid "What's new?"
 msgstr "Что нового?"
@@ -13714,6 +13759,30 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Client-only Light edition: routing, subscriptions, balancers, Split-DNS and network diagnostics without inbound server hosting or extra modules."
+msgstr "Клиентская редакция Light: маршрутизация, подписки, балансировщики, Split-DNS и диагностика сети без серверных входящих соединений и дополнительных сервисов."
+
+msgid "Copy address"
+msgstr "Копировать адрес"
+
+msgid "Full edition: client routing, inbound servers, family profiles, Telegram bot and extended diagnostic modules."
+msgstr "Полная редакция Full: клиентская маршрутизация, входящие серверы, семейные профили, Telegram-бот и расширенные модули анализа."
+
+msgid "Hide versions"
+msgstr "Скрыть версии"
+
+msgid "Install another build:"
+msgstr "Установить другую сборку:"
+
+msgid "Panel & Core Edition"
+msgstr "Редакция панели и ядра"
+
+msgid "Update is available for current release"
+msgstr "Доступно обновление текущего релиза"
+
+msgid "Update is available:"
+msgstr "Доступна новая версия:"
 
 msgid "Disable the QUIC protocol to improve compatibility or fix issues with video streaming. Tunneled rejects QUIC for proxied traffic; All rejects every UDP/443 outright."
 msgstr "Отключает протокол QUIC (HTTP/3) для улучшения совместимости или решения проблем с видео. «Только для прокси»: блокировать QUIC для проксируемого трафика; «Да»: блокировать весь UDP/443."
@@ -15634,9 +15703,6 @@ msgstr "Имя используемой модели. Оставьте пуст�
 
 msgid "Open"
 msgstr "Открыть"
-
-msgid "Open on GitHub"
-msgstr "Открыть на GitHub"
 
 msgid "Choose between 1 and 8 DNS servers."
 msgstr "Выберите от 1 до 8 DNS-серверов."

@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-03 19:12+0300\n"
-"PO-Revision-Date: 2026-12-03 19:12+0300\n"
+"POT-Creation-Date: 2026-12-03 21:33+0300\n"
+"PO-Revision-Date: 2026-12-03 21:33+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -1021,7 +1021,11 @@ msgstr ""
 msgid "All components"
 msgstr ""
 
-#: src/tachyon/tabs/updates/editionCard.ts:190
+#: src/tachyon/tabs/updates/initController.ts:1093
+msgid "All components are up to date"
+msgstr ""
+
+#: src/tachyon/tabs/updates/editionCard.ts:217
 msgid "All configuration is preserved without data loss. You can switch back at any time."
 msgstr ""
 
@@ -1105,6 +1109,10 @@ msgstr ""
 
 #: src/tachyon/connectionWizard.ts:6698
 msgid "All traffic through selected section"
+msgstr ""
+
+#: src/tachyon/tabs/updates/initController.ts:2315
+msgid "All up to date"
 msgstr ""
 
 #: src/views/parental.ts:1246
@@ -1210,7 +1218,7 @@ msgstr ""
 msgid "Also route IP/CIDR subnets included in the selected community lists (in addition to domains)."
 msgstr ""
 
-#: src/tachyon/tabs/updates/editionCard.ts:418
+#: src/tachyon/tabs/updates/editionCard.ts:233
 msgid "Also switch tachyon-core"
 msgstr ""
 
@@ -1382,8 +1390,9 @@ msgstr ""
 msgid "Anonymized support report copied to clipboard"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:218
-#: src/tachyon/tabs/updates/initController.ts:868
+#: src/tachyon/tabs/updates/initController.ts:226
+#: src/tachyon/tabs/updates/initController.ts:898
+#: src/tachyon/tabs/updates/initController.ts:983
 msgid "Another component action is already running"
 msgstr ""
 
@@ -1919,6 +1928,7 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:124
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:355
+#: src/tachyon/tabs/updates/initController.ts:1927
 msgid "Available"
 msgstr ""
 
@@ -2350,6 +2360,10 @@ msgstr ""
 msgid "Bug report downloaded"
 msgstr ""
 
+#: src/tachyon/tabs/updates/editionCard.ts:362
+msgid "Build edition"
+msgstr ""
+
 #: src/tachyon/studioDeck.ts:1115
 msgid "Built-in Cloudflare WARP tunnel with Amnezia obfuscation"
 msgstr ""
@@ -2513,7 +2527,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1796
 #: src/tachyon/tabs/diagnostic/initController.ts:1371
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:207
-#: src/tachyon/tabs/updates/editionCard.ts:208
+#: src/tachyon/tabs/updates/editionCard.ts:253
 #: src/tachyon/tabs/updates/reinstallConfirm.ts:19
 #: src/tachyon/themes/themeControls.ts:619
 #: src/views/dns_speed_test.ts:355
@@ -2703,7 +2717,7 @@ msgstr ""
 msgid "Check all"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:404
+#: src/tachyon/tabs/updates/initController.ts:416
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:446
 msgid "Check completed!"
 msgstr ""
@@ -2729,7 +2743,12 @@ msgid "Check timeout after which the server is considered dead"
 msgstr ""
 
 #: src/tachyon/tabs/updates/cardDefinitions.ts:94
+#: src/tachyon/tabs/updates/initController.ts:2062
 msgid "Check update"
+msgstr ""
+
+#: src/tachyon/tabs/updates/initController.ts:2358
+msgid "Check updates"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderDiagnosticsModal.ts:140
@@ -2785,6 +2804,7 @@ msgstr ""
 msgid "Checking..."
 msgstr ""
 
+#: src/tachyon/tabs/updates/initController.ts:2309
 #: src/views/settings.ts:1008
 #: src/views/settings.ts:7727
 msgid "Checking…"
@@ -3164,8 +3184,12 @@ msgstr ""
 msgid "Client link is not available yet"
 msgstr ""
 
-#: src/tachyon/tabs/updates/editionCard.ts:317
-msgid "Client-only Light edition: routing, subscriptions, balancers, Split-DNS and network diagnostics without inbound server hosting or extra modules."
+#: src/tachyon/tabs/updates/editionCard.ts:350
+msgid "Client-only Light edition without inbound server hosting or extra modules"
+msgstr ""
+
+#: src/tachyon/tabs/updates/editionCard.ts:398
+msgid "Client-only: routing, subscriptions, balancers and diagnostics without servers"
 msgstr ""
 
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:663
@@ -3234,7 +3258,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderSupportModal.ts:456
 #: src/tachyon/tabs/monitoring/initController.ts:1434
 #: src/tachyon/tabs/monitoring/initController.ts:1623
-#: src/tachyon/tabs/updates/initController.ts:1412
+#: src/tachyon/tabs/updates/initController.ts:1612
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:567
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:631
 #: src/tachyon/themes/themeControls.ts:546
@@ -3393,6 +3417,10 @@ msgstr ""
 
 #: src/views/tachyon.ts:3502
 msgid "Components"
+msgstr ""
+
+#: src/tachyon/tabs/updates/initController.ts:2323
+msgid "Components & Core"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:1332
@@ -3777,7 +3805,7 @@ msgid "Copied!"
 msgstr ""
 
 #: src/partials/modal/renderModal.ts:294
-#: src/tachyon/tabs/updates/initController.ts:1394
+#: src/tachyon/tabs/updates/initController.ts:1594
 #: src/views/server.ts:3339
 #: src/views/server.ts:3408
 #: src/views/server.ts:7337
@@ -3818,10 +3846,6 @@ msgstr ""
 msgid "Copy a compact transfer code to move routes or the entire configuration to another router."
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1937
-msgid "Copy address"
-msgstr ""
-
 #: src/tachyon/studioDeck.ts:5184
 #: src/views/outbounds.ts:2782
 msgid "Copy link"
@@ -3849,7 +3873,11 @@ msgstr ""
 msgid "Copy to Clipboard"
 msgstr ""
 
-#: src/tachyon/tabs/updates/editionCard.ts:309
+#: src/tachyon/tabs/updates/initController.ts:2131
+msgid "Copy version"
+msgstr ""
+
+#: src/tachyon/tabs/updates/editionCard.ts:418
 msgid "Core"
 msgstr ""
 
@@ -4158,7 +4186,7 @@ msgstr ""
 msgid "Custom strategy added!"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1496
+#: src/tachyon/tabs/updates/initController.ts:1696
 msgid "Custom tag (e.g. v1.2.3)"
 msgstr ""
 
@@ -5460,6 +5488,10 @@ msgstr ""
 msgid "Edit theme"
 msgstr ""
 
+#: src/tachyon/tabs/updates/editionCard.ts:391
+msgid "Edition"
+msgstr ""
+
 #: src/tachyon/tabs/updates/editionCard.ts:144
 msgid "Edition switch complete. Reloading page."
 msgstr ""
@@ -6375,7 +6407,7 @@ msgid "Failed to change language"
 msgstr ""
 
 #: src/tachyon/methods/shell/index.ts:2331
-#: src/tachyon/tabs/updates/editionCard.ts:259
+#: src/tachyon/tabs/updates/editionCard.ts:304
 msgid "Failed to check edition switch readiness"
 msgstr ""
 
@@ -6445,10 +6477,14 @@ msgstr ""
 
 #: src/tachyon/methods/shell/index.ts:223
 #: src/tachyon/methods/shell/index.ts:230
-#: src/tachyon/tabs/updates/initController.ts:592
-#: src/tachyon/tabs/updates/initController.ts:593
-#: src/tachyon/tabs/updates/initController.ts:703
-#: src/tachyon/tabs/updates/initController.ts:921
+#: src/tachyon/tabs/updates/initController.ts:1022
+#: src/tachyon/tabs/updates/initController.ts:1023
+#: src/tachyon/tabs/updates/initController.ts:1034
+#: src/tachyon/tabs/updates/initController.ts:610
+#: src/tachyon/tabs/updates/initController.ts:611
+#: src/tachyon/tabs/updates/initController.ts:731
+#: src/tachyon/tabs/updates/initController.ts:951
+#: src/tachyon/tabs/updates/initController.ts:998
 msgid "Failed to execute"
 msgstr ""
 
@@ -6548,8 +6584,8 @@ msgstr ""
 msgid "Failed to load history"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1442
-#: src/tachyon/tabs/updates/initController.ts:1448
+#: src/tachyon/tabs/updates/initController.ts:1642
+#: src/tachyon/tabs/updates/initController.ts:1648
 msgid "Failed to load release description."
 msgstr ""
 
@@ -6557,7 +6593,7 @@ msgstr ""
 msgid "Failed to load snapshots"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1139
+#: src/tachyon/tabs/updates/initController.ts:1337
 msgid "Failed to load versions"
 msgstr ""
 
@@ -7276,8 +7312,8 @@ msgstr ""
 msgid "Full dashboard width (100%)"
 msgstr ""
 
-#: src/tachyon/tabs/updates/editionCard.ts:321
-msgid "Full edition: client routing, inbound servers, family profiles, Telegram bot and extended diagnostic modules."
+#: src/tachyon/tabs/updates/editionCard.ts:342
+msgid "Full edition: client routing, inbound servers, family profiles and Telegram bot"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/dashboardLayout.ts:1656
@@ -7286,6 +7322,10 @@ msgstr ""
 
 #: src/tachyon/studioDeck.ts:1661
 msgid "Full-device VPN tunnel with junk packet & header obfuscation"
+msgstr ""
+
+#: src/tachyon/tabs/updates/editionCard.ts:402
+msgid "Full: routing, inbound servers, profiles, Telegram bot and diagnostics"
 msgstr ""
 
 #: src/views/conditions.ts:2405
@@ -7837,10 +7877,6 @@ msgstr ""
 
 #: src/partials/modal/renderModal.ts:346
 msgid "Hide values"
-msgstr ""
-
-#: src/tachyon/tabs/updates/initController.ts:1950
-msgid "Hide versions"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/dashboardLayout.ts:1450
@@ -8592,22 +8628,18 @@ msgstr ""
 
 #: src/tachyon/languageSelector.ts:151
 #: src/tachyon/tabs/updates/cardDefinitions.ts:108
-#: src/tachyon/tabs/updates/initController.ts:1162
-#: src/tachyon/tabs/updates/initController.ts:1506
-#: src/tachyon/tabs/updates/initController.ts:1590
+#: src/tachyon/tabs/updates/initController.ts:1362
+#: src/tachyon/tabs/updates/initController.ts:1706
+#: src/tachyon/tabs/updates/initController.ts:1790
+#: src/tachyon/tabs/updates/initController.ts:2215
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:556
 msgid "Install"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1993
-msgid "Install another build:"
-msgstr ""
-
-#: src/tachyon/tabs/updates/initController.ts:1783
+#: src/tachyon/tabs/updates/initController.ts:1969
 msgid "Installed build → Available build"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1791
 #: src/tachyon/tabs/updates/notifications.ts:48
 msgid "Installed version is newer than release"
 msgstr ""
@@ -9572,11 +9604,10 @@ msgstr ""
 msgid "Latency test failed"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1363
+#: src/tachyon/tabs/updates/initController.ts:1563
 msgid "Latest release"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1789
 #: src/tachyon/tabs/updates/notifications.ts:51
 msgid "Latest version is installed"
 msgstr ""
@@ -9862,7 +9893,7 @@ msgstr ""
 msgid "Loading connections"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1386
+#: src/tachyon/tabs/updates/initController.ts:1586
 msgid "Loading release description..."
 msgstr ""
 
@@ -9879,14 +9910,13 @@ msgstr ""
 msgid "Loading stability metrics..."
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1538
+#: src/tachyon/tabs/updates/initController.ts:1738
 msgid "Loading versions..."
 msgstr ""
 
 #: src/tachyon/panelAuthCard.ts:314
 #: src/tachyon/tabs/updates/cardDefinitions.ts:114
-#: src/tachyon/tabs/updates/initController.ts:1034
-#: src/tachyon/tabs/updates/initController.ts:1734
+#: src/tachyon/tabs/updates/initController.ts:1213
 #: src/tachyon/tabs/updates/notifications.ts:35
 msgid "Loading..."
 msgstr ""
@@ -10452,6 +10482,11 @@ msgstr ""
 msgid "Monospace font"
 msgstr ""
 
+#: src/tachyon/tabs/updates/initController.ts:2248
+#: src/tachyon/tabs/updates/initController.ts:2249
+msgid "More actions"
+msgstr ""
+
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:907
 msgid "More details"
 msgstr ""
@@ -10703,8 +10738,16 @@ msgstr ""
 msgid "Network interface settings"
 msgstr ""
 
+#: src/tachyon/tabs/updates/initController.ts:1848
+msgid "Network routing core"
+msgstr ""
+
 #: src/tachyon/connectionWizard.ts:5612
 msgid "New Section Name"
+msgstr ""
+
+#: src/tachyon/tabs/updates/initController.ts:1963
+msgid "New build"
 msgstr ""
 
 #: src/views/section.ts:12079
@@ -10719,7 +10762,11 @@ msgstr ""
 msgid "New version %s is available for %s"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1626
+#: src/tachyon/tabs/updates/initController.ts:1984
+msgid "Newer than release"
+msgstr ""
+
+#: src/tachyon/tabs/updates/initController.ts:1826
 msgid "Next"
 msgstr ""
 
@@ -10943,7 +10990,7 @@ msgstr ""
 msgid "No matching items found"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1125
+#: src/tachyon/tabs/updates/initController.ts:1323
 msgid "No more versions found"
 msgstr ""
 
@@ -10963,7 +11010,7 @@ msgstr ""
 msgid "No public firewall port required"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1228
+#: src/tachyon/tabs/updates/initController.ts:1428
 msgid "No release description available."
 msgstr ""
 
@@ -11033,9 +11080,9 @@ msgstr ""
 msgid "No tiers selected — all section connections are used."
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1121
-#: src/tachyon/tabs/updates/initController.ts:1125
-#: src/tachyon/tabs/updates/initController.ts:1550
+#: src/tachyon/tabs/updates/initController.ts:1319
+#: src/tachyon/tabs/updates/initController.ts:1323
+#: src/tachyon/tabs/updates/initController.ts:1750
 msgid "No versions found"
 msgstr ""
 
@@ -11121,6 +11168,10 @@ msgstr ""
 msgid "Not available in demo mode — enter WARP private key manually"
 msgstr ""
 
+#: src/tachyon/tabs/updates/initController.ts:1899
+msgid "Not checked"
+msgstr ""
+
 #: src/tachyon/methods/custom/getDashboardSections.ts:4707
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:1844
 #: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:47
@@ -11152,7 +11203,7 @@ msgstr ""
 #: src/tachyon/helpers/coreVersion.ts:28
 #: src/tachyon/helpers/coreVersion.ts:36
 #: src/tachyon/tabs/updates/cardDefinitions.ts:113
-#: src/tachyon/tabs/updates/initController.ts:1733
+#: src/tachyon/tabs/updates/initController.ts:1886
 #: src/tachyon/tabs/updates/notifications.ts:34
 msgid "Not installed"
 msgstr ""
@@ -11493,6 +11544,10 @@ msgstr ""
 #: src/tachyon/appShell.ts:3010
 #: src/tachyon/appShell.ts:3013
 msgid "Open navigation menu"
+msgstr ""
+
+#: src/tachyon/tabs/updates/initController.ts:2149
+msgid "Open on GitHub"
 msgstr ""
 
 #: src/views/section.ts:6919
@@ -11865,16 +11920,12 @@ msgstr ""
 msgid "Padding"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1623
+#: src/tachyon/tabs/updates/initController.ts:1823
 msgid "Page"
 msgstr ""
 
 #: src/tachyon/themes/themeControls.ts:464
 msgid "Palette applied to editor."
-msgstr ""
-
-#: src/tachyon/tabs/updates/editionCard.ts:295
-msgid "Panel & Core Edition"
 msgstr ""
 
 #: src/tachyon/panelAuthCard.ts:335
@@ -12528,7 +12579,7 @@ msgstr ""
 msgid "Preview:"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1611
+#: src/tachyon/tabs/updates/initController.ts:1811
 msgid "Previous"
 msgstr ""
 
@@ -13202,7 +13253,7 @@ msgstr ""
 msgid "Rebuild firewall rules"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1777
+#: src/tachyon/tabs/updates/initController.ts:1955
 msgid "Rebuilt release"
 msgstr ""
 
@@ -13331,8 +13382,8 @@ msgstr ""
 msgid "Regular expression must not contain spaces or commas"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1007
-#: src/tachyon/tabs/updates/initController.ts:981
+#: src/tachyon/tabs/updates/initController.ts:1160
+#: src/tachyon/tabs/updates/initController.ts:1186
 #: src/tachyon/tabs/updates/reinstallConfirm.ts:24
 #: src/tachyon/tabs/updates/reinstallConfirm.ts:49
 msgid "Reinstall"
@@ -16305,7 +16356,7 @@ msgstr ""
 msgid "Switch DNS to DoH"
 msgstr ""
 
-#: src/tachyon/tabs/updates/editionCard.ts:343
+#: src/tachyon/tabs/updates/editionCard.ts:442
 msgid "Switch core to Full"
 msgstr ""
 
@@ -16323,13 +16374,11 @@ msgstr ""
 msgid "Switch to Advanced Mode"
 msgstr ""
 
-#: src/tachyon/tabs/updates/editionCard.ts:216
-#: src/tachyon/tabs/updates/editionCard.ts:394
+#: src/tachyon/tabs/updates/editionCard.ts:261
 msgid "Switch to Full"
 msgstr ""
 
-#: src/tachyon/tabs/updates/editionCard.ts:215
-#: src/tachyon/tabs/updates/editionCard.ts:393
+#: src/tachyon/tabs/updates/editionCard.ts:260
 msgid "Switch to Light"
 msgstr ""
 
@@ -16852,7 +16901,7 @@ msgid "Tachyon Settings"
 msgstr ""
 
 #: src/tachyon/methods/shell/index.ts:1160
-#: src/tachyon/tabs/updates/initController.ts:545
+#: src/tachyon/tabs/updates/initController.ts:562
 msgid "Tachyon has been installed"
 msgstr ""
 
@@ -16884,7 +16933,7 @@ msgstr ""
 msgid "Tachyon update did not complete within the timeout"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:544
+#: src/tachyon/tabs/updates/initController.ts:561
 msgid "Tachyon updated to"
 msgstr ""
 
@@ -17610,7 +17659,7 @@ msgstr ""
 msgid "Transfer ticket imported"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:886
+#: src/tachyon/tabs/updates/initController.ts:916
 msgid "Transient connection error"
 msgstr ""
 
@@ -18104,11 +18153,16 @@ msgstr ""
 msgid "Up to 10 snapshots are kept; the oldest ones are removed automatically."
 msgstr ""
 
+#: src/tachyon/tabs/updates/initController.ts:1912
+msgid "Up to date"
+msgstr ""
+
 #: src/tachyon/studioDeck.ts:5615
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:888
 #: src/tachyon/tabs/updates/cardDefinitions.ts:108
 #: src/tachyon/tabs/updates/cardDefinitions.ts:118
 #: src/tachyon/tabs/updates/cardDefinitions.ts:120
+#: src/tachyon/tabs/updates/initController.ts:2215
 msgid "Update"
 msgstr ""
 
@@ -18128,6 +18182,14 @@ msgstr ""
 #: src/views/section.ts:12722
 #: src/views/section.ts:12731
 msgid "Update Lists Now"
+msgstr ""
+
+#: src/tachyon/tabs/updates/initController.ts:2348
+msgid "Update all"
+msgstr ""
+
+#: src/tachyon/tabs/updates/initController.ts:2312
+msgid "Update available"
 msgstr ""
 
 #: src/tachyon/appShell.ts:3605
@@ -18151,14 +18213,6 @@ msgstr ""
 #: src/tachyon/tabs/updates/notifications.ts:42
 #: src/tachyon/tabs/updates/notifications.ts:44
 msgid "Update is available"
-msgstr ""
-
-#: src/tachyon/tabs/updates/initController.ts:1765
-msgid "Update is available for current release"
-msgstr ""
-
-#: src/tachyon/tabs/updates/initController.ts:1723
-msgid "Update is available:"
 msgstr ""
 
 #: src/views/settings.ts:6138
@@ -18209,6 +18263,10 @@ msgstr ""
 
 #: src/views/settings.ts:3941
 msgid "Updates & Downloads"
+msgstr ""
+
+#: src/tachyon/tabs/updates/initController.ts:1088
+msgid "Updates available:"
 msgstr ""
 
 #: src/tachyon/tabs/updates/partials/renderUpdateProgressModal.ts:126
@@ -18683,7 +18741,8 @@ msgstr ""
 msgid "Verifying router and service readiness..."
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1950
+#: src/tachyon/tabs/updates/initController.ts:1279
+#: src/tachyon/tabs/updates/initController.ts:2235
 msgid "Versions"
 msgstr ""
 
@@ -18924,6 +18983,10 @@ msgstr ""
 msgid "Watchdog: off"
 msgstr ""
 
+#: src/tachyon/tabs/updates/initController.ts:1843
+msgid "Web panel and management daemon"
+msgstr ""
+
 #: src/views/settings.ts:6889
 msgid "WebRTC Leak Protection"
 msgstr ""
@@ -18958,12 +19021,14 @@ msgstr ""
 msgid "What Tachyon should do when this section matches"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1391
-#: src/tachyon/tabs/updates/initController.ts:1425
-#: src/tachyon/tabs/updates/initController.ts:1466
-#: src/tachyon/tabs/updates/initController.ts:1467
-#: src/tachyon/tabs/updates/initController.ts:1740
-#: src/tachyon/tabs/updates/initController.ts:1812
+#: src/tachyon/tabs/updates/initController.ts:2044
+msgid "What's new"
+msgstr ""
+
+#: src/tachyon/tabs/updates/initController.ts:1591
+#: src/tachyon/tabs/updates/initController.ts:1625
+#: src/tachyon/tabs/updates/initController.ts:1666
+#: src/tachyon/tabs/updates/initController.ts:1667
 msgid "What's new?"
 msgstr ""
 
@@ -19611,7 +19676,7 @@ msgstr ""
 msgid "pkts"
 msgstr ""
 
-#: src/tachyon/tabs/updates/initController.ts:1576
+#: src/tachyon/tabs/updates/initController.ts:1776
 msgid "pre-release"
 msgstr ""
 
@@ -19725,7 +19790,7 @@ msgstr ""
 msgid "subnets"
 msgstr ""
 
-#: src/tachyon/tabs/updates/editionCard.ts:337
+#: src/tachyon/tabs/updates/editionCard.ts:436
 msgid "tachyon-core Light is installed while inbound servers are enabled in config. Switch tachyon-core to Full to start inbound servers."
 msgstr ""
 
