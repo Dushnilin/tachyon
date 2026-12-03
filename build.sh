@@ -31,77 +31,109 @@ fi
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 
-if [[ "${SKIP_FE_BUILD:-0}" != "1" ]]; then
-  if ! command -v npm >/dev/null 2>&1; then
-    echo "npm is required to build fe-app-tachyon (set SKIP_FE_BUILD=1 to use prebuilt assets)" >&2
-    exit 1
-  fi
-  echo "Building LuCI frontend assets..."
-  pushd "$ROOT_DIR/fe-app-tachyon" >/dev/null
-  if [[ ! -d node_modules ]]; then
-    npm ci
-  fi
-  npm run build
-  popd >/dev/null
-fi
-
-for pair in $TACHYON_TARGETS; do
-  triple="${pair%%:*}"
-  arch="${pair#*:}"
-  if [[ -z "$triple" || -z "$arch" || "$triple" == "$arch" ]]; then
-    echo "Invalid TACHYON_TARGETS entry: $pair (expected <rust-triple>:<openwrt-arch>)" >&2
-    exit 1
+  if [[ "${SKIP_FE_BUILD:-0}" != "1" ]]; then
+    if ! command -v npm >/dev/null 2>&1; then
+      echo "npm is required to build fe-app-tachyon (set SKIP_FE_BUILD=1 to use prebuilt assets)" >&2
+      exit 1
+    fi
+    echo "Building LuCI frontend assets..."
+    pushd "$ROOT_DIR/fe-app-tachyon" >/dev/null
+    if [[ ! -d node_modules ]]; then
+      npm ci
+    fi
+    npm run build
+    if [[ " ${TACHYON_EDITIONS:-full light} " == *" light "* ]] && npm run | grep -q "build:light"; then
+      npm run build:light
+    fi
+    popd >/dev/null
   fi
 
-  echo "Building tachyon for $arch ($triple)..."
-  extra_args=()
-  if [[ -n "${TACHYON_CARGO_EXTRA_ARGS:-}" ]]; then
-    read -r -a extra_args <<< "${TACHYON_CARGO_EXTRA_ARGS}"
-  fi
-  TACHYON_BUILD_STD="${TACHYON_BUILD_STD:-1}"
-  TACHYON_BUILD_COMMIT="${TACHYON_BUILD_COMMIT:-$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || true)}"
-  build_env=(TACHYON_BUILD_VERSION="$RELEASE_VERSION" TACHYON_BUILD_COMMIT="$TACHYON_BUILD_COMMIT")
-  if [[ "$TACHYON_BUILD_STD" == "1" && " ${TACHYON_CARGO_EXTRA_ARGS:-} " != *"build-std"* ]]; then
-    build_env+=(RUSTC_BOOTSTRAP=1 CARGO_PROFILE_RELEASE_PANIC=immediate-abort)
-    extra_args+=(-Z panic-immediate-abort -Z build-std=std,panic_abort -Z build-std-features=optimize_for_size)
-  fi
-  (
-    cd "$ROOT_DIR"
-    env "${build_env[@]}" cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --release --target "$triple" ${extra_args[@]+"${extra_args[@]}"}
-  )
+  TACHYON_EDITIONS="${TACHYON_EDITIONS:-full light}"
+  FULL_VIEWS_DIR="${TACHYON_FULL_VIEWS_DIR:-$ROOT_DIR/luci-app-tachyon/htdocs/luci-static/resources/view/tachyon}"
+  LIGHT_VIEWS_DIR="${TACHYON_LIGHT_VIEWS_DIR:-$ROOT_DIR/luci-app-tachyon-light/htdocs/luci-static/resources/view/tachyon}"
 
-  bin_path="$ROOT_DIR/target/$triple/release/tachyon"
-  if [[ ! -f "$bin_path" ]]; then
-    echo "Missing built binary: $bin_path" >&2
-    exit 1
-  fi
+  for pair in $TACHYON_TARGETS; do
+    triple="${pair%%:*}"
+    arch="${pair#*:}"
+    if [[ -z "$triple" || -z "$arch" || "$triple" == "$arch" ]]; then
+      echo "Invalid TACHYON_TARGETS entry: $pair (expected <rust-triple>:<openwrt-arch>)" >&2
+      exit 1
+    fi
 
-  base_name="tachyon-${arch}-v${RELEASE_VERSION}"
-  python3 "$ROOT_DIR/tools/build_openwrt_pkg.py" \
-    --bin "$bin_path" \
-    --arch "$arch" \
-    --target-triple "$triple" \
-    --version "$RELEASE_VERSION" \
-    --init "$ROOT_DIR/openwrt/tachyon.init" \
-    --hotplug "$ROOT_DIR/openwrt/99-tachyon-wan-monitor" \
-    --views-dir "$ROOT_DIR/luci-app-tachyon/htdocs/luci-static/resources/view/tachyon" \
-    --launcher-js "$ROOT_DIR/openwrt/launcher.js" \
-    --launcher-menu "$ROOT_DIR/openwrt/tachyon-launcher.menu.json" \
-    --launcher-acl "$ROOT_DIR/openwrt/tachyon-launcher.acl.json" \
-    --out-ipk "$OUTPUT_DIR/${base_name}.ipk" \
-    --out-apk "$OUTPUT_DIR/${base_name}.apk"
+    for edition in $TACHYON_EDITIONS; do
+      case "$edition" in
+        full)
+          cargo_feat_args=(--features full)
+          edition_suffix=""
+          views_dir="$FULL_VIEWS_DIR"
+          ;;
+        light)
+          cargo_feat_args=(--no-default-features --features light)
+          edition_suffix="_light"
+          if [[ -d "$LIGHT_VIEWS_DIR" ]]; then
+            views_dir="$LIGHT_VIEWS_DIR"
+          else
+            views_dir="$FULL_VIEWS_DIR"
+          fi
+          ;;
+        *)
+          echo "Unsupported TACHYON_EDITIONS value: $edition (expected full or light)" >&2
+          exit 1
+          ;;
+      esac
 
-  entware_name="tachyon-entware-${arch}-v${RELEASE_VERSION}"
-  python3 "$ROOT_DIR/tools/build_entware_pkg.py" \
-    --bin "$bin_path" \
-    --arch "$arch" \
-    --version "$RELEASE_VERSION" \
-    --views-dir "$ROOT_DIR/luci-app-tachyon/htdocs/luci-static/resources/view/tachyon" \
-    --luci-base-dir "$ROOT_DIR/entware/www/luci-static" \
-    --init "$ROOT_DIR/entware/S99tachyon" \
-    --hooks-dir "$ROOT_DIR/entware" \
-    --out-tgz "$OUTPUT_DIR/${entware_name}.tar.gz"
-done
+      echo "Building tachyon ($edition) for $arch ($triple)..."
+      extra_args=()
+      if [[ -n "${TACHYON_CARGO_EXTRA_ARGS:-}" ]]; then
+        read -r -a extra_args <<< "${TACHYON_CARGO_EXTRA_ARGS}"
+      fi
+      TACHYON_BUILD_STD="${TACHYON_BUILD_STD:-1}"
+      TACHYON_BUILD_COMMIT="${TACHYON_BUILD_COMMIT:-$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || true)}"
+      build_env=(TACHYON_BUILD_VERSION="$RELEASE_VERSION" TACHYON_BUILD_COMMIT="$TACHYON_BUILD_COMMIT")
+      if [[ "$TACHYON_BUILD_STD" == "1" && " ${TACHYON_CARGO_EXTRA_ARGS:-} " != *"build-std"* ]]; then
+        build_env+=(RUSTC_BOOTSTRAP=1 CARGO_PROFILE_RELEASE_PANIC=immediate-abort)
+        extra_args+=(-Z panic-immediate-abort -Z build-std=std,panic_abort -Z build-std-features=optimize_for_size)
+      fi
+      (
+        cd "$ROOT_DIR"
+        env "${build_env[@]}" cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --release --target "$triple" "${cargo_feat_args[@]}" ${extra_args[@]+"${extra_args[@]}"}
+      )
+
+      bin_path="$ROOT_DIR/target/$triple/release/tachyon"
+      if [[ ! -f "$bin_path" ]]; then
+        echo "Missing built binary: $bin_path" >&2
+        exit 1
+      fi
+
+      base_name="tachyon-${arch}-v${RELEASE_VERSION}${edition_suffix}"
+      python3 "$ROOT_DIR/tools/build_openwrt_pkg.py" \
+        --bin "$bin_path" \
+        --arch "$arch" \
+        --target-triple "$triple" \
+        --version "$RELEASE_VERSION" \
+        --edition "$edition" \
+        --init "$ROOT_DIR/openwrt/tachyon.init" \
+        --hotplug "$ROOT_DIR/openwrt/99-tachyon-wan-monitor" \
+        --views-dir "$views_dir" \
+        --launcher-js "$ROOT_DIR/openwrt/launcher.js" \
+        --launcher-menu "$ROOT_DIR/openwrt/tachyon-launcher.menu.json" \
+        --launcher-acl "$ROOT_DIR/openwrt/tachyon-launcher.acl.json" \
+        --out-ipk "$OUTPUT_DIR/${base_name}.ipk" \
+        --out-apk "$OUTPUT_DIR/${base_name}.apk"
+
+      entware_name="tachyon-entware-${arch}-v${RELEASE_VERSION}${edition_suffix}"
+      python3 "$ROOT_DIR/tools/build_entware_pkg.py" \
+        --bin "$bin_path" \
+        --arch "$arch" \
+        --version "$RELEASE_VERSION" \
+        --edition "$edition" \
+        --views-dir "$views_dir" \
+        --luci-base-dir "$ROOT_DIR/entware/www/luci-static" \
+        --init "$ROOT_DIR/entware/S99tachyon" \
+        --hooks-dir "$ROOT_DIR/entware" \
+        --out-tgz "$OUTPUT_DIR/${entware_name}.tar.gz"
+    done
+  done
 
 echo "Copying installer scripts and generating SHA256SUMS..."
 cp -f "$ROOT_DIR/install.sh" "$ROOT_DIR/uninstall.sh" "$OUTPUT_DIR/"

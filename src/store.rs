@@ -105,6 +105,42 @@ pub const TACHYON_COMMIT_SHA: &str = match option_env!("TACHYON_BUILD_COMMIT") {
     _ => "",
 };
 
+/// Build edition (`"full"` or `"light"`).
+pub const TACHYON_EDITION: &str = if cfg!(feature = "full") {
+    "full"
+} else {
+    "light"
+};
+
+pub const HAS_SERVER_INBOUNDS: bool = cfg!(feature = "server-inbounds");
+pub const HAS_TG_BOT: bool = cfg!(feature = "tg-bot");
+pub const HAS_AI_DOCTOR: bool = cfg!(feature = "ai-doctor");
+pub const HAS_MCP: bool = cfg!(feature = "mcp");
+pub const HAS_PARENTAL: bool = cfg!(feature = "parental");
+pub const HAS_ADGUARD_HOSTS: bool = cfg!(feature = "adguard-hosts");
+pub const HAS_FUZZER: bool = cfg!(feature = "fuzzer");
+pub const HAS_SMART_DETECT: bool = cfg!(feature = "smart-detect");
+pub const HAS_SWITCH_HISTORY: bool = cfg!(feature = "switch-history");
+pub const HAS_CONFIG_HISTORY: bool = cfg!(feature = "config-history");
+pub const HAS_MONITORING_FULL: bool = cfg!(feature = "monitoring-full");
+
+pub fn edition_capabilities_json() -> Value {
+    json!({
+        "edition": TACHYON_EDITION,
+        "server_inbounds": HAS_SERVER_INBOUNDS,
+        "tg_bot": HAS_TG_BOT,
+        "ai_doctor": HAS_AI_DOCTOR,
+        "mcp": HAS_MCP,
+        "parental": HAS_PARENTAL,
+        "adguard_hosts": HAS_ADGUARD_HOSTS,
+        "fuzzer": HAS_FUZZER,
+        "smart_detect": HAS_SMART_DETECT,
+        "switch_history": HAS_SWITCH_HISTORY,
+        "config_history": HAS_CONFIG_HISTORY,
+        "monitoring_full": HAS_MONITORING_FULL,
+    })
+}
+
 pub fn unix_now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1465,6 +1501,10 @@ pub struct GlobalSettings {
     pub entware_dns_mode: String,
     #[serde(default = "default_entware_dns_port")]
     pub entware_dns_port: u16,
+    #[serde(default)]
+    pub preferred_edition: String,
+    #[serde(default)]
+    pub preferred_core_edition: String,
 }
 
 impl Default for GlobalSettings {
@@ -1735,6 +1775,8 @@ impl Default for GlobalSettings {
             desync_extra: String::new(),
             entware_dns_mode: default_entware_dns_mode(),
             entware_dns_port: default_entware_dns_port(),
+            preferred_edition: String::new(),
+            preferred_core_edition: String::new(),
         }
     }
 }
@@ -10582,6 +10624,8 @@ pub struct LiveTelemetry {
     pub core_pid: Option<u32>,
     pub core_identity: Option<ProcessIdentity>,
     pub core_version: String,
+    #[serde(default)]
+    pub core_edition: String,
     pub core_uptime_secs: u64,
     pub core_rss_bytes: u64,
     pub total_up_bps: u64,
@@ -11839,6 +11883,7 @@ config schedule 'Nahui'
         assert!(store.schedules.iter().any(|s| s.id == "Nahui"));
     }
 
+    #[cfg(feature = "parental")]
     #[test]
     fn test_nftables_excluded_ips_mac_bypass_and_paused_profile() {
         let mut store = RouterStoreData::default();
@@ -15469,5 +15514,72 @@ config section 'discord_tcp'
         assert!(!web_sessions_path_in(&dir).exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_light_lossless_store_roundtrip() {
+        let mut orig = RouterStoreData::empty_base();
+        orig.settings.preferred_edition = "light".to_string();
+        orig.settings.preferred_core_edition = "light".to_string();
+        orig.servers.push(InboundServer {
+            id: "srv_1".to_string(),
+            enabled: true,
+            label: "Home VLESS".to_string(),
+            protocol: "vless".to_string(),
+            listen_port: 8443,
+            ..Default::default()
+        });
+        orig.profiles.push(ParentalProfile {
+            id: "prof_kids".to_string(),
+            label: "Kids".to_string(),
+            ..Default::default()
+        });
+        orig.schedules.push(ScheduleRule {
+            id: "sched_1".to_string(),
+            label: "Bedtime".to_string(),
+            ..Default::default()
+        });
+        orig.guest_mode.enabled = true;
+        orig.guest_mode.mode = "isolated".to_string();
+        orig.telegram.enabled = true;
+        orig.telegram.bot_token = "123:ABC".to_string();
+        orig.device_registry.insert(
+            "aa:bb:cc:dd:ee:ff".to_string(),
+            DeviceMeta {
+                custom_name: "phone".to_string(),
+                ..Default::default()
+            },
+        );
+
+        let serialized_full = serde_json::to_string(&orig).expect("serialize full");
+        let mut loaded_in_light: RouterStoreData =
+            serde_json::from_str(&serialized_full).expect("deserialize in current edition");
+
+        loaded_in_light.outbound_sources.push(OutboundSource {
+            id: "src_1".to_string(),
+            name: "My Node".to_string(),
+            ..Default::default()
+        });
+        let saved_from_light =
+            serde_json::to_string(&loaded_in_light).expect("serialize after light edit");
+        let reloaded_in_full: RouterStoreData =
+            serde_json::from_str(&saved_from_light).expect("deserialize back");
+
+        assert_eq!(reloaded_in_full.outbound_sources.len(), 1);
+        assert_eq!(reloaded_in_full.outbound_sources[0].name, "My Node");
+        assert_eq!(reloaded_in_full.servers.len(), 1);
+        assert_eq!(reloaded_in_full.servers[0].id, "srv_1");
+        assert_eq!(reloaded_in_full.servers[0].listen_port, 8443);
+        assert_eq!(reloaded_in_full.profiles.len(), 1);
+        assert_eq!(reloaded_in_full.profiles[0].id, "prof_kids");
+        assert_eq!(reloaded_in_full.schedules.len(), 1);
+        assert_eq!(reloaded_in_full.schedules[0].id, "sched_1");
+        assert!(reloaded_in_full.guest_mode.enabled);
+        assert_eq!(reloaded_in_full.guest_mode.mode, "isolated");
+        assert!(reloaded_in_full.telegram.enabled);
+        assert_eq!(reloaded_in_full.telegram.bot_token, "123:ABC");
+        assert!(reloaded_in_full.device_registry.contains_key("aa:bb:cc:dd:ee:ff"));
+        assert_eq!(reloaded_in_full.settings.preferred_edition, "light");
+        assert_eq!(reloaded_in_full.settings.preferred_core_edition, "light");
     }
 }

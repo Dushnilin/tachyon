@@ -3250,6 +3250,9 @@ pub async fn build_status_json(state: &Arc<AppState>) -> Value {
         "cpu_temp_c": if sys.cpu_temp_c > 0.0 { json!(sys.cpu_temp_c) } else { Value::Null },
         "engine_variant": "tachyon-core",
         "engine_version": live.core_version,
+        "tachyon_edition": crate::store::TACHYON_EDITION,
+        "core_edition": live.core_edition,
+        "capabilities": crate::store::edition_capabilities_json(),
         "platform_info": platform_info,
     })
 }
@@ -3970,18 +3973,27 @@ async fn try_fast_ui_and_settings(
         }
         "get_ui_state" => {
             state.touch_telemetry_access();
+            if state.live.read().await.core_edition.is_empty() {
+                let _ = core.detect_core_edition().await;
+            }
             let val = Box::pin(build_pure_rust_ui_state(state)).await;
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
         "get_system_info" => {
             state.touch_telemetry_access();
+            if state.live.read().await.core_edition.is_empty() {
+                let _ = core.detect_core_edition().await;
+            }
             let val = Box::pin(build_pure_rust_system_info(state)).await;
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
         "get_status" => {
             state.touch_telemetry_access();
+            if state.live.read().await.core_edition.is_empty() {
+                let _ = core.detect_core_edition().await;
+            }
             let val = Box::pin(build_status_json(state)).await;
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
@@ -4224,27 +4236,46 @@ async fn try_fast_core_and_crypto(
             Some((0, format!("{s}\n"), String::new()))
         }
         "dns_block_stats" => {
-            let period = rest.first().map(String::as_str).unwrap_or("24h");
-            let val = match Box::pin(crate::adguard_hosts::query_dns_block_stats_for_state(
-                state, core, period,
-            ))
-            .await
+            #[cfg(not(feature = "adguard-hosts"))]
             {
-                Ok(stats) => {
-                    serde_json::to_value(&stats).unwrap_or_else(|_| json!({ "ok": false }))
-                }
-                Err(e) => json!({ "ok": false, "error": e.to_string() }),
-            };
-            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
-            Some((0, format!("{s}\n"), String::new()))
+                let _ = rest;
+                let s =
+                    serde_json::to_string(&requires_full_json()).unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "adguard-hosts")]
+            {
+                let period = rest.first().map(String::as_str).unwrap_or("24h");
+                let val = match Box::pin(crate::adguard_hosts::query_dns_block_stats_for_state(
+                    state, core, period,
+                ))
+                .await
+                {
+                    Ok(stats) => {
+                        serde_json::to_value(&stats).unwrap_or_else(|_| json!({ "ok": false }))
+                    }
+                    Err(e) => json!({ "ok": false, "error": e.to_string() }),
+                };
+                let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
         }
         "dns_block_stats_clear" => {
-            let val = match crate::adguard_hosts::clear_dns_block_stats() {
-                Ok(()) => json!({ "ok": true }),
-                Err(e) => json!({ "ok": false, "error": e.to_string() }),
-            };
-            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
-            Some((0, format!("{s}\n"), String::new()))
+            #[cfg(not(feature = "adguard-hosts"))]
+            {
+                let s =
+                    serde_json::to_string(&requires_full_json()).unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "adguard-hosts")]
+            {
+                let val = match crate::adguard_hosts::clear_dns_block_stats() {
+                    Ok(()) => json!({ "ok": true }),
+                    Err(e) => json!({ "ok": false, "error": e.to_string() }),
+                };
+                let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
         }
         "lan_clients" => {
             state.touch_telemetry_access();
@@ -4630,6 +4661,8 @@ fn build_capabilities_json_from_parts(
         "luci_lang": lang,
         "ui_prefs": ui_prefs,
         "server_inbounds_enabled_count": server_inbounds_enabled_count,
+        "tachyon_edition": crate::store::TACHYON_EDITION,
+        "edition": crate::store::edition_capabilities_json(),
         "zapret_installed": 0,
         "zapret2_installed": 0,
         "byedpi_installed": 0,
@@ -4902,6 +4935,31 @@ fn collect_active_subscription_jobs() -> Vec<Value> {
     collect_active_subscription_jobs_in_dir(&jobs_dir, crate::store::unix_now_u64())
 }
 
+fn build_preserved_full_config_json(d: &crate::store::RouterStoreData) -> Value {
+    let servers = d.servers.len();
+    let enabled_servers = d.servers.iter().filter(|s| s.enabled).count();
+    let profiles = d.profiles.len();
+    let schedules = d.schedules.len();
+    let telegram_enabled = d.telegram.enabled;
+    let hosts_lists = d.settings.hosts_list_urls.len();
+    let total_items = servers
+        + profiles
+        + schedules
+        + usize::from(d.guest_mode.enabled)
+        + usize::from(telegram_enabled)
+        + hosts_lists;
+    json!({
+        "has_preserved": total_items > 0,
+        "servers": servers,
+        "enabled_servers": enabled_servers,
+        "profiles": profiles,
+        "schedules": schedules,
+        "guest_mode_enabled": d.guest_mode.enabled,
+        "telegram_enabled": telegram_enabled,
+        "hosts_lists": hosts_lists,
+    })
+}
+
 struct UiStateSnapshot {
     default_ui_mode: String,
     lite_mode: bool,
@@ -4910,6 +4968,9 @@ struct UiStateSnapshot {
     server_inbounds_enabled_count: usize,
     embedded_tailscale_enabled: bool,
     core_running: bool,
+    core_edition: String,
+    core_edition_mismatch: bool,
+    preserved_full_config: Value,
     dns_healthy: bool,
     core_service: Value,
 }
@@ -4960,6 +5021,10 @@ fn build_pure_rust_ui_state_blocking(snap: UiStateSnapshot) -> Value {
 
     json!({
         "active_engine": "tachyon-core",
+        "tachyon_edition": crate::store::TACHYON_EDITION,
+        "core_edition": snap.core_edition,
+        "core_edition_mismatch": snap.core_edition_mismatch,
+        "preserved_full_config": snap.preserved_full_config,
         "service": {
             "tachyon": {
                 "running": i32::from(snap.core_running),
@@ -5000,14 +5065,24 @@ async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
         // yields a mutually consistent snapshot while holding both read guards only for microseconds.
         let d = state.data.read().await;
         let live = state.live.read().await;
+        let enabled_servers = d.servers.iter().filter(|i| i.enabled).count();
         UiStateSnapshot {
             default_ui_mode: d.settings.ui_mode.clone(),
             lite_mode: d.settings.lite_mode,
             watchdog_running: d.settings.enable_watchdog && !manual_stop,
             lang: d.settings.lang.clone(),
-            server_inbounds_enabled_count: d.servers.iter().filter(|i| i.enabled).count(),
+            server_inbounds_enabled_count: enabled_servers,
             embedded_tailscale_enabled: net_stack::embedded_tailscale_enabled(&d),
             core_running: live.core_running,
+            core_edition: if live.core_edition.is_empty() {
+                "full".to_string()
+            } else {
+                live.core_edition.clone()
+            },
+            core_edition_mismatch: crate::store::HAS_SERVER_INBOUNDS
+                && enabled_servers > 0
+                && live.core_edition == "light",
+            preserved_full_config: build_preserved_full_config_json(&d),
             dns_healthy: live.dns_healthy,
             core_service: build_core_service_json(&live),
         }
@@ -5017,9 +5092,39 @@ async fn build_pure_rust_ui_state(state: &Arc<AppState>) -> Value {
         .unwrap_or_else(|_| json!({}))
 }
 
+fn is_binary_installed(bin: &str) -> bool {
+    let trimmed = bin.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let p = Path::new(trimmed);
+    if p.components().count() > 1 || trimmed.contains('/') || trimmed.contains('\\') {
+        return p.is_file();
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if dir.join(trimmed).is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[allow(dead_code)]
+fn requires_full_json() -> Value {
+    json!({
+        "success": false,
+        "ok": false,
+        "error": "Feature requires tachyon full edition",
+        "requires_full": true,
+        "edition": crate::store::TACHYON_EDITION,
+    })
+}
+
 fn tachyon_core_binary_installed() -> bool {
     if let Ok(env_bin) = std::env::var("TACHYON_CORE_BIN")
-        && crate::fuzzer::is_desync_engine_installed(&env_bin)
+        && is_binary_installed(&env_bin)
     {
         return true;
     }
@@ -5033,13 +5138,11 @@ fn tachyon_core_binary_installed() -> bool {
         .join(bin_name)
         .to_string_lossy()
         .into_owned();
-    crate::fuzzer::is_desync_engine_installed(&plat_bin)
-        || crate::fuzzer::is_desync_engine_installed(&format!("/usr/bin/{bin_name}"))
-        || crate::fuzzer::is_desync_engine_installed(&format!("data/bin/{bin_name}"))
-        || crate::fuzzer::is_desync_engine_installed(&format!(
-            "../tachyon-core/target/release/{bin_name}"
-        ))
-        || crate::fuzzer::is_desync_engine_installed(bin_name)
+    is_binary_installed(&plat_bin)
+        || is_binary_installed(&format!("/usr/bin/{bin_name}"))
+        || is_binary_installed(&format!("data/bin/{bin_name}"))
+        || is_binary_installed(&format!("../tachyon-core/target/release/{bin_name}"))
+        || is_binary_installed(bin_name)
 }
 
 fn is_non_tunnel_ifname_proc(ifname: &str) -> bool {
@@ -5189,7 +5292,17 @@ fn populate_system_info_network_fields(
 
 async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
     let sys = sys_info::collect_host_info();
-    let core_version = state.live.read().await.core_version.clone();
+    let (core_version, core_edition) = {
+        let live = state.live.read().await;
+        (
+            live.core_version.clone(),
+            if live.core_edition.is_empty() {
+                "full".to_string()
+            } else {
+                live.core_edition.clone()
+            },
+        )
+    };
     let core_installed = i32::from(tachyon_core_binary_installed());
     let (ip_res, wan6_res) = tokio::join!(
         tokio::task::spawn_blocking(sys_info::detect_router_ips),
@@ -5368,6 +5481,28 @@ async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
         {
             // Read-lock only for the sync field fill; the whole store is never cloned.
             let d = state.data.read().await;
+            let enabled_servers = d.servers.iter().filter(|i| i.enabled).count();
+            obj.insert(
+                "tachyon_edition".to_string(),
+                json!(crate::store::TACHYON_EDITION),
+            );
+            obj.insert("core_edition".to_string(), json!(core_edition));
+            obj.insert(
+                "core_edition_mismatch".to_string(),
+                json!(
+                    crate::store::HAS_SERVER_INBOUNDS
+                        && enabled_servers > 0
+                        && core_edition == "light"
+                ),
+            );
+            obj.insert(
+                "preserved_full_config".to_string(),
+                build_preserved_full_config_json(&d),
+            );
+            obj.insert(
+                "capabilities".to_string(),
+                crate::store::edition_capabilities_json(),
+            );
             populate_system_info_network_fields(
                 obj,
                 &d,
@@ -6690,6 +6825,28 @@ async fn fetch_clash_proxies_cached_raw(core: &Arc<CoreManager>) -> Option<Arc<s
     Some(body_with_nl)
 }
 
+#[cfg(not(feature = "switch-history"))]
+async fn handle_clash_get_switch_history(
+    _rest: &[String],
+    _state: &Arc<AppState>,
+    _core: &Arc<CoreManager>,
+) -> Option<(i32, String, String)> {
+    Some((
+        0,
+        format!(
+            "{}\n",
+            json!({
+                "events": [],
+                "stats": Value::Null,
+                "requires_full": true,
+                "edition": crate::store::TACHYON_EDITION,
+            })
+        ),
+        String::new(),
+    ))
+}
+
+#[cfg(feature = "switch-history")]
 async fn handle_clash_get_switch_history(
     rest: &[String],
     state: &Arc<AppState>,
@@ -8767,6 +8924,7 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         core.clash_request("GET", "/tachyon/anomalies", None),
     );
     let live_logs_snap = { state.live.read().await.recent_logs.clone() };
+    #[cfg(feature = "adguard-hosts")]
     let _ = crate::adguard_hosts::ingest_core_telemetry_payloads_in(
         &crate::store::runtime_state_dir(),
         &store_snap,
@@ -8776,6 +8934,8 @@ async fn build_pure_rust_core_telemetry(state: &Arc<AppState>, core: &Arc<CoreMa
         conn_res.as_ref().ok(),
         crate::store::unix_now_secs(),
     );
+    #[cfg(not(feature = "adguard-hosts"))]
+    let _ = &live_logs_snap;
 
     let memory = mem_res.unwrap_or_else(|_| {
         json!({
@@ -10858,21 +11018,28 @@ async fn build_ubus_ai_doctor_payload(
     method: &str,
     rest: &[String],
 ) -> Value {
-    let cache_path_buf = crate::store::runtime_state_dir()
-        .join("ui-state")
-        .join("ai-doctor-last.json");
-    let cache_path = cache_path_buf.as_path();
-    if method == "ai_doctor_last"
-        && let Ok(raw) = tokio::fs::read_to_string(cache_path).await
-        && let Ok(cached) = serde_json::from_str::<Value>(&raw)
-        && cached.is_object()
+    #[cfg(not(feature = "ai-doctor"))]
     {
-        return cached;
+        let _ = (state, core, method, rest);
+        return requires_full_json();
     }
+    #[cfg(feature = "ai-doctor")]
+    {
+        let cache_path_buf = crate::store::runtime_state_dir()
+            .join("ui-state")
+            .join("ai-doctor-last.json");
+        let cache_path = cache_path_buf.as_path();
+        if method == "ai_doctor_last"
+            && let Ok(raw) = tokio::fs::read_to_string(cache_path).await
+            && let Ok(cached) = serde_json::from_str::<Value>(&raw)
+            && cached.is_object()
+        {
+            return cached;
+        }
 
-    let query = extract_ai_doctor_query(rest);
+        let query = extract_ai_doctor_query(rest);
 
-    let ai_res = Box::pin(crate::ai_doctor::run_ai_doctor_v4(state, core, query)).await;
+        let ai_res = Box::pin(crate::ai_doctor::run_ai_doctor_v4(state, core, query)).await;
     let doc = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
     let score = ((doc.checks_passed * 100) / doc.checks_total.max(1)) as u32;
 
@@ -10965,6 +11132,7 @@ async fn build_ubus_ai_doctor_payload(
         let _ = crypto_gen::write_file_if_changed(cache_path, raw.as_bytes());
     }
     payload
+    }
 }
 
 async fn execute_pure_rust_tachyon_cli(
@@ -12179,6 +12347,29 @@ async fn execute_cli_part_components(
     d: &crate::store::RouterStoreData,
 ) -> Option<CliExecOutput> {
     let out_val = match method {
+        "edition_preflight" => {
+            let target = rest.first().map(String::as_str).unwrap_or("light");
+            let with_core = rest
+                .get(1)
+                .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false);
+            crate::updater::check_edition_switch_preflight(state, core, target, with_core).await
+        }
+        "switch_edition" => {
+            let target = rest.first().map(String::as_str).unwrap_or("light");
+            let with_core = rest
+                .get(1)
+                .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false);
+            match crate::updater::switch_edition(core, target, with_core).await {
+                Ok(val) => val,
+                Err(err) => json!({
+                    "success": false,
+                    "ok": false,
+                    "error": err,
+                }),
+            }
+        }
         "component_install_version" => {
             let comp = rest.first().map(String::as_str).unwrap_or("tachyon-core");
             let tag = rest.get(1).map(String::as_str);
@@ -13500,37 +13691,72 @@ async fn execute_cli_part_dns_fuzzer(
             }
         }
         "fuzzer_strategies" => {
-            let mode = rest.first().map(String::as_str).unwrap_or("presets");
-            let engine_filter = rest.get(1).map(String::as_str).unwrap_or("");
-            let target = rest.get(2).map(String::as_str).unwrap_or("");
-            let bin_path = core.resolve_bin_path().await;
-            crate::fuzzer::get_strategies_catalog_for_target(mode, engine_filter, target, &bin_path)
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                let _ = rest;
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            {
+                let mode = rest.first().map(String::as_str).unwrap_or("presets");
+                let engine_filter = rest.get(1).map(String::as_str).unwrap_or("");
+                let target = rest.get(2).map(String::as_str).unwrap_or("");
+                let bin_path = core.resolve_bin_path().await;
+                crate::fuzzer::get_strategies_catalog_for_target(
+                    mode,
+                    engine_filter,
+                    target,
+                    &bin_path,
+                )
+            }
         }
         "fuzzer_start" => {
-            let raw0 = rest.first().map(String::as_str).unwrap_or("");
-            let raw1 = rest.get(1).map(String::as_str).unwrap_or("");
-            let (engine, target) = normalize_fuzzer_start_args(raw0, raw1);
-            let custom_url = rest.get(2).map(String::as_str).unwrap_or("");
-            let rule_section = rest.get(3).map(String::as_str).unwrap_or("");
-            let custom_file = rest.get(4).map(String::as_str).unwrap_or("");
-            let mode = rest.get(5).map(String::as_str).unwrap_or("presets");
-            let timeout_secs =
-                crate::fuzzer::parse_fuzzer_timeout_secs(rest.get(6).map(String::as_str), 2700);
-            let bin_path = core.resolve_bin_path().await;
-            Box::pin(crate::fuzzer::start_benchmark(
-                bin_path,
-                engine,
-                target,
-                custom_url,
-                rule_section,
-                custom_file,
-                mode,
-                timeout_secs,
-            ))
-            .await
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                let _ = rest;
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            {
+                let raw0 = rest.first().map(String::as_str).unwrap_or("");
+                let raw1 = rest.get(1).map(String::as_str).unwrap_or("");
+                let (engine, target) = normalize_fuzzer_start_args(raw0, raw1);
+                let custom_url = rest.get(2).map(String::as_str).unwrap_or("");
+                let rule_section = rest.get(3).map(String::as_str).unwrap_or("");
+                let custom_file = rest.get(4).map(String::as_str).unwrap_or("");
+                let mode = rest.get(5).map(String::as_str).unwrap_or("presets");
+                let timeout_secs =
+                    crate::fuzzer::parse_fuzzer_timeout_secs(rest.get(6).map(String::as_str), 2700);
+                let bin_path = core.resolve_bin_path().await;
+                Box::pin(crate::fuzzer::start_benchmark(
+                    bin_path,
+                    engine,
+                    target,
+                    custom_url,
+                    rule_section,
+                    custom_file,
+                    mode,
+                    timeout_secs,
+                ))
+                .await
+            }
         }
-        "fuzzer_status" => crate::fuzzer::get_status(),
-        "fuzzer_stop" => crate::fuzzer::stop().await,
+        "fuzzer_status" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            crate::fuzzer::get_status()
+        }
+        "fuzzer_stop" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            crate::fuzzer::stop().await
+        }
         "desync_scoreboard" => Box::pin(crate::diagnostics::build_desync_scoreboard(core)).await,
         "speedtest_start" => {
             let size_mb = rest
@@ -13583,143 +13809,205 @@ async fn execute_cli_part_dns_fuzzer(
             }
         }
         "fuzzer_apply" | "fuzzer_auto_apply" => {
-            let bin_path = core.resolve_bin_path().await;
-            if method == "fuzzer_apply" {
-                let engine_arg = rest.first().map(String::as_str).unwrap_or("");
-                if let Err(err) = crate::fuzzer::validate_engine_request(engine_arg, &bin_path) {
-                    return Some((
-                        0,
-                        json!({
-                            "success": false,
-                            "error": err
-                        })
-                        .to_string(),
-                        String::new(),
-                    ));
-                }
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                let _ = rest;
+                requires_full_json()
             }
-
-            let (args_str, target_rule, strat_name) = if method == "fuzzer_auto_apply" {
-                let target_rule = rest.first().map(String::as_str).unwrap_or("").trim();
-                let st = crate::fuzzer::get_status();
-                let best = st.get("best_strategy").cloned().or_else(|| {
-                    st.get("results").and_then(Value::as_array).and_then(|arr| {
-                        arr.iter()
-                            .find(|r| r.get("success").and_then(Value::as_bool) == Some(true))
-                            .cloned()
-                    })
-                });
-                let Some(best_obj) = best else {
-                    return Some((
-                        0,
-                        json!({
-                            "success": false,
-                            "error": "Нет проверенной рабочей стратегии для автоприменения"
-                        })
-                        .to_string(),
-                        String::new(),
-                    ));
-                };
-                let a = best_obj
-                    .get("args")
-                    .and_then(Value::as_str)
-                    .unwrap_or("preset=auto")
-                    .to_string();
-                let n = best_obj
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Desync Profile")
-                    .to_string();
-                (a, target_rule.to_string(), n)
-            } else {
-                let a = rest
-                    .get(1)
-                    .map(String::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("preset=auto")
-                    .to_string();
-                let t = rest
-                    .get(2)
-                    .map(String::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                (a.clone(), t, a)
-            };
-
-            let _uci_guard = uci_mutex().lock().await;
-            let apply_res = {
-                if let Ok(mut store) = json_sections_store().write() {
-                    let res = apply_desync_strategy_to_store(&mut store, &target_rule, &args_str);
-                    if res.is_ok() {
-                        persist_json_sections(&store);
+            #[cfg(feature = "fuzzer")]
+            {
+                let bin_path = core.resolve_bin_path().await;
+                if method == "fuzzer_apply" {
+                    let engine_arg = rest.first().map(String::as_str).unwrap_or("");
+                    if let Err(err) = crate::fuzzer::validate_engine_request(engine_arg, &bin_path)
+                    {
+                        return Some((
+                            0,
+                            json!({
+                                "success": false,
+                                "error": err
+                            })
+                            .to_string(),
+                            String::new(),
+                        ));
                     }
-                    res
+                }
+
+                let (args_str, target_rule, strat_name) = if method == "fuzzer_auto_apply" {
+                    let target_rule = rest.first().map(String::as_str).unwrap_or("").trim();
+                    let st = crate::fuzzer::get_status();
+                    let best = st.get("best_strategy").cloned().or_else(|| {
+                        st.get("results").and_then(Value::as_array).and_then(|arr| {
+                            arr.iter()
+                                .find(|r| r.get("success").and_then(Value::as_bool) == Some(true))
+                                .cloned()
+                        })
+                    });
+                    let Some(best_obj) = best else {
+                        return Some((
+                            0,
+                            json!({
+                                "success": false,
+                                "error": "Нет проверенной рабочей стратегии для автоприменения"
+                            })
+                            .to_string(),
+                            String::new(),
+                        ));
+                    };
+                    let a = best_obj
+                        .get("args")
+                        .and_then(Value::as_str)
+                        .unwrap_or("preset=auto")
+                        .to_string();
+                    let n = best_obj
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Desync Profile")
+                        .to_string();
+                    (a, target_rule.to_string(), n)
                 } else {
-                    Err("Внутренняя блокировка хранилища секций".to_string())
-                }
-            };
-            drop(_uci_guard);
+                    let a = rest
+                        .get(1)
+                        .map(String::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("preset=auto")
+                        .to_string();
+                    let t = rest
+                        .get(2)
+                        .map(String::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    (a.clone(), t, a)
+                };
 
-            match apply_res {
-                Ok(applied_section) => {
-                    if let Err(err) = Box::pin(sync_uci_to_rust_store(state, core)).await {
-                        json!({
-                            "success": false,
-                            "error": err
-                        })
+                let _uci_guard = uci_mutex().lock().await;
+                let apply_res = {
+                    if let Ok(mut store) = json_sections_store().write() {
+                        let res =
+                            apply_desync_strategy_to_store(&mut store, &target_rule, &args_str);
+                        if res.is_ok() {
+                            persist_json_sections(&store);
+                        }
+                        res
                     } else {
-                        let _ = Box::pin(core.apply_or_reload()).await;
-
-                        json!({
-                            "success": true,
-                            "applied": true,
-                            "engine": "desync",
-                            "args": args_str,
-                            "strategy_name": strat_name,
-                            "target_rule": applied_section,
-                            "message": "Профиль десинхронизации tachyon-core сохранён и применён"
-                        })
+                        Err("Внутренняя блокировка хранилища секций".to_string())
                     }
+                };
+                drop(_uci_guard);
+
+                match apply_res {
+                    Ok(applied_section) => {
+                        if let Err(err) = Box::pin(sync_uci_to_rust_store(state, core)).await {
+                            json!({
+                                "success": false,
+                                "error": err
+                            })
+                        } else {
+                            let _ = Box::pin(core.apply_or_reload()).await;
+
+                            json!({
+                                "success": true,
+                                "applied": true,
+                                "engine": "desync",
+                                "args": args_str,
+                                "strategy_name": strat_name,
+                                "target_rule": applied_section,
+                                "message": "Профиль десинхронизации tachyon-core сохранён и применён"
+                            })
+                        }
+                    }
+                    Err(err) => json!({
+                        "success": false,
+                        "error": err
+                    }),
                 }
-                Err(err) => json!({
-                    "success": false,
-                    "error": err
-                }),
             }
         }
         "fuzzer_ai_synthesize" => {
-            let first = rest.first().map(String::as_str).unwrap_or("");
-            if first == "status" {
-                let target = "youtube_suite";
-                crate::fuzzer::synthesize_ai_strategies(target, "")
-            } else if first == "async" {
-                let target = rest.get(2).map(String::as_str).unwrap_or("youtube_suite");
-                let prompt = rest.get(4).map(String::as_str).unwrap_or("");
-                crate::fuzzer::synthesize_ai_strategies(target, prompt)
-            } else {
-                let target = rest.get(1).map(String::as_str).unwrap_or("youtube_suite");
-                let prompt = rest.get(3).map(String::as_str).unwrap_or("");
-                crate::fuzzer::synthesize_ai_strategies(target, prompt)
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                let _ = rest;
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            {
+                let first = rest.first().map(String::as_str).unwrap_or("");
+                if first == "status" {
+                    let target = "youtube_suite";
+                    crate::fuzzer::synthesize_ai_strategies(target, "")
+                } else if first == "async" {
+                    let target = rest.get(2).map(String::as_str).unwrap_or("youtube_suite");
+                    let prompt = rest.get(4).map(String::as_str).unwrap_or("");
+                    crate::fuzzer::synthesize_ai_strategies(target, prompt)
+                } else {
+                    let target = rest.get(1).map(String::as_str).unwrap_or("youtube_suite");
+                    let prompt = rest.get(3).map(String::as_str).unwrap_or("");
+                    crate::fuzzer::synthesize_ai_strategies(target, prompt)
+                }
             }
         }
-        "fuzzer_get_patterns" => crate::fuzzer::get_patterns(),
+        "fuzzer_get_patterns" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            crate::fuzzer::get_patterns()
+        }
         "fuzzer_save_patterns" => {
-            let arg = rest.first().map(String::as_str).unwrap_or("{}");
-            crate::fuzzer::save_patterns(arg)
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                let _ = rest;
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            {
+                let arg = rest.first().map(String::as_str).unwrap_or("{}");
+                crate::fuzzer::save_patterns(arg)
+            }
         }
-        "fuzzer_reset_patterns" => crate::fuzzer::reset_patterns(),
+        "fuzzer_reset_patterns" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            crate::fuzzer::reset_patterns()
+        }
         "fuzzer_detect_dpi" => {
-            let target = rest.first().map(String::as_str).unwrap_or("youtube_suite");
-            let custom_url = rest.get(1).map(String::as_str).unwrap_or("");
-            let bin_path = core.resolve_bin_path().await;
-            Box::pin(crate::fuzzer::detect_wan_filtering(
-                &bin_path, target, custom_url,
-            ))
-            .await
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                let _ = rest;
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            {
+                let target = rest.first().map(String::as_str).unwrap_or("youtube_suite");
+                let custom_url = rest.get(1).map(String::as_str).unwrap_or("");
+                let bin_path = core.resolve_bin_path().await;
+                Box::pin(crate::fuzzer::detect_wan_filtering(
+                    &bin_path, target, custom_url,
+                ))
+                .await
+            }
         }
-        "fuzzer_history" => crate::fuzzer::get_history(),
-        "fuzzer_clear_history" => crate::fuzzer::clear_history(),
+        "fuzzer_history" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            crate::fuzzer::get_history()
+        }
+        "fuzzer_clear_history" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            crate::fuzzer::clear_history()
+        }
         _ => return None,
     };
     let s = serde_json::to_string(&out_val).unwrap_or_else(|_| "{}".to_string());
@@ -13946,6 +14234,11 @@ async fn execute_cli_part_routes_state(
             })
         }
         "hosts_list_update" => {
+            #[cfg(not(feature = "adguard-hosts"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "adguard-hosts")]
             match Box::pin(crate::adguard_hosts::update_hosts_lists(state, core, true)).await {
                 Ok(val) => val,
                 Err(e) => json!({
@@ -13958,7 +14251,14 @@ async fn execute_cli_part_routes_state(
                 }),
             }
         }
-        "hosts_list_status" => crate::adguard_hosts::get_hosts_list_status(d),
+        "hosts_list_status" => {
+            #[cfg(not(feature = "adguard-hosts"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "adguard-hosts")]
+            crate::adguard_hosts::get_hosts_list_status(d)
+        }
         "toggle_client_bypass" => {
             let ip = rest.first().map(String::as_str).unwrap_or("");
             let mode = rest.get(1).map(String::as_str).unwrap_or("toggle");
@@ -14018,6 +14318,19 @@ async fn execute_cli_part_routes_state(
         }
         "telegram" | "telegram_status" | "telegram_start" | "telegram_stop"
         | "telegram_diagnose" | "telegram_test" | "telegram_set_lang" => {
+            #[cfg(not(feature = "tg-bot"))]
+            {
+                let _ = (method, rest, d, state, core);
+                if method == "telegram_status"
+                    || (method == "telegram"
+                        && rest.first().map(String::as_str).unwrap_or("status") == "status")
+                {
+                    return (0, "stopped\n".to_string(), String::new());
+                }
+                requires_full_json()
+            }
+            #[cfg(feature = "tg-bot")]
+            {
             let (tg_action, tg_args): (&str, &[String]) = if method == "telegram" {
                 match rest.first().map(String::as_str).unwrap_or("status") {
                     "start" | "start-runtime" => ("telegram_start", rest.get(1..).unwrap_or(&[])),
@@ -14135,6 +14448,7 @@ async fn execute_cli_part_routes_state(
                     })
                 }
                 _ => json!({ "success": false }),
+            }
             }
         }
         "snapshot_list" => crate::snapshots::snapshot_list(state),
@@ -14455,13 +14769,14 @@ async fn execute_cli_part_routes_state(
                     );
                     live.active_revision_id.clone()
                 };
-                let target_opt = if active_id.trim().is_empty() {
+                let _target_opt = if active_id.trim().is_empty() {
                     None
                 } else {
                     Some(active_id.as_str())
                 };
+                #[cfg(feature = "config-history")]
                 let _ = crate::config_history::mark_revision_status(
-                    target_opt,
+                    _target_opt,
                     "working",
                     "Подтверждён вручную (LKG)",
                 );
@@ -15542,10 +15857,13 @@ async fn sync_uci_to_rust_store_inner(
                 return Err(msg);
             }
             sync_section_cache(&candidate);
+            #[cfg(feature = "tg-bot")]
             if tg_changed {
                 crate::tg_bot::set_runtime_override(None);
                 crate::tg_bot::notify_bot_wakeup();
             }
+            #[cfg(not(feature = "tg-bot"))]
+            let _ = tg_changed;
             if trigger_reload {
                 PENDING_CORE_RELOAD.store(false, std::sync::atomic::Ordering::Release);
                 if !core.is_manually_stopped() {
@@ -17403,6 +17721,16 @@ pub async fn sync_router_luci_launcher(port: u16, web_base_path: &str) {
     }
 }
 
+#[cfg(not(feature = "fuzzer"))]
+fn apply_desync_strategy_to_store(
+    _store: &mut Map<String, Value>,
+    _target_rule: &str,
+    _args_str: &str,
+) -> Result<String, String> {
+    Err("Feature requires tachyon full edition".to_string())
+}
+
+#[cfg(feature = "fuzzer")]
 fn apply_desync_strategy_to_store(
     store: &mut Map<String, Value>,
     target_rule: &str,
@@ -17613,13 +17941,32 @@ async fn resolve_dns_bench_socket_addr(
         return Some(std::net::SocketAddr::new(ip, port));
     }
     for ns in bootstrap_ips {
-        if let Some(ip) = crate::fuzzer::query_dns_a_udp(*ns, host).await {
+        #[cfg(feature = "fuzzer")]
+        let queried = crate::fuzzer::query_dns_a_udp(*ns, host).await;
+        #[cfg(not(feature = "fuzzer"))]
+        let queried: Option<std::net::IpAddr> = {
+            let _ = ns;
+            None
+        };
+        if let Some(ip) = queried {
             if let std::net::IpAddr::V4(v4) = ip
                 && (v4.is_loopback() || (v4.octets()[0] == 198 && (v4.octets()[1] & 0xfe) == 18))
             {
                 continue;
             }
             return Some(std::net::SocketAddr::new(ip, port));
+        }
+    }
+    #[cfg(not(feature = "fuzzer"))]
+    if let Ok(iter) = tokio::net::lookup_host((host, port)).await {
+        for sock in iter {
+            let ip = sock.ip();
+            if let std::net::IpAddr::V4(v4) = ip
+                && (v4.is_loopback() || (v4.octets()[0] == 198 && (v4.octets()[1] & 0xfe) == 18))
+            {
+                continue;
+            }
+            return Some(sock);
         }
     }
     None
@@ -18276,6 +18623,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(feature = "fuzzer")]
     #[test]
     fn apply_desync_strategy_rejects_global_missing_and_incompatible_sections() {
         let mut store = Map::new();

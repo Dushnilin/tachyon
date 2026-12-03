@@ -806,6 +806,8 @@ pub fn commit_transaction_boxed_in_history_dir<'a>(
                 );
             }
 
+        #[cfg(feature = "config-history")]
+        {
             match hist_dir.as_deref() {
                 Some(dir) => crate::config_history::record_commit_revision_in(
                     dir, &previous, &committed, source,
@@ -815,6 +817,12 @@ pub fn commit_transaction_boxed_in_history_dir<'a>(
                 }
             }
             .map(|s| s.id)
+        }
+        #[cfg(not(feature = "config-history"))]
+        {
+            let _ = (&hist_dir, &previous, &source);
+            None
+        }
         };
 
         // Phase 6-8: ACTIVATE & COMMIT (start LKG 180s observation window unless auto_rollback)
@@ -1758,8 +1766,13 @@ mod tests {
         };
         assert_eq!(written_core, expected_core);
 
-        let rev_count = crate::config_history::list_revisions_in(&history_dir).len();
-        assert_eq!(rev_count, 1);
+        #[cfg(feature = "config-history")]
+        {
+            let rev_count = crate::config_history::list_revisions_in(&history_dir).len();
+            assert_eq!(rev_count, 1);
+        }
+        #[cfg(not(feature = "config-history"))]
+        let _ = &history_dir;
 
         let before_store = std::fs::read(&store_path).expect("read store");
         let before_core = std::fs::read(&core_path).expect("read core");
@@ -1781,6 +1794,7 @@ mod tests {
         assert!(err.to_string().contains("Transaction validation failed"));
         assert_eq!(std::fs::read(&store_path).expect("store"), before_store);
         assert_eq!(std::fs::read(&core_path).expect("core"), before_core);
+        #[cfg(feature = "config-history")]
         assert_eq!(
             crate::config_history::list_revisions_in(&history_dir).len(),
             1

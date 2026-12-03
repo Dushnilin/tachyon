@@ -5,26 +5,34 @@
 
 #![recursion_limit = "256"]
 
+#[cfg(feature = "adguard-hosts")]
 mod adguard_hosts;
+#[cfg(feature = "ai-doctor")]
 mod ai_doctor;
 mod api;
 mod config_gen;
+#[cfg(feature = "config-history")]
 mod config_history;
 mod core_mgr;
 mod crypto_gen;
 mod diagnostics;
+#[cfg(feature = "fuzzer")]
 mod fuzzer;
+#[cfg(feature = "mcp")]
 mod mcp;
 mod net_stack;
 mod net_stack_iptables;
 mod platform;
 mod platform_keenetic;
 mod simple_regex;
+#[cfg(feature = "smart-detect")]
 mod smart_detect;
 mod snapshots;
 mod store;
+#[cfg(feature = "switch-history")]
 mod switch_history;
 mod sys_info;
+#[cfg(feature = "tg-bot")]
 mod tg_bot;
 mod transaction;
 mod ubus_bridge;
@@ -243,6 +251,7 @@ fn is_local_cli_subcommand(subcommand: &str) -> bool {
         "daemon"
             | "serve"
             | "--daemon"
+            | "edition"
             | "mcp"
             | "status"
             | "quick_fix"
@@ -305,7 +314,18 @@ fn main() -> anyhow::Result<()> {
     }
     let subcommand_early = args.first().map(String::as_str).unwrap_or("");
     if matches!(subcommand_early, "version" | "-v" | "--version") {
-        println!("tachyon {}", crate::store::TACHYON_VERSION);
+        if args.iter().any(|a| a == "--json") {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "version": crate::store::TACHYON_VERSION,
+                    "edition": crate::store::TACHYON_EDITION,
+                    "capabilities": crate::store::edition_capabilities_json(),
+                })
+            );
+        } else {
+            println!("tachyon {}", crate::store::TACHYON_VERSION);
+        }
         return Ok(());
     }
     if !is_local_cli_subcommand(subcommand_early)
@@ -339,8 +359,54 @@ fn main() -> anyhow::Result<()> {
         let subcommand = args.first().map(String::as_str).unwrap_or("daemon");
         match subcommand {
             "version" | "-v" | "--version" => {
-                println!("tachyon {}", crate::store::TACHYON_VERSION);
+                if args.iter().any(|a| a == "--json") {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "version": crate::store::TACHYON_VERSION,
+                            "edition": crate::store::TACHYON_EDITION,
+                            "capabilities": crate::store::edition_capabilities_json(),
+                        })
+                    );
+                } else {
+                    println!("tachyon {}", crate::store::TACHYON_VERSION);
+                }
                 Ok(())
+            }
+            "edition" => {
+                let sub = args.get(1).map(String::as_str).unwrap_or("status");
+                match sub {
+                    "status" => {
+                        let core_edition = core.detect_core_edition().await;
+                        let d = state.data.read().await;
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "tachyon_edition": crate::store::TACHYON_EDITION,
+                                "core_edition": core_edition,
+                                "preferred_edition": d.settings.preferred_edition,
+                                "preferred_core_edition": d.settings.preferred_core_edition,
+                                "capabilities": crate::store::edition_capabilities_json(),
+                            }))?
+                        );
+                        Ok(())
+                    }
+                    "switch" => {
+                        let target = args
+                            .get(2)
+                            .map(String::as_str)
+                            .ok_or_else(|| anyhow::anyhow!("usage: tachyon edition switch <full|light> [--with-core]"))?;
+                        let with_core = args.iter().any(|a| a == "--with-core");
+                        let res = updater::switch_edition_cli(&state, &core, target, with_core)
+                            .await
+                            .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                        Ok(())
+                    }
+                    other => Err(anyhow::anyhow!(
+                        "unknown edition subcommand '{other}' (expected status or switch)"
+                    )),
+                }
             }
             "status" => {
                 core.poll_telemetry_and_reconcile(0).await;
@@ -495,7 +561,10 @@ fn main() -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&rep)?);
                 Ok(())
             }
+            #[cfg(feature = "mcp")]
             "mcp" => mcp::run_stdio_mcp(state, core).await,
+            #[cfg(not(feature = "mcp"))]
+            "mcp" => Err(anyhow::anyhow!("mcp requires tachyon full edition")),
             "start" => core.start().await,
             "stop" => core.stop().await,
             "stop-shutdown" => core.stop_for_shutdown().await,
@@ -534,6 +603,7 @@ fn main() -> anyhow::Result<()> {
             }
             "daemon" | "serve" | "--daemon" => {
                 ubus_bridge::mark_daemon_mode();
+                #[cfg(feature = "switch-history")]
                 core.enable_switch_history();
                 eprintln!("[tachyon] store path: {}", store_path.display());
 
@@ -649,8 +719,11 @@ fn main() -> anyhow::Result<()> {
                     ubus_bridge::sync_from_store_to_json_and_cache(&d_snap);
                 }
                 core.spawn_background_loop();
+                #[cfg(feature = "adguard-hosts")]
                 adguard_hosts::spawn_adguard_hosts_loop(Arc::clone(&state), Arc::clone(&core));
+                #[cfg(feature = "smart-detect")]
                 smart_detect::spawn_smart_detect_loop(Arc::clone(&state), Arc::clone(&core));
+                #[cfg(feature = "tg-bot")]
                 tg_bot::spawn_tg_bot_loop(Arc::clone(&state), Arc::clone(&core));
 
                 server_handle

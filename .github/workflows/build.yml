@@ -112,6 +112,7 @@ jobs:
         run: |
           npm ci
           npm run ci
+          npm run build:light
 
       - name: Upload frontend assets
         uses: actions/upload-artifact@v4
@@ -119,6 +120,7 @@ jobs:
           name: fe-assets
           path: |
             luci-app-tachyon/htdocs/luci-static/resources/view/tachyon/
+            luci-app-tachyon-light/htdocs/luci-static/resources/view/tachyon/
           if-no-files-found: error
 
   build:
@@ -163,7 +165,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: fe-assets
-          path: luci-app-tachyon/htdocs/luci-static/resources/view/tachyon
+          path: .
 
       - name: Prepare MIPS musl cache directory
         if: startsWith(matrix.target, 'mips')

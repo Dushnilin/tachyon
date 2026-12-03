@@ -971,10 +971,55 @@ fn assemble_doctor_report_with_platform(
         .collect();
     let sources_len = d.outbound_sources.len();
     let balancers_len = d.balancers.len();
-    let enabled_servers = d.servers.iter().filter(|s| s.enabled).count();
-    let total_servers = d.servers.len();
+    let enabled_servers = if crate::store::HAS_SERVER_INBOUNDS {
+        d.servers.iter().filter(|s| s.enabled).count()
+    } else {
+        0
+    };
+    let total_servers = if crate::store::HAS_SERVER_INBOUNDS {
+        d.servers.len()
+    } else {
+        0
+    };
     let sys = sys_info::collect_host_info();
     let checks_total = 17usize;
+
+    if crate::store::HAS_SERVER_INBOUNDS
+        && enabled_servers > 0
+        && live.core_running
+        && live.core_edition == "light"
+    {
+        findings.push(DoctorFinding {
+            id: "core_edition_mismatch".to_string(),
+            severity: "warning".to_string(),
+            subsystem: "core".to_string(),
+            title: if en {
+                "tachyon-core Light cannot host inbound servers".to_string()
+            } else {
+                "Установлено ядро tachyon-core Light — серверные инбаунды недоступны".to_string()
+            },
+            detail: if en {
+                format!(
+                    "{enabled_servers} inbound server(s) are enabled in config, but running tachyon-core edition is light."
+                )
+            } else {
+                format!(
+                    "В конфигурации включены входящие серверы ({enabled_servers}), но запущено ядро tachyon-core редакции light. Переключите ядро на full."
+                )
+            },
+            quick_fix_id: "switch_core_full".to_string(),
+            quick_fix_label: if en {
+                "Switch tachyon-core to Full".to_string()
+            } else {
+                "Переключить tachyon-core на Full".to_string()
+            },
+            evidence: json!({
+                "core_edition": live.core_edition,
+                "enabled_servers": enabled_servers,
+            }),
+            ..Default::default()
+        });
+    }
 
     let eff_bin_path = resolved_bin_path
         .filter(|s| !s.is_empty())
@@ -3899,6 +3944,7 @@ fn read_firewall_flow_offloading() -> (bool, bool) {
 }
 
 /// AI Doctor v3.0 with optional live `tachyon-core` health and anomaly probing.
+#[cfg(feature = "ai-doctor")]
 pub async fn run_ai_doctor_with_core(
     state: &Arc<AppState>,
     core: Option<&Arc<CoreManager>>,
@@ -4035,6 +4081,7 @@ pub async fn run_ai_doctor_with_core(
 }
 
 /// Built-in Knowledge Base RAG search (`/api/agent/v1/docs/search`).
+#[cfg(feature = "ai-doctor")]
 pub fn search_knowledge_docs(query: &str) -> Vec<Value> {
     let docs: [(&str, &str, &str, &str); 22] = [
         (
@@ -8309,34 +8356,39 @@ pub async fn run_leak_check(state: &Arc<AppState>, core: Option<&Arc<CoreManager
         .unwrap_or(false);
 
     let en = is_en_lang(&d.settings.lang);
-    let tg_en = is_en_lang(&d.telegram.language);
-    let is_iptables = crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables;
-    if ipv6_leaked {
-        crate::tg_bot::notify_if_enabled(
-            &d,
-            "dns_leak",
-            if is_iptables {
-                if tg_en {
-                    "IPv6 direct routing leak risk detected while iptables chains are inactive"
+    #[cfg(feature = "tg-bot")]
+    {
+        let tg_en = is_en_lang(&d.telegram.language);
+        let is_iptables =
+            crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables;
+        if ipv6_leaked {
+            crate::tg_bot::notify_if_enabled(
+                &d,
+                "dns_leak",
+                if is_iptables {
+                    if tg_en {
+                        "IPv6 direct routing leak risk detected while iptables chains are inactive"
+                    } else {
+                        "Обнаружен риск прямой маршрутизации IPv6 при неактивных цепочках iptables"
+                    }
+                } else if tg_en {
+                    "IPv6 direct routing leak risk detected while nftables table is inactive"
                 } else {
-                    "Обнаружен риск прямой маршрутизации IPv6 при неактивных цепочках iptables"
-                }
-            } else if tg_en {
-                "IPv6 direct routing leak risk detected while nftables table is inactive"
+                    "Обнаружен риск прямой маршрутизации IPv6 при неактивной таблице nftables"
+                },
+            );
+        } else if live.core_running && !dns_port_open {
+            let alert_msg = if tg_en {
+                format!("Core local DNS resolver {dns_probe_addr} is unreachable — DNS leak risk")
             } else {
-                "Обнаружен риск прямой маршрутизации IPv6 при неактивной таблице nftables"
-            },
-        );
-    } else if live.core_running && !dns_port_open {
-        let alert_msg = if tg_en {
-            format!("Core local DNS resolver {dns_probe_addr} is unreachable — DNS leak risk")
-        } else {
-            format!(
-                "Локальный DNS-резолвер ядра {dns_probe_addr} не отвечает — возможна утечка DNS"
-            )
-        };
-        crate::tg_bot::notify_if_enabled(&d, "dns_leak", &alert_msg);
+                format!(
+                    "Локальный DNS-резолвер ядра {dns_probe_addr} не отвечает — возможна утечка DNS"
+                )
+            };
+            crate::tg_bot::notify_if_enabled(&d, "dns_leak", &alert_msg);
+        }
     }
+    let is_iptables = crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables;
 
     let verdict = if !live.core_running {
         if en {
@@ -10328,7 +10380,14 @@ pub async fn build_desync_scoreboard(core: &Arc<CoreManager>) -> Value {
         Box::pin(core.clash_request("GET", "/tachyon/addresses", None)),
         Box::pin(core.clash_request("GET", "/tachyon/health", None)),
     );
+    #[cfg(feature = "fuzzer")]
     let fuzzer = crate::fuzzer::get_status();
+    #[cfg(not(feature = "fuzzer"))]
+    let fuzzer = json!({
+        "running": false,
+        "available": false,
+        "edition_blocked": true,
+    });
 
     let mut rows: Vec<Value> = Vec::new();
     if let Ok(dom_val) = &domains_res
@@ -11763,9 +11822,12 @@ IP address       HW type     Flags       HW address            Mask     Device
         );
         assert_eq!(quick_fix_risk_tier("switch_to_doh"), "config_change");
 
-        let hits = search_knowledge_docs("FakeIP eviction dns");
-        assert!(!hits.is_empty());
-        assert_eq!(hits[0]["id"], "08_DNS_AND_FAKEIP");
+        #[cfg(feature = "ai-doctor")]
+        {
+            let hits = search_knowledge_docs("FakeIP eviction dns");
+            assert!(!hits.is_empty());
+            assert_eq!(hits[0]["id"], "08_DNS_AND_FAKEIP");
+        }
 
         let inc_path = std::env::temp_dir().join(format!(
             "tachyon-incidents-test-{}.json",

@@ -1311,6 +1311,7 @@ pub(crate) fn collect_proxy_udp_ports(store: &RouterStoreData) -> Vec<u16> {
         }
     }
 
+    #[cfg(feature = "server-inbounds")]
     for srv in store.servers.iter().filter(|s| s.enabled) {
         push_nz_port(&mut ports, srv.listen_port);
         push_nz_port(&mut ports, srv.wdtt_raw_port);
@@ -2003,9 +2004,12 @@ pub fn read_runtime_dhcp_split_dns_context() -> DhcpSplitDnsContext {
 pub fn build_dnsmasq_dropin_config(store: &RouterStoreData) -> String {
     use std::fmt::Write;
     let mut out = String::from("no-resolv\nserver=127.0.0.42#53\n");
-    let inline = crate::adguard_hosts::collect_inline_rules(store);
+    #[cfg(feature = "adguard-hosts")]
+    let static_map = crate::adguard_hosts::collect_inline_rules(store).static_hosts;
+    #[cfg(not(feature = "adguard-hosts"))]
+    let static_map = crate::config_gen::collect_inline_static_hosts_map(store);
     let mut written = std::collections::HashSet::new();
-    for (dom, ips) in &inline.static_hosts {
+    for (dom, ips) in &static_map {
         let clean_dom = dom.trim().trim_start_matches('.').to_ascii_lowercase();
         if clean_dom.is_empty() {
             continue;
@@ -2237,6 +2241,9 @@ pub(crate) fn is_guest_mode_zero_trust(gm: &crate::store::GuestModeConfig) -> bo
 }
 
 pub(crate) fn guest_mode_has_active_rules(gm: &crate::store::GuestModeConfig) -> bool {
+    if !cfg!(feature = "parental") {
+        return false;
+    }
     if !gm.enabled {
         return false;
     }
@@ -2536,6 +2543,9 @@ fn append_selected_guest_rules(
 }
 
 pub(crate) fn collect_parental_blocked_macs(store: &RouterStoreData) -> Vec<String> {
+    if !cfg!(feature = "parental") {
+        return Vec::new();
+    }
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -6724,8 +6734,10 @@ fn sanitize_firewall_section_id(raw: &str) -> String {
 fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<Vec<String>> {
     let existing = parse_uci_firewall_show(uci_show);
     let mut cmds: Vec<Vec<String>> = Vec::new();
+    #[cfg_attr(not(feature = "server-inbounds"), allow(unused_mut))]
     let mut desired_rules: HashMap<String, (String, String, String)> = HashMap::new();
 
+    #[cfg(feature = "server-inbounds")]
     for srv in store.servers.iter().filter(|s| s.enabled) {
         if srv.is_tailscale() || !srv.open_firewall_port || srv.listen_port == 0 {
             continue;
@@ -7669,6 +7681,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "parental")]
     #[test]
     fn test_compile_nftables_guest_isolation_and_shaping() {
         let mut store = RouterStoreData::default();
@@ -7838,6 +7851,7 @@ mod tests {
         assert!(native_nft.contains("\"tailscale0\""));
     }
 
+    #[cfg(feature = "parental")]
     #[test]
     fn test_ipv6_stack_fakeip6_leak_guard_webrtc_exemptions_and_guest() {
         // 1) Auto IPv6 with wan6=false and ipv6_leak_guard=true enables LeakGuard
@@ -8178,6 +8192,7 @@ fd001122334455660000000000000001 05 40 00 80   br-lan
         assert!(!elems.contains("fc00::99/18"));
     }
 
+    #[cfg(feature = "parental")]
     #[test]
     fn test_guest_mode_allow_proxy_emits_fakeip_v6_exemption_or_early_return() {
         let mut store = RouterStoreData::default();
@@ -8396,6 +8411,7 @@ fd001122334455660000000000000001 05 40 00 80   br-lan
         assert!(ks.contains("th dport { 53, 853 } iifname != @open counter drop comment \"tachyon fail-closed kill-switch dns\""));
     }
 
+    #[cfg(feature = "parental")]
     #[test]
     fn test_rule_ordering_and_explicit_lan_ifaces() {
         let mut store = RouterStoreData::default();
@@ -8452,6 +8468,7 @@ fd001122334455660000000000000001 05 40 00 80   br-lan
         assert!(out_doh < out_fake6);
     }
 
+    #[cfg(feature = "server-inbounds")]
     #[test]
     fn test_build_firewall_sync_commands_opens_enabled_ports_and_skips_unchanged() {
         let mut store = RouterStoreData::default();
@@ -8797,6 +8814,7 @@ config interface 'wan'
         assert!(tun_nft.contains("chain postrouting_dnat_output {"));
     }
 
+    #[cfg(feature = "parental")]
     #[test]
     fn test_guest_mode_zero_trust_emits_guest_guard_and_custom_panel_port() {
         let mut store = RouterStoreData::default();
@@ -9345,6 +9363,7 @@ table inet fw4 {
         ));
     }
 
+    #[cfg(feature = "parental")]
     #[test]
     fn test_tun_fail_closed_forward_parental_mac_and_wdtt_raw_port() {
         let mut store = RouterStoreData::default();
@@ -10138,6 +10157,7 @@ table inet TachyonTable {
         );
     }
 
+    #[cfg(feature = "parental")]
     #[test]
     fn test_bug004_iface_sanitizer_and_blocked_mac_before_guest_guard() {
         assert_eq!(sanitize_iface_name("eth0.100").as_deref(), Some("eth0.100"));

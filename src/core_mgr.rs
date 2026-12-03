@@ -25,6 +25,7 @@ use crate::store::{
     AppState, MAX_NODE_LATENCIES, MAX_THROUGHPUT_POINTS, ParsedProxyNode, PortableAtomicU64,
     ThroughputSample, unix_now_secs,
 };
+#[cfg(feature = "switch-history")]
 use crate::switch_history::{
     Groups as SwitchGroups, Recorder as SwitchRecorder, Source as SwitchSource,
 };
@@ -344,6 +345,7 @@ pub struct CoreManager {
     boot_recovery_attempts: AtomicU32,
     last_boot_recovery_ts: PortableAtomicU64,
     pub watchdog: Mutex<crate::watchdog::WatchdogState>,
+    #[cfg(feature = "switch-history")]
     switch_history: std::sync::OnceLock<Arc<SwitchRecorder>>,
     log_writer: std::sync::Mutex<Option<(PathBuf, Arc<std::sync::Mutex<CoreLogRotatingWriter>>)>>,
 }
@@ -451,6 +453,7 @@ impl CoreManager {
             boot_recovery_attempts: AtomicU32::new(0),
             last_boot_recovery_ts: PortableAtomicU64::new(0),
             watchdog: Mutex::new(crate::watchdog::WatchdogState::default()),
+            #[cfg(feature = "switch-history")]
             switch_history: std::sync::OnceLock::new(),
             log_writer: std::sync::Mutex::new(None),
         })
@@ -1096,6 +1099,7 @@ impl CoreManager {
             if Self::file_has_valid_trs_magic(rs_path) {
                 continue;
             }
+            #[cfg(feature = "adguard-hosts")]
             if is_adguard {
                 let _ = std::fs::remove_file(rs_path);
                 let json_path = rs_path.with_extension("json");
@@ -1107,6 +1111,14 @@ impl CoreManager {
                     obj.insert("format".into(), json!("source"));
                     obj.insert("path".into(), json!(fallback_json.to_string_lossy()));
                 }
+                continue;
+            }
+            #[cfg(not(feature = "adguard-hosts"))]
+            if is_adguard {
+                let _ = std::fs::remove_file(rs_path);
+                let fallback_json = Self::write_empty_ruleset_stub(&tag, Some(&rs_path_str));
+                obj.insert("format".into(), json!("source"));
+                obj.insert("path".into(), json!(fallback_json.to_string_lossy()));
                 continue;
             }
             let fname = rs_path
@@ -2146,6 +2158,7 @@ impl CoreManager {
         store_snapshot: &crate::store::RouterStoreData,
         wan6_available: Option<bool>,
     ) -> (Value, BTreeMap<String, String>) {
+        #[cfg(feature = "adguard-hosts")]
         crate::adguard_hosts::ensure_adguard_trs_compiled_in(
             &crate::store::runtime_state_dir(),
             self,
@@ -3359,32 +3372,58 @@ impl CoreManager {
         } else {
             Some(failed_rev_id.as_str())
         };
+        #[cfg(feature = "config-history")]
         let dir_buf = hist_dir
             .clone()
             .unwrap_or_else(crate::config_history::history_dir);
 
+        #[cfg(feature = "config-history")]
         let _ =
             crate::config_history::mark_revision_status_in(&dir_buf, failed_opt, "failed", reason);
 
         let candidate_opt: Option<Box<crate::store::RouterStoreData>> = {
             let cur_guard = self.state.data.read().await;
-            if let Some((_, store)) =
-                crate::config_history::load_last_working_store_in(&dir_buf, Some(&cur_guard))
+            #[cfg(feature = "config-history")]
             {
-                Some(store)
-            } else if let Ok(mut lkg) = transaction::load_known_good_boxed(&self.state.lkg_path) {
-                crate::config_history::preserve_live_cached_nodes(&mut lkg, Some(&cur_guard));
-                Some(lkg)
-            } else if !failed_rev_id.trim().is_empty() {
-                crate::config_history::load_revision_store_in(
-                    &dir_buf,
-                    &failed_rev_id,
-                    "before",
-                    Some(&cur_guard),
-                )
-                .ok()
-            } else {
-                None
+                if let Some((_, store)) =
+                    crate::config_history::load_last_working_store_in(&dir_buf, Some(&cur_guard))
+                {
+                    Some(store)
+                } else if let Ok(mut lkg) =
+                    transaction::load_known_good_boxed(&self.state.lkg_path)
+                {
+                    crate::config_history::preserve_live_cached_nodes(&mut lkg, Some(&cur_guard));
+                    Some(lkg)
+                } else if !failed_rev_id.trim().is_empty() {
+                    crate::config_history::load_revision_store_in(
+                        &dir_buf,
+                        &failed_rev_id,
+                        "before",
+                        Some(&cur_guard),
+                    )
+                    .ok()
+                } else {
+                    None
+                }
+            }
+            #[cfg(not(feature = "config-history"))]
+            {
+                let _ = (&hist_dir, failed_opt, reason);
+                if let Ok(mut lkg) = transaction::load_known_good_boxed(&self.state.lkg_path) {
+                    for src in &mut lkg.outbound_sources {
+                        if let Some(cur_src) = cur_guard
+                            .outbound_sources
+                            .iter()
+                            .find(|s| s.id == src.id)
+                            && !cur_src.cached_nodes.is_empty()
+                        {
+                            src.cached_nodes = cur_src.cached_nodes.clone();
+                        }
+                    }
+                    Some(lkg)
+                } else {
+                    None
+                }
             }
         };
 
@@ -3423,6 +3462,7 @@ impl CoreManager {
             Box::pin(self.apply_or_reload_inner()).await?;
         }
 
+        #[cfg(feature = "config-history")]
         if !rb_rev_id.trim().is_empty() && rb_rev_id != failed_rev_id {
             let _ = crate::config_history::mark_revision_status_in(
                 &dir_buf,
@@ -3431,6 +3471,8 @@ impl CoreManager {
                 "Восстановлен последний рабочий конфиг",
             );
         }
+        #[cfg(not(feature = "config-history"))]
+        let _ = (&rb_rev_id, &failed_rev_id);
 
         Ok(true)
     }
@@ -3438,6 +3480,41 @@ impl CoreManager {
     pub async fn refresh_core_version(&self) -> String {
         self.refresh_core_version_with_timeout(Duration::from_secs(5))
             .await
+    }
+
+    pub async fn detect_core_edition(&self) -> String {
+        let bin = self.resolve_bin_path().await;
+        let mut cmd = Command::new(&bin);
+        cmd.args(["version", "--json"]);
+        let mut detected: Option<String> = None;
+        if let Ok(out) = Self::run_command_output_with_timeout(&mut cmd, Duration::from_secs(3)).await
+            && out.status.success()
+            && let Ok(val) = serde_json::from_slice::<Value>(&out.stdout)
+            && let Some(raw_ed) = val.get("edition").and_then(Value::as_str)
+        {
+            let norm = raw_ed.trim().to_ascii_lowercase();
+            if norm == "light" || norm == "full" {
+                detected = Some(norm);
+            }
+        }
+        let ed = detected.unwrap_or_else(|| {
+            for path in [
+                crate::store::runtime_state_dir().join("tachyon-core-edition"),
+                PathBuf::from("/etc/tachyon/tachyon-core-edition"),
+            ] {
+                if let Ok(raw) = std::fs::read_to_string(&path) {
+                    let norm = raw.trim().to_ascii_lowercase();
+                    if norm == "light" || norm == "full" {
+                        return norm;
+                    }
+                }
+            }
+            "full".to_string()
+        });
+        let ed_path = crate::store::runtime_state_dir().join("tachyon-core-edition");
+        let _ = crypto_gen::write_file_if_changed(ed_path, format!("{ed}\n").as_bytes());
+        self.state.live.write().await.core_edition = ed.clone();
+        ed
     }
 
     async fn refresh_core_version_with_timeout(&self, timeout: Duration) -> String {
@@ -3452,9 +3529,11 @@ impl CoreManager {
                 let ver_path = crate::store::runtime_state_dir().join("tachyon-core-version");
                 let _ = crypto_gen::write_file_if_changed(ver_path, format!("{ver}\n").as_bytes());
                 self.state.live.write().await.core_version = ver.clone();
+                let _ = self.detect_core_edition().await;
                 return ver;
             }
         }
+        let _ = self.detect_core_edition().await;
         self.state.live.read().await.core_version.clone()
     }
 
@@ -4150,21 +4229,25 @@ impl CoreManager {
         self.proc.lock().await.is_some()
     }
 
+    #[cfg(feature = "switch-history")]
     pub(crate) fn enable_switch_history(&self) {
         self.switch_history
             .get_or_init(|| Arc::new(SwitchRecorder::spawn(crate::switch_history::path())));
     }
 
+    #[cfg(feature = "switch-history")]
     pub(crate) fn switch_history_stats(&self) -> Option<crate::switch_history::RecorderStats> {
         self.switch_history.get().map(|r| r.stats())
     }
 
+    #[cfg(feature = "switch-history")]
     fn switch_history_core(&self) -> Option<(u32, u64)> {
         let live = self.state.live.try_read().ok()?;
         let identity = live.core_identity.as_ref()?;
         Some((identity.pid, identity.starttime_ticks))
     }
 
+    #[cfg(feature = "switch-history")]
     async fn clash_request_raw_internal(
         &self,
         method: &str,
@@ -4391,6 +4474,158 @@ impl CoreManager {
         Ok((raw_body, observation, switch_groups, started))
     }
 
+    #[cfg(not(feature = "switch-history"))]
+    async fn clash_request_raw_internal(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+    ) -> anyhow::Result<String> {
+        struct ClashConfig {
+            path: String,
+            mtime: u128,
+            epoch: u64,
+            addr: String,
+            secret: String,
+        }
+        static CACHED_CLASH_CRED: std::sync::Mutex<Option<ClashConfig>> =
+            std::sync::Mutex::new(None);
+        let cur_epoch = CLASH_CRED_EPOCH.load(Ordering::Acquire);
+
+        let (mut addr, mut secret, cfg_path) = {
+            let d = self.state.data.read().await;
+            (
+                d.settings.clash_api_addr.clone(),
+                d.settings.clash_api_secret.clone(),
+                d.settings.core_config_path.clone(),
+            )
+        };
+        let default_core_cfg = crate::platform::paths()
+            .core_config_dir
+            .join("config.json")
+            .to_string_lossy()
+            .into_owned();
+        for candidate_cfg in [
+            cfg_path.as_str(),
+            default_core_cfg.as_str(),
+            "/etc/tachyon-core/config.json",
+        ] {
+            if let Ok(meta) = std::fs::metadata(candidate_cfg) {
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                if let Ok(guard) = CACHED_CLASH_CRED.lock()
+                    && let Some(cached) = guard.as_ref()
+                    && cached.epoch == cur_epoch
+                    && cached.path == candidate_cfg
+                    && cached.mtime == mtime
+                    && !cached.addr.is_empty()
+                {
+                    addr = cached.addr.clone();
+                    secret = cached.secret.clone();
+                    break;
+                }
+                if let Ok(raw_cfg) = std::fs::read_to_string(candidate_cfg)
+                    && let Ok(val) = serde_json::from_str::<Value>(&raw_cfg)
+                    && let Some(clash_obj) = val.pointer("/experimental/clash_api")
+                {
+                    let raw_ext = clash_obj
+                        .get("external_controller")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let found_addr = if let Some(port) = raw_ext.strip_prefix("0.0.0.0:") {
+                        format!("127.0.0.1:{port}")
+                    } else if let Some(port) = raw_ext.strip_prefix("[::]:") {
+                        format!("127.0.0.1:{port}")
+                    } else if let Some(port) = raw_ext.strip_prefix(':') {
+                        format!("127.0.0.1:{port}")
+                    } else if !raw_ext.is_empty() {
+                        raw_ext.to_string()
+                    } else {
+                        addr.clone()
+                    };
+                    let found_sec = clash_obj
+                        .get("secret")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    addr = found_addr.clone();
+                    secret = found_sec.clone();
+                    if let Ok(mut guard) = CACHED_CLASH_CRED.lock() {
+                        *guard = Some(ClashConfig {
+                            path: candidate_cfg.to_owned(),
+                            mtime,
+                            epoch: cur_epoch,
+                            addr: found_addr,
+                            secret: found_sec,
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+        let mut stream =
+            tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(&addr)).await??;
+        let _ = stream.set_nodelay(true);
+        let body_bytes = body.unwrap_or("").as_bytes();
+        let auth_hdr = if secret.is_empty() {
+            String::new()
+        } else {
+            format!("Authorization: Bearer {secret}\r\n")
+        };
+        let req = format!(
+            "{method} {path} HTTP/1.0\r\nHost: {addr}\r\n{auth_hdr}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body_bytes.len()
+        );
+        stream.write_all(req.as_bytes()).await?;
+        if !body_bytes.is_empty() {
+            stream.write_all(body_bytes).await?;
+        }
+        let _ = stream.shutdown().await;
+        let mut buf = Vec::with_capacity(8192);
+        let read_fut = async {
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut chunk).await?;
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > 2 * 1024 * 1024 {
+                    break;
+                }
+            }
+            Ok::<(), std::io::Error>(())
+        };
+        let read_timeout = clash_request_read_timeout(method, path, body);
+        tokio::time::timeout(read_timeout, read_fut).await??;
+        let raw = String::from_utf8_lossy(&buf);
+        let (head_part, json_part) = raw.split_once("\r\n\r\n").unwrap_or(("", "{}"));
+        let status_code = head_part
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .unwrap_or(200);
+        if status_code >= 400 {
+            anyhow::bail!(
+                "clash api {method} {path} returned HTTP {status_code}: {}",
+                json_part.trim()
+            );
+        }
+        let trimmed = json_part.trim();
+        let raw_body = if trimmed.is_empty() {
+            "{}".to_string()
+        } else {
+            trimmed.to_string()
+        };
+        Ok(raw_body)
+    }
+
     /// Perform an HTTP/1.1 request against the local `tachyon-core` Clash API and return the raw JSON string.
     pub async fn clash_request_raw(
         &self,
@@ -4398,28 +4633,35 @@ impl CoreManager {
         path: &str,
         body: Option<&str>,
     ) -> anyhow::Result<String> {
-        let (raw_body, observation, switch_groups, started) =
-            self.clash_request_raw_internal(method, path, body).await?;
-        if let (Some((recorder, source, identity)), Some(groups), Some(started)) =
-            (observation, switch_groups, started)
-            && self.switch_history_core() == Some(identity)
+        #[cfg(not(feature = "switch-history"))]
         {
-            let raw_clone = raw_body.clone();
-            let state_clone = Arc::clone(&self.state);
-            tokio::task::spawn_blocking(move || {
-                if let Ok(result) = serde_json::from_str::<Value>(&raw_clone) {
-                    let still_same = state_clone.live.try_read().ok().and_then(|live| {
-                        live.core_identity
-                            .as_ref()
-                            .map(|id| (id.pid, id.starttime_ticks))
-                    }) == Some(identity);
-                    if still_same {
-                        recorder.observe(groups, identity, started, source, &result);
-                    }
-                }
-            });
+            return self.clash_request_raw_internal(method, path, body).await;
         }
-        Ok(raw_body)
+        #[cfg(feature = "switch-history")]
+        {
+            let (raw_body, observation, switch_groups, started) =
+                self.clash_request_raw_internal(method, path, body).await?;
+            if let (Some((recorder, source, identity)), Some(groups), Some(started)) =
+                (observation, switch_groups, started)
+                && self.switch_history_core() == Some(identity)
+            {
+                let raw_clone = raw_body.clone();
+                let state_clone = Arc::clone(&self.state);
+                tokio::task::spawn_blocking(move || {
+                    if let Ok(result) = serde_json::from_str::<Value>(&raw_clone) {
+                        let still_same = state_clone.live.try_read().ok().and_then(|live| {
+                            live.core_identity
+                                .as_ref()
+                                .map(|id| (id.pid, id.starttime_ticks))
+                        }) == Some(identity);
+                        if still_same {
+                            recorder.observe(groups, identity, started, source, &result);
+                        }
+                    }
+                });
+            }
+            Ok(raw_body)
+        }
     }
 
     /// Perform an HTTP/1.1 request against the local `tachyon-core` Clash API.
@@ -4429,16 +4671,24 @@ impl CoreManager {
         path: &str,
         body: Option<&str>,
     ) -> anyhow::Result<Value> {
-        let (raw_body, observation, switch_groups, started) =
-            self.clash_request_raw_internal(method, path, body).await?;
-        let result = serde_json::from_str::<Value>(&raw_body).unwrap_or_else(|_| json!({}));
-        if let (Some((recorder, source, identity)), Some(groups), Some(started)) =
-            (observation, switch_groups, started)
-            && self.switch_history_core() == Some(identity)
+        #[cfg(not(feature = "switch-history"))]
         {
-            recorder.observe(groups, identity, started, source, &result);
+            let raw_body = self.clash_request_raw_internal(method, path, body).await?;
+            return Ok(serde_json::from_str::<Value>(&raw_body).unwrap_or_else(|_| json!({})));
         }
-        Ok(result)
+        #[cfg(feature = "switch-history")]
+        {
+            let (raw_body, observation, switch_groups, started) =
+                self.clash_request_raw_internal(method, path, body).await?;
+            let result = serde_json::from_str::<Value>(&raw_body).unwrap_or_else(|_| json!({}));
+            if let (Some((recorder, source, identity)), Some(groups), Some(started)) =
+                (observation, switch_groups, started)
+                && self.switch_history_core() == Some(identity)
+            {
+                recorder.observe(groups, identity, started, source, &result);
+            }
+            Ok(result)
+        }
     }
 
     pub async fn get_core_health(&self) -> anyhow::Result<Value> {
@@ -7546,16 +7796,21 @@ impl CoreManager {
                 transaction::promote_to_known_good(&self.state.lkg_path, &d).is_ok()
             };
             if promoted_ok {
-                let target_opt = if promoted_rev_id.trim().is_empty() {
-                    None
-                } else {
-                    Some(promoted_rev_id.as_str())
-                };
-                let _ = crate::config_history::mark_revision_status(
-                    target_opt,
-                    "working",
-                    "Проверен и подтверждён (LKG)",
-                );
+                #[cfg(feature = "config-history")]
+                {
+                    let target_opt = if promoted_rev_id.trim().is_empty() {
+                        None
+                    } else {
+                        Some(promoted_rev_id.as_str())
+                    };
+                    let _ = crate::config_history::mark_revision_status(
+                        target_opt,
+                        "working",
+                        "Проверен и подтверждён (LKG)",
+                    );
+                }
+                #[cfg(not(feature = "config-history"))]
+                let _ = &promoted_rev_id;
                 let mut live = self.state.live.write().await;
                 live.last_auto_rollback_reason.clear();
                 live.last_auto_rollback_ts = 0;
@@ -9446,6 +9701,7 @@ mod core_mgr_tests {
         assert!(nodes_materially_equal(&parsed, &parsed_reordered));
     }
 
+    #[cfg(feature = "config-history")]
     #[tokio::test]
     async fn test_auto_rollback_marks_failed_revision_and_restores_working_config() {
         #[inline(never)]

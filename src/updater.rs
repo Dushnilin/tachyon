@@ -323,11 +323,12 @@ pub fn extract_release_commit_sha(rel: &Value) -> String {
     url_match.unwrap_or_default()
 }
 
-pub fn compute_release_build_fingerprint(
+pub fn compute_release_build_fingerprint_for_edition(
     rel: &Value,
     arch_keywords: &[&str],
     prefer_ext: &str,
     remote_sha: &str,
+    edition: &str,
 ) -> String {
     if is_valid_commit_sha(remote_sha) {
         return format!("sha:{}", remote_sha.trim().to_ascii_lowercase());
@@ -348,10 +349,10 @@ pub fn compute_release_build_fingerprint(
         .unwrap_or(&[]);
 
     let selected_asset = if crate::platform::is_entware() {
-        select_entware_tachyon_asset(assets, arch_keywords)
-            .or_else(|| select_entware_core_asset(assets, arch_keywords))
+        select_entware_tachyon_asset_for_edition(assets, arch_keywords, edition)
+            .or_else(|| select_entware_core_asset_for_edition(assets, arch_keywords, edition))
     } else {
-        select_openwrt_package_asset(assets, arch_keywords, prefer_ext)
+        select_openwrt_package_asset_for_edition(assets, arch_keywords, prefer_ext, edition)
     };
     if let Some((asset_name, _)) = selected_asset
         && let Some(asset) = assets
@@ -394,6 +395,16 @@ pub fn compute_release_build_fingerprint(
         return format!("build:{published}");
     }
     String::new()
+}
+
+#[allow(dead_code)]
+pub fn compute_release_build_fingerprint(
+    rel: &Value,
+    arch_keywords: &[&str],
+    prefer_ext: &str,
+    remote_sha: &str,
+) -> String {
+    compute_release_build_fingerprint_for_edition(rel, arch_keywords, prefer_ext, remote_sha, "full")
 }
 
 pub fn same_release_build_differs(
@@ -530,24 +541,58 @@ async fn fetch_github_tag_commit_sha(
     String::new()
 }
 
-async fn resolve_remote_build_identity(
+async fn resolve_remote_build_identity_for_edition(
     core: &Arc<CoreManager>,
     repo: &str,
     tag: &str,
     rel: &Value,
     proxy: Option<&str>,
+    edition: &str,
 ) -> (String, String) {
     let mut remote_sha = extract_release_commit_sha(rel);
     if remote_sha.is_empty() && !tag.trim().is_empty() {
         remote_sha = fetch_github_tag_commit_sha(core, repo, tag, proxy).await;
     }
-    let remote_fp = compute_release_build_fingerprint(
+    let remote_fp = compute_release_build_fingerprint_for_edition(
         rel,
         &detect_arch_keywords(),
         preferred_openwrt_pkg_ext(),
         &remote_sha,
+        edition,
     );
     (remote_sha, remote_fp)
+}
+
+async fn resolve_target_edition_for_component(core: &Arc<CoreManager>, canon: &str) -> String {
+    let d = core.state.data.read().await;
+    match canon {
+        "tachyon" => {
+            let pref = d.settings.preferred_edition.trim();
+            if pref.is_empty() {
+                store::TACHYON_EDITION.to_string()
+            } else {
+                normalize_edition(pref).to_string()
+            }
+        }
+        "sing_box" => {
+            let pref = d.settings.preferred_core_edition.trim();
+            if !pref.is_empty() {
+                normalize_edition(pref).to_string()
+            } else {
+                drop(d);
+                core.detect_core_edition().await
+            }
+        }
+        _ => "full".to_string(),
+    }
+}
+
+async fn resolve_installed_edition_for_component(core: &Arc<CoreManager>, canon: &str) -> String {
+    match canon {
+        "tachyon" => store::TACHYON_EDITION.to_string(),
+        "sing_box" => core.detect_core_edition().await,
+        _ => "full".to_string(),
+    }
 }
 
 /// Parse Entware `/opt/bin/opkg print-architecture` output and pick the highest-priority
@@ -738,6 +783,19 @@ where
     None
 }
 
+pub fn normalize_edition(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case("light") {
+        "light"
+    } else {
+        "full"
+    }
+}
+
+pub fn is_light_asset(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.contains("_light.") || lower.ends_with("_light")
+}
+
 pub fn preferred_openwrt_pkg_ext() -> &'static str {
     if Path::new("/lib/apk/db").is_dir() {
         ".apk"
@@ -746,62 +804,116 @@ pub fn preferred_openwrt_pkg_ext() -> &'static str {
     }
 }
 
-/// Select an Entware bundle archive (`tachyon-entware-<arch>-v<ver>.tar.gz`) matching `arch_keywords`.
-pub fn select_entware_tachyon_asset(
+/// Select an Entware bundle archive matching `arch_keywords` and requested `edition` (`full` | `light`).
+pub fn select_entware_tachyon_asset_for_edition(
     assets: &[Value],
     arch_keywords: &[&str],
+    edition: &str,
 ) -> Option<(String, String)> {
+    let want_light = normalize_edition(edition) == "light";
     find_matching_asset(assets, arch_keywords, |lower| {
-        lower.starts_with("tachyon-entware-")
+        is_light_asset(lower) == want_light
+            && lower.starts_with("tachyon-entware-")
             && (lower.ends_with(".tar.gz") || lower.ends_with(".tgz"))
     })
 }
 
-/// Select a `tachyon-core` tarball for Entware, preferring `*-musl.tar.gz` before generic `.tar.gz`.
-pub fn select_entware_core_asset(
+/// Select an Entware bundle archive (`tachyon-entware-<arch>-v<ver>.tar.gz`) matching `arch_keywords`.
+#[allow(dead_code)]
+pub fn select_entware_tachyon_asset(
     assets: &[Value],
     arch_keywords: &[&str],
 ) -> Option<(String, String)> {
+    select_entware_tachyon_asset_for_edition(assets, arch_keywords, "full")
+}
+
+/// Select a `tachyon-core` tarball for Entware for the requested `edition` (`full` | `light`).
+pub fn select_entware_core_asset_for_edition(
+    assets: &[Value],
+    arch_keywords: &[&str],
+    edition: &str,
+) -> Option<(String, String)> {
+    let want_light = normalize_edition(edition) == "light";
     find_matching_asset(assets, arch_keywords, |lower| {
-        lower.ends_with(".tar.gz")
+        is_light_asset(lower) == want_light
+            && lower.ends_with(".tar.gz")
             && lower.contains("musl")
             && !lower.starts_with("tachyon-entware-")
     })
     .or_else(|| {
         find_matching_asset(assets, arch_keywords, |lower| {
-            lower.ends_with(".tar.gz")
+            is_light_asset(lower) == want_light
+                && lower.ends_with(".tar.gz")
                 && !lower.ends_with(".ipk")
                 && !lower.ends_with(".apk")
                 && !lower.starts_with("tachyon-entware-")
         })
     })
-    .or_else(|| select_release_asset(assets, arch_keywords))
+    .or_else(|| select_release_asset_for_edition(assets, arch_keywords, edition))
 }
 
+/// Select a `tachyon-core` tarball for Entware, preferring `*-musl.tar.gz` before generic `.tar.gz`.
+#[allow(dead_code)]
+pub fn select_entware_core_asset(
+    assets: &[Value],
+    arch_keywords: &[&str],
+) -> Option<(String, String)> {
+    select_entware_core_asset_for_edition(assets, arch_keywords, "full")
+}
+
+pub fn select_openwrt_package_asset_for_edition(
+    assets: &[Value],
+    arch_keywords: &[&str],
+    prefer_ext: &str,
+    edition: &str,
+) -> Option<(String, String)> {
+    let want_light = normalize_edition(edition) == "light";
+    let fallback_ext = if prefer_ext == ".apk" { ".ipk" } else { ".apk" };
+    find_matching_asset(assets, arch_keywords, |lower| {
+        is_light_asset(lower) == want_light && lower.ends_with(prefer_ext)
+    })
+    .or_else(|| {
+        find_matching_asset(assets, arch_keywords, |lower| {
+            is_light_asset(lower) == want_light && lower.ends_with(fallback_ext)
+        })
+    })
+    .or_else(|| select_release_asset_for_edition(assets, arch_keywords, edition))
+}
+
+#[allow(dead_code)]
 pub fn select_openwrt_package_asset(
     assets: &[Value],
     arch_keywords: &[&str],
     prefer_ext: &str,
 ) -> Option<(String, String)> {
-    let fallback_ext = if prefer_ext == ".apk" { ".ipk" } else { ".apk" };
-    find_matching_asset(assets, arch_keywords, |lower| lower.ends_with(prefer_ext))
-        .or_else(|| {
-            find_matching_asset(assets, arch_keywords, |lower| lower.ends_with(fallback_ext))
-        })
-        .or_else(|| select_release_asset(assets, arch_keywords))
+    select_openwrt_package_asset_for_edition(assets, arch_keywords, prefer_ext, "full")
 }
 
-pub fn select_release_asset(assets: &[Value], arch_keywords: &[&str]) -> Option<(String, String)> {
+pub fn select_release_asset_for_edition(
+    assets: &[Value],
+    arch_keywords: &[&str],
+    edition: &str,
+) -> Option<(String, String)> {
+    let want_light = normalize_edition(edition) == "light";
     find_matching_asset(assets, arch_keywords, |lower| {
-        lower.ends_with(".tar.gz") && !lower.ends_with(".ipk") && !lower.ends_with(".apk")
+        is_light_asset(lower) == want_light
+            && lower.ends_with(".tar.gz")
+            && !lower.ends_with(".ipk")
+            && !lower.ends_with(".apk")
     })
     .or_else(|| {
         find_matching_asset(assets, arch_keywords, |lower| {
-            !lower.ends_with(".ipk")
+            is_light_asset(lower) == want_light
+                && !lower.ends_with(".ipk")
                 && !lower.ends_with(".apk")
                 && (lower.ends_with(".tgz") || lower.ends_with(".zip") || !lower.contains('.'))
         })
     })
+}
+
+#[allow(dead_code)]
+pub fn select_release_asset(assets: &[Value], arch_keywords: &[&str]) -> Option<(String, String)> {
+    select_release_asset_for_edition(assets, arch_keywords, "full")
 }
 
 pub fn find_sha256sums_url(assets: &[Value]) -> Option<String> {
@@ -2444,6 +2556,8 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
     invalidate_releases_cache_for_component(canon);
     let disp = component_display_name(canon);
     let current = current_component_version(core, canon).await;
+    let target_edition = resolve_target_edition_for_component(core, canon).await;
+    let installed_edition = resolve_installed_edition_for_component(core, canon).await;
     let repo = component_repo(canon);
     let proxy = resolve_component_proxy(core).await;
     let now = store::unix_now_secs();
@@ -2474,11 +2588,19 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
                 .unwrap_or("")
                 .to_string();
             let (local_sha, local_fp) = resolve_local_build_identity(core, canon, &current);
-            let (remote_sha, remote_fp) =
-                resolve_remote_build_identity(core, &repo, tag, &rel, proxy.as_deref()).await;
+            let (remote_sha, remote_fp) = resolve_remote_build_identity_for_edition(
+                core,
+                &repo,
+                tag,
+                &rel,
+                proxy.as_deref(),
+                &target_edition,
+            )
+            .await;
             let mut status = classify_version_status(&current, &latest);
             if status == "latest"
-                && same_release_build_differs(&local_sha, &remote_sha, &local_fp, &remote_fp)
+                && (target_edition != installed_edition
+                    || same_release_build_differs(&local_sha, &remote_sha, &local_fp, &remote_fp))
             {
                 status = "outdated_same_release";
             }
@@ -2495,6 +2617,8 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
                 "job_id": job_id.unwrap_or(""),
                 "component": public_component_name(canon),
                 "action": "check_update",
+                "edition": installed_edition,
+                "target_edition": target_edition,
                 "message": msg,
                 "current_version": current,
                 "latest_version": latest,
@@ -2944,6 +3068,7 @@ struct StagedRelease {
     archive_path: PathBuf,
     extracted_bin: PathBuf,
     target_ver: String,
+    target_edition: String,
     release_url: String,
     release_notes: String,
     backup_enabled: bool,
@@ -3065,6 +3190,8 @@ async fn stage_release_binary(
     } = *spec;
     let now = store::unix_now_secs();
     let current = current_component_version(core, canon).await;
+    let target_edition = resolve_target_edition_for_component(core, canon).await;
+    let installed_edition = resolve_installed_edition_for_component(core, canon).await;
     let proxy = resolve_component_proxy(core).await;
     let (backup_enabled, mirror) = {
         let d = core.state.data.read().await;
@@ -3078,7 +3205,7 @@ async fn stage_release_binary(
         job_id,
         Some("checking"),
         &format!(
-            "[INFO] Получение метаданных релиза {disp} ({})...",
+            "[INFO] Получение метаданных релиза {disp} ({}, edition={target_edition})...",
             tag_opt.unwrap_or("latest")
         ),
     );
@@ -3113,10 +3240,19 @@ async fn stage_release_binary(
         .to_string();
 
     let (local_sha, local_fp) = resolve_local_build_identity(core, canon, &current);
-    let (remote_sha, remote_fp) =
-        resolve_remote_build_identity(core, repo, &tag, &rel, proxy.as_deref()).await;
-    let same_release_update = compare_versions(&current, &target_ver) == std::cmp::Ordering::Equal
-        && same_release_build_differs(&local_sha, &remote_sha, &local_fp, &remote_fp);
+    let (remote_sha, remote_fp) = resolve_remote_build_identity_for_edition(
+        core,
+        repo,
+        &tag,
+        &rel,
+        proxy.as_deref(),
+        &target_edition,
+    )
+    .await;
+    let edition_differs = target_edition != installed_edition;
+    let same_release_update = edition_differs
+        || (compare_versions(&current, &target_ver) == std::cmp::Ordering::Equal
+            && same_release_build_differs(&local_sha, &remote_sha, &local_fp, &remote_fp));
 
     match evaluate_install_precheck(action, &current, &target_ver, same_release_update) {
         decision @ (InstallPrecheckDecision::AlreadyLatest
@@ -3137,6 +3273,8 @@ async fn stage_release_binary(
                 "job_id": job_id,
                 "component": public_component_name(canon),
                 "action": action,
+                "edition": installed_edition,
+                "target_edition": target_edition,
                 "message": msg,
                 "current_version": current,
                 "latest_version": target_ver,
@@ -3155,7 +3293,15 @@ async fn stage_release_binary(
         InstallPrecheckDecision::Proceed => {}
     }
 
-    if same_release_update {
+    if edition_differs {
+        append_job_log(
+            job_id,
+            Some("checking"),
+            &format!(
+                "[INFO] Переключение редакции {disp}: {installed_edition} -> {target_edition} ({target_ver})..."
+            ),
+        );
+    } else if same_release_update {
         append_job_log(
             job_id,
             Some("checking"),
@@ -3181,12 +3327,21 @@ async fn stage_release_binary(
     let arch_kws = detect_arch_keywords();
     let selected = if crate::platform::is_entware() {
         match canon {
-            "tachyon" => select_entware_tachyon_asset(assets, &arch_kws),
-            "sing_box" => select_entware_core_asset(assets, &arch_kws),
-            _ => select_release_asset(assets, &arch_kws),
+            "tachyon" => {
+                select_entware_tachyon_asset_for_edition(assets, &arch_kws, &target_edition)
+            }
+            "sing_box" => {
+                select_entware_core_asset_for_edition(assets, &arch_kws, &target_edition)
+            }
+            _ => select_release_asset_for_edition(assets, &arch_kws, &target_edition),
         }
     } else {
-        select_openwrt_package_asset(assets, &arch_kws, preferred_openwrt_pkg_ext())
+        select_openwrt_package_asset_for_edition(
+            assets,
+            &arch_kws,
+            preferred_openwrt_pkg_ext(),
+            &target_edition,
+        )
     };
     let Some((asset_name, asset_url)) = selected else {
         return Err(component_error_payload(
@@ -3397,6 +3552,7 @@ async fn stage_release_binary(
         archive_path,
         extracted_bin,
         target_ver,
+        target_edition,
         release_url,
         release_notes,
         backup_enabled,
@@ -3529,6 +3685,17 @@ async fn install_core_binary_release(
     let core_ver_path = store::runtime_state_dir().join("tachyon-core-version");
     let _ = crypto_gen::write_file_if_changed(&core_ver_path, format!("{target_ver}\n").as_bytes());
     let _ = std::fs::remove_file(p_layout.data_dir.join("tachyon-core-version"));
+    let core_ed_path = store::runtime_state_dir().join("tachyon-core-edition");
+    let _ = crypto_gen::write_file_if_changed(
+        &core_ed_path,
+        format!("{}\n", staged.target_edition).as_bytes(),
+    );
+    if Path::new("/etc/tachyon").is_dir() {
+        let _ = crypto_gen::write_file_if_changed(
+            "/etc/tachyon/tachyon-core-edition",
+            format!("{}\n", staged.target_edition).as_bytes(),
+        );
+    }
 
     append_job_log(
         job_id,
@@ -3568,6 +3735,7 @@ async fn install_core_binary_release(
         &staged.remote_fingerprint,
     );
     let final_ver = core.refresh_core_version().await;
+    let detected_ed = core.detect_core_edition().await;
     let display_ver = if final_ver.is_empty() {
         target_ver.clone()
     } else {
@@ -3581,6 +3749,7 @@ async fn install_core_binary_release(
         &staged.remote_sha,
     );
     append_job_log(job_id, Some("completed"), &format!("[OK] {msg}"));
+    #[cfg(feature = "tg-bot")]
     {
         let d_guard = core.state.data.read().await;
         crate::tg_bot::notify_if_enabled(&d_guard, "auto_update", &format!("[Tachyon] {msg}"));
@@ -3594,6 +3763,7 @@ async fn install_core_binary_release(
         "job_id": job_id,
         "component": public_component_name(canon),
         "action": action,
+        "edition": detected_ed,
         "message": msg,
         "current_version": display_ver,
         "latest_version": target_ver,
@@ -3841,6 +4011,7 @@ async fn install_tachyon_release(
         &staged.remote_sha,
     );
     append_job_log(job_id, Some("completed"), &format!("[OK] {msg}"));
+    #[cfg(feature = "tg-bot")]
     {
         let d_guard = core.state.data.read().await;
         crate::tg_bot::notify_if_enabled(&d_guard, "auto_update", &format!("[Tachyon] {msg}"));
@@ -3866,6 +4037,7 @@ async fn install_tachyon_release(
         "job_id": job_id,
         "component": public_component_name(canon),
         "action": action,
+        "edition": staged.target_edition,
         "phase": "completed",
         "message": msg,
         "current_version": target_ver,
@@ -4031,6 +4203,233 @@ pub async fn start_component_action(
         run_component_job(core_c, jid_c, canon_c, act_c, arg_c).await;
     });
     initial
+}
+
+pub async fn check_edition_switch_preflight(
+    state: &Arc<store::AppState>,
+    core: &Arc<CoreManager>,
+    target_edition: &str,
+    with_core: bool,
+) -> Value {
+    let target = normalize_edition(target_edition);
+    let current = store::TACHYON_EDITION;
+    let core_edition = core.detect_core_edition().await;
+    let d = state.data.read().await;
+    let servers = d.servers.len();
+    let enabled_servers = d.servers.iter().filter(|s| s.enabled).count();
+    let profiles = d.profiles.len();
+    let schedules = d.schedules.len();
+    let guest_enabled = d.guest_mode.enabled;
+    let telegram_enabled = d.telegram.enabled;
+    let hosts_lists = d.settings.hosts_list_urls.len();
+    let smart_detect = d.settings.smart_detect;
+    drop(d);
+
+    let total_preserved = servers
+        + profiles
+        + schedules
+        + usize::from(guest_enabled)
+        + usize::from(telegram_enabled)
+        + hosts_lists
+        + usize::from(smart_detect);
+
+    let mut warnings: Vec<String> = Vec::new();
+    if target == "light" {
+        if enabled_servers > 0 {
+            warnings.push(format!(
+                "Входящие серверы ({enabled_servers}) в редакции Light не запускаются; настройки сохранятся для возврата на Full."
+            ));
+        }
+        if profiles > 0 || schedules > 0 || guest_enabled {
+            warnings.push(
+                "Профили устройств, расписания и гостевой доступ отключаются в Light (настройки сохраняются)."
+                    .to_string(),
+            );
+        }
+        if telegram_enabled || hosts_lists > 0 || smart_detect {
+            warnings.push(
+                "Telegram-бот, компилятор hosts-списков и автоопределение доменов недоступны в Light (конфигурация сохраняется без потерь)."
+                    .to_string(),
+            );
+        }
+    } else if target == "full" && !with_core && core_edition == "light" && enabled_servers > 0 {
+        warnings.push(format!(
+            "Установлено ядро tachyon-core Light, а в конфигурации есть входящие серверы ({enabled_servers}). Рекомендуется переключить ядро на Full вместе с панелью."
+        ));
+    }
+
+    json!({
+        "success": true,
+        "can_switch": true,
+        "reversible": true,
+        "config_preserved": true,
+        "current_edition": current,
+        "current_core_edition": core_edition,
+        "target_edition": target,
+        "with_core": with_core,
+        "warnings": warnings,
+        "preserved_full_config": {
+            "has_preserved": total_preserved > 0,
+            "servers": servers,
+            "enabled_servers": enabled_servers,
+            "profiles": profiles,
+            "schedules": schedules,
+            "guest_mode_enabled": guest_enabled,
+            "telegram_enabled": telegram_enabled,
+            "hosts_lists": hosts_lists,
+            "smart_detect": smart_detect,
+        }
+    })
+}
+
+async fn apply_edition_preferences(
+    state: &Arc<store::AppState>,
+    target: &str,
+    with_core: bool,
+) -> Result<(), String> {
+    {
+        let mut d = state.data.write().await;
+        d.settings.preferred_edition = target.to_string();
+        if with_core {
+            d.settings.preferred_core_edition = target.to_string();
+        }
+    }
+    state
+        .save()
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("Не удалось сохранить preferred_edition в конфигурации: {e:#}"))
+}
+
+pub async fn switch_edition(
+    core: &Arc<CoreManager>,
+    target_edition: &str,
+    with_core: bool,
+) -> Result<Value, String> {
+    let trimmed = target_edition.trim().to_ascii_lowercase();
+    if trimmed != "full" && trimmed != "light" {
+        return Err("Укажите редакцию 'full' или 'light'".to_string());
+    }
+    let target = normalize_edition(&trimmed);
+    apply_edition_preferences(&core.state, target, with_core).await?;
+
+    let now = store::unix_now_secs();
+    let job_id = format!("comp-edition-{target}-{now}");
+    let current_ver = store::TACHYON_VERSION.to_string();
+    let initial = json!({
+        "success": true,
+        "running": true,
+        "completed": false,
+        "kind": "component",
+        "job_id": job_id,
+        "component": "tachyon",
+        "action": "switch_edition",
+        "target_edition": target,
+        "with_core": with_core,
+        "message": format!("Переключение редакции на {target}..."),
+        "current_version": current_ver,
+        "latest_version": "",
+        "changed": false,
+        "status": "",
+        "pid": std::process::id().to_string(),
+        "started_at": now,
+        "phase": "starting",
+        "phase_started_at": now,
+        "heartbeat_at": now,
+        "updated_at": now,
+        "exit_code": Value::Null,
+    });
+    write_job_status(&job_id, &initial);
+    append_job_log(
+        &job_id,
+        Some("starting"),
+        &format!("[INFO] Переключение редакции: {} -> {target} (with_core={with_core})", store::TACHYON_EDITION),
+    );
+
+    let core_c = core.clone();
+    let jid_c = job_id.clone();
+    let target_s = target.to_string();
+    tokio::spawn(async move {
+        if with_core {
+            append_job_log(
+                &jid_c,
+                Some("downloading"),
+                &format!("[INFO] Переключение tachyon-core на редакцию {target_s}..."),
+            );
+            let core_res = install_core_binary_release(&core_c, &jid_c, "reinstall", None).await;
+            if !core_res
+                .get("success")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                write_job_status(&jid_c, &core_res);
+                return;
+            }
+        }
+        let mut tachyon_res =
+            install_tachyon_release(&core_c, &jid_c, "reinstall", None).await;
+        if let Some(obj) = tachyon_res.as_object_mut() {
+            obj.insert("target_edition".to_string(), json!(target_s));
+            obj.insert("with_core".to_string(), json!(with_core));
+        }
+        write_job_status(&jid_c, &tachyon_res);
+    });
+
+    Ok(initial)
+}
+
+pub async fn switch_edition_cli(
+    state: &Arc<store::AppState>,
+    core: &Arc<CoreManager>,
+    target_edition: &str,
+    with_core: bool,
+) -> Result<Value, String> {
+    let trimmed = target_edition.trim().to_ascii_lowercase();
+    if trimmed != "full" && trimmed != "light" {
+        return Err("Expected edition 'full' or 'light'".to_string());
+    }
+    let target = normalize_edition(&trimmed);
+    apply_edition_preferences(state, target, with_core).await?;
+
+    let now = store::unix_now_secs();
+    let job_id = format!("cli-edition-{target}-{now}");
+    let mut core_result = Value::Null;
+    if with_core {
+        let res = install_core_binary_release(core, &job_id, "reinstall", None).await;
+        if !res.get("success").and_then(Value::as_bool).unwrap_or(false) {
+            let err = res
+                .get("error")
+                .or_else(|| res.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("Failed to switch tachyon-core edition")
+                .to_string();
+            return Err(err);
+        }
+        core_result = res;
+    }
+
+    let tachyon_res = install_tachyon_release(core, &job_id, "reinstall", None).await;
+    if !tachyon_res
+        .get("success")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        let err = tachyon_res
+            .get("error")
+            .or_else(|| tachyon_res.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("Failed to switch tachyon edition")
+            .to_string();
+        return Err(err);
+    }
+
+    Ok(json!({
+        "ok": true,
+        "target_edition": target,
+        "with_core": with_core,
+        "core": core_result,
+        "tachyon": tachyon_res,
+    }))
 }
 
 pub fn read_list_update_status() -> Value {
@@ -5187,7 +5586,10 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
                 } else {
                     latest.to_string()
                 };
+                #[cfg(feature = "tg-bot")]
                 crate::tg_bot::submit_update_available_notice(&d_snap, comp, cur, &latest_label);
+                #[cfg(not(feature = "tg-bot"))]
+                let _ = (&d_snap, comp, cur, &latest_label);
             }
         }
     }
@@ -6761,5 +7163,112 @@ arch mipsel-3.4_kn 20
         assert_eq!(c_err["exit_code"], 1);
         assert_eq!(c_err["component"], "tachyon-core");
         assert_eq!(c_err["current_version"], "0.7.0-rc.4");
+    }
+
+    #[test]
+    fn test_edition_asset_selection_full_vs_light_and_order_independence() {
+        assert!(is_light_asset("tachyon-aarch64-v2.0.0_light.apk"));
+        assert!(is_light_asset("tachyon-core-aarch64-v0.7.0_light.tar.gz"));
+        assert!(is_light_asset("tachyon-entware-mipsel-v2.0.0_light.tar.gz"));
+        assert!(!is_light_asset("tachyon-aarch64-v2.0.0.apk"));
+        assert!(!is_light_asset("tachyon-light-aarch64-v2.0.0.apk"));
+
+        // Light assets intentionally listed FIRST to verify "full" never accidentally picks _light.
+        let owrt_assets = vec![
+            json!({
+                "name": "tachyon-aarch64-v2.0.0_light.apk",
+                "browser_download_url": "https://example/tachyon-aarch64-v2.0.0_light.apk"
+            }),
+            json!({
+                "name": "tachyon-aarch64-v2.0.0_light.ipk",
+                "browser_download_url": "https://example/tachyon-aarch64-v2.0.0_light.ipk"
+            }),
+            json!({
+                "name": "tachyon-aarch64-v2.0.0.apk",
+                "browser_download_url": "https://example/tachyon-aarch64-v2.0.0.apk"
+            }),
+            json!({
+                "name": "tachyon-aarch64-v2.0.0.ipk",
+                "browser_download_url": "https://example/tachyon-aarch64-v2.0.0.ipk"
+            }),
+        ];
+        assert_eq!(
+            select_openwrt_package_asset_for_edition(&owrt_assets, &["aarch64"], ".apk", "full")
+                .unwrap()
+                .0,
+            "tachyon-aarch64-v2.0.0.apk"
+        );
+        assert_eq!(
+            select_openwrt_package_asset_for_edition(&owrt_assets, &["aarch64"], ".ipk", "light")
+                .unwrap()
+                .0,
+            "tachyon-aarch64-v2.0.0_light.ipk"
+        );
+        assert_eq!(
+            select_openwrt_package_asset(&owrt_assets, &["aarch64"], ".apk")
+                .unwrap()
+                .0,
+            "tachyon-aarch64-v2.0.0.apk"
+        );
+
+        let entware_assets = vec![
+            json!({
+                "name": "tachyon-entware-mipsel-v2.0.0_light.tar.gz",
+                "browser_download_url": "https://example/tachyon-entware-mipsel-v2.0.0_light.tar.gz"
+            }),
+            json!({
+                "name": "tachyon-entware-mipsel-v2.0.0.tar.gz",
+                "browser_download_url": "https://example/tachyon-entware-mipsel-v2.0.0.tar.gz"
+            }),
+        ];
+        assert_eq!(
+            select_entware_tachyon_asset_for_edition(&entware_assets, &["mipsel"], "full")
+                .unwrap()
+                .0,
+            "tachyon-entware-mipsel-v2.0.0.tar.gz"
+        );
+        assert_eq!(
+            select_entware_tachyon_asset_for_edition(&entware_assets, &["mipsel"], "light")
+                .unwrap()
+                .0,
+            "tachyon-entware-mipsel-v2.0.0_light.tar.gz"
+        );
+
+        let core_assets = vec![
+            json!({
+                "name": "tachyon-core-aarch64-musl_light.tar.gz",
+                "browser_download_url": "https://example/tachyon-core-aarch64-musl_light.tar.gz"
+            }),
+            json!({
+                "name": "tachyon-core-aarch64-musl.tar.gz",
+                "browser_download_url": "https://example/tachyon-core-aarch64-musl.tar.gz"
+            }),
+            json!({
+                "name": "tachyon-core-mipsel-v0.7.0_light.tar.gz",
+                "browser_download_url": "https://example/tachyon-core-mipsel-v0.7.0_light.tar.gz"
+            }),
+            json!({
+                "name": "tachyon-core-mipsel-v0.7.0.tar.gz",
+                "browser_download_url": "https://example/tachyon-core-mipsel-v0.7.0.tar.gz"
+            }),
+        ];
+        assert_eq!(
+            select_entware_core_asset_for_edition(&core_assets, &["aarch64"], "full")
+                .unwrap()
+                .0,
+            "tachyon-core-aarch64-musl.tar.gz"
+        );
+        assert_eq!(
+            select_entware_core_asset_for_edition(&core_assets, &["aarch64"], "light")
+                .unwrap()
+                .0,
+            "tachyon-core-aarch64-musl_light.tar.gz"
+        );
+        assert_eq!(
+            select_release_asset_for_edition(&core_assets, &["mipsel"], "light")
+                .unwrap()
+                .0,
+            "tachyon-core-mipsel-v0.7.0_light.tar.gz"
+        );
     }
 }

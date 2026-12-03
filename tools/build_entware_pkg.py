@@ -122,6 +122,7 @@ def build_entware_tarball(
     out_tgz: str,
     mtime: int | None = None,
     luci_base_dir: str | None = None,
+    edition: str = "full",
 ) -> dict:
     ver_clean = version.lstrip("vV")
     if mtime is None:
@@ -168,6 +169,7 @@ def build_entware_tarball(
         "name": "tachyon",
         "version": ver_clean,
         "arch": arch,
+        "edition": edition,
         "format": "entware-tar.gz",
         "files": manifest_files,
     }
@@ -210,6 +212,12 @@ def main() -> None:
     )
     ap.add_argument("--init", default="entware/S99tachyon", help="Path to Entware init script")
     ap.add_argument("--hooks-dir", default="entware", help="Root directory containing ndm/ and merlin/ hooks")
+    ap.add_argument(
+        "--edition",
+        default="full",
+        choices=["full", "light"],
+        help="Package edition (full or light)",
+    )
     ap.add_argument("--out-tgz", required=True, help="Output .tar.gz path")
     args = ap.parse_args()
 
@@ -222,6 +230,7 @@ def main() -> None:
         hooks_dir=args.hooks_dir,
         out_tgz=args.out_tgz,
         luci_base_dir=args.luci_base_dir,
+        edition=args.edition,
     )
     print(f"Built {args.out_tgz} ({os.path.getsize(args.out_tgz)} bytes)")
 

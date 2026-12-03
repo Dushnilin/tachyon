@@ -10,25 +10,50 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+#[cfg(feature = "ai-doctor")]
 use crate::ai_doctor;
 use crate::config_gen;
+#[cfg(feature = "config-history")]
 use crate::config_history;
 use crate::core_mgr::CoreManager;
 use crate::crypto_gen;
 use crate::diagnostics;
+#[cfg(feature = "mcp")]
 use crate::mcp;
 use crate::net_stack;
 use crate::snapshots;
+#[cfg(feature = "parental")]
+use crate::store::{ParentalProfile, ScheduleRule};
+#[cfg(feature = "server-inbounds")]
+use crate::store::InboundServer;
+#[cfg(feature = "tg-bot")]
+use crate::store::TgBotConfig;
 use crate::store::{
-    AppState, BalancerConfig, GuestModeConfig, InboundServer, MAX_SESSIONS, OutboundGroup,
-    OutboundSource, ParentalProfile, RouterStoreData, RoutingSection, ScheduleRule, TgBotConfig,
-    TrafficCondition, unix_now_secs,
+    AppState, BalancerConfig, GuestModeConfig, MAX_SESSIONS, OutboundGroup, OutboundSource,
+    RouterStoreData, RoutingSection, TrafficCondition, unix_now_secs,
 };
 use crate::sys_info;
+#[cfg(feature = "tg-bot")]
 use crate::tg_bot;
 use crate::transaction;
 use crate::ubus_bridge;
 use crate::watchdog;
+
+#[allow(dead_code)]
+async fn send_requires_full(stream: &mut TcpStream) -> anyhow::Result<()> {
+    send_json(
+        stream,
+        501,
+        &json!({
+            "ok": false,
+            "success": false,
+            "error": "Feature requires tachyon full edition",
+            "requires_full": true,
+            "edition": crate::store::TACHYON_EDITION,
+        }),
+    )
+    .await
+}
 
 const MAX_REQ_BYTES: usize = 2 * 1024 * 1024;
 const SESSION_TTL_SECS: i64 = 86400;
@@ -570,31 +595,40 @@ async fn handle_conn(
     if method == "GET"
         && let Some(sub_tok) = extract_router_sub_token(&path, &query)
     {
-        let d = state.data.read().await;
-        if !d.settings.server_subscription_enabled {
-            return send_json(
-                &mut stream,
-                404,
-                &json!({"error": "subscriptions disabled"}),
-            )
-            .await;
+        #[cfg(not(feature = "server-inbounds"))]
+        {
+            let _ = sub_tok;
+            return send_requires_full(&mut stream).await;
         }
-        if !is_router_sub_authorized(sub_tok, &d.settings.server_subscription_token) {
-            return send_json(
-                &mut stream,
-                401,
-                &json!({"error": "invalid subscription token"}),
-            )
-            .await;
+        #[cfg(feature = "server-inbounds")]
+        {
+            let d = state.data.read().await;
+            if !d.settings.server_subscription_enabled {
+                return send_json(
+                    &mut stream,
+                    404,
+                    &json!({"error": "subscriptions disabled"}),
+                )
+                .await;
+            }
+            if !is_router_sub_authorized(sub_tok, &d.settings.server_subscription_token) {
+                return send_json(
+                    &mut stream,
+                    401,
+                    &json!({"error": "invalid subscription token"}),
+                )
+                .await;
+            }
+            let app_param = query.split('&').find_map(|kv| {
+                kv.strip_prefix("app=")
+                    .or_else(|| kv.strip_prefix("format="))
+            });
+            let fmt = app_param.unwrap_or(&d.settings.server_subscription_format);
+            let eff_host = resolve_effective_sub_host(&d, host_hdr.as_deref());
+            let payload =
+                config_gen::build_router_subscription_payload(&d, eff_host.as_deref(), fmt);
+            return send_plain(&mut stream, &payload).await;
         }
-        let app_param = query.split('&').find_map(|kv| {
-            kv.strip_prefix("app=")
-                .or_else(|| kv.strip_prefix("format="))
-        });
-        let fmt = app_param.unwrap_or(&d.settings.server_subscription_format);
-        let eff_host = resolve_effective_sub_host(&d, host_hdr.as_deref());
-        let payload = config_gen::build_router_subscription_payload(&d, eff_host.as_deref(), fmt);
-        return send_plain(&mut stream, &payload).await;
     }
 
     // Public discovery, auth status, login, and logout endpoints
@@ -614,6 +648,7 @@ async fn handle_conn(
             &json!({
                 "service": "tachyon-router",
                 "version": crate::store::TACHYON_VERSION,
+                "edition": crate::store::TACHYON_EDITION,
                 "router_name": router_name,
                 "fakeip_enabled": d.settings.fakeip_enabled,
                 "fakeip_inet4_range": d.settings.fakeip_inet4_range,
@@ -653,11 +688,19 @@ async fn handle_conn(
 
     // Model Context Protocol endpoint
     if method == "POST" && (path == "/mcp" || path == "/api/agent/v1/mcp") {
-        let Ok(req_val) = serde_json::from_slice::<Value>(body) else {
-            return send_json(&mut stream, 400, &json!({"error": "invalid json"})).await;
-        };
-        let resp = mcp::handle_mcp_rpc(state, core, &req_val).await;
-        return send_json(&mut stream, 200, &resp).await;
+        #[cfg(not(feature = "mcp"))]
+        {
+            let _ = (body, core);
+            return send_requires_full(&mut stream).await;
+        }
+        #[cfg(feature = "mcp")]
+        {
+            let Ok(req_val) = serde_json::from_slice::<Value>(body) else {
+                return send_json(&mut stream, 400, &json!({"error": "invalid json"})).await;
+            };
+            let resp = mcp::handle_mcp_rpc(state, core, &req_val).await;
+            return send_json(&mut stream, 200, &resp).await;
+        }
     }
 
     // LuCI / ubus JSON-RPC 2.0 endpoint (single or batch)
@@ -1433,224 +1476,327 @@ async fn dispatch_api(
             }
         }
         ("POST", "/api/servers/save") => {
-            let Ok(srv) = serde_json::from_slice::<InboundServer>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid inbound server"})).await;
-            };
-            let mut candidate = state.data.read().await.clone();
-            if let Some(existing) = candidate.servers.iter_mut().find(|s| s.id == srv.id) {
-                *existing = srv;
-            } else {
-                candidate.servers.push(srv);
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
             }
-            match commit_and_sync(state, candidate).await {
-                Ok(plan) => {
-                    let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+            #[cfg(feature = "server-inbounds")]
+            {
+                let Ok(srv) = serde_json::from_slice::<InboundServer>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid inbound server"})).await;
+                };
+                let mut candidate = state.data.read().await.clone();
+                if let Some(existing) = candidate.servers.iter_mut().find(|s| s.id == srv.id) {
+                    *existing = srv;
+                } else {
+                    candidate.servers.push(srv);
                 }
-                Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
                 }
             }
         }
         ("POST", "/api/servers/delete") => {
-            let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
-            };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let mut candidate = state.data.read().await.clone();
-            candidate.servers.retain(|s| s.id != id);
-            match commit_and_sync(state, candidate).await {
-                Ok(plan) => {
-                    let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
-                }
-                Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+                let mut candidate = state.data.read().await.clone();
+                candidate.servers.retain(|s| s.id != id);
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
                 }
             }
         }
         ("GET", "/api/servers/share") => {
-            let srv_id = query
-                .split('&')
-                .find_map(|p| p.strip_prefix("id="))
-                .unwrap_or("");
-            let d = state.data.read().await;
-            let Some(srv) = d.servers.iter().find(|s| s.id == srv_id) else {
-                return send_json(stream, 404, &json!({"error": "server not found"})).await;
-            };
-            let eff_host = resolve_effective_sub_host(&d, host_hdr);
-            let uri = config_gen::build_server_share_uri(srv, eff_host.as_deref());
-            let wg_conf = if srv.protocol == "awg" || srv.protocol == "wireguard" {
-                config_gen::build_server_wg_conf(srv, eff_host.as_deref())
-            } else {
-                String::new()
-            };
-            send_json(
-                stream,
-                200,
-                &json!({
-                    "ok": true,
-                    "id": srv.id,
-                    "label": srv.label,
-                    "protocol": srv.protocol,
-                    "uri": uri,
-                    "wg_conf": wg_conf,
-                    "sub_url": format!("/sub/{}", d.settings.server_subscription_token),
-                }),
-            )
-            .await
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (query, state, host_hdr);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let srv_id = query
+                    .split('&')
+                    .find_map(|p| p.strip_prefix("id="))
+                    .unwrap_or("");
+                let d = state.data.read().await;
+                let Some(srv) = d.servers.iter().find(|s| s.id == srv_id) else {
+                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                };
+                let eff_host = resolve_effective_sub_host(&d, host_hdr);
+                let uri = config_gen::build_server_share_uri(srv, eff_host.as_deref());
+                let wg_conf = if srv.protocol == "awg" || srv.protocol == "wireguard" {
+                    config_gen::build_server_wg_conf(srv, eff_host.as_deref())
+                } else {
+                    String::new()
+                };
+                send_json(
+                    stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "id": srv.id,
+                        "label": srv.label,
+                        "protocol": srv.protocol,
+                        "uri": uri,
+                        "wg_conf": wg_conf,
+                        "sub_url": format!("/sub/{}", d.settings.server_subscription_token),
+                    }),
+                )
+                .await
+            }
         }
         ("POST", "/api/servers/auto-configure") => {
-            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
-            let proto = val
-                .get("protocol")
-                .and_then(Value::as_str)
-                .unwrap_or("vless");
-            let res = crypto_gen::auto_configure_server(proto);
-            send_json(stream, 200, &res).await
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let proto = val
+                    .get("protocol")
+                    .and_then(Value::as_str)
+                    .unwrap_or("vless");
+                let res = crypto_gen::auto_configure_server(proto);
+                send_json(stream, 200, &res).await
+            }
         }
         ("POST", "/api/profiles/save") => {
-            let Ok(prof) = serde_json::from_slice::<ParentalProfile>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid profile"})).await;
-            };
-            let mut candidate = state.data.read().await.clone();
-            if let Some(existing) = candidate.profiles.iter_mut().find(|p| p.id == prof.id) {
-                *existing = prof;
-            } else {
-                candidate.profiles.push(prof);
+            #[cfg(not(feature = "parental"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
             }
-            match commit_and_sync(state, candidate).await {
-                Ok(plan) => {
-                    let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+            #[cfg(feature = "parental")]
+            {
+                let Ok(prof) = serde_json::from_slice::<ParentalProfile>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid profile"})).await;
+                };
+                let mut candidate = state.data.read().await.clone();
+                if let Some(existing) = candidate.profiles.iter_mut().find(|p| p.id == prof.id) {
+                    *existing = prof;
+                } else {
+                    candidate.profiles.push(prof);
                 }
-                Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
                 }
             }
         }
         ("POST", "/api/profiles/delete") => {
-            let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
-            };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let mut candidate = state.data.read().await.clone();
-            candidate.profiles.retain(|p| p.id != id);
-            match commit_and_sync(state, candidate).await {
-                Ok(plan) => {
-                    let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
-                }
-                Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+            #[cfg(not(feature = "parental"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "parental")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+                let mut candidate = state.data.read().await.clone();
+                candidate.profiles.retain(|p| p.id != id);
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
                 }
             }
         }
         ("POST", "/api/schedules/save") => {
-            let Ok(sched) = serde_json::from_slice::<ScheduleRule>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid schedule"})).await;
-            };
-            let mut candidate = state.data.read().await.clone();
-            if let Some(existing) = candidate.schedules.iter_mut().find(|s| s.id == sched.id) {
-                *existing = sched;
-            } else {
-                candidate.schedules.push(sched);
+            #[cfg(not(feature = "parental"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
             }
-            match commit_and_sync(state, candidate).await {
-                Ok(plan) => {
-                    let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+            #[cfg(feature = "parental")]
+            {
+                let Ok(sched) = serde_json::from_slice::<ScheduleRule>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid schedule"})).await;
+                };
+                let mut candidate = state.data.read().await.clone();
+                if let Some(existing) = candidate.schedules.iter_mut().find(|s| s.id == sched.id) {
+                    *existing = sched;
+                } else {
+                    candidate.schedules.push(sched);
                 }
-                Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
                 }
             }
         }
         ("POST", "/api/schedules/delete") => {
-            let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
-            };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let mut candidate = state.data.read().await.clone();
-            candidate.schedules.retain(|s| s.id != id);
-            match commit_and_sync(state, candidate).await {
-                Ok(plan) => {
-                    let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
-                }
-                Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+            #[cfg(not(feature = "parental"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "parental")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+                let mut candidate = state.data.read().await.clone();
+                candidate.schedules.retain(|s| s.id != id);
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
                 }
             }
         }
         ("POST", "/api/guest-mode/save") => {
-            let mut candidate = state.data.read().await.clone();
-            match apply_guest_mode_save_payload(&candidate.guest_mode, body) {
-                Ok(gm) => candidate.guest_mode = gm,
-                Err(err) => {
-                    return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
-                }
+            #[cfg(not(feature = "parental"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
             }
-            match commit_and_sync(state, candidate).await {
-                Ok(plan) => {
-                    let _ = core.apply_or_reload().await;
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+            #[cfg(feature = "parental")]
+            {
+                let mut candidate = state.data.read().await.clone();
+                match apply_guest_mode_save_payload(&candidate.guest_mode, body) {
+                    Ok(gm) => candidate.guest_mode = gm,
+                    Err(err) => {
+                        return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    }
                 }
-                Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
                 }
             }
         }
         ("GET", "/api/telegram/status") => {
-            let d = state.data.read().await.clone();
-            let running = tg_bot::is_bot_effectively_running(&d);
-            let configured =
-                !d.telegram.bot_token.trim().is_empty() && !d.telegram.admin_ids.is_empty();
-            send_json(
-                stream,
-                200,
-                &json!({
-                    "ok": true,
-                    "enabled": d.telegram.enabled,
-                    "running": running,
-                    "configured": configured,
-                    "router_name": d.telegram.router_name,
-                    "bot_proxy_section": d.telegram.bot_proxy_section,
-                }),
-            )
-            .await
+            #[cfg(not(feature = "tg-bot"))]
+            {
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tg-bot")]
+            {
+                let d = state.data.read().await.clone();
+                let running = tg_bot::is_bot_effectively_running(&d);
+                let configured =
+                    !d.telegram.bot_token.trim().is_empty() && !d.telegram.admin_ids.is_empty();
+                send_json(
+                    stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "enabled": d.telegram.enabled,
+                        "running": running,
+                        "configured": configured,
+                        "router_name": d.telegram.router_name,
+                        "bot_proxy_section": d.telegram.bot_proxy_section,
+                    }),
+                )
+                .await
+            }
         }
         ("POST", "/api/telegram/save") => {
-            let Ok(tg) = serde_json::from_slice::<TgBotConfig>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid telegram config"})).await;
-            };
-            let mut candidate = state.data.read().await.clone();
-            let proxy_changed =
-                candidate.telegram.bot_proxy_section.trim() != tg.bot_proxy_section.trim();
-            candidate.telegram = tg;
-            let saved_tg = candidate.telegram.clone();
-            match commit_and_sync(state, candidate).await {
-                Ok(plan) => {
-                    ubus_bridge::sync_telegram_section_to_json(&saved_tg);
-                    if proxy_changed {
-                        let _ = core.apply_or_reload().await;
+            #[cfg(not(feature = "tg-bot"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tg-bot")]
+            {
+                let Ok(tg) = serde_json::from_slice::<TgBotConfig>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid telegram config"})).await;
+                };
+                let mut candidate = state.data.read().await.clone();
+                let proxy_changed =
+                    candidate.telegram.bot_proxy_section.trim() != tg.bot_proxy_section.trim();
+                candidate.telegram = tg;
+                let saved_tg = candidate.telegram.clone();
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        ubus_bridge::sync_telegram_section_to_json(&saved_tg);
+                        if proxy_changed {
+                            let _ = core.apply_or_reload().await;
+                        }
+                        tg_bot::set_runtime_override(None);
+                        tg_bot::notify_bot_wakeup();
+                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
                     }
-                    tg_bot::set_runtime_override(None);
-                    tg_bot::notify_bot_wakeup();
-                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
-                }
-                Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
                 }
             }
         }
-        ("POST", "/api/telegram/test") => match tg_bot::send_test_notification(state).await {
-            Ok(sent) => send_json(stream, 200, &json!({"ok": true, "sent": sent})).await,
-            Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await,
-        },
+        ("POST", "/api/telegram/test") => {
+            #[cfg(not(feature = "tg-bot"))]
+            {
+                let _ = state;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tg-bot")]
+            match tg_bot::send_test_notification(state).await {
+                Ok(sent) => send_json(stream, 200, &json!({"ok": true, "sent": sent})).await,
+                Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await,
+            }
+        }
         ("POST", "/api/telegram/diagnose") | ("GET", "/api/telegram/diagnose") => {
-            let report = tg_bot::diagnose_bot_connection(state, core).await;
-            send_json(stream, 200, &report).await
+            #[cfg(not(feature = "tg-bot"))]
+            {
+                let _ = (state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tg-bot")]
+            {
+                let report = tg_bot::diagnose_bot_connection(state, core).await;
+                send_json(stream, 200, &report).await
+            }
         }
         ("GET", "/api/diagnostics/fakeip-check") => {
             let res = diagnostics::run_fakeip_probe(state, true).await;
@@ -1667,10 +1813,18 @@ async fn dispatch_api(
             send_json(stream, 200, &json!(report)).await
         }
         ("POST", "/api/diagnostics/ai-doctor") | ("POST", "/api/agent/v1/ai-doctor") => {
-            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
-            let q = val.get("query").and_then(Value::as_str);
-            let res = Box::pin(ai_doctor::run_ai_doctor_v4(state, core, q)).await;
-            send_json(stream, 200, &res).await
+            #[cfg(not(feature = "ai-doctor"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "ai-doctor")]
+            {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let q = val.get("query").and_then(Value::as_str);
+                let res = Box::pin(ai_doctor::run_ai_doctor_v4(state, core, q)).await;
+                send_json(stream, 200, &res).await
+            }
         }
         ("POST", "/api/diagnostics/quick-fix")
         | ("POST", "/api/agent/v1/ai-doctor/fix")
@@ -1883,39 +2037,65 @@ async fn dispatch_api(
             send_json(stream, 200, &res).await
         }
         ("GET", "/api/smart-detect/status") => {
-            let res = crate::smart_detect::get_status(state).await;
-            send_json(stream, 200, &res).await
+            #[cfg(not(feature = "smart-detect"))]
+            {
+                let _ = state;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "smart-detect")]
+            {
+                let res = crate::smart_detect::get_status(state).await;
+                send_json(stream, 200, &res).await
+            }
         }
         ("POST", "/api/smart-detect/probe") => {
-            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
-            let domain = val.get("domain").and_then(Value::as_str).unwrap_or("");
-            let apply = val.get("apply").and_then(Value::as_bool).unwrap_or(false);
-            match Box::pin(crate::smart_detect::probe_single_domain(
-                state, core, domain, apply,
-            ))
-            .await
+            #[cfg(not(feature = "smart-detect"))]
             {
-                Ok(outcome) => {
-                    send_json(stream, 200, &json!({ "ok": true, "result": outcome })).await
-                }
-                Err(e) => {
-                    send_json(stream, 400, &json!({ "ok": false, "error": e.to_string() })).await
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "smart-detect")]
+            {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let domain = val.get("domain").and_then(Value::as_str).unwrap_or("");
+                let apply = val.get("apply").and_then(Value::as_bool).unwrap_or(false);
+                match Box::pin(crate::smart_detect::probe_single_domain(
+                    state, core, domain, apply,
+                ))
+                .await
+                {
+                    Ok(outcome) => {
+                        send_json(stream, 200, &json!({ "ok": true, "result": outcome })).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({ "ok": false, "error": e.to_string() }))
+                            .await
+                    }
                 }
             }
         }
         ("POST", "/api/smart-detect/remove") => {
-            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
-            let section_id = val.get("section_id").and_then(Value::as_str).unwrap_or("");
-            let domain = val.get("domain").and_then(Value::as_str).unwrap_or("");
-            let exclude = val.get("exclude").and_then(Value::as_bool).unwrap_or(false);
-            match Box::pin(crate::smart_detect::remove_detected_domain(
-                state, core, section_id, domain, exclude,
-            ))
-            .await
+            #[cfg(not(feature = "smart-detect"))]
             {
-                Ok(res) => send_json(stream, 200, &res).await,
-                Err(e) => {
-                    send_json(stream, 400, &json!({ "ok": false, "error": e.to_string() })).await
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "smart-detect")]
+            {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let section_id = val.get("section_id").and_then(Value::as_str).unwrap_or("");
+                let domain = val.get("domain").and_then(Value::as_str).unwrap_or("");
+                let exclude = val.get("exclude").and_then(Value::as_bool).unwrap_or(false);
+                match Box::pin(crate::smart_detect::remove_detected_domain(
+                    state, core, section_id, domain, exclude,
+                ))
+                .await
+                {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => {
+                        send_json(stream, 400, &json!({ "ok": false, "error": e.to_string() }))
+                            .await
+                    }
                 }
             }
         }
@@ -2179,13 +2359,14 @@ async fn dispatch_api(
                         );
                         live.active_revision_id.clone()
                     };
-                    let target_opt = if active_id.trim().is_empty() {
+                    let _target_opt = if active_id.trim().is_empty() {
                         None
                     } else {
                         Some(active_id.as_str())
                     };
+                    #[cfg(feature = "config-history")]
                     let _ = config_history::mark_revision_status(
-                        target_opt,
+                        _target_opt,
                         "working",
                         "Подтверждён вручную (LKG)",
                     );
@@ -2444,7 +2625,10 @@ async fn dispatch_api(
             }
         }
         ("GET", "/api/config/history") => {
+            #[cfg(feature = "config-history")]
             let revisions = config_history::list_revisions();
+            #[cfg(not(feature = "config-history"))]
+            let revisions: Vec<Value> = Vec::new();
             let lkg_available = state.lkg_path.exists();
             let watchdog_enabled = { state.data.read().await.settings.enable_watchdog };
             let (
@@ -2468,6 +2652,7 @@ async fn dispatch_api(
                 200,
                 &json!({
                     "ok": true,
+                    "edition": crate::store::TACHYON_EDITION,
                     "revisions": revisions,
                     "lkg_available": lkg_available,
                     "lkg_observing": lkg_observing,
@@ -2612,25 +2797,33 @@ async fn dispatch_api(
             }
         }
         ("POST", "/api/profiles/quota") => {
-            let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
-            };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let action = val.get("action").and_then(Value::as_str).unwrap_or("add30");
-            let mut candidate = state.data.read().await.clone();
-            if let Some(p) = candidate.profiles.iter_mut().find(|x| x.id == id) {
-                match action {
-                    "add30" => p.daily_quota_minutes = p.daily_quota_minutes.saturating_add(30),
-                    "pause" => p.paused_until_unix = unix_now_secs() + 3600,
-                    "resume" => p.paused_until_unix = 0,
-                    "reset" => p.used_minutes_today = 0,
-                    _ => {}
-                }
+            #[cfg(not(feature = "parental"))]
+            {
+                let _ = (body, state);
+                send_requires_full(stream).await
             }
-            match commit_and_sync(state, candidate).await {
-                Ok(plan) => send_json(stream, 200, &json!({"ok": true, "plan": plan})).await,
-                Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+            #[cfg(feature = "parental")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+                let action = val.get("action").and_then(Value::as_str).unwrap_or("add30");
+                let mut candidate = state.data.read().await.clone();
+                if let Some(p) = candidate.profiles.iter_mut().find(|x| x.id == id) {
+                    match action {
+                        "add30" => p.daily_quota_minutes = p.daily_quota_minutes.saturating_add(30),
+                        "pause" => p.paused_until_unix = unix_now_secs() + 3600,
+                        "resume" => p.paused_until_unix = 0,
+                        "reset" => p.used_minutes_today = 0,
+                        _ => {}
+                    }
+                }
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => send_json(stream, 200, &json!({"ok": true, "plan": plan})).await,
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
                 }
             }
         }
@@ -2766,26 +2959,40 @@ async fn dispatch_api(
             send_json(stream, 200, &bundle).await
         }
         ("GET", "/api/dns/block-stats") => {
-            let period = query
-                .split('&')
-                .find_map(|kv| kv.strip_prefix("period="))
-                .unwrap_or("24h");
-            match Box::pin(crate::adguard_hosts::query_dns_block_stats_for_state(
-                state, core, period,
-            ))
-            .await
+            #[cfg(not(feature = "adguard-hosts"))]
             {
-                Ok(stats) => {
-                    let body =
-                        serde_json::to_value(&stats).unwrap_or_else(|_| json!({ "ok": false }));
-                    send_json(stream, 200, &body).await
-                }
-                Err(e) => {
-                    send_json(stream, 400, &json!({ "ok": false, "error": e.to_string() })).await
+                let _ = (query, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "adguard-hosts")]
+            {
+                let period = query
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("period="))
+                    .unwrap_or("24h");
+                match Box::pin(crate::adguard_hosts::query_dns_block_stats_for_state(
+                    state, core, period,
+                ))
+                .await
+                {
+                    Ok(stats) => {
+                        let body =
+                            serde_json::to_value(&stats).unwrap_or_else(|_| json!({ "ok": false }));
+                        send_json(stream, 200, &body).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({ "ok": false, "error": e.to_string() }))
+                            .await
+                    }
                 }
             }
         }
         ("POST", "/api/dns/block-stats/clear") => {
+            #[cfg(not(feature = "adguard-hosts"))]
+            {
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "adguard-hosts")]
             match crate::adguard_hosts::clear_dns_block_stats() {
                 Ok(()) => send_json(stream, 200, &json!({ "ok": true })).await,
                 Err(e) => {
@@ -2794,6 +3001,12 @@ async fn dispatch_api(
             }
         }
         ("POST", "/api/dns/hosts/update") => {
+            #[cfg(not(feature = "adguard-hosts"))]
+            {
+                let _ = (state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "adguard-hosts")]
             match Box::pin(crate::adguard_hosts::update_hosts_lists(state, core, true)).await {
                 Ok(res) => send_json(stream, 200, &res).await,
                 Err(e) => {
@@ -2819,12 +3032,20 @@ async fn dispatch_api(
             send_json(stream, 200, &crypto_gen::redact_json_value(&v)).await
         }
         ("GET", "/api/agent/v1/docs/search") => {
-            let q = query
-                .split('&')
-                .find_map(|p| p.strip_prefix("q="))
-                .unwrap_or("");
-            let hits = diagnostics::search_knowledge_docs(q);
-            send_json(stream, 200, &json!({"results": hits})).await
+            #[cfg(not(feature = "ai-doctor"))]
+            {
+                let _ = query;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "ai-doctor")]
+            {
+                let q = query
+                    .split('&')
+                    .find_map(|p| p.strip_prefix("q="))
+                    .unwrap_or("");
+                let hits = diagnostics::search_knowledge_docs(q);
+                send_json(stream, 200, &json!({"results": hits})).await
+            }
         }
         ("GET", "/api/agent/v1/openapi.json") => {
             send_json(
@@ -4534,14 +4755,28 @@ fn rollback_config_history_boxed<'a>(
         let id = val.get("id").and_then(Value::as_str).unwrap_or("");
         let mode = val.get("mode").and_then(Value::as_str).unwrap_or("before");
         let is_lkg = target.eq_ignore_ascii_case("lkg");
+        #[cfg(feature = "config-history")]
         let dir_buf = hist_dir.clone().unwrap_or_else(config_history::history_dir);
 
+        #[cfg_attr(not(feature = "config-history"), allow(unused_mut))]
         let mut target_was_working = is_lkg;
         let restored: Box<RouterStoreData> = if is_lkg {
             match transaction::load_known_good_boxed(&state.lkg_path) {
                 Ok(mut d) => {
                     let cur_guard = state.data.read().await;
+                    #[cfg(feature = "config-history")]
                     config_history::preserve_live_cached_nodes(&mut d, Some(&cur_guard));
+                    #[cfg(not(feature = "config-history"))]
+                    for src in &mut d.outbound_sources {
+                        if let Some(cur_src) = cur_guard
+                            .outbound_sources
+                            .iter()
+                            .find(|s| s.id == src.id)
+                            && !cur_src.cached_nodes.is_empty()
+                        {
+                            src.cached_nodes = cur_src.cached_nodes.clone();
+                        }
+                    }
                     d
                 }
                 Err(e) => {
@@ -4556,30 +4791,47 @@ fn rollback_config_history_boxed<'a>(
                 }
             }
         } else {
-            if mode.eq_ignore_ascii_case("after") {
-                target_was_working = config_history::list_revisions_in(&dir_buf)
-                    .into_iter()
-                    .find(|r| r.id == id)
-                    .is_some_and(|r| r.status == "working");
+            #[cfg(not(feature = "config-history"))]
+            {
+                let _ = (id, mode, &hist_dir);
+                return (
+                    501,
+                    json!({
+                        "ok": false,
+                        "success": false,
+                        "error": "Feature requires tachyon full edition",
+                        "requires_full": true,
+                        "edition": crate::store::TACHYON_EDITION,
+                    }),
+                );
             }
-            let cur_guard = state.data.read().await;
-            let loaded = match hist_dir.as_deref() {
-                Some(dir) => {
-                    config_history::load_revision_store_in(dir, id, mode, Some(&cur_guard))
+            #[cfg(feature = "config-history")]
+            {
+                if mode.eq_ignore_ascii_case("after") {
+                    target_was_working = config_history::list_revisions_in(&dir_buf)
+                        .into_iter()
+                        .find(|r| r.id == id)
+                        .is_some_and(|r| r.status == "working");
                 }
-                None => config_history::load_revision_store(id, mode, Some(&cur_guard)),
-            };
-            match loaded {
-                Ok(d) => d,
-                Err(e) => {
-                    return (
-                        400,
-                        json!({
-                            "ok": false,
-                            "success": false,
-                            "error": e.to_string()
-                        }),
-                    );
+                let cur_guard = state.data.read().await;
+                let loaded = match hist_dir.as_deref() {
+                    Some(dir) => {
+                        config_history::load_revision_store_in(dir, id, mode, Some(&cur_guard))
+                    }
+                    None => config_history::load_revision_store(id, mode, Some(&cur_guard)),
+                };
+                match loaded {
+                    Ok(d) => d,
+                    Err(e) => {
+                        return (
+                            400,
+                            json!({
+                                "ok": false,
+                                "success": false,
+                                "error": e.to_string()
+                            }),
+                        );
+                    }
                 }
             }
         };
@@ -4619,6 +4871,7 @@ fn rollback_config_history_boxed<'a>(
                 live.last_auto_rollback_ts = 0;
                 live.active_revision_id.clone()
             };
+            #[cfg(feature = "config-history")]
             if !rb_rev_id.trim().is_empty() && rb_rev_id != prev_active_id {
                 let _ = config_history::mark_revision_status_in(
                     &dir_buf,
@@ -4627,6 +4880,8 @@ fn rollback_config_history_boxed<'a>(
                     "Восстановлен рабочий конфиг",
                 );
             }
+            #[cfg(not(feature = "config-history"))]
+            let _ = (&rb_rev_id, &prev_active_id);
         }
 
         if reload_ok {
@@ -4961,6 +5216,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(feature = "config-history")]
     #[tokio::test]
     async fn test_config_history_rollback_restores_store_and_records_rollback_revision() {
         #[inline(never)]
@@ -5238,6 +5494,7 @@ mod tests {
         assert!(!should_use_dual_stack_v6_bind("192.168.1.1", Some("0\n")));
     }
 
+    #[cfg(feature = "adguard-hosts")]
     #[test]
     fn test_dns_block_stats_endpoint_requires_auth_and_filters_period() {
         std::thread::Builder::new()

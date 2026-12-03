@@ -4438,6 +4438,60 @@
         "type": "object",
         "description": "command output"
       }
+    },
+    {
+      "name": "edition_preflight",
+      "cli_command": "edition_preflight",
+      "category": "system",
+      "acl": "read",
+      "description": "Check edition switch readiness and preserved configuration summary",
+      "async": false,
+      "timeout_ms": 15000,
+      "params": [
+        {
+          "name": "arg1",
+          "type": "string",
+          "required": false,
+          "description": "target edition (full or light)"
+        },
+        {
+          "name": "arg2",
+          "type": "string",
+          "required": false,
+          "description": "also switch tachyon-core (true or false)"
+        }
+      ],
+      "returns": {
+        "type": "object",
+        "description": "edition preflight report"
+      }
+    },
+    {
+      "name": "switch_edition",
+      "cli_command": "switch_edition",
+      "category": "system",
+      "acl": "admin",
+      "description": "Switch installed Tachyon (and optionally tachyon-core) edition between full and light",
+      "async": false,
+      "timeout_ms": 60000,
+      "params": [
+        {
+          "name": "arg1",
+          "type": "string",
+          "required": true,
+          "description": "target edition (full or light)"
+        },
+        {
+          "name": "arg2",
+          "type": "string",
+          "required": false,
+          "description": "also switch tachyon-core (true or false)"
+        }
+      ],
+      "returns": {
+        "type": "object",
+        "description": "edition switch job status"
+      }
     }
   ]
 }

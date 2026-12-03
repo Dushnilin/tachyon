@@ -29,6 +29,12 @@ CHANNEL="auto"
 PKG_FORMAT="auto"
 ARCH_OVERRIDE=""
 PLATFORM_OVERRIDE="auto"
+EDITION="${TACHYON_EDITION:-full}"
+EDITION_EXPLICIT=0
+case "$EDITION" in
+    light|full) ;;
+    *) EDITION="full" ;;
+esac
 ENTWARE_ROOT="/opt"
 ENTWARE_ENV=""
 ENTWARE_STORAGE_FS=""
@@ -86,6 +92,8 @@ Usage: $0 [options]
   -q, --quiet           Suppress informational messages
       --platform MODE   Target platform: auto, openwrt, entware (default: auto)
       --root DIR        Entware root directory (default: /opt)
+      --edition ED      Package edition: full, light (default: full)
+      --light           Alias for --edition light
       --channel CH      Release channel: auto, stable, beta (default: auto)
       --prerelease      Include beta/rc releases (alias for --channel beta)
       --tag VERSION     Install exact tag (e.g. v2.0.0-beta.1 or v2.0.0)
@@ -139,6 +147,18 @@ parse_args() {
                 shift
                 [ "$#" -gt 0 ] && [ -n "$1" ] || { err "--root requires a directory path"; return 2; }
                 ENTWARE_ROOT="$(_normalize_root_dir "$1")"
+                ;;
+            --edition)
+                shift
+                [ "$#" -gt 0 ] || { err "--edition requires full or light"; return 2; }
+                case "$1" in
+                    full|light) EDITION="$1"; EDITION_EXPLICIT=1 ;;
+                    *) err "Invalid --edition value: $1 (expected full or light)"; return 2 ;;
+                esac
+                ;;
+            --light)
+                EDITION="light"
+                EDITION_EXPLICIT=1
                 ;;
             --channel)
                 shift
@@ -1407,10 +1427,20 @@ prepare_tachyon_core() {
     fi
 
     _core_ver="${_core_tag#v}"
+    _ed_suffix=""
+    [ "$EDITION" = "light" ] && _ed_suffix="_light"
     _need_core_update=1
     if [ -x /usr/bin/tachyon-core ]; then
         _cur_core="$(/usr/bin/tachyon-core version 2>/dev/null | awk 'NR==1 {print $NF}' | tr -d 'vV')"
-        if [ "$_cur_core" = "$_core_ver" ]; then
+        _cur_core_ed=""
+        if /usr/bin/tachyon-core version --json >/dev/null 2>&1; then
+            _cur_core_ed="$(/usr/bin/tachyon-core version --json 2>/dev/null | sed -n 's/.*"edition"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+        fi
+        if [ -z "$_cur_core_ed" ] && [ -r /etc/tachyon/tachyon-core-edition ]; then
+            _cur_core_ed="$(head -n 1 /etc/tachyon/tachyon-core-edition 2>/dev/null | tr -d '[:space:]')"
+        fi
+        [ -n "$_cur_core_ed" ] || _cur_core_ed="full"
+        if [ "$_cur_core" = "$_core_ver" ] && [ "$_cur_core_ed" = "$EDITION" ]; then
             if [ "$PKG_IS_APK" -eq 1 ] && command_exists apk; then
                 _apk_core_ver="$(apk list -I tachyon-core 2>/dev/null | head -n 1 | sed -n 's/^tachyon-core-\([^ ]*\).*/\1/p')"
                 if [ -z "$_apk_core_ver" ] || [ "${_apk_core_ver%%-r*}" = "$_core_ver" ]; then
@@ -1422,7 +1452,7 @@ prepare_tachyon_core() {
         fi
     fi
     if [ "$_need_core_update" -eq 0 ]; then
-        ok "tachyon-core ${_core_ver} is already up to date"
+        ok "tachyon-core ${_core_ver} (${EDITION}) is already up to date"
         return 0
     fi
 
@@ -1432,7 +1462,7 @@ prepare_tachyon_core() {
         _has_sums=1
     fi
 
-    _core_base="tachyon-core-${_arch}-${_core_tag}"
+    _core_base="tachyon-core-${_arch}-${_core_tag}${_ed_suffix}"
     _core_asset=""
     _core_is_pkg=0
     _core_ext=""
@@ -1539,24 +1569,28 @@ apply_tachyon_core() {
     fi
     mkdir -p /etc/tachyon /etc/tachyon-core /var/run/tachyon
     printf '%s\n' "$PREPARED_CORE_VER" > /var/run/tachyon/tachyon-core-version
+    printf '%s\n' "$EDITION" > /var/run/tachyon/tachyon-core-edition
+    printf '%s\n' "$EDITION" > /etc/tachyon/tachyon-core-edition
     if [ -x /etc/init.d/tachyon-core ]; then
         /etc/init.d/tachyon-core disable >/dev/null 2>&1 || true
     fi
     rm -f /etc/rc.d/S*tachyon-core /etc/rc.d/K*tachyon-core 2>/dev/null || true
-    ok "Installed tachyon-core ${PREPARED_CORE_VER} -> /usr/bin/tachyon-core"
+    ok "Installed tachyon-core ${PREPARED_CORE_VER} (${EDITION}) -> /usr/bin/tachyon-core"
 }
 
 package_asset_name() {
     _arch="${1:-}"
     _ver="${2:-}"
     _fmt="${3:-}"
+    _ed_suffix=""
+    [ "$EDITION" = "light" ] && _ed_suffix="_light"
     if [ -z "$_arch" ] || [ -z "$_ver" ]; then
         err "Cannot build package asset name without target arch ('${_arch}') and version ('${_ver}')"
         return 1
     fi
     case "$_fmt" in
-        apk) echo "tachyon-${_arch}-v${_ver}.apk" ;;
-        ipk) echo "tachyon-${_arch}-v${_ver}.ipk" ;;
+        apk) echo "tachyon-${_arch}-v${_ver}${_ed_suffix}.apk" ;;
+        ipk) echo "tachyon-${_arch}-v${_ver}${_ed_suffix}.ipk" ;;
         *)
             err "Unsupported package format: ${_fmt} (expected apk or ipk)"
             return 1
@@ -1904,10 +1938,21 @@ entware_prepare_tachyon_core() {
     fi
 
     _core_ver="${_core_tag#v}"
+    _ed_suffix=""
+    [ "$EDITION" = "light" ] && _ed_suffix="_light"
+
     if [ "$FORCE_REINSTALL" -eq 0 ] && [ -x "${ENTWARE_ROOT}/bin/tachyon-core" ]; then
         _cur_core="$("${ENTWARE_ROOT}/bin/tachyon-core" version 2>/dev/null | awk 'NR==1 {print $NF}' | tr -d 'vV')"
-        if [ "$_cur_core" = "$_core_ver" ]; then
-            ok "tachyon-core ${_core_ver} is already up to date"
+        _cur_core_ed="$("${ENTWARE_ROOT}/bin/tachyon-core" version --json 2>/dev/null | sed -n 's/.*"edition"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
+        if [ -z "$_cur_core_ed" ] && [ -f "${ENTWARE_ROOT}/etc/tachyon/tachyon-core-edition" ]; then
+            _cur_core_ed="$(tr -d ' \r\n\t' < "${ENTWARE_ROOT}/etc/tachyon/tachyon-core-edition" 2>/dev/null)"
+        fi
+        case "$_cur_core_ed" in
+            light|client) _cur_core_ed="light" ;;
+            *) _cur_core_ed="full" ;;
+        esac
+        if [ "$_cur_core" = "$_core_ver" ] && [ "$_cur_core_ed" = "$EDITION" ]; then
+            ok "tachyon-core ${_core_ver} (${EDITION}) is already up to date"
             return 0
         fi
     fi
@@ -1918,8 +1963,8 @@ entware_prepare_tachyon_core() {
         _has_sums=1
     fi
 
-    _musl_asset="tachyon-core-${_arch}-musl.tar.gz"
-    _tag_asset="tachyon-core-${_arch}-${_core_tag}.tar.gz"
+    _musl_asset="tachyon-core-${_arch}-musl${_ed_suffix}.tar.gz"
+    _tag_asset="tachyon-core-${_arch}-${_core_tag}${_ed_suffix}.tar.gz"
     if [ "$_has_sums" -eq 1 ] && has_sha256_entry "$TMP_DIR/core.SHA256SUMS" "$_musl_asset"; then
         _core_candidates="${_musl_asset} ${_tag_asset}"
     elif [ "$_has_sums" -eq 1 ] && has_sha256_entry "$TMP_DIR/core.SHA256SUMS" "$_tag_asset"; then
@@ -2148,7 +2193,9 @@ run_entware_install() {
         exit 1
     fi
     VER="${TAG#[vV]}"
-    BUNDLE="tachyon-entware-${ARCH}-v${VER}.tar.gz"
+    _ed_suffix=""
+    [ "$EDITION" = "light" ] && _ed_suffix="_light"
+    BUNDLE="tachyon-entware-${ARCH}-v${VER}${_ed_suffix}.tar.gz"
     BUNDLE_URL="https://github.com/${REPO}/releases/download/${TAG}/${BUNDLE}"
     SUMS_URL="https://github.com/${REPO}/releases/download/${TAG}/SHA256SUMS"
     _planned_mode="tun"
@@ -2158,6 +2205,7 @@ run_entware_install() {
     msg "Entware root        : ${ENTWARE_ROOT}"
     msg "Storage             : ${ENTWARE_STORAGE_FS:-unknown} (${ENTWARE_STORAGE_MOUNT:-/}, ${ENTWARE_FREE_MB} MB free)"
     msg "Target architecture : ${ARCH}"
+    msg "Edition             : ${EDITION}"
     msg "Initial proxy mode  : ${_planned_mode}"
     msg "Release channel     : ${CHANNEL}"
     msg "Repository          : ${REPO}"
@@ -2198,11 +2246,12 @@ run_entware_install() {
     chmod 755 "${ENTWARE_ROOT}/bin/tachyon" "${ENTWARE_ROOT}/etc/init.d/S99tachyon" 2>/dev/null || true
 
     if [ -n "$PREPARED_CORE_BIN" ] && [ -f "$PREPARED_CORE_BIN" ]; then
-        mkdir -p "${ENTWARE_ROOT}/bin" "${ENTWARE_ROOT}/etc/tachyon-core"
+        mkdir -p "${ENTWARE_ROOT}/bin" "${ENTWARE_ROOT}/etc/tachyon-core" "${ENTWARE_ROOT}/etc/tachyon"
         mv -f "$PREPARED_CORE_BIN" "${ENTWARE_ROOT}/bin/tachyon-core.new" && \
             mv -f "${ENTWARE_ROOT}/bin/tachyon-core.new" "${ENTWARE_ROOT}/bin/tachyon-core"
         chmod 755 "${ENTWARE_ROOT}/bin/tachyon-core"
-        ok "Installed tachyon-core ${PREPARED_CORE_VER} -> ${ENTWARE_ROOT}/bin/tachyon-core"
+        printf '%s\n' "$EDITION" > "${ENTWARE_ROOT}/etc/tachyon/tachyon-core-edition"
+        ok "Installed tachyon-core ${PREPARED_CORE_VER} (${EDITION}) -> ${ENTWARE_ROOT}/bin/tachyon-core"
     fi
 
     if [ ! -x "${ENTWARE_ROOT}/bin/tachyon" ] || ! "${ENTWARE_ROOT}/bin/tachyon" --version >/dev/null 2>&1; then
@@ -2264,6 +2313,7 @@ main() {
 
     msg "Target architecture : ${ARCH}"
     msg "Package format      : ${FMT}"
+    msg "Edition             : ${EDITION}"
     msg "Release channel     : ${CHANNEL}"
     msg "Repository          : ${REPO}"
     msg "Release version     : ${TAG}"
@@ -2275,6 +2325,19 @@ main() {
     fi
 
     if [ "$ASSUME_YES" -eq 0 ] && [ -t 0 ]; then
+        if [ "$EDITION_EXPLICIT" -eq 0 ] && [ "$EDITION" = "full" ]; then
+            _check_dir="/overlay"
+            [ -d "$_check_dir" ] || _check_dir="/"
+            _free_kb="$(df -k "$_check_dir" 2>/dev/null | awk 'NR==2 {print $4}')"
+            case "$_free_kb" in
+                ""|*[!0-9]*) ;;
+                *)
+                    if [ "$_free_kb" -lt 10240 ]; then
+                        warn "Low flash space on ${_check_dir} (${_free_kb} KiB free). Consider installing the Light edition with --light if you do not need server inbound hosting or extra modules."
+                    fi
+                    ;;
+            esac
+        fi
         printf 'Proceed with Tachyon %s (%s) installation on %s? [Y/n]: ' "$TAG" "$FMT" "$ARCH"
         read -r _ans
         case "$_ans" in
