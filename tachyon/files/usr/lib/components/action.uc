@@ -1429,6 +1429,89 @@ function check_tachyon() {
 // Delegated to components/catalog.uc (branch 4 god-module split).
 function resolve_tachyon_release(latest_version) { return cmp_cat.resolve_tachyon_release(latest_version); }
 
+function validate_v2_installer_script(path) {
+    let raw = read_file(path);
+    if (raw == "")
+        return false;
+    if (!str_startswith(raw, "#!"))
+        return false;
+    if (match(raw, /^[ \t\r\n]*<(!doctype|html)/i) != null)
+        return false;
+    return index(raw, "package_asset_name") >= 0;
+}
+
+function install_tachyon_v2_via_installer(action, raw_tag, release_url) {
+    let clean_target = replace(trim(as_string(raw_tag)), /^[vV]/, "");
+    if (clean_target == "")
+        action_fail("tachyon", action, "Target version tag cannot be empty", TACHYON_VERSION, "");
+    let target_tag = "v" + clean_target;
+
+    if (action != "reinstall")
+        create_component_backup("tachyon");
+    init_tmp_dir() || action_fail("tachyon", action, "Failed to create temporary directory", TACHYON_VERSION, clean_target);
+
+    let script_path = "";
+    let should_remove_script = false;
+    let override_script = trim(as_string(getenv("TACHYON_V2_INSTALLER_SCRIPT") || ""));
+    if (override_script != "" && file_exists(override_script) && validate_v2_installer_script(override_script)) {
+        script_path = override_script;
+    } else {
+        let tmp_dl = cmp.tmp_dir_path() + "/tachyon-v2-install.tmp";
+        let staged_script = "/tmp/tachyon-v2-upgrade." + owner_pid() + ".sh";
+        let urls = [
+            "https://github.com/" + TACHYON_RELEASE_REPO + "/releases/download/" + target_tag + "/install.sh",
+            "https://raw.githubusercontent.com/" + TACHYON_RELEASE_REPO + "/main/install.sh",
+            "https://raw.githubusercontent.com/" + TACHYON_RELEASE_REPO + "/2.0/install.sh"
+        ];
+        for (let u in urls) {
+            remove_file(tmp_dl);
+            if (download_with_retry(u, tmp_dl, "Tachyon 2.0 installer") && validate_v2_installer_script(tmp_dl)) {
+                if (command_success_from_args([ "cp", "-f", tmp_dl, staged_script ]) &&
+                    command_success_from_args([ "chmod", "0700", staged_script ])) {
+                    script_path = staged_script;
+                    should_remove_script = true;
+                    remove_file(tmp_dl);
+                    break;
+                }
+            }
+            remove_file(tmp_dl);
+        }
+    }
+
+    if (script_path == "")
+        action_fail("tachyon", action, "Failed to download Tachyon 2.0 installer for " + target_tag, TACHYON_VERSION, clean_target);
+
+    let args = [ "sh", script_path, "--yes", "--tag", target_tag ];
+    let proxy_addr = trim(as_string(service_proxy_address() || ""));
+    if (proxy_addr != "") {
+        if (match(proxy_addr, /^[a-zA-Z0-9+.-]+:\/\//) == null)
+            proxy_addr = "http://" + proxy_addr;
+        push(args, "--proxy");
+        push(args, proxy_addr);
+    }
+
+    updates_log("Handing off upgrade to Tachyon 2.0 installer (" + target_tag + ")");
+    let ok = run_logged("Upgrading to Tachyon " + target_tag + " via 2.0 installer", command_from_args(args), PKG_TX_SELF_UPDATE_TIMEOUT);
+    if (should_remove_script)
+        remove_file(script_path);
+    if (!ok)
+        action_fail("tachyon", action, "Tachyon 2.0 installer failed for " + target_tag, TACHYON_VERSION, clean_target);
+
+    clear_version_caches();
+    let new_version = clean_target;
+    let v2_bin = getenv("TACHYON_V2_BIN") || "/usr/bin/tachyon";
+    if (file_exists(v2_bin)) {
+        let v_out = trim(command_output_from_args([ v2_bin, "--version" ]));
+        if (v_out != "")
+            new_version = replace(v_out, /^tachyon[ \t]+/i, "");
+    }
+    let resolved_url = trim(as_string(release_url || ""));
+    if (resolved_url == "")
+        resolved_url = "https://github.com/" + TACHYON_RELEASE_REPO + "/releases/tag/" + target_tag;
+    updates_log("Tachyon upgraded to " + new_version);
+    action_success("tachyon", action, "Upgraded to Tachyon " + target_tag + ". Open the Tachyon 2.0 panel on port 1680.", new_version, clean_target, 1, "latest", resolved_url);
+}
+
 function reinstall_tachyon() {
     let latest_version = latest_tachyon_version();
     if (latest_version == "")
@@ -1437,6 +1520,10 @@ function reinstall_tachyon() {
         action_fail("tachyon", "reinstall", "Failed to resolve Tachyon release", TACHYON_VERSION, latest_version);
 
     write_tachyon_latest_version_cache(latest_version, now_seconds());
+    if (is_tachyon_v2_tag(latest_version)) {
+        install_tachyon_v2_via_installer("reinstall", latest_version, "");
+        return;
+    }
     init_tmp_dir() || action_fail("tachyon", "reinstall", "Failed to create temporary directory", TACHYON_VERSION, latest_version);
     updates_log("Resolving Tachyon release " + latest_version + " packages");
     let release = resolve_tachyon_release(latest_version);
@@ -1490,8 +1577,13 @@ function install_tachyon() {
     if (info.status != "outdated" && info.status != "outdated_same_release")
         action_success("tachyon", "install", info.message, TACHYON_VERSION, info.latest_version, 0, info.status, info.release_url, info.sha_extra);
 
-    create_component_backup("tachyon");
     let latest_version = info.latest_version;
+    if (is_tachyon_v2_tag(latest_version)) {
+        install_tachyon_v2_via_installer("install", latest_version, info.release_url);
+        return;
+    }
+
+    create_component_backup("tachyon");
     init_tmp_dir() || action_fail("tachyon", "install", "Failed to create temporary directory", TACHYON_VERSION, latest_version);
     updates_log("Resolving Tachyon release " + latest_version + " packages");
     let release = resolve_tachyon_release(latest_version);
@@ -1547,8 +1639,10 @@ function install_tachyon_version(target_tag) {
     target_tag = trim(as_string(target_tag));
     if (target_tag == "")
         action_fail("tachyon", "install_version", "Target version tag cannot be empty", TACHYON_VERSION, "");
-    if (is_tachyon_v2_tag(target_tag))
-        action_fail("tachyon", "install_version", "Tachyon " + target_tag + " uses per-architecture packages and requires the 2.0 installer: wget -O /tmp/tachyon-setup.sh https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh && sh /tmp/tachyon-setup.sh --tag " + target_tag, TACHYON_VERSION, target_tag);
+    if (is_tachyon_v2_tag(target_tag)) {
+        install_tachyon_v2_via_installer("install_version", target_tag, "https://github.com/" + TACHYON_RELEASE_REPO + "/releases/tag/" + target_tag);
+        return;
+    }
 
     init_tmp_dir() || action_fail("tachyon", "install_version", "Failed to create temporary directory", TACHYON_VERSION, target_tag);
     updates_log("Resolving Tachyon release " + target_tag + " packages");
@@ -1693,7 +1787,6 @@ function list_component_releases(component, count, page) {
                 let html_url = trim(as_string(r.html_url || ""));
                 let body = trim(replace(as_string(r.body || ""), /\r/g, ""));
                 if (tag == "") continue;
-                if (component == "tachyon" && is_tachyon_v2_tag(tag)) continue;
                 let prerelease = !!r.prerelease;
                 push(releases, { tag, name, published, prerelease, release_url: html_url, body });
             }

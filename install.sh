@@ -1499,7 +1499,6 @@ handoff_to_v2_installer() {
     _htv_script="/tmp/tachyon-v2-install.$$.sh"
     _htv_urls=""
     _htv_rel_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${_htv_tag}/install.sh"
-    _htv_raw_url="https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/2.0/install.sh"
 
     for _htv_c in $(_build_gh_candidates); do
         if [ "$_htv_c" = "direct" ]; then
@@ -1510,16 +1509,21 @@ handoff_to_v2_installer() {
         _htv_urls="$(_append_unique_candidate "$_htv_urls" "$_htv_u")"
     done
 
-    [ -n "${CUSTOM_MIRROR:-}" ] && _htv_urls="$(_append_unique_candidate "$_htv_urls" "$(_normalize_mirror_prefix "$CUSTOM_MIRROR")${_htv_raw_url}")"
-    _htv_pref="$(_get_working_gh_mirror)"
-    [ -n "$_htv_pref" ] && _htv_urls="$(_append_unique_candidate "$_htv_urls" "${_htv_pref}${_htv_raw_url}")"
-    if [ "$(_get_direct_failed)" != "1" ] || [ -n "$(_resolve_effective_proxy)" ]; then
+    for _htv_raw_url in \
+        "https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/main/install.sh" \
+        "https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/2.0/install.sh"
+    do
+        [ -n "${CUSTOM_MIRROR:-}" ] && _htv_urls="$(_append_unique_candidate "$_htv_urls" "$(_normalize_mirror_prefix "$CUSTOM_MIRROR")${_htv_raw_url}")"
+        _htv_pref="$(_get_working_gh_mirror)"
+        [ -n "$_htv_pref" ] && _htv_urls="$(_append_unique_candidate "$_htv_urls" "${_htv_pref}${_htv_raw_url}")"
+        if [ "$(_get_direct_failed)" != "1" ] || [ -n "$(_resolve_effective_proxy)" ]; then
+            _htv_urls="$(_append_unique_candidate "$_htv_urls" "$_htv_raw_url")"
+        fi
+        for _htv_c in $GH_MIRRORS; do
+            _htv_urls="$(_append_unique_candidate "$_htv_urls" "${_htv_c}${_htv_raw_url}")"
+        done
         _htv_urls="$(_append_unique_candidate "$_htv_urls" "$_htv_raw_url")"
-    fi
-    for _htv_c in $GH_MIRRORS; do
-        _htv_urls="$(_append_unique_candidate "$_htv_urls" "${_htv_c}${_htv_raw_url}")"
     done
-    _htv_urls="$(_append_unique_candidate "$_htv_urls" "$_htv_raw_url")"
 
     _htv_fetched=0
     for _htv_try in $_htv_urls; do
