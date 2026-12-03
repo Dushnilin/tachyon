@@ -8491,19 +8491,17 @@ pub fn read_router_conntrack(limit: usize) -> Vec<Value> {
     out
 }
 
-/// Assemble a fully redacted Support Bundle JSON snapshot for sharing or AI Doctor analysis.
-pub async fn build_support_bundle(state: &Arc<AppState>) -> Value {
+async fn assemble_support_bundle(state: &Arc<AppState>, doctor: DoctorReport) -> Value {
     let raw_store = {
         let d = state.data.read().await;
         serde_json::to_value(&*d).unwrap_or_else(|_| json!({}))
     };
     let redacted_store = crypto_gen::redact_json_value(&raw_store);
-    let doctor = run_local_doctor(state).await;
     let sys = sys_info::collect_host_info();
     let live = state.live.read().await;
 
     json!({
-        "bundle_version": "2.0.0",
+        "bundle_version": crate::store::TACHYON_VERSION,
         "generated_at": unix_now_secs(),
         "system": sys,
         "doctor": doctor,
@@ -8520,6 +8518,21 @@ pub async fn build_support_bundle(state: &Arc<AppState>) -> Value {
         },
         "config_redacted": redacted_store,
     })
+}
+
+/// Assemble a fully redacted Support Bundle JSON snapshot for sharing or AI Doctor analysis.
+pub async fn build_support_bundle(state: &Arc<AppState>) -> Value {
+    let doctor = run_local_doctor(state).await;
+    assemble_support_bundle(state, doctor).await
+}
+
+/// Assemble a Support Bundle querying live `tachyon-core` state via `CoreManager`.
+pub async fn build_support_bundle_with_core(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> Value {
+    let doctor = run_local_doctor_with_core(state, core).await;
+    assemble_support_bundle(state, doctor).await
 }
 
 pub async fn build_nodes_status_report(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {

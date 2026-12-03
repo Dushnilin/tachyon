@@ -11069,6 +11069,21 @@ fn apply_outbound_common_opts(src: &OutboundSource, v: &mut Value) {
     if let Some(tls_obj) = obj.get_mut("tls").and_then(Value::as_object_mut)
         && tls_obj.get("enabled").and_then(Value::as_bool) == Some(true)
     {
+        let pin_without_sni = !tls_obj.contains_key("insecure")
+            && tls_obj.get("certificate_sha256").is_some_and(|v| match v {
+                Value::String(s) => !s.trim().is_empty(),
+                Value::Array(arr) => arr
+                    .iter()
+                    .any(|item| item.as_str().is_some_and(|s| !s.trim().is_empty())),
+                _ => false,
+            })
+            && tls_obj
+                .get("server_name")
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.trim().is_empty());
+        if src.tls_insecure || src.insecure || pin_without_sni {
+            tls_obj.insert("insecure".into(), json!(true));
+        }
         if quic_no_utls {
             tls_obj.remove("utls");
         } else if !skip_frag && !src.tls_fingerprint.trim().is_empty() {
@@ -37367,5 +37382,58 @@ proxies:
         let ob = &build_source_outbounds(&src)[0].1;
         assert_eq!(ob["mode"], "fake_split");
         assert_eq!(ob["auto_tune"], true);
+    }
+
+    #[test]
+    fn apply_outbound_common_opts_sets_insecure_for_tls_flag_and_sha256_without_sni() {
+        let src_flag = OutboundSource {
+            tls_insecure: true,
+            tls_fingerprint: "firefox".into(),
+            ..Default::default()
+        };
+        let mut vless_with_sni = json!({
+            "type": "vless",
+            "tag": "EE",
+            "server": "198.51.100.1",
+            "server_port": 5432,
+            "uuid": "11111111-1111-1111-1111-111111111111",
+            "tls": {
+                "enabled": true,
+                "alpn": ["postgresql"]
+            }
+        });
+        apply_outbound_common_opts(&src_flag, &mut vless_with_sni);
+        assert_eq!(vless_with_sni["tls"]["insecure"], true);
+        assert_eq!(
+            vless_with_sni["tls"]["utls"],
+            json!({"enabled": true, "fingerprint": "firefox"})
+        );
+
+        let src_default = OutboundSource::default();
+        let mut vless_pin_no_sni = json!({
+            "type": "vless",
+            "tag": "EE-Pin",
+            "server": "198.51.100.1",
+            "server_port": 5432,
+            "uuid": "11111111-1111-1111-1111-111111111111",
+            "tls": {
+                "enabled": true,
+                "certificate_sha256": ["deadbeef"]
+            }
+        });
+        apply_outbound_common_opts(&src_default, &mut vless_pin_no_sni);
+        assert_eq!(vless_pin_no_sni["tls"]["insecure"], true);
+
+        let mut vless_pin_explicit_false = json!({
+            "type": "vless",
+            "tag": "EE-Pin-Strict",
+            "tls": {
+                "enabled": true,
+                "insecure": false,
+                "certificate_sha256": ["deadbeef"]
+            }
+        });
+        apply_outbound_common_opts(&src_default, &mut vless_pin_explicit_false);
+        assert_eq!(vless_pin_explicit_false["tls"]["insecure"], false);
     }
 }

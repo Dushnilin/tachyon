@@ -158,6 +158,7 @@ export {
 export { openConnectionWizardModal } from './tachyon/connectionWizard';
 export { isTabVisibleInUci } from './tachyon/helpers/tabVisibility';
 export { detectOutboundCountry } from './tachyon/helpers/country';
+export { formatSnapshotStamp } from './helpers/formatSnapshotStamp';
 export {
   formatPlatformBadge,
   getPlatformInfo,

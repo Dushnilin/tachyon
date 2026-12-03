@@ -162,6 +162,12 @@ pub fn is_sensitive_key(key: &str) -> bool {
         || k.contains("sub_web_page_url")
         || k.contains("web_page_url")
         || k.contains("webpageurl")
+        || k.contains("subscription_url")
+        || k.contains("sub_url")
+        || k.contains("raw_links")
+        || k.contains("raw_config")
+        || k.contains("proxy_links")
+        || k.contains("proxy_url")
 }
 
 /// Redact inline URI credentials, UUIDs, and tokens from free-form text or logs.
@@ -363,15 +369,17 @@ pub fn redact_json_value(val: &Value) -> Value {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
                 if is_sensitive_key(k) {
-                    if let Value::String(s) = v {
-                        if s.is_empty() {
-                            out.insert(k.clone(), Value::String(String::new()));
-                        } else {
-                            out.insert(k.clone(), Value::String("[REDACTED]".to_string()));
-                        }
-                    } else {
-                        out.insert(k.clone(), Value::String("[REDACTED]".to_string()));
-                    }
+                    let redact_elem = |item: &Value| match item {
+                        Value::Null => Value::Null,
+                        Value::String(s) if s.is_empty() => Value::String(String::new()),
+                        Value::String(s) if s.contains("[REDACTED]") => Value::String(s.clone()),
+                        _ => Value::String("[REDACTED]".to_string()),
+                    };
+                    let redacted_val = match v {
+                        Value::Array(arr) => Value::Array(arr.iter().map(redact_elem).collect()),
+                        other => redact_elem(other),
+                    };
+                    out.insert(k.clone(), redacted_val);
                 } else {
                     out.insert(k.clone(), redact_json_value(v));
                 }
@@ -1200,5 +1208,36 @@ mod tests {
             b"stale"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redact_json_value_masks_subscription_urls_arrays_and_raw_links() {
+        let j = serde_json::json!({
+            "outbound_sources": [
+                {
+                    "id": "sub1",
+                    "source_type": "subscription",
+                    "subscription_urls": [
+                        "https://example.invalid/private-sub-token-123",
+                        ""
+                    ],
+                    "subscription_url": "https://example.invalid/single-token",
+                    "sub_web_page_url": "https://example.invalid/panel",
+                    "raw_links": ["vless://uuid@example.com:443#Test"],
+                    "empty_urls": []
+                }
+            ]
+        });
+        let rj = redact_json_value(&j);
+        let src = &rj["outbound_sources"][0];
+        assert_eq!(src["id"], "sub1");
+        assert_eq!(
+            src["subscription_urls"],
+            serde_json::json!(["[REDACTED]", ""])
+        );
+        assert_eq!(src["subscription_url"], "[REDACTED]");
+        assert_eq!(src["sub_web_page_url"], "[REDACTED]");
+        assert_eq!(src["raw_links"], serde_json::json!(["[REDACTED]"]));
+        assert_eq!(src["empty_urls"], serde_json::json!([]));
     }
 }
