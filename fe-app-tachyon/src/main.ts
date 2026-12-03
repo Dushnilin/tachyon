@@ -166,6 +166,7 @@ export {
   isTabAllowedInEdition,
 } from './tachyon/helpers/edition';
 export { detectOutboundCountry } from './tachyon/helpers/country';
+export { formatSnapshotStamp } from './helpers/formatSnapshotStamp';
 export {
   formatPlatformBadge,
   getPlatformInfo,

@@ -32,17 +32,17 @@
 Выполните скрипт установки от имени `root` через SSH:
 
 ```sh
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y
 ```
 
 Чтобы протестировать предварительные релизные сборки (`beta` / `rc`) или установить в Entware:
 
 ```sh
 # Предварительные сборки (beta / rc):
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --channel beta
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --channel beta
 
 # Явная установка в Entware (например, Keenetic / Asuswrt-Merlin):
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --platform entware --root /opt
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --platform entware --root /opt
 ```
 
 Если прямой доступ к `raw.githubusercontent.com` или `github.com` ограничен, установщик автоматически перебирает 6 встроенных зеркал GitHub, CDN `cdn.jsdelivr.net` и резервное разрешение DNS через DoH в `curl`, а также поддерживает явные ключи `--proxy` и `--mirror`.
@@ -115,7 +115,7 @@ tachyon status
 - на Entware копия сохраняется в `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>`, также удаляются init-скрипт `S99tachyon`, хуки Keenetic NDM и запись в `/jffs/scripts/firewall-start` (Asuswrt-Merlin).
 
 ```sh
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/uninstall.sh)" -- -y
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/uninstall.sh)" -- -y
 ```
 
 Дополнительные ключи `uninstall.sh`:

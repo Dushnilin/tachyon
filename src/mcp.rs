@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use crate::core_mgr::CoreManager;
 use crate::crypto_gen;
 use crate::diagnostics;
+use crate::net_stack;
 use crate::store::AppState;
+use crate::sys_info;
 use crate::transaction;
 use crate::watchdog;
 
@@ -128,11 +130,82 @@ fn mcp_tools_list_response(id: Value) -> Value {
     })
 }
 
+async fn refresh_live_telemetry_for_mcp(state: &Arc<AppState>, core: &Arc<CoreManager>) {
+    let (health_res, nft_active) = tokio::join!(
+        Box::pin(core.get_core_health()),
+        Box::pin(net_stack::check_nft_table_active()),
+    );
+
+    let fallback_proc = if health_res.is_err() {
+        sys_info::find_running_process_by_name("tachyon-core")
+    } else {
+        None
+    };
+
+    let mut live = state.live.write().await;
+    live.nft_table_active = nft_active;
+
+    match health_res {
+        Ok(health) => {
+            let pid_opt = health
+                .pointer("/config_state/pid")
+                .or_else(|| health.get("pid"))
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .or(live.core_pid);
+            let uptime = health
+                .get("uptime_secs")
+                .and_then(Value::as_u64)
+                .unwrap_or(live.core_uptime_secs);
+            let rss = health
+                .pointer("/memory/rss_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| pid_opt.map(sys_info::process_rss_bytes).unwrap_or(0));
+            let active_conns = health
+                .pointer("/connections/active")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            let version = health
+                .get("version")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            live.core_running = true;
+            live.core_pid = pid_opt;
+            live.core_uptime_secs = uptime;
+            live.core_rss_bytes = rss;
+            live.active_connections = active_conns;
+            if let Some(ver) = version {
+                live.core_version = ver.to_string();
+            }
+        }
+        Err(_) => {
+            if let Some((pid, uptime)) = fallback_proc {
+                live.core_running = true;
+                live.core_pid = Some(pid);
+                live.core_uptime_secs = uptime;
+                live.core_rss_bytes = sys_info::process_rss_bytes(pid);
+            } else {
+                live.core_running = false;
+                live.core_pid = None;
+                live.core_uptime_secs = 0;
+                live.core_rss_bytes = 0;
+                live.active_connections = 0;
+            }
+        }
+    }
+}
+
 #[inline(never)]
-fn mcp_build_support_bundle(
-    state: &Arc<AppState>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + '_>> {
-    Box::pin(diagnostics::build_support_bundle(state))
+fn mcp_build_support_bundle<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+    Box::pin(async move {
+        refresh_live_telemetry_for_mcp(state, core).await;
+        diagnostics::build_support_bundle_with_core(state, core).await
+    })
 }
 
 #[inline(never)]
@@ -171,7 +244,7 @@ fn mcp_read_resource<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
     Box::pin(async move {
         let res_val = match uri {
-            "tachyon://status" => mcp_build_support_bundle(state).await,
+            "tachyon://status" => mcp_build_support_bundle(state, core).await,
             "tachyon://config-plan" => {
                 let d = state.data.read().await;
                 json!(transaction::analyze_config_plan(&d))
@@ -264,7 +337,7 @@ pub async fn handle_mcp_rpc(state: &Arc<AppState>, core: &Arc<CoreManager>, req:
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let output = match canonical_tool {
-                "get_status" => mcp_build_support_bundle(state).await,
+                "get_status" => mcp_build_support_bundle(state, core).await,
                 "route_explain" => {
                     let d = Box::new(state.data.read().await.clone());
                     let client_ip = args
@@ -371,6 +444,16 @@ pub async fn handle_mcp_rpc(state: &Arc<AppState>, core: &Arc<CoreManager>, req:
                 }
             })
         }
+        "notifications/initialized" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {}
+        }),
+        _ if method.starts_with("notifications/") => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {}
+        }),
         _ => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -395,11 +478,19 @@ pub async fn run_stdio_mcp(state: Arc<AppState>, core: Arc<CoreManager>) -> anyh
             continue;
         }
         if let Ok(req) = serde_json::from_str::<Value>(trimmed) {
+            let has_id = req.get("id").is_some_and(|v| !v.is_null());
+            let is_notification = !has_id
+                || req
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.starts_with("notifications/"));
             let resp = handle_mcp_rpc(&state, &core, &req).await;
-            let mut out = serde_json::to_vec(&resp)?;
-            out.push(b'\n');
-            stdout.write_all(&out)?;
-            stdout.flush()?;
+            if !is_notification {
+                let mut out = serde_json::to_vec(&resp)?;
+                out.push(b'\n');
+                stdout.write_all(&out)?;
+                stdout.flush()?;
+            }
         }
     }
     Ok(())
@@ -458,6 +549,63 @@ mod tests {
         assert_eq!(parsed["ok"], true);
         assert_eq!(parsed["dry_run"], true);
         assert_eq!(parsed["risk_tier"], "safe");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_mcp_notifications_and_status_bundle_redaction_and_version() {
+        let dir = std::env::temp_dir().join(format!("tachyon-mcp-644-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+        {
+            let mut d = state.data.write().await;
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "sub_secret".into(),
+                source_type: "subscription".into(),
+                subscription_urls: vec!["https://example.invalid/super-secret-sub".into()],
+                ..Default::default()
+            });
+        }
+        let core = CoreManager::new(Arc::clone(&state));
+
+        let notif = handle_mcp_rpc(
+            &state,
+            &core,
+            &json!({"jsonrpc": "2.0", "id": 10, "method": "notifications/initialized"}),
+        )
+        .await;
+        assert!(
+            notif.get("error").is_none(),
+            "notifications/initialized must not return error: {notif}"
+        );
+        assert_eq!(notif["result"], json!({}));
+
+        let status_resp = handle_mcp_rpc(
+            &state,
+            &core,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": { "name": "get_status", "arguments": {} }
+            }),
+        )
+        .await;
+        let text = status_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(
+            !text.contains("super-secret-sub"),
+            "subscription URL leaked in get_status: {text}"
+        );
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["bundle_version"], crate::store::TACHYON_VERSION);
+        let secret_src = parsed["config_redacted"]["outbound_sources"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|s| s["id"] == "sub_secret"))
+            .expect("sub_secret must be present in config_redacted");
+        assert_eq!(secret_src["subscription_urls"], json!(["[REDACTED]"]));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

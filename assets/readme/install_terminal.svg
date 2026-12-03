@@ -21,7 +21,7 @@
   <!-- Command row -->
   <rect x="20" y="52" width="1160" height="44" rx="8" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
   <text x="36" y="79" fill="#4cc38a" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="500">root@openwrt:~#</text>
-  <text x="160" y="79" fill="#ededed" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400">wget -O /tmp/tachyon-setup.sh https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh &amp;&amp; sh /tmp/tachyon-setup.sh</text>
+  <text x="160" y="79" fill="#ededed" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400">wget -O /tmp/tachyon-setup.sh https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh &amp;&amp; sh /tmp/tachyon-setup.sh</text>
 
   <!-- Meta footer -->
   <text x="24" y="124" fill="#85858b" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400">Бэкап 1.x: /etc/tachyon/backup-pre-2.0/ · Авто-импорт UCI → tachyon.json · 8 архитектур · SHA256SUMS</text>
