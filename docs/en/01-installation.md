@@ -10,8 +10,8 @@
 - **Supported Architectures**: `x86_64`, `i386_pentium4`, `aarch64`, `armv7`, `armv6`, `riscv64`, `mipsel`, `mips`.
 - **Packages & Kernel Modules**: `kmod-nft-tproxy` (default TProxy mode), `kmod-tun` (TUN mode), `nftables` (`fw4`), `ca-bundle`, `ip-full`, `kmod-inet-diag` (the installer also configures `kmod-tcp-bbr` and `/etc/sysctl.d/99-tachyon-bbr.conf` with `fq`/`fq_codel` and `bbr` on a best-effort basis).
 - **Memory & Storage**:
-  - RAM: at least 256 MB recommended for basic setups; 512 MB+ for large rule sets and multiple subscriptions.
-  - Flash: at least 25–40 MB free overlay space (or external storage for caches).
+  - **Tachyon Full**: RAM 256 MB+ recommended (512 MB+ for large rule sets and multiple subscriptions); Flash 25–40 MB free `/overlay` space.
+  - **Tachyon Light**: RAM 64–128 MB; Flash 15–25 MB free space (omits server listeners, Telegram bot, AI Doctor, and Fuzzer). See [Full and Light Editions](00-editions-full-vs-light.md).
 - **Transfer Utility**: `curl` or `wget` for the installer script.
 
 ### Entware (Keenetic, Asuswrt-Merlin, Padavan, Generic Entware)
@@ -35,9 +35,12 @@ Run the installer as `root` over SSH:
 sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y
 ```
 
-To track pre-release builds (`beta` / `rc`) or install into Entware:
+To install the compact **Light** edition, track pre-release builds (`beta` / `rc`), or install into Entware:
 
 ```sh
+# Compact Light edition (64–128 MB RAM / small Flash routers):
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --light
+
 # Pre-release channel (beta / rc):
 sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --channel beta
 
@@ -57,6 +60,8 @@ After installation, the Web UI is served at `http://<LAN_IP>:1680/` (default `we
 | `-n`, `--dry-run` | off | Resolve target release and print the installation plan without modifying the router |
 | `-q`, `--quiet` | off | Suppress informational messages |
 | `--platform <MODE>` | `auto` | Target platform: `auto`, `openwrt`, or `entware` |
+| `--edition <ED>` | `full` | Package edition: `full` or `light` |
+| `--light` | off | Alias for `--edition light` |
 | `--root <DIR>` | `/opt` | Entware root directory for binaries and configuration |
 | `--channel <CH>` | `auto` | Release channel: `auto`, `stable`, or `beta` (includes `rc`) |
 | `--prerelease` | off | Include `beta` and `rc` pre-releases (alias for `--channel beta`) |

@@ -8431,8 +8431,9 @@ function createOutboundsContent(section) {
     form.ListValue,
     'desync_preset',
     _('Desync Preset'),
-    _(
-      'Pre-configured packet desynchronization profile for tachyon-core native desync.',
+    _tr(
+      'Профиль десинхронизации пакетов. В режиме Auto фоновый auto_tune сам подбирает стратегию на лету; кнопка ручного поиска стратегий — разовый тест для фиксации стратегии. Для голосовой связи Discord рекомендуется отдельный источник с пресетом discord (UDP Fake) и включёнными подсетями в условии.',
+      'Packet desynchronization profile. In Auto mode, background auto_tune adapts strategies on the fly; the manual strategy finder is a one-shot tester to pin a fixed strategy. For Discord voice, use a dedicated source with the discord preset (UDP Fake) and subnets enabled in the traffic condition.',
     ),
   );
   o.modalonly = true;
