@@ -1288,8 +1288,8 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
         let data = state.data.read().await;
         (
             data.settings.smart_detect,
-            data.smart_detect_mode.clone(),
-            data.ai_persistent_smart_detect,
+            data.settings.smart_detect_mode.clone(),
+            data.settings.ai_persistent_smart_detect,
             snapshot_smart_detect_tick_store(&data),
         )
     };
