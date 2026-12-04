@@ -19322,8 +19322,8 @@ mod tests {
         assert_eq!(payload["base_marker"]["preserved"], true);
         assert_eq!(payload["dns_leak"]["dns_servers"][0]["ip"], "1.1.1.1");
         assert_eq!(
-            payload["dns_leak"]["dns_servers"][0]["type"],
-            store.settings.dns_type
+            payload["dns_leak"]["dns_servers"][0]["type"].as_str(),
+            Some(store.settings.dns_type.as_str())
         );
         assert_eq!(payload["ipv6_leaked"], true);
         assert_eq!(payload["ipv6_leak"]["direct_ipv6"], "2001:4860::1");
