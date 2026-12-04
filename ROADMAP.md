@@ -1,0 +1,148 @@
+# ROADMAP — Tachyon / Tachyon Core
+
+**Обновлено:** 2026-12-04  
+**Базовая upstream ревизия:** `c0d973c241e6af00df0004d8241825c6b8c1558b`
+
+Этот файл — отдельный живой roadmap проекта. При каждом следующем запросе по Tachyon обновлять статус, историю, блокеры и точные CI/commit evidence. Не перезаписывать историю предыдущих этапов.
+
+## Цель
+
+Развивать Tachyon как модульный, лёгкий и надёжный single-binary control plane для Tachyon Core/OpenWrt. Снижать лишнее копирование, время удержания locks и связанность модулей без изменения поведения работающего роутера.
+
+## Неизменяемые ограничения
+
+- Только Tachyon и Tachyon Core; альтернативные ядра не рассматриваем.
+- Не менять production router, DNS, WireGuard, routing, firewall или Core runtime в рамках архитектурных PR.
+- Не останавливать и не перезапускать production services.
+- Не менять persisted JSON, API, Ubus, MCP, CLI и Core protocol без отдельной спецификации.
+- Не делать merge, auto-merge, package promotion или deployment без отдельного согласования.
+- Сохранять low-memory runtime guardrails.
+- Не заявлять проценты ускорения без воспроизводимого benchmark.
+
+## P0 — текущая серия оптимизаций состояния
+
+### PR #680 — Ubus leak check
+
+- [x] Убрать полные копии `RouterStoreData` и `LiveTelemetry` в Ubus leak check.
+- [x] Сузить settings snapshot, прочитать только `core_running`, первый DNS address.
+- [x] Сохранить Main route resolution/fallback и payload schema.
+- [x] CI `47292743849` — SUCCESS; formatting, Clippy, tests, Pure-Rust audit, MIPS32, musl, Frontend/Locale, ShellCheck/Packager и ARM release package build прошли.
+- [x] PR #680 переведён в Ready for review.
+- [ ] Получить review и исправить замечания.
+- [ ] Не выполнять merge без отдельного разрешения.
+
+PR: https://github.com/Dushnilin/tachyon/pull/680  
+Head: `07fc7e76cc607c1485a7253d7865563aef38b4ea`  
+Base: `c0d973c241e6af00df0004d8241825c6b8c1558b`
+
+### Остальные PR #669–#678
+
+- [x] Все ранее подтверждённые CI runs прошли.
+- [ ] Сверить каждый head с актуальным upstream main перед ревью/merge.
+- [ ] Обновлять по одной ветке, повторять CI; не выполнять массовый rebase.
+- [ ] Особое внимание общим изменениям `src/diagnostics.rs` в #670/#672/#673/#674.
+- [ ] Не выполнять merge автоматически.
+
+## P1 — архитектурные границы
+
+### PR #681 — устранить цикл store/config_gen
+
+Beads: `hl4252bdf-6eu`  
+OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
+
+- [x] Проведён source-backed аудит дерева модулей и зависимостей.
+- [x] Подтверждён цикл `store -> config_gen -> store`.
+- [x] Выделен чистый `src/geo.rs` с классификацией флагов/стран.
+- [x] Сохранены `config_gen::detect_country_code` и `config_gen::extract_flag_emoji_country_code` через re-export.
+- [x] `store.rs` переключён на `crate::geo`.
+- [x] Добавлены тесты flag/RU/EN/city/ISO/unknown cases.
+- [ ] Добавить/проверить архитектурную документацию и этот roadmap в PR.
+- [ ] Запустить полный CI full/light.
+- [ ] Открыть PR и получить review.
+- [ ] Не выполнять merge.
+
+### Следующие архитектурные этапы
+
+- [ ] Убрать зависимость `smart_detect -> ubus_bridge`: выделить application/store use case, оставить UCI JSON sync в adapter.
+- [ ] Разделить transport и use-case ответственность в `api.rs` и `ubus_bridge.rs`.
+- [ ] Разделить `config_gen.rs` на protocol parsers, subscription parsers, normalization, outbound builder и compiler.
+- [ ] Разделить `store.rs` на model, telemetry, persistence/recovery и migrations.
+- [ ] Разделить `core_mgr.rs` на process lifecycle, Core/Clash client, telemetry и subscription engine.
+- [ ] Переосмыслить имя/структуру `snapshots.rs`: сейчас это user profile/backup/transfer module, а не state snapshot abstraction.
+- [ ] Добавить runtime-owned worker supervisor с cancellation и контролируемым join/abort.
+
+## P1 — состояние и транзакции
+
+- [ ] Завершить Beads `hl4252bdf-asj`: сериализация reload store с subscription transaction persistence.
+- [ ] Измерить время удержания store read/write locks во время save/reload.
+- [ ] Рассмотреть сериализацию JSON/file I/O после создания согласованного snapshot, но только с generation/CAS и transaction lock против lost updates.
+- [ ] Продолжать narrow snapshots для API discovery, Telegram status, Local Doctor, AI Doctor, FakeIP Probe, bootstrap, subscription refresh и telemetry.
+- [ ] Разделять persisted configuration, live observations, session/security state и worker/job state.
+- [ ] Не дробить `LiveTelemetry` на множество locks до анализа lock order и измерений.
+
+## P1 — следующие задачи Beads
+
+| ID | Направление | Зависимость |
+|---|---|---|
+| `hl4252bdf-htx` | DNS benchmark/fuzzer CLI dispatch до full snapshots | #680 |
+| `hl4252bdf-7lr` | Core telemetry metadata snapshot | `hl4252bdf-wiv` / PR #675 |
+| `hl4252bdf-asj` | Serialize store reload с subscription persistence | Независимая, требует анализа transaction ordering |
+| `hl4252bdf-olr` | API discovery narrow store snapshot | Независимая |
+| `hl4252bdf-evi` | Telegram status narrow store snapshot | Независимая |
+| `hl4252bdf-3xk` | LiveTelemetry/status lock scope | Зависит от endpoint read-set audit |
+
+Не начинать конфликтующие изменения одного файла параллельно. Сначала завершать или явно stack-ить зависимые PR.
+
+## P2 — модульная декомпозиция
+
+- [ ] `config_gen`: protocol parsers по семействам, единые parser contracts и common normalization.
+- [ ] `ubus_bridge`: JSON-RPC dispatcher, UCI adapter, file bridge, CLI и status metadata.
+- [ ] `api`: HTTP parser/transport, authentication/access middleware и endpoint handlers.
+- [ ] `diagnostics`: check registry, probes, reports, quick fixes и support bundle.
+- [ ] `core_mgr`: process lifecycle, Core client, telemetry poller, subscription refresh.
+- [ ] `snapshots`: profiles, backup/rollback и transfer tickets.
+- [ ] `store`: data models, persistence/recovery, migrations и live telemetry.
+- [ ] Characterization tests до каждого extraction; public/internal paths сохранять временными re-export, пока callers не мигрируют.
+
+## P2 — runtime и concurrency
+
+- [ ] Составить inventory всех background workers, intervals, spawned child tasks, cancellation points и shutdown budgets.
+- [ ] Разработать TaskSupervisor на уровне runtime с cancellation signal и контролируемым завершением.
+- [ ] Сохранить текущий current-thread Tokio runtime, 4 blocking threads и 512 KiB stack до измерений.
+- [ ] Сохранить HTTP concurrency, request-size limits и bounded telemetry.
+- [ ] Проверить detached subscription/list/update tasks на overlap, backpressure и дедупликацию.
+
+## P2 — features и dependencies
+
+- [ ] Проверить реальную пользу `full`/`light` feature layout и optional dependency candidates.
+- [ ] Измерить бинарный размер, compile time и dependency graph full/light до изменения Cargo.toml.
+- [ ] Не делать зависимости optional только ради эстетики: проверять target matrix и package build.
+
+## P3 — возможный multi-crate workspace
+
+- [ ] Рассматривать только после стабилизации internal module boundaries.
+- [ ] Кандидаты: domain/config, application/use-cases, platform adapters.
+- [ ] Сравнить compile times, test isolation, dependency constraints и binary size.
+- [ ] Не разделять на процессы/сервисы без доказанной операционной выгоды.
+
+## Документация и качество
+
+- [x] Добавить инженерный architecture overview.
+- [x] Создать отдельный root `ROADMAP.md`.
+- [ ] Обновлять roadmap при каждом запросе и фиксировать exact commit/CI evidence.
+- [ ] Для архитектурных решений добавлять ADR/OpenSpec proposal.
+- [ ] Все PR описывать на русском, с scope/non-goals, тестами, рисками и compatibility.
+- [ ] Сохранять чистый diff и отдельные PR для независимых изменений.
+
+## Журнал
+
+### 2026-12-04 — архитектурный аудит и первый extraction
+
+- Upstream baseline: `c0d973c241e6af00df0004d8241825c6b8c1558b`.
+- PR #680 получил полный CI SUCCESS (`47292743849`) и переведён в Ready for review; merge не выполнялся.
+- Source audit подтвердил cycle `store -> config_gen -> store`, coupling `smart_detect -> ubus_bridge`, широкую `LiveTelemetry` lock область и detached background tasks.
+- Создан Beads task `hl4252bdf-6eu` и валидированный OpenSpec change `tachyon-modular-boundaries-and-store-config-cycle`.
+- Ветка `codex/modular-architecture-geo-boundary` создана от upstream main.
+- Country classifier вынесен в `src/geo.rs`; существующие пути re-export сохранены; store больше не импортирует config_gen.
+- Добавлены тесты классификации и подготовлены архитектурная документация и отдельный roadmap.
+- Router/Tachyon Core runtime/config/network не изменялись.
