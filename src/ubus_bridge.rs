@@ -22788,16 +22788,16 @@ tls=TLSv1.3
         }
 
         let status = handle_engine_status(&state).await;
-        assert_eq!(status["success"], true);
+        assert!(status["success"].as_bool().unwrap_or(false));
         assert_eq!(status["engine"], "tachyon-core");
-        assert_eq!(status["running"], true);
+        assert!(status["running"].as_bool().unwrap_or(false));
         assert_eq!(status["pid"], 4321);
         assert_eq!(status["version"], "0.6.9-test");
         assert_eq!(status["uptime_seconds"], 123);
-        assert_eq!(status["config_drift"], true);
+        assert!(status["config_drift"].as_bool().unwrap_or(false));
         assert_eq!(status["desired_config_digest"], "desired-test");
         assert_eq!(status["applied_config_digest"], "applied-test");
-        assert_eq!(status["safe_minimal_active"], true);
+        assert!(status["safe_minimal_active"].as_bool().unwrap_or(false));
         assert_eq!(status["sections"], 0);
         assert_eq!(status["outbounds"], 0);
         assert_eq!(status["conditions"], 0);
