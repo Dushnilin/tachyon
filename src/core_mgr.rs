@@ -6023,8 +6023,19 @@ impl CoreManager {
     }
 
     pub async fn refresh_due_subscriptions(&self, target: Option<&str>) -> anyhow::Result<usize> {
-        let candidate = self.state.data.read().await.clone();
-        let last_attempts = self.sub_last_attempt.lock().await.clone();
+        let candidate = self.state.data.read().await;
+        let mut last_attempts = self.sub_last_attempt.lock().await;
+        if !last_attempts.is_empty() {
+            let active_ids: HashSet<&str> = candidate
+                .outbound_sources
+                .iter()
+                .filter(|src| src.source_type == "subscription")
+                .map(|src| src.id.as_str())
+                .collect();
+            // Disabled subscriptions retain their retry timing. Deleted or converted
+            // sources no longer need entries in the in-memory attempt map.
+            last_attempts.retain(|id, _| active_ids.contains(id.as_str()));
+        }
         let target_ids = target
             .map(|t| t.trim())
             .filter(|t| !t.is_empty())
@@ -6042,6 +6053,7 @@ impl CoreManager {
                 due_ids.push(src.id.clone());
             }
         }
+        drop(last_attempts);
         drop(candidate);
 
         let mut total_updated = 0usize;
@@ -6068,7 +6080,7 @@ impl CoreManager {
             if !still_due {
                 continue;
             }
-            if let Ok(cnt) = self.refresh_subscription_source_locked(&id).await {
+            if let Ok(cnt) = boxed_fut(|| self.refresh_subscription_source_locked(&id)).await {
                 total_updated += cnt;
             }
         }
@@ -8811,6 +8823,47 @@ mod core_mgr_tests {
 
         src.subscription_update_enabled = false;
         assert!(!subscription_source_is_due(&src, 0, 100_000));
+    }
+
+    #[tokio::test]
+    async fn refresh_due_subscriptions_prunes_retired_attempts() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_subscription_retired_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        let state = AppState::load_or_create(dir.join("store.json")).expect("load store");
+        {
+            let mut data = state.data.write().await;
+            data.outbound_sources = vec![
+                crate::store::OutboundSource {
+                    id: "disabled".into(),
+                    source_type: "subscription".into(),
+                    enabled: false,
+                    ..Default::default()
+                },
+                crate::store::OutboundSource {
+                    id: "converted".into(),
+                    source_type: "proxy_links".into(),
+                    ..Default::default()
+                },
+            ];
+        }
+        let core = CoreManager::new(Arc::clone(&state));
+        {
+            let mut attempts = core.sub_last_attempt.lock().await;
+            attempts.insert("disabled".into(), 100);
+            attempts.insert("converted".into(), 200);
+            attempts.insert("deleted".into(), 300);
+        }
+
+        assert_eq!(core.refresh_due_subscriptions(None).await.unwrap(), 0);
+        {
+            let attempts = core.sub_last_attempt.lock().await;
+            assert_eq!(attempts.len(), 1);
+            assert_eq!(attempts.get("disabled"), Some(&100));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

@@ -355,65 +355,72 @@ fn mcp_tools_call<'a>(
     })
 }
 
-pub async fn handle_mcp_rpc(state: &Arc<AppState>, core: &Arc<CoreManager>, req: &Value) -> Value {
-    let id = req.get("id").cloned().unwrap_or(Value::Null);
-    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+#[inline(never)]
+pub fn handle_mcp_rpc<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    req: &'a Value,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+    Box::pin(async move {
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
-    match method {
-        "initialize" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "protocolVersion": "2024-11-05",
-                "serverInfo": {
-                    "name": "tachyon-mcp",
-                    "version": crate::store::TACHYON_VERSION
-                },
-                "capabilities": {
-                    "tools": {},
-                    "resources": {}
+        match method {
+            "initialize" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "serverInfo": {
+                        "name": "tachyon-mcp",
+                        "version": crate::store::TACHYON_VERSION
+                    },
+                    "capabilities": {
+                        "tools": {},
+                        "resources": {}
+                    }
                 }
+            }),
+            "resources/list" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "resources": [
+                        { "uri": "tachyon://status", "name": "Router & Tachyon Status", "mimeType": "application/json" },
+                        { "uri": "tachyon://config-plan", "name": "Compiled Configuration Plan", "mimeType": "application/json" },
+                        { "uri": "tachyon://doctor", "name": "Local Diagnostics Report", "mimeType": "application/json" },
+                        { "uri": "tachyon://health", "name": "Live tachyon-core Health", "mimeType": "application/json" },
+                        { "uri": "tachyon://anomalies", "name": "Active Connection Anomalies", "mimeType": "application/json" }
+                    ]
+                }
+            }),
+            "resources/read" => {
+                let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+                mcp_read_resource(state, core, id, uri).await
             }
-        }),
-        "resources/list" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "resources": [
-                    { "uri": "tachyon://status", "name": "Router & Tachyon Status", "mimeType": "application/json" },
-                    { "uri": "tachyon://config-plan", "name": "Compiled Configuration Plan", "mimeType": "application/json" },
-                    { "uri": "tachyon://doctor", "name": "Local Diagnostics Report", "mimeType": "application/json" },
-                    { "uri": "tachyon://health", "name": "Live tachyon-core Health", "mimeType": "application/json" },
-                    { "uri": "tachyon://anomalies", "name": "Active Connection Anomalies", "mimeType": "application/json" }
-                ]
-            }
-        }),
-        "resources/read" => {
-            let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
-            mcp_read_resource(state, core, id, uri).await
+            "tools/list" => mcp_tools_list_response(id),
+            "tools/call" => mcp_tools_call(state, core, id, &params).await,
+            "notifications/initialized" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {}
+            }),
+            _ if method.starts_with("notifications/") => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {}
+            }),
+            _ => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": -32601,
+                    "message": format!("Method not found: {method}")
+                }
+            }),
         }
-        "tools/list" => mcp_tools_list_response(id),
-        "tools/call" => mcp_tools_call(state, core, id, &params).await,
-        "notifications/initialized" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {}
-        }),
-        _ if method.starts_with("notifications/") => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {}
-        }),
-        _ => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {
-                "code": -32601,
-                "message": format!("Method not found: {method}")
-            }
-        }),
-    }
+    })
 }
 
 /// Run MCP server over stdin/stdout (`tachyon mcp`).
