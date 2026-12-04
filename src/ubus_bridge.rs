@@ -19278,6 +19278,38 @@ mod tests {
     }
 
     #[test]
+    fn leak_check_main_route_resolver_preserves_store_leaf_fallback() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.sections = vec![RoutingSection {
+            id: "Main".to_string(),
+            outbound_source_refs: vec!["links".to_string()],
+            ..Default::default()
+        }];
+        store.outbound_sources = vec![OutboundSource {
+            id: "links".to_string(),
+            enabled: true,
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-4111-8111-111111111111@198.51.100.1:443#Fallback%20Node"
+                    .to_string(),
+            ],
+            ..Default::default()
+        }];
+        let proxies = json!({
+            "Fallback Node": { "type": "VLESS" }
+        });
+
+        assert_eq!(
+            resolve_clash_group_for_target(
+                &store,
+                proxies.as_object(),
+                "Main"
+            ),
+            "Fallback Node"
+        );
+    }
+
+    #[test]
     fn leak_check_settings_snapshot_uses_default_dns_server_when_missing() {
         let mut store = crate::store::RouterStoreData::default();
         store.settings.dns_servers.clear();
