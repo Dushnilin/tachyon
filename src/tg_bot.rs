@@ -2270,13 +2270,13 @@ pub(crate) fn classify_event_notification(
 
 pub(crate) fn collect_observed_event_notifications(
     obs: &mut BotEventObserver,
-    live: &crate::store::LiveTelemetry,
+    events: &[crate::store::EventRecord],
     now: i64,
     ru: bool,
 ) -> (Vec<(&'static str, String)>, bool) {
     let mut emitted_restart = false;
     let mut out = Vec::new();
-    for ev in &live.events {
+    for ev in events {
         if ev.seq > 0 {
             if ev.seq <= obs.last_seen_event_seq {
                 continue;
@@ -2306,7 +2306,17 @@ async fn observe_and_notify_events(
     core: &Arc<CoreManager>,
 ) {
     let d = state.data.read().await.clone();
-    let live = state.live.read().await.clone();
+    let (core_pid, core_running, wan_healthy, dns_healthy, events, honeypot_hits) = {
+        let live = state.live.read().await;
+        (
+            core_pid,
+            core_running,
+            wan_healthy,
+            dns_healthy,
+            events.clone(),
+            honeypot_hits.clone(),
+        )
+    };
     let now = unix_now_secs();
     let ru = is_ru(&d);
 
@@ -2373,7 +2383,7 @@ async fn observe_and_notify_events(
     }
 
     let (event_notices, emitted_restart) =
-        collect_observed_event_notifications(obs, &live, now, ru);
+        collect_observed_event_notifications(obs, &events, now, ru);
     for (kind, txt) in event_notices {
         notify_if_enabled(&d, kind, &txt);
     }
