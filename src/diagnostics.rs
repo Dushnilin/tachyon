@@ -9752,9 +9752,47 @@ pub async fn tick_list_updates_if_due(core: &Arc<CoreManager>) -> bool {
     crate::updater::run_list_updates_if_due(core).await
 }
 
+/// Keep only settings and section flags used by FakeIP Probe and selective-TProxy detection.
+fn build_fakeip_probe_store_snapshot(store: &RouterStoreData) -> RouterStoreData {
+    let settings = crate::store::GlobalSettings {
+        core_config_path: store.settings.core_config_path.clone(),
+        entware_dns_mode: store.settings.entware_dns_mode.clone(),
+        entware_dns_port: store.settings.entware_dns_port,
+        fakeip_enabled: store.settings.fakeip_enabled,
+        fakeip_inet4_range: store.settings.fakeip_inet4_range.clone(),
+        fakeip_inet6_range: store.settings.fakeip_inet6_range.clone(),
+        ipv6_mode: store.settings.ipv6_mode.clone(),
+        ipv6_leak_guard: store.settings.ipv6_leak_guard,
+        enable_ipv6: store.settings.enable_ipv6,
+        selective_tproxy: store.settings.selective_tproxy,
+        proxy_mode: store.settings.proxy_mode.clone(),
+        routing_strategy: store.settings.routing_strategy.clone(),
+        ..Default::default()
+    };
+    let sections = store
+        .sections
+        .iter()
+        .map(|section| crate::store::RoutingSection {
+            enabled: section.enabled,
+            match_all: section.match_all,
+            action: section.action.clone(),
+            connection_type: section.connection_type.clone(),
+            ..Default::default()
+        })
+        .collect();
+    RouterStoreData {
+        settings,
+        sections,
+        ..Default::default()
+    }
+}
+
 /// Self-contained FakeIP & public exit IP probe for frontend diagnostics.
 pub async fn run_fakeip_probe(state: &Arc<AppState>, via_proxy: bool) -> Value {
-    let d = Box::new(state.data.read().await.clone());
+    let d = {
+        let store = state.data.read().await;
+        build_fakeip_probe_store_snapshot(&store)
+    };
     let (_lan_v6, wan_v6, _) = tokio::task::spawn_blocking(crate::sys_info::detect_router_ipv6_ips)
         .await
         .unwrap_or_default();
@@ -10720,6 +10758,59 @@ pub async fn build_desync_scoreboard(core: &Arc<CoreManager>) -> Value {
 mod tests {
     use super::*;
     use crate::store::{RoutingSection, TrafficCondition};
+
+    #[test]
+    fn fakeip_probe_snapshot_preserves_probe_and_selective_tproxy_semantics() {
+        let mut store = RouterStoreData::default();
+        store.settings.core_config_path = "/tmp/core-config.json".to_string();
+        store.settings.entware_dns_mode = "override".to_string();
+        store.settings.entware_dns_port = 1053;
+        store.settings.fakeip_enabled = true;
+        store.settings.fakeip_inet4_range = "198.18.0.0/15".to_string();
+        store.settings.fakeip_inet6_range = "fc00::/18".to_string();
+        store.settings.ipv6_mode = "auto".to_string();
+        store.settings.ipv6_leak_guard = true;
+        store.settings.enable_ipv6 = true;
+        store.settings.selective_tproxy = true;
+        store.settings.proxy_mode = "tproxy".to_string();
+        store.settings.routing_strategy = "rule".to_string();
+        store.settings.ai_doctor_api_key = "must-not-be-copied".to_string();
+        store.sections.push(crate::store::RoutingSection {
+            id: "catch-all".to_string(),
+            enabled: true,
+            match_all: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            domains: vec!["large-unused-domain-list".to_string()],
+            ..Default::default()
+        });
+
+        let snapshot = build_fakeip_probe_store_snapshot(&store);
+        assert_eq!(snapshot.settings.core_config_path, "/tmp/core-config.json");
+        assert_eq!(snapshot.settings.entware_dns_mode, "override");
+        assert_eq!(snapshot.settings.entware_dns_port, 1053);
+        assert_eq!(snapshot.settings.fakeip_inet4_range, "198.18.0.0/15");
+        assert_eq!(snapshot.settings.fakeip_inet6_range, "fc00::/18");
+        assert!(snapshot.settings.ai_doctor_api_key.is_empty());
+        assert_eq!(snapshot.sections.len(), 1);
+        assert_eq!(snapshot.sections[0].action, "proxy");
+        assert_eq!(snapshot.sections[0].connection_type, "proxy");
+        assert!(snapshot.sections[0].domains.is_empty());
+        assert!(snapshot.outbound_sources.is_empty());
+        assert_eq!(
+            crate::net_stack::selective_tproxy_active(&snapshot),
+            crate::net_stack::selective_tproxy_active(&store)
+        );
+
+        store.sections[0].action = "direct".to_string();
+        store.sections[0].connection_type = "direct".to_string();
+        let direct_snapshot = build_fakeip_probe_store_snapshot(&store);
+        assert_eq!(
+            crate::net_stack::selective_tproxy_active(&direct_snapshot),
+            crate::net_stack::selective_tproxy_active(&store)
+        );
+        assert!(crate::net_stack::selective_tproxy_active(&direct_snapshot));
+    }
 
     #[test]
     fn inbound_only_wireguard_endpoint_is_not_classified_as_outbound() {
