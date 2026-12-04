@@ -6388,33 +6388,109 @@ fn strip_nft_lines_containing(ruleset: &str, needle: &str) -> String {
         .collect()
 }
 
-async fn apply_nft_stdin_with_fib_fallback(ruleset: &str) -> anyhow::Result<()> {
-    try_modprobe_quiet("nft_fib_inet").await;
-    match apply_nft_stdin(ruleset).await {
+const NFT_CREATE_DELETE_PREAMBLE: &str =
+    "table inet TachyonTable\ndelete table inet TachyonTable\n";
+const NFT_DELETE_PREAMBLE: &str = "delete table inet TachyonTable\n";
+
+fn prepare_nft_table_reset_preamble(ruleset: &str, table_exists: bool) -> String {
+    if let Some(rest) = ruleset.strip_prefix(NFT_CREATE_DELETE_PREAMBLE) {
+        if table_exists {
+            format!("{NFT_DELETE_PREAMBLE}{rest}")
+        } else {
+            rest.to_string()
+        }
+    } else {
+        ruleset.to_string()
+    }
+}
+
+fn strip_nft_table_delete_preamble(ruleset: &str) -> String {
+    if let Some(rest) = ruleset.strip_prefix(NFT_CREATE_DELETE_PREAMBLE) {
+        rest.to_string()
+    } else if let Some(rest) = ruleset.strip_prefix(NFT_DELETE_PREAMBLE) {
+        rest.to_string()
+    } else {
+        ruleset.to_string()
+    }
+}
+
+fn required_nft_kernel_modules(ruleset: &str) -> Vec<&'static str> {
+    let mut modules = Vec::new();
+    if ruleset.contains("tproxy ") {
+        modules.extend(["nf_tproxy_ipv4", "nf_tproxy_ipv6", "nft_tproxy"]);
+    }
+    if ruleset.contains("socket ") {
+        modules.extend(["nf_socket_ipv4", "nf_socket_ipv6", "nft_socket"]);
+    }
+    if ruleset.contains("fib ") {
+        modules.extend(["nft_fib", "nft_fib_ipv4", "nft_fib_ipv6", "nft_fib_inet"]);
+    }
+    if ruleset.contains("reject") {
+        modules.extend([
+            "nf_reject_ipv4",
+            "nf_reject_ipv6",
+            "nft_reject",
+            "nft_reject_inet",
+        ]);
+    }
+    modules
+}
+
+async fn apply_nft_stdin_with_table_reset_fallback(
+    script: &str,
+    has_delete_preamble: bool,
+) -> anyhow::Result<()> {
+    match apply_nft_stdin(script).await {
         Ok(()) => Ok(()),
-        Err(first_err) if ruleset.contains("socket cgroupv2") => {
+        Err(err) if has_delete_preamble => {
+            let msg = format!("{err:#}");
+            if msg.contains("No such file or directory") || msg.contains("TachyonTable") {
+                let _ = run_nft_quiet(&["delete", "table", "inet", "TachyonTable"], None).await;
+                let clean = strip_nft_table_delete_preamble(script);
+                apply_nft_stdin(&clean).await
+            } else {
+                Err(err)
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn apply_nft_stdin_with_fib_fallback(ruleset: &str) -> anyhow::Result<()> {
+    for module in required_nft_kernel_modules(ruleset) {
+        try_modprobe_quiet(module).await;
+    }
+    let table_exists = check_nft_table_active().await;
+    let prepared = prepare_nft_table_reset_preamble(ruleset, table_exists);
+    let has_delete_preamble = prepared.starts_with(NFT_DELETE_PREAMBLE);
+
+    match apply_nft_stdin_with_table_reset_fallback(&prepared, has_delete_preamble).await {
+        Ok(()) => Ok(()),
+        Err(first_err) if prepared.contains("socket cgroupv2") => {
             eprintln!(
                 "[tachyon] nft apply with socket cgroupv2 failed ({first_err:#}); retrying without cgroupv2 rules"
             );
-            let without_cg = strip_nft_lines_containing(ruleset, "socket cgroupv2");
-            match apply_nft_stdin(&without_cg).await {
+            let without_cg = strip_nft_lines_containing(&prepared, "socket cgroupv2");
+            match apply_nft_stdin_with_table_reset_fallback(&without_cg, has_delete_preamble).await
+            {
                 Ok(()) => Ok(()),
                 Err(second_err) if without_cg.contains("fib ") => {
                     eprintln!(
                         "[tachyon] nft apply with fib expressions failed ({second_err:#}); retrying without fib rules"
                     );
                     let without_fib = strip_nft_lines_containing(&without_cg, "fib ");
-                    apply_nft_stdin(&without_fib).await
+                    apply_nft_stdin_with_table_reset_fallback(&without_fib, has_delete_preamble)
+                        .await
                 }
                 Err(err) => Err(err),
             }
         }
-        Err(first_err) if ruleset.contains("fib ") => {
+        Err(first_err) if prepared.contains("fib ") => {
             eprintln!(
                 "[tachyon] nft apply with fib expressions failed ({first_err:#}); retrying without fib rules"
             );
-            let stripped = strip_nft_lines_containing(ruleset, "fib ");
-            apply_nft_stdin(&stripped).await
+            let stripped = strip_nft_lines_containing(&prepared, "fib ");
+            apply_nft_stdin_with_table_reset_fallback(&stripped, has_delete_preamble).await
         }
         Err(err) => Err(err),
     }
@@ -7113,6 +7189,10 @@ fn find_kernel_module_file(base_dir: &Path, module: &str, depth: usize) -> Optio
 }
 
 pub(crate) async fn try_modprobe_quiet(module: &str) {
+    let sys_name = module.replace('-', "_");
+    if std::path::Path::new("/sys/module").join(&sys_name).exists() {
+        return;
+    }
     let ok = Command::new("modprobe")
         .arg(module)
         .stdout(Stdio::null())
@@ -10348,5 +10428,56 @@ table inet TachyonTable {
         assert!(tun_nft.contains("chain mss_clamp {"));
         assert!(tun_nft.contains("tcp option maxseg size set rt mtu"));
         assert!(tun_nft.contains("ip daddr 203.0.113.5/32 return"));
+    }
+
+    #[test]
+    fn test_prepare_nft_table_reset_preamble_avoids_create_delete_in_same_batch() {
+        let store = RouterStoreData::default();
+        let raw = compile_nftables_ruleset(&store);
+        assert!(raw.starts_with(NFT_CREATE_DELETE_PREAMBLE));
+
+        let fresh = prepare_nft_table_reset_preamble(&raw, false);
+        assert!(
+            fresh.starts_with("table inet TachyonTable {"),
+            "when table does not exist, ruleset must start directly with table definition"
+        );
+        assert!(
+            !fresh.contains("delete table inet TachyonTable"),
+            "fresh table creation must not emit delete table"
+        );
+
+        let existing = prepare_nft_table_reset_preamble(&raw, true);
+        assert!(
+            existing.starts_with("delete table inet TachyonTable\ntable inet TachyonTable {"),
+            "when table exists, ruleset must atomically replace via single delete + table definition"
+        );
+
+        assert_eq!(strip_nft_table_delete_preamble(&raw), fresh);
+        assert_eq!(strip_nft_table_delete_preamble(&existing), fresh);
+    }
+
+    #[test]
+    fn test_required_nft_kernel_modules_orders_dependencies_before_nft_exprs() {
+        let mut store = RouterStoreData::default();
+        store.settings.fakeip_enabled = true;
+        store.settings.ipv6_leak_guard = true;
+        let ruleset = compile_nftables_ruleset(&store);
+        let modules = required_nft_kernel_modules(&ruleset);
+
+        let idx_v4 = modules
+            .iter()
+            .position(|m| *m == "nf_tproxy_ipv4")
+            .expect("nf_tproxy_ipv4");
+        let idx_v6 = modules
+            .iter()
+            .position(|m| *m == "nf_tproxy_ipv6")
+            .expect("nf_tproxy_ipv6");
+        let idx_tproxy = modules
+            .iter()
+            .position(|m| *m == "nft_tproxy")
+            .expect("nft_tproxy");
+        assert!(idx_v4 < idx_tproxy && idx_v6 < idx_tproxy);
+        assert!(modules.contains(&"nft_fib_inet"));
+        assert!(modules.contains(&"nft_reject_inet"));
     }
 }
