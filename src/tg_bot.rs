@@ -568,13 +568,25 @@ pub fn notify_bot_wakeup() {
     TG_WAKEUP_NOTIFY.notify_one();
 }
 
-pub fn is_bot_effectively_running(d: &RouterStoreData) -> bool {
+pub(crate) fn is_bot_effectively_running_parts(
+    enabled: bool,
+    token_present: bool,
+    admins_present: bool,
+) -> bool {
     let enabled = match TG_RUNTIME_OVERRIDE.load(Ordering::Acquire) {
         1 => false,
         2 => true,
-        _ => d.telegram.enabled,
+        _ => enabled,
     };
-    enabled && !d.telegram.bot_token.trim().is_empty() && !d.telegram.admin_ids.is_empty()
+    enabled && token_present && admins_present
+}
+
+pub fn is_bot_effectively_running(d: &RouterStoreData) -> bool {
+    is_bot_effectively_running_parts(
+        d.telegram.enabled,
+        !d.telegram.bot_token.trim().is_empty(),
+        !d.telegram.admin_ids.is_empty(),
+    )
 }
 
 pub async fn probe_bot_status(token: &str) -> (bool, String, String) {
