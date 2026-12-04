@@ -334,7 +334,7 @@ async fn handle_conn(
             d.settings.cors_origins.clone()
         };
         if !is_request_origin_allowed(
-            &method,
+            method,
             host_hdr.as_deref(),
             origin_hdr.as_deref(),
             referer_hdr.as_deref(),
@@ -349,12 +349,12 @@ async fn handle_conn(
         }
     }
 
-    // Normalize `/cgi-bin/tachyon-agent/*` alias to `/api/agent/v1/*`
-    let path = if let Some(rest) = raw_path.strip_prefix("/cgi-bin/tachyon-agent") {
-        format!("/api/agent/v1{rest}")
-    } else {
-        raw_path
-    };
+    // Normalize `/cgi-bin/tachyon-agent/*` alias to `/api/agent/v1/*`.
+    // Keep the common path borrowed; allocate only when the alias is used.
+    let normalized_path = raw_path
+        .strip_prefix("/cgi-bin/tachyon-agent")
+        .map(|rest| format!("/api/agent/v1{rest}"));
+    let path = normalized_path.as_deref().unwrap_or(raw_path);
 
     #[cfg(feature = "parental")]
     {
@@ -410,7 +410,7 @@ async fn handle_conn(
 
     // Serve 1:1 TypeScript LuCI SPA (`fe-app-tachyon`) or login page at `/`, `/tachyon*`, and `/cgi-bin/luci/admin/services/tachyon*`
     if method == "GET" {
-        if let Some(sub) = extract_luci_shell_subview(&path) {
+        if let Some(sub) = extract_luci_shell_subview(path) {
             let (ui_lang, auth_enabled, auth_mode) = {
                 let d = state.data.read().await;
                 (
@@ -594,7 +594,7 @@ async fn handle_conn(
 
     // Public Router Subscription Endpoint (`/sub/:token`, `/cgi-bin/tachyon-sub/:token`, or `/cgi-bin/tachyon-sub?token=:token`)
     if method == "GET"
-        && let Some(sub_tok) = extract_router_sub_token(&path, &query)
+        && let Some(sub_tok) = extract_router_sub_token(path, query)
     {
         #[cfg(not(feature = "server-inbounds"))]
         {
@@ -739,9 +739,9 @@ async fn handle_conn(
         &mut stream,
         state,
         core,
-        &method,
-        &path,
-        &query,
+        method,
+        path,
+        query,
         body,
         host_hdr.as_deref(),
     ))
@@ -4149,13 +4149,13 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
 }
 
-fn parse_request_line(head: &str) -> (String, String, String) {
+fn parse_request_line(head: &str) -> (&str, &str, &str) {
     let first_line = head.lines().next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
-    let method = parts.next().unwrap_or("GET").to_string();
-    let uri = parts.next().unwrap_or("/").to_string();
-    let (path, query) = uri.split_once('?').unwrap_or((&uri, ""));
-    (method, path.to_string(), query.to_string())
+    let method = parts.next().unwrap_or("GET");
+    let uri = parts.next().unwrap_or("/");
+    let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
+    (method, path, query)
 }
 
 fn parse_header(head: &str, name: &str) -> Option<String> {
@@ -4965,6 +4965,25 @@ mod p5_api_contract_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_request_line_splits_method_path_and_query_without_changing_values() {
+        let request = "POST /api/diagnostics/doctor?scope=routes&refresh=1 HTTP/1.1\\r\\nHost: router.local";
+        assert_eq!(
+            parse_request_line(request),
+            (
+                "POST",
+                "/api/diagnostics/doctor",
+                "scope=routes&refresh=1"
+            )
+        );
+    }
+
+    #[test]
+    fn test_parse_request_line_preserves_default_values() {
+        assert_eq!(parse_request_line(""), ("GET", "/", ""));
+        assert_eq!(parse_request_line("PATCH"), ("PATCH", "/", ""));
+    }
 
     #[test]
     fn test_is_trusted_lan_ip_strict_v4_and_v6() {
