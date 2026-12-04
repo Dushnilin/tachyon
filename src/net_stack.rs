@@ -163,10 +163,12 @@ pub(crate) fn effective_disable_quic_tunneled(store: &RouterStoreData) -> bool {
 /// True when selective TProxy bypass is active: only FakeIP destinations, embedded Tailscale,
 /// explicit routed subnets, and `fully_routed_ips`/MACs enter TProxy `:1602`; direct WAN
 /// connections traverse `inet fw4 forward` and keep Hardware/Software Flow Offloading.
+/// Yields to full TProxy when `full_tunnel` or `smart_detect` is active.
 pub fn selective_tproxy_active(store: &RouterStoreData) -> bool {
     if !store.settings.selective_tproxy
         || store.settings.proxy_mode != "tproxy"
         || !store.settings.fakeip_enabled
+        || store.settings.smart_detect
         || store
             .settings
             .routing_strategy
@@ -1142,6 +1144,87 @@ fn append_client_exclusion_returns(out: &mut String, excluded_ips: &[String]) {
                 "        ether saddr {} return",
                 tok.to_ascii_lowercase()
             );
+        }
+    }
+}
+
+fn append_game_console_udp_returns(
+    out: &mut String,
+    store: &RouterStoreData,
+    ipv6_active: bool,
+    fakeip_v4: &str,
+    fakeip_v6: &str,
+) {
+    if !store.settings.game_console_optimizer || store.settings.game_console_ips.is_empty() {
+        return;
+    }
+    for raw_entry in &store.settings.game_console_ips {
+        let tok = raw_entry.trim();
+        let mut is_v4 = false;
+        let mut is_v6 = false;
+        if let Some((ip_part, prefix_part)) = tok.split_once('/') {
+            if let (Ok(_v4), Ok(p)) = (
+                ip_part.parse::<std::net::Ipv4Addr>(),
+                prefix_part.parse::<u8>(),
+            ) && p <= 32
+            {
+                is_v4 = true;
+            } else if let (Ok(_v6), Ok(p)) = (
+                ip_part.parse::<std::net::Ipv6Addr>(),
+                prefix_part.parse::<u8>(),
+            ) && p <= 128
+            {
+                is_v6 = true;
+            }
+        } else if tok.parse::<std::net::Ipv4Addr>().is_ok() {
+            is_v4 = true;
+        } else if tok.parse::<std::net::Ipv6Addr>().is_ok() {
+            is_v6 = true;
+        }
+
+        if is_v4 {
+            if store.settings.fakeip_enabled {
+                let _ = writeln!(
+                    out,
+                    "        ip saddr {tok} ip daddr != {fakeip_v4} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "        ip saddr {tok} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                );
+            }
+        } else if is_v6 && ipv6_active {
+            if store.settings.fakeip_enabled {
+                let _ = writeln!(
+                    out,
+                    "        ip6 saddr {tok} ip6 daddr != {fakeip_v6} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "        ip6 saddr {tok} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                );
+            }
+        } else if crate::store::is_mac_address(tok) {
+            let mac = tok.to_ascii_lowercase();
+            if store.settings.fakeip_enabled {
+                let _ = writeln!(
+                    out,
+                    "        ether saddr {mac} ip daddr != {fakeip_v4} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                );
+                if ipv6_active {
+                    let _ = writeln!(
+                        out,
+                        "        ether saddr {mac} ip6 daddr != {fakeip_v6} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                    );
+                }
+            } else {
+                let _ = writeln!(
+                    out,
+                    "        ether saddr {mac} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                );
+            }
         }
     }
 }
@@ -3070,6 +3153,8 @@ fn compile_nftables_ruleset_full_with_opts(
         );
     }
 
+    append_game_console_udp_returns(&mut out, store, ipv6_active, fakeip_v4, fakeip_v6);
+
     if eff_webrtc {
         let _ = writeln!(out, "        jump webrtc_filter");
     }
@@ -3716,6 +3801,7 @@ fn compile_tun_guard_ruleset_full(
         type filter hook forward priority filter; policy accept;"
         );
         append_ifname_match_return(&mut out, "        ", "oifname", &bypass_ifaces);
+        append_game_console_udp_returns(&mut out, store, ipv6_active, fakeip_v4, fakeip_v6);
         let _ = writeln!(
             out,
             "        jump webrtc_filter
@@ -7794,6 +7880,7 @@ mod tests {
     #[test]
     fn test_compile_nftables_router_traffic_and_ipv6_marks() {
         let mut store = RouterStoreData::default();
+        store.settings.selective_tproxy = false;
         store.settings.route_router_traffic = true;
         store.settings.enable_ipv6 = true;
         let nft = compile_nftables_ruleset(&store);
@@ -9256,6 +9343,7 @@ config redirect 'restricted_src_ip'
         let lan_ips = vec!["192.168.1.1".to_string()];
 
         let mut store = RouterStoreData::default();
+        store.settings.selective_tproxy = false;
         store.settings.fakeip_enabled = true;
         store.settings.fakeip_inet4_range = "198.18.0.0/15".to_string();
         store.settings.route_router_traffic = true;
@@ -10479,5 +10567,62 @@ table inet TachyonTable {
         assert!(idx_v4 < idx_tproxy && idx_v6 < idx_tproxy);
         assert!(modules.contains(&"nft_fib_inet"));
         assert!(modules.contains(&"nft_reject_inet"));
+    }
+
+    #[test]
+    fn test_game_console_optimizer_emits_kernel_udp_bypass_before_webrtc_and_tproxy() {
+        let mut store = RouterStoreData::default();
+        store.settings.selective_tproxy = false;
+        store.settings.webrtc_leak_protect = true;
+        store.settings.game_console_optimizer = true;
+        store.settings.game_console_ips = vec![
+            "192.168.1.55".to_string(),
+            "192.168.2.0/24".to_string(),
+            "AA:BB:CC:DD:EE:FF".to_string(),
+        ];
+
+        let nft = compile_nftables_ruleset(&store);
+        let pre_start = nft.find("chain prerouting {").expect("prerouting");
+        let pre = &nft[pre_start..];
+        let console_ip_pos = pre
+            .find("ip saddr 192.168.1.55 ip daddr != 198.18.0.0/15 meta l4proto udp return comment \"tachyon-game-console-udp\"")
+            .expect("console ipv4 udp bypass");
+        let console_cidr_pos = pre
+            .find("ip saddr 192.168.2.0/24 ip daddr != 198.18.0.0/15 meta l4proto udp return comment \"tachyon-game-console-udp\"")
+            .expect("console cidr udp bypass");
+        let console_mac_pos = pre
+            .find("ether saddr aa:bb:cc:dd:ee:ff ip daddr != 198.18.0.0/15 meta l4proto udp return comment \"tachyon-game-console-udp\"")
+            .expect("console mac udp bypass");
+        let webrtc_pos = pre.find("jump webrtc_filter").expect("jump webrtc_filter");
+        let tproxy_pos = pre
+            .find("tproxy ip to 127.0.0.1:1602")
+            .expect("tproxy intercept");
+        assert!(console_ip_pos < webrtc_pos);
+        assert!(console_cidr_pos < webrtc_pos);
+        assert!(console_mac_pos < webrtc_pos);
+        assert!(webrtc_pos < tproxy_pos);
+
+        let mut tun_store = store.clone();
+        tun_store.settings.proxy_mode = "tun".to_string();
+        let tun_nft =
+            compile_tun_guard_ruleset_with_wan6(&tun_store, true, &[]).expect("tun guard ruleset");
+        let wf_start = tun_nft
+            .find("chain webrtc_forward {")
+            .expect("webrtc_forward");
+        let wf = &tun_nft[wf_start..];
+        let tun_console_pos = wf
+            .find("ip saddr 192.168.1.55 ip daddr != 198.18.0.0/15 meta l4proto udp return comment \"tachyon-game-console-udp\"")
+            .expect("tun console udp bypass");
+        let tun_webrtc_pos = wf.find("jump webrtc_filter").expect("tun webrtc_filter");
+        assert!(tun_console_pos < tun_webrtc_pos);
+    }
+
+    #[test]
+    fn test_selective_tproxy_default_enabled_and_yields_to_smart_detect() {
+        assert!(GlobalSettings::default().selective_tproxy);
+        let mut store = RouterStoreData::default();
+        assert!(selective_tproxy_active(&store));
+        store.settings.smart_detect = true;
+        assert!(!selective_tproxy_active(&store));
     }
 }
