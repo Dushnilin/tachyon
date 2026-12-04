@@ -3473,9 +3473,24 @@ example.com#%#//scriptlet('noop')
         assert!(actual.static_hosts.contains_key("global-host.example"));
         assert!(actual.static_hosts.contains_key("section-host.example"));
         assert!(!actual.static_hosts.contains_key("disabled.example"));
-        assert!(actual.rules.iter().any(|rule| rule.domain == "global-ad.example"));
-        assert!(actual.rules.iter().any(|rule| rule.domain == "section-ad.example"));
-        assert!(!actual.rules.iter().any(|rule| rule.domain == "disabled.example"));
+        assert!(
+            actual
+                .rules
+                .iter()
+                .any(|rule| rule.domain == "global-ad.example")
+        );
+        assert!(
+            actual
+                .rules
+                .iter()
+                .any(|rule| rule.domain == "section-ad.example")
+        );
+        assert!(
+            !actual
+                .rules
+                .iter()
+                .any(|rule| rule.domain == "disabled.example")
+        );
     }
 
     #[test]
