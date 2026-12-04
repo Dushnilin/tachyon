@@ -11096,7 +11096,10 @@ mod tests {
         assert!(snapshot.outbound_sources[0].proxy_links.is_empty());
         assert_eq!(snapshot.outbound_sources[1].cached_nodes.len(), 1);
         assert!(snapshot.outbound_sources[1].cached_nodes[0].tag.is_empty());
-        assert_eq!(snapshot.outbound_sources[1].proxy_links, vec![String::new()]);
+        assert_eq!(
+            snapshot.outbound_sources[1].proxy_links,
+            vec![String::new()]
+        );
         assert_eq!(snapshot.settings.lang, "en");
         assert_eq!(snapshot.settings.core_config_path, "/tmp/core-config.json");
         assert_eq!(snapshot.settings.bootstrap_dns_servers, vec![String::new()]);
