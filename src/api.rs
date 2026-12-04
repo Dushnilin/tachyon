@@ -335,9 +335,9 @@ async fn handle_conn(
         };
         if !is_request_origin_allowed(
             &method,
-            host_hdr.as_deref(),
-            origin_hdr.as_deref(),
-            referer_hdr.as_deref(),
+            host_hdr,
+            origin_hdr,
+            referer_hdr,
             &cors_origins,
         ) {
             return send_json(
@@ -431,7 +431,7 @@ async fn handle_conn(
         if path == "/favicon.svg" || path == "/favicon.ico" {
             let etag = "\"tachyon-favicon-v1\"";
             let inm = parse_header(&head_str, "if-none-match");
-            if inm.as_deref() == Some(etag) {
+            if inm == Some(etag) {
                 return send_not_modified(&mut stream, etag).await;
             }
             let cache_ctrl = if query.contains("v=") {
@@ -457,7 +457,7 @@ async fn handle_conn(
                     ubus_bridge::resolve_static_asset("resources/view/tachyon/i18n_ru.js")
             {
                 let inm = parse_header(&head_str, "if-none-match");
-                if inm.as_deref() == Some(etag.as_str()) {
+                if inm == Some(etag.as_str()) {
                     return send_not_modified(&mut stream, &etag).await;
                 }
                 let cache_ctrl = if query.contains("v=") {
@@ -470,7 +470,7 @@ async fn handle_conn(
             }
             let etag = ubus_bridge::translations_etag(lang);
             let inm = parse_header(&head_str, "if-none-match");
-            if inm.as_deref() == Some(etag) {
+            if inm == Some(etag) {
                 return send_not_modified(&mut stream, etag).await;
             }
             let js = ubus_bridge::serve_translations_js(lang);
@@ -552,7 +552,7 @@ async fn handle_conn(
                             .unwrap_or(0);
                         let etag = format!("\"yacd-{size}-{mtime}\"");
                         let inm = parse_header(&head_str, "if-none-match");
-                        if inm.as_deref() == Some(etag.as_str()) {
+                        if inm == Some(etag.as_str()) {
                             return send_not_modified(&mut stream, &etag).await;
                         }
                         return stream_static_file(
@@ -577,7 +577,7 @@ async fn handle_conn(
         if let Some(rel) = path.strip_prefix("/luci-static/") {
             if let Some((file_path, mime, size, etag)) = ubus_bridge::resolve_static_asset(rel) {
                 let inm = parse_header(&head_str, "if-none-match");
-                if inm.as_deref() == Some(etag.as_str()) {
+                if inm == Some(etag.as_str()) {
                     return send_not_modified(&mut stream, &etag).await;
                 }
                 let cache_ctrl = if query.contains("v=") {
@@ -625,7 +625,7 @@ async fn handle_conn(
                     .or_else(|| kv.strip_prefix("format="))
             });
             let fmt = app_param.unwrap_or(&d.settings.server_subscription_format);
-            let eff_host = resolve_effective_sub_host(&d, host_hdr.as_deref());
+            let eff_host = resolve_effective_sub_host(&d, host_hdr);
             let payload =
                 config_gen::build_router_subscription_payload(&d, eff_host.as_deref(), fmt);
             return send_plain(&mut stream, &payload).await;
@@ -736,7 +736,7 @@ async fn handle_conn(
         &path,
         &query,
         body,
-        host_hdr.as_deref(),
+        host_hdr,
     ))
     .await
 }
@@ -4964,15 +4964,15 @@ mod tests {
     #[test]
     fn test_parse_header_is_case_insensitive_without_prefix_collisions() {
         let head = "GET / HTTP/1.1\r\nHost: router.local\r\ncontent-length: 12\r\nX-Token-Extra: ignored\r\nX-Token:  secret value  \r\nEmpty:\r\n";
-        assert_eq!(parse_header(head, "host").as_deref(), Some("router.local"));
-        assert_eq!(parse_header(head, "Content-Length").as_deref(), Some("12"));
+        assert_eq!(parse_header(head, "host"), Some("router.local"));
+        assert_eq!(parse_header(head, "Content-Length"), Some("12"));
         assert_eq!(
-            parse_header(head, "x-token").as_deref(),
+            parse_header(head, "x-token"),
             Some("secret value")
         );
-        assert_eq!(parse_header(head, "empty").as_deref(), Some(""));
-        assert_eq!(parse_header(head, "x-token-ex").as_deref(), None);
-        assert_eq!(parse_header(head, "missing").as_deref(), None);
+        assert_eq!(parse_header(head, "empty"), Some(""));
+        assert_eq!(parse_header(head, "x-token-ex"), None);
+        assert_eq!(parse_header(head, "missing"), None);
     }
 
     #[test]
