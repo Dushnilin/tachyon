@@ -661,15 +661,8 @@ async fn handle_conn(
         .await;
     }
     if method == "GET" && path == "/api/auth/status" {
-        return handle_auth_status(
-            &mut stream,
-            state,
-            token,
-            local_ipc_hdr,
-            peer_ip,
-            local_ip,
-        )
-        .await;
+        return handle_auth_status(&mut stream, state, token, local_ipc_hdr, peer_ip, local_ip)
+            .await;
     }
     if method == "POST" && (path == "/api/login" || path == "/login") {
         return handle_login(&mut stream, state, body, peer_ip).await;
