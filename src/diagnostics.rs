@@ -751,6 +751,8 @@ impl PlatformDoctorContext {
     }
 }
 
+/// Keep only fields consumed by Local Doctor and its firewall/DNS helpers.
+/// Lists used solely through `is_empty()` are represented by one empty sentinel.
 fn build_doctor_store_snapshot(
     store: &RouterStoreData,
 ) -> (RouterStoreData, usize) {
@@ -11011,6 +11013,7 @@ mod tests {
         store.settings.fakeip_inet4_range = "198.18.0.0/15".to_string();
         store.settings.fakeip_inet6_range = "fc00::/18".to_string();
         store.settings.dns_strategy = "prefer_ipv4".to_string();
+        store.settings.bootstrap_dns_servers = vec!["1.1.1.1".to_string()];
         store.settings.ai_doctor_api_key = "must-not-be-copied".to_string();
         store.sections = vec![
             crate::store::RoutingSection {
@@ -11096,6 +11099,7 @@ mod tests {
         assert_eq!(snapshot.outbound_sources[1].proxy_links, vec![String::new()]);
         assert_eq!(snapshot.settings.lang, "en");
         assert_eq!(snapshot.settings.core_config_path, "/tmp/core-config.json");
+        assert_eq!(snapshot.settings.bootstrap_dns_servers, vec![String::new()]);
         assert!(snapshot.settings.ai_doctor_api_key.is_empty());
     }
 
