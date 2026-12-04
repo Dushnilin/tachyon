@@ -855,9 +855,12 @@ pub fn collect_active_hosts_list_urls(store: &RouterStoreData) -> Vec<String> {
     out
 }
 
-/// Parse inline hosts and AdGuard rules from `store.settings.static_hosts` and enabled
-/// routing sections' `dns_hosts`.
-pub fn collect_inline_rules(store: &RouterStoreData) -> ParsedInlineRules {
+/// Parse inline hosts and AdGuard rules from a detached snapshot of only the
+/// global static-host lines and enabled sections' DNS-host inputs.
+fn collect_inline_rules_from_inputs<'a>(
+    global_static_hosts: &[String],
+    sections: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> ParsedInlineRules {
     let mut out = ParsedInlineRules::default();
 
     let mut append_parsed = |parsed: ParsedListResult| {
@@ -877,25 +880,42 @@ pub fn collect_inline_rules(store: &RouterStoreData) -> ParsedInlineRules {
         }
     };
 
-    if !store.settings.static_hosts.is_empty() {
-        let joined = store.settings.static_hosts.join("\n");
+    if !global_static_hosts.is_empty() {
+        let joined = global_static_hosts.join("\n");
         append_parsed(parse_list_content(&joined, "inline:global"));
     }
 
-    for sec in &store.sections {
-        if !sec.enabled || sec.dns_hosts.trim().is_empty() {
+    for (sec_name, dns_hosts) in sections {
+        if dns_hosts.trim().is_empty() {
             continue;
         }
-        let sec_name = if sec.label.trim().is_empty() {
-            sec.id.as_str()
-        } else {
-            sec.label.as_str()
-        };
         let src = format!("inline:{sec_name}");
-        append_parsed(parse_list_content(&sec.dns_hosts, &src));
+        append_parsed(parse_list_content(dns_hosts, &src));
     }
 
     out
+}
+
+/// Parse inline hosts and AdGuard rules from `store.settings.static_hosts` and enabled
+/// routing sections' `dns_hosts`.
+pub fn collect_inline_rules(store: &RouterStoreData) -> ParsedInlineRules {
+    collect_inline_rules_from_inputs(
+        &store.settings.static_hosts,
+        store
+            .sections
+            .iter()
+            .filter(|sec| sec.enabled && !sec.dns_hosts.trim().is_empty())
+            .map(|sec| {
+                (
+                    if sec.label.trim().is_empty() {
+                        sec.id.as_str()
+                    } else {
+                        sec.label.as_str()
+                    },
+                    sec.dns_hosts.as_str(),
+                )
+            }),
+    )
 }
 
 /// Parse update interval tokens (`30m`, `1h`, `6h`, `12h`, `24h`, `7d`, or seconds) safely.
@@ -1422,8 +1442,27 @@ pub async fn update_hosts_lists_in(
     trigger_reload_on_change: bool,
 ) -> anyhow::Result<Value> {
     let _guard = update_lock().lock().await;
-    let store = { state.data.read().await.clone() };
-    let urls = collect_active_hosts_list_urls(&store);
+    let (urls, global_static_hosts, inline_sections) = {
+        let store = state.data.read().await;
+        let urls = collect_active_hosts_list_urls(&store);
+        let global_static_hosts = store.settings.static_hosts.clone();
+        let inline_sections = store
+            .sections
+            .iter()
+            .filter(|sec| sec.enabled && !sec.dns_hosts.trim().is_empty())
+            .map(|sec| {
+                (
+                    if sec.label.trim().is_empty() {
+                        sec.id.clone()
+                    } else {
+                        sec.label.clone()
+                    },
+                    sec.dns_hosts.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        (urls, global_static_hosts, inline_sections)
+    };
     let mut fetched: Vec<(String, String, bool, String)> = Vec::with_capacity(urls.len());
 
     for url in &urls {
@@ -1463,11 +1502,18 @@ pub async fn update_hosts_lists_in(
         .filter(|s| !s.ok && !s.error.is_empty())
         .map(|s| s.error.clone())
         .collect();
-    let inline = collect_inline_rules(&store);
+    let inline_rule_count = collect_inline_rules_from_inputs(
+        &global_static_hosts,
+        inline_sections
+            .iter()
+            .map(|(name, dns_hosts)| (name.as_str(), dns_hosts.as_str())),
+    )
+    .rules
+    .len();
     let total_entries = index.total_block_rules
         + index.total_allow_rules
         + index.total_static_hosts
-        + inline.rules.len();
+        + inline_rule_count;
 
     Ok(json!({
         "ok": errors.is_empty(),
@@ -2829,9 +2875,11 @@ pub async fn query_dns_block_stats_for_state(
     period: &str,
 ) -> anyhow::Result<DnsBlockStatsResponse> {
     Box::pin(sync_telemetry_from_core_if_needed(state, core, 2)).await;
-    let store = { state.data.read().await.clone() };
     let lan_devices = { state.live.read().await.lan_devices.clone() };
-    let names = build_client_name_map(&store, &lan_devices);
+    let names = {
+        let store = state.data.read().await;
+        build_client_name_map(&store, &lan_devices)
+    };
     query_dns_block_stats_in(&runtime_state_dir(), period, unix_now_secs(), &names)
 }
 
@@ -3368,6 +3416,66 @@ example.com#%#//scriptlet('noop')
         }));
 
         let _ = std::fs::remove_dir_all(&rt_dir);
+    }
+
+    #[test]
+    fn inline_rule_input_snapshot_matches_enabled_store_inputs() {
+        let mut store = RouterStoreData::default();
+        store.settings.static_hosts = vec![
+            "0.0.0.0 global-host.example".to_string(),
+            "||global-ad.example^".to_string(),
+        ];
+        store.sections = vec![
+            crate::store::RoutingSection {
+                id: "sec-1".to_string(),
+                label: "Section One".to_string(),
+                enabled: true,
+                dns_hosts: "192.168.1.10 section-host.example\n||section-ad.example^"
+                    .to_string(),
+                ..Default::default()
+            },
+            crate::store::RoutingSection {
+                id: "disabled".to_string(),
+                enabled: false,
+                dns_hosts: "||disabled.example^".to_string(),
+                ..Default::default()
+            },
+        ];
+
+        let expected = collect_inline_rules(&store);
+        let global_static_hosts = store.settings.static_hosts.clone();
+        let inline_sections: Vec<(String, String)> = store
+            .sections
+            .iter()
+            .filter(|sec| sec.enabled && !sec.dns_hosts.trim().is_empty())
+            .map(|sec| {
+                (
+                    if sec.label.trim().is_empty() {
+                        sec.id.clone()
+                    } else {
+                        sec.label.clone()
+                    },
+                    sec.dns_hosts.clone(),
+                )
+            })
+            .collect();
+        let actual = collect_inline_rules_from_inputs(
+            &global_static_hosts,
+            inline_sections
+                .iter()
+                .map(|(name, dns_hosts)| (name.as_str(), dns_hosts.as_str())),
+        );
+
+        assert_eq!(
+            serde_json::to_value(&actual).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
+        assert!(actual.static_hosts.contains_key("global-host.example"));
+        assert!(actual.static_hosts.contains_key("section-host.example"));
+        assert!(!actual.static_hosts.contains_key("disabled.example"));
+        assert!(actual.rules.iter().any(|rule| rule.domain == "global-ad.example"));
+        assert!(actual.rules.iter().any(|rule| rule.domain == "section-ad.example"));
+        assert!(!actual.rules.iter().any(|rule| rule.domain == "disabled.example"));
     }
 
     #[test]
