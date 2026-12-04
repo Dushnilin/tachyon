@@ -5318,6 +5318,40 @@ impl CoreManager {
         (out, dropped_invalid_stubs)
     }
 
+    pub(crate) fn normalize_core_subscription_outbounds(
+        outbounds: &[Value],
+        primary_tags: &HashSet<String>,
+    ) -> Vec<ParsedProxyNode> {
+        let mut raw_nodes = config_gen::normalize_singbox_json_outbounds(outbounds);
+        let urltest_members: HashSet<String> = raw_nodes
+            .iter()
+            .filter(|n| {
+                n.protocol == "urltest"
+                    || n.outbound_json.get("type").and_then(Value::as_str) == Some("urltest")
+            })
+            .filter_map(|n| n.outbound_json.get("outbounds").and_then(Value::as_array))
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect();
+        let has_hierarchy = !primary_tags.is_empty()
+            && raw_nodes
+                .iter()
+                .any(|n| n.protocol == "urltest" || n.outbound_json.get("detour").is_some());
+        if has_hierarchy {
+            for node in &mut raw_nodes {
+                if node.protocol != "urltest" && node.raw_uri == "json:standalone" {
+                    if !primary_tags.contains(&node.tag) {
+                        node.raw_uri = "json:hidden|".to_string();
+                    } else if urltest_members.contains(&node.tag) {
+                        node.raw_uri = "json:exposed".to_string();
+                    }
+                }
+            }
+        }
+        raw_nodes
+    }
+
     async fn try_core_subscription_cli(
         &self,
         args: &[String],
@@ -5369,21 +5403,7 @@ impl CoreManager {
                     .collect()
             })
             .unwrap_or_default();
-        let mut raw_nodes = config_gen::normalize_singbox_json_outbounds(outbounds);
-        let has_hierarchy = !primary_tags.is_empty()
-            && raw_nodes
-                .iter()
-                .any(|n| n.protocol == "urltest" || n.outbound_json.get("detour").is_some());
-        if has_hierarchy {
-            for node in &mut raw_nodes {
-                if node.protocol != "urltest"
-                    && !primary_tags.contains(&node.tag)
-                    && node.raw_uri == "json:standalone"
-                {
-                    node.raw_uri = "json:hidden|".to_string();
-                }
-            }
-        }
+        let raw_nodes = Self::normalize_core_subscription_outbounds(outbounds, &primary_tags);
         let mut meta_src = crate::store::OutboundSource::default();
         if let Some(ui) = parsed_json.get("user_info").and_then(Value::as_object) {
             if let Some(u) = ui.get("Upload").and_then(Value::as_u64) {
@@ -11978,5 +11998,69 @@ mod core_mgr_tests {
             CoreManager::resolve_subscription_hwid_args(&disabled_src),
             (false, None)
         );
+    }
+
+    #[test]
+    fn test_core_subscription_selector_exposed_urltest_members_remain_visible() {
+        let outbounds = vec![
+            json!({
+                "type": "urltest",
+                "tag": "auto",
+                "outbounds": ["DE-1", "NL-2"]
+            }),
+            json!({
+                "type": "vless",
+                "tag": "DE-1",
+                "server": "de1.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111"
+            }),
+            json!({
+                "type": "vless",
+                "tag": "NL-2",
+                "server": "nl2.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111112"
+            }),
+        ];
+        // Case 1: Panel selector exposes auto + DE-1 + NL-2 -> all 3 visible with default flags
+        let exposed_primary =
+            HashSet::from(["auto".to_string(), "DE-1".to_string(), "NL-2".to_string()]);
+        let nodes_exposed =
+            CoreManager::normalize_core_subscription_outbounds(&outbounds, &exposed_primary);
+        let src_exposed = crate::store::OutboundSource {
+            id: "sub_sb".to_string(),
+            enabled: true,
+            source_type: "subscription".to_string(),
+            include_urltest_groups: true,
+            hide_urltest_group_outbounds: true,
+            cached_nodes: nodes_exposed,
+            ..Default::default()
+        };
+        let built_exposed = config_gen::build_source_outbounds(&src_exposed);
+        let visible_exposed: Vec<&str> = built_exposed
+            .iter()
+            .filter(|(_, _, vis)| *vis)
+            .map(|(tag, _, _)| tag.as_str())
+            .collect();
+        assert!(visible_exposed.contains(&"auto"));
+        assert!(visible_exposed.contains(&"DE-1"));
+        assert!(visible_exposed.contains(&"NL-2"));
+
+        // Case 2: Panel selector only exposes urltest group ("auto") -> DE-1 & NL-2 remain hidden
+        let group_only_primary = HashSet::from(["auto".to_string()]);
+        let nodes_hidden =
+            CoreManager::normalize_core_subscription_outbounds(&outbounds, &group_only_primary);
+        let src_hidden = crate::store::OutboundSource {
+            cached_nodes: nodes_hidden,
+            ..src_exposed
+        };
+        let built_hidden = config_gen::build_source_outbounds(&src_hidden);
+        let visible_hidden: Vec<&str> = built_hidden
+            .iter()
+            .filter(|(_, _, vis)| *vis)
+            .map(|(tag, _, _)| tag.as_str())
+            .collect();
+        assert_eq!(visible_hidden, vec!["auto"]);
     }
 }

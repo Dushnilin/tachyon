@@ -11144,33 +11144,65 @@ pub(crate) fn parse_clash_yaml_subscription_payload(decoded: &str) -> Option<Vec
     if nodes.is_empty() { None } else { Some(nodes) }
 }
 
+fn compact_dedup_json(val: Option<&Value>) -> String {
+    match val {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(v) => v.to_string(),
+    }
+}
+
 fn outbound_dedup_key(node: &ParsedProxyNode) -> String {
     let host = node.server.trim().to_ascii_lowercase();
     if host.is_empty() {
         return String::new();
     }
     let ob = &node.outbound_json;
-    let sni = ob
-        .get("tls")
+    let tls = ob.get("tls");
+    let tls_enabled = tls
+        .and_then(|t| t.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let sni = tls
         .and_then(|t| t.get("server_name"))
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let pbk = ob
-        .get("tls")
+    let pbk = tls
         .and_then(|t| t.get("reality"))
         .and_then(|r| r.get("public_key"))
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    let sid = ob
-        .get("tls")
+    let sid = tls
         .and_then(|t| t.get("reality"))
         .and_then(|r| r.get("short_id"))
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
+    let pq_reality = tls
+        .and_then(|t| t.get("reality"))
+        .and_then(|r| r.get("support_x25519mlkem768"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let alpn = compact_dedup_json(tls.and_then(|t| t.get("alpn")));
+    let utls_fp = tls
+        .and_then(|t| t.get("utls"))
+        .and_then(|u| u.get("fingerprint"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let tls_insecure = tls
+        .and_then(|t| t.get("insecure"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let cert_sha = compact_dedup_json(tls.and_then(|t| t.get("certificate_sha256")));
+    let tls_frag = compact_dedup_json(tls.and_then(|t| t.get("fragment")));
+
     let tr = ob.get("transport");
     let tr_type = tr
         .and_then(|t| t.get("type"))
@@ -11211,21 +11243,105 @@ fn outbound_dedup_key(node: &ParsedProxyNode) -> String {
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
+    let tr_xpad = compact_dedup_json(tr.and_then(|t| t.get("x_padding_bytes")));
+    let tr_spl = compact_dedup_json(tr.and_then(|t| t.get("session_placement")));
+    let tr_uhm = compact_dedup_json(tr.and_then(|t| t.get("uplink_http_method")));
+    let tr_post = compact_dedup_json(tr.and_then(|t| t.get("sc_max_each_post_bytes")));
+    let tr_extra = compact_dedup_json(tr.and_then(|t| t.get("extra")));
+
     let flow = ob
         .get("flow")
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let cred = ob
-        .get("uuid")
-        .or_else(|| ob.get("password"))
+    let enc = ob
+        .get("encryption")
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
+    let detour = ob
+        .get("detour")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let cred = ob
+        .get("uuid")
+        .or_else(|| ob.get("password"))
+        .or_else(|| ob.get("secret"))
+        .or_else(|| ob.get("psk"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let user = ob
+        .get("username")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let method = ob
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let plugin = ob
+        .get("plugin")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let plugin_opts = compact_dedup_json(ob.get("plugin_opts"));
+    let sec = ob
+        .get("security")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let aid = compact_dedup_json(ob.get("alter_id"));
+    let cc = ob
+        .get("congestion_control")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let urm = ob
+        .get("udp_relay_mode")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let ver = compact_dedup_json(ob.get("version"));
+    let srv_ports = compact_dedup_json(ob.get("server_ports"));
+    let obfs = compact_dedup_json(ob.get("obfs"));
+    let finalmask = compact_dedup_json(ob.get("finalmask"));
+    let frag = compact_dedup_json(ob.get("fragment"));
+
+    let wg_priv = ob
+        .get("private_key")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let wg_pub = ob
+        .get("peer_public_key")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let wg_psk = ob
+        .get("pre_shared_key")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let wg_addr = compact_dedup_json(ob.get("local_address").or_else(|| ob.get("address")));
+    let wg_peers = compact_dedup_json(ob.get("peers"));
+    let awg_params = [
+        "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4",
+    ]
+    .iter()
+    .map(|k| compact_dedup_json(ob.get(*k)))
+    .collect::<Vec<_>>()
+    .join(",");
 
     format!(
-        "{}|{}|{}|{sni}|{pbk}|{sid}|{tr_type}|{tr_path}|{tr_host}|{tr_mode}|{tr_svc}|{flow}|{cred}",
+        "{}|{}|{}|{detour}|{enc}|{tls_enabled}|{sni}|{pbk}|{sid}|{pq_reality}|{alpn}|{utls_fp}|{tls_insecure}|{cert_sha}|{tls_frag}|{tr_type}|{tr_path}|{tr_host}|{tr_mode}|{tr_svc}|{tr_xpad}|{tr_spl}|{tr_uhm}|{tr_post}|{tr_extra}|{flow}|{user}|{cred}|{method}|{plugin}|{plugin_opts}|{sec}|{aid}|{cc}|{urm}|{ver}|{srv_ports}|{obfs}|{finalmask}|{frag}|{wg_priv}|{wg_pub}|{wg_psk}|{wg_addr}|{wg_peers}|{awg_params}",
         node.protocol.to_ascii_lowercase(),
         host,
         node.server_port
@@ -11585,7 +11701,8 @@ fn build_filtered_source_nodes(src: &OutboundSource) -> Vec<(String, Value, bool
         let visible_in_selector = !(aux_balancer_members.contains(&n.tag)
             || (src.include_urltest_groups
                 && src.hide_urltest_group_outbounds
-                && (urltest_member_tags.contains(&n.tag) || is_hidden_sub))
+                && ((urltest_member_tags.contains(&n.tag) && n.raw_uri != "json:exposed")
+                    || is_hidden_sub))
             || (src.hide_detour_outbounds
                 && (is_hidden_detour || detour_targets.contains(&n.tag))));
         staged.push((final_tag, val, visible_in_selector, false));
@@ -38616,5 +38733,176 @@ proxies:
             has_dc_cidrs,
             "Telegram DC IP CIDRs must be emitted even when community_subnets is false"
         );
+    }
+
+    #[test]
+    fn test_outbound_dedup_key_distinguishes_relays_pq_hy2_wg_ss_and_preserves_exact_dups() {
+        let mk_node =
+            |tag: &str, proto: &str, server: &str, port: u16, ob: Value| ParsedProxyNode {
+                tag: tag.to_string(),
+                protocol: proto.to_string(),
+                server: server.to_string(),
+                server_port: port,
+                outbound_json: ob,
+                ..Default::default()
+            };
+
+        // 1) Distinct detours on the same exit node must NOT collide
+        let relay_a = mk_node(
+            "Exit-via-RU1",
+            "vless",
+            "exit.example.net",
+            443,
+            json!({
+                "type": "vless",
+                "server": "exit.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "detour": "relay-1"
+            }),
+        );
+        let relay_b = mk_node(
+            "Exit-via-RU2",
+            "vless",
+            "exit.example.net",
+            443,
+            json!({
+                "type": "vless",
+                "server": "exit.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "detour": "relay-2"
+            }),
+        );
+        assert_ne!(outbound_dedup_key(&relay_a), outbound_dedup_key(&relay_b));
+
+        // 2) VLESS PQ encryption vs plain must NOT collide
+        let pq_a = mk_node(
+            "PQ",
+            "vless",
+            "pq.example.net",
+            443,
+            json!({
+                "type": "vless",
+                "server": "pq.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "encryption": "mlkem768x25519plus.native.0rtt.key1"
+            }),
+        );
+        let pq_b = mk_node(
+            "Plain",
+            "vless",
+            "pq.example.net",
+            443,
+            json!({
+                "type": "vless",
+                "server": "pq.example.net",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111"
+            }),
+        );
+        assert_ne!(outbound_dedup_key(&pq_a), outbound_dedup_key(&pq_b));
+
+        // 3) Hysteria2 distinct obfs/port-hopping must NOT collide
+        let hy_a = mk_node(
+            "Hy-A",
+            "hysteria2",
+            "hy.example.net",
+            443,
+            json!({
+                "type": "hysteria2",
+                "server": "hy.example.net",
+                "server_port": 443,
+                "password": "pw",
+                "server_ports": ["20000:25000"],
+                "obfs": { "type": "salamander", "password": "opw1" }
+            }),
+        );
+        let hy_b = mk_node(
+            "Hy-B",
+            "hysteria2",
+            "hy.example.net",
+            443,
+            json!({
+                "type": "hysteria2",
+                "server": "hy.example.net",
+                "server_port": 443,
+                "password": "pw",
+                "server_ports": ["30000:35000"],
+                "obfs": { "type": "salamander", "password": "opw2" }
+            }),
+        );
+        assert_ne!(outbound_dedup_key(&hy_a), outbound_dedup_key(&hy_b));
+
+        // 4) WireGuard / AmneziaWG with same endpoint must NOT collide across keys/params
+        let wg_a = mk_node(
+            "WG-A",
+            "wireguard",
+            "wg.example.net",
+            51820,
+            json!({
+                "type": "wireguard",
+                "server": "wg.example.net",
+                "server_port": 51820,
+                "private_key": "privA",
+                "peer_public_key": "pubA",
+                "jc": 4
+            }),
+        );
+        let wg_b = mk_node(
+            "WG-B",
+            "wireguard",
+            "wg.example.net",
+            51820,
+            json!({
+                "type": "wireguard",
+                "server": "wg.example.net",
+                "server_port": 51820,
+                "private_key": "privB",
+                "peer_public_key": "pubA",
+                "jc": 4
+            }),
+        );
+        assert_ne!(outbound_dedup_key(&wg_a), outbound_dedup_key(&wg_b));
+
+        // 5) Shadowsocks distinct cipher/plugin must NOT collide
+        let ss_a = mk_node(
+            "SS-A",
+            "shadowsocks",
+            "ss.example.net",
+            8388,
+            json!({
+                "type": "shadowsocks",
+                "server": "ss.example.net",
+                "server_port": 8388,
+                "password": "pw",
+                "method": "aes-256-gcm"
+            }),
+        );
+        let ss_b = mk_node(
+            "SS-B",
+            "shadowsocks",
+            "ss.example.net",
+            8388,
+            json!({
+                "type": "shadowsocks",
+                "server": "ss.example.net",
+                "server_port": 8388,
+                "password": "pw",
+                "method": "chacha20-ietf-poly1305"
+            }),
+        );
+        assert_ne!(outbound_dedup_key(&ss_a), outbound_dedup_key(&ss_b));
+
+        // 6) Exact duplicate differing only in tag MUST still share the same dedup key
+        let exact_dup = mk_node(
+            "Exit-via-RU1-copy",
+            relay_a.protocol.as_str(),
+            relay_a.server.as_str(),
+            relay_a.server_port,
+            relay_a.outbound_json.clone(),
+        );
+        assert_eq!(outbound_dedup_key(&relay_a), outbound_dedup_key(&exact_dup));
     }
 }
