@@ -3504,8 +3504,7 @@ example.com#%#//scriptlet('noop')
                 id: "sec-1".to_string(),
                 label: "Section One".to_string(),
                 enabled: true,
-                dns_hosts: "192.168.1.10 section-host.example\n||section-ad.example^"
-                    .to_string(),
+                dns_hosts: "192.168.1.10 section-host.example\n||section-ad.example^".to_string(),
                 ..Default::default()
             },
             crate::store::RoutingSection {
