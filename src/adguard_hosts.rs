@@ -1986,14 +1986,7 @@ fn period_cutoff(period: &str, now_unix: i64) -> anyhow::Result<(&'static str, i
     }
 }
 
-pub fn build_client_name_map(
-    store: &RouterStoreData,
-    lan_devices: &[crate::sys_info::LanDevice],
-) -> HashMap<String, String> {
-    build_client_name_map_from_registry(&store.device_registry, lan_devices)
-}
-
-fn build_client_name_map_from_registry(
+fn build_client_name_map(
     device_registry: &HashMap<String, crate::store::DeviceMeta>,
     lan_devices: &[crate::sys_info::LanDevice],
 ) -> HashMap<String, String> {
@@ -2959,7 +2952,7 @@ pub async fn query_dns_block_stats_for_state(
     Box::pin(sync_telemetry_from_core_if_needed(state, core, 2)).await;
     let device_registry = { state.data.read().await.device_registry.clone() };
     let lan_devices = { state.live.read().await.lan_devices.clone() };
-    let names = build_client_name_map_from_registry(&device_registry, &lan_devices);
+    let names = build_client_name_map(&device_registry, &lan_devices);
     query_dns_block_stats_in(&runtime_state_dir(), period, unix_now_secs(), &names)
 }
 
