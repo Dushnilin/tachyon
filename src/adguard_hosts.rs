@@ -1990,6 +1990,13 @@ pub fn build_client_name_map(
     store: &RouterStoreData,
     lan_devices: &[crate::sys_info::LanDevice],
 ) -> HashMap<String, String> {
+    build_client_name_map_from_registry(&store.device_registry, lan_devices)
+}
+
+fn build_client_name_map_from_registry(
+    device_registry: &HashMap<String, crate::store::DeviceMeta>,
+    lan_devices: &[crate::sys_info::LanDevice],
+) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for dev in lan_devices {
         let ip = dev.ip.trim();
@@ -2008,7 +2015,7 @@ pub fn build_client_name_map(
             map.insert(ip.to_string(), name.to_string());
         }
     }
-    for meta in store.device_registry.values() {
+    for meta in device_registry.values() {
         let ip = meta.ip.trim();
         let cname = meta.custom_name.trim();
         if !ip.is_empty() && !cname.is_empty() {
@@ -2950,11 +2957,9 @@ pub async fn query_dns_block_stats_for_state(
     period: &str,
 ) -> anyhow::Result<DnsBlockStatsResponse> {
     Box::pin(sync_telemetry_from_core_if_needed(state, core, 2)).await;
+    let device_registry = { state.data.read().await.device_registry.clone() };
     let lan_devices = { state.live.read().await.lan_devices.clone() };
-    let names = {
-        let store = state.data.read().await;
-        build_client_name_map(&store, &lan_devices)
-    };
+    let names = build_client_name_map_from_registry(&device_registry, &lan_devices);
     query_dns_block_stats_in(&runtime_state_dir(), period, unix_now_secs(), &names)
 }
 
