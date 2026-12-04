@@ -262,6 +262,24 @@ function loadGlobalPoolChoices() {
           } else if (sname && !serverMap.has(sname)) {
             serverMap.set(sname, `${sname} [AMNEZIAWG]`);
           }
+        } else if (stype === 'masque') {
+          const pfx =
+            src.prefix_nodes === '0'
+              ? ''
+              : String(src.node_prefix || '').trim();
+          const mqNames = main.extractMasqueNodeNames(src.masque_configs, {
+            prefix: pfx,
+            fallbackId: src['.name'],
+          });
+          if (mqNames.length > 0) {
+            mqNames.forEach((cname) => {
+              if (cname && !serverMap.has(cname)) {
+                serverMap.set(cname, `${cname} [MASQUE]`);
+              }
+            });
+          } else if (sname && !serverMap.has(sname)) {
+            serverMap.set(sname, `${sname} [MASQUE]`);
+          }
         } else if (
           stype !== 'subscription' &&
           stype !== 'proxy_links' &&

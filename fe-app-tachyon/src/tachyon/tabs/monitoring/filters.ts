@@ -1,3 +1,4 @@
+import { extractMasqueEntries } from '../../../helpers/masqueConfigList';
 import { prettyBytes } from '../../../helpers/prettyBytes';
 import { humanizeRuntimeTag } from '../../helpers/humanizeTag';
 import { tr } from '../../helpers/i18n';
@@ -714,6 +715,9 @@ export function buildRouteDisplayNames(
             addInfraEndpointToken(nextInfraEndpoints, line.slice(eqIdx + 1));
           }
         }
+      }
+      for (const mqEntry of extractMasqueEntries(rec.masque_configs)) {
+        addInfraEndpointToken(nextInfraEndpoints, mqEntry.server);
       }
     });
 

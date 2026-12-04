@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-03 00:33+0300\n"
-"PO-Revision-Date: 2026-12-03 00:33+0300\n"
+"POT-Creation-Date: 2026-12-04 05:11+0300\n"
+"PO-Revision-Date: 2026-12-04 05:11+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -5720,8 +5720,8 @@ msgstr "Импортируйте несколько файлов AmneziaWG .conf
 msgid "Import subscription URLTest groups"
 msgstr "Импортировать группы URLTest подписки"
 
-msgid "Import usque config.json"
-msgstr "Импорт config.json (usque)"
+msgid "Import usque JSON"
+msgstr "Импорт JSON (usque)"
 
 msgid "Imported URLTest Idle Timeout"
 msgstr "Таймаут простоя импортированных групп URLTest"
@@ -5845,6 +5845,9 @@ msgstr "Несовместима"
 
 msgid "Independent DoH/TLS probe"
 msgstr "Независимая проверка DoH/TLS"
+
+msgid "Independent MASQUE nodes imported from multiple usque / WarpScout JSON files. When present, these nodes override the single-node fields below."
+msgstr "Самостоятельные узлы MASQUE, импортированные из нескольких JSON-файлов usque / WarpScout. При наличии списка он переопределяет одиночные поля ниже."
 
 msgid "Indigo"
 msgstr "Индиго"
@@ -6140,14 +6143,14 @@ msgstr "Неверный формат IPv4 CIDR (ожидается префик
 msgid "Invalid IPv6 CIDR format (expected prefix, e.g. fc00::/18)"
 msgstr "Неверный формат IPv6 CIDR (ожидается префикс, например fc00::/18)"
 
-msgid "Invalid JSON config"
-msgstr "Некорректная JSON-конфигурация"
-
 msgid "Invalid JSON format"
 msgstr "Неверный формат JSON"
 
 msgid "Invalid MAC address format (expected AA:BB:CC:DD:EE:FF)"
 msgstr "Неверный формат MAC-адреса (ожидается AA:BB:CC:DD:EE:FF)"
+
+msgid "Invalid MASQUE node configuration entry."
+msgstr "Некорректная запись конфигурации узла MASQUE."
 
 msgid "Invalid Mieru URL: IPv6 host must be enclosed in brackets"
 msgstr "Некорректный URL Mieru: IPv6-адрес должен быть заключён в квадратные скобки"
@@ -6761,17 +6764,17 @@ msgstr "Загрузить .ovpn конфиг"
 msgid "Load Current Records"
 msgstr "Загрузить текущие записи"
 
-msgid "Load a Cloudflare WARP / usque config.json file to auto-fill endpoint, client private key, server public key, tunnel IPs, and MTU."
-msgstr "Загрузите файл config.json от Cloudflare WARP / usque для автозаполнения узла, приватного ключа клиента, публичного ключа сервера, IP туннеля и MTU."
+msgid "Load JSON file(s)"
+msgstr "Загрузить JSON-файл(ы)"
 
 msgid "Load an AmneziaWG or WireGuard .conf file to auto-fill all tunnel and obfuscation parameters."
 msgstr "Загрузите файл .conf AmneziaWG или WireGuard для автоматического заполнения всех параметров туннеля и обфускации."
 
-msgid "Load config.json"
-msgstr "Загрузить config.json"
-
 msgid "Load from File (.json)"
 msgstr "Загрузить из файла (.json)"
+
+msgid "Load one or multiple Cloudflare WARP / usque / WarpScout JSON files. A single file auto-fills the form; multiple files create independent MASQUE nodes in this source."
+msgstr "Загрузите один или несколько JSON-файлов Cloudflare WARP / usque / WarpScout. Один файл заполнит форму; несколько файлов создадут отдельные узлы MASQUE в этом источнике."
 
 msgid "Load several configs"
 msgstr "Загрузить несколько конфигов"
@@ -6917,6 +6920,9 @@ msgstr "IP-туннель MASQUE поверх HTTP/3 QUIC (RFC 9484)"
 msgid "MASQUE MTU"
 msgstr "MTU для MASQUE"
 
+msgid "MASQUE Nodes"
+msgstr "Узлы MASQUE"
+
 msgid "MASQUE Private Key"
 msgstr "Приватный ключ MASQUE"
 
@@ -6934,6 +6940,9 @@ msgstr "URI для MASQUE"
 
 msgid "MASQUE URI Template"
 msgstr "MASQUE URI шаблон (необязательно)"
+
+msgid "MASQUE nodes in source"
+msgstr "Узлы MASQUE в источнике"
 
 msgid "MB"
 msgstr "МБ"
@@ -8440,6 +8449,12 @@ msgstr "Укажите корректный ID группы."
 
 msgid "Please enter at least one domain or URL"
 msgstr "Укажите хотя бы один домен или URL"
+
+msgid "Please fix invalid MASQUE node fields before importing."
+msgstr "Исправьте некорректные поля узла MASQUE перед импортом."
+
+msgid "Please fix invalid MASQUE node fields before saving."
+msgstr "Исправьте некорректные поля узла MASQUE перед сохранением."
 
 msgid "Please paste FPTN access token"
 msgstr "Вставьте токен доступа FPTN (fptn://)"
@@ -13759,6 +13774,18 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Import usque config.json"
+msgstr "Импорт config.json (usque)"
+
+msgid "Invalid JSON config"
+msgstr "Некорректная JSON-конфигурация"
+
+msgid "Load a Cloudflare WARP / usque config.json file to auto-fill endpoint, client private key, server public key, tunnel IPs, and MTU."
+msgstr "Загрузите файл config.json от Cloudflare WARP / usque для автозаполнения узла, приватного ключа клиента, публичного ключа сервера, IP туннеля и MTU."
+
+msgid "Load config.json"
+msgstr "Загрузить config.json"
 
 msgid "Client-only Light edition: routing, subscriptions, balancers, Split-DNS and network diagnostics without inbound server hosting or extra modules."
 msgstr "Клиентская редакция Light: маршрутизация, подписки, балансировщики, Split-DNS и диагностика сети без серверных входящих соединений и дополнительных сервисов."

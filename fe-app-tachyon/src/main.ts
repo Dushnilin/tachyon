@@ -60,6 +60,33 @@ export {
   promoteAmneziaEntryToPrimary,
   removeAmneziaEntryAt,
 } from './helpers/amneziaConfigList';
+export {
+  applyMasqueBatchImportToSource,
+  buildMasqueEntryFromScalarFields,
+  computeMasqueNodeRenames,
+  decodeStrictBase64,
+  dedupeMasqueEntries,
+  deriveMasqueNodeNameFromFilename,
+  extractMasqueEntries,
+  extractMasqueNodeNames,
+  extractPortFromWarpScoutFilename,
+  formatMasqueEffectiveTag,
+  formatMasqueImportSummary,
+  getMasqueEntryDedupKey,
+  importUsqueFilesBatch,
+  isValidMasquePrivateKeyB64,
+  isValidMasquePublicKeyB64,
+  parseStoredMasqueEntry,
+  parseUsqueJsonToMasqueEntry,
+  removeMasqueEntryAt,
+  rewriteMasqueBalancerSettingsJson,
+  rewriteMasqueDomainRules,
+  rewriteMasqueNodeRef,
+  serializeMasqueEntry,
+  translateMasqueErrorReason,
+  updateMasqueEntryAt,
+  validateMasqueEntry,
+} from './helpers/masqueConfigList';
 export { parseValueList } from './helpers/parseValueList';
 export { getProxyUrlName } from './helpers/getProxyUrlName';
 export { formatOutboundType } from './helpers/formatOutboundType';

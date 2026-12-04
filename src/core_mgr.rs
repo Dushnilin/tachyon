@@ -3704,6 +3704,44 @@ impl CoreManager {
         let Some(map) = proxies_resp.get("proxies").and_then(Value::as_object) else {
             return Vec::new();
         };
+        let mut selector_members: HashMap<String, Vec<String>> = HashMap::new();
+        let mut all_outbound_tags: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let section_has_targets = |s: &crate::store::RoutingSection| {
+            !s.outbound_source_refs.is_empty()
+                || !s.outbound_group_refs.is_empty()
+                || !s.balancer_refs.is_empty()
+                || !s.section_refs.is_empty()
+                || !s.outbound_group_ref.trim().is_empty()
+        };
+        if d.sections
+            .iter()
+            .any(|s| s.enabled && section_has_targets(s))
+            && let Ok(preview) = crate::config_gen::compile_core_config_with_wan6(d, false)
+            && let Some(outbounds) = preview.get("outbounds").and_then(Value::as_array)
+        {
+            for ob in outbounds {
+                let Some(tag) = ob.get("tag").and_then(Value::as_str) else {
+                    continue;
+                };
+                all_outbound_tags.insert(tag.to_string());
+                if ob
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+                    && let Some(members) = ob.get("outbounds").and_then(Value::as_array)
+                {
+                    selector_members.insert(
+                        tag.to_string(),
+                        members
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect(),
+                    );
+                }
+            }
+        }
         let mut changed = Vec::new();
         for sec in d.sections.iter_mut() {
             if !sec.enabled {
@@ -3714,8 +3752,9 @@ impl CoreManager {
                 sec.id.clone(),
                 format!("{}-out", sec.id),
             ];
-            let now = candidates.iter().find_map(|name| {
-                map.get(name)
+            let found = candidates.iter().find_map(|name| {
+                let now = map
+                    .get(name)
                     .filter(|entry| {
                         entry
                             .get("type")
@@ -3725,11 +3764,22 @@ impl CoreManager {
                     .and_then(|entry| entry.get("now"))
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.is_empty())?;
+                Some((name.as_str(), now))
             });
-            if let Some(now) = now
+            if let Some((group_tag, now)) = found
                 && sec.active_selected_tag.trim() != now
             {
+                if let Some(members) = selector_members.get(group_tag) {
+                    if !members.is_empty() && !members.iter().any(|m| m == now) {
+                        continue;
+                    }
+                } else if section_has_targets(sec)
+                    && !all_outbound_tags.is_empty()
+                    && !all_outbound_tags.contains(now)
+                {
+                    continue;
+                }
                 sec.active_selected_tag = now.to_string();
                 changed.push((sec.id.clone(), now.to_string()));
             }
@@ -10760,6 +10810,85 @@ mod core_mgr_tests {
         let unchanged = CoreManager::adopt_runtime_selector_state(&mut d2, &not_selector);
         assert!(unchanged.is_empty());
         assert_eq!(d2.sections[0].active_selected_tag, "OldNode");
+    }
+
+    #[test]
+    fn adopt_runtime_selector_state_ignores_stale_renamed_masque_tag() {
+        const PRIV1: &str = "MHcCAQEEIOd1qcwKASKZvJb1uDMVnmaIysWqdGoALfrCSnbKcuDIoAoGCCqGSM49AwEHoUQDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
+        const PUB1: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
+        const PRIV2: &str = "MHcCAQEEIMNOrLCYlFD7TROC2drDrarmI6DnrLDCzqJJ7zYlIBGcoAoGCCqGSM49AwEHoUQDQgAEY2H4RoLQA0qtqxrrSYcx8OqFI6wpLm2ecrC/zRzftjh/tzMatJ3j8IcQ73OgGlz0/sxZIfAonBZ2FvKGDZwpxA==";
+        const PUB2: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY2H4RoLQA0qtqxrrSYcx8OqFI6wpLm2ecrC/zRzftjh/tzMatJ3j8IcQ73OgGlz0/sxZIfAonBZ2FvKGDZwpxA==";
+
+        let mk_entry = |name: &str, ip: &str, priv_k: &str, pub_k: &str| {
+            serde_json::json!({
+                "name": name,
+                "server": ip,
+                "server_port": 4443,
+                "profile": "cloudflare",
+                "private_key": priv_k,
+                "public_key": pub_k,
+                "ip": "172.16.0.2/32",
+                "mtu": 1280,
+                "vhttp": "auto"
+            })
+            .to_string()
+        };
+
+        let mut d = crate::store::RouterStoreData::default();
+        d.sections.clear();
+        d.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_mq".to_string(),
+            enabled: true,
+            name: "MASQUE".to_string(),
+            source_type: "masque".to_string(),
+            masque_configs: vec![
+                mk_entry("Edge-AMS-Renamed", "162.159.198.1", PRIV1, PUB1),
+                mk_entry("warp-FRA", "162.159.198.2", PRIV2, PUB2),
+            ],
+            ..Default::default()
+        });
+        d.sections.push(crate::store::RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            outbound_source_refs: vec!["src_mq".to_string()],
+            active_selected_tag: "Edge-AMS-Renamed".to_string(),
+            ..Default::default()
+        });
+
+        // Old running Core still reports the pre-rename tag "SingleScalar".
+        let stale_proxies = json!({
+            "proxies": {
+                "sel-Main": {
+                    "type": "Selector",
+                    "now": "SingleScalar",
+                    "all": ["SingleScalar", "warp-FRA"]
+                }
+            }
+        });
+        let changed = CoreManager::adopt_runtime_selector_state(&mut d, &stale_proxies);
+        assert!(
+            changed.is_empty(),
+            "stale pre-rename runtime tag must not overwrite renamed active_selected_tag"
+        );
+        assert_eq!(d.sections[0].active_selected_tag, "Edge-AMS-Renamed");
+
+        // When runtime reports a tag that actually exists in the new selector, adopt it normally.
+        let valid_proxies = json!({
+            "proxies": {
+                "sel-Main": {
+                    "type": "Selector",
+                    "now": "warp-FRA",
+                    "all": ["Edge-AMS-Renamed", "warp-FRA"]
+                }
+            }
+        });
+        let changed_valid = CoreManager::adopt_runtime_selector_state(&mut d, &valid_proxies);
+        assert_eq!(
+            changed_valid,
+            vec![("Main".to_string(), "warp-FRA".to_string())]
+        );
+        assert_eq!(d.sections[0].active_selected_tag, "warp-FRA");
     }
 
     #[tokio::test]

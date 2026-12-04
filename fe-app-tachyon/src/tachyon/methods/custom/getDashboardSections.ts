@@ -9,6 +9,7 @@ import {
 } from '../../../helpers';
 import { decodeSubHeaderValue } from '../../../helpers/decodeSubHeader';
 import { serverFilterNameMatches } from '../../../helpers/serverFilterName';
+import { extractMasqueNodeNames } from '../../../helpers/masqueConfigList';
 import { cleanBalancerTagId, getOutboundTagBySection } from '../../runtimeTags';
 import { TachyonShellMethods } from '../shell';
 import { detectOutboundCountry } from '../../helpers/country';
@@ -826,8 +827,34 @@ function hydrateConfigSections(configSections: Tachyon.ConfigSection[]) {
         (stype === 'desync' && !allSourcesAreService)
       ) {
         if (next.action !== stype) {
-          const sname = (src.name || src.label || src['.name'] || stype).trim();
-          extraOutboundJsons.push(JSON.stringify({ type: stype, tag: sname }));
+          const pfx =
+            src.prefix_nodes === '1'
+              ? String(src.node_prefix || '').trim()
+              : '';
+          const mqNames =
+            stype === 'masque'
+              ? extractMasqueNodeNames(src.masque_configs, {
+                  prefix: pfx,
+                  fallbackId: src['.name'],
+                })
+              : [];
+          if (mqNames.length > 0) {
+            mqNames.forEach((tag) => {
+              extraOutboundJsons.push(
+                JSON.stringify({ type: 'masque', tag, _multiNode: true }),
+              );
+            });
+          } else {
+            const sname = (
+              src.name ||
+              src.label ||
+              src['.name'] ||
+              stype
+            ).trim();
+            extraOutboundJsons.push(
+              JSON.stringify({ type: stype, tag: sname }),
+            );
+          }
         }
       }
     });
@@ -1737,6 +1764,10 @@ function getSectionProxyConfigType(section: Tachyon.ConfigSection) {
     return 'selector' as const;
   }
 
+  if (getJsonOutbounds(section).length > 1) {
+    return 'selector' as const;
+  }
+
   if (getJsonOutbounds(section).length > 0) {
     return 'outbound' as const;
   }
@@ -1763,10 +1794,17 @@ function getJsonOutboundDisplayName(section: Tachyon.ConfigSection) {
 }
 
 function buildJsonOutboundByCode(section: Tachyon.ConfigSection) {
-  const result = new Map<string, { name: string; type: string }>();
+  const result = new Map<
+    string,
+    { name: string; type: string; isMultiNode?: boolean }
+  >();
   getJsonOutbounds(section).forEach((raw, index) => {
     try {
-      const parsed = JSON.parse(raw) as { tag?: string; type?: string };
+      const parsed = JSON.parse(raw) as {
+        tag?: string;
+        type?: string;
+        _multiNode?: boolean;
+      };
       const rawTag =
         typeof parsed?.tag === 'string' && parsed.tag.trim()
           ? parsed.tag.trim()
@@ -1778,6 +1816,7 @@ function buildJsonOutboundByCode(section: Tachyon.ConfigSection) {
       result.set(rawTag, {
         name: rawTag,
         type: ACTION_DISPLAY_NAMES[rawType] || parsed.type || 'Outbound',
+        isMultiNode: Boolean(parsed?._multiNode),
       });
     } catch (_error) {
       // Ignore malformed JSON here; validation reports it.
@@ -3318,7 +3357,9 @@ function buildProxyGroupOutbounds(
     const displayName =
       priorityConfig?.displayName ||
       urlTestConfig?.displayName ||
-      (jsonOutboundByCode.has(code) && resolved.displayName === code
+      (jsonOutboundByCode.has(code) &&
+      !jsonOutboundByCode.get(code)?.isMultiNode &&
+      resolved.displayName === code
         ? outboundMetadata?.source_names?.[code]?.trim()
         : undefined) ||
       resolved.displayName;

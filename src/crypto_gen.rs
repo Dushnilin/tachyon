@@ -168,6 +168,7 @@ pub fn is_sensitive_key(key: &str) -> bool {
         || k.contains("raw_config")
         || k.contains("proxy_links")
         || k.contains("proxy_url")
+        || k == "masque_configs"
 }
 
 /// Redact inline URI credentials, UUIDs, and tokens from free-form text or logs.
@@ -1239,5 +1240,28 @@ mod tests {
         assert_eq!(src["sub_web_page_url"], "[REDACTED]");
         assert_eq!(src["raw_links"], serde_json::json!(["[REDACTED]"]));
         assert_eq!(src["empty_urls"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn redact_json_value_masks_masque_configs_array() {
+        let j = serde_json::json!({
+            "outbound_sources": [
+                {
+                    "id": "mq_batch",
+                    "source_type": "masque",
+                    "masque_configs": [
+                        r#"{"name":"warp-AMS","server":"162.159.198.1","server_port":4443,"private_key":"SYNTH_PRIV_KEY","auth_token":"SYNTH_AUTH_TOK"}"#
+                    ]
+                }
+            ]
+        });
+        let rj = redact_json_value(&j);
+        let serialized = serde_json::to_string(&rj).expect("serialize");
+        assert!(!serialized.contains("SYNTH_PRIV_KEY"));
+        assert!(!serialized.contains("SYNTH_AUTH_TOK"));
+        assert_eq!(
+            rj["outbound_sources"][0]["masque_configs"],
+            serde_json::json!(["[REDACTED]"])
+        );
     }
 }

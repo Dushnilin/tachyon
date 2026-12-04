@@ -256,4 +256,36 @@ describe('diagnostic masking', () => {
     expect(parsed.outbound_sources[0].hwid).toBe('*******');
     expect(parsed.inbound_servers[0].reality_private_key).toBe('*******');
   });
+
+  it('masks list masque_configs in UCI dumps and JSON payloads without leaking keys', () => {
+    const rawUci = [
+      "config outbound_source 'src_mq_batch'",
+      "\toption source_type 'masque'",
+      '\tlist masque_configs \'{"name":"warp-AMS","server":"162.159.198.1","server_port":4443,"private_key":"SYNTH_MQ_PRIV_KEY","auth_token":"SYNTH_MQ_AUTH_TOK"}\'',
+      '',
+    ].join('\n');
+    const maskedUci = maskGlobalCheckText(rawUci);
+    expect(maskedUci).not.toContain('SYNTH_MQ_PRIV_KEY');
+    expect(maskedUci).not.toContain('SYNTH_MQ_AUTH_TOK');
+    expect(maskedUci).toContain("list masque_configs '*******'");
+
+    const storeJson = JSON.stringify({
+      outbound_sources: [
+        {
+          id: 'src_mq_batch',
+          source_type: 'masque',
+          masque_configs: [
+            JSON.stringify({
+              name: 'warp-AMS',
+              server: '162.159.198.1',
+              private_key: 'SYNTH_MQ_PRIV_JSON',
+            }),
+          ],
+        },
+      ],
+    });
+    const maskedJson = JSON.parse(formatMaskedCoreConfig(storeJson));
+    expect(JSON.stringify(maskedJson)).not.toContain('SYNTH_MQ_PRIV_JSON');
+    expect(maskedJson.outbound_sources[0].masque_configs).toBe('*******');
+  });
 });

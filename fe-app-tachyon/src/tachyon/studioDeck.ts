@@ -5,6 +5,7 @@ import { formatSubscriptionBytes } from '../helpers/prettyBytes';
 import { getProxyUrlTransport } from '../helpers/getProxyUrlTransport';
 import { formatOutboundType } from '../helpers/formatOutboundType';
 import { decodeSubHeaderValue } from '../helpers/decodeSubHeader';
+import { extractMasqueEntries } from '../helpers/masqueConfigList';
 import { openConnectionWizardModal } from './connectionWizard';
 import { openSwitchHistory } from './switchHistory';
 import { tr } from './helpers/i18n';
@@ -4759,6 +4760,8 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
             ? fptnParsed.servers
             : subCache?.servers || []
           : [];
+      const masqueEntries =
+        stype === 'masque' ? extractMasqueEntries(raw.masque_configs) : [];
 
       const typeBadges: HTMLElement[] = [];
       let iconEl: SVGElement = renderRadioIcon(18);
@@ -4926,6 +4929,25 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
             ),
           );
         }
+      } else if (stype === 'masque') {
+        iconEl = renderRocketIcon(18);
+        tone = 'bypass';
+        typeBadges.push(
+          E(
+            'span',
+            { class: 'tachyon-studio-badge tachyon-studio-badge--proxy' },
+            'MASQUE',
+          ),
+        );
+        if (masqueEntries.length > 0) {
+          typeBadges.push(
+            E(
+              'span',
+              { class: 'tachyon-studio-badge tachyon-studio-badge--proto' },
+              `${tr('Узлов', 'Nodes')}: ${masqueEntries.length}`,
+            ),
+          );
+        }
       } else {
         iconEl = renderRocketIcon(18);
         tone = 'bypass';
@@ -4977,6 +4999,19 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
             ? `FPTN: ${tok.slice(0, 26)}…`
             : 'FPTN VPN';
         paramSummary = srvCountStr ? `${svcStr} • ${srvCountStr}` : svcStr;
+      } else if (stype === 'masque') {
+        if (masqueEntries.length > 0) {
+          const first = masqueEntries[0];
+          const firstEp = `${first.server}:${first.server_port}`;
+          paramSummary =
+            masqueEntries.length === 1
+              ? `MASQUE: 1 (${first.name} · ${firstEp})`
+              : `MASQUE: ${masqueEntries.length} (${firstEp}, …)`;
+        } else if (raw.server) {
+          paramSummary = `MASQUE (${raw.server}:${raw.server_port || '443'})`;
+        } else {
+          paramSummary = 'MASQUE';
+        }
       } else if (stype === 'desync') {
         paramSummary = `Desync (${raw.desync_preset || 'auto'})`;
       } else {
@@ -5506,6 +5541,30 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
             ),
           );
         }
+      }
+      if (stype === 'masque' && masqueEntries.length > 0) {
+        const masqueServerItems = masqueEntries.map((entry) => ({
+          name: entry.name,
+          proto: 'MASQUE',
+          trans: `${entry.server}:${entry.server_port}`,
+        }));
+        inspectorRows.push(
+          E(
+            'div',
+            {
+              class:
+                'tachyon-studio-source-inspector__row tachyon-studio-source-inspector__row--block',
+            },
+            [
+              E(
+                'span',
+                { class: 'tachyon-studio-source-inspector__label' },
+                `${tr('Узлы MASQUE в источнике', 'MASQUE nodes in source')} (${masqueEntries.length}):`,
+              ),
+              renderCompactServersTable(masqueServerItems),
+            ],
+          ),
+        );
       }
 
       const inspectorEl = E(

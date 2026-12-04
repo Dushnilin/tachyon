@@ -4222,4 +4222,144 @@ describe('getDashboardSections', () => {
         .map((o) => o.code),
     ).toEqual(ps1Nodes);
   });
+
+  it('exposes multi-node MASQUE outbound sources individually with node names and MASQUE badges', async () => {
+    mocks.getConfigSections.mockResolvedValue([
+      {
+        '.name': 'src_mq_batch',
+        '.type': 'outbound_source',
+        enabled: '1',
+        name: 'Warp Batch Source',
+        source_type: 'masque',
+        masque_configs: [
+          JSON.stringify({
+            name: 'warp-AMS-masque-162.159.198.1-4443',
+            server: '162.159.198.1',
+            server_port: 4443,
+            profile: 'cloudflare',
+            private_key: 'SYNTH_PRIV_1',
+          }),
+          JSON.stringify({
+            name: 'warp-FRA-masque-162.159.198.2-8443',
+            server: '162.159.198.2',
+            server_port: 8443,
+            profile: 'cloudflare',
+            private_key: 'SYNTH_PRIV_2',
+          }),
+        ],
+      } as Tachyon.ConfigSection,
+      {
+        '.name': 'src_mq_single',
+        '.type': 'outbound_source',
+        enabled: '1',
+        name: 'Single Masque Source',
+        source_type: 'masque',
+        server: '162.159.198.9',
+        server_port: 443,
+        masque_private_key: 'SYNTH_SINGLE',
+      } as Tachyon.ConfigSection,
+      proxySection({
+        '.name': 'mq_multi_sec',
+        selector_proxy_links: undefined,
+        outbound_source_refs: ['src_mq_batch'],
+        urltests: undefined,
+        urltest_settings: undefined,
+      }),
+      proxySection({
+        '.name': 'mq_single_sec',
+        selector_proxy_links: undefined,
+        outbound_source_refs: ['src_mq_single'],
+        urltests: undefined,
+        urltest_settings: undefined,
+      }),
+    ]);
+
+    mocks.getClashApiProxies.mockResolvedValue({
+      success: true,
+      data: {
+        proxies: {
+          'sel-mq_multi_sec': proxy('Selector', {
+            name: 'sel-mq_multi_sec',
+            all: [
+              'warp-AMS-masque-162.159.198.1-4443',
+              'warp-FRA-masque-162.159.198.2-8443',
+            ],
+            now: 'warp-AMS-masque-162.159.198.1-4443',
+          }),
+          'warp-AMS-masque-162.159.198.1-4443': proxy('masque', {
+            name: 'warp-AMS-masque-162.159.198.1-4443',
+            history: [{ time: '2026-12-04T00:00:00Z', delay: 45 }],
+          }),
+          'warp-FRA-masque-162.159.198.2-8443': proxy('masque', {
+            name: 'warp-FRA-masque-162.159.198.2-8443',
+            history: [{ time: '2026-12-04T00:00:00Z', delay: 62 }],
+          }),
+          'Single Masque Source': proxy('masque', {
+            name: 'Single Masque Source',
+            history: [{ time: '2026-12-04T00:00:00Z', delay: 38 }],
+          }),
+        },
+      },
+    });
+    mocks.getOutboundMetadata.mockImplementation(async (sec?: string) => {
+      if (sec === 'mq_multi_sec') {
+        return {
+          success: true,
+          data: {
+            names: {
+              'warp-AMS-masque-162.159.198.1-4443':
+                'warp-AMS-masque-162.159.198.1-4443',
+              'warp-FRA-masque-162.159.198.2-8443':
+                'warp-FRA-masque-162.159.198.2-8443',
+            },
+            protocols: {
+              'warp-AMS-masque-162.159.198.1-4443': 'masque',
+              'warp-FRA-masque-162.159.198.2-8443': 'masque',
+            },
+            source_names: {
+              'warp-AMS-masque-162.159.198.1-4443': 'Warp Batch Source',
+              'warp-FRA-masque-162.159.198.2-8443': 'Warp Batch Source',
+            },
+          },
+        };
+      }
+      if (sec === 'mq_single_sec') {
+        return {
+          success: true,
+          data: {
+            names: {
+              'Single Masque Source': 'Single Masque Source',
+            },
+            protocols: {
+              'Single Masque Source': 'masque',
+            },
+            source_names: {
+              'Single Masque Source': 'Single Masque Source',
+            },
+          },
+        };
+      }
+      return { success: false };
+    });
+
+    const result = await getDashboardSections();
+    expect(result.success).toBe(true);
+
+    const multiSec = result.data.find((s) => s.sectionName === 'mq_multi_sec')!;
+    expect(multiSec.proxyConfigType).toBe('selector');
+    expect(multiSec.outbounds.map((o) => o.displayName)).toEqual([
+      'warp-AMS-masque-162.159.198.1-4443',
+      'warp-FRA-masque-162.159.198.2-8443',
+    ]);
+    expect(multiSec.outbounds.map((o) => o.type)).toEqual(['MASQUE', 'MASQUE']);
+
+    const singleSec = result.data.find(
+      (s) => s.sectionName === 'mq_single_sec',
+    )!;
+    expect(singleSec.proxyConfigType).toBe('outbound');
+    expect(singleSec.outbounds[0]).toMatchObject({
+      displayName: 'Single Masque Source',
+      type: 'MASQUE',
+    });
+  });
 });
