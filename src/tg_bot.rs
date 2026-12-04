@@ -2309,12 +2309,12 @@ async fn observe_and_notify_events(
     let (core_pid, core_running, wan_healthy, dns_healthy, events, honeypot_hits) = {
         let live = state.live.read().await;
         (
-            core_pid,
-            core_running,
-            wan_healthy,
-            dns_healthy,
-            events.clone(),
-            honeypot_hits.clone(),
+            live.core_pid,
+            live.core_running,
+            live.wan_healthy,
+            live.dns_healthy,
+            live.events.clone(),
+            live.honeypot_hits.clone(),
         )
     };
     let now = unix_now_secs();
@@ -2347,8 +2347,8 @@ async fn observe_and_notify_events(
         .sum();
 
     if !obs.initialized {
-        obs.last_seen_event_seq = live.events.iter().map(|ev| ev.seq).max().unwrap_or(0);
-        for ev in &live.events {
+        obs.last_seen_event_seq = events.iter().map(|ev| ev.seq).max().unwrap_or(0);
+        for ev in &events {
             if ev.seq == 0 {
                 push_bounded_key(
                     &mut obs.seen_event_keys,
@@ -2357,17 +2357,17 @@ async fn observe_and_notify_events(
                 );
             }
         }
-        for hit in &live.honeypot_hits {
+        for hit in &honeypot_hits {
             push_bounded_key(
                 &mut obs.seen_honeypot_keys,
                 format!("{}|{}|{}", hit.timestamp, hit.ip, hit.path),
                 SEEN_HONEYPOT_KEY_CAP,
             );
         }
-        obs.last_core_pid = live.core_pid;
-        obs.last_core_running = live.core_running;
-        obs.last_wan_healthy = live.wan_healthy;
-        obs.last_dns_healthy = live.dns_healthy;
+        obs.last_core_pid = core_pid;
+        obs.last_core_running = core_running;
+        obs.last_wan_healthy = wan_healthy;
+        obs.last_dns_healthy = dns_healthy;
         for sec in &d.sections {
             if !sec.active_selected_tag.is_empty() {
                 obs.section_active_nodes
@@ -2389,25 +2389,25 @@ async fn observe_and_notify_events(
     }
 
     if !emitted_restart
-        && live.core_running
-        && live.core_pid.is_some()
+        && core_running
+        && core_pid.is_some()
         && obs.last_core_pid.is_some()
-        && live.core_pid != obs.last_core_pid
+        && core_pid != obs.last_core_pid
     {
         let txt = if ru {
             format!(
                 "<b>Перезапуск ядра:</b> новый PID <code>{}</code>",
-                live.core_pid.unwrap_or(0)
+                core_pid.unwrap_or(0)
             )
         } else {
             format!(
                 "<b>Core Restarted:</b> new PID <code>{}</code>",
-                live.core_pid.unwrap_or(0)
+                core_pid.unwrap_or(0)
             )
         };
         notify_if_enabled(&d, "restart", &txt);
     }
-    if obs.last_core_running && !live.core_running {
+    if obs.last_core_running && !core_running {
         let txt = if ru {
             "<b>Внимание:</b> процесс <code>tachyon-core</code> остановлен"
         } else {
@@ -2415,10 +2415,10 @@ async fn observe_and_notify_events(
         };
         notify_if_enabled(&d, "crash", txt);
     }
-    obs.last_core_pid = live.core_pid;
-    obs.last_core_running = live.core_running;
+    obs.last_core_pid = core_pid;
+    obs.last_core_running = core_running;
 
-    for hit in &live.honeypot_hits {
+    for hit in &honeypot_hits {
         let key = format!("{}|{}|{}", hit.timestamp, hit.ip, hit.path);
         if push_bounded_key(&mut obs.seen_honeypot_keys, key, SEEN_HONEYPOT_KEY_CAP) {
             let txt = if ru {
@@ -2440,8 +2440,8 @@ async fn observe_and_notify_events(
         }
     }
 
-    if live.wan_healthy != obs.last_wan_healthy {
-        let txt = if live.wan_healthy {
+    if wan_healthy != obs.last_wan_healthy {
+        let txt = if wan_healthy {
             if ru {
                 "<b>WAN:</b> внешний канал восстановлен"
             } else {
@@ -2457,10 +2457,10 @@ async fn observe_and_notify_events(
         } else if d.settings.wan_failover_enabled {
             notify_if_enabled(&d, "failover", txt);
         }
-        obs.last_wan_healthy = live.wan_healthy;
+        obs.last_wan_healthy = wan_healthy;
     }
 
-    if obs.last_dns_healthy && !live.dns_healthy {
+    if obs.last_dns_healthy && !dns_healthy {
         let txt = if ru {
             "<b>DNS:</b> локальный резолвер <code>127.0.0.42:53</code> недоступен — риск утечки DNS"
         } else {
@@ -2468,7 +2468,7 @@ async fn observe_and_notify_events(
         };
         notify_if_enabled(&d, "dns_leak", txt);
     }
-    obs.last_dns_healthy = live.dns_healthy;
+    obs.last_dns_healthy = dns_healthy;
 
     let (store_switched_sections, store_notices) =
         collect_section_store_switch_notifications(obs, &d, ru);
@@ -2476,7 +2476,7 @@ async fn observe_and_notify_events(
         notify_if_enabled(&d, kind, &txt);
     }
 
-    if live.core_running
+    if core_running
         && d.telegram.notify_server_switch
         && now.saturating_sub(obs.last_clash_poll_unix) >= 30
     {
