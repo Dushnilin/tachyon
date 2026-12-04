@@ -896,6 +896,45 @@ fn collect_inline_rules_from_inputs<'a>(
     out
 }
 
+#[derive(Debug, Clone, Default)]
+struct InlineRulesInputSnapshot {
+    global_static_hosts: Vec<String>,
+    sections: Vec<(String, String)>,
+}
+
+impl InlineRulesInputSnapshot {
+    fn from_store(store: &RouterStoreData) -> Self {
+        let sections = store
+            .sections
+            .iter()
+            .filter(|sec| sec.enabled && !sec.dns_hosts.trim().is_empty())
+            .map(|sec| {
+                (
+                    if sec.label.trim().is_empty() {
+                        sec.id.clone()
+                    } else {
+                        sec.label.clone()
+                    },
+                    sec.dns_hosts.clone(),
+                )
+            })
+            .collect();
+        Self {
+            global_static_hosts: store.settings.static_hosts.clone(),
+            sections,
+        }
+    }
+
+    fn parse(&self) -> ParsedInlineRules {
+        collect_inline_rules_from_inputs(
+            &self.global_static_hosts,
+            self.sections
+                .iter()
+                .map(|(name, dns_hosts)| (name.as_str(), dns_hosts.as_str())),
+        )
+    }
+}
+
 /// Parse inline hosts and AdGuard rules from `store.settings.static_hosts` and enabled
 /// routing sections' `dns_hosts`.
 pub fn collect_inline_rules(store: &RouterStoreData) -> ParsedInlineRules {
@@ -1442,26 +1481,12 @@ pub async fn update_hosts_lists_in(
     trigger_reload_on_change: bool,
 ) -> anyhow::Result<Value> {
     let _guard = update_lock().lock().await;
-    let (urls, global_static_hosts, inline_sections) = {
+    let (urls, inline_inputs) = {
         let store = state.data.read().await;
-        let urls = collect_active_hosts_list_urls(&store);
-        let global_static_hosts = store.settings.static_hosts.clone();
-        let inline_sections = store
-            .sections
-            .iter()
-            .filter(|sec| sec.enabled && !sec.dns_hosts.trim().is_empty())
-            .map(|sec| {
-                (
-                    if sec.label.trim().is_empty() {
-                        sec.id.clone()
-                    } else {
-                        sec.label.clone()
-                    },
-                    sec.dns_hosts.clone(),
-                )
-            })
-            .collect::<Vec<_>>();
-        (urls, global_static_hosts, inline_sections)
+        (
+            collect_active_hosts_list_urls(&store),
+            InlineRulesInputSnapshot::from_store(&store),
+        )
     };
     let mut fetched: Vec<(String, String, bool, String)> = Vec::with_capacity(urls.len());
 
@@ -1502,14 +1527,7 @@ pub async fn update_hosts_lists_in(
         .filter(|s| !s.ok && !s.error.is_empty())
         .map(|s| s.error.clone())
         .collect();
-    let inline_rule_count = collect_inline_rules_from_inputs(
-        &global_static_hosts,
-        inline_sections
-            .iter()
-            .map(|(name, dns_hosts)| (name.as_str(), dns_hosts.as_str())),
-    )
-    .rules
-    .len();
+    let inline_rule_count = inline_inputs.parse().rules.len();
     let total_entries = index.total_block_rules
         + index.total_allow_rules
         + index.total_static_hosts
@@ -2309,7 +2327,7 @@ fn extract_client_ip_from_log(line: &str) -> Option<String> {
 fn parse_text_log_dns_block(
     line: &str,
     now_unix: i64,
-    store: &RouterStoreData,
+    inline_inputs: &InlineRulesInputSnapshot,
     index: &mut LazyCompiledIndex<'_>,
     inline_cache: &mut Option<ParsedInlineRules>,
     dedup_tracker: &BatchDedupTracker<'_>,
@@ -2337,7 +2355,7 @@ fn parse_text_log_dns_block(
     }
 
     let client_ip = extract_client_ip_from_log(line).unwrap_or_else(|| "router".to_string());
-    let inline = inline_cache.get_or_insert_with(|| collect_inline_rules(store));
+    let inline = inline_cache.get_or_insert_with(|| inline_inputs.parse());
     let mut index_src = CompiledIndexSource::Lazy(index);
     if !lower.contains("adguard") {
         // Require matching an active block rule unless the log explicitly carries an `adguard` tag.
@@ -2410,7 +2428,7 @@ struct RouteBlockContext<'a> {
 
 fn extract_route_block_attribution(
     ctx: &RouteBlockContext<'_>,
-    store: &RouterStoreData,
+    inline_inputs: &InlineRulesInputSnapshot,
     index: &mut LazyCompiledIndex<'_>,
     inline_cache: &mut Option<ParsedInlineRules>,
 ) -> (String, String) {
@@ -2454,7 +2472,7 @@ fn extract_route_block_attribution(
             return (matched, tag.to_string());
         }
     }
-    let inline = inline_cache.get_or_insert_with(|| collect_inline_rules(store));
+    let inline = inline_cache.get_or_insert_with(|| inline_inputs.parse());
     let mut index_src = CompiledIndexSource::Lazy(index);
     let (attr_rule, attr_src) =
         resolve_block_attribution_with_inline(domain, client_ip, rule, "", inline, &mut index_src);
@@ -2482,13 +2500,13 @@ fn parse_json_entry_dns_block(
     entry: &Value,
     prefix: &str,
     now_unix: i64,
-    store: &RouterStoreData,
+    inline_inputs: &InlineRulesInputSnapshot,
     index: &mut LazyCompiledIndex<'_>,
     inline_cache: &mut Option<ParsedInlineRules>,
     dedup_tracker: &BatchDedupTracker<'_>,
 ) -> Option<(String, DnsBlockEvent)> {
     if let Some(s) = entry.as_str() {
-        return parse_text_log_dns_block(s, now_unix, store, index, inline_cache, dedup_tracker);
+        return parse_text_log_dns_block(s, now_unix, inline_inputs, index, inline_cache, dedup_tracker);
     }
     let obj = entry.as_object()?;
     let msg = obj
@@ -2557,7 +2575,7 @@ fn parse_json_entry_dns_block(
             return parse_text_log_dns_block(
                 msg,
                 now_unix,
-                store,
+                inline_inputs,
                 index,
                 inline_cache,
                 dedup_tracker,
@@ -2642,7 +2660,7 @@ fn parse_json_entry_dns_block(
             domain: &domain,
             client_ip: &client_ip,
         };
-        extract_route_block_attribution(&route_ctx, store, index, inline_cache)
+        extract_route_block_attribution(&route_ctx, inline_inputs, index, inline_cache)
     } else {
         let inline = inline_cache.get_or_insert_with(|| collect_inline_rules(store));
         let mut index_src = CompiledIndexSource::Lazy(index);
@@ -2694,12 +2712,34 @@ fn ingest_core_telemetry_payloads_tracked_in(
     conns_json: Option<&Value>,
     now_unix: i64,
 ) -> anyhow::Result<(usize, usize)> {
+    let inline_inputs = InlineRulesInputSnapshot::from_store(store);
+    ingest_core_telemetry_payloads_tracked_with_inputs_in(
+        rt_dir,
+        &inline_inputs,
+        live_recent_logs,
+        logs_json,
+        flight_json,
+        conns_json,
+        now_unix,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ingest_core_telemetry_payloads_tracked_with_inputs_in(
+    rt_dir: &Path,
+    inline_inputs: &InlineRulesInputSnapshot,
+    live_recent_logs: &[String],
+    logs_json: Option<&Value>,
+    flight_json: Option<&Value>,
+    conns_json: Option<&Value>,
+    now_unix: i64,
+) -> anyhow::Result<(usize, usize)> {
     let _exec_guard = ingest_exec_lock()
         .lock()
         .map_err(|_| anyhow::anyhow!("telemetry ingest exec lock poisoned"))?;
-    ingest_core_telemetry_payloads_with_sync_in(
+    ingest_core_telemetry_payloads_with_sync_inputs_in(
         rt_dir,
-        store,
+        inline_inputs,
         live_recent_logs,
         logs_json,
         flight_json,
@@ -2720,6 +2760,30 @@ fn ingest_core_telemetry_payloads_with_sync_in(
     now_unix: i64,
     sync_mutex: &Mutex<TelemetrySyncState>,
 ) -> anyhow::Result<(usize, usize)> {
+    let inline_inputs = InlineRulesInputSnapshot::from_store(store);
+    ingest_core_telemetry_payloads_with_sync_inputs_in(
+        rt_dir,
+        &inline_inputs,
+        live_recent_logs,
+        logs_json,
+        flight_json,
+        conns_json,
+        now_unix,
+        sync_mutex,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ingest_core_telemetry_payloads_with_sync_inputs_in(
+    rt_dir: &Path,
+    inline_inputs: &InlineRulesInputSnapshot,
+    live_recent_logs: &[String],
+    logs_json: Option<&Value>,
+    flight_json: Option<&Value>,
+    conns_json: Option<&Value>,
+    now_unix: i64,
+    sync_mutex: &Mutex<TelemetrySyncState>,
+) -> anyhow::Result<(usize, usize)> {
     let mut index = LazyCompiledIndex::new(rt_dir);
     let mut inline_cache: Option<ParsedInlineRules> = None;
     let mut candidates: Vec<(String, DnsBlockEvent)> = Vec::new();
@@ -2729,7 +2793,7 @@ fn ingest_core_telemetry_payloads_with_sync_in(
         if let Some(item) = parse_text_log_dns_block(
             line,
             now_unix,
-            store,
+            inline_inputs,
             &mut index,
             &mut inline_cache,
             &dedup_tracker,
@@ -2748,7 +2812,7 @@ fn ingest_core_telemetry_payloads_with_sync_in(
                 entry,
                 "corelog",
                 now_unix,
-                store,
+                inline_inputs,
                 &mut index,
                 &mut inline_cache,
                 &dedup_tracker,
@@ -2856,11 +2920,14 @@ pub async fn sync_telemetry_from_core_if_needed(
     } else {
         (None, None, None)
     };
-    let store = { state.data.read().await.clone() };
+    let inline_inputs = {
+        let store = state.data.read().await;
+        InlineRulesInputSnapshot::from_store(&store)
+    };
 
-    let _ = ingest_core_telemetry_payloads_in(
+    let _ = ingest_core_telemetry_payloads_tracked_with_inputs_in(
         &runtime_state_dir(),
-        &store,
+        &inline_inputs,
         &live_logs,
         logs_val.as_ref(),
         flight_val.as_ref(),
@@ -3443,28 +3510,8 @@ example.com#%#//scriptlet('noop')
         ];
 
         let expected = collect_inline_rules(&store);
-        let global_static_hosts = store.settings.static_hosts.clone();
-        let inline_sections: Vec<(String, String)> = store
-            .sections
-            .iter()
-            .filter(|sec| sec.enabled && !sec.dns_hosts.trim().is_empty())
-            .map(|sec| {
-                (
-                    if sec.label.trim().is_empty() {
-                        sec.id.clone()
-                    } else {
-                        sec.label.clone()
-                    },
-                    sec.dns_hosts.clone(),
-                )
-            })
-            .collect();
-        let actual = collect_inline_rules_from_inputs(
-            &global_static_hosts,
-            inline_sections
-                .iter()
-                .map(|(name, dns_hosts)| (name.as_str(), dns_hosts.as_str())),
-        );
+        let snapshot = InlineRulesInputSnapshot::from_store(&store);
+        let actual = snapshot.parse();
 
         assert_eq!(
             serde_json::to_value(&actual).unwrap(),
