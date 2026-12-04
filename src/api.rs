@@ -4973,7 +4973,10 @@ mod tests {
         let head = "GET / HTTP/1.1\r\nHost: router.local\r\ncontent-length: 12\r\nX-Token-Extra: ignored\r\nX-Token:  secret value  \r\nEmpty:\r\n";
         assert_eq!(parse_header(head, "host").as_deref(), Some("router.local"));
         assert_eq!(parse_header(head, "Content-Length").as_deref(), Some("12"));
-        assert_eq!(parse_header(head, "x-token").as_deref(), Some("secret value"));
+        assert_eq!(
+            parse_header(head, "x-token").as_deref(),
+            Some("secret value")
+        );
         assert_eq!(parse_header(head, "empty").as_deref(), Some(""));
         assert_eq!(parse_header(head, "x-token-ex").as_deref(), None);
         assert_eq!(parse_header(head, "missing").as_deref(), None);
