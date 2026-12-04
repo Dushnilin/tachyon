@@ -491,7 +491,7 @@ async fn handle_conn(
         if path == "/yacd" || path.starts_with("/yacd/") {
             let auth_enabled = state.data.read().await.settings.panel_auth_enabled;
             if auth_enabled
-                && !is_authenticated(state, &token, &local_ipc_hdr, peer_ip, local_ip).await
+                && !is_authenticated(state, token, local_ipc_hdr, peer_ip, local_ip).await
             {
                 return send_redirect(&mut stream, "/").await;
             }
@@ -679,7 +679,7 @@ async fn handle_conn(
     }
 
     // Authenticate session token, local IPC token, Agent API Bearer token, or trusted LAN/Tailscale peer (when auth is disabled)
-    if !is_authenticated(state, &token, &local_ipc_hdr, peer_ip, local_ip).await {
+    if !is_authenticated(state, token, local_ipc_hdr, peer_ip, local_ip).await {
         return send_json(&mut stream, 401, &json!({"error": "unauthorized"})).await;
     }
 
@@ -4984,10 +4984,12 @@ mod tests {
 
     #[test]
     fn test_extract_token_borrows_bearer_and_cookie_values() {
-        let bearer = "GET / HTTP/1.1\\r\\nAuthorization: Bearer bearer-token\\r\\n";
+        let bearer = r#"GET / HTTP/1.1
+Authorization: Bearer bearer-token"#;
         assert_eq!(extract_token(bearer), "bearer-token");
 
-        let cookie = "GET / HTTP/1.1\\r\\nCookie: theme=dark; tachyon_session=cookie-token\\r\\n";
+        let cookie = r#"GET / HTTP/1.1
+Cookie: theme=dark; tachyon_session=cookie-token"#;
         assert_eq!(extract_token(cookie), "cookie-token");
 
         assert_eq!(extract_token("GET / HTTP/1.1"), "");
