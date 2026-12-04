@@ -1386,10 +1386,11 @@ mod tests {
         live.udp_nat_active = 4;
         live.udp_nat_evictions = 1;
         live.config_drift = true;
-        live.outbound_health.push(crate::store::OutboundHealthEntry {
-            tag: "proxy-a".to_string(),
-            ..Default::default()
-        });
+        live.outbound_health
+            .push(crate::store::OutboundHealthEntry {
+                tag: "proxy-a".to_string(),
+                ..Default::default()
+            });
         live.recent_flight_failures = 3;
         live.anomalies_count = 5;
         live.throughput_history.push((1, 2, 3));
