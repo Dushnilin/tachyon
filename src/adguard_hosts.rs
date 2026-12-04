@@ -2756,6 +2756,7 @@ fn ingest_core_telemetry_payloads_tracked_with_inputs_in(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn ingest_core_telemetry_payloads_with_sync_in(
     rt_dir: &Path,
