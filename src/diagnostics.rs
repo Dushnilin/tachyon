@@ -10850,7 +10850,8 @@ mod tests {
         live.applied_config_digest = "applied".to_string();
         live.recent_logs.push("large unrelated log".to_string());
         live.throughput_history.push((1, 2, 3));
-        live.blackboxes.push(crate::store::BlackboxSummary::default());
+        live.blackboxes
+            .push(crate::store::BlackboxSummary::default());
         live.incidents.push(crate::store::IncidentRecord::default());
         live.honeypot_hits.push(crate::store::HoneypotHit {
             timestamp: 1,
