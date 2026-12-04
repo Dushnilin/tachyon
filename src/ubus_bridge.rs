@@ -18638,9 +18638,8 @@ mod tests {
             std::process::id(),
             crate::crypto_gen::generate_hex(4)
         ));
-        let state = Arc::new(
-            AppState::load_or_create(dir.join("store.json")).expect("load test state"),
-        );
+        let state =
+            Arc::new(AppState::load_or_create(dir.join("store.json")).expect("load test state"));
         {
             let mut live = state.live.write().await;
             live.core_running = true;
