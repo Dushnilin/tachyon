@@ -19279,22 +19279,24 @@ mod tests {
 
     #[test]
     fn leak_check_main_route_resolver_preserves_store_leaf_fallback() {
-        let mut store = crate::store::RouterStoreData::default();
-        store.sections = vec![RoutingSection {
-            id: "Main".to_string(),
-            outbound_source_refs: vec!["links".to_string()],
+        let store = crate::store::RouterStoreData {
+            sections: vec![RoutingSection {
+                id: "Main".to_string(),
+                outbound_source_refs: vec!["links".to_string()],
+                ..Default::default()
+            }],
+            outbound_sources: vec![OutboundSource {
+                id: "links".to_string(),
+                enabled: true,
+                source_type: "proxy_links".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-1111-4111-8111-111111111111@198.51.100.1:443#Fallback%20Node"
+                        .to_string(),
+                ],
+                ..Default::default()
+            }],
             ..Default::default()
-        }];
-        store.outbound_sources = vec![OutboundSource {
-            id: "links".to_string(),
-            enabled: true,
-            source_type: "proxy_links".to_string(),
-            proxy_links: vec![
-                "vless://11111111-1111-4111-8111-111111111111@198.51.100.1:443#Fallback%20Node"
-                    .to_string(),
-            ],
-            ..Default::default()
-        }];
+        };
         let proxies = json!({
             "Fallback Node": { "type": "VLESS" }
         });
