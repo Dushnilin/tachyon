@@ -753,9 +753,7 @@ impl PlatformDoctorContext {
 
 /// Keep only fields consumed by Local Doctor and its firewall/DNS helpers.
 /// Lists used solely through `is_empty()` are represented by one empty sentinel.
-fn build_doctor_store_snapshot(
-    store: &RouterStoreData,
-) -> (RouterStoreData, usize) {
+fn build_doctor_store_snapshot(store: &RouterStoreData) -> (RouterStoreData, usize) {
     let settings = crate::store::GlobalSettings {
         lang: store.settings.lang.clone(),
         core_bin_path: store.settings.core_bin_path.clone(),
@@ -3282,9 +3280,7 @@ fn assemble_doctor_report_with_platform_snapshot(
         if en {
             format!(
                 "Blackbox: {} · incidents: {} · honeypot: {}",
-                live.blackboxes_count,
-                live.incidents_count,
-                live.honeypot_hits_count
+                live.blackboxes_count, live.incidents_count, live.honeypot_hits_count
             )
         } else {
             format!(
@@ -11090,7 +11086,10 @@ mod tests {
         assert_eq!(snapshot.conditions.len(), 1);
         assert_eq!(snapshot.conditions[0].id, "cond-used");
         assert_eq!(snapshot.conditions[0].domains, vec![String::new()]);
-        assert_eq!(snapshot.conditions[0].remote_domain_lists, vec![String::new()]);
+        assert_eq!(
+            snapshot.conditions[0].remote_domain_lists,
+            vec![String::new()]
+        );
         assert_eq!(snapshot.outbound_sources.len(), 2);
         assert!(snapshot.outbound_sources[0].cached_nodes.is_empty());
         assert!(snapshot.outbound_sources[0].proxy_links.is_empty());
