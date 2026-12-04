@@ -19601,6 +19601,13 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create dir");
         let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
         {
+            let mut data = state.data.write().await;
+            data.sections.clear();
+            data.outbound_sources.clear();
+            data.conditions.clear();
+            data.balancers.clear();
+        }
+        {
             let mut live = state.live.write().await;
             live.core_running = true;
             live.core_pid = Some(4242);
