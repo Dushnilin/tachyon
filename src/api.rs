@@ -420,7 +420,7 @@ async fn handle_conn(
                 )
             };
             if auth_enabled
-                && !is_authenticated(state, &token, &local_ipc_hdr, peer_ip, local_ip).await
+                && !is_authenticated(state, token, local_ipc_hdr, peer_ip, local_ip).await
             {
                 let html = ubus_bridge::serve_login_page(&ui_lang, &auth_mode);
                 return send_html(&mut stream, &html).await;
@@ -664,8 +664,8 @@ async fn handle_conn(
         return handle_auth_status(
             &mut stream,
             state,
-            &token,
-            &local_ipc_hdr,
+            token,
+            local_ipc_hdr,
             peer_ip,
             local_ip,
         )
@@ -675,7 +675,7 @@ async fn handle_conn(
         return handle_login(&mut stream, state, body, peer_ip).await;
     }
     if method == "POST" && (path == "/api/logout" || path == "/logout") {
-        return handle_logout(&mut stream, state, &token).await;
+        return handle_logout(&mut stream, state, token).await;
     }
 
     // Authenticate session token, local IPC token, Agent API Bearer token, or trusted LAN/Tailscale peer (when auth is disabled)
@@ -684,7 +684,7 @@ async fn handle_conn(
     }
 
     if method == "POST" && path == "/api/auth/credentials" {
-        return handle_update_credentials(&mut stream, state, &token, body).await;
+        return handle_update_credentials(&mut stream, state, token, body).await;
     }
 
     // Model Context Protocol endpoint
@@ -4129,20 +4129,20 @@ async fn is_authenticated(
     false
 }
 
-fn extract_token(head: &str) -> String {
+fn extract_token(head: &str) -> &str {
     if let Some(auth) = parse_header(head, "authorization")
         && let Some(tok) = auth.strip_prefix("Bearer ")
     {
-        return tok.trim().to_string();
+        return tok.trim();
     }
     if let Some(cookie) = parse_header(head, "cookie") {
         for part in cookie.split(';') {
             if let Some(v) = part.trim().strip_prefix("tachyon_session=") {
-                return v.trim().to_string();
+                return v.trim();
             }
         }
     }
-    String::new()
+    ""
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
@@ -4158,14 +4158,14 @@ fn parse_request_line(head: &str) -> (String, String, String) {
     (method, path.to_string(), query.to_string())
 }
 
-fn parse_header(head: &str, name: &str) -> Option<String> {
+fn parse_header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     for line in head.lines().skip(1) {
         if line
             .get(..name.len())
             .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name))
             && line.as_bytes().get(name.len()) == Some(&b':')
         {
-            return Some(line[name.len() + 1..].trim().to_string());
+            return Some(line[name.len() + 1..].trim());
         }
     }
     None
@@ -4980,6 +4980,17 @@ mod tests {
         assert_eq!(parse_header(head, "empty").as_deref(), Some(""));
         assert_eq!(parse_header(head, "x-token-ex").as_deref(), None);
         assert_eq!(parse_header(head, "missing").as_deref(), None);
+    }
+
+    #[test]
+    fn test_extract_token_borrows_bearer_and_cookie_values() {
+        let bearer = "GET / HTTP/1.1\\r\\nAuthorization: Bearer bearer-token\\r\\n";
+        assert_eq!(extract_token(bearer), "bearer-token");
+
+        let cookie = "GET / HTTP/1.1\\r\\nCookie: theme=dark; tachyon_session=cookie-token\\r\\n";
+        assert_eq!(extract_token(cookie), "cookie-token");
+
+        assert_eq!(extract_token("GET / HTTP/1.1"), "");
     }
 
     #[test]
