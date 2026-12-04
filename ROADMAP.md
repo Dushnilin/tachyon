@@ -71,7 +71,10 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 - [ ] Разделить transport и use-case ответственность в `api.rs` и `ubus_bridge.rs`.
 - [ ] Разделить `config_gen.rs` на protocol parsers, subscription parsers, normalization, outbound builder и compiler.
 - [ ] Разделить `store.rs` на model, telemetry, persistence/recovery и migrations.
-- [ ] Разделить `core_mgr.rs` на process lifecycle, Core/Clash client, telemetry и subscription engine.
+- [ ] Разделить `core_mgr.rs` на process lifecycle, Core/Clash client, telemetry и subscription engine; отдельно устранить подтверждённые reciprocal edges с diagnostics/watchdog/updater/ubus_bridge.
+- [ ] Разорвать `config_gen ↔ net_stack`: вынести общие ruleset/network policy helpers в pure domain module.
+- [ ] Разорвать `net_stack ↔ net_stack_iptables`: вынести shared marks/ports/policy в нейтральный модуль, оставить однонаправленный firewall backend.
+- [ ] Разорвать `store ↔ sys_info/platform`: вынести `LanDevice`, `ProcessIdentity`, `PortableAtomicU64` и runtime cache contracts в neutral modules.
 - [ ] Переосмыслить имя/структуру `snapshots.rs`: сейчас это user profile/backup/transfer module, а не state snapshot abstraction.
 - [ ] Добавить runtime-owned worker supervisor с cancellation и контролируемым join/abort.
 
@@ -164,3 +167,8 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 ### 2026-12-04 08:22 UTC — следующий архитектурный этап
 - Создан Beads task `hl4252bdf-eh3`: вынести JSON/UCI compatibility persistence из `ubus_bridge` в отдельный adapter и убрать прямую зависимость `smart_detect -> ubus_bridge`.
 - Зафиксирована зависимость `hl4252bdf-eh3` от `hl4252bdf-6eu`, чтобы не конфликтовать по module wiring в `main.rs`.
+
+
+### 2026-12-04 08:27 UTC — расширенная карта зависимостей
+- Дополнительный source scan подтвердил production reciprocal edges: `core_mgr ↔ diagnostics`, `core_mgr ↔ watchdog`, `core_mgr ↔ updater`, `core_mgr ↔ ubus_bridge`, `config_gen ↔ net_stack`, `net_stack ↔ net_stack_iptables`, `store ↔ sys_info`, `store ↔ platform`.
+- Эти циклы внесены в ARCHITECTURE.md с конкретными call responsibilities и разными уровнями риска. Не объявлять массовый refactor: сначала pure shared types/helpers, затем network backend, потом CoreManager orchestration.
