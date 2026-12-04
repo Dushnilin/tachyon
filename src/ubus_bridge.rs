@@ -22760,7 +22760,8 @@ tls=TLSv1.3
     #[tokio::test]
     async fn test_engine_status_preserves_status_fields() {
         let state = Arc::new(AppState {
-            path: std::env::temp_dir().join(format!("tachyon-engine-status-{}", std::process::id())),
+            path: std::env::temp_dir()
+                .join(format!("tachyon-engine-status-{}", std::process::id())),
             lkg_path: std::env::temp_dir()
                 .join(format!("tachyon-engine-status-lkg-{}", std::process::id())),
             data: tokio::sync::RwLock::new(crate::store::RouterStoreData::default()),
