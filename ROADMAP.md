@@ -1,7 +1,8 @@
 # ROADMAP — Tachyon / Tachyon Core
 
 **Обновлено:** 2026-12-04  
-**Базовая upstream ревизия:** `c0d973c241e6af00df0004d8241825c6b8c1558b`
+**Текущая upstream ревизия:** `c4247e09111fa93ae1d94dc50a3b4a190f058ec7`  
+**База PR #680/#681 при открытии:** `c0d973c241e6af00df0004d8241825c6b8c1558b`
 
 Этот файл — отдельный живой roadmap проекта. При каждом следующем запросе по Tachyon обновлять статус, историю, блокеры и точные CI/commit evidence. Не перезаписывать историю предыдущих этапов.
 
@@ -26,8 +27,10 @@
 - [x] Убрать полные копии `RouterStoreData` и `LiveTelemetry` в Ubus leak check.
 - [x] Сузить settings snapshot, прочитать только `core_running`, первый DNS address.
 - [x] Сохранить Main route resolution/fallback и payload schema.
-- [x] CI `47292743849` — SUCCESS; formatting, Clippy, tests, Pure-Rust audit, MIPS32, musl, Frontend/Locale, ShellCheck/Packager и ARM release package build прошли.
+- [x] CI `47292743849` на head `07fc7e76` — SUCCESS; formatting, Clippy, tests, Pure-Rust audit, MIPS32, musl, Frontend/Locale, ShellCheck/Packager и ARM release package build прошли.
 - [x] PR #680 переведён в Ready for review.
+- [x] Текущий upstream `c4247e0` не меняет `src/ubus_bridge.rs`; PR остаётся mergeable=true.
+- [ ] Перепроверить CI на актуальном base перед merge; автоматическое обновление ветки недоступно в текущем workflow.
 - [ ] Получить review и исправить замечания.
 - [ ] Не выполнять merge без отдельного разрешения.
 
@@ -49,7 +52,7 @@ Base: `c0d973c241e6af00df0004d8241825c6b8c1558b`
 
 PR: https://github.com/Dushnilin/tachyon/pull/681  
 Base: `c0d973c241e6af00df0004d8241825c6b8c1558b`  
-CI run: `47297844569` (in progress)
+CI run: `47298048647` (Rust unit tests/musl checks in progress at last check)
 
 Beads: `hl4252bdf-6eu`  
 OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
@@ -63,11 +66,14 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 - [x] Добавить `ARCHITECTURE.md` и этот root `ROADMAP.md` в PR.
 - [x] Открыть Draft PR #681.
 - [ ] Дождаться CI full/light и review.
+- [x] Сверить с новым upstream `c4247e0`: PR остаётся mergeable=true, ahead 12 / behind 5; новые upstream изменения затрагивают `store.rs`, но не конфликтуют по текущему diff.
+- [ ] После CI повторно оценить mergeability и актуальность merge-base.
 - [ ] Не выполнять merge.
 
 ### Следующие архитектурные этапы
 
-- [ ] Убрать зависимость `smart_detect -> ubus_bridge`: выделить application/store use case, оставить UCI JSON sync в adapter. Beads: `hl4252bdf-eh3` (зависит от `hl4252bdf-6eu`).
+- [ ] Убрать зависимость `smart_detect -> ubus_bridge`: выделить application/store use case, оставить UCI JSON sync в adapter. Beads: `hl4252bdf-eh3` (после `hl4252bdf-yfv`).
+- [ ] Перенести `PortableAtomicU64` из `store.rs` в `sync_primitives.rs`, сохранить `store::PortableAtomicU64` re-export. Beads: `hl4252bdf-yfv`.
 - [ ] Разделить transport и use-case ответственность в `api.rs` и `ubus_bridge.rs`.
 - [ ] Разделить `config_gen.rs` на protocol parsers, subscription parsers, normalization, outbound builder и compiler.
 - [ ] Разделить `store.rs` на model, telemetry, persistence/recovery и migrations.
@@ -97,7 +103,8 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 | `hl4252bdf-olr` | API discovery narrow store snapshot | Независимая |
 | `hl4252bdf-evi` | Telegram status narrow store snapshot | Независимая |
 | `hl4252bdf-3xk` | LiveTelemetry/status lock scope | Зависит от endpoint read-set audit |
-| `hl4252bdf-eh3` | Decouple Smart Detect from Ubus compatibility bridge | `hl4252bdf-6eu` |
+| `hl4252bdf-yfv` | Move PortableAtomicU64 to neutral sync_primitives | `hl4252bdf-6eu` |
+| `hl4252bdf-eh3` | Decouple Smart Detect from Ubus compatibility bridge | `hl4252bdf-yfv` |
 
 Не начинать конфликтующие изменения одного файла параллельно. Сначала завершать или явно stack-ить зависимые PR.
 
@@ -177,3 +184,10 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 ### 2026-12-04 08:29 UTC — CI checkpoint
 - PR #681 current CI run `47297844569`: ShellCheck/Packager PASS; Rust Clippy and Frontend locale sync were still running at last check.
 - Architecture docs now record the additional reciprocal module dependencies and staged order of extraction.
+
+
+### 2026-12-04 08:35 UTC — upstream drift and task sequencing
+- Upstream main advanced to `c4247e09111fa93ae1d94dc50a3b4a190f058ec7` (5 commits after PR base `c0d973c`). New commit changes selective TProxy defaults, game-console UDP bypass, `store.rs`, `net_stack.rs` and docs/frontend; no production router changes were performed by this work.
+- PR #680 remains mergeable=true, only changes `src/ubus_bridge.rs`; its previous CI run `47292743849` passed, but CI should be rechecked against current main before merge.
+- PR #681 remains Draft/mergeable=true; current PR head is `51610c9d88643e3fc4459a8f19e167e765b43ae5`, base at opening `c0d973c`, ahead 12 / behind 5. CI `47298048647`: Frontend/Locale and ShellCheck/Packager PASS; Rust job at unit tests/musl stage at last check.
+- Created Beads `hl4252bdf-yfv` / OpenSpec `portable-atomic-neutral-module` to break platform→store via neutral sync primitive; `hl4252bdf-eh3` is now sequenced after it.
