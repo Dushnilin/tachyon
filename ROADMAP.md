@@ -67,7 +67,7 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 
 ### Следующие архитектурные этапы
 
-- [ ] Убрать зависимость `smart_detect -> ubus_bridge`: выделить application/store use case, оставить UCI JSON sync в adapter.
+- [ ] Убрать зависимость `smart_detect -> ubus_bridge`: выделить application/store use case, оставить UCI JSON sync в adapter. Beads: `hl4252bdf-eh3` (зависит от `hl4252bdf-6eu`).
 - [ ] Разделить transport и use-case ответственность в `api.rs` и `ubus_bridge.rs`.
 - [ ] Разделить `config_gen.rs` на protocol parsers, subscription parsers, normalization, outbound builder и compiler.
 - [ ] Разделить `store.rs` на model, telemetry, persistence/recovery и migrations.
@@ -94,6 +94,7 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 | `hl4252bdf-olr` | API discovery narrow store snapshot | Независимая |
 | `hl4252bdf-evi` | Telegram status narrow store snapshot | Независимая |
 | `hl4252bdf-3xk` | LiveTelemetry/status lock scope | Зависит от endpoint read-set audit |
+| `hl4252bdf-eh3` | Decouple Smart Detect from Ubus compatibility bridge | `hl4252bdf-6eu` |
 
 Не начинать конфликтующие изменения одного файла параллельно. Сначала завершать или явно stack-ить зависимые PR.
 
@@ -158,3 +159,8 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 - Ветка содержит чистый geo module, re-export compatibility, удаление store->config_gen import, ARCHITECTURE.md и ROADMAP.md.
 - CI run `47296308592` запущен; PR остаётся Draft до полного CI PASS.
 - PR #680 CI `47292743849` подтверждён как SUCCESS; PR #680 Ready for review, не слит.
+
+
+### 2026-12-04 08:22 UTC — следующий архитектурный этап
+- Создан Beads task `hl4252bdf-eh3`: вынести JSON/UCI compatibility persistence из `ubus_bridge` в отдельный adapter и убрать прямую зависимость `smart_detect -> ubus_bridge`.
+- Зафиксирована зависимость `hl4252bdf-eh3` от `hl4252bdf-6eu`, чтобы не конфликтовать по module wiring в `main.rs`.
