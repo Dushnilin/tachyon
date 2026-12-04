@@ -228,7 +228,13 @@ fn mcp_capture_blackbox<'a>(
     })
 }
 
-pub async fn handle_mcp_rpc(state: &Arc<AppState>, core: &Arc<CoreManager>, req: &Value) -> Value {
+#[inline(never)]
+pub fn handle_mcp_rpc<'a>(
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+    req: &'a Value,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+    Box::pin(async move {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -401,6 +407,7 @@ pub async fn handle_mcp_rpc(state: &Arc<AppState>, core: &Arc<CoreManager>, req:
             }
         }),
     }
+    })
 }
 
 /// Run MCP server over stdin/stdout (`tachyon mcp`).
