@@ -11395,9 +11395,9 @@ fn build_ui_logs_text(
         out.push('\n');
     }
 
-    if !live.recent_logs.is_empty() {
+    if !recent_logs.is_empty() {
         out.push_str("\n--- recent tachyon-core output ---\n");
-        out.push_str(&live.recent_logs.join("\n"));
+        out.push_str(&recent_logs.join("\n"));
         out.push('\n');
     }
 
