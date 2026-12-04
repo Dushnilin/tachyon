@@ -3234,19 +3234,28 @@ pub fn build_platform_info_json(d: &crate::store::RouterStoreData) -> Value {
 /// Build the unified router/core status payload used by `get_status` and `GET /api/status`.
 pub async fn build_status_json(state: &Arc<AppState>) -> Value {
     let sys = sys_info::collect_host_info();
-    let live = Box::new(state.live.read().await.clone());
-    let d = state.data.read().await;
+    let (core_running, core_version, core_edition) = {
+        let live = state.live.read().await;
+        (
+            live.core_running,
+            live.core_version.clone(),
+            live.core_edition.clone(),
+        )
+    };
+    let (lite_mode, platform_info) = {
+        let d = state.data.read().await;
+        (d.settings.lite_mode, build_platform_info_json(&d))
+    };
     let daemon_uptime = sys_info::daemon_uptime_secs();
     let cpu_pct = sys_info::sample_cpu_load_percent();
     let panel_mb = ((sys.panel_rss_bytes + 512 * 1024) / (1024 * 1024)).max(1);
-    let platform_info = build_platform_info_json(&d);
     json!({
         "ok": true,
-        "running": i32::from(live.core_running),
+        "running": i32::from(core_running),
         "enabled": 1,
-        "status": if live.core_running { "running & enabled" } else { "stopped" },
+        "status": if core_running { "running & enabled" } else { "stopped" },
         "dns_configured": 1,
-        "lite_mode": i32::from(d.settings.lite_mode),
+        "lite_mode": i32::from(lite_mode),
         "pid": std::process::id(),
         "memory_rss_mb": panel_mb,
         "uptime_seconds": daemon_uptime,
@@ -3254,9 +3263,9 @@ pub async fn build_status_json(state: &Arc<AppState>) -> Value {
         "cpu_load_percent": cpu_pct,
         "cpu_temp_c": if sys.cpu_temp_c > 0.0 { json!(sys.cpu_temp_c) } else { Value::Null },
         "engine_variant": "tachyon-core",
-        "engine_version": live.core_version,
+        "engine_version": core_version,
         "tachyon_edition": crate::store::TACHYON_EDITION,
-        "core_edition": live.core_edition,
+        "core_edition": core_edition,
         "capabilities": crate::store::edition_capabilities_json(),
         "platform_info": platform_info,
     })
@@ -22681,6 +22690,42 @@ tls=TLSv1.3
         assert_eq!(code, 0);
         let v: Value = serde_json::from_str(&out).unwrap();
         assert!(v.get("lite_mode").is_some());
+    }
+
+    #[tokio::test]
+    async fn test_build_status_json_preserves_status_snapshot_fields() {
+        let state = Arc::new(AppState {
+            path: std::env::temp_dir().join(format!("tachyon-status-{}", std::process::id())),
+            lkg_path: std::env::temp_dir()
+                .join(format!("tachyon-status-lkg-{}", std::process::id())),
+            data: tokio::sync::RwLock::new(crate::store::RouterStoreData::default()),
+            live: tokio::sync::RwLock::new(crate::store::LiveTelemetry::default()),
+            sessions: tokio::sync::RwLock::new(std::collections::HashMap::new()),
+            session_users: tokio::sync::RwLock::new(std::collections::HashMap::new()),
+            local_ipc_token: "test-ipc-token".to_string(),
+            dirty: std::sync::atomic::AtomicBool::new(false),
+            last_telemetry_access_ts: crate::store::PortableAtomicU64::new(0),
+            last_disk_mtime_ns: crate::store::PortableAtomicU64::new(0),
+            last_disk_sha256: std::sync::RwLock::new(String::new()),
+            store_generation: crate::store::PortableAtomicU64::new(1),
+        });
+        {
+            let mut live = state.live.write().await;
+            live.core_running = true;
+            live.core_version = "0.6.9-test".to_string();
+            live.core_edition = "full".to_string();
+        }
+        {
+            let mut data = state.data.write().await;
+            data.settings.lite_mode = true;
+        }
+
+        let status = build_status_json(&state).await;
+        assert_eq!(status["running"], 1);
+        assert_eq!(status["status"], "running & enabled");
+        assert_eq!(status["engine_version"], "0.6.9-test");
+        assert_eq!(status["core_edition"], "full");
+        assert_eq!(status["lite_mode"], 1);
     }
 
     #[test]
