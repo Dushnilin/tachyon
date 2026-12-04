@@ -189,5 +189,7 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 ### 2026-12-04 08:35 UTC — upstream drift and task sequencing
 - Upstream main advanced to `c4247e09111fa93ae1d94dc50a3b4a190f058ec7` (5 commits after PR base `c0d973c`). New commit changes selective TProxy defaults, game-console UDP bypass, `store.rs`, `net_stack.rs` and docs/frontend; no production router changes were performed by this work.
 - PR #680 remains mergeable=true, only changes `src/ubus_bridge.rs`; its previous CI run `47292743849` passed, but CI should be rechecked against current main before merge.
-- PR #681 remains Draft/mergeable=true; current PR head is `51610c9d88643e3fc4459a8f19e167e765b43ae5`, base at opening `c0d973c`, ahead 12 / behind 5. CI `47298048647`: Frontend/Locale and ShellCheck/Packager PASS; Rust job at unit tests/musl stage at last check.
+- PR #681 remains Draft/mergeable=true; CI-tested PR head was `51610c9d88643e3fc4459a8f19e167e765b43ae5`, base at opening `c0d973c`, ahead 12 / behind 5. CI `47298048647`: Frontend/Locale and ShellCheck/Packager PASS; Rust job at unit tests/musl stage at last check.
 - Created Beads `hl4252bdf-yfv` / OpenSpec `portable-atomic-neutral-module` to break platform→store via neutral sync primitive; `hl4252bdf-eh3` is now sequenced after it.
+
+- The roadmap synchronization itself produced commit `0b47de99963d208843104f3188d3f9699a416a2c`; this is the latest PR head and requires a fresh CI run before review readiness.
