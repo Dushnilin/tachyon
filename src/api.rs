@@ -333,13 +333,7 @@ async fn handle_conn(
             let d = state.data.read().await;
             d.settings.cors_origins.clone()
         };
-        if !is_request_origin_allowed(
-            &method,
-            host_hdr,
-            origin_hdr,
-            referer_hdr,
-            &cors_origins,
-        ) {
+        if !is_request_origin_allowed(&method, host_hdr, origin_hdr, referer_hdr, &cors_origins) {
             return send_json(
                 &mut stream,
                 403,
@@ -4966,10 +4960,7 @@ mod tests {
         let head = "GET / HTTP/1.1\r\nHost: router.local\r\ncontent-length: 12\r\nX-Token-Extra: ignored\r\nX-Token:  secret value  \r\nEmpty:\r\n";
         assert_eq!(parse_header(head, "host"), Some("router.local"));
         assert_eq!(parse_header(head, "Content-Length"), Some("12"));
-        assert_eq!(
-            parse_header(head, "x-token"),
-            Some("secret value")
-        );
+        assert_eq!(parse_header(head, "x-token"), Some("secret value"));
         assert_eq!(parse_header(head, "empty"), Some(""));
         assert_eq!(parse_header(head, "x-token-ex"), None);
         assert_eq!(parse_header(head, "missing"), None);
