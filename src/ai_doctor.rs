@@ -1369,30 +1369,32 @@ mod tests {
 
     #[test]
     fn ai_doctor_telemetry_snapshot_preserves_report_fields() {
-        let mut live = crate::store::LiveTelemetry::default();
-        live.core_running = true;
-        live.core_pid = Some(4321);
-        live.core_rss_bytes = 12_345;
-        live.core_pressure_level = "elevated".to_string();
-        live.core_fd_open = 12;
-        live.core_fd_limit = 1024;
-        live.wan_healthy = true;
-        live.wan_probe_ms = 25;
-        live.dns_healthy = false;
-        live.dns_probe_ms = 50;
-        live.fakeip_v4_used = 10;
-        live.fakeip_v4_cap = 100;
-        live.fakeip_evictions = 2;
-        live.udp_nat_active = 4;
-        live.udp_nat_evictions = 1;
-        live.config_drift = true;
+        let mut live = crate::store::LiveTelemetry {
+            core_running: true,
+            core_pid: Some(4321),
+            core_rss_bytes: 12_345,
+            core_pressure_level: "elevated".to_string(),
+            core_fd_open: 12,
+            core_fd_limit: 1024,
+            wan_healthy: true,
+            wan_probe_ms: 25,
+            dns_healthy: false,
+            dns_probe_ms: 50,
+            fakeip_v4_used: 10,
+            fakeip_v4_cap: 100,
+            fakeip_evictions: 2,
+            udp_nat_active: 4,
+            udp_nat_evictions: 1,
+            config_drift: true,
+            recent_flight_failures: 3,
+            anomalies_count: 5,
+            ..Default::default()
+        };
         live.outbound_health
             .push(crate::store::OutboundHealthEntry {
                 tag: "proxy-a".to_string(),
                 ..Default::default()
             });
-        live.recent_flight_failures = 3;
-        live.anomalies_count = 5;
         live.throughput_history.push((1, 2, 3));
 
         let snapshot = AiDoctorTelemetrySnapshot::from_live(&live);
