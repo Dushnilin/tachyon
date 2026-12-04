@@ -265,6 +265,15 @@ pub async fn run_server(state: Arc<AppState>, core: Arc<CoreManager>) -> anyhow:
     run_server_on_listener(listener, bound_addr, base_path, state, core).await
 }
 
+fn discovery_router_name(d: &RouterStoreData) -> Option<String> {
+    let telegram_name = d.preserved_telegram_router_name();
+    if !telegram_name.is_empty() {
+        return Some(telegram_name);
+    }
+    let subscription_title = d.settings.server_subscription_title.trim();
+    (!subscription_title.is_empty()).then(|| subscription_title.to_string())
+}
+
 async fn handle_conn(
     mut stream: TcpStream,
     state: &Arc<AppState>,
@@ -627,15 +636,18 @@ async fn handle_conn(
 
     // Public discovery, auth status, login, and logout endpoints
     if method == "GET" && path == "/api/discovery" {
-        let d = state.data.read().await.clone();
-        let (lan_ip, _) = crate::sys_info::detect_router_ips();
-        let router_name = if !d.preserved_telegram_router_name().trim().is_empty() {
-            d.preserved_telegram_router_name().trim().to_string()
-        } else if !d.settings.server_subscription_title.trim().is_empty() {
-            d.settings.server_subscription_title.trim().to_string()
-        } else {
-            crate::sys_info::read_router_model()
+        let (router_name, fakeip_enabled, fakeip_inet4_range, fakeip_inet6_range, listen_port) = {
+            let d = state.data.read().await;
+            (
+                discovery_router_name(&d),
+                d.settings.fakeip_enabled,
+                d.settings.fakeip_inet4_range.clone(),
+                d.settings.fakeip_inet6_range.clone(),
+                d.settings.listen_port,
+            )
         };
+        let (lan_ip, _) = crate::sys_info::detect_router_ips();
+        let router_name = router_name.unwrap_or_else(crate::sys_info::read_router_model);
         return send_json(
             &mut stream,
             200,
@@ -644,11 +656,11 @@ async fn handle_conn(
                 "version": crate::store::TACHYON_VERSION,
                 "edition": crate::store::TACHYON_EDITION,
                 "router_name": router_name,
-                "fakeip_enabled": d.settings.fakeip_enabled,
-                "fakeip_inet4_range": d.settings.fakeip_inet4_range,
-                "fakeip_inet6_range": d.settings.fakeip_inet6_range,
+                "fakeip_enabled": fakeip_enabled,
+                "fakeip_inet4_range": fakeip_inet4_range,
+                "fakeip_inet6_range": fakeip_inet6_range,
                 "lan_ip": lan_ip,
-                "listen_port": d.settings.listen_port,
+                "listen_port": listen_port,
             }),
         )
         .await;
@@ -5004,6 +5016,37 @@ mod p5_api_contract_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn set_telegram_router_name(store: &mut RouterStoreData, name: &str) {
+        #[cfg(feature = "tg-bot")]
+        {
+            store.telegram.router_name = name.to_string();
+        }
+        #[cfg(not(feature = "tg-bot"))]
+        {
+            store.telegram["router_name"] = serde_json::Value::String(name.to_string());
+        }
+    }
+
+    #[test]
+    fn test_discovery_router_name_priority_and_fallback() {
+        let mut store = RouterStoreData::default();
+        set_telegram_router_name(&mut store, "Telegram Router");
+        store.settings.server_subscription_title = "Subscription Title".to_string();
+        assert_eq!(
+            discovery_router_name(&store).as_deref(),
+            Some("Telegram Router")
+        );
+
+        set_telegram_router_name(&mut store, "");
+        assert_eq!(
+            discovery_router_name(&store).as_deref(),
+            Some("Subscription Title")
+        );
+
+        store.settings.server_subscription_title.clear();
+        assert_eq!(discovery_router_name(&store), None);
+    }
 
     #[test]
     fn test_is_trusted_lan_ip_strict_v4_and_v6() {
