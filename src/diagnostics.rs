@@ -3285,9 +3285,7 @@ fn assemble_doctor_report_with_platform_snapshot(
         } else {
             format!(
                 "Blackbox: {} · инцидентов: {} · honeypot: {}",
-                live.blackboxes_count,
-                live.incidents_count,
-                live.honeypot_hits_count
+                live.blackboxes_count, live.incidents_count, live.honeypot_hits_count
             )
         },
         "capture_blackbox",
