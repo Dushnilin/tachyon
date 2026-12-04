@@ -651,6 +651,7 @@ export namespace Tachyon {
     urltest_proxy_links_text?: string;
     amnezia_configs?: string | string[];
     amnezia_conf_text?: string;
+    masque_configs?: string | string[];
     awg_private_key?: string;
     awg_endpoint?: string;
     awg_server_address?: string;

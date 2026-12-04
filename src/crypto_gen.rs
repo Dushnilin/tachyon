@@ -198,6 +198,7 @@ pub fn is_sensitive_key(key: &str) -> bool {
                 | "sub_id"
                 | "auth_str"
                 | "sub_support_url"
+                | "masque_configs"
         )
 }
 
@@ -1437,5 +1438,28 @@ mod tests {
         let pem_redacted = redact_string(pem);
         assert!(!pem_redacted.contains("MIIEpAIBAAKCAQEA"));
         assert!(pem_redacted.contains("[REDACTED PRIVATE KEY]"));
+    }
+
+    #[test]
+    fn redact_json_value_masks_masque_configs_array() {
+        let j = serde_json::json!({
+            "outbound_sources": [
+                {
+                    "id": "mq_batch",
+                    "source_type": "masque",
+                    "masque_configs": [
+                        r#"{"name":"warp-AMS","server":"162.159.198.1","server_port":4443,"private_key":"SYNTH_PRIV_KEY","auth_token":"SYNTH_AUTH_TOK"}"#
+                    ]
+                }
+            ]
+        });
+        let rj = redact_json_value(&j);
+        let serialized = serde_json::to_string(&rj).expect("serialize");
+        assert!(!serialized.contains("SYNTH_PRIV_KEY"));
+        assert!(!serialized.contains("SYNTH_AUTH_TOK"));
+        assert_eq!(
+            rj["outbound_sources"][0]["masque_configs"],
+            serde_json::json!(["[REDACTED]"])
+        );
     }
 }

@@ -3225,6 +3225,20 @@ function currentDraftOutboundNames(section_id) {
     if (fptnToken) {
       fptnTokenServerNames(fptnToken).forEach((sName) => names.push(sName));
     }
+    if (stype === 'masque') {
+      const mqPfx =
+        uci.get(UCI_PACKAGE, sid, 'prefix_nodes') === '1'
+          ? `${uci.get(UCI_PACKAGE, sid, 'node_prefix') || ''}`.trim()
+          : '';
+      const mqNames = main.extractMasqueNodeNames(
+        uci.get(UCI_PACKAGE, sid, 'masque_configs'),
+        { prefix: mqPfx, fallbackId: sid },
+      );
+      if (mqNames.length > 0) {
+        mqNames.forEach((nodeName) => names.push(nodeName));
+        return;
+      }
+    }
     if (
       stype !== 'subscription' &&
       stype !== 'proxy_links' &&

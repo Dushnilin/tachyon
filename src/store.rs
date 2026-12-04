@@ -2756,6 +2756,8 @@ pub struct OutboundSource {
     pub masque_mtu: u16,
     #[serde(default)]
     pub masque_sni: String,
+    #[serde(default)]
+    pub masque_configs: Vec<String>,
 
     /// OpenConnect
     #[serde(default)]
@@ -6936,6 +6938,7 @@ impl RouterStoreData {
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(0),
                         masque_sni: b.opt("masque_sni").unwrap_or("").to_string(),
+                        masque_configs: b.raw_list("masque_configs"),
                         openconnect_authgroup: b
                             .opt("openconnect_authgroup")
                             .unwrap_or("")
@@ -8427,6 +8430,7 @@ impl RouterStoreData {
             }
         }
         imported += self.apply_legacy_priority_and_links_migration(blocks, &balancer_section_links);
+        self.reconcile_masque_node_renames(&prev_sources);
         self.apply_relax_probe_intervals_v1();
         self.apply_fail_closed_auto_defaults();
         self.apply_ai_lists_1_8();
@@ -8859,6 +8863,312 @@ impl RouterStoreData {
             added += 1;
         }
         added
+    }
+
+    /// Propagates MASQUE node renames across section/balancer/group references and persisted
+    /// Dashboard selection (`active_selected_tag`) when `masque_configs` entries are renamed.
+    pub fn reconcile_masque_node_renames(
+        &mut self,
+        prev_sources: &HashMap<String, OutboundSource>,
+    ) {
+        #[derive(Clone)]
+        struct MasqueSnapshotEntry {
+            raw_name: String,
+            eff_tag: String,
+            identity_key: String,
+        }
+
+        fn norm_key_b64(raw: &str) -> String {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return String::new();
+            }
+            if trimmed.contains("-----BEGIN") {
+                trimmed
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.starts_with("-----"))
+                    .collect::<Vec<_>>()
+                    .concat()
+            } else {
+                trimmed.split_whitespace().collect::<Vec<_>>().concat()
+            }
+        }
+
+        fn extract_snapshot(src: &OutboundSource) -> Vec<MasqueSnapshotEntry> {
+            let pfx = if src.prefix_nodes {
+                src.node_prefix.trim()
+            } else {
+                ""
+            };
+            let mut out = Vec::new();
+            for (idx, raw) in src.masque_configs.iter().enumerate() {
+                let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw.trim()) else {
+                    continue;
+                };
+                let fallback = if idx == 0 {
+                    format!("masque-{}", src.id)
+                } else {
+                    format!("masque-{}-{idx}", src.id)
+                };
+                let raw_name = obj
+                    .get("tag")
+                    .or_else(|| obj.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&fallback)
+                    .to_string();
+                let eff_tag = if !pfx.is_empty() && !raw_name.starts_with(pfx) {
+                    format!("{pfx} {raw_name}")
+                } else {
+                    raw_name.clone()
+                };
+                let ep = obj
+                    .get("server")
+                    .or_else(|| obj.get("endpoint_v4"))
+                    .or_else(|| obj.get("endpoint_v6"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let port = obj
+                    .get("server_port")
+                    .or_else(|| obj.get("port"))
+                    .or_else(|| obj.get("endpoint_port"))
+                    .and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                    })
+                    .unwrap_or(443);
+                let priv_k = obj
+                    .get("private_key")
+                    .and_then(Value::as_str)
+                    .map(norm_key_b64)
+                    .unwrap_or_default();
+                let pub_k = obj
+                    .get("public_key")
+                    .or_else(|| obj.get("endpoint_pub_key"))
+                    .and_then(Value::as_str)
+                    .map(norm_key_b64)
+                    .unwrap_or_default();
+                let ip4 = obj
+                    .get("ip")
+                    .or_else(|| obj.get("ipv4"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let ip6 = obj
+                    .get("ipv6")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let identity_key = format!("{ep}|{port}|{priv_k}|{pub_k}|{ip4}|{ip6}");
+                out.push(MasqueSnapshotEntry {
+                    raw_name,
+                    eff_tag,
+                    identity_key,
+                });
+            }
+            out
+        }
+
+        let mut renames: HashMap<String, String> = HashMap::new();
+        for new_src in &self.outbound_sources {
+            if new_src.source_type != "masque" || new_src.masque_configs.is_empty() {
+                continue;
+            }
+            let Some(prev_src) = prev_sources.get(&new_src.id) else {
+                continue;
+            };
+            if prev_src.source_type != "masque" || prev_src.masque_configs.is_empty() {
+                continue;
+            }
+            let old_entries = extract_snapshot(prev_src);
+            let new_entries = extract_snapshot(new_src);
+            if old_entries.is_empty() || new_entries.is_empty() {
+                continue;
+            }
+
+            let old_eff_set: std::collections::HashSet<&str> =
+                old_entries.iter().map(|e| e.eff_tag.as_str()).collect();
+            let new_raw_set: std::collections::HashSet<&str> =
+                new_entries.iter().map(|e| e.raw_name.as_str()).collect();
+            let new_eff_set: std::collections::HashSet<&str> =
+                new_entries.iter().map(|e| e.eff_tag.as_str()).collect();
+
+            let mut old_by_id: HashMap<&str, Vec<&MasqueSnapshotEntry>> = HashMap::new();
+            for e in &old_entries {
+                old_by_id
+                    .entry(e.identity_key.as_str())
+                    .or_default()
+                    .push(e);
+            }
+            let mut new_by_id: HashMap<&str, Vec<&MasqueSnapshotEntry>> = HashMap::new();
+            for e in &new_entries {
+                new_by_id
+                    .entry(e.identity_key.as_str())
+                    .or_default()
+                    .push(e);
+            }
+
+            let mut record_pair = |o: &MasqueSnapshotEntry, n: &MasqueSnapshotEntry| {
+                if o.eff_tag != n.eff_tag
+                    && !new_eff_set.contains(o.eff_tag.as_str())
+                    && new_eff_set.contains(n.eff_tag.as_str())
+                {
+                    renames.insert(o.eff_tag.clone(), n.eff_tag.clone());
+                }
+                if o.raw_name != n.raw_name
+                    && !new_raw_set.contains(o.raw_name.as_str())
+                    && new_raw_set.contains(n.raw_name.as_str())
+                {
+                    renames.insert(o.raw_name.clone(), n.raw_name.clone());
+                }
+            };
+
+            for (id_key, olds) in &old_by_id {
+                if olds.len() == 1
+                    && let Some(news) = new_by_id.get(id_key)
+                    && news.len() == 1
+                {
+                    record_pair(olds[0], news[0]);
+                }
+            }
+
+            // Positional fallback when a single entry changed both name and endpoint/key simultaneously.
+            if old_entries.len() == new_entries.len() {
+                let changed_indices: Vec<usize> = old_entries
+                    .iter()
+                    .zip(new_entries.iter())
+                    .enumerate()
+                    .filter(|(_, (o, n))| {
+                        o.eff_tag != n.eff_tag
+                            && !new_eff_set.contains(o.eff_tag.as_str())
+                            && !old_eff_set.contains(n.eff_tag.as_str())
+                            && !new_by_id.contains_key(o.identity_key.as_str())
+                            && !old_by_id.contains_key(n.identity_key.as_str())
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if changed_indices.len() == 1 {
+                    let idx = changed_indices[0];
+                    record_pair(&old_entries[idx], &new_entries[idx]);
+                }
+            }
+        }
+
+        if renames.is_empty() {
+            return;
+        }
+
+        let rewrite_ref = |raw: &str| -> Option<String> {
+            let trimmed = raw.trim();
+            if let Some(inner) = trimmed.strip_prefix("srv:") {
+                renames
+                    .get(inner.trim())
+                    .map(|mapped| format!("srv:{mapped}"))
+            } else {
+                renames.get(trimmed).cloned()
+            }
+        };
+        let rewrite_vec = |list: &mut Vec<String>| -> bool {
+            let mut changed = false;
+            for item in list.iter_mut() {
+                if let Some(next) = rewrite_ref(item) {
+                    *item = next;
+                    changed = true;
+                }
+            }
+            changed
+        };
+        let rewrite_val_list = |val: &mut Value| -> bool {
+            match val {
+                Value::Array(arr) => {
+                    let mut changed = false;
+                    for item in arr.iter_mut() {
+                        if let Some(s) = item.as_str()
+                            && let Some(next) = rewrite_ref(s)
+                        {
+                            *item = Value::String(next);
+                            changed = true;
+                        }
+                    }
+                    changed
+                }
+                Value::String(s) => {
+                    if let Some(next) = rewrite_ref(s) {
+                        *s = next;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            }
+        };
+
+        for sec in &mut self.sections {
+            if !sec.active_selected_tag.trim().is_empty()
+                && let Some(next) = rewrite_ref(&sec.active_selected_tag)
+            {
+                sec.active_selected_tag = next;
+            }
+            rewrite_vec(&mut sec.outbound_group_levels);
+            rewrite_vec(&mut sec.dashboard_include_outbounds);
+            rewrite_vec(&mut sec.dashboard_exclude_outbounds);
+            for rule in &mut sec.server_domain_rules {
+                if let Some((lhs, rhs)) = rule.split_once('=')
+                    && let Some(mapped) = renames.get(lhs.trim())
+                {
+                    *rule = format!("{mapped}={rhs}");
+                }
+            }
+            if !sec.balancer_settings.trim().is_empty()
+                && let Ok(Value::Object(mut root)) =
+                    serde_json::from_str::<Value>(sec.balancer_settings.trim())
+            {
+                let mut changed = false;
+                for cfg in root.values_mut() {
+                    if let Some(cfg_map) = cfg.as_object_mut() {
+                        for key in [
+                            "outbound_group_levels",
+                            "include_outbounds",
+                            "exclude_outbounds",
+                            "include_servers",
+                            "exclude_servers",
+                        ] {
+                            if let Some(v) = cfg_map.get_mut(key)
+                                && rewrite_val_list(v)
+                            {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if changed && let Ok(serialized) = serde_json::to_string(&Value::Object(root)) {
+                    sec.balancer_settings = serialized;
+                }
+            }
+        }
+
+        for bal in &mut self.balancers {
+            rewrite_vec(&mut bal.outbound_group_levels);
+            rewrite_vec(&mut bal.include_servers);
+            rewrite_vec(&mut bal.exclude_servers);
+            rewrite_vec(&mut bal.balancer_pool);
+            for lvl in &mut bal.priority_levels {
+                rewrite_vec(&mut lvl.include_servers);
+                rewrite_vec(&mut lvl.exclude_servers);
+            }
+        }
+
+        for grp in &mut self.outbound_groups {
+            rewrite_vec(&mut grp.include_servers);
+            rewrite_vec(&mut grp.exclude_servers);
+        }
     }
 }
 
@@ -15150,6 +15460,247 @@ config outbound_source 'awg31_src'
             .expect("reimported mq");
         assert_eq!(mq2.masque_private_key, "PRIV_KEY_VAL");
         assert_eq!(mq2.masque_sni, "www.apple.com");
+    }
+
+    #[test]
+    fn test_masque_configs_batch_uci_and_json_roundtrip() {
+        let mut entries_uci = String::new();
+        for i in 0..20 {
+            let entry = serde_json::json!({
+                "name": format!("Warp AMS #{i} (node)"),
+                "server": format!("162.159.198.{}", 1 + (i % 4)),
+                "server_port": 4443 + i,
+                "profile": "cloudflare",
+                "private_key": format!("SYNTH_PRIV_{i}"),
+                "public_key": "SYNTH_PUB",
+                "ip": "172.16.0.2/32",
+                "mtu": 1280,
+                "vhttp": "auto",
+                "sni": "www.apple.com"
+            })
+            .to_string();
+            entries_uci.push_str(&format!("\tlist masque_configs '{entry}'\n"));
+        }
+        let uci = format!(
+            "config outbound_source 'src_mq_batch'\n\
+             \toption enabled '1'\n\
+             \toption name 'Warp Batch'\n\
+             \toption source_type 'masque'\n\
+             {entries_uci}\n\
+             config outbound_source 'src_mq_single'\n\
+             \toption enabled '1'\n\
+             \toption name 'Single Masque'\n\
+             \toption source_type 'masque'\n\
+             \toption server '162.159.198.10'\n\
+             \toption server_port '443'\n\
+             \toption masque_private_key 'SYNTH_SINGLE_PRIV'\n"
+        );
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("tachyon_masque_configs_rt_{}", std::process::id()));
+        let sub_dir = tmp_dir.join("subscriptions");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&sub_dir).expect("mkdir sub");
+        let uci_path = tmp_dir.join("tachyon");
+        std::fs::write(&uci_path, &uci).expect("write uci");
+
+        let mut data = RouterStoreData::default();
+        let imported = data.import_legacy_router_files_with_cache(&[uci_path.as_path()], &sub_dir);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        assert_eq!(imported, 2);
+
+        let batch = data
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "src_mq_batch")
+            .expect("batch source");
+        assert_eq!(batch.masque_configs.len(), 20);
+        assert!(batch.masque_configs[0].contains("Warp AMS #0 (node)"));
+
+        let single = data
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "src_mq_single")
+            .expect("single source");
+        assert!(single.masque_configs.is_empty());
+        assert_eq!(single.server, "162.159.198.10");
+
+        let uci_json = sync_store_to_json_sections(&data, None);
+        assert_eq!(
+            uci_json["src_mq_batch"]["masque_configs"]
+                .as_array()
+                .map(Vec::len),
+            Some(20)
+        );
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(uci_json.as_object().expect("uci_json object"));
+        let batch2 = reimported
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "src_mq_batch")
+            .expect("reimported batch");
+        assert_eq!(batch2.masque_configs.len(), 20);
+        assert_eq!(batch2.masque_configs, batch.masque_configs);
+
+        let serialized = serde_json::to_string(&reimported).expect("json serialize");
+        let reparsed: RouterStoreData =
+            serde_json::from_str(&serialized).expect("json deserialize");
+        let batch3 = reparsed
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "src_mq_batch")
+            .expect("reparsed batch");
+        assert_eq!(batch3.masque_configs.len(), 20);
+    }
+
+    #[test]
+    fn masque_rename_identity_takes_precedence_after_reordering() {
+        let entry = |name: &str, server: &str| {
+            serde_json::json!({"name": name, "server": server, "profile": "standard"}).to_string()
+        };
+        let old_source = OutboundSource {
+            id: "masque".into(),
+            source_type: "masque".into(),
+            masque_configs: vec![
+                entry("Old", "192.0.2.1"),
+                entry("Removed", "192.0.2.2"),
+                entry("Kept", "192.0.2.3"),
+            ],
+            ..Default::default()
+        };
+        let mut store = RouterStoreData {
+            outbound_sources: vec![OutboundSource {
+                masque_configs: vec![
+                    entry("New", "192.0.2.4"),
+                    entry("Kept", "192.0.2.3"),
+                    entry("Renamed", "192.0.2.1"),
+                ],
+                ..old_source.clone()
+            }],
+            sections: vec![RoutingSection {
+                outbound_source_refs: vec![old_source.id.clone()],
+                active_selected_tag: "Old".into(),
+                outbound_group_levels: vec!["srv:Old".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        store.reconcile_masque_node_renames(&HashMap::from([(old_source.id.clone(), old_source)]));
+        assert_eq!(store.sections[0].active_selected_tag, "Renamed");
+        assert_eq!(store.sections[0].outbound_group_levels, ["srv:Renamed"]);
+    }
+
+    #[test]
+    fn test_masque_node_rename_preserves_section_priority_and_active_selected_tag() {
+        const PRIV1: &str = "MHcCAQEEIOd1qcwKASKZvJb1uDMVnmaIysWqdGoALfrCSnbKcuDIoAoGCCqGSM49AwEHoUQDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
+        const PUB1: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
+        const PRIV2: &str = "MHcCAQEEIMNOrLCYlFD7TROC2drDrarmI6DnrLDCzqJJ7zYlIBGcoAoGCCqGSM49AwEHoUQDQgAEY2H4RoLQA0qtqxrrSYcx8OqFI6wpLm2ecrC/zRzftjh/tzMatJ3j8IcQ73OgGlz0/sxZIfAonBZ2FvKGDZwpxA==";
+        const PUB2: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY2H4RoLQA0qtqxrrSYcx8OqFI6wpLm2ecrC/zRzftjh/tzMatJ3j8IcQ73OgGlz0/sxZIfAonBZ2FvKGDZwpxA==";
+
+        let mk_entry = |name: &str, ip: &str, port: u16, priv_k: &str, pub_k: &str| {
+            serde_json::json!({
+                "name": name,
+                "server": ip,
+                "server_port": port,
+                "profile": "cloudflare",
+                "private_key": priv_k,
+                "public_key": pub_k,
+                "ip": "172.16.0.2/32",
+                "mtu": 1280,
+                "vhttp": "auto"
+            })
+            .to_string()
+        };
+
+        let make_uci = |n1: &str, n2: &str, port1: u16, include_old_refs: bool| {
+            let e1 = mk_entry(n1, "162.159.198.1", port1, PRIV1, PUB1);
+            let e2 = mk_entry(n2, "162.159.198.2", 8443, PRIV2, PUB2);
+            let ref_n1 = if include_old_refs { "warp-AMS-old" } else { n1 };
+            let bs = serde_json::json!({
+                "bal_prio": {
+                    "outbound_group_levels": [format!("srv:{ref_n1}"), format!("srv:{n2}"), "direct"]
+                }
+            })
+            .to_string();
+            format!(
+                "config outbound_source 'src_mq_ren'\n\
+                 \toption enabled '1'\n\
+                 \toption name 'WarpRename'\n\
+                 \toption source_type 'masque'\n\
+                 \tlist masque_configs '{e1}'\n\
+                 \tlist masque_configs '{e2}'\n\n\
+                 config balancer 'bal_prio'\n\
+                 \toption enabled '1'\n\
+                 \toption name 'Failover'\n\
+                 \toption balancer_type 'priority'\n\
+                 \toption mode 'priority'\n\
+                 \tlist outbound_group_levels 'srv:{ref_n1}'\n\
+                 \tlist outbound_group_levels 'srv:{n2}'\n\n\
+                 config section 'Main'\n\
+                 \toption enabled '1'\n\
+                 \toption label 'Main'\n\
+                 \toption action 'proxy'\n\
+                 \tlist outbound_source_refs 'src_mq_ren'\n\
+                 \tlist balancer_refs 'bal_prio'\n\
+                 \toption balancer_settings '{bs}'\n\
+                 \tlist server_domain_rules '{ref_n1}=2ip.ru'\n"
+            )
+        };
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("tachyon_masque_rename_rt_{}", std::process::id()));
+        let sub_dir = tmp_dir.join("subscriptions");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&sub_dir).expect("mkdir sub");
+        let uci_path = tmp_dir.join("tachyon");
+
+        std::fs::write(&uci_path, make_uci("warp-AMS-old", "warp-FRA", 4443, false))
+            .expect("write initial uci");
+        let mut store = RouterStoreData::default();
+        store.import_legacy_router_files_with_cache(&[uci_path.as_path()], &sub_dir);
+        // Simulate Dashboard manual node selection persisted in memory/store (not written to UCI)
+        store.sections[0].active_selected_tag = "warp-AMS-old".to_string();
+
+        // Now rename node #1 AND change its port, simulating Save & Apply from Outbounds
+        // while UCI still didn't contain active_selected_tag and referenced old name in one place.
+        std::fs::write(&uci_path, make_uci("AMS-Edge-New", "warp-FRA", 9443, true))
+            .expect("write renamed uci");
+        store.import_legacy_router_files_with_cache(&[uci_path.as_path()], &sub_dir);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        assert_eq!(store.sections[0].active_selected_tag, "AMS-Edge-New");
+        assert_eq!(
+            store.balancers[0].outbound_group_levels,
+            vec!["srv:AMS-Edge-New", "srv:warp-FRA"]
+        );
+        assert_eq!(
+            store.sections[0].server_domain_rules,
+            vec!["AMS-Edge-New=2ip.ru"]
+        );
+        let bs_val: serde_json::Value =
+            serde_json::from_str(&store.sections[0].balancer_settings).expect("bs json");
+        assert_eq!(
+            bs_val["bal_prio"]["outbound_group_levels"],
+            serde_json::json!(["srv:AMS-Edge-New", "srv:warp-FRA", "direct"])
+        );
+
+        let compiled =
+            crate::config_gen::compile_core_config(&store).expect("compile after rename");
+        let obs = compiled["outbounds"].as_array().expect("outbounds");
+        let sel = obs
+            .iter()
+            .find(|o| o["tag"] == "sel-Main")
+            .expect("sel-Main");
+        assert_eq!(sel["default"], "AMS-Edge-New");
+        let prio = obs
+            .iter()
+            .find(|o| o["tag"] == "bal-Main-bal_prio")
+            .expect("priority balancer");
+        assert_eq!(
+            prio["outbounds"],
+            serde_json::json!(["AMS-Edge-New", "warp-FRA", "direct"])
+        );
     }
 
     #[test]

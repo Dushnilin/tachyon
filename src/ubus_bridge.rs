@@ -10555,6 +10555,7 @@ pub(crate) fn collect_infra_outbound_endpoints(
             .outbound_jsons
             .iter()
             .map(String::as_str)
+            .chain(src.masque_configs.iter().map(String::as_str))
             .chain(std::iter::once(src.custom_json.as_str()))
         {
             if !raw_json.trim().is_empty()
@@ -15750,7 +15751,12 @@ pub(crate) fn format_show_config_value(
             ] {
                 redact_non_empty_string_field(src_obj, key);
             }
-            for key in ["amnezia_configs", "proxy_links", "outbound_jsons"] {
+            for key in [
+                "amnezia_configs",
+                "masque_configs",
+                "proxy_links",
+                "outbound_jsons",
+            ] {
                 redact_non_empty_string_array(src_obj, key);
             }
         }
@@ -15843,6 +15849,11 @@ async fn sync_uci_to_rust_store_inner(
             let d = state.data.read().await;
             (serde_json::to_value(&*d).ok(), d.clone())
         };
+        let prev_active_tags: std::collections::HashMap<String, String> = candidate
+            .sections
+            .iter()
+            .map(|s| (s.id.clone(), s.active_selected_tag.trim().to_string()))
+            .collect();
         #[cfg(feature = "tg-bot")]
         let old_telegram = candidate.telegram.clone();
         let imported = candidate.import_from_json_sections(&snapshot);
@@ -15905,6 +15916,40 @@ async fn sync_uci_to_rust_store_inner(
                     );
                 }
                 return Err(msg);
+            }
+            let mut updated_active_tags: Vec<(&str, &str)> = Vec::new();
+            for sec in &candidate.sections {
+                let next_sel = sec.active_selected_tag.trim();
+                let prev_sel = prev_active_tags
+                    .get(&sec.id)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                if !next_sel.is_empty() && next_sel != prev_sel {
+                    CoreManager::save_selector_choice(&format!("sel-{}", sec.id), next_sel);
+                    updated_active_tags.push((sec.id.as_str(), next_sel));
+                }
+            }
+            if !updated_active_tags.is_empty()
+                && let Ok(mut store) = json_sections_store().write()
+            {
+                let mut dirty = false;
+                for (sec_id, next_sel) in updated_active_tags {
+                    if let Some(sec_obj) = store.get_mut(sec_id).and_then(Value::as_object_mut) {
+                        let already_matches = sec_obj
+                            .get("active_selected_tag")
+                            .and_then(Value::as_str)
+                            .is_some_and(|cur| cur.trim() == next_sel);
+                        let has_alias = sec_obj.contains_key("selected_node_tag");
+                        if !already_matches || has_alias {
+                            sec_obj.insert("active_selected_tag".to_string(), json!(next_sel));
+                            sec_obj.remove("selected_node_tag");
+                            dirty = true;
+                        }
+                    }
+                }
+                if dirty {
+                    persist_json_sections(&store);
+                }
             }
             sync_section_cache(&candidate);
             #[cfg(feature = "tg-bot")]
@@ -20266,6 +20311,91 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
     }
 
     #[test]
+    fn test_masque_configs_redaction_infra_endpoints_and_metadata() {
+        const SYNTH_PRIV: &str = "MHcCAQEEIOd1qcwKASKZvJb1uDMVnmaIysWqdGoALfrCSnbKcuDIoAoGCCqGSM49AwEHoUQDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
+        const SYNTH_PUB: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
+        let mut data = crate::store::RouterStoreData::default();
+        data.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_mq_multi".into(),
+            enabled: true,
+            name: "Warp Multi".into(),
+            source_type: "masque".into(),
+            masque_configs: vec![
+                serde_json::json!({
+                    "name": "warp-AMS-masque-162.159.198.1-4443",
+                    "server": "162.159.198.1",
+                    "server_port": 4443,
+                    "profile": "cloudflare",
+                    "private_key": SYNTH_PRIV,
+                    "public_key": SYNTH_PUB,
+                    "ip": "172.16.0.2/32",
+                    "vhttp": "auto",
+                    "sni": "www.apple.com"
+                })
+                .to_string(),
+                serde_json::json!({
+                    "name": "warp-FRA-masque-162.159.198.2-8443",
+                    "server": "162.159.198.2",
+                    "server_port": 8443,
+                    "profile": "cloudflare",
+                    "private_key": SYNTH_PRIV,
+                    "public_key": SYNTH_PUB,
+                    "ip": "172.16.0.2/32",
+                    "vhttp": "h2",
+                    "auth_token": "SYNTH_AUTH_TOK"
+                })
+                .to_string(),
+            ],
+            ..Default::default()
+        });
+        data.sections.push(crate::store::RoutingSection {
+            id: "sec_mq".into(),
+            enabled: true,
+            label: "MASQUE Sec".into(),
+            action: "proxy".into(),
+            outbound_source_refs: vec!["src_mq_multi".into()],
+            ..Default::default()
+        });
+
+        let masked = format_show_config_value(&data, false);
+        let masked_str = serde_json::to_string(&masked).expect("serialize masked");
+        assert!(!masked_str.contains(SYNTH_PRIV));
+        assert!(!masked_str.contains("SYNTH_AUTH_TOK"));
+        let masked_src = masked["outbound_sources"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|s| s["id"] == "src_mq_multi"))
+            .expect("src_mq_multi present");
+        assert_eq!(
+            masked_src["masque_configs"],
+            json!(["[REDACTED]", "[REDACTED]"])
+        );
+
+        let (ips, _hosts) = collect_infra_outbound_endpoints(&data);
+        assert!(ips.contains("162.159.198.1"));
+        assert!(ips.contains("162.159.198.2"));
+
+        let (meta, _, _) = build_outbound_metadata_and_links(&data, "sec_mq", false);
+        assert_eq!(
+            meta["names"]["warp-AMS-masque-162.159.198.1-4443"],
+            "warp-AMS-masque-162.159.198.1-4443"
+        );
+        assert_eq!(
+            meta["names"]["warp-FRA-masque-162.159.198.2-8443"],
+            "warp-FRA-masque-162.159.198.2-8443"
+        );
+        assert_eq!(
+            meta["protocols"]["warp-AMS-masque-162.159.198.1-4443"],
+            "masque"
+        );
+        assert_eq!(meta["ports"]["warp-AMS-masque-162.159.198.1-4443"], 4443);
+        assert_eq!(meta["ports"]["warp-FRA-masque-162.159.198.2-8443"], 8443);
+        assert_eq!(
+            meta["source_ids"]["warp-AMS-masque-162.159.198.1-4443"],
+            "src_mq_multi"
+        );
+    }
+
+    #[test]
     fn resolve_subscription_cli_target_resolves_single_source_and_case_insensitive_section() {
         let mut store = crate::store::RouterStoreData::default();
         store.outbound_sources = ["src_a", "src_b", "src_c", "src_d"]
@@ -21832,6 +21962,119 @@ tls=TLSv1.3
         let _ = std::fs::remove_file(core.manual_stop_marker_path());
 
         let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn masque_node_rename_persists_active_selected_tag_across_save_and_apply_sync() {
+        const PRIV1: &str = "MHcCAQEEIOd1qcwKASKZvJb1uDMVnmaIysWqdGoALfrCSnbKcuDIoAoGCCqGSM49AwEHoUQDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
+        const PUB1: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
+        const PRIV2: &str = "MHcCAQEEIMNOrLCYlFD7TROC2drDrarmI6DnrLDCzqJJ7zYlIBGcoAoGCCqGSM49AwEHoUQDQgAEY2H4RoLQA0qtqxrrSYcx8OqFI6wpLm2ecrC/zRzftjh/tzMatJ3j8IcQ73OgGlz0/sxZIfAonBZ2FvKGDZwpxA==";
+        const PUB2: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY2H4RoLQA0qtqxrrSYcx8OqFI6wpLm2ecrC/zRzftjh/tzMatJ3j8IcQ73OgGlz0/sxZIfAonBZ2FvKGDZwpxA==";
+
+        Box::pin(async move {
+            let _test_uci_guard = test_uci_snapshot_lock().lock().await;
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_mq_rename_sync_test_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+            let core = CoreManager::new(Arc::clone(&state));
+
+            let mk_entry = |name: &str, ip: &str, port: u16, priv_k: &str, pub_k: &str| {
+                json!({
+                    "name": name,
+                    "server": ip,
+                    "server_port": port,
+                    "profile": "cloudflare",
+                    "private_key": priv_k,
+                    "public_key": pub_k,
+                    "ip": "172.16.0.2/32",
+                    "mtu": 1280,
+                    "vhttp": "auto"
+                })
+                .to_string()
+            };
+
+            {
+                let mut d = state.data.write().await;
+                d.outbound_sources.retain(|s| s.id != "src_mq");
+                d.outbound_sources.push(crate::store::OutboundSource {
+                    id: "src_mq".to_string(),
+                    enabled: true,
+                    name: "MASQUE".to_string(),
+                    source_type: "masque".to_string(),
+                    masque_configs: vec![
+                        mk_entry("SingleScalar", "162.159.198.10", 443, PRIV1, PUB1),
+                        mk_entry("warp-FRA", "162.159.198.2", 2408, PRIV2, PUB2),
+                    ],
+                    ..Default::default()
+                });
+                if let Some(sec) = d.sections.iter_mut().find(|s| s.id == "Main") {
+                    sec.enabled = true;
+                    sec.action = "proxy".to_string();
+                    sec.outbound_source_refs = vec!["src_mq".to_string()];
+                    sec.active_selected_tag = "SingleScalar".to_string();
+                } else {
+                    d.sections.push(crate::store::RoutingSection {
+                        id: "Main".to_string(),
+                        enabled: true,
+                        action: "proxy".to_string(),
+                        outbound_source_refs: vec!["src_mq".to_string()],
+                        active_selected_tag: "SingleScalar".to_string(),
+                        ..Default::default()
+                    });
+                }
+            }
+            state.save().await.expect("save initial store");
+
+            {
+                let d = state.data.read().await.clone();
+                set_json_sections_snapshot(Map::new());
+                sync_from_store_to_json_and_cache(&d);
+            }
+            assert_eq!(
+                get_json_sections_snapshot()["Main"]["active_selected_tag"],
+                "SingleScalar"
+            );
+
+            // Simulate Outbounds UCI save renaming SingleScalar -> Edge-AMS-Renamed (and changing port)
+            // while Main.active_selected_tag in json_sections_store still holds "SingleScalar".
+            if let Ok(mut store) = json_sections_store().write()
+                && let Some(src_obj) = store.get_mut("src_mq").and_then(Value::as_object_mut)
+            {
+                src_obj.insert(
+                    "masque_configs".to_string(),
+                    json!([
+                        mk_entry("Edge-AMS-Renamed", "162.159.198.10", 4444, PRIV1, PUB1),
+                        mk_entry("warp-FRA", "162.159.198.2", 2408, PRIV2, PUB2),
+                    ]),
+                );
+                persist_json_sections(&store);
+            }
+
+            // 1. First sync (uci.save batch): reconciles rename and writes back to json_sections_store.
+            sync_uci_to_rust_store_inner(&state, &core, false, false)
+                .await
+                .expect("save sync");
+            // 2. Second sync (apply_unchecked): must NOT revert to stale "SingleScalar".
+            sync_uci_to_rust_store_inner(&state, &core, false, false)
+                .await
+                .expect("apply sync");
+
+            {
+                let d = state.data.read().await;
+                let sec = d.sections.iter().find(|s| s.id == "Main").expect("Main");
+                assert_eq!(sec.active_selected_tag, "Edge-AMS-Renamed");
+            }
+            assert_eq!(
+                get_json_sections_snapshot()["Main"]["active_selected_tag"],
+                "Edge-AMS-Renamed"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
         })
         .await;
     }
