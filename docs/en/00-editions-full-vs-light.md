@@ -6,7 +6,7 @@ Starting with branch `2.0`, both the `tachyon` orchestrator and the `tachyon-cor
 
 ## What Tachyon Light Is Built For
 
-**Tachyon Light** is not a stripped-down proxy stub—it is a complete router client edition compiled without server hosting and secondary heavy subsystems (`--no-default-features --features light` in [Cargo.toml](https://github.com/Dushnilin/tachyon/blob/2.0/Cargo.toml)).
+**Tachyon Light** is not a stripped-down proxy stub—it is a complete router client edition compiled without server hosting and secondary heavy subsystems (`--no-default-features --features light` in [Cargo.toml](https://github.com/Dushnilin/tachyon/blob/main/Cargo.toml)).
 
 The entire **routing and forwarding core** in Light has 100% parity with Full:
 
@@ -170,13 +170,13 @@ Pass `--light` (or `--edition light`) to `install.sh`:
 === "OpenWrt"
 
     ```sh
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --light
+    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --light
     ```
 
 === "Entware (Keenetic / Merlin / Padavan)"
 
     ```sh
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --platform entware --root /opt --light
+    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --platform entware --root /opt --light
     ```
 
 If a `tachyon-core` Light archive is unavailable for a specific release tag, `install.sh` safely falls back to the matching `full` core binary and logs a warning to `/tmp/tachyon-install.log`.
@@ -237,7 +237,7 @@ tachyon edition switch full --with-core
 
 ## Custom Builds from Source
 
-Every optional subsystem in [Cargo.toml](https://github.com/Dushnilin/tachyon/blob/2.0/Cargo.toml) is an independent Cargo feature flag. You can compile a tailored Light binary with selected modules enabled (for instance, `light` + `tg-bot` + `fuzzer`):
+Every optional subsystem in [Cargo.toml](https://github.com/Dushnilin/tachyon/blob/main/Cargo.toml) is an independent Cargo feature flag. You can compile a tailored Light binary with selected modules enabled (for instance, `light` + `tg-bot` + `fuzzer`):
 
 ```sh
 # Standard Full + Light package & frontend build:

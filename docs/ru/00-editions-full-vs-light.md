@@ -6,7 +6,7 @@
 
 ## В чём ключевая идея Light
 
-**Tachyon Light** — это не урезанный прокси-клиент, а полноценный клиентский маршрутизатор с облегчённым бинарником и интерфейсом. В сборке Light на этапе компиляции (`--no-default-features --features light` в [Cargo.toml](https://github.com/Dushnilin/tachyon/blob/2.0/Cargo.toml)) отключаются серверные и сервисные подсистемы, которые требуют дополнительной памяти и места во Flash.
+**Tachyon Light** — это не урезанный прокси-клиент, а полноценный клиентский маршрутизатор с облегчённым бинарником и интерфейсом. В сборке Light на этапе компиляции (`--no-default-features --features light` в [Cargo.toml](https://github.com/Dushnilin/tachyon/blob/main/Cargo.toml)) отключаются серверные и сервисные подсистемы, которые требуют дополнительной памяти и места во Flash.
 
 При этом весь **маршрутизирующий конвейер** в Light остаётся идентичным Full:
 
@@ -170,13 +170,13 @@
 === "OpenWrt"
 
     ```sh
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --light
+    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --light
     ```
 
 === "Entware (Keenetic / Merlin / Padavan)"
 
     ```sh
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --platform entware --root /opt --light
+    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --platform entware --root /opt --light
     ```
 
 Если архив `tachyon-core` для редакции `light` в конкретном теге недоступен, установщик автоматически откатится на совместимый бинарник `tachyon-core` редакции `full` с предупреждением в лог `/tmp/tachyon-install.log`.
@@ -237,7 +237,7 @@ tachyon edition switch full --with-core
 
 ## Сборка собственной редакции из исходников
 
-В файле [Cargo.toml](https://github.com/Dushnilin/tachyon/blob/2.0/Cargo.toml) каждая из 11 функций оформлена как независимая Cargo-фича. Можно собрать гибридный бинарник — например, `light` плюс `tg-bot` и `fuzzer`, без `server-inbounds` и `ai-doctor`:
+В файле [Cargo.toml](https://github.com/Dushnilin/tachyon/blob/main/Cargo.toml) каждая из 11 функций оформлена как независимая Cargo-фича. Можно собрать гибридный бинарник — например, `light` плюс `tg-bot` и `fuzzer`, без `server-inbounds` и `ai-doctor`:
 
 ```sh
 # Штатная сборка Full и Light (пакеты + фронтенд):

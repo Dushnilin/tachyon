@@ -76,7 +76,7 @@
           args.push("--channel stable");
         }
         cmdEl.textContent =
-          'sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- ' +
+          'sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- ' +
           args.join(" ");
       }
 

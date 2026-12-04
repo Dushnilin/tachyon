@@ -5,7 +5,7 @@ site_description: >-
 site_url: https://dushnilin.github.io/tachyon/
 repo_url: https://github.com/Dushnilin/tachyon
 repo_name: Dushnilin/tachyon
-edit_uri: edit/2.0/docs/
+edit_uri: edit/main/docs/
 
 docs_dir: docs
 exclude_docs: |

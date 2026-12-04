@@ -11,7 +11,7 @@ Ideal for `MT7621` (`mipsel`), `IPQ40xx` (`armv7`), `armv6`, and entry boards wi
 ### 1. Install Tachyon Light
 
 ```sh
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --light
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --light
 ```
 
 ### 2. Recommended RAM & Flash Tuning
@@ -38,7 +38,7 @@ Designed for `Filogic 820/830`, `NanoPi R4S/R5S`, `x86_64` mini-PCs, and higher-
 ### 1. Install Full Edition
 
 ```sh
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y
 ```
 
 ### 2. Recommended Routing Section Order
@@ -67,10 +67,10 @@ Ensure `/opt` is mounted on a POSIX filesystem (`ext2`/`ext3`/`ext4` without `no
 
 ```sh
 # Full edition:
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --platform entware --root /opt
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --platform entware --root /opt
 
 # Compact Light edition:
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --platform entware --root /opt --light
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --platform entware --root /opt --light
 ```
 
 ### 2. DNS Mode & Keenetic Integration

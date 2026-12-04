@@ -11,7 +11,7 @@
 ### 1. Установка Light
 
 ```sh
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --light
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --light
 ```
 
 ### 2. Базовые параметры для экономии ОЗУ и Flash
@@ -38,7 +38,7 @@ tachyon doctor
 ### 1. Установка
 
 ```sh
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y
 ```
 
 ### 2. Рекомендуемая раскладка секций маршрутизации
@@ -67,10 +67,10 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/inst
 
 ```sh
 # Полная редакция:
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --platform entware --root /opt
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --platform entware --root /opt
 
 # Облегчённая редакция Light:
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --platform entware --root /opt --light
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --platform entware --root /opt --light
 ```
 
 ### 2. Настройка DNS и аппаратного ускорения на Keenetic

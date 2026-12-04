@@ -13,23 +13,23 @@ A unified <strong>Pure Rust</strong> control daemon and Web UI for <strong>OpenW
 === "Full · OpenWrt"
 
     ```sh
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y
+    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y
     ```
 
 === "Light · OpenWrt"
 
     ```sh
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --light
+    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --light
     ```
 
 === "Entware (Full / Light)"
 
     ```sh
     # Full edition on Keenetic / Merlin / Padavan:
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --platform entware --root /opt
+    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --platform entware --root /opt
 
     # Compact Light edition on Entware:
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/2.0/install.sh)" -- -y --platform entware --root /opt --light
+    sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --platform entware --root /opt --light
     ```
 
 <div class="ty-builder" data-ty-builder>
