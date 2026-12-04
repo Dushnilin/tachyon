@@ -5989,9 +5989,7 @@ impl CoreManager {
                     && snapshot
                         .sources
                         .iter()
-                        .any(|original| {
-                            subscription_request_unchanged(original.as_ref(), src)
-                        })
+                        .any(|original| subscription_request_unchanged(original.as_ref(), src))
                 {
                     src.last_updated_unix = ts;
                     src.sub_last_error = err;
