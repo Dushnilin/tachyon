@@ -10998,7 +10998,7 @@ mod tests {
 
     #[test]
     fn doctor_store_snapshot_preserves_report_semantics_without_heavy_config_data() {
-        let mut store = RouterStoreData::default();
+        let mut store = RouterStoreData::empty_base();
         store.settings.lang = "en".to_string();
         store.settings.core_config_path = "/tmp/core-config.json".to_string();
         store.settings.core_bin_path = "/usr/bin/tachyon-core".to_string();
