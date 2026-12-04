@@ -751,6 +751,85 @@ impl PlatformDoctorContext {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct DoctorLiveSnapshot {
+    core_running: bool,
+    core_pid: Option<u32>,
+    core_edition: String,
+    core_binary_ok: bool,
+    core_binary_error: String,
+    applied_config_digest: String,
+    config_drift: bool,
+    desired_config_digest: String,
+    last_store_recovery_warning: Option<String>,
+    wan_healthy: bool,
+    wan_fail_streak: u32,
+    wan_probe_ms: u64,
+    nft_table_active: bool,
+    dns_healthy: bool,
+    dns_fail_streak: u32,
+    dns_upstream_errors: u64,
+    fakeip_v4_used: u64,
+    fakeip_v4_cap: u64,
+    fakeip_evictions: u64,
+    core_pressure_level: String,
+    core_fd_open: u64,
+    core_fd_limit: u64,
+    udp_nat_evictions: u64,
+    core_inbound_cap_drops: u64,
+    recent_flight_failures: usize,
+    core_rss_bytes: u64,
+    core_reload_count: u64,
+    dns_probe_ms: u64,
+    udp_nat_active: u64,
+    watchdog_state: String,
+    watchdog_restarts_10m: u32,
+    blackboxes_count: usize,
+    incidents_count: usize,
+    honeypot_hits_count: usize,
+}
+
+impl From<&crate::store::LiveTelemetry> for DoctorLiveSnapshot {
+    fn from(live: &crate::store::LiveTelemetry) -> Self {
+        Self {
+            core_running: live.core_running,
+            core_pid: live.core_pid,
+            core_edition: live.core_edition.clone(),
+            core_binary_ok: live.core_binary_ok,
+            core_binary_error: live.core_binary_error.clone(),
+            applied_config_digest: live.applied_config_digest.clone(),
+            config_drift: live.config_drift,
+            desired_config_digest: live.desired_config_digest.clone(),
+            last_store_recovery_warning: live.last_store_recovery_warning.clone(),
+            wan_healthy: live.wan_healthy,
+            wan_fail_streak: live.wan_fail_streak,
+            wan_probe_ms: live.wan_probe_ms,
+            nft_table_active: live.nft_table_active,
+            dns_healthy: live.dns_healthy,
+            dns_fail_streak: live.dns_fail_streak,
+            dns_upstream_errors: live.dns_upstream_errors,
+            fakeip_v4_used: live.fakeip_v4_used,
+            fakeip_v4_cap: live.fakeip_v4_cap,
+            fakeip_evictions: live.fakeip_evictions,
+            core_pressure_level: live.core_pressure_level.clone(),
+            core_fd_open: live.core_fd_open,
+            core_fd_limit: live.core_fd_limit,
+            udp_nat_evictions: live.udp_nat_evictions,
+            core_inbound_cap_drops: live.core_inbound_cap_drops,
+            recent_flight_failures: live.recent_flight_failures,
+            core_rss_bytes: live.core_rss_bytes,
+            core_reload_count: live.core_reload_count,
+            dns_probe_ms: live.dns_probe_ms,
+            udp_nat_active: live.udp_nat_active,
+            watchdog_state: live.watchdog_state.clone(),
+            watchdog_restarts_10m: live.watchdog_restarts_10m,
+            blackboxes_count: live.blackboxes_count,
+            incidents_count: live.incidents_count,
+            honeypot_hits_count: live.honeypot_hits_count,
+        }
+    }
+}
+
 async fn build_doctor_report(
     state: &Arc<AppState>,
     resolved_bin_path: Option<&str>,
@@ -760,7 +839,10 @@ async fn build_doctor_report(
     failover_val: Option<Value>,
 ) -> DoctorReport {
     let d = Box::new(state.data.read().await.clone());
-    let live = Box::new(state.live.read().await.clone());
+    let live = {
+        let live = state.live.read().await;
+        DoctorLiveSnapshot::from(&*live)
+    };
     let pctx = PlatformDoctorContext::detect_live();
     let (odhcpd_present, dhcp_raw, fw4_guard_ok) = if cfg!(windows) || pctx.platform.is_entware() {
         (
@@ -792,7 +874,7 @@ async fn build_doctor_report(
     };
     let legacy_notrack_active =
         !pctx.platform.is_entware() && net_stack::legacy_bypass_notrack_active().await;
-    assemble_doctor_report_with_platform(
+    assemble_doctor_report_with_platform_snapshot(
         state,
         &d,
         &live,
@@ -1090,6 +1172,41 @@ fn assemble_doctor_report_with_platform(
     state: &Arc<AppState>,
     d: &RouterStoreData,
     live: &crate::store::LiveTelemetry,
+    resolved_bin_path: Option<&str>,
+    health_val: Option<Value>,
+    anomalies_val: Option<Value>,
+    flight_val: Option<Value>,
+    failover_val: Option<Value>,
+    odhcpd_present: bool,
+    dhcp_raw: &str,
+    fw4_guard_ok: bool,
+    legacy_notrack_active: bool,
+    pctx: &PlatformDoctorContext,
+) -> DoctorReport {
+    let live_snapshot = DoctorLiveSnapshot::from(live);
+    assemble_doctor_report_with_platform_snapshot(
+        state,
+        d,
+        &live_snapshot,
+        resolved_bin_path,
+        health_val,
+        anomalies_val,
+        flight_val,
+        failover_val,
+        odhcpd_present,
+        dhcp_raw,
+        fw4_guard_ok,
+        legacy_notrack_active,
+        pctx,
+    )
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn assemble_doctor_report_with_platform_snapshot(
+    state: &Arc<AppState>,
+    d: &RouterStoreData,
+    live: &DoctorLiveSnapshot,
     resolved_bin_path: Option<&str>,
     health_val: Option<Value>,
     anomalies_val: Option<Value>,
@@ -3001,16 +3118,16 @@ fn assemble_doctor_report_with_platform(
         if en {
             format!(
                 "Blackbox: {} · incidents: {} · honeypot: {}",
-                live.blackboxes.len(),
-                live.incidents.len(),
-                live.honeypot_hits.len()
+                live.blackboxes_count,
+                live.incidents_count,
+                live.honeypot_hits_count
             )
         } else {
             format!(
                 "Blackbox: {} · инцидентов: {} · honeypot: {}",
-                live.blackboxes.len(),
-                live.incidents.len(),
-                live.honeypot_hits.len()
+                live.blackboxes_count,
+                live.incidents_count,
+                live.honeypot_hits_count
             )
         },
         "capture_blackbox",
@@ -10719,6 +10836,41 @@ pub async fn build_desync_scoreboard(core: &Arc<CoreManager>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_live_snapshot_copies_only_report_inputs_and_preserves_counts() {
+        let mut live = crate::store::LiveTelemetry::default();
+        live.core_running = true;
+        live.core_pid = Some(4321);
+        live.core_edition = "full".to_string();
+        live.core_binary_ok = true;
+        live.config_drift = true;
+        live.desired_config_digest = "desired".to_string();
+        live.applied_config_digest = "applied".to_string();
+        live.recent_logs.push("large unrelated log".to_string());
+        live.throughput_history.push((1, 2, 3));
+        live.blackboxes.push(crate::store::BlackboxSummary::default());
+        live.incidents.push(crate::store::IncidentRecord::default());
+        live.honeypot_hits.push(crate::store::HoneypotHit {
+            timestamp: 1,
+            ip: "192.0.2.1".to_string(),
+            path: "/test".to_string(),
+            reason: "test".to_string(),
+            banned: false,
+        });
+
+        let snapshot = DoctorLiveSnapshot::from(&live);
+        assert!(snapshot.core_running);
+        assert_eq!(snapshot.core_pid, Some(4321));
+        assert_eq!(snapshot.core_edition, "full");
+        assert!(snapshot.core_binary_ok);
+        assert!(snapshot.config_drift);
+        assert_eq!(snapshot.desired_config_digest, "desired");
+        assert_eq!(snapshot.applied_config_digest, "applied");
+        assert_eq!(snapshot.blackboxes_count, 1);
+        assert_eq!(snapshot.incidents_count, 1);
+        assert_eq!(snapshot.honeypot_hits_count, 1);
+    }
     use crate::store::{RoutingSection, TrafficCondition};
 
     #[test]
