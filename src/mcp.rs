@@ -241,14 +241,11 @@ fn mcp_tools_call<'a>(
     Box::pin(async move {
         let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let canonical_tool = tool_name.strip_prefix("tachyon_").unwrap_or(tool_name);
-        let args = params
-            .get("arguments")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        let empty_args = Value::Null;
+        let args = params.get("arguments").unwrap_or(&empty_args);
         let output = match canonical_tool {
             "get_status" => mcp_build_support_bundle(state, core).await,
             "route_explain" => {
-                let d = Box::new(state.data.read().await.clone());
                 let client_ip = args
                     .get("client_ip")
                     .and_then(Value::as_str)
@@ -262,8 +259,9 @@ fn mcp_tools_call<'a>(
                     .get("protocol")
                     .and_then(Value::as_str)
                     .unwrap_or("tcp");
+                let store = state.data.read().await;
                 json!(diagnostics::explain_route(
-                    &d, client_ip, target, port, proto
+                    &store, client_ip, target, port, proto
                 ))
             }
             "config_plan" => {
@@ -364,7 +362,8 @@ pub fn handle_mcp_rpc<'a>(
     Box::pin(async move {
         let id = req.get("id").cloned().unwrap_or(Value::Null);
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-        let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+        let empty_params = Value::Null;
+        let params = req.get("params").unwrap_or(&empty_params);
 
         match method {
             "initialize" => json!({
@@ -400,7 +399,7 @@ pub fn handle_mcp_rpc<'a>(
                 mcp_read_resource(state, core, id, uri).await
             }
             "tools/list" => mcp_tools_list_response(id),
-            "tools/call" => mcp_tools_call(state, core, id, &params).await,
+            "tools/call" => mcp_tools_call(state, core, id, params).await,
             "notifications/initialized" => json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -518,6 +517,33 @@ mod tests {
         assert_eq!(parsed["ok"], true);
         assert_eq!(parsed["dry_run"], true);
         assert_eq!(parsed["risk_tier"], "safe");
+
+        let route_resp = handle_mcp_rpc(
+            &state,
+            &core,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "route_explain",
+                    "arguments": {
+                        "client_ip": "192.168.1.100",
+                        "target": "example.com",
+                        "port": 443,
+                        "protocol": "tcp"
+                    }
+                }
+            }),
+        )
+        .await;
+        let route_text = route_resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("route_explain text");
+        let route: Value = serde_json::from_str(route_text).expect("route_explain JSON");
+        assert_eq!(route["target"], "example.com");
+        assert_eq!(route["port"], 443);
+        assert_eq!(route["protocol"], "tcp");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
