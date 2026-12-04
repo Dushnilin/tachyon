@@ -4214,7 +4214,7 @@ pub async fn run_ai_doctor_with_core(
     } else {
         format!(
             "nftables `inet TachyonTable`: {}",
-            if live.nft_table_active {
+            if snapshot.nft_table_active {
                 "активна"
             } else {
                 "не активна"
