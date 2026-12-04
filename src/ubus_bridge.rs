@@ -18534,6 +18534,7 @@ fn first_dns_address(dns_probe: &Value) -> String {
         .to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finalize_ubus_leak_check_payload(
     base_report: Value,
     settings: &LeakCheckSettingsSnapshot,
