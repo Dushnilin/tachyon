@@ -902,7 +902,7 @@ fn build_doctor_store_snapshot(store: &RouterStoreData) -> (RouterStoreData, usi
         conditions,
         outbound_sources,
         servers,
-        ..Default::default()
+        ..RouterStoreData::empty_base()
     };
     (snapshot, balancers_count)
 }
@@ -11105,14 +11105,16 @@ mod tests {
 
     #[test]
     fn doctor_live_snapshot_copies_only_report_inputs_and_preserves_counts() {
-        let mut live = crate::store::LiveTelemetry::default();
-        live.core_running = true;
-        live.core_pid = Some(4321);
-        live.core_edition = "full".to_string();
-        live.core_binary_ok = true;
-        live.config_drift = true;
-        live.desired_config_digest = "desired".to_string();
-        live.applied_config_digest = "applied".to_string();
+        let mut live = crate::store::LiveTelemetry {
+            core_running: true,
+            core_pid: Some(4321),
+            core_edition: "full".to_string(),
+            core_binary_ok: true,
+            config_drift: true,
+            desired_config_digest: "desired".to_string(),
+            applied_config_digest: "applied".to_string(),
+            ..Default::default()
+        };
         live.recent_logs.push("large unrelated log".to_string());
         live.throughput_history.push((1, 2, 3));
         live.blackboxes
