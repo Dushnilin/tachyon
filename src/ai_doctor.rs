@@ -1033,7 +1033,6 @@ async fn run_gemini_loop(
 }
 
 /// Public AI Doctor v4 entry point used by `/api/diagnostics/ai-doctor`.
-#[derive(Debug, Clone, Default)]
 struct AiDoctorTelemetrySnapshot {
     core_running: bool,
     core_pid: Option<u32>,
@@ -1394,10 +1393,6 @@ mod tests {
         live.recent_flight_failures = 3;
         live.anomalies_count = 5;
         live.throughput_history.push((1, 2, 3));
-        live.jobs.push(crate::store::JobRecord {
-            id: "unrelated-job".to_string(),
-            ..Default::default()
-        });
 
         let snapshot = AiDoctorTelemetrySnapshot::from_live(&live);
         assert!(snapshot.core_running);
