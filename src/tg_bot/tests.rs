@@ -2708,7 +2708,8 @@ fn test_watchdog_config_drift_restart_alert_rate_limited_300s() {
         "watchdog",
         "Watchdog action executed: L2_config_drift_reload",
     );
-    let (first, emitted_first) = collect_observed_event_notifications(&mut obs, &live.events, 1_000, true);
+    let (first, emitted_first) =
+        collect_observed_event_notifications(&mut obs, &live.events, 1_000, true);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].0, "restart");
     assert!(emitted_first);
