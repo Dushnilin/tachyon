@@ -3524,7 +3524,12 @@ example.com#%#//scriptlet('noop')
             serde_json::to_value(&actual).unwrap(),
             serde_json::to_value(&expected).unwrap()
         );
-        assert!(actual.static_hosts.contains_key("global-host.example"));
+        assert!(
+            actual
+                .rules
+                .iter()
+                .any(|rule| rule.domain == "global-host.example")
+        );
         assert!(actual.static_hosts.contains_key("section-host.example"));
         assert!(!actual.static_hosts.contains_key("disabled.example"));
         assert!(
