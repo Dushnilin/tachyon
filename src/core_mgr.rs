@@ -5987,9 +5987,11 @@ impl CoreManager {
                     .iter_mut()
                     .find(|s| s.id == id && s.source_type == "subscription")
                     && snapshot
-                        .outbound_sources
+                        .sources
                         .iter()
-                        .any(|original| subscription_request_unchanged(original, src))
+                        .any(|original| {
+                            subscription_request_unchanged(original.as_ref(), src)
+                        })
                 {
                     src.last_updated_unix = ts;
                     src.sub_last_error = err;
