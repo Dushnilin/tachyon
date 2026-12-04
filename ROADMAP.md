@@ -49,7 +49,7 @@ Base: `c0d973c241e6af00df0004d8241825c6b8c1558b`
 
 PR: https://github.com/Dushnilin/tachyon/pull/681  
 Base: `c0d973c241e6af00df0004d8241825c6b8c1558b`  
-CI run: `47296387690` (in progress)
+CI run: `47297844569` (in progress)
 
 Beads: `hl4252bdf-6eu`  
 OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
@@ -172,3 +172,8 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 ### 2026-12-04 08:27 UTC — расширенная карта зависимостей
 - Дополнительный source scan подтвердил production reciprocal edges: `core_mgr ↔ diagnostics`, `core_mgr ↔ watchdog`, `core_mgr ↔ updater`, `core_mgr ↔ ubus_bridge`, `config_gen ↔ net_stack`, `net_stack ↔ net_stack_iptables`, `store ↔ sys_info`, `store ↔ platform`.
 - Эти циклы внесены в ARCHITECTURE.md с конкретными call responsibilities и разными уровнями риска. Не объявлять массовый refactor: сначала pure shared types/helpers, затем network backend, потом CoreManager orchestration.
+
+
+### 2026-12-04 08:29 UTC — CI checkpoint
+- PR #681 current CI run `47297844569`: ShellCheck/Packager PASS; Rust Clippy and Frontend locale sync were still running at last check.
+- Architecture docs now record the additional reciprocal module dependencies and staged order of extraction.
