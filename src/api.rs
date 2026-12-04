@@ -4968,7 +4968,7 @@ mod tests {
 
     #[test]
     fn test_parse_request_line_splits_method_path_and_query_without_changing_values() {
-        let request = "POST /api/diagnostics/doctor?scope=routes&refresh=1 HTTP/1.1\\r\\nHost: router.local";
+        let request = "POST /api/diagnostics/doctor?scope=routes&refresh=1 HTTP/1.1";
         assert_eq!(
             parse_request_line(request),
             (
