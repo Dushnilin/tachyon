@@ -731,7 +731,7 @@ async fn handle_conn(
     // Direct CGI helpers (`fs.exec_direct` / `fs.read_direct`)
     if method == "POST" && (path == "/cgi-bin/cgi-exec" || path == "/cgi-bin/cgi-download") {
         let (status, mime, out_bytes) =
-            ubus_bridge::handle_cgi_direct(&path, body, state, core).await;
+            ubus_bridge::handle_cgi_direct(path, body, state, core).await;
         return send_bytes(&mut stream, status, mime, &out_bytes).await;
     }
 
