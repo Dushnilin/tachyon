@@ -660,7 +660,7 @@ pub async fn run_local_doctor_with_core(
     core: &Arc<CoreManager>,
 ) -> DoctorReport {
     if !state.live.read().await.core_running {
-        refresh_live_telemetry(state, core).await;
+        Box::pin(refresh_live_telemetry(state, core)).await;
     }
     let core_up = state.live.read().await.core_running;
     let (health, anomalies, flight_failures, failover) = if core_up {
@@ -8755,8 +8755,8 @@ async fn assemble_support_bundle(state: &Arc<AppState>, doctor: DoctorReport) ->
 /// Assemble a fully redacted Support Bundle JSON snapshot for sharing or AI Doctor analysis.
 #[cfg_attr(not(feature = "tg-bot"), allow(dead_code))]
 pub async fn build_support_bundle(state: &Arc<AppState>) -> Value {
-    let doctor = run_local_doctor(state).await;
-    assemble_support_bundle(state, doctor).await
+    let doctor = Box::pin(run_local_doctor(state)).await;
+    Box::pin(assemble_support_bundle(state, doctor)).await
 }
 
 /// Assemble a Support Bundle querying live `tachyon-core` state via `CoreManager`.
@@ -8765,8 +8765,8 @@ pub async fn build_support_bundle_with_core(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> Value {
-    let doctor = run_local_doctor_with_core(state, core).await;
-    assemble_support_bundle(state, doctor).await
+    let doctor = Box::pin(run_local_doctor_with_core(state, core)).await;
+    Box::pin(assemble_support_bundle(state, doctor)).await
 }
 
 pub async fn build_nodes_status_report(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {

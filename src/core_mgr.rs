@@ -5602,13 +5602,13 @@ impl CoreManager {
     /// Syncs both via `tachyon-core` `/providers/proxies` and HTTP headers (`Subscription-Userinfo`).
     pub async fn refresh_subscription_source(&self, source_id: &str) -> anyhow::Result<usize> {
         let _sub_guard = self.sub_refresh_lock.lock().await;
-        self.refresh_subscription_source_locked(source_id).await
+        boxed_fut(|| self.refresh_subscription_source_locked(source_id)).await
     }
 
     /// Body of [`Self::refresh_subscription_source`] for callers that already
     /// hold `sub_refresh_lock` and re-checked due-ness under it.
     async fn refresh_subscription_source_locked(&self, source_id: &str) -> anyhow::Result<usize> {
-        let snapshot = self.state.data.read().await.clone();
+        let snapshot = Box::new(self.state.data.read().await.clone());
         let target_ids = resolve_subscription_target_ids(&snapshot, source_id);
         let now = unix_now_secs();
 
@@ -5645,7 +5645,7 @@ impl CoreManager {
             id: String,
             nodes: Vec<ParsedProxyNode>,
             last_fetch_err: Option<String>,
-            updated_src: crate::store::OutboundSource,
+            updated_src: Box<crate::store::OutboundSource>,
         }
 
         let mut fetched_results: Vec<SubFetchResult> = Vec::new();
@@ -5658,7 +5658,7 @@ impl CoreManager {
             if orig_src.source_type != "subscription" {
                 continue;
             }
-            let mut src = orig_src.clone();
+            let mut src = Box::new(orig_src.clone());
             let enc_src_id = crate::store::url_encode_component(&src.id);
             let put_path = format!("/providers/proxies/{enc_src_id}");
             let put_ok = boxed_fut(|| self.clash_request("PUT", &put_path, None))
@@ -5724,7 +5724,7 @@ impl CoreManager {
                 None
             };
 
-            let mut final_src = src.clone();
+            let mut final_src = Box::new(src.as_ref().clone());
             let mut nodes: Vec<ParsedProxyNode> = Vec::new();
             let mut seen_node_keys: HashSet<String> = HashSet::new();
             let mut taken_tags: HashSet<String> = HashSet::new();
@@ -5875,7 +5875,7 @@ impl CoreManager {
 
         // Re-read fresh state right before committing so concurrent config edits are preserved.
         let finish_ts = unix_now_secs().max(now);
-        let mut candidate = self.state.data.read().await.clone();
+        let mut candidate = Box::new(self.state.data.read().await.clone());
         let mut updated_sources = 0usize;
         let mut persist_needed = false;
         let mut core_reload_needed = false;
@@ -5972,11 +5972,13 @@ impl CoreManager {
         }
 
         if persist_needed {
-            if let Err(e) = transaction::commit_transaction_with_source(
-                &self.state,
-                candidate.clone(),
-                "subscription",
-            )
+            if let Err(e) = boxed_fut(|| {
+                transaction::commit_transaction_with_source(
+                    &self.state,
+                    (*candidate).clone(),
+                    "subscription",
+                )
+            })
             .await
             {
                 self.state.live.write().await.push_event(
@@ -5988,7 +5990,7 @@ impl CoreManager {
             }
             crate::ubus_bridge::sync_from_store_to_json_and_cache(&candidate);
             if core_reload_needed && !self.is_manually_stopped() {
-                let _ = self.apply_or_reload().await;
+                let _ = boxed_fut(|| self.apply_or_reload()).await;
             }
         } else if !mem_updates.is_empty() {
             let mut d = self.state.data.write().await;
