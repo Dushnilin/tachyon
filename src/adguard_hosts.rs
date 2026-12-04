@@ -2662,7 +2662,7 @@ fn parse_json_entry_dns_block(
         };
         extract_route_block_attribution(&route_ctx, inline_inputs, index, inline_cache)
     } else {
-        let inline = inline_cache.get_or_insert_with(|| collect_inline_rules(store));
+        let inline = inline_cache.get_or_insert_with(|| inline_inputs.parse());
         let mut index_src = CompiledIndexSource::Lazy(index);
         resolve_block_attribution_with_inline(&domain, &client_ip, rule, "", inline, &mut index_src)
     };
@@ -2852,7 +2852,7 @@ fn ingest_core_telemetry_payloads_with_sync_inputs_in(
                 entry,
                 "conn",
                 now_unix,
-                store,
+                inline_inputs,
                 &mut index,
                 &mut inline_cache,
                 &dedup_tracker,
