@@ -2506,7 +2506,14 @@ fn parse_json_entry_dns_block(
     dedup_tracker: &BatchDedupTracker<'_>,
 ) -> Option<(String, DnsBlockEvent)> {
     if let Some(s) = entry.as_str() {
-        return parse_text_log_dns_block(s, now_unix, inline_inputs, index, inline_cache, dedup_tracker);
+        return parse_text_log_dns_block(
+            s,
+            now_unix,
+            inline_inputs,
+            index,
+            inline_cache,
+            dedup_tracker,
+        );
     }
     let obj = entry.as_object()?;
     let msg = obj
