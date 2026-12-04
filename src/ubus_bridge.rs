@@ -22783,6 +22783,13 @@ tls=TLSv1.3
             store_generation: crate::store::PortableAtomicU64::new(1),
         });
         {
+            let mut data = state.data.write().await;
+            data.sections.clear();
+            data.outbound_sources.clear();
+            data.conditions.clear();
+            data.balancers.clear();
+        }
+        {
             let mut live = state.live.write().await;
             live.core_running = true;
             live.core_pid = Some(4321);
