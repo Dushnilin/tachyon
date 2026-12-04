@@ -109,6 +109,30 @@ Core background loop, AdGuard, Smart Detect и Telegram запускаются �
 
 Это не повод менять runtime немедленно. Целевое улучшение — runtime-owned supervisor с cancellation signal, контролируемым join/abort и явными shutdown budgets для каждой группы задач.
 
+### 4.6 Другие подтверждённые взаимные зависимости
+
+Полный поиск production-вызовов по исходникам базовой ревизии `c0d973c` показывает, что цикл store/config compiler — не единственная взаимная связь. Подтверждены следующие пары:
+
+| Пара модулей | Наблюдаемая связь | Архитектурное направление |
+|---|---|---|
+| `core_mgr ↔ diagnostics` | CoreManager вызывает DNS probe helpers; diagnostics использует CoreManager как исполнитель | Вынести DNS packet/probe primitives в чистый модуль, а workflow оставить в application layer |
+| `core_mgr ↔ watchdog` | CoreManager хранит WatchdogState и вызывает watchdog ticks; watchdog вызывает CoreManager | Вынести watchdog policy/state machine в отдельный application service с узким Core port |
+| `core_mgr ↔ updater` | CoreManager вызывает list/component update helpers; updater использует CoreManager для Core operations | Разделить update policy/orchestration и Core lifecycle adapter |
+| `core_mgr ↔ ubus_bridge` | CoreManager проверяет daemon mode и синхронизирует compatibility cache; Ubus bridge использует CoreManager | Убрать daemon-mode и section-sync state из Ubus module в runtime/compat services |
+| `config_gen ↔ net_stack` | Compiler читает network policy helpers; net_stack использует config_gen для canonical ruleset names и parsers | Вынести общие pure routing/ruleset policy functions в нейтральный domain module |
+| `net_stack ↔ net_stack_iptables` | net_stack dispatches iptables backend; iptables adapter imports shared marks, ports and policy helpers from net_stack | Выделить `network_policy`/shared types и оставить backend dependency однонаправленной |
+| `store ↔ sys_info` | Store хранит `LanDevice`/`ProcessIdentity`; sys_info использует store runtime cache functions | Перенести shared telemetry/process DTOs в neutral model module; отделить discovery от cache ownership |
+| `store ↔ platform` | Store вызывает platform paths/durable I/O; platform использует `PortableAtomicU64` из store | Перенести portable synchronization primitive в нейтральный `sync_primitives` module; persistence adapter должен зависеть от domain types, не наоборот |
+
+Это список подтверждённых production call edges, а не утверждение, что все эти пары имеют одинаковую стоимость или должны быть исправлены одновременно. Тестовые ссылки не используются как основание для таблицы.
+
+### 4.7 Приоритет исправления циклов
+
+1. Чистые shared helpers/types (`geo`, country/node metadata, portable atomics, telemetry DTOs) — низкий риск и понятный контракт.
+2. Network policy/firewall backend boundaries — средний риск; нужны fixture tests для nftables/iptables output.
+3. CoreManager orchestration cycles — высокий риск; сначала карта side effects, ports и lifecycle tests, затем extraction.
+4. Transport adapters — переносить state/sync helpers в специализированные adapters без дублирования global cache, locks или persistence.
+
 ## 5. Runtime guardrails, которые нужно сохранить
 
 - Tokio runtime создаётся как `new_current_thread()`.
