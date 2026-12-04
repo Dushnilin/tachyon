@@ -10775,6 +10775,7 @@ mod tests {
         store.settings.proxy_mode = "tproxy".to_string();
         store.settings.routing_strategy = "rule".to_string();
         store.settings.ai_doctor_api_key = "must-not-be-copied".to_string();
+        store.sections.clear();
         store.sections.push(crate::store::RoutingSection {
             id: "catch-all".to_string(),
             enabled: true,
