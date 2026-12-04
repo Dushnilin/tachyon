@@ -26,7 +26,7 @@
       <text x="14" y="83" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="15">Все исходящие протоколы и подписки</text>
 
       <rect x="264" y="56" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
-      <text x="278" y="83" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="15">Smart DNS (DoH/DoT/DoQ) + FakeIP</text>
+      <text x="278" y="83" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="15">Tachyon DNS (DoH/DoT/DoQ) + FakeIP</text>
 
       <rect x="0" y="112" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
       <text x="14" y="139" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="15">Нативный Outbound Desync</text>

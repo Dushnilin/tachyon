@@ -9710,7 +9710,7 @@ button.tachyon-studio-chip:hover {
 }
 
 /* ==========================================================================
-   Wizard Step 4: Smart DNS Auto-Tune & Benchmark + Visual DNS Preset Cards
+   Wizard Step 4: Tachyon DNS Auto-Tune & Benchmark + Visual DNS Preset Cards
    ========================================================================== */
 
 .tachyon-wizard__dns-autotune-card {

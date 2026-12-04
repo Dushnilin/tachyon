@@ -56,7 +56,7 @@ For outbound setups, **5 quick presets** and 4 guided steps are available:
 1. **Scenario Type**: balanced all-in-one (`ru_all_in_one`), lightweight essential (`ru_essential`), maximum ad-block with HaGeZi Pro (`ru_max_adblock`), gaming/streaming split with direct game platforms (`gaming_stream`), or proxy-free native packet desynchronization (`dpi_desync_no_vpn`).
 2. **Connection Source**: paste a subscription URL or share links (`Paste from clipboard`), provision WARP, or attach an existing source from the pool.
 3. **Route & Rule Sets**: review target `.trs` rule sets and direct WAN exclusions.
-4. **DNS & Launch**: pick a DNS preset (10 options covering DoH/DoT, UDP, keeping current DNS, or **Smart DNS Auto-Tune**) and apply the compiled configuration immediately.
+4. **DNS & Launch**: pick a DNS preset (10 options covering DoH/DoT, UDP, keeping current DNS, or **Tachyon DNS Auto-Tune**) and apply the compiled configuration immediately.
 
 ## Manual 3-Step Route Setup
 

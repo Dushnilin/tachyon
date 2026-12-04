@@ -113,13 +113,13 @@ OpenWrt 23.05 / 24.10 / 25.x (<code>ipk</code> and <code>apk</code>) and Entware
 
 | Feature | **Tachyon Full** | **Tachyon Light** |
 |---|---|---|
-| **Target Role** | Primary gateway, VPN server hosting, router fleet, family control, diagnostics | Compact client router focused on selective routing, Smart DNS, and packet desync |
+| **Target Role** | Primary gateway, VPN server hosting, router fleet, family control, diagnostics | Compact client router focused on selective routing, Tachyon DNS, and packet desync |
 | **Recommended RAM** | `256–512+ MiB` | `64–128 MiB` |
 | **Free Flash** | `25–40 MiB` | `15–25 MiB` |
 | **Client Routing & .trs Lists** | Yes (all sections, conditions, `mmap` `.trs`) | Yes (100% feature parity) |
 | **Outbound Protocols & Subscriptions** | Yes (VLESS, AWG, WARP, FPTN, HY2, TUIC, etc.) | Yes (100% feature parity) |
 | **12 Balancer Modes** | Yes (`least_test`, `stability`, `priority`, etc.) | Yes (100% feature parity) |
-| **Smart DNS, FakeIP, DoH/DoT/DoQ** | Yes | Yes (without `adguard_hosts` compiler) |
+| **Tachyon DNS, FakeIP, DoH/DoT/DoQ** | Yes | Yes (without `adguard_hosts` compiler) |
 | **Native Outbound Desync** | Yes (`tachyon-core` + `auto_tune`) | Yes (`tachyon-core` + `auto_tune`) |
 | **Eco Mode, Watchdog & LKG** | Yes | Yes |
 | **Inbound Servers (`server-inbounds`)** | Yes (`VLESS Reality`, `AWG`, `TewFai`, `WDTT`, etc.) | No (saved server configs are preserved) |

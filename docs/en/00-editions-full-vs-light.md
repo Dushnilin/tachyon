@@ -13,7 +13,7 @@ The entire **routing and forwarding core** in Light has 100% parity with Full:
 - Routing sections (`Direct`, `Proxy`, `Desync`, `Block`, `Hosts`, chains, and boolean `expression` conditions).
 - All outbound protocols (`VLESS`, `VMess`, `Trojan`, `Shadowsocks 2022`, `Hysteria2`, `TUIC`, `AnyTLS`, `MASQUE`, `AmneziaWG 2.0–3.1`, `WireGuard`, `WARP`, `FPTN`, `TewFai`, `CSQTT/WDTT`, `Tailscale`, `Tor`).
 - Subscriptions fetched via `tachyon-core`, node deduplication, `crypto_gen` key generators, and all **12 balancer algorithms**.
-- Smart DNS (`DoH`, `DoT`, `DoQ`, `tdns://` with cert pinning), FakeIP (`198.18.0.0/15`, `fc00::/18`), NCSI exclusions, and DNS speed testing.
+- Tachyon DNS (`DoH`, `DoT`, `DoQ`, `tdns://` with cert pinning), FakeIP (`198.18.0.0/15`, `fc00::/18`), NCSI exclusions, and DNS speed testing.
 - Native **Outbound Desync** inside `tachyon-core` (TCP/TLS/UDP, presets, and `auto_tune`).
 - Watchdog, 180-second **Last-Known-Good (LKG)** rollback protection, named config snapshots, and **Eco Mode** (`nice 15` + Short-Circuit).
 
@@ -61,7 +61,7 @@ Filter the matrix below by shared baseline capabilities or modules exclusive to 
       <td>All outbound transports, <code>vpn://</code>, <code>amnezia_config</code>, and 12 balancer modes</td>
     </tr>
     <tr data-edition="both">
-      <td><strong>Smart DNS, FakeIP, DNS Speed Test</strong></td>
+      <td><strong>Tachyon DNS, FakeIP, DNS Speed Test</strong></td>
       <td><span class="ty-badge" data-kind="both">Yes</span></td>
       <td><span class="ty-badge" data-kind="both">Yes</span></td>
       <td>Full DoH/DoT/DoQ/<code>tdns://</code> stack, FakeIP, and NCSI exclusions</td>

@@ -727,8 +727,8 @@ const WIZARD_GLOBAL_DNS_PRESETS: Array<{
 }> = [
   {
     id: 'autotune',
-    labelRu: 'Автоподбор лучшего DNS (Smart Auto-Tune & Benchmark)',
-    labelEn: 'Smart DNS Auto-Tune (Benchmark Best Stack)',
+    labelRu: 'Автоподбор лучшего Tachyon DNS (Auto-Tune & Benchmark)',
+    labelEn: 'Tachyon DNS Auto-Tune (Benchmark Best Stack)',
     shortRu: 'Автоподбор DNS',
     shortEn: 'Auto-Tune DNS',
     badge: 'AUTO BEST',

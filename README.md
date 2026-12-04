@@ -156,7 +156,7 @@ Tachyon 2.0 компилирует единую таблицу **nftables** (`ta
 | **3. Прокси-протоколы L4/L7** | Клиенты и группы балансировки в `tachyon-core` | Селективное туннелирование по секциям, спискам `.trs`/`.srs`, подсетям и MAC через VLESS (Reality/XHTTP/Vision), VMess, Trojan, Shadowsocks 2022, Hysteria2, TUIC, AnyTLS, NaiveProxy, Mieru, Snell, ShadowTLS, MASQUE, TrustTunnel, TewFai, OpenConnect, Tor |
 | **4. Сетевые туннели L3/UDP** | Встроенные клиенты `wireguard`, `awg`, `amnezia_config`, `warp`, `fptn`, `openvpn` | Подключение конфигураций AmneziaWG (`2.0–3.1`, `.conf`, `vpn://`, CPS-параметры `i1`–`i5`/`j1`–`j3`), WireGuard, Cloudflare WARP (`warp_proxy_section`) и FPTN (`fwmark 0x00300000`) |
 | **5. Mesh и спецтранспорты** | `tailscale`, `csqtt` / `wdtt`, `socks5`, `http` | Сети Tailscale (`100.64.0.0/10` и MagicDNS `100.100.100.100`, маска байпаса `0x00340000`) и транспорты CSQTT / WDTT v3 |
-| **6. Smart DNS** | `dnsmasq` -> `127.0.0.42#53` (или `:1053` redirect на Entware) + FakeIP (`198.18.0.0/15`, `fc00::/18`) | Изолированное разрешение имён по DoH, DoT, DoQ и `tdns://` с cert pinning, NCSI-исключениями, резервным bootstrap DNS и защитой от подмены ответов |
+| **6. Tachyon DNS** | `dnsmasq` -> `127.0.0.42#53` (или `:1053` redirect на Entware) + FakeIP (`198.18.0.0/15`, `fc00::/18`) | Изолированное разрешение имён по DoH, DoT, DoQ и `tdns://` с cert pinning, NCSI-исключениями, резервным bootstrap DNS и защитой от подмены ответов |
 
 ---
 
@@ -181,7 +181,7 @@ Tachyon 2.0 компилирует единую таблицу **nftables** (`ta
 
 ---
 
-### 3. Стек Smart DNS и подсистема Hosts
+### 3. Стек Tachyon DNS и подсистема Hosts
 
 * **Пул FakeIP (`198.18.0.0/15` и `fc00::/18`)**: мгновенный старт TCP/UDP-сессий без блокирующего ожидания внешнего DNS-запроса, с 13 встроенными NCSI/captive-исключениями.
 * **Маршрутизация DNS через `tachyon-core`**: DoH, DoT, DoQ и `tdns://` (с certificate pinning `pin`/`cert_sha256`), разделение локальных зон (включая Tailscale MagicDNS `100.100.100.100`), согласование с AdGuard Home и Entware DNS (`redirect`/`override`).
