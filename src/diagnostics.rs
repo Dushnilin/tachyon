@@ -10854,7 +10854,10 @@ mod tests {
         assert_eq!(snapshot.settings.entware_dns_port, 1053);
         assert_eq!(snapshot.settings.dns_type, "doh");
         assert_eq!(snapshot.settings.dns_strategy, "prefer_ipv4");
-        assert_eq!(snapshot.settings.dns_servers, vec!["https://1.1.1.1/dns-query"]);
+        assert_eq!(
+            snapshot.settings.dns_servers,
+            vec!["https://1.1.1.1/dns-query"]
+        );
         assert_eq!(snapshot.settings.bootstrap_dns_servers, vec!["1.1.1.1"]);
         assert!(snapshot.settings.webrtc_leak_protect);
         assert!(snapshot.settings.block_doh);
