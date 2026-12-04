@@ -823,9 +823,9 @@ impl From<&crate::store::LiveTelemetry> for DoctorLiveSnapshot {
             udp_nat_active: live.udp_nat_active,
             watchdog_state: live.watchdog_state.clone(),
             watchdog_restarts_10m: live.watchdog_restarts_10m,
-            blackboxes_count: live.blackboxes_count,
-            incidents_count: live.incidents_count,
-            honeypot_hits_count: live.honeypot_hits_count,
+            blackboxes_count: live.blackboxes.len(),
+            incidents_count: live.incidents.len(),
+            honeypot_hits_count: live.honeypot_hits.len(),
         }
     }
 }
@@ -10836,6 +10836,7 @@ pub async fn build_desync_scoreboard(core: &Arc<CoreManager>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{RoutingSection, TrafficCondition};
 
     #[test]
     fn doctor_live_snapshot_copies_only_report_inputs_and_preserves_counts() {
@@ -10871,7 +10872,6 @@ mod tests {
         assert_eq!(snapshot.incidents_count, 1);
         assert_eq!(snapshot.honeypot_hits_count, 1);
     }
-    use crate::store::{RoutingSection, TrafficCondition};
 
     #[test]
     fn inbound_only_wireguard_endpoint_is_not_classified_as_outbound() {
