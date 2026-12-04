@@ -2148,7 +2148,7 @@ impl CoreManager {
             .map_err(|e| format!("failed to write check candidate: {e}"))?;
         let mut cmd = Command::new(bin_path);
         cmd.args(["check", "-c", &guard.0.to_string_lossy()]);
-        match Self::run_command_output_with_timeout(&mut cmd, Duration::from_secs(8)).await {
+        match Self::run_command_output_with_timeout(&mut cmd, Duration::from_secs(15)).await {
             Ok(out) if out.status.success() => Ok(()),
             Ok(out) => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
@@ -2156,7 +2156,7 @@ impl CoreManager {
                 Err(format!("{}{}", stderr.trim(), stdout.trim()))
             }
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-                Err("tachyon-core check timed out after 8s".to_string())
+                Err("tachyon-core check timed out after 15s".to_string())
             }
             Err(e) => Err(format!("failed to invoke tachyon-core check: {e}")),
         }
@@ -2291,6 +2291,16 @@ impl CoreManager {
         Ok(child)
     }
 
+    pub(crate) fn ensure_no_safe_minimal_downgrade(
+        quarantined: &BTreeMap<String, String>,
+        reject_safe_minimal: bool,
+    ) -> anyhow::Result<()> {
+        if reject_safe_minimal && let Some(detail) = quarantined.get("_core_runtime") {
+            anyhow::bail!("config downgraded to safe_minimal during reload: {detail}");
+        }
+        Ok(())
+    }
+
     /// Prepare a runnable `tachyon-core` config, isolating invalid entities instead of failing startup.
     #[inline(never)]
     async fn prepare_and_write_validated_core_config(
@@ -2298,6 +2308,8 @@ impl CoreManager {
         store_snapshot: &crate::store::RouterStoreData,
         initial_cfg: Value,
         seed_errors: BTreeMap<String, String>,
+        reject_safe_minimal: bool,
+        reject_on_check_timeout: bool,
     ) -> anyhow::Result<(PathBuf, Value, BTreeMap<String, String>)> {
         let state_dir = self
             .state
@@ -2320,7 +2332,7 @@ impl CoreManager {
             let mut last_err: Option<String> = None;
             let mut passed = false;
             let check_started = Instant::now();
-            const QUARANTINE_CHECK_BUDGET: Duration = Duration::from_secs(12);
+            const QUARANTINE_CHECK_BUDGET: Duration = Duration::from_secs(25);
             for attempt in 0..16 {
                 if attempt > 0 && check_started.elapsed() >= QUARANTINE_CHECK_BUDGET {
                     break;
@@ -2345,6 +2357,14 @@ impl CoreManager {
                 }
             }
             if !passed {
+                if reject_on_check_timeout
+                    && last_err.as_deref().is_some_and(|e| e.contains("timed out"))
+                {
+                    let detail = last_err
+                        .as_deref()
+                        .unwrap_or("tachyon-core check timed out");
+                    anyhow::bail!("config downgraded to safe_minimal during reload: {detail}");
+                }
                 cfg = Self::finalize_safe_minimal_fallback(
                     store_snapshot,
                     &cfg,
@@ -2357,6 +2377,7 @@ impl CoreManager {
             Self::quarantine_with_checker(store_snapshot, initial_cfg, seed_errors, |_| Ok(()))
         };
 
+        Self::ensure_no_safe_minimal_downgrade(&quarantined, reject_safe_minimal)?;
         Self::write_section_errors(&quarantined);
         if !quarantined.is_empty() {
             let mut live = self.state.live.write().await;
@@ -2573,7 +2594,13 @@ impl CoreManager {
         })
         .await;
         let (cfg_path, prepared_cfg, mut quarantined) = match boxed_fut(|| {
-            self.prepare_and_write_validated_core_config(&store_snapshot, cfg_val, seed_errors)
+            self.prepare_and_write_validated_core_config(
+                &store_snapshot,
+                cfg_val,
+                seed_errors,
+                false,
+                false,
+            )
         })
         .await
         {
@@ -2830,6 +2857,8 @@ impl CoreManager {
                     &store_snapshot,
                     re_cfg_val,
                     re_seed_errors,
+                    false,
+                    false,
                 )
             })
             .await
@@ -2906,31 +2935,29 @@ impl CoreManager {
         &self,
         store_snapshot: &crate::store::RouterStoreData,
         prepared_cfg: &Value,
-        quarantined: &BTreeMap<String, String>,
+        _quarantined: &BTreeMap<String, String>,
         wan6_available: bool,
     ) {
-        if quarantined.contains_key("_core_runtime") {
+        if _quarantined.contains_key("_core_runtime") {
             return;
         }
-        let mut digest = if quarantined.is_empty() {
-            crate::watchdog::compute_config_digest(prepared_cfg)
-        } else {
-            crate::watchdog::compute_desired_digest(store_snapshot)
-        };
-        if digest.is_empty() {
-            digest = crate::watchdog::compute_config_digest(prepared_cfg);
+        let prepared_digest = crate::watchdog::compute_config_digest(prepared_cfg);
+        let mut raw_desired_digest =
+            crate::watchdog::compute_desired_digest_with_wan6(store_snapshot, wan6_available);
+        if raw_desired_digest.is_empty() {
+            raw_desired_digest = prepared_digest.clone();
         }
-        if !digest.is_empty() {
+        if !raw_desired_digest.is_empty() {
             let store_gen = self.state.store_generation();
             {
                 let mut wd = self.watchdog.lock().await;
-                wd.record_applied_config(digest.clone());
+                wd.record_applied_config_with_prepared(raw_desired_digest.clone(), prepared_digest);
                 wd.cached_store_generation = store_gen;
                 wd.cached_wan6_available = wan6_available;
-                wd.cached_desired_digest = digest.clone();
+                wd.cached_desired_digest = raw_desired_digest.clone();
             }
             let mut live = self.state.live.write().await;
-            live.desired_config_digest = digest;
+            live.desired_config_digest = raw_desired_digest;
             live.config_drift = false;
         }
     }
@@ -3221,16 +3248,25 @@ impl CoreManager {
             )
         })
         .await;
+        let reject_safe_minimal = self.state.live.read().await.lkg_observing
+            && !self.auto_rollback_in_flight.load(Ordering::Acquire);
         let (cfg_path_buf, prepared_cfg, quarantined) = boxed_fut(|| {
-            self.prepare_and_write_validated_core_config(&store_snapshot, cfg_val, seed_errors)
+            self.prepare_and_write_validated_core_config(
+                &store_snapshot,
+                cfg_val,
+                seed_errors,
+                reject_safe_minimal,
+                true,
+            )
         })
         .await?;
         let safe_minimal_active = quarantined.contains_key("_core_runtime");
-        if safe_minimal_active
-            && self.state.live.read().await.lkg_observing
-            && !self.auto_rollback_in_flight.load(Ordering::Acquire)
-        {
-            anyhow::bail!("config downgraded to safe_minimal during reload");
+        if safe_minimal_active && reject_safe_minimal {
+            let detail = quarantined
+                .get("_core_runtime")
+                .map(String::as_str)
+                .unwrap_or("unknown validation error");
+            anyhow::bail!("config downgraded to safe_minimal during reload: {detail}");
         }
         Self::invalidate_clash_cred_cache();
         self.state.live.write().await.safe_minimal_active = safe_minimal_active;
@@ -3276,11 +3312,7 @@ impl CoreManager {
                 live.desired_config_digest.clone(),
             )
         };
-        let next_desired_digest = if quarantined.is_empty() {
-            crate::watchdog::compute_config_digest(&prepared_cfg)
-        } else {
-            crate::watchdog::compute_desired_digest(&store_snapshot)
-        };
+        let next_desired_digest = crate::watchdog::compute_config_digest(&prepared_cfg);
         let body = json!({ "path": cfg_path }).to_string();
         if boxed_fut(|| self.clash_request("PUT", "/configs?force=true", Some(&body)))
             .await
@@ -5996,8 +6028,16 @@ impl CoreManager {
                 return Err(e);
             }
             crate::ubus_bridge::sync_from_store_to_json_and_cache(&candidate);
-            if core_reload_needed && !self.is_manually_stopped() {
-                let _ = boxed_fut(|| self.apply_or_reload()).await;
+            if core_reload_needed
+                && !self.is_manually_stopped()
+                && let Err(err) = boxed_fut(|| self.apply_or_reload()).await
+            {
+                eprintln!("[tachyon] subscription refresh apply_or_reload failed: {err:#}");
+                self.state.live.write().await.push_event(
+                    "warn",
+                    "subscription",
+                    &format!("Перезагрузка ядра после обновления подписки не выполнена: {err:#}"),
+                );
             }
         } else if !mem_updates.is_empty() {
             let mut d = self.state.data.write().await;
@@ -12062,5 +12102,31 @@ mod core_mgr_tests {
             .map(|(tag, _, _)| tag.as_str())
             .collect();
         assert_eq!(visible_hidden, vec!["auto"]);
+    }
+
+    #[test]
+    fn test_ensure_no_safe_minimal_downgrade_preserves_reason() {
+        let mut quarantined = BTreeMap::new();
+        quarantined.insert(
+            "_core_runtime".to_string(),
+            "tachyon-core check timed out after 15s".to_string(),
+        );
+        assert!(CoreManager::ensure_no_safe_minimal_downgrade(&quarantined, false).is_ok());
+
+        let err = CoreManager::ensure_no_safe_minimal_downgrade(&quarantined, true)
+            .expect_err("reject_safe_minimal=true must reject _core_runtime quarantine");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("config downgraded to safe_minimal during reload")
+                && msg.contains("timed out after 15s"),
+            "unexpected error message: {msg}"
+        );
+
+        let mut partial = BTreeMap::new();
+        partial.insert(
+            "outbound:sub_1".to_string(),
+            "one invalid node skipped".to_string(),
+        );
+        assert!(CoreManager::ensure_no_safe_minimal_downgrade(&partial, true).is_ok());
     }
 }

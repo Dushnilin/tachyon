@@ -79,6 +79,7 @@ pub struct WatchdogState {
     pub last_blackbox_by_reason: HashMap<String, i64>,
     pub last_failed_lkg_rollback_key: Option<String>,
     pub last_applied_desired_digest: String,
+    pub last_applied_prepared_digest: String,
     pub last_applied_core_digest: String,
     pub last_drift_reload_key: Option<(String, String)>,
     pub last_drift_reload_desired_digest: String,
@@ -103,6 +104,7 @@ impl Default for WatchdogState {
             last_blackbox_by_reason: HashMap::new(),
             last_failed_lkg_rollback_key: None,
             last_applied_desired_digest: String::new(),
+            last_applied_prepared_digest: String::new(),
             last_applied_core_digest: String::new(),
             last_drift_reload_key: None,
             last_drift_reload_desired_digest: String::new(),
@@ -123,13 +125,23 @@ impl WatchdogState {
         .then(|| self.cached_desired_digest.clone())
     }
 
-    pub fn record_applied_config(&mut self, desired_digest: String) {
-        self.last_applied_desired_digest = desired_digest;
+    pub fn record_applied_config_with_prepared(
+        &mut self,
+        raw_desired_digest: String,
+        prepared_digest: String,
+    ) {
+        self.last_applied_desired_digest = raw_desired_digest;
+        self.last_applied_prepared_digest = prepared_digest;
         self.last_applied_core_digest.clear();
         self.last_drift_reload_key = None;
         self.last_drift_reload_desired_digest.clear();
         self.drift_reload_streak = 0;
         self.drift_confirm_ticks = 0;
+    }
+
+    #[cfg(test)]
+    pub fn record_applied_config(&mut self, desired_digest: String) {
+        self.record_applied_config_with_prepared(desired_digest.clone(), desired_digest);
     }
     pub fn prune_restarts(&mut self, now: i64) {
         self.restart_timestamps
@@ -599,13 +611,21 @@ pub fn run_watchdog_tick_boxed(
 }
 
 #[inline(never)]
-pub(crate) fn compute_desired_digest(store: &crate::store::RouterStoreData) -> String {
-    config_gen::compile_core_config(store)
+pub(crate) fn compute_desired_digest_with_wan6(
+    store: &crate::store::RouterStoreData,
+    wan6_available: bool,
+) -> String {
+    config_gen::compile_core_config_with_wan6(store, wan6_available)
         .map(|mut v| {
             CoreManager::sanitize_candidate_local_rulesets(&mut v);
             compute_config_digest(&v)
         })
         .unwrap_or_default()
+}
+
+#[inline(never)]
+pub(crate) fn compute_desired_digest(store: &crate::store::RouterStoreData) -> String {
+    compute_desired_digest_with_wan6(store, crate::store::detect_wan6_runtime_available())
 }
 
 fn read_disk_config_digest(path: &str) -> Option<String> {
@@ -628,6 +648,7 @@ pub(crate) fn detect_config_drift(
     }
     if desired_digest == applied_digest {
         wd.last_applied_desired_digest = desired_digest.to_string();
+        wd.last_applied_prepared_digest = disk_config_digest.unwrap_or(desired_digest).to_string();
         wd.last_applied_core_digest = applied_digest.to_string();
         wd.last_drift_reload_key = None;
         wd.last_drift_reload_desired_digest.clear();
@@ -635,8 +656,16 @@ pub(crate) fn detect_config_drift(
         wd.drift_confirm_ticks = 0;
         return false;
     }
+    let expected_disk_digest = if !wd.last_applied_desired_digest.is_empty()
+        && wd.last_applied_desired_digest == desired_digest
+        && !wd.last_applied_prepared_digest.is_empty()
+    {
+        wd.last_applied_prepared_digest.as_str()
+    } else {
+        desired_digest
+    };
     if let Some(disk_digest) = disk_config_digest
-        && disk_digest != desired_digest
+        && disk_digest != expected_disk_digest
     {
         wd.drift_confirm_ticks = wd.drift_confirm_ticks.saturating_add(1);
         return true;
@@ -656,7 +685,7 @@ pub(crate) fn detect_config_drift(
                 wd.drift_confirm_ticks = 0;
                 return false;
             }
-            if disk_config_digest == Some(desired_digest) {
+            if disk_config_digest == Some(expected_disk_digest) {
                 wd.last_applied_core_digest = applied_digest.to_string();
                 wd.last_drift_reload_key = None;
                 wd.last_drift_reload_desired_digest.clear();
@@ -670,8 +699,9 @@ pub(crate) fn detect_config_drift(
         wd.drift_confirm_ticks = wd.drift_confirm_ticks.saturating_add(1);
         return true;
     }
-    if disk_config_digest == Some(desired_digest) {
+    if disk_config_digest == Some(expected_disk_digest) {
         wd.last_applied_desired_digest = desired_digest.to_string();
+        wd.last_applied_prepared_digest = expected_disk_digest.to_string();
         wd.last_applied_core_digest = applied_digest.to_string();
         wd.last_drift_reload_key = None;
         wd.last_drift_reload_desired_digest.clear();
@@ -831,7 +861,10 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
             if let Some(hit) = cached_digest_opt {
                 (hit, false)
             } else {
-                (compute_desired_digest(&store_guard), true)
+                (
+                    compute_desired_digest_with_wan6(&store_guard, wan6_available),
+                    true,
+                )
             }
         } else {
             (String::new(), false)
@@ -2946,5 +2979,69 @@ default dev pppoe-wan scope link
         assert_eq!(st.active_wan, "primary");
         assert_eq!(st.active_interface, "wan");
         assert_eq!(st.ok_count, 0);
+    }
+
+    #[test]
+    fn test_detect_config_drift_no_false_drift_after_quarantine_and_store_gen_bump() {
+        let mut wd = WatchdogState::default();
+        wd.record_applied_config_with_prepared(
+            "raw-52-nodes".to_string(),
+            "prepared-51-nodes".to_string(),
+        );
+        // First tick calibrates applied_digest ("core-51")
+        assert!(!detect_config_drift(
+            &mut wd,
+            true,
+            true,
+            "raw-52-nodes",
+            "core-51",
+            Some("prepared-51-nodes"),
+        ));
+        assert_eq!(wd.last_applied_core_digest, "core-51");
+
+        // Hourly subscription metadata refresh bumps store_generation, desired_digest stays "raw-52-nodes",
+        // disk stays "prepared-51-nodes", core stays "core-51" -> MUST NOT raise false config_drift!
+        assert!(!detect_config_drift(
+            &mut wd,
+            true,
+            true,
+            "raw-52-nodes",
+            "core-51",
+            Some("prepared-51-nodes"),
+        ));
+
+        // Even if disk digest is explicitly compared again, expected_disk_digest is "prepared-51-nodes"
+        assert!(!detect_config_drift(
+            &mut wd,
+            true,
+            true,
+            "raw-52-nodes",
+            "core-51-new",
+            Some("prepared-51-nodes"),
+        ));
+
+        // Real user config change -> desired_digest becomes "raw-53-nodes" -> MUST detect drift
+        assert!(detect_config_drift(
+            &mut wd,
+            true,
+            true,
+            "raw-53-nodes",
+            "core-51-new",
+            Some("prepared-51-nodes"),
+        ));
+
+        // Reset and verify external file modification on disk still triggers drift
+        wd.record_applied_config_with_prepared(
+            "raw-52-nodes".to_string(),
+            "prepared-51-nodes".to_string(),
+        );
+        assert!(detect_config_drift(
+            &mut wd,
+            true,
+            true,
+            "raw-52-nodes",
+            "core-51",
+            Some("tampered-disk"),
+        ));
     }
 }
