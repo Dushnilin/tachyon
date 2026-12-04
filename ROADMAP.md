@@ -47,6 +47,11 @@ Base: `c0d973c241e6af00df0004d8241825c6b8c1558b`
 
 ### PR #681 — устранить цикл store/config_gen
 
+PR: https://github.com/Dushnilin/tachyon/pull/681  
+Head: `0b27908a6bbb22f89cde40587b181404577431f9`  
+Base: `c0d973c241e6af00df0004d8241825c6b8c1558b`  
+CI run: `47296308592` (in progress)
+
 Beads: `hl4252bdf-6eu`  
 OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 
@@ -56,9 +61,9 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 - [x] Сохранены `config_gen::detect_country_code` и `config_gen::extract_flag_emoji_country_code` через re-export.
 - [x] `store.rs` переключён на `crate::geo`.
 - [x] Добавлены тесты flag/RU/EN/city/ISO/unknown cases.
-- [ ] Добавить/проверить архитектурную документацию и этот roadmap в PR.
-- [ ] Запустить полный CI full/light.
-- [ ] Открыть PR и получить review.
+- [x] Добавить `ARCHITECTURE.md` и этот root `ROADMAP.md` в PR.
+- [x] Открыть Draft PR #681.
+- [ ] Дождаться CI full/light и review.
 - [ ] Не выполнять merge.
 
 ### Следующие архитектурные этапы
@@ -146,3 +151,11 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 - Country classifier вынесен в `src/geo.rs`; существующие пути re-export сохранены; store больше не импортирует config_gen.
 - Добавлены тесты классификации и подготовлены архитектурная документация и отдельный roadmap.
 - Router/Tachyon Core runtime/config/network не изменялись.
+
+
+### 2026-12-04 08:18 UTC — PR #681
+- Создан Draft PR #681: https://github.com/Dushnilin/tachyon/pull/681.
+- Head `0b27908a6bbb22f89cde40587b181404577431f9`, base `c0d973c241e6af00df0004d8241825c6b8c1558b`; diff: 6 files, +527/-155.
+- Ветка содержит чистый geo module, re-export compatibility, удаление store->config_gen import, ARCHITECTURE.md и ROADMAP.md.
+- CI run `47296308592` запущен; PR остаётся Draft до полного CI PASS.
+- PR #680 CI `47292743849` подтверждён как SUCCESS; PR #680 Ready for review, не слит.
