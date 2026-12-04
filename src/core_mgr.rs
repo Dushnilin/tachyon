@@ -5608,8 +5608,13 @@ impl CoreManager {
     /// Body of [`Self::refresh_subscription_source`] for callers that already
     /// hold `sub_refresh_lock` and re-checked due-ness under it.
     async fn refresh_subscription_source_locked(&self, source_id: &str) -> anyhow::Result<usize> {
-        let snapshot = Box::new(self.state.data.read().await.clone());
-        let target_ids = resolve_subscription_target_ids(&snapshot, source_id);
+        let (snapshot, eff_core_cfg) = {
+            let store = self.state.data.read().await;
+            (
+                build_subscription_refresh_snapshot(&store, source_id),
+                Self::effective_core_config_path_for(&self.state, &store.settings),
+            )
+        };
         let now = unix_now_secs();
 
         // Trigger native `tachyon-core` provider refresh if running.
@@ -5617,23 +5622,18 @@ impl CoreManager {
             .await
             .ok();
 
-        // Map section ID -> mixed_proxy_port for optional proxy-routed subscription fetches
-        let sec_proxy_ports: HashMap<String, u16> = snapshot
-            .sections
-            .iter()
-            .filter(|s| s.enabled && s.mixed_proxy_enabled && s.mixed_proxy_port > 0)
-            .map(|s| (s.id.clone(), s.mixed_proxy_port))
-            .collect();
-        let eff_core_cfg = Self::effective_core_config_path_for(&self.state, &snapshot.settings);
+        // Only the section proxy ports and subscription inputs needed by this refresh
+        // are copied; unrelated routing/configuration collections stay in the store.
+        let sec_proxy_ports = &snapshot.section_proxy_ports;
         let eff_core_cfg_str = eff_core_cfg.to_string_lossy();
         let lists_mixed_port =
             read_inbound_port_from_config(&eff_core_cfg_str, "download-lists-mixed-in");
         let service_mixed_port = read_service_mixed_port_from_config(&eff_core_cfg_str);
-        let global_sub_proxy = if snapshot.settings.download_lists_via_proxy {
+        let global_sub_proxy = if snapshot.download_lists_via_proxy {
             lists_mixed_port
                 .or_else(|| {
                     sec_proxy_ports
-                        .get(&snapshot.settings.download_lists_via_proxy_section)
+                        .get(&snapshot.download_lists_via_proxy_section)
                         .copied()
                 })
                 .or(service_mixed_port)
@@ -5649,16 +5649,8 @@ impl CoreManager {
         }
 
         let mut fetched_results: Vec<SubFetchResult> = Vec::new();
-        for orig_src in &snapshot.outbound_sources {
-            if let Some(ref ids) = target_ids
-                && !ids.contains(&orig_src.id)
-            {
-                continue;
-            }
-            if orig_src.source_type != "subscription" {
-                continue;
-            }
-            let mut src = Box::new(orig_src.clone());
+        for orig_src in &snapshot.sources {
+            let mut src = Box::new(orig_src.as_ref().clone());
             let enc_src_id = crate::store::url_encode_component(&src.id);
             let put_path = format!("/providers/proxies/{enc_src_id}");
             let put_ok = boxed_fut(|| self.clash_request("PUT", &put_path, None))
@@ -5731,11 +5723,6 @@ impl CoreManager {
             let mut last_fetch_err: Option<String> = None;
 
             if !src.merged_subscription_ids.is_empty() && entries.is_empty() {
-                let src_map: HashMap<&str, &crate::store::OutboundSource> = snapshot
-                    .outbound_sources
-                    .iter()
-                    .map(|s| (s.id.as_str(), s))
-                    .collect();
                 let mut seen_ids = HashSet::from([src.id.clone()]);
                 for dep_id in &src.merged_subscription_ids {
                     let mut stack = vec![dep_id.as_str()];
@@ -5743,11 +5730,11 @@ impl CoreManager {
                         if !seen_ids.insert(cur_id.to_string()) {
                             continue;
                         }
-                        if let Some(dep_src) = src_map.get(cur_id) {
+                        if let Some(dep_src) = snapshot.merged_sources.get(cur_id) {
                             for child in &dep_src.merged_subscription_ids {
                                 stack.push(child.as_str());
                             }
-                            for mut n in dep_src.cached_nodes.clone() {
+                            for mut n in dep_src.cached_nodes.iter().cloned() {
                                 let dkey = config_gen::outbound_dedup_key_pub(&n);
                                 if dkey.is_empty() || seen_node_keys.insert(dkey) {
                                     config_gen::assign_unique_node_tag(&mut n, &mut taken_tags);
@@ -5892,9 +5879,9 @@ impl CoreManager {
             // The ID alone is not enough: a request may have been in flight
             // while its source was edited. Do not apply old nodes or metadata.
             if !snapshot
-                .outbound_sources
+                .sources
                 .iter()
-                .any(|original| subscription_request_unchanged(original, src))
+                .any(|original| subscription_request_unchanged(original.as_ref(), src))
             {
                 continue;
             }
@@ -8341,6 +8328,134 @@ fn subscription_info_for_source<'a>(listing: &'a Value, source_id: &str) -> Opti
 // Compare the source inputs captured before network I/O, not the fetched
 // metadata or the lossy node-reload fingerprint. This is a source-level
 // guard; it does not replace transaction-level concurrency control.
+#[derive(Clone)]
+struct MergedSubscriptionSourceSnapshot {
+    merged_subscription_ids: Vec<String>,
+    cached_nodes: Vec<crate::store::ParsedProxyNode>,
+}
+
+struct SubscriptionRefreshSnapshot {
+    sources: Vec<Box<crate::store::OutboundSource>>,
+    merged_sources: HashMap<String, MergedSubscriptionSourceSnapshot>,
+    section_proxy_ports: HashMap<String, u16>,
+    download_lists_via_proxy: bool,
+    download_lists_via_proxy_section: String,
+}
+
+/// Copy only the fields used by the subscription fetch and stale-request guard.
+/// In particular, cached_nodes is intentionally omitted: merged dependencies
+/// carry their own node snapshot, and the selected source cache is read at commit.
+fn snapshot_subscription_source_for_refresh(
+    src: &crate::store::OutboundSource,
+) -> Box<crate::store::OutboundSource> {
+    Box::new(crate::store::OutboundSource {
+        id: src.id.clone(),
+        enabled: src.enabled,
+        source_type: src.source_type.clone(),
+        subscription_urls: src.subscription_urls.clone(),
+        merged_subscription_ids: src.merged_subscription_ids.clone(),
+        subscription_update_interval: src.subscription_update_interval.clone(),
+        subscription_update_jitter: src.subscription_update_jitter.clone(),
+        subscription_engine: src.subscription_engine.clone(),
+        subscription_insecure: src.subscription_insecure,
+        sub_title: src.sub_title.clone(),
+        sub_support_url: src.sub_support_url.clone(),
+        sub_web_page_url: src.sub_web_page_url.clone(),
+        sub_announce: src.sub_announce.clone(),
+        subscription_filter_include_keywords: src.subscription_filter_include_keywords.clone(),
+        subscription_filter_exclude_keywords: src.subscription_filter_exclude_keywords.clone(),
+        subscription_update_enabled: src.subscription_update_enabled,
+        download_via_proxy_enabled: src.download_via_proxy_enabled,
+        download_via_proxy_section: src.download_via_proxy_section.clone(),
+        auto_user_agent: src.auto_user_agent,
+        user_agent: src.user_agent.clone(),
+        auto_hwid: src.auto_hwid,
+        hwid: src.hwid.clone(),
+        custom_device_headers: src.custom_device_headers,
+        device_os: src.device_os.clone(),
+        ver_os: src.ver_os.clone(),
+        device_model: src.device_model.clone(),
+        device_locale: src.device_locale.clone(),
+        app_version: src.app_version.clone(),
+        accept_language: src.accept_language.clone(),
+        sub_preferred_user_agent: src.sub_preferred_user_agent.clone(),
+        sub_upload_bytes: src.sub_upload_bytes,
+        sub_download_bytes: src.sub_download_bytes,
+        sub_total_bytes: src.sub_total_bytes,
+        sub_expire_unix: src.sub_expire_unix,
+        ..Default::default()
+    })
+}
+
+fn build_subscription_refresh_snapshot(
+    store: &crate::store::RouterStoreData,
+    source_id: &str,
+) -> SubscriptionRefreshSnapshot {
+    let target_ids = resolve_subscription_target_ids(store, source_id);
+    let sources_by_id: HashMap<&str, &crate::store::OutboundSource> = store
+        .outbound_sources
+        .iter()
+        .map(|src| (src.id.as_str(), src))
+        .collect();
+    let sources: Vec<Box<crate::store::OutboundSource>> = store
+        .outbound_sources
+        .iter()
+        .filter(|src| {
+            src.source_type == "subscription"
+                && target_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&src.id))
+        })
+        .map(snapshot_subscription_source_for_refresh)
+        .collect();
+
+    let mut pending_dependency_ids = Vec::new();
+    for src in &sources {
+        let has_entries = src
+            .subscription_urls
+            .iter()
+            .any(|raw| !CoreManager::strip_sub_entry_label(raw).is_empty());
+        if !has_entries {
+            pending_dependency_ids.extend(src.merged_subscription_ids.iter().cloned());
+        }
+    }
+
+    let mut visited = HashSet::new();
+    let mut merged_sources = HashMap::new();
+    while let Some(dep_id) = pending_dependency_ids.pop() {
+        if !visited.insert(dep_id.clone()) {
+            continue;
+        }
+        if let Some(dep_src) = sources_by_id.get(dep_id.as_str()) {
+            pending_dependency_ids.extend(dep_src.merged_subscription_ids.iter().cloned());
+            merged_sources.insert(
+                dep_src.id.clone(),
+                MergedSubscriptionSourceSnapshot {
+                    merged_subscription_ids: dep_src.merged_subscription_ids.clone(),
+                    cached_nodes: dep_src.cached_nodes.clone(),
+                },
+            );
+        }
+    }
+
+    let section_proxy_ports = store
+        .sections
+        .iter()
+        .filter(|section| {
+            section.enabled && section.mixed_proxy_enabled && section.mixed_proxy_port > 0
+        })
+        .map(|section| (section.id.clone(), section.mixed_proxy_port))
+        .collect();
+
+    SubscriptionRefreshSnapshot {
+        sources,
+        merged_sources,
+        section_proxy_ports,
+        download_lists_via_proxy: store.settings.download_lists_via_proxy,
+        download_lists_via_proxy_section: store.settings.download_lists_via_proxy_section.clone(),
+    }
+}
+
 fn subscription_request_unchanged(
     original: &crate::store::OutboundSource,
     current: &crate::store::OutboundSource,
@@ -8793,6 +8908,105 @@ mod core_mgr_tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subscription_refresh_snapshot_keeps_only_fetch_inputs_and_merge_dependencies() {
+        let cached_node = ParsedProxyNode {
+            tag: "cached-node".to_string(),
+            ..Default::default()
+        };
+        let mut store = crate::store::RouterStoreData::default();
+        store.settings.download_lists_via_proxy = true;
+        store.settings.download_lists_via_proxy_section = "main".to_string();
+        store.sections.push(crate::store::RoutingSection {
+            id: "main".to_string(),
+            enabled: true,
+            mixed_proxy_enabled: true,
+            mixed_proxy_port: 7890,
+            ..Default::default()
+        });
+        store.outbound_sources = vec![
+            crate::store::OutboundSource {
+                id: "sub-main".to_string(),
+                enabled: true,
+                source_type: "subscription".to_string(),
+                merged_subscription_ids: vec!["dep-a".to_string()],
+                subscription_update_interval: "6h".to_string(),
+                subscription_update_jitter: "10%".to_string(),
+                subscription_engine: "tachyon-core".to_string(),
+                subscription_insecure: true,
+                sub_title: "Subscription".to_string(),
+                sub_support_url: "https://example.org/support".to_string(),
+                sub_web_page_url: "https://example.org".to_string(),
+                sub_announce: "Notice".to_string(),
+                subscription_filter_include_keywords: vec!["keep".to_string()],
+                subscription_filter_exclude_keywords: vec!["drop".to_string()],
+                subscription_update_enabled: true,
+                download_via_proxy_enabled: true,
+                download_via_proxy_section: "main".to_string(),
+                auto_user_agent: false,
+                user_agent: "custom-agent".to_string(),
+                auto_hwid: true,
+                hwid: "test-hwid".to_string(),
+                custom_device_headers: true,
+                device_os: "linux".to_string(),
+                ver_os: "1".to_string(),
+                device_model: "router".to_string(),
+                device_locale: "en".to_string(),
+                app_version: "2".to_string(),
+                accept_language: "en-US".to_string(),
+                sub_preferred_user_agent: "preferred-agent".to_string(),
+                sub_upload_bytes: 1,
+                sub_download_bytes: 2,
+                sub_total_bytes: 3,
+                sub_expire_unix: 4,
+                cached_nodes: vec![cached_node.clone()],
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "dep-a".to_string(),
+                source_type: "proxy_links".to_string(),
+                merged_subscription_ids: vec!["dep-b".to_string()],
+                cached_nodes: vec![cached_node.clone()],
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "dep-b".to_string(),
+                source_type: "proxy_links".to_string(),
+                cached_nodes: vec![cached_node.clone()],
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "unrelated".to_string(),
+                source_type: "proxy_links".to_string(),
+                cached_nodes: vec![cached_node],
+                ..Default::default()
+            },
+        ];
+
+        let snapshot = build_subscription_refresh_snapshot(&store, "sub-main");
+        assert_eq!(snapshot.sources.len(), 1);
+        assert_eq!(snapshot.sources[0].id, "sub-main");
+        assert!(snapshot.sources[0].cached_nodes.is_empty());
+        assert!(subscription_request_unchanged(
+            snapshot.sources[0].as_ref(),
+            &store.outbound_sources[0]
+        ));
+        assert_eq!(snapshot.merged_sources.len(), 2);
+        assert_eq!(snapshot.merged_sources["dep-a"].cached_nodes.len(), 1);
+        assert_eq!(snapshot.merged_sources["dep-b"].cached_nodes.len(), 1);
+        assert!(!snapshot.merged_sources.contains_key("unrelated"));
+        assert_eq!(snapshot.section_proxy_ports.get("main"), Some(&7890));
+        assert!(snapshot.download_lists_via_proxy);
+        assert_eq!(snapshot.download_lists_via_proxy_section, "main");
+
+        let mut edited = store.outbound_sources[0].clone();
+        edited.user_agent = "changed-agent".to_string();
+        assert!(!subscription_request_unchanged(
+            snapshot.sources[0].as_ref(),
+            &edited
+        ));
     }
 
     #[test]
