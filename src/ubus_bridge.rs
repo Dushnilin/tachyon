@@ -22784,7 +22784,8 @@ tls=TLSv1.3
             live.desired_config_digest = "desired-test".to_string();
             live.applied_config_digest = "applied-test".to_string();
             live.safe_minimal_active = true;
-            live.recent_logs.push("not part of engine status".to_string());
+            live.recent_logs
+                .push("not part of engine status".to_string());
         }
 
         let status = handle_engine_status(&state).await;
