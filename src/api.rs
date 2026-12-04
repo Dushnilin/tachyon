@@ -4971,11 +4971,7 @@ mod tests {
         let request = "POST /api/diagnostics/doctor?scope=routes&refresh=1 HTTP/1.1";
         assert_eq!(
             parse_request_line(request),
-            (
-                "POST",
-                "/api/diagnostics/doctor",
-                "scope=routes&refresh=1"
-            )
+            ("POST", "/api/diagnostics/doctor", "scope=routes&refresh=1")
         );
     }
 
