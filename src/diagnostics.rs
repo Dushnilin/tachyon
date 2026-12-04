@@ -8448,11 +8448,98 @@ pub(crate) fn build_ipv6_leak_summary(
     })
 }
 
+struct LeakCheckSnapshot {
+    store: RouterStoreData,
+    proxy_ipv6: String,
+    core_running: bool,
+    nft_table_active: bool,
+}
+
+fn build_leak_check_store_snapshot(store: &RouterStoreData) -> (RouterStoreData, String) {
+    let settings = crate::store::GlobalSettings {
+        lang: store.settings.lang.clone(),
+        entware_dns_mode: store.settings.entware_dns_mode.clone(),
+        entware_dns_port: store.settings.entware_dns_port,
+        fakeip_enabled: store.settings.fakeip_enabled,
+        fakeip_inet4_range: store.settings.fakeip_inet4_range.clone(),
+        fakeip_inet6_range: store.settings.fakeip_inet6_range.clone(),
+        dns_type: store.settings.dns_type.clone(),
+        dns_strategy: store.settings.dns_strategy.clone(),
+        dns_servers: store.settings.dns_servers.clone(),
+        bootstrap_dns_servers: store.settings.bootstrap_dns_servers.clone(),
+        webrtc_leak_protect: store.settings.webrtc_leak_protect,
+        block_doh: store.settings.block_doh,
+        ipv6_mode: store.settings.ipv6_mode.clone(),
+        ipv6_leak_guard: store.settings.ipv6_leak_guard,
+        enable_ipv6: store.settings.enable_ipv6,
+        ..Default::default()
+    };
+    let proxy_ipv6 = store
+        .outbound_sources
+        .iter()
+        .filter(|source| source.enabled)
+        .find_map(|source| {
+            let host = if !source.server.trim().is_empty() {
+                crate::config_gen::extract_host_only(&source.server)
+            } else {
+                source
+                    .cached_nodes
+                    .first()
+                    .map(|node| crate::config_gen::extract_host_only(&node.server))
+                    .unwrap_or_default()
+            };
+            host.parse::<std::net::Ipv6Addr>()
+                .ok()
+                .map(|ip| ip.to_string())
+        })
+        .unwrap_or_default();
+
+    let snapshot = RouterStoreData {
+        settings,
+        ..Default::default()
+    };
+    #[cfg(feature = "tg-bot")]
+    let snapshot = RouterStoreData {
+        telegram: crate::store::TgBotConfig {
+            enabled: store.telegram.enabled,
+            language: store.telegram.language.clone(),
+            notify_dns_leak: store.telegram.notify_dns_leak,
+            quiet_hours_enabled: store.telegram.quiet_hours_enabled,
+            quiet_hours_start: store.telegram.quiet_hours_start.clone(),
+            quiet_hours_end: store.telegram.quiet_hours_end.clone(),
+            ..Default::default()
+        },
+        ..snapshot
+    };
+    (snapshot, proxy_ipv6)
+}
+
+async fn build_leak_check_snapshot(state: &AppState) -> LeakCheckSnapshot {
+    let (store, proxy_ipv6) = {
+        let store = state.data.read().await;
+        build_leak_check_store_snapshot(&store)
+    };
+    let (core_running, nft_table_active) = {
+        let live = state.live.read().await;
+        (live.core_running, live.nft_table_active)
+    };
+    LeakCheckSnapshot {
+        store,
+        proxy_ipv6,
+        core_running,
+        nft_table_active,
+    }
+}
+
 /// DNS Leak, IPv4/IPv6, WebRTC STUN & FakeIP pipeline verification (`POST /api/diagnostics/leak-check`),
 /// delegating directly to `tachyon-core` `POST /tachyon/leak`.
 pub async fn run_leak_check(state: &Arc<AppState>, core: Option<&Arc<CoreManager>>) -> Value {
-    let d = Box::new(state.data.read().await.clone());
-    let live = state.live.read().await.clone();
+    let LeakCheckSnapshot {
+        store: d,
+        proxy_ipv6: proxy_ipv6_candidate,
+        core_running,
+        nft_table_active,
+    } = build_leak_check_snapshot(state).await;
     let (_lan_v6, wan_v6, _prefixes_v6) =
         tokio::task::spawn_blocking(crate::sys_info::detect_router_ipv6_ips)
             .await
@@ -8488,24 +8575,8 @@ pub async fn run_leak_check(state: &Arc<AppState>, core: Option<&Arc<CoreManager
     };
 
     let direct_ipv6 = wan_v6.clone();
-    let proxy_ipv6 = if ipv6_state.is_active() && live.core_running {
-        d.outbound_sources
-            .iter()
-            .filter(|s| s.enabled)
-            .find_map(|s| {
-                let host = if !s.server.trim().is_empty() {
-                    crate::config_gen::extract_host_only(&s.server)
-                } else {
-                    s.cached_nodes
-                        .first()
-                        .map(|n| crate::config_gen::extract_host_only(&n.server))
-                        .unwrap_or_default()
-                };
-                host.parse::<std::net::Ipv6Addr>()
-                    .ok()
-                    .map(|ip| ip.to_string())
-            })
-            .unwrap_or_default()
+    let proxy_ipv6 = if ipv6_state.is_active() && core_running {
+        proxy_ipv6_candidate
     } else {
         String::new()
     };
@@ -8514,7 +8585,7 @@ pub async fn run_leak_check(state: &Arc<AppState>, core: Option<&Arc<CoreManager
         ipv6_state,
         &direct_ipv6,
         &proxy_ipv6,
-        live.nft_table_active,
+        nft_table_active,
     );
     let ipv6_leaked = ipv6_leak
         .get("ipv6_leaked")
@@ -8543,7 +8614,7 @@ pub async fn run_leak_check(state: &Arc<AppState>, core: Option<&Arc<CoreManager
                     "Обнаружен риск прямой маршрутизации IPv6 при неактивной таблице nftables"
                 },
             );
-        } else if live.core_running && !dns_port_open {
+        } else if core_running && !dns_port_open {
             let alert_msg = if tg_en {
                 format!("Core local DNS resolver {dns_probe_addr} is unreachable — DNS leak risk")
             } else {
@@ -8556,7 +8627,7 @@ pub async fn run_leak_check(state: &Arc<AppState>, core: Option<&Arc<CoreManager
     }
     let is_iptables = crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables;
 
-    let verdict = if !live.core_running {
+    let verdict = if !core_running {
         if en {
             "Core is stopped — router system DNS is active".to_string()
         } else {
@@ -8622,14 +8693,14 @@ pub async fn run_leak_check(state: &Arc<AppState>, core: Option<&Arc<CoreManager
 
     json!({
         "ok": true,
-        "core_running": live.core_running,
-        "nft_table_active": live.nft_table_active,
+        "core_running": core_running,
+        "nft_table_active": nft_table_active,
         "fakeip_enabled": d.settings.fakeip_enabled,
         "fakeip_range": fakeip_v4,
         "fakeip_inet4_range": fakeip_v4,
         "fakeip_inet6_range": fakeip_v6,
         "dns_listener": "127.0.0.42:53",
-        "dns_listener_reachable": dns_port_open || live.core_running,
+        "dns_listener_reachable": dns_port_open || core_running,
         "dns_type": d.settings.dns_type,
         "dns_strategy": eff_dns,
         "dns_servers": d.settings.dns_servers,
@@ -10720,6 +10791,85 @@ pub async fn build_desync_scoreboard(core: &Arc<CoreManager>) -> Value {
 mod tests {
     use super::*;
     use crate::store::{RoutingSection, TrafficCondition};
+
+    #[test]
+    fn leak_check_store_snapshot_preserves_probe_inputs_and_ipv6_source_selection() {
+        let mut store = RouterStoreData::default();
+        store.settings.lang = "en".to_string();
+        store.settings.entware_dns_mode = "override".to_string();
+        store.settings.entware_dns_port = 1053;
+        store.settings.fakeip_enabled = true;
+        store.settings.fakeip_inet4_range = "198.18.0.0/15".to_string();
+        store.settings.fakeip_inet6_range = "fc00::/18".to_string();
+        store.settings.dns_type = "doh".to_string();
+        store.settings.dns_strategy = "prefer_ipv4".to_string();
+        store.settings.dns_servers = vec!["https://1.1.1.1/dns-query".to_string()];
+        store.settings.bootstrap_dns_servers = vec!["1.1.1.1".to_string()];
+        store.settings.webrtc_leak_protect = true;
+        store.settings.block_doh = true;
+        store.settings.ipv6_mode = "auto".to_string();
+        store.settings.ipv6_leak_guard = true;
+        store.settings.enable_ipv6 = true;
+        store.settings.ai_doctor_api_key = "must-not-be-copied".to_string();
+        store.outbound_sources = vec![
+            crate::store::OutboundSource {
+                id: "first".to_string(),
+                enabled: true,
+                server: String::new(),
+                cached_nodes: vec![
+                    crate::store::ParsedProxyNode {
+                        server: "2001:db8::10".to_string(),
+                        tag: "first-ipv6".to_string(),
+                        ..Default::default()
+                    },
+                    crate::store::ParsedProxyNode {
+                        server: "2001:db8::11".to_string(),
+                        tag: "unused-node".to_string(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "second".to_string(),
+                enabled: true,
+                server: "2001:db8::20".to_string(),
+                ..Default::default()
+            },
+        ];
+        #[cfg(feature = "tg-bot")]
+        {
+            store.telegram.enabled = true;
+            store.telegram.language = "en".to_string();
+            store.telegram.notify_dns_leak = false;
+            store.telegram.quiet_hours_enabled = true;
+            store.telegram.quiet_hours_start = "22:00".to_string();
+            store.telegram.quiet_hours_end = "07:00".to_string();
+        }
+
+        let (snapshot, proxy_ipv6) = build_leak_check_store_snapshot(&store);
+        assert_eq!(proxy_ipv6, "2001:db8::10");
+        assert_eq!(snapshot.settings.lang, "en");
+        assert_eq!(snapshot.settings.entware_dns_mode, "override");
+        assert_eq!(snapshot.settings.entware_dns_port, 1053);
+        assert_eq!(snapshot.settings.dns_type, "doh");
+        assert_eq!(snapshot.settings.dns_strategy, "prefer_ipv4");
+        assert_eq!(snapshot.settings.dns_servers, vec!["https://1.1.1.1/dns-query"]);
+        assert_eq!(snapshot.settings.bootstrap_dns_servers, vec!["1.1.1.1"]);
+        assert!(snapshot.settings.webrtc_leak_protect);
+        assert!(snapshot.settings.block_doh);
+        assert!(snapshot.settings.ai_doctor_api_key.is_empty());
+        assert!(snapshot.outbound_sources.is_empty());
+        #[cfg(feature = "tg-bot")]
+        {
+            assert!(snapshot.telegram.enabled);
+            assert_eq!(snapshot.telegram.language, "en");
+            assert!(!snapshot.telegram.notify_dns_leak);
+            assert!(snapshot.telegram.quiet_hours_enabled);
+            assert_eq!(snapshot.telegram.quiet_hours_start, "22:00");
+            assert_eq!(snapshot.telegram.quiet_hours_end, "07:00");
+        }
+    }
 
     #[test]
     fn inbound_only_wireguard_endpoint_is_not_classified_as_outbound() {
