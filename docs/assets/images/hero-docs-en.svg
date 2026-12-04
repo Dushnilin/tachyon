@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="ty-hero-title-en ty-hero-desc-en">
+  <title id="ty-hero-title-en">Tachyon 2.0 — Full and Light Editions Documentation</title>
+  <desc id="ty-hero-desc-en">Selective routing, Smart DNS, tunneling, and native packet desynchronization in Pure Rust for OpenWrt and Entware across Full and Light editions.</desc>
+
+  <rect width="1200" height="340" rx="14" fill="#141415"/>
+  <rect x="0.5" y="0.5" width="1199" height="339" rx="13.5" fill="none" stroke="#2e2e32" stroke-width="1"/>
+
+  <g transform="translate(36, 32)">
+    <rect x="0" y="0" width="400" height="30" rx="6" fill="#19191b" stroke="#2e2e32" stroke-width="1"/>
+    <circle cx="15" cy="15" r="4" fill="#38bdf8"/>
+    <text x="28" y="20" fill="#a1a1a6" font-family="JetBrains Mono, ui-monospace, Menlo, Consolas, monospace" font-size="14">OpenWrt · Entware · Pure Rust · 8 arch</text>
+
+    <text x="0" y="78" fill="#ededed" font-family="IBM Plex Sans, -apple-system, Segoe UI, sans-serif" font-size="46" font-weight="600" letter-spacing="-1">tachyon 2.0</text>
+    <text x="0" y="110" fill="#a1a1a6" font-family="IBM Plex Sans, -apple-system, Segoe UI, sans-serif" font-size="19">Selective routing, Smart DNS, and tunneling</text>
+    <text x="0" y="136" fill="#a1a1a6" font-family="IBM Plex Sans, -apple-system, Segoe UI, sans-serif" font-size="19">in Full and Light editions powered by tachyon-core</text>
+
+    <g transform="translate(0, 166)">
+      <rect x="0" y="0" width="278" height="110" rx="8" fill="#19191b" stroke="#38bdf8" stroke-width="1" stroke-opacity="0.65"/>
+      <rect x="14" y="14" width="54" height="22" rx="4" fill="#162834"/>
+      <text x="41" y="29" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13" font-weight="600">FULL</text>
+      <text x="80" y="30" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="17" font-weight="600">Complete Stack</text>
+      <text x="14" y="60" fill="#a1a1a6" font-family="IBM Plex Sans, sans-serif" font-size="15">Inbounds, AI Doctor, Telegram bot,</text>
+      <text x="14" y="82" fill="#a1a1a6" font-family="IBM Plex Sans, sans-serif" font-size="15">Fuzzer, Profiles, AdGuard, MCP</text>
+
+      <rect x="294" y="0" width="278" height="110" rx="8" fill="#19191b" stroke="#f5a524" stroke-width="1" stroke-opacity="0.65"/>
+      <rect x="308" y="14" width="64" height="22" rx="4" fill="#2b2214"/>
+      <text x="340" y="29" text-anchor="middle" fill="#f5a524" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13" font-weight="600">LIGHT</text>
+      <text x="384" y="30" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="17" font-weight="600">Lean Client Router</text>
+      <text x="308" y="60" fill="#a1a1a6" font-family="IBM Plex Sans, sans-serif" font-size="15">Routing, .trs, DNS, Outbound Desync,</text>
+      <text x="308" y="82" fill="#a1a1a6" font-family="IBM Plex Sans, sans-serif" font-size="15">12 balancers, LKG, and Eco Mode</text>
+    </g>
+  </g>
+
+  <g transform="translate(646, 32)">
+    <rect x="0" y="0" width="518" height="276" rx="10" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+    <rect x="0" y="0" width="518" height="36" rx="10" fill="#19191b"/>
+    <rect x="0" y="24" width="518" height="12" fill="#19191b"/>
+    <line x1="0" y1="36" x2="518" y2="36" stroke="#2e2e32" stroke-width="1"/>
+    <text x="18" y="23" fill="#a1a1a6" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14">routing pipeline · tachyon-core</text>
+    <text x="500" y="23" text-anchor="end" fill="#38bdf8" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14">4.2 MiB idle</text>
+
+    <g transform="translate(18, 54)">
+      <rect x="0" y="0" width="482" height="44" rx="6" fill="#19191b" stroke="#2e2e32" stroke-width="1"/>
+      <text x="14" y="27" fill="#ededed" font-family="JetBrains Mono, ui-monospace, monospace" font-size="15">LAN / Wi-Fi  -&gt;  nftables TProxy | TUN</text>
+      <text x="468" y="27" text-anchor="end" fill="#85858b" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13">:1602</text>
+
+      <line x1="241" y1="44" x2="241" y2="62" stroke="#38bdf8" stroke-width="1.5"/>
+
+      <rect x="0" y="62" width="482" height="48" rx="6" fill="#19191b" stroke="#38bdf8" stroke-width="1" stroke-opacity="0.7"/>
+      <text x="14" y="91" fill="#ededed" font-family="JetBrains Mono, ui-monospace, monospace" font-size="15" font-weight="600">Sections + .trs (mmap) + FakeIP DNS</text>
+      <text x="468" y="91" text-anchor="end" fill="#38bdf8" font-family="JetBrains Mono, ui-monospace, monospace" font-size="13">Full &amp; Light</text>
+
+      <line x1="80" y1="110" x2="80" y2="132" stroke="#38bdf8" stroke-width="1.5"/>
+      <line x1="241" y1="110" x2="241" y2="132" stroke="#4cc38a" stroke-width="1.5"/>
+      <line x1="402" y1="110" x2="402" y2="132" stroke="#e5484d" stroke-width="1.5"/>
+
+      <rect x="0" y="132" width="152" height="68" rx="6" fill="#19191b" stroke="#2e2e32" stroke-width="1"/>
+      <circle cx="14" cy="152" r="4" fill="#38bdf8"/>
+      <text x="26" y="157" fill="#ededed" font-family="JetBrains Mono, ui-monospace, monospace" font-size="15" font-weight="600">Proxy</text>
+      <text x="14" y="182" fill="#85858b" font-family="IBM Plex Sans, sans-serif" font-size="14">VLESS, AWG, HY2</text>
+
+      <rect x="165" y="132" width="152" height="68" rx="6" fill="#19191b" stroke="#2e2e32" stroke-width="1"/>
+      <circle cx="179" cy="152" r="4" fill="#4cc38a"/>
+      <text x="191" y="157" fill="#ededed" font-family="JetBrains Mono, ui-monospace, monospace" font-size="15" font-weight="600">Direct</text>
+      <text x="179" y="182" fill="#85858b" font-family="IBM Plex Sans, sans-serif" font-size="14">0 ms WAN bypass</text>
+
+      <rect x="330" y="132" width="152" height="68" rx="6" fill="#19191b" stroke="#2e2e32" stroke-width="1"/>
+      <circle cx="344" cy="152" r="4" fill="#e5484d"/>
+      <text x="356" y="157" fill="#ededed" font-family="JetBrains Mono, ui-monospace, monospace" font-size="15" font-weight="600">Desync</text>
+      <text x="344" y="182" fill="#85858b" font-family="IBM Plex Sans, sans-serif" font-size="14">L4 packet split</text>
+    </g>
+  </g>
+</svg>

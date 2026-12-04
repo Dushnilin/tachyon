@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="ty-ed-title-ru ty-ed-desc-ru">
+  <title id="ty-ed-title-ru">Сравнение архитектуры Tachyon Full и Tachyon Light</title>
+  <desc id="ty-ed-desc-ru">Общий фундамент редакций Full и Light и 11 модулей, доступных в полной сборке.</desc>
+
+  <rect width="1200" height="420" rx="14" fill="#141415"/>
+  <rect x="0.5" y="0.5" width="1199" height="419" rx="13.5" fill="none" stroke="#2e2e32" stroke-width="1"/>
+
+  <text x="36" y="42" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="22" font-weight="600">Модульная архитектура редакций: Tachyon Light и Tachyon Full</text>
+  <text x="36" y="68" fill="#85858b" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14">Обе сборки работают с единым файлом конфигурации tachyon.json без потери настроек при переключении</text>
+
+  <!-- Shared Core Layer (Light + Full) -->
+  <g transform="translate(36, 92)">
+    <rect x="0" y="0" width="548" height="292" rx="10" fill="#19191b" stroke="#4cc38a" stroke-width="1" stroke-opacity="0.7"/>
+    <rect x="18" y="16" width="166" height="26" rx="5" fill="#172921"/>
+    <text x="101" y="34" text-anchor="middle" fill="#4cc38a" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14" font-weight="600">LIGHT + FULL (база)</text>
+    <text x="200" y="34" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="18" font-weight="600">Базовый контур роутера</text>
+
+    <g transform="translate(18, 58)">
+      <rect x="0" y="0" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="14" y="27" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="15">Секции маршрутизации и .trs</text>
+
+      <rect x="264" y="0" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="278" y="27" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="15">12 режимов балансировки</text>
+
+      <rect x="0" y="56" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="14" y="83" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="15">Все исходящие протоколы и подписки</text>
+
+      <rect x="264" y="56" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="278" y="83" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="15">Smart DNS (DoH/DoT/DoQ) + FakeIP</text>
+
+      <rect x="0" y="112" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="14" y="139" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="15">Нативный Outbound Desync</text>
+
+      <rect x="264" y="112" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="278" y="139" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="15">Watchdog, LKG-откат и Эко-режим</text>
+
+      <rect x="0" y="168" width="512" height="46" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="14" y="196" fill="#a1a1a6" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14">tachyon-core (light): clash-api + router-inbounds (без серверных слушателей)</text>
+    </g>
+  </g>
+
+  <!-- Full-Only Extension Layer -->
+  <g transform="translate(616, 92)">
+    <rect x="0" y="0" width="548" height="292" rx="10" fill="#19191b" stroke="#38bdf8" stroke-width="1" stroke-opacity="0.7"/>
+    <rect x="18" y="16" width="128" height="26" rx="5" fill="#162834"/>
+    <text x="82" y="34" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14" font-weight="600">ТОЛЬКО FULL</text>
+    <text x="162" y="34" fill="#ededed" font-family="IBM Plex Sans, sans-serif" font-size="18" font-weight="600">11 расширяемых Cargo-модулей</text>
+
+    <g transform="translate(18, 58)">
+      <rect x="0" y="0" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="14" y="27" fill="#ededed" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14">server-inbounds · Серверы + QR</text>
+
+      <rect x="264" y="0" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="278" y="27" fill="#ededed" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14">tg-bot · Telegram + парк (64)</text>
+
+      <rect x="0" y="56" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="14" y="83" fill="#ededed" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14">ai-doctor · LLM + RAG + Blackbox</text>
+
+      <rect x="264" y="56" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="278" y="83" fill="#ededed" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14">mcp · 11 tools + 5 resources</text>
+
+      <rect x="0" y="112" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="14" y="139" fill="#ededed" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14">parental · Профили и Гости</text>
+
+      <rect x="264" y="112" width="248" height="44" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="278" y="139" fill="#ededed" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14">fuzzer · Фаззер стратегий Desync</text>
+
+      <rect x="0" y="168" width="512" height="46" rx="6" fill="#0f0f10" stroke="#2e2e32" stroke-width="1"/>
+      <text x="14" y="196" fill="#a1a1a6" font-family="JetBrains Mono, ui-monospace, monospace" font-size="14">adguard-hosts · smart-detect · switch-history · config-history · monitoring-full</text>
+    </g>
+  </g>
+</svg>

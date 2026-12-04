@@ -1,6 +1,6 @@
 # Tachyon 2.0 Documentation
 
-Language: [Русский](../ru/README.md) | **English**
+Language: [Русский](../ru/README.md) | **English** | [Web Documentation](https://dushnilin.github.io/tachyon/en/)
 
 **Tachyon 2.0** is a network routing, DNS filtering, tunneling, and adaptive packet delivery orchestration platform for **OpenWrt** (`nftables`) and **Entware** (Keenetic NDMS, Asuswrt-Merlin, Padavan, `iptables` + `ipset`) routers.
 
@@ -23,6 +23,7 @@ Branch `2.0` runs as a single native Rust service (`/usr/bin/tachyon` on OpenWrt
 
 | # | Chapter | Summary |
 |---|---|---|
+| 00 | [Full and Light Editions](00-editions-full-vs-light.md) | Module comparison, RAM/Flash sizing, `tachyon-core` pairing, and lossless edition switching |
 | 01 | [Installation and 1.x Migration](01-installation.md) | OpenWrt (`opkg`/`apk`) and Entware (Keenetic/Merlin/Padavan) requirements, `install.sh` / `uninstall.sh` flags, 1.x migration, release channels |
 | 02 | [Quick Start](02-quickstart.md) | Accessing LuCI and `:1680/`, `Ctrl+K` & `Alt+P`, 18 themes, Dashboard widgets, Quick Connection Wizard (Outbound/Inbound), route tracing |
 | 03 | [Outbound Sources and Protocols](03-outbounds-protocols.md) | `tachyon-core` subscriptions, share URIs, `amnezia_config` (`vpn://`), `AmneziaWG 2.0–3.1`, `WARP`, `FPTN`, `TewFai`, `CSQTT/WDTT`, `Tor`, `Tailscale` |
@@ -37,6 +38,8 @@ Branch `2.0` runs as a single native Rust service (`/usr/bin/tachyon` on OpenWrt
 | 12 | [Troubleshooting and FAQ](12-troubleshooting-faq.md) | Section quarantine, DNS/FakeIP/IPv6 checks, LKG rollback, Entware/Keenetic (PPE) diagnostics, RAM/Flash tuning, 1.x-to-2.0 FAQ |
 | 13 | [CLI and Configuration Reference](13-cli-and-config.md) | All `tachyon` subcommands, env vars, OpenWrt/Entware paths, `tachyon.json` schema, and `tmpfs` runtime layout |
 | 14 | [Agent REST API and MCP Server](14-api-and-mcp.md) | Auth, `/api/agent/v1/*` and `/api/*` endpoints, all 11 MCP tools and 5 MCP resources over `stdio` and HTTP |
+| 15 | [Practical Scenarios](15-examples-scenarios.md) | Step-by-step setups for Light routers, Full gateways, Entware, Outbound Desync, and per-device rules |
+| 16 | [Protocols, Transports, and Formats Reference](16-protocols-reference.md) | Complete `tachyon-core` protocol matrix, transports, CPU cipher guide, `.trs`/`.srs`, and subscription formats |
 
 ## Management Interfaces
 
