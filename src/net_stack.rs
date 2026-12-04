@@ -7252,8 +7252,16 @@ async fn read_sysctl_fast(key: &str) -> String {
         .unwrap_or_default()
 }
 
+fn normalize_module_name(module: &str) -> String {
+    module.trim().replace('-', "_")
+}
+
 fn find_kernel_module_file(base_dir: &Path, module: &str, depth: usize) -> Option<PathBuf> {
     if depth > 4 {
+        return None;
+    }
+    let target_norm = normalize_module_name(module);
+    if target_norm.is_empty() {
         return None;
     }
     let rd = std::fs::read_dir(base_dir).ok()?;
@@ -7263,22 +7271,119 @@ fn find_kernel_module_file(base_dir: &Path, module: &str, depth: usize) -> Optio
             if let Some(found) = find_kernel_module_file(&path, module, depth + 1) {
                 return Some(found);
             }
-        } else if let Some(fname) = path.file_name().and_then(|n| n.to_str())
-            && (fname == format!("{module}.ko")
-                || fname == format!("{module}.ko.gz")
-                || fname == format!("{module}.ko.xz"))
-        {
-            return Some(path);
+        } else if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+            for ext in [".ko", ".ko.gz", ".ko.xz", ".ko.zst"] {
+                if let Some(stem) = fname.strip_suffix(ext)
+                    && normalize_module_name(stem) == target_norm
+                {
+                    return Some(path);
+                }
+            }
         }
     }
     None
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum KernelModuleProbePlan {
+    Skip,
+    RunModprobe { fallback_ko: Option<PathBuf> },
+}
+
+fn modules_builtin_contains(base_dir: &Path, target_norm: &str) -> bool {
+    let Ok(content) = std::fs::read_to_string(base_dir.join("modules.builtin")) else {
+        return false;
+    };
+    let suffix = format!("{target_norm}.ko");
+    let slash_suffix = format!("/{suffix}");
+    content.lines().any(|line| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let file_norm = trimmed
+            .rsplit('/')
+            .next()
+            .map(normalize_module_name)
+            .unwrap_or_default();
+        file_norm == suffix || normalize_module_name(trimmed).ends_with(&slash_suffix)
+    })
+}
+
+fn modules_alias_contains(base_dir: &Path, target_norm: &str) -> bool {
+    let Ok(content) = std::fs::read_to_string(base_dir.join("modules.alias")) else {
+        return false;
+    };
+    content.lines().any(|line| {
+        let mut parts = line.split_whitespace();
+        matches!(parts.next(), Some("alias"))
+            && parts
+                .next()
+                .is_some_and(|alias_name| normalize_module_name(alias_name) == target_norm)
+    })
+}
+
+fn resolve_kernel_module_probe_plan(
+    module: &str,
+    module_bases: &[PathBuf],
+) -> KernelModuleProbePlan {
+    let target_norm = normalize_module_name(module);
+    if target_norm.is_empty() {
+        return KernelModuleProbePlan::Skip;
+    }
+    let existing_bases: Vec<&PathBuf> = module_bases.iter().filter(|b| b.is_dir()).collect();
+    if existing_bases.is_empty() {
+        return KernelModuleProbePlan::RunModprobe { fallback_ko: None };
+    }
+    for base in &existing_bases {
+        if let Some(ko_path) = find_kernel_module_file(base, module, 0) {
+            return KernelModuleProbePlan::RunModprobe {
+                fallback_ko: Some(ko_path),
+            };
+        }
+    }
+    for base in &existing_bases {
+        if modules_builtin_contains(base, &target_norm) {
+            return KernelModuleProbePlan::Skip;
+        }
+        if modules_alias_contains(base, &target_norm) {
+            return KernelModuleProbePlan::RunModprobe { fallback_ko: None };
+        }
+    }
+    KernelModuleProbePlan::Skip
+}
+
 pub(crate) async fn try_modprobe_quiet(module: &str) {
-    let sys_name = module.replace('-', "_");
-    if std::path::Path::new("/sys/module").join(&sys_name).exists() {
+    let sys_name = normalize_module_name(module);
+    if sys_name.is_empty() || std::path::Path::new("/sys/module").join(&sys_name).exists() {
         return;
     }
+    let mod_name = module.to_string();
+    let plan = tokio::task::spawn_blocking(move || {
+        let mut bases = Vec::new();
+        if let Ok(osrel) = std::fs::read_to_string("/proc/sys/kernel/osrelease") {
+            let rel = osrel.trim();
+            if !rel.is_empty() {
+                let rel_dir = PathBuf::from("/lib/modules").join(rel);
+                if rel_dir.is_dir() {
+                    bases.push(rel_dir);
+                }
+            }
+        }
+        let root_mods = PathBuf::from("/lib/modules");
+        if root_mods.is_dir() {
+            bases.push(root_mods);
+        }
+        resolve_kernel_module_probe_plan(&mod_name, &bases)
+    })
+    .await
+    .unwrap_or(KernelModuleProbePlan::RunModprobe { fallback_ko: None });
+
+    let fallback_ko = match plan {
+        KernelModuleProbePlan::Skip => return,
+        KernelModuleProbePlan::RunModprobe { fallback_ko } => fallback_ko,
+    };
+
     let ok = Command::new("modprobe")
         .arg(module)
         .stdout(Stdio::null())
@@ -7289,25 +7394,7 @@ pub(crate) async fn try_modprobe_quiet(module: &str) {
     if ok {
         return;
     }
-    let mod_name = module.to_string();
-    let ko_opt = tokio::task::spawn_blocking(move || {
-        let mut bases = Vec::new();
-        if let Ok(osrel) = std::fs::read_to_string("/proc/sys/kernel/osrelease") {
-            let rel = osrel.trim();
-            if !rel.is_empty() {
-                bases.push(PathBuf::from("/lib/modules").join(rel));
-            }
-        }
-        bases.push(PathBuf::from("/lib/modules"));
-        bases
-            .into_iter()
-            .filter(|b| b.is_dir())
-            .find_map(|b| find_kernel_module_file(&b, &mod_name, 0))
-    })
-    .await
-    .ok()
-    .flatten();
-    if let Some(ko_path) = ko_opt {
+    if let Some(ko_path) = fallback_ko {
         let _ = Command::new("insmod")
             .arg(ko_path)
             .stdout(Stdio::null())
@@ -10624,5 +10711,59 @@ table inet TachyonTable {
         assert!(selective_tproxy_active(&store));
         store.settings.smart_detect = true;
         assert!(!selective_tproxy_active(&store));
+    }
+
+    #[test]
+    fn test_resolve_kernel_module_probe_plan_skips_missing_and_finds_ko_or_alias() {
+        let tmp = std::env::temp_dir().join(format!(
+            "tachyon-kmod-probe-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let extra = tmp.join("extra");
+        std::fs::create_dir_all(&extra).expect("create temp module dir");
+        std::fs::write(
+            tmp.join("modules.builtin"),
+            "kernel/net/ipv4/tcp_cubic.ko\n",
+        )
+        .expect("write modules.builtin");
+        std::fs::write(tmp.join("modules.alias"), "alias tcp_alias tcp_real\n")
+            .expect("write modules.alias");
+        let ko_path = extra.join("nft_tproxy.ko");
+        std::fs::write(&ko_path, b"").expect("write nft_tproxy.ko");
+
+        let bases = [tmp.clone()];
+        assert_eq!(
+            resolve_kernel_module_probe_plan("tcp_bbr", &bases),
+            KernelModuleProbePlan::Skip
+        );
+        assert_eq!(
+            resolve_kernel_module_probe_plan("tcp_cubic", &bases),
+            KernelModuleProbePlan::Skip
+        );
+        assert_eq!(
+            resolve_kernel_module_probe_plan("nft_tproxy", &bases),
+            KernelModuleProbePlan::RunModprobe {
+                fallback_ko: Some(ko_path.clone()),
+            }
+        );
+        assert_eq!(
+            resolve_kernel_module_probe_plan("nft-tproxy", &bases),
+            KernelModuleProbePlan::RunModprobe {
+                fallback_ko: Some(ko_path),
+            }
+        );
+        assert_eq!(
+            resolve_kernel_module_probe_plan("tcp_alias", &bases),
+            KernelModuleProbePlan::RunModprobe { fallback_ko: None }
+        );
+        assert_eq!(
+            resolve_kernel_module_probe_plan("tcp_bbr", &[]),
+            KernelModuleProbePlan::RunModprobe { fallback_ko: None }
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
