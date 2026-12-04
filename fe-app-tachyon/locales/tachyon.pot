@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-04 07:07+0300\n"
-"PO-Revision-Date: 2026-12-04 07:07+0300\n"
+"POT-Creation-Date: 2026-12-04 09:01+0300\n"
+"PO-Revision-Date: 2026-12-04 09:01+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -128,7 +128,7 @@ msgstr ""
 msgid "0 servers cached"
 msgstr ""
 
-#: src/views/outbounds.ts:8572
+#: src/views/outbounds.ts:8573
 #: src/views/section.ts:14212
 msgid "1 (Byte 1 after header)"
 msgstr ""
@@ -137,17 +137,17 @@ msgstr ""
 msgid "1 (client)"
 msgstr ""
 
-#: src/views/outbounds.ts:8564
+#: src/views/outbounds.ts:8565
 #: src/views/section.ts:14204
 msgid "1,midsld (Byte 1 + MidSLD)"
 msgstr ""
 
-#: src/views/outbounds.ts:8568
+#: src/views/outbounds.ts:8569
 #: src/views/section.ts:14208
 msgid "1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1 (7-point deep split)"
 msgstr ""
 
-#: src/views/outbounds.ts:8565
+#: src/views/outbounds.ts:8566
 #: src/views/section.ts:14205
 msgid "1,sniext+1,midsld (3-way compound split)"
 msgstr ""
@@ -188,7 +188,7 @@ msgstr ""
 msgid "1h"
 msgstr ""
 
-#: src/views/outbounds.ts:8573
+#: src/views/outbounds.ts:8574
 #: src/views/section.ts:14213
 msgid "2 (Byte 2)"
 msgstr ""
@@ -221,7 +221,7 @@ msgstr ""
 msgid "24h"
 msgstr ""
 
-#: src/views/outbounds.ts:8574
+#: src/views/outbounds.ts:8575
 #: src/views/section.ts:14214
 msgid "3 (Byte 3)"
 msgstr ""
@@ -442,7 +442,7 @@ msgstr ""
 msgid "Accept subnet routes advertised by other tailnet nodes."
 msgstr ""
 
-#: src/views/outbounds.ts:8972
+#: src/views/outbounds.ts:8973
 msgid "Accept-Language Header"
 msgstr ""
 
@@ -543,12 +543,12 @@ msgstr ""
 msgid "Active Bootstrap DNS"
 msgstr ""
 
-#: src/views/balancers.ts:543
+#: src/views/balancers.ts:569
 msgid "Active Check"
 msgstr ""
 
-#: src/views/balancers.ts:913
-#: src/views/balancers.ts:958
+#: src/views/balancers.ts:940
+#: src/views/balancers.ts:985
 msgid "Active Check Interval"
 msgstr ""
 
@@ -574,7 +574,7 @@ msgstr ""
 msgid "Active Only"
 msgstr ""
 
-#: src/views/balancers.ts:728
+#: src/views/balancers.ts:755
 msgid "Active Pool Size (Top N Nodes)"
 msgstr ""
 
@@ -657,12 +657,12 @@ msgstr ""
 msgid "Adaptive"
 msgstr ""
 
-#: src/views/outbounds.ts:8442
+#: src/views/outbounds.ts:8443
 #: src/views/section.ts:14084
 msgid "Adaptive 2.0 (Auto-learning: ClientHello clone + RAW inject + cache.db) — Recommended"
 msgstr ""
 
-#: src/views/outbounds.ts:8528
+#: src/views/outbounds.ts:8529
 #: src/views/section.ts:14167
 msgid "Adaptive 2.0 Auto-Learning (auto_tune)"
 msgstr ""
@@ -818,7 +818,7 @@ msgstr ""
 msgid "Added"
 msgstr ""
 
-#: src/views/balancers.ts:844
+#: src/views/balancers.ts:871
 msgid "Additional Health Check URLs (Multi-URL)"
 msgstr ""
 
@@ -826,7 +826,7 @@ msgstr ""
 msgid "Additional Individual Devices (IP / MAC)"
 msgstr ""
 
-#: src/views/balancers.ts:821
+#: src/views/balancers.ts:848
 msgid "Additional Testing URLs (Multi-URL)"
 msgstr ""
 
@@ -1416,7 +1416,7 @@ msgstr ""
 msgid "Anycast IP Overrides (domain=IP)"
 msgstr ""
 
-#: src/views/outbounds.ts:8971
+#: src/views/outbounds.ts:8972
 msgid "App Version"
 msgstr ""
 
@@ -1548,7 +1548,7 @@ msgstr ""
 msgid "Attach initial payload to TCP SYN packet when supported by kernel"
 msgstr ""
 
-#: src/views/outbounds.ts:8695
+#: src/views/outbounds.ts:8696
 msgid "Attach initial payload to TCP SYN packet when supported by kernel."
 msgstr ""
 
@@ -1593,7 +1593,7 @@ msgstr ""
 msgid "Auto"
 msgstr ""
 
-#: src/views/outbounds.ts:8612
+#: src/views/outbounds.ts:8613
 #: src/views/section.ts:14260
 msgid "Auto (Clone target SNI / Whitelist pool)"
 msgstr ""
@@ -1690,7 +1690,7 @@ msgstr ""
 msgid "Auto-Select"
 msgstr ""
 
-#: src/views/outbounds.ts:8508
+#: src/views/outbounds.ts:8509
 #: src/views/section.ts:14147
 msgid "Auto-TTL (Calculated from kernel RTT hops)"
 msgstr ""
@@ -1798,16 +1798,16 @@ msgstr ""
 msgid "Automatic (Priority Failover when mixing connections / DPI + VPN)"
 msgstr ""
 
-#: src/views/outbounds.ts:9245
-#: src/views/outbounds.ts:9249
+#: src/views/outbounds.ts:9246
+#: src/views/outbounds.ts:9250
 msgid "Automatic (default)"
 msgstr ""
 
-#: src/views/outbounds.ts:8911
+#: src/views/outbounds.ts:8912
 msgid "Automatic HWID Header (x-hwid)"
 msgstr ""
 
-#: src/views/outbounds.ts:8874
+#: src/views/outbounds.ts:8875
 msgid "Automatic User-Agent"
 msgstr ""
 
@@ -1892,7 +1892,7 @@ msgstr ""
 msgid "Automatically resolve domains in this section via the upstream DNS servers received on the WAN interface."
 msgstr ""
 
-#: src/views/outbounds.ts:8529
+#: src/views/outbounds.ts:8530
 #: src/views/section.ts:14168
 msgid "Automatically rotate strategies on RST/cutoff/throttling (<20 KiB/s) and persist working profile per SNI in cache.db."
 msgstr ""
@@ -1940,7 +1940,7 @@ msgstr ""
 msgid "Average"
 msgstr ""
 
-#: src/views/balancers.ts:878
+#: src/views/balancers.ts:905
 msgid "Average (Mean latency across all URLs)"
 msgstr ""
 
@@ -2037,7 +2037,7 @@ msgstr ""
 msgid "Balancer"
 msgstr ""
 
-#: src/views/balancers.ts:641
+#: src/views/balancers.ts:667
 msgid "Balancer Name"
 msgstr ""
 
@@ -2045,7 +2045,7 @@ msgstr ""
 msgid "Balancer Server Selection in Section"
 msgstr ""
 
-#: src/views/balancers.ts:656
+#: src/views/balancers.ts:682
 msgid "Balancer Type"
 msgstr ""
 
@@ -2151,11 +2151,11 @@ msgstr ""
 msgid "Best Strategy"
 msgstr ""
 
-#: src/views/balancers.ts:871
+#: src/views/balancers.ts:898
 msgid "Best-case (Min latency across URLs)"
 msgstr ""
 
-#: src/views/balancers.ts:874
+#: src/views/balancers.ts:901
 msgid "Best-case + Target check (100% URLs must pass, latency measured by primary URL #1)"
 msgstr ""
 
@@ -2167,7 +2167,7 @@ msgstr ""
 msgid "Bidirectional (default)"
 msgstr ""
 
-#: src/views/outbounds.ts:9285
+#: src/views/outbounds.ts:9286
 msgid "Bind individual servers inside this subscription or share-link pool to specific network interfaces (format: ServerName=interface, e.g. NL-1=eth1 or DE=wg0). Overrides the default connection interface for matching nodes."
 msgstr ""
 
@@ -2617,7 +2617,7 @@ msgstr ""
 msgid "Certificate pin is unavailable. Apply or restart the server to generate the default certificate, then open this dialog again."
 msgstr ""
 
-#: src/views/outbounds.ts:9204
+#: src/views/outbounds.ts:9205
 msgid "Chain via Another Section (Detour)"
 msgstr ""
 
@@ -2659,7 +2659,7 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:308
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:390
-#: src/views/balancers.ts:530
+#: src/views/balancers.ts:556
 msgid "Check"
 msgstr ""
 
@@ -2671,11 +2671,11 @@ msgstr ""
 msgid "Check IPv6/DNS"
 msgstr ""
 
-#: src/views/balancers.ts:885
+#: src/views/balancers.ts:912
 msgid "Check Interval"
 msgstr ""
 
-#: src/views/balancers.ts:896
+#: src/views/balancers.ts:923
 msgid "Check Interval Randomization (Jitter)"
 msgstr ""
 
@@ -2683,7 +2683,7 @@ msgstr ""
 msgid "Check Services"
 msgstr ""
 
-#: src/views/balancers.ts:965
+#: src/views/balancers.ts:992
 msgid "Check Timeout"
 msgstr ""
 
@@ -2894,7 +2894,7 @@ msgstr ""
 msgid "Choose which servers from the connections added to this section participate in this balancer."
 msgstr ""
 
-#: src/views/outbounds.ts:9094
+#: src/views/outbounds.ts:9095
 msgid "Chrome (Recommended for REALITY + ML-KEM)"
 msgstr ""
 
@@ -2916,7 +2916,7 @@ msgstr ""
 msgid "Clamp TCP receive window (SO_RCVBUF) during handshake to segment ServerHello (0 = disabled)"
 msgstr ""
 
-#: src/views/outbounds.ts:8706
+#: src/views/outbounds.ts:8707
 msgid "Clamp TCP receive window (SO_RCVBUF) during handshake to segment ServerHello (0 = disabled)."
 msgstr ""
 
@@ -3116,7 +3116,7 @@ msgstr ""
 msgid "Client Key"
 msgstr ""
 
-#: src/views/balancers.ts:714
+#: src/views/balancers.ts:741
 msgid "Client LAN IP (source_ip)"
 msgstr ""
 
@@ -3196,7 +3196,7 @@ msgstr ""
 msgid "Client:"
 msgstr ""
 
-#: src/views/outbounds.ts:9109
+#: src/views/outbounds.ts:9110
 msgid "ClientHello / TCP Fragmentation"
 msgstr ""
 
@@ -3276,7 +3276,7 @@ msgstr ""
 msgid "Close active TCP/UDP sessions routed through the previous node when priority failover switches to another server so traffic immediately moves to the active route instead of staying on a stalled connection."
 msgstr ""
 
-#: src/views/balancers.ts:1022
+#: src/views/balancers.ts:1049
 #: src/views/section.ts:5454
 msgid "Close active TCP/UDP sessions routed through the previous node when the balancer switches to a new server so traffic immediately moves to the new route instead of staying on the old or stalled connection."
 msgstr ""
@@ -3432,7 +3432,7 @@ msgstr ""
 msgid "Composite score combining EWMA RTT, RFC 3550 jitter, and packet loss penalty"
 msgstr ""
 
-#: src/views/outbounds.ts:8514
+#: src/views/outbounds.ts:8515
 #: src/views/section.ts:14153
 msgid "Compound BadSeq + BadAck + TS-Up + BadSum"
 msgstr ""
@@ -4066,7 +4066,7 @@ msgstr ""
 msgid "Custom DNS Route"
 msgstr ""
 
-#: src/views/outbounds.ts:8957
+#: src/views/outbounds.ts:8958
 msgid "Custom Device Metadata Headers"
 msgstr ""
 
@@ -4082,7 +4082,7 @@ msgstr ""
 msgid "Custom Domains, Subnets & Devices"
 msgstr ""
 
-#: src/views/outbounds.ts:8922
+#: src/views/outbounds.ts:8923
 msgid "Custom HWID (x-hwid)"
 msgstr ""
 
@@ -4098,7 +4098,7 @@ msgstr ""
 msgid "Custom OpenAI-compatible API endpoint or base URL (e.g. http://192.168.1.100:1234 or http://192.168.1.100:11434/v1/chat/completions). Leave empty to use official provider URL."
 msgstr ""
 
-#: src/views/outbounds.ts:8465
+#: src/views/outbounds.ts:8466
 #: src/views/section.ts:14103
 msgid "Custom Parameters"
 msgstr ""
@@ -4121,12 +4121,12 @@ msgstr ""
 msgid "Custom Theme Builder"
 msgstr ""
 
-#: src/views/outbounds.ts:8787
+#: src/views/outbounds.ts:8788
 #: src/views/section.ts:14485
 msgid "Custom UDP fake payload. Requires tachyon-core 0.5.9 or newer."
 msgstr ""
 
-#: src/views/outbounds.ts:8887
+#: src/views/outbounds.ts:8888
 msgid "Custom User-Agent / Client Profile"
 msgstr ""
 
@@ -4134,7 +4134,7 @@ msgstr ""
 msgid "Custom byte length for UDP fake packets (0 = default)"
 msgstr ""
 
-#: src/views/outbounds.ts:8731
+#: src/views/outbounds.ts:8732
 msgid "Custom byte length for UDP fake packets (0 = default)."
 msgstr ""
 
@@ -4604,7 +4604,7 @@ msgstr ""
 msgid "Decision & Details"
 msgstr ""
 
-#: src/views/outbounds.ts:8606
+#: src/views/outbounds.ts:8607
 #: src/views/section.ts:14253
 msgid "Decoy hostname injected into fake ClientHello (choose a Russian whitelist domain or enter your own)"
 msgstr ""
@@ -4619,7 +4619,7 @@ msgstr ""
 #: src/views/outbounds.ts:6539
 #: src/views/outbounds.ts:6553
 #: src/views/outbounds.ts:7977
-#: src/views/outbounds.ts:8827
+#: src/views/outbounds.ts:8828
 #: src/views/section.ts:11665
 #: src/views/section.ts:14517
 #: src/views/section.ts:15247
@@ -4635,7 +4635,7 @@ msgstr ""
 msgid "Default (Direct WAN / Default mixed proxy)"
 msgstr ""
 
-#: src/views/outbounds.ts:8503
+#: src/views/outbounds.ts:8504
 #: src/views/section.ts:14142
 msgid "Default (TCP MD5 / Auto)"
 msgstr ""
@@ -4695,7 +4695,7 @@ msgstr ""
 msgid "Delay in milliseconds before reloading Tachyon after interface UP"
 msgstr ""
 
-#: src/views/outbounds.ts:9155
+#: src/views/outbounds.ts:9156
 msgid "Delay or range between TCP segments (e.g. 0-2ms)."
 msgstr ""
 
@@ -4734,7 +4734,7 @@ msgstr ""
 msgid "Dest IP"
 msgstr ""
 
-#: src/views/balancers.ts:716
+#: src/views/balancers.ts:743
 msgid "Destination IP (dest_ip)"
 msgstr ""
 
@@ -4750,7 +4750,7 @@ msgstr ""
 msgid "Destination IP addresses or CIDR blocks (ip_cidr, e.g. 141.0.184.86/32) excluded from this section even if matched by domain lists or rules."
 msgstr ""
 
-#: src/views/balancers.ts:717
+#: src/views/balancers.ts:744
 msgid "Destination Port (dest_port)"
 msgstr ""
 
@@ -4764,7 +4764,7 @@ msgid "Desync (Built-in TCP/UDP Fragmentation)"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:2687
-#: src/views/outbounds.ts:8473
+#: src/views/outbounds.ts:8474
 #: src/views/section.ts:14111
 msgid "Desync Mode"
 msgstr ""
@@ -4791,7 +4791,7 @@ msgstr ""
 msgid "Desync Strategy Fuzzer"
 msgstr ""
 
-#: src/views/outbounds.ts:8864
+#: src/views/outbounds.ts:8865
 #: src/views/section.ts:14556
 msgid "Desync Strategy String (Fuzzer / CLI)"
 msgstr ""
@@ -4816,7 +4816,7 @@ msgstr ""
 msgid "Detects and drops STUN/TURN packets in nftables to prevent real IP leaks via WebRTC."
 msgstr ""
 
-#: src/views/outbounds.ts:9216
+#: src/views/outbounds.ts:9217
 msgid "Detour Target Section"
 msgstr ""
 
@@ -4835,15 +4835,15 @@ msgstr ""
 msgid "Device ID (optional)"
 msgstr ""
 
-#: src/views/outbounds.ts:8970
+#: src/views/outbounds.ts:8971
 msgid "Device Locale (x-device-locale)"
 msgstr ""
 
-#: src/views/outbounds.ts:8969
+#: src/views/outbounds.ts:8970
 msgid "Device Model (x-device-model)"
 msgstr ""
 
-#: src/views/outbounds.ts:8967
+#: src/views/outbounds.ts:8968
 msgid "Device OS (x-device-os)"
 msgstr ""
 
@@ -4943,7 +4943,7 @@ msgstr ""
 msgid "Direct Clean"
 msgstr ""
 
-#: src/views/balancers.ts:484
+#: src/views/balancers.ts:510
 #: src/views/section.ts:3378
 #: src/views/section.ts:3380
 #: src/views/section.ts:3387
@@ -5033,7 +5033,7 @@ msgstr ""
 msgid "Disable QUIC"
 msgstr ""
 
-#: src/views/outbounds.ts:9073
+#: src/views/outbounds.ts:9074
 msgid "Disable TLS certificate validation when connecting to proxy nodes imported from this source (only enable if a server uses a self-signed or mismatched certificate)."
 msgstr ""
 
@@ -5055,7 +5055,7 @@ msgstr ""
 
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1453
 #: src/tachyon/tabs/diagnostic/partials/renderCoreTelemetry.ts:849
-#: src/views/outbounds.ts:8829
+#: src/views/outbounds.ts:8830
 #: src/views/parental.ts:1093
 #: src/views/parental.ts:1126
 #: src/views/parental.ts:513
@@ -5066,8 +5066,8 @@ msgstr ""
 msgid "Disabled"
 msgstr ""
 
-#: src/views/balancers.ts:903
-#: src/views/balancers.ts:904
+#: src/views/balancers.ts:930
+#: src/views/balancers.ts:931
 #: src/views/outbounds.ts:4437
 #: src/views/outbounds.ts:4438
 msgid "Disabled (Exact interval)"
@@ -5081,7 +5081,7 @@ msgstr ""
 msgid "Disabled (click to enable)"
 msgstr ""
 
-#: src/views/balancers.ts:919
+#: src/views/balancers.ts:946
 msgid "Disabled (e.g. 10s)"
 msgstr ""
 
@@ -5102,7 +5102,7 @@ msgstr ""
 msgid "Dismiss notice"
 msgstr ""
 
-#: src/views/outbounds.ts:8457
+#: src/views/outbounds.ts:8458
 #: src/views/section.ts:14099
 msgid "Disorder (Out-of-order TCP Split)"
 msgstr ""
@@ -5126,7 +5126,7 @@ msgstr ""
 msgid "Display name of this connection or server source in the global pool."
 msgstr ""
 
-#: src/views/balancers.ts:642
+#: src/views/balancers.ts:668
 msgid "Display name of this reusable selection policy (e.g. Fastest or Priority Failover)."
 msgstr ""
 
@@ -5357,7 +5357,7 @@ msgstr ""
 msgid "Download subscriptions via the selected section"
 msgstr ""
 
-#: src/views/outbounds.ts:9060
+#: src/views/outbounds.ts:9061
 #: src/views/section.ts:5328
 msgid "Download this subscription without TLS certificate verification (for panels with self-signed or mismatched certificates)"
 msgstr ""
@@ -5444,7 +5444,7 @@ msgstr ""
 msgid "Duplicates"
 msgstr ""
 
-#: src/views/balancers.ts:886
+#: src/views/balancers.ts:913
 msgid "Duration format like 1m, 3m, 30s."
 msgstr ""
 
@@ -5525,7 +5525,7 @@ msgstr ""
 msgid "Empty composite rule"
 msgstr ""
 
-#: src/views/balancers.ts:632
+#: src/views/balancers.ts:658
 #: src/views/conditions.ts:1791
 #: src/views/outbounds.ts:3888
 #: src/views/parental.ts:323
@@ -5693,7 +5693,7 @@ msgid "Enable subscription"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/dashboardLayout.ts:1957
-#: src/views/outbounds.ts:8828
+#: src/views/outbounds.ts:8829
 #: src/views/section.ts:14518
 #: src/views/section.ts:2450
 #: src/views/section.ts:4828
@@ -5870,7 +5870,7 @@ msgstr ""
 msgid "Enter the API token obtained from @BotFather."
 msgstr ""
 
-#: src/views/outbounds.ts:8923
+#: src/views/outbounds.ts:8924
 #: src/views/section.ts:4945
 msgid "Enter the HWID sent with subscription requests"
 msgstr ""
@@ -5990,7 +5990,7 @@ msgstr ""
 msgid "Exclude Security Types"
 msgstr ""
 
-#: src/views/outbounds.ts:9193
+#: src/views/outbounds.ts:9194
 msgid "Exclude Server Keywords"
 msgstr ""
 
@@ -6153,11 +6153,11 @@ msgstr ""
 msgid "Expected HTTP status code(s) for probe success (e.g. 200, 204). Leave empty for any completed request."
 msgstr ""
 
-#: src/views/outbounds.ts:9139
+#: src/views/outbounds.ts:9140
 msgid "Expected a byte count or range (e.g. 20-60)"
 msgstr ""
 
-#: src/views/outbounds.ts:9167
+#: src/views/outbounds.ts:9168
 msgid "Expected a duration or range (e.g. 0-2ms)"
 msgstr ""
 
@@ -6824,7 +6824,7 @@ msgstr ""
 
 #: src/tachyon/studioDeck.ts:1583
 #: src/tachyon/tabs/dashboard/initController.ts:2425
-#: src/views/balancers.ts:701
+#: src/views/balancers.ts:728
 msgid "Failover (Pin Current Until Failure)"
 msgstr ""
 
@@ -6857,7 +6857,7 @@ msgstr ""
 msgid "Failure reason"
 msgstr ""
 
-#: src/views/outbounds.ts:8449
+#: src/views/outbounds.ts:8450
 #: src/views/section.ts:14091
 msgid "Fake + Disorder (RAW Fake + Out-of-order MidSLD)"
 msgstr ""
@@ -6866,7 +6866,7 @@ msgstr ""
 msgid "Fake + Disorder (fake + out-of-order TCP segments)"
 msgstr ""
 
-#: src/views/outbounds.ts:8446
+#: src/views/outbounds.ts:8447
 #: src/views/section.ts:14088
 msgid "Fake + Split (RAW Fake + MidSLD Split)"
 msgstr ""
@@ -6879,18 +6879,18 @@ msgstr ""
 msgid "Fake ClientHello with low TTL / Fooling"
 msgstr ""
 
-#: src/views/outbounds.ts:8496
+#: src/views/outbounds.ts:8497
 #: src/views/section.ts:14134
 msgid "Fake Packet Fooling"
 msgstr ""
 
-#: src/views/outbounds.ts:8459
+#: src/views/outbounds.ts:8460
 #: src/views/section.ts:14101
 msgid "Fake Packet Injection Only (RAW/TTL)"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:2825
-#: src/views/outbounds.ts:8588
+#: src/views/outbounds.ts:8589
 #: src/views/section.ts:14228
 msgid "Fake Packet TTL"
 msgstr ""
@@ -6911,7 +6911,7 @@ msgstr ""
 msgid "Fake Packets Size Range"
 msgstr ""
 
-#: src/views/outbounds.ts:8642
+#: src/views/outbounds.ts:8643
 #: src/views/section.ts:14290
 msgid "Fake Repeats"
 msgstr ""
@@ -7031,7 +7031,7 @@ msgid "Faster node in the same tier"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:4018
-#: src/views/balancers.ts:1010
+#: src/views/balancers.ts:1037
 #: src/views/section.ts:5977
 msgid "Faster server search interval"
 msgstr ""
@@ -7042,7 +7042,7 @@ msgid "Fastest"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:2429
-#: src/views/balancers.ts:691
+#: src/views/balancers.ts:718
 msgid "Fastest (Lowest RTT)"
 msgstr ""
 
@@ -7183,7 +7183,7 @@ msgstr ""
 msgid "Flow"
 msgstr ""
 
-#: src/views/balancers.ts:709
+#: src/views/balancers.ts:736
 msgid "Flow fields combined for Rendezvous HRW stickiness (domain is automatically normalized to eTLD+1 so subdomains stay on the same exit IP)."
 msgstr ""
 
@@ -7248,7 +7248,7 @@ msgstr ""
 msgid "Fragment TLS ClientHello at the record layer before applying TCP split or fake injection"
 msgstr ""
 
-#: src/views/outbounds.ts:8668
+#: src/views/outbounds.ts:8669
 msgid "Fragment TLS ClientHello at the record layer before applying TCP split or fake injection."
 msgstr ""
 
@@ -7256,7 +7256,7 @@ msgstr ""
 msgid "Fragment fake/split packets at IPv4/IPv6 network layer"
 msgstr ""
 
-#: src/views/outbounds.ts:8720
+#: src/views/outbounds.ts:8721
 msgid "Fragment fake/split packets at IPv4/IPv6 network layer."
 msgstr ""
 
@@ -7344,19 +7344,19 @@ msgstr ""
 msgid "GOOD"
 msgstr ""
 
-#: src/views/outbounds.ts:8461
+#: src/views/outbounds.ts:8462
 msgid "GT1 — UDP Gaming: Min Ping (1 fake, packets 1-2)"
 msgstr ""
 
-#: src/views/outbounds.ts:8462
+#: src/views/outbounds.ts:8463
 msgid "GT2 — UDP Gaming: Fast Connect (5 fakes, packets 1-2)"
 msgstr ""
 
-#: src/views/outbounds.ts:8463
+#: src/views/outbounds.ts:8464
 msgid "GT3 — UDP Gaming: Extended Range (5 fakes, packets 1-3)"
 msgstr ""
 
-#: src/views/outbounds.ts:8464
+#: src/views/outbounds.ts:8465
 msgid "GT4 — UDP Gaming: Max Redundancy (10 fakes, packets 1-4)"
 msgstr ""
 
@@ -7401,18 +7401,18 @@ msgstr ""
 msgid "General & Logic"
 msgstr ""
 
-#: src/views/outbounds.ts:8937
+#: src/views/outbounds.ts:8938
 #: src/views/section.ts:4959
 #: src/views/section.ts:4964
 msgid "Generate HWID"
 msgstr ""
 
-#: src/views/outbounds.ts:8912
+#: src/views/outbounds.ts:8913
 #: src/views/section.ts:4936
 msgid "Generate HWID from router hardware information for this subscription"
 msgstr ""
 
-#: src/views/outbounds.ts:8933
+#: src/views/outbounds.ts:8934
 msgid "Generate Random HWID"
 msgstr ""
 
@@ -7424,7 +7424,7 @@ msgstr ""
 msgid "Generate WARP Config"
 msgstr ""
 
-#: src/views/outbounds.ts:8934
+#: src/views/outbounds.ts:8935
 #: src/views/section.ts:4960
 msgid "Generate a random 16-character hexadecimal HWID"
 msgstr ""
@@ -7700,7 +7700,7 @@ msgstr ""
 msgid "HeaderProtectionKey (Base64)"
 msgstr ""
 
-#: src/views/balancers.ts:834
+#: src/views/balancers.ts:861
 msgid "Health Check URL"
 msgstr ""
 
@@ -7711,7 +7711,7 @@ msgstr ""
 
 #: src/tachyon/studioDeck.ts:1489
 #: src/tachyon/tabs/dashboard/initController.ts:2417
-#: src/views/balancers.ts:697
+#: src/views/balancers.ts:724
 msgid "Hedged (Happy Eyeballs Parallel Backup)"
 msgstr ""
 
@@ -7768,11 +7768,11 @@ msgstr ""
 msgid "Hide"
 msgstr ""
 
-#: src/views/outbounds.ts:9014
+#: src/views/outbounds.ts:9015
 msgid "Hide Individual Servers Inside Imported Groups"
 msgstr ""
 
-#: src/views/outbounds.ts:9047
+#: src/views/outbounds.ts:9048
 msgid "Hide Intermediate Detour Outbounds"
 msgstr ""
 
@@ -7805,12 +7805,12 @@ msgstr ""
 msgid "Hide hidden sections, subscriptions, and servers"
 msgstr ""
 
-#: src/views/outbounds.ts:9015
+#: src/views/outbounds.ts:9016
 #: src/views/section.ts:5291
 msgid "Hide individual nodes that are already included in imported subscription URLTest groups"
 msgstr ""
 
-#: src/views/outbounds.ts:9048
+#: src/views/outbounds.ts:9049
 #: src/views/section.ts:5319
 msgid "Hide intermediate nodes used as detours by other subscription nodes"
 msgstr ""
@@ -7954,7 +7954,7 @@ msgstr ""
 msgid "Hour of the day to send the daily report (default: 8)."
 msgstr ""
 
-#: src/views/balancers.ts:861
+#: src/views/balancers.ts:888
 msgid "How combined latency is calculated across multiple URLs when selecting the best server. Note: background probe count scales with URL count (N servers × M URLs); if no server passes 100% of URLs, automatic partial-match Fallback is activated."
 msgstr ""
 
@@ -8140,7 +8140,7 @@ msgstr ""
 msgid "IPv6 DNS only (AAAA)"
 msgstr ""
 
-#: src/views/outbounds.ts:8516
+#: src/views/outbounds.ts:8517
 #: src/views/section.ts:14155
 msgid "IPv6 Dual Hop-by-Hop Extension (hopbyhop2)"
 msgstr ""
@@ -8218,7 +8218,7 @@ msgstr ""
 msgid "Idle Session Timeout"
 msgstr ""
 
-#: src/views/balancers.ts:949
+#: src/views/balancers.ts:976
 msgid "Idle Timeout"
 msgstr ""
 
@@ -8311,11 +8311,11 @@ msgstr ""
 msgid "Import Transfer Ticket"
 msgstr ""
 
-#: src/views/outbounds.ts:9002
+#: src/views/outbounds.ts:9003
 msgid "Import URLTest / Selector Groups from Subscription"
 msgstr ""
 
-#: src/views/outbounds.ts:9003
+#: src/views/outbounds.ts:9004
 #: src/views/section.ts:5282
 msgid "Import URLTest groups returned by this subscription provider"
 msgstr ""
@@ -8336,7 +8336,7 @@ msgstr ""
 msgid "Import usque JSON"
 msgstr ""
 
-#: src/views/outbounds.ts:9031
+#: src/views/outbounds.ts:9032
 msgid "Imported URLTest Idle Timeout"
 msgstr ""
 
@@ -8432,7 +8432,7 @@ msgstr ""
 msgid "Include Security Types"
 msgstr ""
 
-#: src/views/outbounds.ts:9181
+#: src/views/outbounds.ts:9182
 msgid "Include Server Keywords"
 msgstr ""
 
@@ -8717,7 +8717,7 @@ msgstr ""
 msgid "Interface language"
 msgstr ""
 
-#: src/views/balancers.ts:1021
+#: src/views/balancers.ts:1048
 msgid "Interrupt Existing Connections on Switch"
 msgstr ""
 
@@ -8739,7 +8739,7 @@ msgstr ""
 #: src/tachyon/studioDeck.ts:6171
 #: src/tachyon/tabs/dashboard/initController.ts:3330
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4477
-#: src/views/balancers.ts:549
+#: src/views/balancers.ts:575
 msgid "Interval"
 msgstr ""
 
@@ -9043,7 +9043,7 @@ msgstr ""
 msgid "Invalid Shadowsocks URL: must start with ss://"
 msgstr ""
 
-#: src/views/outbounds.ts:8511
+#: src/views/outbounds.ts:8512
 #: src/views/section.ts:14150
 msgid "Invalid TCP Checksum (badsum)"
 msgstr ""
@@ -9437,12 +9437,12 @@ msgstr ""
 msgid "Keep (default behavior)"
 msgstr ""
 
-#: src/views/outbounds.ts:9093
-#: src/views/outbounds.ts:9116
+#: src/views/outbounds.ts:9094
+#: src/views/outbounds.ts:9117
 msgid "Keep Provider Default"
 msgstr ""
 
-#: src/views/outbounds.ts:8820
+#: src/views/outbounds.ts:8821
 #: src/views/section.ts:14510
 msgid "Keep UDP Socket"
 msgstr ""
@@ -9501,7 +9501,7 @@ msgstr ""
 msgid "KiB/s"
 msgstr ""
 
-#: src/views/outbounds.ts:8719
+#: src/views/outbounds.ts:8720
 #: src/views/section.ts:14413
 msgid "L3 IP Fragmentation (ipfrag)"
 msgstr ""
@@ -9590,7 +9590,7 @@ msgstr ""
 msgid "Latency Measurement Mode"
 msgstr ""
 
-#: src/views/balancers.ts:941
+#: src/views/balancers.ts:968
 msgid "Latency Tolerance (ms)"
 msgstr ""
 
@@ -9653,7 +9653,7 @@ msgid "Leak protection, failover status and closed session log"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:2411
-#: src/views/balancers.ts:694
+#: src/views/balancers.ts:721
 msgid "Least Load (Active Connections × RTT)"
 msgstr ""
 
@@ -9669,7 +9669,7 @@ msgstr ""
 msgid "Leave blank to keep current"
 msgstr ""
 
-#: src/views/outbounds.ts:8979
+#: src/views/outbounds.ts:8980
 #: src/views/section.ts:5016
 msgid "Leave empty to omit this header"
 msgstr ""
@@ -9965,7 +9965,7 @@ msgstr ""
 msgid "Local DNS caching disabled (0 entries)"
 msgstr ""
 
-#: src/views/balancers.ts:718
+#: src/views/balancers.ts:745
 msgid "Local Process (process)"
 msgstr ""
 
@@ -10030,11 +10030,11 @@ msgstr ""
 msgid "Low"
 msgstr ""
 
-#: src/views/outbounds.ts:9172
+#: src/views/outbounds.ts:9173
 msgid "Lower bound must be <= upper bound"
 msgstr ""
 
-#: src/views/outbounds.ts:9145
+#: src/views/outbounds.ts:9146
 msgid "Lower bound must be >= 1 and <= upper bound"
 msgstr ""
 
@@ -10296,7 +10296,7 @@ msgstr ""
 msgid "Maximum number of cached domain entries in dnsmasq (default: 10000 ≈ 1.2 MB RAM). Memory is allocated dynamically per request (~120 B per domain), not pre-allocated upfront. Recommended: 10000 for routers with ≥128 MB RAM, 2500–5000 for 64 MB devices."
 msgstr ""
 
-#: src/views/balancers.ts:729
+#: src/views/balancers.ts:756
 msgid "Maximum number of fastest healthy nodes included in the active balancing pool (0 or empty = all healthy nodes within tolerance)."
 msgstr ""
 
@@ -10353,7 +10353,7 @@ msgstr ""
 msgid "Method"
 msgstr ""
 
-#: src/views/outbounds.ts:8497
+#: src/views/outbounds.ts:8498
 #: src/views/section.ts:14135
 msgid "Method used to ensure injected fake ClientHello is inspected by DPI but dropped by the destination server."
 msgstr ""
@@ -10411,7 +10411,7 @@ msgstr ""
 msgid "Minimum latency difference in milliseconds that triggers switching to a faster server."
 msgstr ""
 
-#: src/views/balancers.ts:942
+#: src/views/balancers.ts:969
 msgid "Minimum latency difference in ms required to switch servers."
 msgstr ""
 
@@ -10576,7 +10576,7 @@ msgstr ""
 msgid "Multi-Connection Selection Mode"
 msgstr ""
 
-#: src/views/outbounds.ts:8453
+#: src/views/outbounds.ts:8454
 #: src/views/section.ts:14095
 msgid "Multi-Disorder (TLSRec + Fake + 3-way Out-of-order Split)"
 msgstr ""
@@ -10585,7 +10585,7 @@ msgstr ""
 msgid "Multi-Disorder (multi-cut reverse TCP segments)"
 msgstr ""
 
-#: src/views/outbounds.ts:8455
+#: src/views/outbounds.ts:8456
 #: src/views/section.ts:14097
 msgid "Multi-Split (3-way TLS Record + SNI + MidSLD)"
 msgstr ""
@@ -10594,7 +10594,7 @@ msgstr ""
 msgid "Multi-Split (multiple small TCP segments)"
 msgstr ""
 
-#: src/views/balancers.ts:860
+#: src/views/balancers.ts:887
 msgid "Multi-URL Evaluation Strategy"
 msgstr ""
 
@@ -10673,7 +10673,7 @@ msgstr ""
 msgid "Native Desync (tachyon-core) Matrix Patterns"
 msgstr ""
 
-#: src/views/balancers.ts:685
+#: src/views/balancers.ts:712
 msgid "Native Rust kernel balancing mode for URLTest pools: Stability filters out jittery/lossy nodes, Sticky pins flows via Rendezvous HRW hashing, Least Load spreads concurrent streams, Weighted distributes proportionally to 1/RTT², Passive quarantines nodes dropping streams early (< 64 KiB), and Hedged races a backup node when handshake stalls."
 msgstr ""
 
@@ -11151,7 +11151,7 @@ msgstr ""
 
 #: src/tachyon/connectionWizard.ts:3541
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:266
-#: src/views/balancers.ts:82
+#: src/views/balancers.ts:108
 #: src/views/conditions.ts:474
 #: src/views/conditions.ts:484
 #: src/views/outbounds.ts:6495
@@ -11377,7 +11377,7 @@ msgstr ""
 msgid "OS"
 msgstr ""
 
-#: src/views/outbounds.ts:8968
+#: src/views/outbounds.ts:8969
 msgid "OS Version (x-ver-os)"
 msgstr ""
 
@@ -11499,7 +11499,7 @@ msgstr ""
 msgid "Only from the specified countries."
 msgstr ""
 
-#: src/views/outbounds.ts:9182
+#: src/views/outbounds.ts:9183
 msgid "Only import subscription servers whose name matches at least one keyword."
 msgstr ""
 
@@ -11670,11 +11670,11 @@ msgstr ""
 msgid "Optional UDP port to expose this endpoint as a Tailscale peer relay server. Not yet supported by tachyon-core (leave empty)."
 msgstr ""
 
-#: src/views/balancers.ts:845
+#: src/views/balancers.ts:872
 msgid "Optional additional URLs to probe simultaneously with Health Check URL. If no server passes 100% of URLs, Fallback mode selects the server with the highest number of reachable URLs (> 0)."
 msgstr ""
 
-#: src/views/balancers.ts:822
+#: src/views/balancers.ts:849
 msgid "Optional additional URLs to probe simultaneously with Testing URL. A server is considered fully healthy only when all configured URLs succeed (unless fallback activates)."
 msgstr ""
 
@@ -11690,7 +11690,7 @@ msgstr ""
 msgid "Optional expression using condition IDs and AND / OR / NOT / parentheses, e.g. (baned_domains AND my_devices) AND NOT whitelist."
 msgstr ""
 
-#: src/views/balancers.ts:914
+#: src/views/balancers.ts:941
 msgid "Optional fast background health check interval for the currently active server ONLY (e.g. 10s or 15s). Triggers an immediate failover check if the active server stops responding, without pinging the entire pool every few seconds."
 msgstr ""
 
@@ -11739,7 +11739,7 @@ msgstr ""
 msgid "Optional — leave empty for default"
 msgstr ""
 
-#: src/views/outbounds.ts:9239
+#: src/views/outbounds.ts:9240
 msgid "Optional: bind this connection to a specific network interface (e.g. eth1, wan2, wg0). Leave empty for automatic routing."
 msgstr ""
 
@@ -11813,17 +11813,17 @@ msgstr ""
 msgid "Other peers"
 msgstr ""
 
-#: src/views/outbounds.ts:8506
+#: src/views/outbounds.ts:8507
 #: src/views/section.ts:14145
 msgid "Out-of-window TCP ACK + TS-Up (badack)"
 msgstr ""
 
-#: src/views/outbounds.ts:8510
+#: src/views/outbounds.ts:8511
 #: src/views/section.ts:14149
 msgid "Out-of-window TCP Sequence (badseq)"
 msgstr ""
 
-#: src/views/outbounds.ts:9238
+#: src/views/outbounds.ts:9239
 msgid "Outbound Interface (bind_interface)"
 msgstr ""
 
@@ -11848,11 +11848,12 @@ msgstr ""
 msgid "Override the default OpenWrt device headers for this subscription"
 msgstr ""
 
-#: src/views/outbounds.ts:9087
+#: src/views/outbounds.ts:9088
 msgid "Override the provider's uTLS fingerprint (fp) on imported TLS/REALITY nodes (for example, switching to Chrome if another fingerprint fails verification with REALITY + ML-KEM)."
 msgstr ""
 
 #: src/tachyon/helpers/i18n.ts:37
+#: src/views/balancers.ts:36
 #: src/views/outbounds.ts:37
 #: src/views/section.ts:36
 #: src/views/settings.ts:38
@@ -11985,7 +11986,7 @@ msgstr ""
 
 #: src/tachyon/studioDeck.ts:1468
 #: src/tachyon/tabs/dashboard/initController.ts:2415
-#: src/views/balancers.ts:696
+#: src/views/balancers.ts:723
 msgid "Passive Circuit Breaker (Early-Abort Quarantine)"
 msgstr ""
 
@@ -12166,7 +12167,7 @@ msgstr ""
 msgid "Pending..."
 msgstr ""
 
-#: src/views/outbounds.ts:9284
+#: src/views/outbounds.ts:9285
 msgid "Per-Server Outbound Interface Overrides"
 msgstr ""
 
@@ -12174,7 +12175,7 @@ msgstr ""
 msgid "Period"
 msgstr ""
 
-#: src/views/balancers.ts:998
+#: src/views/balancers.ts:1025
 #: src/views/section.ts:5967
 msgid "Periodically check the current level and switch to a faster server even when the current one works."
 msgstr ""
@@ -12208,11 +12209,11 @@ msgstr ""
 msgid "Phone"
 msgstr ""
 
-#: src/views/balancers.ts:997
+#: src/views/balancers.ts:1024
 msgid "Pick Fastest Server Within Active Tier"
 msgstr ""
 
-#: src/views/balancers.ts:985
+#: src/views/balancers.ts:1012
 msgid "Pick the fastest server of the tier instead of the first working one. On by default - the first node in the filter order is not necessarily the quickest."
 msgstr ""
 
@@ -12343,7 +12344,7 @@ msgstr ""
 msgid "Policy Routing"
 msgstr ""
 
-#: src/views/balancers.ts:799
+#: src/views/balancers.ts:826
 msgid "Policy Summary"
 msgstr ""
 
@@ -12466,10 +12467,6 @@ msgstr ""
 msgid "Pre-configured packet desynchronization profile for tachyon-core native desync"
 msgstr ""
 
-#: src/views/outbounds.ts:8434
-msgid "Pre-configured packet desynchronization profile for tachyon-core native desync."
-msgstr ""
-
 #: src/views/settings.ts:6447
 msgid "Pre-download all preset lists"
 msgstr ""
@@ -12560,7 +12557,7 @@ msgstr ""
 msgid "Prepend N decoy bytes via TCP sequence overlap (0 = disabled)"
 msgstr ""
 
-#: src/views/outbounds.ts:8683
+#: src/views/outbounds.ts:8684
 msgid "Prepend N decoy bytes via TCP sequence overlap (0 = disabled)."
 msgstr ""
 
@@ -12664,7 +12661,7 @@ msgid "Priority"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:2427
-#: src/views/balancers.ts:664
+#: src/views/balancers.ts:691
 msgid "Priority (Ordered Failover Tiers)"
 msgstr ""
 
@@ -12672,7 +12669,7 @@ msgstr ""
 msgid "Priority Cascade (Tiered Failover)"
 msgstr ""
 
-#: src/views/balancers.ts:530
+#: src/views/balancers.ts:556
 msgid "Priority Failover"
 msgstr ""
 
@@ -13104,7 +13101,7 @@ msgid "Quota (Traffic Cap Balancer)"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:2421
-#: src/views/balancers.ts:699
+#: src/views/balancers.ts:726
 msgid "Quota (Traffic Quota Balancer)"
 msgstr ""
 
@@ -13150,7 +13147,7 @@ msgstr ""
 msgid "RULE SIMULATION & SEARCH"
 msgstr ""
 
-#: src/views/outbounds.ts:9100
+#: src/views/outbounds.ts:9101
 msgid "Random"
 msgstr ""
 
@@ -13162,11 +13159,11 @@ msgstr ""
 msgid "RandomTrailers (AWG 3.1)"
 msgstr ""
 
-#: src/views/balancers.ts:897
+#: src/views/balancers.ts:924
 msgid "Randomize the URLTest interval across groups and reboots (e.g. 15%, 25%, or 30s) to avoid synchronized periodic probe bursts."
 msgstr ""
 
-#: src/views/outbounds.ts:9101
+#: src/views/outbounds.ts:9102
 msgid "Randomized"
 msgstr ""
 
@@ -13339,7 +13336,7 @@ msgstr ""
 msgid "Recovery"
 msgstr ""
 
-#: src/views/balancers.ts:974
+#: src/views/balancers.ts:1001
 msgid "Recovery Check Interval"
 msgstr ""
 
@@ -13398,7 +13395,7 @@ msgstr ""
 msgid "Registering Cloudflare WARP keys..."
 msgstr ""
 
-#: src/views/balancers.ts:715
+#: src/views/balancers.ts:742
 msgid "Registrable Domain eTLD+1 (domain)"
 msgstr ""
 
@@ -13805,7 +13802,7 @@ msgstr ""
 msgid "Resume updates"
 msgstr ""
 
-#: src/views/outbounds.ts:8821
+#: src/views/outbounds.ts:8822
 #: src/views/section.ts:14511
 msgid "Retain the outbound socket if replies are delayed. Requires tachyon-core 0.5.9 or newer."
 msgstr ""
@@ -13877,7 +13874,7 @@ msgstr ""
 
 #: src/tachyon/studioDeck.ts:1561
 #: src/tachyon/tabs/dashboard/initController.ts:2423
-#: src/views/balancers.ts:700
+#: src/views/balancers.ts:727
 msgid "Round-Robin Pool"
 msgstr ""
 
@@ -13978,7 +13975,7 @@ msgstr ""
 msgid "Route specific domains or sites through an individual server of this section (bypassing the general balancer/selector). Format: ServerName=domain1.com, domain2.com"
 msgstr ""
 
-#: src/views/outbounds.ts:9205
+#: src/views/outbounds.ts:9206
 msgid "Route this connection's upstream traffic through another routing Section."
 msgstr ""
 
@@ -14440,6 +14437,7 @@ msgstr ""
 #: src/tachyon/configHistoryModal.ts:686
 #: src/tachyon/helpers/i18n.ts:38
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1933
+#: src/views/balancers.ts:37
 #: src/views/dns_speed_test.ts:385
 #: src/views/outbounds.ts:38
 #: src/views/section.ts:37
@@ -14633,7 +14631,7 @@ msgstr ""
 msgid "Section Matching"
 msgstr ""
 
-#: src/views/balancers.ts:530
+#: src/views/balancers.ts:556
 msgid "Section Pool"
 msgstr ""
 
@@ -14720,7 +14718,7 @@ msgstr ""
 msgid "Security"
 msgstr ""
 
-#: src/views/outbounds.ts:9128
+#: src/views/outbounds.ts:9129
 msgid "Segment length or range in bytes for TCP fragmentation (e.g. 20-60)."
 msgstr ""
 
@@ -14749,7 +14747,7 @@ msgstr ""
 msgid "Select Sections"
 msgstr ""
 
-#: src/views/outbounds.ts:8888
+#: src/views/outbounds.ts:8889
 #: src/views/section.ts:4916
 msgid "Select a common client profile or enter a custom User-Agent"
 msgstr ""
@@ -14899,7 +14897,7 @@ msgid "Select the WAN interfaces to be monitored"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:4008
-#: src/views/balancers.ts:984
+#: src/views/balancers.ts:1011
 #: src/views/section.ts:5955
 msgid "Select the fastest node"
 msgstr ""
@@ -14920,7 +14918,7 @@ msgstr ""
 msgid "Select the protocol for your router inbound server. Encryption keys, UUIDs, and certificates will be generated automatically."
 msgstr ""
 
-#: src/views/outbounds.ts:9217
+#: src/views/outbounds.ts:9218
 msgid "Select the routing Section through which this connection will establish its upstream tunnel."
 msgstr ""
 
@@ -14940,7 +14938,7 @@ msgstr ""
 msgid "Select which components are permitted to update automatically"
 msgstr ""
 
-#: src/views/balancers.ts:771
+#: src/views/balancers.ts:798
 msgid "Select which routing Sections use this Balancer (automatically updates the section's Attached Balancers)."
 msgstr ""
 
@@ -14979,7 +14977,7 @@ msgstr ""
 msgid "Selection & Filter Parameters"
 msgstr ""
 
-#: src/views/balancers.ts:684
+#: src/views/balancers.ts:711
 msgid "Selection Algorithm"
 msgstr ""
 
@@ -15010,7 +15008,7 @@ msgstr ""
 msgid "Send Telegram notification when a guest device hits its daily time or traffic quota."
 msgstr ""
 
-#: src/views/outbounds.ts:8803
+#: src/views/outbounds.ts:8804
 #: src/views/section.ts:14497
 msgid "Send UDP fakes before the first N packets or within an inclusive range. Requires tachyon-core 0.5.9 or newer."
 msgstr ""
@@ -15051,7 +15049,7 @@ msgstr ""
 msgid "Send a daily summary of system health and proxy status to Telegram."
 msgstr ""
 
-#: src/views/outbounds.ts:8958
+#: src/views/outbounds.ts:8959
 msgid "Send custom x-device-os, x-ver-os, x-device-model, and x-device-locale headers."
 msgstr ""
 
@@ -15465,7 +15463,7 @@ msgstr ""
 msgid "Show QR code & client share links"
 msgstr ""
 
-#: src/views/outbounds.ts:8990
+#: src/views/outbounds.ts:8991
 msgid "Show Subscription Quota on Dashboard"
 msgstr ""
 
@@ -15554,7 +15552,7 @@ msgstr ""
 msgid "Show servers whose names match the expression."
 msgstr ""
 
-#: src/views/outbounds.ts:8991
+#: src/views/outbounds.ts:8992
 #: src/views/section.ts:5027
 msgid "Show subscription metadata for this source on the dashboard"
 msgstr ""
@@ -15615,11 +15613,11 @@ msgstr ""
 msgid "Skip TLS Certificate Verification (Insecure)"
 msgstr ""
 
-#: src/views/outbounds.ts:9072
+#: src/views/outbounds.ts:9073
 msgid "Skip TLS Verification for Proxy Nodes (insecure)"
 msgstr ""
 
-#: src/views/outbounds.ts:9059
+#: src/views/outbounds.ts:9060
 #: src/views/section.ts:5327
 msgid "Skip TLS Verification when Downloading Subscription"
 msgstr ""
@@ -15644,7 +15642,7 @@ msgstr ""
 msgid "Skip scheduled updates while the core has more active connections than this. 0 disables the limit."
 msgstr ""
 
-#: src/views/outbounds.ts:9194
+#: src/views/outbounds.ts:9195
 msgid "Skip subscription servers whose name matches any of these keywords."
 msgstr ""
 
@@ -15710,7 +15708,7 @@ msgstr ""
 msgid "Social media"
 msgstr ""
 
-#: src/views/balancers.ts:747
+#: src/views/balancers.ts:774
 msgid "Soft traffic cap per node in MiB before shifting new streams to remaining under-quota nodes."
 msgstr ""
 
@@ -15832,7 +15830,7 @@ msgstr ""
 msgid "Speedtest status failed"
 msgstr ""
 
-#: src/views/outbounds.ts:8656
+#: src/views/outbounds.ts:8657
 #: src/views/section.ts:14311
 msgid "Split Delay (ms)"
 msgstr ""
@@ -15842,7 +15840,7 @@ msgid "Split Delays ms (--split-delay)"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:2723
-#: src/views/outbounds.ts:8545
+#: src/views/outbounds.ts:8546
 #: src/views/section.ts:14184
 msgid "Split Position"
 msgstr ""
@@ -15851,7 +15849,7 @@ msgstr ""
 msgid "Split Positions (--split-pos)"
 msgstr ""
 
-#: src/views/outbounds.ts:9110
+#: src/views/outbounds.ts:9111
 msgid "Split TLS records or TCP segments during handshake on imported TLS/TCP nodes."
 msgstr ""
 
@@ -15868,7 +15866,7 @@ msgid "Stability (EWMA + Jitter + Loss Filter)"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:2407
-#: src/views/balancers.ts:692
+#: src/views/balancers.ts:719
 msgid "Stability (EWMA + RFC 3550 Jitter + Loss Penalty)"
 msgstr ""
 
@@ -16017,6 +16015,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:216
 #: src/tachyon/tabs/diagnostic/partials/renderMtuScanModal.ts:116
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:490
+#: src/views/balancers.ts:35
 #: src/views/outbounds.ts:36
 #: src/views/parental.ts:1084
 #: src/views/parental.ts:504
@@ -16046,11 +16045,11 @@ msgid "Sticky Flow (Rendezvous HRW Affinity)"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:2409
-#: src/views/balancers.ts:693
+#: src/views/balancers.ts:720
 msgid "Sticky Flow (Rendezvous HRW by Client / Domain)"
 msgstr ""
 
-#: src/views/balancers.ts:708
+#: src/views/balancers.ts:735
 msgid "Sticky Hash Components"
 msgstr ""
 
@@ -16077,7 +16076,7 @@ msgstr ""
 msgid "Stop bot"
 msgstr ""
 
-#: src/views/outbounds.ts:9032
+#: src/views/outbounds.ts:9033
 #: src/views/section.ts:4982
 #: src/views/section.ts:5303
 msgid "Stop checking imported URLTest groups when not used (e.g. 30m, 12h, 1d). Leave empty to use provider or default value."
@@ -16535,7 +16534,7 @@ msgstr ""
 msgid "TCP (multi_disorder) for discord with Anycast IP overrides for media domains and higher-priority UDP (gt3) for voice and streams"
 msgstr ""
 
-#: src/views/outbounds.ts:8507
+#: src/views/outbounds.ts:8508
 #: src/views/section.ts:14146
 msgid "TCP Data Without ACK Flag + MD5 (datanoack)"
 msgstr ""
@@ -16545,7 +16544,7 @@ msgstr ""
 msgid "TCP Desync (First-Flight ClientHello Split)"
 msgstr ""
 
-#: src/views/outbounds.ts:8694
+#: src/views/outbounds.ts:8695
 #: src/views/section.ts:14387
 msgid "TCP Fast Open SYN Data (syndata)"
 msgstr ""
@@ -16554,11 +16553,11 @@ msgstr ""
 msgid "TCP First-Flight Desync (ClientHello Split)"
 msgstr ""
 
-#: src/views/outbounds.ts:9154
+#: src/views/outbounds.ts:9155
 msgid "TCP Fragment Delay"
 msgstr ""
 
-#: src/views/outbounds.ts:9127
+#: src/views/outbounds.ts:9128
 msgid "TCP Fragment Length (bytes)"
 msgstr ""
 
@@ -16566,12 +16565,12 @@ msgstr ""
 msgid "TCP Fragmentation (Split)"
 msgstr ""
 
-#: src/views/outbounds.ts:8505
+#: src/views/outbounds.ts:8506
 #: src/views/section.ts:14144
 msgid "TCP MD5 + BadAck + TS-Up (Valid Checksum Combo)"
 msgstr ""
 
-#: src/views/outbounds.ts:8504
+#: src/views/outbounds.ts:8505
 #: src/views/section.ts:14143
 msgid "TCP MD5 Signature (Option 19 via TCP_REPAIR)"
 msgstr ""
@@ -16584,16 +16583,16 @@ msgstr ""
 msgid "TCP Reset on Transit Node"
 msgstr ""
 
-#: src/views/outbounds.ts:9119
+#: src/views/outbounds.ts:9120
 msgid "TCP Segment Fragmentation (tcp_fragment)"
 msgstr ""
 
-#: src/views/outbounds.ts:8682
+#: src/views/outbounds.ts:8683
 #: src/views/section.ts:14340
 msgid "TCP Sequence Overlap Bytes (seqovl)"
 msgstr ""
 
-#: src/views/outbounds.ts:8458
+#: src/views/outbounds.ts:8459
 #: src/views/section.ts:14100
 msgid "TCP Split Only (midsld)"
 msgstr ""
@@ -16602,17 +16601,17 @@ msgstr ""
 msgid "TCP Split at SNI (pure segmentation without fake)"
 msgstr ""
 
-#: src/views/outbounds.ts:8509
+#: src/views/outbounds.ts:8510
 #: src/views/section.ts:14148
 msgid "TCP Timestamp PAWS (Backdated TSval)"
 msgstr ""
 
-#: src/views/outbounds.ts:8460
+#: src/views/outbounds.ts:8461
 #: src/views/section.ts:14102
 msgid "TCP Urgent OOB Desync (midsld)"
 msgstr ""
 
-#: src/views/outbounds.ts:8705
+#: src/views/outbounds.ts:8706
 #: src/views/section.ts:14398
 msgid "TCP Window Clamp Bytes (wsize)"
 msgstr ""
@@ -16687,7 +16686,7 @@ msgstr ""
 msgid "TLS Crypt Key"
 msgstr ""
 
-#: src/views/outbounds.ts:9086
+#: src/views/outbounds.ts:9087
 msgid "TLS Fingerprint Override (uTLS)"
 msgstr ""
 
@@ -16695,7 +16694,7 @@ msgstr ""
 msgid "TLS Handshake Camouflage Domain (SNI)"
 msgstr ""
 
-#: src/views/outbounds.ts:9118
+#: src/views/outbounds.ts:9119
 msgid "TLS Handshake Fragmentation (tls.fragment)"
 msgstr ""
 
@@ -16707,11 +16706,11 @@ msgstr ""
 msgid "TLS Obfuscation (Default)"
 msgstr ""
 
-#: src/views/outbounds.ts:9117
+#: src/views/outbounds.ts:9118
 msgid "TLS Record Fragmentation (tls.record_fragment)"
 msgstr ""
 
-#: src/views/outbounds.ts:8456
+#: src/views/outbounds.ts:8457
 #: src/views/section.ts:14098
 msgid "TLS Record Fragmentation (tlsrec, midsld)"
 msgstr ""
@@ -16720,7 +16719,7 @@ msgstr ""
 msgid "TLS Record Split"
 msgstr ""
 
-#: src/views/outbounds.ts:8667
+#: src/views/outbounds.ts:8668
 #: src/views/section.ts:14325
 msgid "TLS Record Split Before TCP Desync (tlsrec_first)"
 msgstr ""
@@ -17210,7 +17209,7 @@ msgid "Testing"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:3310
-#: src/views/balancers.ts:811
+#: src/views/balancers.ts:838
 #: src/views/section.ts:11222
 msgid "Testing URL"
 msgstr ""
@@ -17394,7 +17393,7 @@ msgid "Throughput & Traffic Split"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:2419
-#: src/views/balancers.ts:698
+#: src/views/balancers.ts:725
 msgid "Throughput (Active Bandwidth Decay)"
 msgstr ""
 
@@ -17423,7 +17422,7 @@ msgstr ""
 msgid "Tier"
 msgstr ""
 
-#: src/views/balancers.ts:530
+#: src/views/balancers.ts:556
 #: src/views/section.ts:16129
 msgid "Tiers"
 msgstr ""
@@ -17502,7 +17501,7 @@ msgstr ""
 #: src/tachyon/studioDeck.ts:6183
 #: src/tachyon/tabs/dashboard/initController.ts:3332
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4487
-#: src/views/balancers.ts:549
+#: src/views/balancers.ts:575
 #: src/views/section.ts:5412
 msgid "Tolerance"
 msgstr ""
@@ -17639,7 +17638,7 @@ msgstr ""
 msgid "Traffic Morphing Profile"
 msgstr ""
 
-#: src/views/balancers.ts:746
+#: src/views/balancers.ts:773
 msgid "Traffic Quota per Node (MiB)"
 msgstr ""
 
@@ -17791,7 +17790,7 @@ msgstr ""
 msgid "Try clearing the filter or click the create button above to add a new entry."
 msgstr ""
 
-#: src/views/outbounds.ts:8875
+#: src/views/outbounds.ts:8876
 #: src/views/section.ts:4905
 msgid "Try compatible User-Agent profiles automatically when downloading this subscription"
 msgstr ""
@@ -17858,32 +17857,32 @@ msgstr ""
 msgid "UDP / QUIC protocols"
 msgstr ""
 
-#: src/views/outbounds.ts:8746
+#: src/views/outbounds.ts:8747
 #: src/views/section.ts:14441
 msgid "UDP Fake (QUIC / Voice)"
 msgstr ""
 
-#: src/views/outbounds.ts:8802
+#: src/views/outbounds.ts:8803
 #: src/views/section.ts:14496
 msgid "UDP Fake Packet Range"
 msgstr ""
 
-#: src/views/outbounds.ts:8786
+#: src/views/outbounds.ts:8787
 #: src/views/section.ts:14484
 msgid "UDP Fake Payload (HEX)"
 msgstr ""
 
-#: src/views/outbounds.ts:8730
+#: src/views/outbounds.ts:8731
 #: src/views/section.ts:14424
 msgid "UDP Fake Payload Size (udplen)"
 msgstr ""
 
-#: src/views/outbounds.ts:8758
+#: src/views/outbounds.ts:8759
 #: src/views/section.ts:14454
 msgid "UDP Fake Repeats"
 msgstr ""
 
-#: src/views/outbounds.ts:8836
+#: src/views/outbounds.ts:8837
 #: src/views/section.ts:14526
 msgid "UDP Fake TTL"
 msgstr ""
@@ -17952,7 +17951,7 @@ msgstr ""
 msgid "URLTest (Fastest Ping Auto-Select)"
 msgstr ""
 
-#: src/views/balancers.ts:663
+#: src/views/balancers.ts:690
 msgid "URLTest (Lowest Latency)"
 msgstr ""
 
@@ -17981,10 +17980,6 @@ msgstr ""
 
 #: src/views/section.ts:16977
 msgid "URLTest links (text)"
-msgstr ""
-
-#: src/views/balancers.ts:657
-msgid "URLTest picks the lowest-latency server from the pool. Priority switches across ordered Outbound Group tiers."
 msgstr ""
 
 #: src/views/section.ts:6776
@@ -18491,7 +18486,7 @@ msgstr ""
 msgid "Use duration format like 10s, 1m or 2m30s"
 msgstr ""
 
-#: src/views/balancers.ts:1011
+#: src/views/balancers.ts:1038
 #: src/views/outbounds.ts:4416
 #: src/views/section.ts:4860
 #: src/views/section.ts:5401
@@ -18546,8 +18541,8 @@ msgstr ""
 
 #: src/tachyon/studioDeck.ts:6053
 #: src/tachyon/studioDeck.ts:6365
-#: src/views/balancers.ts:755
-#: src/views/balancers.ts:770
+#: src/views/balancers.ts:782
+#: src/views/balancers.ts:797
 #: src/views/conditions.ts:1826
 #: src/views/conditions.ts:1844
 #: src/views/outbounds.ts:2135
@@ -19047,7 +19042,7 @@ msgstr ""
 
 #: src/tachyon/studioDeck.ts:1446
 #: src/tachyon/tabs/dashboard/initController.ts:2413
-#: src/views/balancers.ts:695
+#: src/views/balancers.ts:722
 msgid "Weighted (Smooth WRR by 1/RTT²)"
 msgstr ""
 
@@ -19185,7 +19180,7 @@ msgstr ""
 msgid "Working only"
 msgstr ""
 
-#: src/views/balancers.ts:869
+#: src/views/balancers.ts:896
 msgid "Worst-case (Max latency across URLs — penalizes slow routes)"
 msgstr ""
 
@@ -19328,7 +19323,7 @@ msgstr ""
 msgid "disabled"
 msgstr ""
 
-#: src/views/outbounds.ts:8485
+#: src/views/outbounds.ts:8486
 #: src/views/section.ts:14123
 msgid "disorder (Out-of-order TCP Split)"
 msgstr ""
@@ -19365,7 +19360,7 @@ msgstr ""
 msgid "e.g. Fast Europe URLTest, Backup Failover"
 msgstr ""
 
-#: src/views/balancers.ts:648
+#: src/views/balancers.ts:674
 msgid "e.g. Fastest"
 msgstr ""
 
@@ -19481,7 +19476,7 @@ msgstr ""
 msgid "en"
 msgstr ""
 
-#: src/views/outbounds.ts:8558
+#: src/views/outbounds.ts:8559
 #: src/views/section.ts:14198
 msgid "endhost-1 (1 byte before end of hostname)"
 msgstr ""
@@ -19494,7 +19489,7 @@ msgstr ""
 msgid "entries"
 msgstr ""
 
-#: src/views/outbounds.ts:8559
+#: src/views/outbounds.ts:8560
 #: src/views/section.ts:14199
 msgid "extlen (TLS extensions length field)"
 msgstr ""
@@ -19508,17 +19503,17 @@ msgstr ""
 msgid "fails"
 msgstr ""
 
-#: src/views/outbounds.ts:8487
+#: src/views/outbounds.ts:8488
 #: src/views/section.ts:14125
 msgid "fake (Fake Packet Only)"
 msgstr ""
 
-#: src/views/outbounds.ts:8478
+#: src/views/outbounds.ts:8479
 #: src/views/section.ts:14116
 msgid "fake_disorder (Fake + Out-of-order Split)"
 msgstr ""
 
-#: src/views/outbounds.ts:8477
+#: src/views/outbounds.ts:8478
 #: src/views/section.ts:14115
 msgid "fake_split (Fake + Split)"
 msgstr ""
@@ -19540,7 +19535,7 @@ msgstr ""
 msgid "h"
 msgstr ""
 
-#: src/views/outbounds.ts:8555
+#: src/views/outbounds.ts:8556
 #: src/views/section.ts:14195
 msgid "host+1 (1 byte into hostname)"
 msgstr ""
@@ -19583,22 +19578,22 @@ msgstr ""
 msgid "masked Alt+P"
 msgstr ""
 
-#: src/views/outbounds.ts:8552
+#: src/views/outbounds.ts:8553
 #: src/views/section.ts:14192
 msgid "midsld (Middle of SLD domain)"
 msgstr ""
 
-#: src/views/outbounds.ts:8557
+#: src/views/outbounds.ts:8558
 #: src/views/section.ts:14197
 msgid "midsld+2 (2 bytes after MidSLD)"
 msgstr ""
 
-#: src/views/outbounds.ts:8546
+#: src/views/outbounds.ts:8547
 #: src/views/section.ts:14185
 msgid "midsld, sni, sniext+1, host+1, endhost-1, extlen, byte offset (1..1400), or comma-separated list (e.g. 1,sniext+1,midsld)"
 msgstr ""
 
-#: src/views/outbounds.ts:8556
+#: src/views/outbounds.ts:8557
 #: src/views/section.ts:14196
 msgid "midsld-2 (2 bytes before MidSLD)"
 msgstr ""
@@ -19627,12 +19622,12 @@ msgstr ""
 msgid "ms"
 msgstr ""
 
-#: src/views/outbounds.ts:8481
+#: src/views/outbounds.ts:8482
 #: src/views/section.ts:14119
 msgid "multi_disorder (TLSRec + Fake + 3-way Out-of-order Split)"
 msgstr ""
 
-#: src/views/outbounds.ts:8483
+#: src/views/outbounds.ts:8484
 #: src/views/section.ts:14121
 msgid "multi_split (3-way TLS Record + SNI + MidSLD)"
 msgstr ""
@@ -19662,7 +19657,7 @@ msgstr ""
 msgid "no prefix"
 msgstr ""
 
-#: src/views/outbounds.ts:8489
+#: src/views/outbounds.ts:8490
 msgid "none (UDP Desync Only, TCP Unchanged)"
 msgstr ""
 
@@ -19691,7 +19686,7 @@ msgstr ""
 msgid "online"
 msgstr ""
 
-#: src/views/outbounds.ts:8488
+#: src/views/outbounds.ts:8489
 #: src/views/section.ts:14126
 msgid "oob (TCP Urgent OOB)"
 msgstr ""
@@ -19700,7 +19695,7 @@ msgstr ""
 msgid "outbounds must be a non-empty array of strings"
 msgstr ""
 
-#: src/views/outbounds.ts:8613
+#: src/views/outbounds.ts:8614
 #: src/views/section.ts:14261
 msgid "padencap (max.ru + TLS Padding 1:1 exact length)"
 msgstr ""
@@ -19740,7 +19735,7 @@ msgstr ""
 msgid "req."
 msgstr ""
 
-#: src/views/outbounds.ts:8614
+#: src/views/outbounds.ts:8615
 #: src/views/section.ts:14262
 msgid "rndsni (Random same-length ASCII SNI)"
 msgstr ""
@@ -19787,28 +19782,28 @@ msgstr ""
 msgid "sites"
 msgstr ""
 
-#: src/views/outbounds.ts:8553
+#: src/views/outbounds.ts:8554
 #: src/views/section.ts:14193
 msgid "sni (Start of SNI extension)"
 msgstr ""
 
-#: src/views/outbounds.ts:8562
+#: src/views/outbounds.ts:8563
 #: src/views/section.ts:14202
 msgid "sni,endhost-1 (HostFakeSplit: hostname boundaries)"
 msgstr ""
 
-#: src/views/outbounds.ts:8554
+#: src/views/outbounds.ts:8555
 #: src/views/section.ts:14194
 msgid "sniext+1 (1 byte into SNI extension)"
 msgstr ""
 
-#: src/views/outbounds.ts:8486
+#: src/views/outbounds.ts:8487
 #: src/views/section.ts:14124
 msgid "split (TCP Segment Split)"
 msgstr ""
 
-#: src/views/balancers.ts:565
-#: src/views/balancers.ts:566
+#: src/views/balancers.ts:591
+#: src/views/balancers.ts:592
 msgid "srv"
 msgstr ""
 
@@ -19857,7 +19852,7 @@ msgstr ""
 msgid "timeout"
 msgstr ""
 
-#: src/views/outbounds.ts:8484
+#: src/views/outbounds.ts:8485
 #: src/views/section.ts:14122
 msgid "tlsrec (TLS Record Fragmentation)"
 msgstr ""
@@ -19927,16 +19922,16 @@ msgstr ""
 msgid "±15% (Recommended — spreads auto-update load)"
 msgstr ""
 
-#: src/views/balancers.ts:905
+#: src/views/balancers.ts:932
 msgid "±15% (Recommended — spreads probe intervals)"
 msgstr ""
 
-#: src/views/balancers.ts:906
+#: src/views/balancers.ts:933
 #: src/views/outbounds.ts:4440
 msgid "±25% (Medium randomization)"
 msgstr ""
 
-#: src/views/balancers.ts:907
+#: src/views/balancers.ts:934
 #: src/views/outbounds.ts:4441
 msgid "±40% (High randomization)"
 msgstr ""

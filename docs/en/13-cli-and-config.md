@@ -13,7 +13,8 @@ Lifecycle and service-bridge commands (`start`, `stop`, `reload`, `restart`, `do
 | Command | Arguments | Description |
 |---|---|---|
 | `tachyon help` (`-h`, `--help`) | — | Print CLI usage summary (also shown when invoked bare) |
-| `tachyon version` (`-v`, `--version`) | — | Print the installed `tachyon` version |
+| `tachyon version` (`-v`, `--version`) | `[--json]` | Print installed `tachyon` version, edition (`full`/`light`), and capability flags |
+| `tachyon edition` | `status` \| `switch <full\|light> [--with-core]` | Print daemon/core editions or switch editions without losing saved config |
 | `tachyon daemon` (`serve`, `--daemon`) | — | Start the primary background orchestrator daemon |
 | `tachyon start` / `stop` | — | Start or stop the `tachyon-core` child process |
 | `tachyon reload` / `restart` | — | Recompile runtime config and reload or restart `tachyon-core` |
@@ -59,7 +60,7 @@ Override environment variables: `TACHYON_DATA_DIR`, `TACHYON_ROOT`, `TACHYON_PLA
 
 | Field | Purpose |
 |---|---|
-| `settings` | Global settings (`GlobalSettings`: proxy mode, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, update channels, SQM/TCP, Tailscale, AI Doctor, Web UI, `entware_dns_mode`) |
+| `settings` | Global settings (`GlobalSettings`: proxy mode, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, update channels, `preferred_edition`, `preferred_core_edition`, SQM/TCP, Tailscale, AI Doctor, Web UI, `entware_dns_mode`) |
 | `sections` | Ordered list of routing sections (`RoutingSection`: priority, `action`, `condition_refs`, `outbound_source_refs`, `balancer_refs`, `fail_policy`, `anycast_ip_overrides`, `priority_level`) |
 | `conditions` | Atomic and composite boolean traffic matchers (`TrafficCondition`, including `expression`) |
 | `outbound_sources` | Layer-1 server and subscription pool (`OutboundSource`: subscriptions, share URIs, `amnezia_config`, `awg`, `warp`, `fptn`, `tewfai`, `csqtt`/`wdtt`, `tor`, `tailscale`, `outbound_json`, `desync`, etc.) |

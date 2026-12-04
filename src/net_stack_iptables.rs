@@ -2788,6 +2788,7 @@ mod tests {
     #[test]
     fn test_compile_iptables_tproxy_ruleset_ordering_and_guards() {
         let mut store = RouterStoreData::default();
+        store.settings.selective_tproxy = false;
         store.settings.source_network_interfaces = vec!["br0".to_string()];
         store.settings.fakeip_enabled = true;
         store.settings.route_router_traffic = true;

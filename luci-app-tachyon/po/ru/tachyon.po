@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-04 10:07+0300\n"
-"PO-Revision-Date: 2026-12-04 10:07+0300\n"
+"POT-Creation-Date: 2026-12-04 12:01+0300\n"
+"PO-Revision-Date: 2026-12-04 12:01+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -8576,9 +8576,6 @@ msgstr "Предварительно собранный индекс фрагм�
 msgid "Pre-configured packet desynchronization profile for tachyon-core native desync"
 msgstr "Преднастроенный профиль десинхронизации пакетов для нативного движка tachyon-core"
 
-msgid "Pre-configured packet desynchronization profile for tachyon-core native desync."
-msgstr "Преднастроенный профиль десинхронизации пакетов для нативного движка tachyon-core."
-
 msgid "Pre-download all preset lists"
 msgstr "Предзагрузить все предустановленные списки"
 
@@ -12329,9 +12326,6 @@ msgstr "Таймаут простоя URLTest (например, 30m)"
 msgid "URLTest links (text)"
 msgstr "Ссылки URLTest (текст)"
 
-msgid "URLTest picks the lowest-latency server from the pool. Priority switches across ordered Outbound Group tiers."
-msgstr "URLTest выбирает сервер с минимальным пингом из пула. Priority переключает трафик по упорядоченным каскадам групп серверов."
-
 msgid "URLTest settings"
 msgstr "Настройки URLTest"
 
@@ -13786,6 +13780,12 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Pre-configured packet desynchronization profile for tachyon-core native desync."
+msgstr "Преднастроенный профиль десинхронизации пакетов для нативного движка tachyon-core."
+
+msgid "URLTest picks the lowest-latency server from the pool. Priority switches across ordered Outbound Group tiers."
+msgstr "URLTest выбирает сервер с минимальным пингом из пула. Priority переключает трафик по упорядоченным каскадам групп серверов."
 
 msgid "Import usque config.json"
 msgstr "Импорт config.json (usque)"

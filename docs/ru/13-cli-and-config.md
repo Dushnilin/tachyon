@@ -13,7 +13,8 @@
 | Команда | Аргументы | Описание |
 |---|---|---|
 | `tachyon help` (`-h`, `--help`) | — | Выводит справку по командам (также при запуске без аргументов) |
-| `tachyon version` (`-v`, `--version`) | — | Выводит текущую версию `tachyon` |
+| `tachyon version` (`-v`, `--version`) | `[--json]` | Выводит текущую версию `tachyon`, редакцию (`full`/`light`) и активные возможности |
+| `tachyon edition` | `status` \| `switch <full\|light> [--with-core]` | Показывает текущую редакцию демона/ядра или переключает её без потери настроек |
 | `tachyon daemon` (`serve`, `--daemon`) | — | Запускает основной фоновый демон оркестратора |
 | `tachyon start` / `stop` | — | Запускает или останавливает процесс `tachyon-core` |
 | `tachyon reload` / `restart` | — | Пересобирает конфиг и применяет изменения на работающем ядре |
@@ -59,7 +60,7 @@
 
 | Ключ | Назначение |
 |---|---|
-| `settings` | Глобальные параметры (`GlobalSettings`: режим перехвата, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, каналы обновлений, SQM/TCP, Tailscale, ИИ-диагностика, Web UI, `entware_dns_mode`) |
+| `settings` | Глобальные параметры (`GlobalSettings`: режим перехвата, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, каналы обновлений, `preferred_edition`, `preferred_core_edition`, SQM/TCP, Tailscale, ИИ-диагностика, Web UI, `entware_dns_mode`) |
 | `sections` | Список секций маршрутизации (`RoutingSection`: порядок, `action`, ссылки на `condition_refs`, `outbound_source_refs`, `balancer_refs`, `fail_policy`, `anycast_ip_overrides`, `priority_level`) |
 | `conditions` | Атомарные и составные булевы условия отбора трафика (`TrafficCondition`, включая `expression`) |
 | `outbound_sources` | Глобальный пул подключений первого уровня (`OutboundSource`: подписки, share-ссылки, `amnezia_config`, `awg`, `warp`, `fptn`, `tewfai`, `csqtt`/`wdtt`, `tor`, `tailscale`, `outbound_json`, `desync` и др.) |

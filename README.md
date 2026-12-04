@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <sub><b>Русский</b> · <a href="README.en.md">English</a> · <a href="docs/ru/README.md">Документация</a> · <a href="https://github.com/Dushnilin/tachyon-core">tachyon-core</a> · <a href="https://github.com/Dushnilin/tachyon-lists">tachyon-lists</a> · <a href="https://boosty.to/tachyon">Boosty</a></sub>
+  <sub><b>Русский</b> · <a href="README.en.md">English</a> · <a href="https://dushnilin.github.io/tachyon/">Сайт документации</a> · <a href="docs/ru/README.md">Markdown</a> · <a href="https://github.com/Dushnilin/tachyon-core">tachyon-core</a> · <a href="https://github.com/Dushnilin/tachyon-lists">tachyon-lists</a> · <a href="https://boosty.to/tachyon">Boosty</a></sub>
 </p>
 
 ---
@@ -26,7 +26,7 @@
 
 ## Документация
 
-Полное руководство пользователя и инженера для **Tachyon 2.0** со скриншотами веб-интерфейса доступно на русском и английском языках: **[Открыть оглавление документации (RU)](docs/ru/README.md)** · **[English Documentation](docs/en/README.md)**.
+Полное руководство пользователя и инженера для **Tachyon 2.0 (Full и Light)** со скриншотами веб-интерфейса доступно на сайте документации и в репозитории: **[Сайт документации (RU)](https://dushnilin.github.io/tachyon/)** · **[English Docs](https://dushnilin.github.io/tachyon/en/)** · **[Оглавление в GitHub](docs/ru/README.md)**.
 
 <p align="center">
   <img src="./docs/images/ru/01-dashboard.webp" width="92%" alt="Веб-интерфейс Tachyon 2.0 — главный экран">
@@ -34,7 +34,8 @@
 
 | Раздел | Описание |
 |:---|:---|
-| [01 — Установка и миграция с 1.x](docs/ru/01-installation.md) | Требования OpenWrt (`opkg` / `apk`) и Entware (Keenetic/Merlin/Padavan), флаги `install.sh` и `uninstall.sh`, импорт из 1.x |
+| [00 — Редакции Full и Light](docs/ru/00-editions-full-vs-light.md) | Матрица модулей, требования к RAM/Flash, связка с `tachyon-core` и переключение без потери настроек |
+| [01 — Установка и миграция с 1.x](docs/ru/01-installation.md) | Требования OpenWrt (`opkg` / `apk`) и Entware (Keenetic/Merlin/Padavan), флаги `install.sh` (`--light`) и `uninstall.sh`, импорт из 1.x |
 | [02 — Быстрый старт](docs/ru/02-quickstart.md) | Вход в LuCI и `:1680/`, `Ctrl+K` и `Alt+P`, 18 тем, виджеты дашборда, мастер подключения и проверка маршрута |
 | [03 — Исходящие источники и протоколы](docs/ru/03-outbounds-protocols.md) | Подписки через `tachyon-core`, ссылки, `amnezia_config` (`vpn://`), `AmneziaWG 2.0–3.1`, `WARP`, `FPTN`, `TewFai`, `CSQTT/WDTT`, `Tor`, `Tailscale` |
 | [04 — Секции, условия, списки .trs и балансировщики](docs/ru/04-routing-sections-balancers.md) | Приоритет правил, `fail_policy`, `anycast_ip_overrides`, Selective TProxy, условия с `expression`, наборы `.trs`, 12 режимов балансировки |
@@ -48,6 +49,8 @@
 | [12 — Устранение неполадок и FAQ](docs/ru/12-troubleshooting-faq.md) | Карантин секций, диагностика DNS/утечек, откат `LKG`, диагностика Entware/Keenetic (PPE), экономия RAM/Flash, `support_bundle` |
 | [13 — Справочник CLI и конфигурации](docs/ru/13-cli-and-config.md) | Подкоманды `tachyon`, переменные окружения, раскладка OpenWrt/Entware, схема `tachyon.json` и пути `tmpfs` |
 | [14 — Agent REST API и MCP-сервер](docs/ru/14-api-and-mcp.md) | Авторизация, эндпоинты `/api/agent/v1/*` и `/api/*`, подключение по `stdio` и HTTP к 11 инструментам и 5 ресурсам MCP |
+| [15 — Готовые сценарии](docs/ru/15-examples-scenarios.md) | Пошаговые конфигурации для Light-роутеров, Full-шлюзов, Entware, Outbound Desync и политик по устройствам |
+| [16 — Справочник протоколов и форматов](docs/ru/16-protocols-reference.md) | Полная матрица протоколов `tachyon-core`, транспортов, шифров, наборов `.trs`/`.srs` и форматов подписок |
 
 ---
 

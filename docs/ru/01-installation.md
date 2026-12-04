@@ -10,8 +10,8 @@
 - **Архитектура**: `x86_64`, `i386_pentium4`, `aarch64`, `armv7`, `armv6`, `riscv64`, `mipsel`, `mips`.
 - **Пакеты и модули ядра**: `kmod-nft-tproxy` (режим TProxy по умолчанию), `kmod-tun` (режим TUN), `nftables` (`fw4`), `ca-bundle`, `ip-full`, `kmod-inet-diag` (при установке также автоматически настраиваются `kmod-tcp-bbr` и `/etc/sysctl.d/99-tachyon-bbr.conf` с `fq`/`fq_codel` и `bbr`).
 - **Память**:
-  - RAM: от 256 МБ для базовых сценариев и от 512 МБ при подключении крупных наборов правил и нескольких подписок.
-  - Flash: не менее 25–40 МБ свободного пространства во внутреннем разделе overlay (или вынесенный каталог кэша на внешний накопитель).
+  - **Tachyon Full**: RAM от 256 МБ для базовых сценариев и от 512 МБ при крупных наборах правил и нескольких подписках; Flash от 25–40 МБ свободного места на `/overlay`.
+  - **Tachyon Light**: RAM от 64–128 МБ; Flash от 15–25 МБ свободного места (без серверных слушателей, Telegram-бота, AI Doctor и Фаззера). Подробнее см. [Редакции Full и Light](00-editions-full-vs-light.md).
 - **Сетевые утилиты для установщика**: `curl` или `wget`.
 
 ### Entware (Keenetic, Asuswrt-Merlin, Padavan, Generic Entware)
@@ -35,9 +35,12 @@
 sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y
 ```
 
-Чтобы протестировать предварительные релизные сборки (`beta` / `rc`) или установить в Entware:
+Чтобы установить облегчённую редакцию **Light**, протестировать предварительные релизные сборки (`beta` / `rc`) или установить в Entware:
 
 ```sh
+# Облегчённая редакция Light (для роутеров с 64–128 МБ RAM / малым Flash):
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --light
+
 # Предварительные сборки (beta / rc):
 sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/install.sh)" -- -y --channel beta
 
@@ -57,6 +60,8 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/Dushnilin/tachyon/main/ins
 | `-n`, `--dry-run` | выкл. | Проверка доступности релиза и вывод плана действий без изменений на маршрутизаторе |
 | `-q`, `--quiet` | выкл. | Скрытие информационных сообщений |
 | `--platform <MODE>` | `auto` | Целевая платформа: `auto`, `openwrt` или `entware` |
+| `--edition <ED>` | `full` | Редакция пакета: `full` или `light` |
+| `--light` | выкл. | Псевдоним для `--edition light` |
 | `--root <DIR>` | `/opt` | Корневой каталог Entware для установки пакетов и данных |
 | `--channel <CH>` | `auto` | Канал релизов: `auto`, `stable` или `beta` (включая `rc`) |
 | `--prerelease` | выкл. | Включить предварительные сборки (`beta` и `rc`), псевдоним для `--channel beta` |

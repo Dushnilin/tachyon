@@ -5063,12 +5063,12 @@ function createSettingsContent(section, capabilities) {
       'Selective TProxy (keep Flow Offloading for direct traffic)',
     ),
     _tr(
-      'Перехватывать в TProxy только адреса из FakeIP, Tailscale CGNAT и явно указанные подсети. Прямой WAN-трафик не заходит в userspace-ядро и сохраняет Hardware/Software Flow Offloading. Требует включённого FakeIP и стратегии split.',
-      'Intercept into TProxy only FakeIP addresses, Tailscale CGNAT, and explicit subnets. Direct WAN traffic bypasses the userspace core and keeps Hardware/Software Flow Offloading. Requires FakeIP and split routing strategy.',
+      'Перехватывать в TProxy только адреса из FakeIP, Tailscale CGNAT и явно указанные подсети. Прямой WAN-трафик не заходит в userspace-ядро, сохраняет нативный NAT (NAT Type 2 на игровых консолях) и Hardware/Software Flow Offloading. Требует FakeIP и стратегии split; автоматически уступает полному TProxy при full_tunnel или включённом Smart Detect.',
+      'Intercept into TProxy only FakeIP addresses, Tailscale CGNAT, and explicit subnets. Direct WAN traffic bypasses the userspace core, preserving native NAT (NAT Type 2 on game consoles) and Hardware/Software Flow Offloading. Requires FakeIP and split routing strategy; automatically yields to full TProxy when full_tunnel or Smart Detect is active.',
     ),
   );
   o.depends('proxy_mode', 'tproxy');
-  o.default = '0';
+  o.default = '1';
   o.rmempty = false;
 
   o = section.taboption(

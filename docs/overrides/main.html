@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+
+{% block extrahead %}
+{{ super() }}
+<script>
+  (function () {
+    var chosen = null;
+    try {
+      chosen = localStorage.getItem("tachyon.language");
+    } catch (e) {
+      return;
+    }
+    if (chosen) return;
+
+    var path = window.location.pathname || "/";
+    var isEn = path.indexOf("/en/") !== -1 || path.endsWith("/en");
+    if (isEn) return;
+
+    var tags = [];
+    try {
+      tags.push(Intl.DateTimeFormat().resolvedOptions().locale);
+    } catch (e) {}
+    if (navigator.languages && navigator.languages.length) {
+      tags = tags.concat(Array.prototype.slice.call(navigator.languages));
+    } else if (navigator.language) {
+      tags.push(navigator.language);
+    }
+
+    var want = "en";
+    for (var i = 0; i < tags.length; i++) {
+      var code = String(tags[i] || "").slice(0, 2).toLowerCase();
+      if (code === "ru" || code === "en") {
+        want = code;
+        break;
+      }
+    }
+    if (want !== "en") return;
+
+    var base = new URL("{{ config.site_url or '/' }}").pathname;
+    if (!base.endsWith("/")) base += "/";
+    if (path.indexOf(base) !== 0) return;
+
+    var rest = path.slice(base.length);
+    window.location.replace(base + "en/" + rest + window.location.search + window.location.hash);
+  })();
+</script>
+{% endblock %}
