@@ -843,12 +843,14 @@ async fn dispatch_api(
     match (method, path) {
         ("GET", "/api/bootstrap") => {
             state.touch_telemetry_access();
-            let (store, live) = {
-                let d_guard = state.data.read().await;
-                let l_guard = state.live.read().await;
-                (Box::new(d_guard.clone()), Box::new(l_guard.clone()))
+            let redacted_store = {
+                let store = state.data.read().await;
+                redact_store_for_bootstrap(&store)
             };
-            let redacted_store = redact_store_for_bootstrap(&store);
+            let live = {
+                let live = state.live.read().await;
+                json!(&*live)
+            };
             let (sys_res, doctor, updates) = tokio::join!(
                 tokio::task::spawn_blocking(sys_info::collect_host_info),
                 Box::pin(diagnostics::run_local_doctor_with_core(state, core)),
@@ -861,7 +863,7 @@ async fn dispatch_api(
                 &json!({
                     "system": sys,
                     "store": redacted_store,
-                    "live": &*live,
+                    "live": live,
                     "doctor": doctor,
                     "updates": updates,
                 }),
