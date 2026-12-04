@@ -134,279 +134,279 @@ fn mcp_build_support_bundle<'a>(
     core: &'a Arc<CoreManager>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
     Box::pin(async move {
-        diagnostics::refresh_live_telemetry(state, core).await;
-        diagnostics::build_support_bundle_with_core(state, core).await
-    })
-}
-
-#[inline(never)]
-fn mcp_apply_quick_fix<'a>(
-    state: &'a Arc<AppState>,
-    core: &'a Arc<CoreManager>,
-    fix_id: &'a str,
-    dry_run: bool,
-    force: bool,
-) -> std::pin::Pin<
-    Box<
-        dyn std::future::Future<Output = anyhow::Result<diagnostics::VerifiedFixResult>>
-            + Send
-            + 'a,
-    >,
-> {
-    Box::pin(async move {
-        diagnostics::refresh_live_telemetry(state, core).await;
-        diagnostics::apply_quick_fix_verified(state, core, fix_id, dry_run, force).await
-    })
-}
-
-#[inline(never)]
-fn mcp_run_local_doctor<'a>(
-    state: &'a Arc<AppState>,
-    core: &'a Arc<CoreManager>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = diagnostics::DoctorReport> + Send + 'a>> {
-    Box::pin(async move {
-        diagnostics::refresh_live_telemetry(state, core).await;
-        diagnostics::run_local_doctor_with_core(state, core).await
-    })
-}
-
-#[inline(never)]
-fn mcp_read_resource<'a>(
-    state: &'a Arc<AppState>,
-    core: &'a Arc<CoreManager>,
-    id: Value,
-    uri: &'a str,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
-    Box::pin(async move {
-        let res_val = match uri {
-            "tachyon://status" => mcp_build_support_bundle(state, core).await,
-            "tachyon://config-plan" => {
-                let d = state.data.read().await;
-                json!(transaction::analyze_config_plan(&d))
-            }
-            "tachyon://doctor" => {
-                json!(mcp_run_local_doctor(state, core).await)
-            }
-            "tachyon://health" => core
-                .get_core_health()
-                .await
-                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
-            "tachyon://anomalies" => core
-                .get_core_anomalies()
-                .await
-                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
-            _ => json!({ "error": format!("Unknown resource URI: {uri}") }),
-        };
-        let redacted = crypto_gen::redact_json_value(&res_val);
-        json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "contents": [{
-                    "uri": uri,
-                    "mimeType": "application/json",
-                    "text": serde_json::to_string_pretty(&redacted).unwrap_or_default()
-                }]
-            }
+            diagnostics::refresh_live_telemetry(state, core).await;
+            diagnostics::build_support_bundle_with_core(state, core).await
         })
-    })
-}
+    }
 
-#[inline(never)]
-fn mcp_capture_blackbox<'a>(
-    state: &'a Arc<AppState>,
-    core: &'a Arc<CoreManager>,
-    reason: &'a str,
-) -> std::pin::Pin<
-    Box<
-        dyn std::future::Future<Output = anyhow::Result<crate::store::BlackboxSummary>> + Send + 'a,
-    >,
-> {
-    Box::pin(async move {
-        diagnostics::refresh_live_telemetry(state, core).await;
-        watchdog::capture_blackbox(state, core, reason).await
-    })
-}
+    #[inline(never)]
+    fn mcp_apply_quick_fix<'a>(
+        state: &'a Arc<AppState>,
+        core: &'a Arc<CoreManager>,
+        fix_id: &'a str,
+        dry_run: bool,
+        force: bool,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = anyhow::Result<diagnostics::VerifiedFixResult>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            diagnostics::refresh_live_telemetry(state, core).await;
+            diagnostics::apply_quick_fix_verified(state, core, fix_id, dry_run, force).await
+        })
+    }
 
-#[inline(never)]
-pub fn handle_mcp_rpc<'a>(
-    state: &'a Arc<AppState>,
-    core: &'a Arc<CoreManager>,
-    req: &'a Value,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
-    Box::pin(async move {
-    let id = req.get("id").cloned().unwrap_or(Value::Null);
-    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+    #[inline(never)]
+    fn mcp_run_local_doctor<'a>(
+        state: &'a Arc<AppState>,
+        core: &'a Arc<CoreManager>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = diagnostics::DoctorReport> + Send + 'a>> {
+        Box::pin(async move {
+            diagnostics::refresh_live_telemetry(state, core).await;
+            diagnostics::run_local_doctor_with_core(state, core).await
+        })
+    }
 
-    match method {
-        "initialize" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "protocolVersion": "2024-11-05",
-                "serverInfo": {
-                    "name": "tachyon-mcp",
-                    "version": crate::store::TACHYON_VERSION
-                },
-                "capabilities": {
-                    "tools": {},
-                    "resources": {}
-                }
-            }
-        }),
-        "resources/list" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "resources": [
-                    { "uri": "tachyon://status", "name": "Router & Tachyon Status", "mimeType": "application/json" },
-                    { "uri": "tachyon://config-plan", "name": "Compiled Configuration Plan", "mimeType": "application/json" },
-                    { "uri": "tachyon://doctor", "name": "Local Diagnostics Report", "mimeType": "application/json" },
-                    { "uri": "tachyon://health", "name": "Live tachyon-core Health", "mimeType": "application/json" },
-                    { "uri": "tachyon://anomalies", "name": "Active Connection Anomalies", "mimeType": "application/json" }
-                ]
-            }
-        }),
-        "resources/read" => {
-            let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
-            mcp_read_resource(state, core, id, uri).await
-        }
-        "tools/list" => mcp_tools_list_response(id),
-        "tools/call" => {
-            let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let canonical_tool = tool_name.strip_prefix("tachyon_").unwrap_or(tool_name);
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let output = match canonical_tool {
-                "get_status" => mcp_build_support_bundle(state, core).await,
-                "route_explain" => {
-                    let d = Box::new(state.data.read().await.clone());
-                    let client_ip = args
-                        .get("client_ip")
-                        .and_then(Value::as_str)
-                        .unwrap_or("192.168.1.100");
-                    let target = args
-                        .get("target")
-                        .and_then(Value::as_str)
-                        .unwrap_or("youtube.com");
-                    let port = args.get("port").and_then(Value::as_u64).unwrap_or(443) as u16;
-                    let proto = args
-                        .get("protocol")
-                        .and_then(Value::as_str)
-                        .unwrap_or("tcp");
-                    json!(diagnostics::explain_route(
-                        &d, client_ip, target, port, proto
-                    ))
-                }
-                "config_plan" => {
+    #[inline(never)]
+    fn mcp_read_resource<'a>(
+        state: &'a Arc<AppState>,
+        core: &'a Arc<CoreManager>,
+        id: Value,
+        uri: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+        Box::pin(async move {
+            let res_val = match uri {
+                "tachyon://status" => mcp_build_support_bundle(state, core).await,
+                "tachyon://config-plan" => {
                     let d = state.data.read().await;
                     json!(transaction::analyze_config_plan(&d))
                 }
-                "apply_quick_fix" => {
-                    let fix_id = args.get("fix_id").and_then(Value::as_str).unwrap_or("");
-                    let dry_run = args
-                        .get("dry_run")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
-                    match mcp_apply_quick_fix(state, core, fix_id, dry_run, force).await {
-                        Ok(res) => json!(res),
-                        Err(e) => json!({ "ok": false, "error": e.to_string() }),
-                    }
+                "tachyon://doctor" => {
+                    json!(mcp_run_local_doctor(state, core).await)
                 }
-                "get_core_health" => core
+                "tachyon://health" => core
                     .get_core_health()
                     .await
                     .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
-                "get_anomalies" => core
+                "tachyon://anomalies" => core
                     .get_core_anomalies()
                     .await
                     .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
-                "get_flight_failures" => {
-                    let outbound = args.get("outbound").and_then(Value::as_str);
-                    let limit = args
-                        .get("limit")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(20)
-                        .clamp(1, 100) as usize;
-                    core.get_core_flight_filtered(true, outbound, limit)
-                        .await
-                        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
-                }
-                "get_core_logs" => {
-                    let level = args.get("level").and_then(Value::as_str).unwrap_or("warn");
-                    let limit = args
-                        .get("limit")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(50)
-                        .clamp(1, 256) as usize;
-                    core.get_core_recent_logs(level, limit)
-                        .await
-                        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
-                }
-                "capture_blackbox" => {
-                    let reason = args
-                        .get("reason")
-                        .and_then(Value::as_str)
-                        .unwrap_or("manual");
-                    match mcp_capture_blackbox(state, core, reason).await {
-                        Ok(summary) => json!({ "ok": true, "blackbox": summary }),
-                        Err(e) => json!({ "ok": false, "error": e.to_string() }),
-                    }
-                }
-                "flush_dns" => {
-                    let scope = args.get("scope").and_then(Value::as_str).unwrap_or("all");
-                    core.flush_core_dns(scope)
-                        .await
-                        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
-                }
-                "reset_outbound" => {
-                    let tag = args.get("tag").and_then(Value::as_str).unwrap_or("");
-                    let close_sessions = args
-                        .get("close_sessions")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true);
-                    let stalled_only_ms = args.get("stalled_only_ms").and_then(Value::as_u64);
-                    core.reset_core_outbound(tag, close_sessions, stalled_only_ms)
-                        .await
-                        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
-                }
-                _ => json!({ "error": format!("Unknown tool: {tool_name}") }),
+                _ => json!({ "error": format!("Unknown resource URI: {uri}") }),
             };
-            let redacted = crypto_gen::redact_json_value(&output);
+            let redacted = crypto_gen::redact_json_value(&res_val);
             json!({
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": {
-                    "content": [{
-                        "type": "text",
+                    "contents": [{
+                        "uri": uri,
+                        "mimeType": "application/json",
                         "text": serde_json::to_string_pretty(&redacted).unwrap_or_default()
                     }]
                 }
             })
-        }
-        "notifications/initialized" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {}
-        }),
-        _ if method.starts_with("notifications/") => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {}
-        }),
-        _ => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {
-                "code": -32601,
-                "message": format!("Method not found: {method}")
-            }
-        }),
+        })
     }
+
+    #[inline(never)]
+    fn mcp_capture_blackbox<'a>(
+        state: &'a Arc<AppState>,
+        core: &'a Arc<CoreManager>,
+        reason: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = anyhow::Result<crate::store::BlackboxSummary>> + Send + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            diagnostics::refresh_live_telemetry(state, core).await;
+            watchdog::capture_blackbox(state, core, reason).await
+        })
+    }
+
+    #[inline(never)]
+    pub fn handle_mcp_rpc<'a>(
+        state: &'a Arc<AppState>,
+        core: &'a Arc<CoreManager>,
+        req: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+        Box::pin(async move {
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+        match method {
+            "initialize" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "serverInfo": {
+                        "name": "tachyon-mcp",
+                        "version": crate::store::TACHYON_VERSION
+                    },
+                    "capabilities": {
+                        "tools": {},
+                        "resources": {}
+                    }
+                }
+            }),
+            "resources/list" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "resources": [
+                        { "uri": "tachyon://status", "name": "Router & Tachyon Status", "mimeType": "application/json" },
+                        { "uri": "tachyon://config-plan", "name": "Compiled Configuration Plan", "mimeType": "application/json" },
+                        { "uri": "tachyon://doctor", "name": "Local Diagnostics Report", "mimeType": "application/json" },
+                        { "uri": "tachyon://health", "name": "Live tachyon-core Health", "mimeType": "application/json" },
+                        { "uri": "tachyon://anomalies", "name": "Active Connection Anomalies", "mimeType": "application/json" }
+                    ]
+                }
+            }),
+            "resources/read" => {
+                let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+                mcp_read_resource(state, core, id, uri).await
+            }
+            "tools/list" => mcp_tools_list_response(id),
+            "tools/call" => {
+                let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let canonical_tool = tool_name.strip_prefix("tachyon_").unwrap_or(tool_name);
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let output = match canonical_tool {
+                    "get_status" => mcp_build_support_bundle(state, core).await,
+                    "route_explain" => {
+                        let d = Box::new(state.data.read().await.clone());
+                        let client_ip = args
+                            .get("client_ip")
+                            .and_then(Value::as_str)
+                            .unwrap_or("192.168.1.100");
+                        let target = args
+                            .get("target")
+                            .and_then(Value::as_str)
+                            .unwrap_or("youtube.com");
+                        let port = args.get("port").and_then(Value::as_u64).unwrap_or(443) as u16;
+                        let proto = args
+                            .get("protocol")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tcp");
+                        json!(diagnostics::explain_route(
+                            &d, client_ip, target, port, proto
+                        ))
+                    }
+                    "config_plan" => {
+                        let d = state.data.read().await;
+                        json!(transaction::analyze_config_plan(&d))
+                    }
+                    "apply_quick_fix" => {
+                        let fix_id = args.get("fix_id").and_then(Value::as_str).unwrap_or("");
+                        let dry_run = args
+                            .get("dry_run")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+                        match mcp_apply_quick_fix(state, core, fix_id, dry_run, force).await {
+                            Ok(res) => json!(res),
+                            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+                        }
+                    }
+                    "get_core_health" => core
+                        .get_core_health()
+                        .await
+                        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+                    "get_anomalies" => core
+                        .get_core_anomalies()
+                        .await
+                        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+                    "get_flight_failures" => {
+                        let outbound = args.get("outbound").and_then(Value::as_str);
+                        let limit = args
+                            .get("limit")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(20)
+                            .clamp(1, 100) as usize;
+                        core.get_core_flight_filtered(true, outbound, limit)
+                            .await
+                            .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
+                    }
+                    "get_core_logs" => {
+                        let level = args.get("level").and_then(Value::as_str).unwrap_or("warn");
+                        let limit = args
+                            .get("limit")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(50)
+                            .clamp(1, 256) as usize;
+                        core.get_core_recent_logs(level, limit)
+                            .await
+                            .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
+                    }
+                    "capture_blackbox" => {
+                        let reason = args
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("manual");
+                        match mcp_capture_blackbox(state, core, reason).await {
+                            Ok(summary) => json!({ "ok": true, "blackbox": summary }),
+                            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+                        }
+                    }
+                    "flush_dns" => {
+                        let scope = args.get("scope").and_then(Value::as_str).unwrap_or("all");
+                        core.flush_core_dns(scope)
+                            .await
+                            .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
+                    }
+                    "reset_outbound" => {
+                        let tag = args.get("tag").and_then(Value::as_str).unwrap_or("");
+                        let close_sessions = args
+                            .get("close_sessions")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let stalled_only_ms = args.get("stalled_only_ms").and_then(Value::as_u64);
+                        core.reset_core_outbound(tag, close_sessions, stalled_only_ms)
+                            .await
+                            .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
+                    }
+                    _ => json!({ "error": format!("Unknown tool: {tool_name}") }),
+                };
+                let redacted = crypto_gen::redact_json_value(&output);
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{
+                            "type": "text",
+                            "text": serde_json::to_string_pretty(&redacted).unwrap_or_default()
+                        }]
+                    }
+                })
+            }
+            "notifications/initialized" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {}
+            }),
+            _ if method.starts_with("notifications/") => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {}
+            }),
+            _ => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": -32601,
+                    "message": format!("Method not found: {method}")
+                }
+            }),
+        }
     })
 }
 
