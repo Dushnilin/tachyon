@@ -163,10 +163,12 @@ pub(crate) fn effective_disable_quic_tunneled(store: &RouterStoreData) -> bool {
 /// True when selective TProxy bypass is active: only FakeIP destinations, embedded Tailscale,
 /// explicit routed subnets, and `fully_routed_ips`/MACs enter TProxy `:1602`; direct WAN
 /// connections traverse `inet fw4 forward` and keep Hardware/Software Flow Offloading.
+/// Yields to full TProxy when `full_tunnel` or `smart_detect` is active.
 pub fn selective_tproxy_active(store: &RouterStoreData) -> bool {
     if !store.settings.selective_tproxy
         || store.settings.proxy_mode != "tproxy"
         || !store.settings.fakeip_enabled
+        || store.settings.smart_detect
         || store
             .settings
             .routing_strategy
@@ -1142,6 +1144,87 @@ fn append_client_exclusion_returns(out: &mut String, excluded_ips: &[String]) {
                 "        ether saddr {} return",
                 tok.to_ascii_lowercase()
             );
+        }
+    }
+}
+
+fn append_game_console_udp_returns(
+    out: &mut String,
+    store: &RouterStoreData,
+    ipv6_active: bool,
+    fakeip_v4: &str,
+    fakeip_v6: &str,
+) {
+    if !store.settings.game_console_optimizer || store.settings.game_console_ips.is_empty() {
+        return;
+    }
+    for raw_entry in &store.settings.game_console_ips {
+        let tok = raw_entry.trim();
+        let mut is_v4 = false;
+        let mut is_v6 = false;
+        if let Some((ip_part, prefix_part)) = tok.split_once('/') {
+            if let (Ok(_v4), Ok(p)) = (
+                ip_part.parse::<std::net::Ipv4Addr>(),
+                prefix_part.parse::<u8>(),
+            ) && p <= 32
+            {
+                is_v4 = true;
+            } else if let (Ok(_v6), Ok(p)) = (
+                ip_part.parse::<std::net::Ipv6Addr>(),
+                prefix_part.parse::<u8>(),
+            ) && p <= 128
+            {
+                is_v6 = true;
+            }
+        } else if tok.parse::<std::net::Ipv4Addr>().is_ok() {
+            is_v4 = true;
+        } else if tok.parse::<std::net::Ipv6Addr>().is_ok() {
+            is_v6 = true;
+        }
+
+        if is_v4 {
+            if store.settings.fakeip_enabled {
+                let _ = writeln!(
+                    out,
+                    "        ip saddr {tok} ip daddr != {fakeip_v4} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "        ip saddr {tok} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                );
+            }
+        } else if is_v6 && ipv6_active {
+            if store.settings.fakeip_enabled {
+                let _ = writeln!(
+                    out,
+                    "        ip6 saddr {tok} ip6 daddr != {fakeip_v6} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "        ip6 saddr {tok} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                );
+            }
+        } else if crate::store::is_mac_address(tok) {
+            let mac = tok.to_ascii_lowercase();
+            if store.settings.fakeip_enabled {
+                let _ = writeln!(
+                    out,
+                    "        ether saddr {mac} ip daddr != {fakeip_v4} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                );
+                if ipv6_active {
+                    let _ = writeln!(
+                        out,
+                        "        ether saddr {mac} ip6 daddr != {fakeip_v6} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                    );
+                }
+            } else {
+                let _ = writeln!(
+                    out,
+                    "        ether saddr {mac} meta l4proto udp return comment \"tachyon-game-console-udp\""
+                );
+            }
         }
     }
 }
@@ -3070,6 +3153,8 @@ fn compile_nftables_ruleset_full_with_opts(
         );
     }
 
+    append_game_console_udp_returns(&mut out, store, ipv6_active, fakeip_v4, fakeip_v6);
+
     if eff_webrtc {
         let _ = writeln!(out, "        jump webrtc_filter");
     }
@@ -3716,6 +3801,7 @@ fn compile_tun_guard_ruleset_full(
         type filter hook forward priority filter; policy accept;"
         );
         append_ifname_match_return(&mut out, "        ", "oifname", &bypass_ifaces);
+        append_game_console_udp_returns(&mut out, store, ipv6_active, fakeip_v4, fakeip_v6);
         let _ = writeln!(
             out,
             "        jump webrtc_filter
@@ -6388,33 +6474,109 @@ fn strip_nft_lines_containing(ruleset: &str, needle: &str) -> String {
         .collect()
 }
 
-async fn apply_nft_stdin_with_fib_fallback(ruleset: &str) -> anyhow::Result<()> {
-    try_modprobe_quiet("nft_fib_inet").await;
-    match apply_nft_stdin(ruleset).await {
+const NFT_CREATE_DELETE_PREAMBLE: &str =
+    "table inet TachyonTable\ndelete table inet TachyonTable\n";
+const NFT_DELETE_PREAMBLE: &str = "delete table inet TachyonTable\n";
+
+fn prepare_nft_table_reset_preamble(ruleset: &str, table_exists: bool) -> String {
+    if let Some(rest) = ruleset.strip_prefix(NFT_CREATE_DELETE_PREAMBLE) {
+        if table_exists {
+            format!("{NFT_DELETE_PREAMBLE}{rest}")
+        } else {
+            rest.to_string()
+        }
+    } else {
+        ruleset.to_string()
+    }
+}
+
+fn strip_nft_table_delete_preamble(ruleset: &str) -> String {
+    if let Some(rest) = ruleset.strip_prefix(NFT_CREATE_DELETE_PREAMBLE) {
+        rest.to_string()
+    } else if let Some(rest) = ruleset.strip_prefix(NFT_DELETE_PREAMBLE) {
+        rest.to_string()
+    } else {
+        ruleset.to_string()
+    }
+}
+
+fn required_nft_kernel_modules(ruleset: &str) -> Vec<&'static str> {
+    let mut modules = Vec::new();
+    if ruleset.contains("tproxy ") {
+        modules.extend(["nf_tproxy_ipv4", "nf_tproxy_ipv6", "nft_tproxy"]);
+    }
+    if ruleset.contains("socket ") {
+        modules.extend(["nf_socket_ipv4", "nf_socket_ipv6", "nft_socket"]);
+    }
+    if ruleset.contains("fib ") {
+        modules.extend(["nft_fib", "nft_fib_ipv4", "nft_fib_ipv6", "nft_fib_inet"]);
+    }
+    if ruleset.contains("reject") {
+        modules.extend([
+            "nf_reject_ipv4",
+            "nf_reject_ipv6",
+            "nft_reject",
+            "nft_reject_inet",
+        ]);
+    }
+    modules
+}
+
+async fn apply_nft_stdin_with_table_reset_fallback(
+    script: &str,
+    has_delete_preamble: bool,
+) -> anyhow::Result<()> {
+    match apply_nft_stdin(script).await {
         Ok(()) => Ok(()),
-        Err(first_err) if ruleset.contains("socket cgroupv2") => {
+        Err(err) if has_delete_preamble => {
+            let msg = format!("{err:#}");
+            if msg.contains("No such file or directory") || msg.contains("TachyonTable") {
+                let _ = run_nft_quiet(&["delete", "table", "inet", "TachyonTable"], None).await;
+                let clean = strip_nft_table_delete_preamble(script);
+                apply_nft_stdin(&clean).await
+            } else {
+                Err(err)
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn apply_nft_stdin_with_fib_fallback(ruleset: &str) -> anyhow::Result<()> {
+    for module in required_nft_kernel_modules(ruleset) {
+        try_modprobe_quiet(module).await;
+    }
+    let table_exists = check_nft_table_active().await;
+    let prepared = prepare_nft_table_reset_preamble(ruleset, table_exists);
+    let has_delete_preamble = prepared.starts_with(NFT_DELETE_PREAMBLE);
+
+    match apply_nft_stdin_with_table_reset_fallback(&prepared, has_delete_preamble).await {
+        Ok(()) => Ok(()),
+        Err(first_err) if prepared.contains("socket cgroupv2") => {
             eprintln!(
                 "[tachyon] nft apply with socket cgroupv2 failed ({first_err:#}); retrying without cgroupv2 rules"
             );
-            let without_cg = strip_nft_lines_containing(ruleset, "socket cgroupv2");
-            match apply_nft_stdin(&without_cg).await {
+            let without_cg = strip_nft_lines_containing(&prepared, "socket cgroupv2");
+            match apply_nft_stdin_with_table_reset_fallback(&without_cg, has_delete_preamble).await
+            {
                 Ok(()) => Ok(()),
                 Err(second_err) if without_cg.contains("fib ") => {
                     eprintln!(
                         "[tachyon] nft apply with fib expressions failed ({second_err:#}); retrying without fib rules"
                     );
                     let without_fib = strip_nft_lines_containing(&without_cg, "fib ");
-                    apply_nft_stdin(&without_fib).await
+                    apply_nft_stdin_with_table_reset_fallback(&without_fib, has_delete_preamble)
+                        .await
                 }
                 Err(err) => Err(err),
             }
         }
-        Err(first_err) if ruleset.contains("fib ") => {
+        Err(first_err) if prepared.contains("fib ") => {
             eprintln!(
                 "[tachyon] nft apply with fib expressions failed ({first_err:#}); retrying without fib rules"
             );
-            let stripped = strip_nft_lines_containing(ruleset, "fib ");
-            apply_nft_stdin(&stripped).await
+            let stripped = strip_nft_lines_containing(&prepared, "fib ");
+            apply_nft_stdin_with_table_reset_fallback(&stripped, has_delete_preamble).await
         }
         Err(err) => Err(err),
     }
@@ -7090,8 +7252,16 @@ async fn read_sysctl_fast(key: &str) -> String {
         .unwrap_or_default()
 }
 
+fn normalize_module_name(module: &str) -> String {
+    module.trim().replace('-', "_")
+}
+
 fn find_kernel_module_file(base_dir: &Path, module: &str, depth: usize) -> Option<PathBuf> {
     if depth > 4 {
+        return None;
+    }
+    let target_norm = normalize_module_name(module);
+    if target_norm.is_empty() {
         return None;
     }
     let rd = std::fs::read_dir(base_dir).ok()?;
@@ -7101,18 +7271,119 @@ fn find_kernel_module_file(base_dir: &Path, module: &str, depth: usize) -> Optio
             if let Some(found) = find_kernel_module_file(&path, module, depth + 1) {
                 return Some(found);
             }
-        } else if let Some(fname) = path.file_name().and_then(|n| n.to_str())
-            && (fname == format!("{module}.ko")
-                || fname == format!("{module}.ko.gz")
-                || fname == format!("{module}.ko.xz"))
-        {
-            return Some(path);
+        } else if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+            for ext in [".ko", ".ko.gz", ".ko.xz", ".ko.zst"] {
+                if let Some(stem) = fname.strip_suffix(ext)
+                    && normalize_module_name(stem) == target_norm
+                {
+                    return Some(path);
+                }
+            }
         }
     }
     None
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum KernelModuleProbePlan {
+    Skip,
+    RunModprobe { fallback_ko: Option<PathBuf> },
+}
+
+fn modules_builtin_contains(base_dir: &Path, target_norm: &str) -> bool {
+    let Ok(content) = std::fs::read_to_string(base_dir.join("modules.builtin")) else {
+        return false;
+    };
+    let suffix = format!("{target_norm}.ko");
+    let slash_suffix = format!("/{suffix}");
+    content.lines().any(|line| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let file_norm = trimmed
+            .rsplit('/')
+            .next()
+            .map(normalize_module_name)
+            .unwrap_or_default();
+        file_norm == suffix || normalize_module_name(trimmed).ends_with(&slash_suffix)
+    })
+}
+
+fn modules_alias_contains(base_dir: &Path, target_norm: &str) -> bool {
+    let Ok(content) = std::fs::read_to_string(base_dir.join("modules.alias")) else {
+        return false;
+    };
+    content.lines().any(|line| {
+        let mut parts = line.split_whitespace();
+        matches!(parts.next(), Some("alias"))
+            && parts
+                .next()
+                .is_some_and(|alias_name| normalize_module_name(alias_name) == target_norm)
+    })
+}
+
+fn resolve_kernel_module_probe_plan(
+    module: &str,
+    module_bases: &[PathBuf],
+) -> KernelModuleProbePlan {
+    let target_norm = normalize_module_name(module);
+    if target_norm.is_empty() {
+        return KernelModuleProbePlan::Skip;
+    }
+    let existing_bases: Vec<&PathBuf> = module_bases.iter().filter(|b| b.is_dir()).collect();
+    if existing_bases.is_empty() {
+        return KernelModuleProbePlan::RunModprobe { fallback_ko: None };
+    }
+    for base in &existing_bases {
+        if let Some(ko_path) = find_kernel_module_file(base, module, 0) {
+            return KernelModuleProbePlan::RunModprobe {
+                fallback_ko: Some(ko_path),
+            };
+        }
+    }
+    for base in &existing_bases {
+        if modules_builtin_contains(base, &target_norm) {
+            return KernelModuleProbePlan::Skip;
+        }
+        if modules_alias_contains(base, &target_norm) {
+            return KernelModuleProbePlan::RunModprobe { fallback_ko: None };
+        }
+    }
+    KernelModuleProbePlan::Skip
+}
+
 pub(crate) async fn try_modprobe_quiet(module: &str) {
+    let sys_name = normalize_module_name(module);
+    if sys_name.is_empty() || std::path::Path::new("/sys/module").join(&sys_name).exists() {
+        return;
+    }
+    let mod_name = module.to_string();
+    let plan = tokio::task::spawn_blocking(move || {
+        let mut bases = Vec::new();
+        if let Ok(osrel) = std::fs::read_to_string("/proc/sys/kernel/osrelease") {
+            let rel = osrel.trim();
+            if !rel.is_empty() {
+                let rel_dir = PathBuf::from("/lib/modules").join(rel);
+                if rel_dir.is_dir() {
+                    bases.push(rel_dir);
+                }
+            }
+        }
+        let root_mods = PathBuf::from("/lib/modules");
+        if root_mods.is_dir() {
+            bases.push(root_mods);
+        }
+        resolve_kernel_module_probe_plan(&mod_name, &bases)
+    })
+    .await
+    .unwrap_or(KernelModuleProbePlan::RunModprobe { fallback_ko: None });
+
+    let fallback_ko = match plan {
+        KernelModuleProbePlan::Skip => return,
+        KernelModuleProbePlan::RunModprobe { fallback_ko } => fallback_ko,
+    };
+
     let ok = Command::new("modprobe")
         .arg(module)
         .stdout(Stdio::null())
@@ -7123,25 +7394,7 @@ pub(crate) async fn try_modprobe_quiet(module: &str) {
     if ok {
         return;
     }
-    let mod_name = module.to_string();
-    let ko_opt = tokio::task::spawn_blocking(move || {
-        let mut bases = Vec::new();
-        if let Ok(osrel) = std::fs::read_to_string("/proc/sys/kernel/osrelease") {
-            let rel = osrel.trim();
-            if !rel.is_empty() {
-                bases.push(PathBuf::from("/lib/modules").join(rel));
-            }
-        }
-        bases.push(PathBuf::from("/lib/modules"));
-        bases
-            .into_iter()
-            .filter(|b| b.is_dir())
-            .find_map(|b| find_kernel_module_file(&b, &mod_name, 0))
-    })
-    .await
-    .ok()
-    .flatten();
-    if let Some(ko_path) = ko_opt {
+    if let Some(ko_path) = fallback_ko {
         let _ = Command::new("insmod")
             .arg(ko_path)
             .stdout(Stdio::null())
@@ -7714,6 +7967,7 @@ mod tests {
     #[test]
     fn test_compile_nftables_router_traffic_and_ipv6_marks() {
         let mut store = RouterStoreData::default();
+        store.settings.selective_tproxy = false;
         store.settings.route_router_traffic = true;
         store.settings.enable_ipv6 = true;
         let nft = compile_nftables_ruleset(&store);
@@ -9176,6 +9430,7 @@ config redirect 'restricted_src_ip'
         let lan_ips = vec!["192.168.1.1".to_string()];
 
         let mut store = RouterStoreData::default();
+        store.settings.selective_tproxy = false;
         store.settings.fakeip_enabled = true;
         store.settings.fakeip_inet4_range = "198.18.0.0/15".to_string();
         store.settings.route_router_traffic = true;
@@ -10348,5 +10603,167 @@ table inet TachyonTable {
         assert!(tun_nft.contains("chain mss_clamp {"));
         assert!(tun_nft.contains("tcp option maxseg size set rt mtu"));
         assert!(tun_nft.contains("ip daddr 203.0.113.5/32 return"));
+    }
+
+    #[test]
+    fn test_prepare_nft_table_reset_preamble_avoids_create_delete_in_same_batch() {
+        let store = RouterStoreData::default();
+        let raw = compile_nftables_ruleset(&store);
+        assert!(raw.starts_with(NFT_CREATE_DELETE_PREAMBLE));
+
+        let fresh = prepare_nft_table_reset_preamble(&raw, false);
+        assert!(
+            fresh.starts_with("table inet TachyonTable {"),
+            "when table does not exist, ruleset must start directly with table definition"
+        );
+        assert!(
+            !fresh.contains("delete table inet TachyonTable"),
+            "fresh table creation must not emit delete table"
+        );
+
+        let existing = prepare_nft_table_reset_preamble(&raw, true);
+        assert!(
+            existing.starts_with("delete table inet TachyonTable\ntable inet TachyonTable {"),
+            "when table exists, ruleset must atomically replace via single delete + table definition"
+        );
+
+        assert_eq!(strip_nft_table_delete_preamble(&raw), fresh);
+        assert_eq!(strip_nft_table_delete_preamble(&existing), fresh);
+    }
+
+    #[test]
+    fn test_required_nft_kernel_modules_orders_dependencies_before_nft_exprs() {
+        let mut store = RouterStoreData::default();
+        store.settings.fakeip_enabled = true;
+        store.settings.ipv6_leak_guard = true;
+        let ruleset = compile_nftables_ruleset(&store);
+        let modules = required_nft_kernel_modules(&ruleset);
+
+        let idx_v4 = modules
+            .iter()
+            .position(|m| *m == "nf_tproxy_ipv4")
+            .expect("nf_tproxy_ipv4");
+        let idx_v6 = modules
+            .iter()
+            .position(|m| *m == "nf_tproxy_ipv6")
+            .expect("nf_tproxy_ipv6");
+        let idx_tproxy = modules
+            .iter()
+            .position(|m| *m == "nft_tproxy")
+            .expect("nft_tproxy");
+        assert!(idx_v4 < idx_tproxy && idx_v6 < idx_tproxy);
+        assert!(modules.contains(&"nft_fib_inet"));
+        assert!(modules.contains(&"nft_reject_inet"));
+    }
+
+    #[test]
+    fn test_game_console_optimizer_emits_kernel_udp_bypass_before_webrtc_and_tproxy() {
+        let mut store = RouterStoreData::default();
+        store.settings.selective_tproxy = false;
+        store.settings.webrtc_leak_protect = true;
+        store.settings.game_console_optimizer = true;
+        store.settings.game_console_ips = vec![
+            "192.168.1.55".to_string(),
+            "192.168.2.0/24".to_string(),
+            "AA:BB:CC:DD:EE:FF".to_string(),
+        ];
+
+        let nft = compile_nftables_ruleset(&store);
+        let pre_start = nft.find("chain prerouting {").expect("prerouting");
+        let pre = &nft[pre_start..];
+        let console_ip_pos = pre
+            .find("ip saddr 192.168.1.55 ip daddr != 198.18.0.0/15 meta l4proto udp return comment \"tachyon-game-console-udp\"")
+            .expect("console ipv4 udp bypass");
+        let console_cidr_pos = pre
+            .find("ip saddr 192.168.2.0/24 ip daddr != 198.18.0.0/15 meta l4proto udp return comment \"tachyon-game-console-udp\"")
+            .expect("console cidr udp bypass");
+        let console_mac_pos = pre
+            .find("ether saddr aa:bb:cc:dd:ee:ff ip daddr != 198.18.0.0/15 meta l4proto udp return comment \"tachyon-game-console-udp\"")
+            .expect("console mac udp bypass");
+        let webrtc_pos = pre.find("jump webrtc_filter").expect("jump webrtc_filter");
+        let tproxy_pos = pre
+            .find("tproxy ip to 127.0.0.1:1602")
+            .expect("tproxy intercept");
+        assert!(console_ip_pos < webrtc_pos);
+        assert!(console_cidr_pos < webrtc_pos);
+        assert!(console_mac_pos < webrtc_pos);
+        assert!(webrtc_pos < tproxy_pos);
+
+        let mut tun_store = store.clone();
+        tun_store.settings.proxy_mode = "tun".to_string();
+        let tun_nft =
+            compile_tun_guard_ruleset_with_wan6(&tun_store, true, &[]).expect("tun guard ruleset");
+        let wf_start = tun_nft
+            .find("chain webrtc_forward {")
+            .expect("webrtc_forward");
+        let wf = &tun_nft[wf_start..];
+        let tun_console_pos = wf
+            .find("ip saddr 192.168.1.55 ip daddr != 198.18.0.0/15 meta l4proto udp return comment \"tachyon-game-console-udp\"")
+            .expect("tun console udp bypass");
+        let tun_webrtc_pos = wf.find("jump webrtc_filter").expect("tun webrtc_filter");
+        assert!(tun_console_pos < tun_webrtc_pos);
+    }
+
+    #[test]
+    fn test_selective_tproxy_default_enabled_and_yields_to_smart_detect() {
+        assert!(GlobalSettings::default().selective_tproxy);
+        let mut store = RouterStoreData::default();
+        assert!(selective_tproxy_active(&store));
+        store.settings.smart_detect = true;
+        assert!(!selective_tproxy_active(&store));
+    }
+
+    #[test]
+    fn test_resolve_kernel_module_probe_plan_skips_missing_and_finds_ko_or_alias() {
+        let tmp = std::env::temp_dir().join(format!(
+            "tachyon-kmod-probe-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let extra = tmp.join("extra");
+        std::fs::create_dir_all(&extra).expect("create temp module dir");
+        std::fs::write(
+            tmp.join("modules.builtin"),
+            "kernel/net/ipv4/tcp_cubic.ko\n",
+        )
+        .expect("write modules.builtin");
+        std::fs::write(tmp.join("modules.alias"), "alias tcp_alias tcp_real\n")
+            .expect("write modules.alias");
+        let ko_path = extra.join("nft_tproxy.ko");
+        std::fs::write(&ko_path, b"").expect("write nft_tproxy.ko");
+
+        let bases = [tmp.clone()];
+        assert_eq!(
+            resolve_kernel_module_probe_plan("tcp_bbr", &bases),
+            KernelModuleProbePlan::Skip
+        );
+        assert_eq!(
+            resolve_kernel_module_probe_plan("tcp_cubic", &bases),
+            KernelModuleProbePlan::Skip
+        );
+        assert_eq!(
+            resolve_kernel_module_probe_plan("nft_tproxy", &bases),
+            KernelModuleProbePlan::RunModprobe {
+                fallback_ko: Some(ko_path.clone()),
+            }
+        );
+        assert_eq!(
+            resolve_kernel_module_probe_plan("nft-tproxy", &bases),
+            KernelModuleProbePlan::RunModprobe {
+                fallback_ko: Some(ko_path),
+            }
+        );
+        assert_eq!(
+            resolve_kernel_module_probe_plan("tcp_alias", &bases),
+            KernelModuleProbePlan::RunModprobe { fallback_ko: None }
+        );
+        assert_eq!(
+            resolve_kernel_module_probe_plan("tcp_bbr", &[]),
+            KernelModuleProbePlan::RunModprobe { fallback_ko: None }
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

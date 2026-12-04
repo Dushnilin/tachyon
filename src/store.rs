@@ -1129,7 +1129,7 @@ pub struct GlobalSettings {
     pub default_tunnel_section: String,
     #[serde(default = "default_proxy_mode")]
     pub proxy_mode: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub selective_tproxy: bool,
     #[serde(default = "default_tun_iface")]
     pub tun_interface: String,
@@ -1593,7 +1593,7 @@ impl Default for GlobalSettings {
             routing_strategy: "split".to_string(),
             default_tunnel_section: "Main".to_string(),
             proxy_mode: "tproxy".to_string(),
-            selective_tproxy: false,
+            selective_tproxy: true,
             tun_interface: "tun0".to_string(),
             tun_stack: "mixed".to_string(),
             tun_auto_route: true,
@@ -4150,6 +4150,7 @@ impl RouterStoreData {
         s.seed_defaults();
         s.apply_relax_probe_intervals_v1();
         s.apply_fail_closed_auto_defaults();
+        s.apply_selective_tproxy_default_v1();
         s.apply_ai_lists_1_8();
         s.apply_strip_redundant_composite_parent_domains_v1();
         s.apply_separate_condition_domains_v1(None);
@@ -4165,6 +4166,7 @@ impl Default for RouterStoreData {
         }
         s.apply_relax_probe_intervals_v1();
         s.apply_fail_closed_auto_defaults();
+        s.apply_selective_tproxy_default_v1();
         s.apply_ai_lists_1_8();
         s.apply_strip_redundant_composite_parent_domains_v1();
         s.apply_separate_condition_domains_v1(None);
@@ -4655,6 +4657,19 @@ impl RouterStoreData {
         if !self.settings.webrtc_leak_protect {
             self.settings.webrtc_leak_protect_mode = "auto".to_string();
         }
+        self.applied_migrations.push(MIGRATION_ID.to_string());
+        true
+    }
+
+    /// One-shot migration enabling `selective_tproxy` by default so direct LAN/WAN
+    /// traffic (including game console STUN/P2P UDP for NAT Type 2) stays on native
+    /// kernel forwarding and preserves Flow Offloading unless explicitly disabled.
+    pub fn apply_selective_tproxy_default_v1(&mut self) -> bool {
+        const MIGRATION_ID: &str = "selective_tproxy_default_v1";
+        if self.applied_migrations.iter().any(|m| m == MIGRATION_ID) {
+            return false;
+        }
+        self.settings.selective_tproxy = true;
         self.applied_migrations.push(MIGRATION_ID.to_string());
         true
     }
@@ -8433,6 +8448,7 @@ impl RouterStoreData {
         self.reconcile_masque_node_renames(&prev_sources);
         self.apply_relax_probe_intervals_v1();
         self.apply_fail_closed_auto_defaults();
+        self.apply_selective_tproxy_default_v1();
         self.apply_ai_lists_1_8();
         self.apply_strip_redundant_composite_parent_domains_v1();
         self.apply_separate_condition_domains_v1(None);
@@ -12007,6 +12023,9 @@ pub(crate) fn normalize_loaded_store_data(
         migrated = true;
     }
     if parsed.apply_fail_closed_auto_defaults() {
+        migrated = true;
+    }
+    if parsed.apply_selective_tproxy_default_v1() {
         migrated = true;
     }
     if parsed.apply_ai_lists_1_8() {
@@ -16484,5 +16503,28 @@ config section 'discord_tcp'
         );
         assert_eq!(reloaded_val["settings"]["preferred_edition"], "light");
         assert_eq!(reloaded_val["settings"]["preferred_core_edition"], "light");
+    }
+
+    #[test]
+    fn test_apply_selective_tproxy_default_v1_migrates_once_and_respects_manual_off() {
+        let mut store = RouterStoreData::factory_defaults();
+        store
+            .applied_migrations
+            .retain(|m| m != "selective_tproxy_default_v1");
+        store.settings.selective_tproxy = false;
+
+        assert!(store.apply_selective_tproxy_default_v1());
+        assert!(store.settings.selective_tproxy);
+        assert!(
+            store
+                .applied_migrations
+                .iter()
+                .any(|m| m == "selective_tproxy_default_v1")
+        );
+
+        // User explicitly disables selective_tproxy afterwards: migration must not override it again.
+        store.settings.selective_tproxy = false;
+        assert!(!store.apply_selective_tproxy_default_v1());
+        assert!(!store.settings.selective_tproxy);
     }
 }

@@ -3507,7 +3507,7 @@ function createInterfaceQuickControlsWidget(section_id) {
   const wrap = E('div', {
     class: 'tachyon-ui-quick-controls',
     style:
-      'display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px;width:100%;',
+      'display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:10px;width:100%;',
   });
 
   function renderPanel() {
@@ -3539,7 +3539,8 @@ function createInterfaceQuickControlsWidget(section_id) {
         {
           type: 'button',
           class: 'tachyon-mode-switcher__btn' + (isActive ? ' is-active' : ''),
-          style: 'flex:1 1 auto;justify-content:center;padding:5px 10px;',
+          style:
+            'flex:1 1 auto;justify-content:center;padding:5px 8px;min-width:0;max-width:100%;',
           click: function (ev) {
             ev.preventDefault();
             onClick();
@@ -3552,9 +3553,9 @@ function createInterfaceQuickControlsWidget(section_id) {
     };
 
     const cardStyle =
-      'display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:10px;background:var(--surface,#141416);border:1px solid var(--border,rgba(255,255,255,0.08));';
+      'display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:10px;background:var(--surface,#141416);border:1px solid var(--border,rgba(255,255,255,0.08));min-width:0;box-sizing:border-box;';
     const segGroupStyle =
-      'display:flex;align-items:center;gap:3px;padding:3px;border-radius:8px;background:var(--bg,#0b0b0c);border:1px solid var(--border,rgba(255,255,255,0.08));';
+      'display:flex;flex-wrap:wrap;align-items:center;gap:3px;padding:3px;border-radius:8px;background:var(--bg,#0b0b0c);border:1px solid var(--border,rgba(255,255,255,0.08));margin-top:auto;max-width:100%;box-sizing:border-box;';
 
     // 1. UI Mode Card
     const modeCard = E('div', { style: cardStyle }, [
@@ -5062,12 +5063,12 @@ function createSettingsContent(section, capabilities) {
       'Selective TProxy (keep Flow Offloading for direct traffic)',
     ),
     _tr(
-      'Перехватывать в TProxy только адреса из FakeIP, Tailscale CGNAT и явно указанные подсети. Прямой WAN-трафик не заходит в userspace-ядро и сохраняет Hardware/Software Flow Offloading. Требует включённого FakeIP и стратегии split.',
-      'Intercept into TProxy only FakeIP addresses, Tailscale CGNAT, and explicit subnets. Direct WAN traffic bypasses the userspace core and keeps Hardware/Software Flow Offloading. Requires FakeIP and split routing strategy.',
+      'Перехватывать в TProxy только адреса из FakeIP, Tailscale CGNAT и явно указанные подсети. Прямой WAN-трафик не заходит в userspace-ядро, сохраняет нативный NAT (NAT Type 2 на игровых консолях) и Hardware/Software Flow Offloading. Требует FakeIP и стратегии split; автоматически уступает полному TProxy при full_tunnel или включённом Smart Detect.',
+      'Intercept into TProxy only FakeIP addresses, Tailscale CGNAT, and explicit subnets. Direct WAN traffic bypasses the userspace core, preserving native NAT (NAT Type 2 on game consoles) and Hardware/Software Flow Offloading. Requires FakeIP and split routing strategy; automatically yields to full TProxy when full_tunnel or Smart Detect is active.',
     ),
   );
   o.depends('proxy_mode', 'tproxy');
-  o.default = '0';
+  o.default = '1';
   o.rmempty = false;
 
   o = section.taboption(

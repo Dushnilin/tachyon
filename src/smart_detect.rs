@@ -831,7 +831,14 @@ pub(crate) async fn apply_detected_domains_batch(
             updated_cond_domains.as_deref(),
         );
     }
-    let _ = core.apply_or_reload().await;
+    if let Err(err) = core.apply_or_reload().await {
+        eprintln!("[tachyon] smart_detect apply_or_reload failed: {err:#}");
+        state.live.write().await.push_event(
+            "warn",
+            "smart_detect",
+            &format!("Перезагрузка ядра после smart_detect не выполнена: {err:#}"),
+        );
+    }
     Ok(sync_list.len())
 }
 
@@ -1161,7 +1168,14 @@ pub async fn remove_detected_domain(
         if let Some(ref excl) = updated_excludes {
             ubus_bridge::sync_smart_detect_exclude_to_json(excl);
         }
-        let _ = core.apply_or_reload().await;
+        if let Err(err) = core.apply_or_reload().await {
+            eprintln!("[tachyon] smart_detect apply_or_reload failed: {err:#}");
+            state.live.write().await.push_event(
+                "warn",
+                "smart_detect",
+                &format!("Перезагрузка ядра после smart_detect не выполнена: {err:#}"),
+            );
+        }
     }
 
     Ok(json!({

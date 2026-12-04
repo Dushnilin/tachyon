@@ -15536,6 +15536,7 @@ pub(crate) fn collect_section_direct_candidate_tags(
     }
 }
 
+#[cfg(test)]
 pub fn resolve_outbound_group_member_tags(store: &RouterStoreData) -> HashMap<String, Vec<String>> {
     PreparedSources::build(store).raw_group_tag_map
 }
