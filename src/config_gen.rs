@@ -39016,4 +39016,3 @@ mod reserved_outbound_tag_tests {
         assert_eq!(block_relay.1["detour"], "block-1");
     }
 }
-
