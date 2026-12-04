@@ -8496,7 +8496,7 @@ fn build_leak_check_store_snapshot(store: &RouterStoreData) -> (RouterStoreData,
 
     let snapshot = RouterStoreData {
         settings,
-        ..Default::default()
+        ..RouterStoreData::empty_base()
     };
     #[cfg(feature = "tg-bot")]
     let snapshot = RouterStoreData {
@@ -10794,7 +10794,7 @@ mod tests {
 
     #[test]
     fn leak_check_store_snapshot_preserves_probe_inputs_and_ipv6_source_selection() {
-        let mut store = RouterStoreData::default();
+        let mut store = RouterStoreData::empty_base();
         store.settings.lang = "en".to_string();
         store.settings.entware_dns_mode = "override".to_string();
         store.settings.entware_dns_port = 1053;
