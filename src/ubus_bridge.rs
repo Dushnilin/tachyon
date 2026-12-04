@@ -18217,22 +18217,68 @@ fn collect_probe_outbound_url_targets(
         return leaf_pool;
     }
 
-    let group_map = config_gen::resolve_outbound_group_member_tags(store);
+    let prepared = config_gen::PreparedSources::build(store);
     let mut matched = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    if let Some(member_tags) = group_map.get(gid) {
-        for raw_tag in member_tags {
-            if let Some(live_tag) =
-                resolve_outbound_tag_with_telemetry_fallback(raw_tag, &leaf_pool)
-                && seen.insert(live_tag.clone())
-            {
+    let push_tag = |raw_tag: &str,
+                    matched: &mut Vec<String>,
+                    seen: &mut std::collections::HashSet<String>| {
+        if let Some(live_tag) = resolve_outbound_tag_with_telemetry_fallback(raw_tag, &leaf_pool) {
+            if seen.insert(live_tag.clone()) {
                 matched.push(live_tag);
             }
+            return;
+        }
+        for member in collect_clash_leaf_members(proxies_map, raw_tag) {
+            if leaf_pool.iter().any(|p| p == &member) && seen.insert(member.clone()) {
+                matched.push(member);
+            }
+        }
+    };
+
+    if let Some(src_id) = gid.strip_prefix("src:") {
+        if let Some(pairs) = prepared.all_built.get(src_id) {
+            for (tag, _, _) in pairs {
+                push_tag(tag, &mut matched, &mut seen);
+            }
+        }
+    } else if let Some(bal_id) = gid.strip_prefix("bal:") {
+        let exact_bal = format!("bal-{bal_id}");
+        let suffix_bal = format!("-{bal_id}");
+        let mut keys: Vec<&String> = proxies_map
+            .keys()
+            .filter(|k| {
+                k.as_str() == bal_id
+                    || k.as_str() == exact_bal
+                    || (k.starts_with("bal-") && k.ends_with(&suffix_bal))
+            })
+            .collect();
+        keys.sort_unstable();
+        for k in keys {
+            push_tag(k, &mut matched, &mut seen);
+        }
+        if matched.is_empty()
+            && let Some(bal) = store.balancers.iter().find(|b| b.id == bal_id)
+        {
+            for grp_id in &bal.outbound_group_levels {
+                if let Some(member_tags) = prepared.raw_group_tag_map.get(grp_id) {
+                    for raw_tag in member_tags {
+                        push_tag(raw_tag, &mut matched, &mut seen);
+                    }
+                }
+            }
+            for raw_tag in &bal.balancer_pool {
+                push_tag(raw_tag, &mut matched, &mut seen);
+            }
+        }
+    } else if let Some(member_tags) = prepared.raw_group_tag_map.get(gid) {
+        for raw_tag in member_tags {
+            push_tag(raw_tag, &mut matched, &mut seen);
         }
     }
+
     if matched.is_empty() {
-        let clash_members = collect_clash_leaf_members(proxies_map, gid);
-        for m in clash_members {
+        for m in collect_clash_leaf_members(proxies_map, gid) {
             if leaf_pool.iter().any(|p| p == &m) && seen.insert(m.clone()) {
                 matched.push(m);
             }
@@ -19306,6 +19352,101 @@ mod tests {
         );
         let de_targets = collect_probe_outbound_url_targets(&store, &proxies, "grp_de");
         assert_eq!(de_targets, vec!["DE Frankfurt".to_string()]);
+    }
+
+    #[test]
+    fn probe_outbound_url_resolves_source_and_balancer_prefixes() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "sub_mix".to_string(),
+            enabled: true,
+            name: "MixSub".to_string(),
+            source_type: "subscription".to_string(),
+            cached_nodes: vec![
+                crate::store::ParsedProxyNode {
+                    tag: "NL-1".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "198.51.100.10".to_string(),
+                    server_port: 443,
+                    country: "NL".to_string(),
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "NL-1",
+                        "server": "198.51.100.10",
+                        "server_port": 443,
+                        "uuid": "11111111-1111-4111-8111-111111111111"
+                    }),
+                    ..Default::default()
+                },
+                crate::store::ParsedProxyNode {
+                    tag: "US-1".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "198.51.100.11".to_string(),
+                    server_port: 443,
+                    country: "US".to_string(),
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "US-1",
+                        "server": "198.51.100.11",
+                        "server_port": 443,
+                        "uuid": "11111111-1111-4111-8111-111111111112"
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "naive_single".to_string(),
+            enabled: true,
+            name: "MyNaive".to_string(),
+            source_type: "naive".to_string(),
+            server: "naive.example.net".to_string(),
+            server_port: 443,
+            username: "u".to_string(),
+            password: "p".to_string(),
+            ..Default::default()
+        });
+        store.outbound_groups.push(crate::store::OutboundGroup {
+            id: "grp_nl".to_string(),
+            enabled: true,
+            name: "NL Group".to_string(),
+            source_refs: vec!["sub_mix".to_string()],
+            include_country_flags: vec!["NL".to_string()],
+            ..Default::default()
+        });
+        store.balancers.push(crate::store::BalancerConfig {
+            id: "bal_custom".to_string(),
+            enabled: true,
+            name: "CustomBal".to_string(),
+            outbound_group_levels: vec!["grp_nl".to_string()],
+            ..Default::default()
+        });
+
+        let mut proxies = Map::new();
+        proxies.insert("NL-1".to_string(), json!({ "type": "VLESS" }));
+        proxies.insert("US-1".to_string(), json!({ "type": "VLESS" }));
+        proxies.insert("naive-naive_single".to_string(), json!({ "type": "Naive" }));
+        proxies.insert(
+            "bal-VPN-bal_custom".to_string(),
+            json!({ "type": "URLTest", "all": ["NL-1"] }),
+        );
+
+        let src_sub_targets = collect_probe_outbound_url_targets(&store, &proxies, "src:sub_mix");
+        assert_eq!(
+            src_sub_targets,
+            vec!["NL-1".to_string(), "US-1".to_string()]
+        );
+
+        let src_naive_targets =
+            collect_probe_outbound_url_targets(&store, &proxies, "src:naive_single");
+        assert_eq!(src_naive_targets, vec!["naive-naive_single".to_string()]);
+
+        let bal_targets = collect_probe_outbound_url_targets(&store, &proxies, "bal:bal_custom");
+        assert_eq!(bal_targets, vec!["NL-1".to_string()]);
+
+        let grp_targets = collect_probe_outbound_url_targets(&store, &proxies, "grp_nl");
+        assert_eq!(grp_targets, vec!["NL-1".to_string()]);
     }
 
     #[test]

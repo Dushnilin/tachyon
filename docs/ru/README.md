@@ -1,6 +1,6 @@
 # Документация Tachyon 2.0
 
-Язык: **Русский** | [English](../en/README.md)
+Язык: **Русский** | [English](../en/README.md) | [Веб-версия документации](https://dushnilin.github.io/tachyon/)
 
 **Tachyon 2.0** — система оркестрации сетевой маршрутизации, DNS-фильтрации, туннелирования и адаптивной доставки трафика для маршрутизаторов **OpenWrt** (`nftables`) и **Entware** (Keenetic NDMS, Asuswrt-Merlin, Padavan, `iptables` + `ipset`).
 
@@ -23,6 +23,7 @@
 
 | № | Раздел | Описание |
 |---|---|---|
+| 00 | [Редакции Full и Light](00-editions-full-vs-light.md) | Сравнение модулей, требования к RAM/Flash, связка с `tachyon-core` и переключение редакций |
 | 01 | [Установка и миграция с 1.x](01-installation.md) | Требования OpenWrt (`opkg`/`apk`) и Entware (Keenetic/Merlin/Padavan), флаги `install.sh` и `uninstall.sh`, перенос из 1.x, политика релизов |
 | 02 | [Быстрый старт](02-quickstart.md) | Вход в LuCI и `:1680/`, `Ctrl+K` и `Alt+P`, 18 тем, виджеты дашборда, мастер подключения (Outbound/Inbound), проверка маршрута |
 | 03 | [Исходящие источники и протоколы](03-outbounds-protocols.md) | Подписки через `tachyon-core`, Share-ссылки, `amnezia_config` (`vpn://`), `AmneziaWG 2.0–3.1`, `WARP`, `FPTN`, `TewFai`, `CSQTT/WDTT`, `Tor`, `Tailscale` |
@@ -37,6 +38,8 @@
 | 12 | [Устранение неполадок и FAQ](12-troubleshooting-faq.md) | Карантин секций, диагностика DNS/FakeIP/IPv6, откат LKG, диагностика Entware/Keenetic (PPE), экономия RAM/Flash, FAQ по 1.x->2.0 |
 | 13 | [Справочник CLI и конфигурации](13-cli-and-config.md) | Все подкоманды `tachyon`, переменные окружения, раскладка OpenWrt/Entware, схема `tachyon.json` и пути `tmpfs` |
 | 14 | [Agent REST API и MCP-сервер](14-api-and-mcp.md) | Аутентификация, эндпоинты `/api/agent/v1/*` и `/api/*`, 11 инструментов и 5 ресурсов MCP (`stdio` и HTTP) |
+| 15 | [Готовые сценарии](15-examples-scenarios.md) | Пошаговые конфигурации для Light-роутеров, Full-шлюзов, Entware, Outbound Desync и политик по устройствам |
+| 16 | [Справочник протоколов, транспортов и форматов](16-protocols-reference.md) | Полная матрица протоколов `tachyon-core`, транспортов, шифров под CPU, `.trs`/`.srs` и форматов подписок |
 
 ## Доступность интерфейсов управления
 

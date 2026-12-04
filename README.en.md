@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <sub><a href="README.md">Русский</a> · <b>English</b> · <a href="docs/en/README.md">Documentation</a> · <a href="https://github.com/Dushnilin/tachyon-core">tachyon-core</a> · <a href="https://github.com/Dushnilin/tachyon-lists">tachyon-lists</a> · <a href="https://boosty.to/tachyon">Boosty</a></sub>
+  <sub><a href="README.md">Русский</a> · <b>English</b> · <a href="https://dushnilin.github.io/tachyon/en/">Docs Site</a> · <a href="docs/en/README.md">Markdown</a> · <a href="https://github.com/Dushnilin/tachyon-core">tachyon-core</a> · <a href="https://github.com/Dushnilin/tachyon-lists">tachyon-lists</a> · <a href="https://boosty.to/tachyon">Boosty</a></sub>
 </p>
 
 ---
@@ -26,7 +26,7 @@ A single control daemon (`tachyon` at `/usr/bin/tachyon` on OpenWrt or `/opt/bin
 
 ## Documentation
 
-Complete user and engineering documentation for **Tachyon 2.0** with Web UI screenshots is available in English and Russian: **[Browse Documentation Index (EN)](docs/en/README.md)** · **[Русская документация](docs/ru/README.md)**.
+Complete user and engineering documentation for **Tachyon 2.0 (Full & Light)** with Web UI screenshots is published on GitHub Pages and in the repository: **[Open Docs Site (EN)](https://dushnilin.github.io/tachyon/en/)** · **[Русская документация](https://dushnilin.github.io/tachyon/)** · **[GitHub Index](docs/en/README.md)**.
 
 <p align="center">
   <img src="./docs/images/en/01-dashboard.webp" width="92%" alt="Tachyon 2.0 Web UI Dashboard">
@@ -34,7 +34,8 @@ Complete user and engineering documentation for **Tachyon 2.0** with Web UI scre
 
 | Chapter | Summary |
 |:---|:---|
-| [01 — Installation & 1.x Migration](docs/en/01-installation.md) | OpenWrt (`opkg` / `apk`) and Entware (Keenetic/Merlin/Padavan) requirements, `install.sh` & `uninstall.sh` flags, migrating via `import-legacy` |
+| [00 — Full and Light Editions](docs/en/00-editions-full-vs-light.md) | Module matrix, RAM/Flash sizing, `tachyon-core` pairing, and lossless live edition switching |
+| [01 — Installation & 1.x Migration](docs/en/01-installation.md) | OpenWrt (`opkg` / `apk`) and Entware (Keenetic/Merlin/Padavan) requirements, `install.sh` (`--light`) & `uninstall.sh` flags, migrating via `import-legacy` |
 | [02 — Quick Start](docs/en/02-quickstart.md) | Accessing LuCI and `:1680/`, `Ctrl+K` & `Alt+P`, 18 themes, Dashboard widgets, Quick Connection Wizard, route tracing |
 | [03 — Outbound Sources & Protocols](docs/en/03-outbounds-protocols.md) | `tachyon-core` subscriptions, URIs, `amnezia_config` (`vpn://`), `AmneziaWG 2.0–3.1`, `WARP`, `FPTN`, `TewFai`, `CSQTT/WDTT`, `Tor`, `Tailscale` |
 | [04 — Routing Sections, Conditions, .trs & Balancers](docs/en/04-routing-sections-balancers.md) | Priority ordering, `fail_policy`, `anycast_ip_overrides`, Selective TProxy, boolean `expression` conditions, `.trs` lists, 12 balancer modes |
@@ -48,6 +49,8 @@ Complete user and engineering documentation for **Tachyon 2.0** with Web UI scre
 | [12 — Troubleshooting & FAQ](docs/en/12-troubleshooting-faq.md) | Quarantined sections, DNS/leak checks, `LKG` rollback, Entware/Keenetic (PPE) diagnostics, RAM/Flash tuning, `support_bundle` |
 | [13 — CLI & Configuration Reference](docs/en/13-cli-and-config.md) | `tachyon` subcommands, env vars, OpenWrt/Entware paths, `tachyon.json` schema, and `tmpfs` paths |
 | [14 — Agent REST API & MCP Server](docs/en/14-api-and-mcp.md) | Auth, `/api/agent/v1/*` & `/api/*` endpoints, `stdio` & HTTP MCP setup across all 11 tools and 5 resources |
+| [15 — Practical Scenarios](docs/en/15-examples-scenarios.md) | Step-by-step setups for Light routers, Full gateways, Entware, Outbound Desync, and per-device rules |
+| [16 — Protocols, Transports & Formats](docs/en/16-protocols-reference.md) | Complete `tachyon-core` protocol matrix, transports, CPU cipher guide, `.trs`/`.srs`, and subscription formats |
 
 ---
 

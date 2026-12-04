@@ -18,3 +18,4 @@ REFACTORING_PROGRESS.md
 *.apk
 __pycache__/
 *.pyc
+/site
