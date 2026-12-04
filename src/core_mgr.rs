@@ -8402,9 +8402,7 @@ fn build_subscription_refresh_snapshot(
         .iter()
         .filter(|src| {
             src.source_type == "subscription"
-                && target_ids
-                    .as_ref()
-                    .is_none_or(|ids| ids.contains(&src.id))
+                && target_ids.as_ref().is_none_or(|ids| ids.contains(&src.id))
         })
         .map(snapshot_subscription_source_for_refresh)
         .collect();
