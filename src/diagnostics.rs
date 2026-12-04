@@ -4235,7 +4235,8 @@ pub async fn run_ai_doctor_with_core(
         } else {
             "ОСТАНОВЛЕНО"
         },
-        snapshot.core_pid
+        snapshot
+            .core_pid
             .map(|p| p.to_string())
             .unwrap_or_else(|| "—".to_string()),
         snapshot.core_uptime_secs,
