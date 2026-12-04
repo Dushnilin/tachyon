@@ -9783,7 +9783,7 @@ fn build_fakeip_probe_store_snapshot(store: &RouterStoreData) -> RouterStoreData
     RouterStoreData {
         settings,
         sections,
-        ..Default::default()
+        ..RouterStoreData::empty_base()
     }
 }
 
@@ -10761,7 +10761,7 @@ mod tests {
 
     #[test]
     fn fakeip_probe_snapshot_preserves_probe_and_selective_tproxy_semantics() {
-        let mut store = RouterStoreData::default();
+        let mut store = RouterStoreData::empty_base();
         store.settings.core_config_path = "/tmp/core-config.json".to_string();
         store.settings.entware_dns_mode = "override".to_string();
         store.settings.entware_dns_port = 1053;
