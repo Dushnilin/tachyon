@@ -48,9 +48,8 @@ Base: `c0d973c241e6af00df0004d8241825c6b8c1558b`
 ### PR #681 — устранить цикл store/config_gen
 
 PR: https://github.com/Dushnilin/tachyon/pull/681  
-Head: `0b27908a6bbb22f89cde40587b181404577431f9`  
 Base: `c0d973c241e6af00df0004d8241825c6b8c1558b`  
-CI run: `47296308592` (in progress)
+CI run: `47296387690` (in progress)
 
 Beads: `hl4252bdf-6eu`  
 OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
