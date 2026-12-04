@@ -37,7 +37,10 @@ jobs:
           cache-dependency-path: requirements-docs.txt
 
       - name: Install documentation dependencies
-        run: pip install --no-cache-dir -r requirements-docs.txt
+        run: pip install -r requirements-docs.txt
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
 
       - name: Build static site
         run: mkdocs build --strict -f mkdocs.yml -d site
