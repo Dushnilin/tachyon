@@ -4159,11 +4159,13 @@ fn parse_request_line(head: &str) -> (String, String, String) {
 }
 
 fn parse_header(head: &str, name: &str) -> Option<String> {
-    let prefix = format!("{name}:");
-    let prefix_lower = prefix.to_ascii_lowercase();
     for line in head.lines().skip(1) {
-        if line.to_ascii_lowercase().starts_with(&prefix_lower) {
-            return Some(line[prefix.len()..].trim().to_string());
+        if line
+            .get(..name.len())
+            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name))
+            && line.as_bytes().get(name.len()) == Some(&b':')
+        {
+            return Some(line[name.len() + 1..].trim().to_string());
         }
     }
     None
@@ -4965,6 +4967,17 @@ mod p5_api_contract_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_header_is_case_insensitive_without_prefix_collisions() {
+        let head = "GET / HTTP/1.1\r\nHost: router.local\r\ncontent-length: 12\r\nX-Token-Extra: ignored\r\nX-Token:  secret value  \r\nEmpty:\r\n";
+        assert_eq!(parse_header(head, "host").as_deref(), Some("router.local"));
+        assert_eq!(parse_header(head, "Content-Length").as_deref(), Some("12"));
+        assert_eq!(parse_header(head, "x-token").as_deref(), Some("secret value"));
+        assert_eq!(parse_header(head, "empty").as_deref(), Some(""));
+        assert_eq!(parse_header(head, "x-token-ex").as_deref(), None);
+        assert_eq!(parse_header(head, "missing").as_deref(), None);
+    }
 
     #[test]
     fn test_is_trusted_lan_ip_strict_v4_and_v6() {
