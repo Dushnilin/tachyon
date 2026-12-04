@@ -11168,12 +11168,66 @@ async fn build_ubus_ai_doctor_payload(
     }
 }
 
+async fn execute_cli_lightweight_methods(
+    method: &str,
+    rest: &[String],
+    state: &Arc<AppState>,
+) -> Option<CliExecOutput> {
+    match method {
+        "component_action_log" => {
+            let job_id = rest.first().map(String::as_str).unwrap_or("");
+            let offset = rest
+                .get(1)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            let out = crate::updater::read_job_log(job_id, offset);
+            Some((0, format!("{out}\n"), String::new()))
+        }
+        "check_logs" | "check_sing_box_logs" | "check_tachyon_core_logs" => {
+            let core_only = method != "check_logs";
+            let (core_running, core_pid, core_version, recent_logs) = {
+                let live = state.live.read().await;
+                (
+                    live.core_running,
+                    live.core_pid,
+                    live.core_version.clone(),
+                    live.recent_logs.clone(),
+                )
+            };
+            let mut text = build_ui_logs_text(
+                state,
+                core_running,
+                core_pid,
+                &core_version,
+                &recent_logs,
+                core_only,
+            );
+            if !core_only {
+                let syslog = read_syslog_tachyon_lines().await;
+                if !syslog.trim().is_empty() {
+                    text.push_str("\n--- syslog (tachyon) ---\n");
+                    text.push_str(syslog.trim_end());
+                    text.push('\n');
+                }
+            }
+            if text.trim_end().lines().count() <= 2 {
+                text.push_str("\nNo log entries yet.\n");
+            }
+            Some((0, text, String::new()))
+        }
+        _ => None,
+    }
+}
+
 async fn execute_pure_rust_tachyon_cli(
     method: &str,
     rest: &[String],
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> CliExecOutput {
+    if let Some(res) = execute_cli_lightweight_methods(method, rest, state).await {
+        return res;
+    }
     let d = Box::new(state.data.read().await.clone());
     let live = Box::new(state.live.read().await.clone());
 
@@ -11288,14 +11342,17 @@ const UI_LOG_TAIL_BYTES: u64 = 96 * 1024;
 /// readable while tachyon-core is stopped, crashing or still starting.
 fn build_ui_logs_text(
     state: &Arc<AppState>,
-    live: &crate::store::LiveTelemetry,
+    core_running: bool,
+    core_pid: Option<u32>,
+    core_version: &str,
+    recent_logs: &[String],
     core_only: bool,
 ) -> String {
     let mut out = String::new();
-    let core_state = if live.core_running {
-        match live.core_pid {
-            Some(pid) => format!("running (pid {pid}, v{})", live.core_version),
-            None => format!("running (v{})", live.core_version),
+    let core_state = if core_running {
+        match core_pid {
+            Some(pid) => format!("running (pid {pid}, v{core_version})"),
+            None => format!("running (v{core_version})"),
         }
     } else {
         "not running".to_string()
@@ -11319,9 +11376,9 @@ fn build_ui_logs_text(
 
     if core_only {
         if core_log.trim().is_empty() {
-            if !live.recent_logs.is_empty() {
+            if !recent_logs.is_empty() {
                 out.push_str("\n--- recent tachyon-core output ---\n");
-                out.push_str(&live.recent_logs.join("\n"));
+                out.push_str(&recent_logs.join("\n"));
                 out.push('\n');
             } else {
                 out.push_str("\nNo tachyon-core log entries yet.\n");
@@ -11382,31 +11439,6 @@ async fn execute_cli_part_early(
             let (code, text) =
                 Box::pin(diagnostics::run_proxy_check_cli(d, live.core_running)).await;
             return Some((code, text, String::new()));
-        }
-        "check_logs" | "check_sing_box_logs" | "check_tachyon_core_logs" => {
-            let core_only = method != "check_logs";
-            let mut text = build_ui_logs_text(state, live, core_only);
-            if !core_only {
-                let syslog = read_syslog_tachyon_lines().await;
-                if !syslog.trim().is_empty() {
-                    text.push_str("\n--- syslog (tachyon) ---\n");
-                    text.push_str(syslog.trim_end());
-                    text.push('\n');
-                }
-            }
-            if text.trim_end().lines().count() <= 2 {
-                text.push_str("\nNo log entries yet.\n");
-            }
-            return Some((0, text, String::new()));
-        }
-        "component_action_log" => {
-            let job_id = rest.first().map(String::as_str).unwrap_or("");
-            let offset = rest
-                .get(1)
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(0);
-            let out = crate::updater::read_job_log(job_id, offset);
-            return Some((0, format!("{out}\n"), String::new()));
         }
         "global_check" => {
             let masked = rest.first().map(String::as_str) == Some("masked");
@@ -18598,6 +18630,33 @@ async fn run_full_ubus_leak_check(state: &Arc<AppState>, core: &Arc<CoreManager>
 mod tests {
     use super::*;
     use crate::store::{OutboundSource, RoutingSection};
+
+    #[tokio::test]
+    async fn lightweight_cli_log_handler_uses_only_recent_log_snapshot() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-cli-log-snapshot-{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        let state = Arc::new(
+            AppState::load_or_create(dir.join("store.json")).expect("load test state"),
+        );
+        {
+            let mut live = state.live.write().await;
+            live.core_running = true;
+            live.core_pid = Some(4321);
+            live.core_version = "0.6.9-test".to_string();
+            live.recent_logs.push("recent snapshot line".to_string());
+        }
+
+        let result = execute_cli_lightweight_methods("check_tachyon_core_logs", &[], &state)
+            .await
+            .expect("lightweight log handler");
+        assert_eq!(result.0, 0);
+        assert!(result.1.contains("running (pid 4321, v0.6.9-test)"));
+        assert!(result.1.contains("recent snapshot line"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn read_log_tail_returns_last_lines_even_when_file_is_large() {
