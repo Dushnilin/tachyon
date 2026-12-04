@@ -38996,9 +38996,9 @@ mod reserved_outbound_tag_tests {
 
         for expected in ["direct-1", "block-1"] {
             assert!(
-                pairs.iter().any(|(tag, obj, _)| {
-                    tag == expected && obj["tag"] == expected
-                }),
+                pairs
+                    .iter()
+                    .any(|(tag, obj, _)| { tag == expected && obj["tag"] == expected }),
                 "subscription outbound must be renamed to {expected}"
             );
         }
