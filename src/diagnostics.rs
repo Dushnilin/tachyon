@@ -8580,13 +8580,8 @@ pub async fn run_leak_check(state: &Arc<AppState>, core: Option<&Arc<CoreManager
     } else {
         String::new()
     };
-    let ipv6_leak = build_ipv6_leak_summary(
-        &d,
-        ipv6_state,
-        &direct_ipv6,
-        &proxy_ipv6,
-        nft_table_active,
-    );
+    let ipv6_leak =
+        build_ipv6_leak_summary(&d, ipv6_state, &direct_ipv6, &proxy_ipv6, nft_table_active);
     let ipv6_leaked = ipv6_leak
         .get("ipv6_leaked")
         .and_then(Value::as_bool)
