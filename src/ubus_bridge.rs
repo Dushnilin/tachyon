@@ -19300,11 +19300,7 @@ mod tests {
         });
 
         assert_eq!(
-            resolve_clash_group_for_target(
-                &store,
-                proxies.as_object(),
-                "Main"
-            ),
+            resolve_clash_group_for_target(&store, proxies.as_object(), "Main"),
             "Fallback Node"
         );
     }
