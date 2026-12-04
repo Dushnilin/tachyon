@@ -320,7 +320,6 @@ async fn handle_conn(
         let allowed_origin = {
             let d = state.data.read().await;
             origin_hdr
-                .as_deref()
                 .map(str::trim)
                 .filter(|o| !o.is_empty() && host_matches_cors(o, &d.settings.cors_origins))
                 .map(str::to_string)
