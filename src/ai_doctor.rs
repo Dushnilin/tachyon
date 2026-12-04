@@ -1287,7 +1287,7 @@ pub async fn run_ai_doctor_v4_with_endpoint(
         "provider": target.provider_name,
         "model": target.model,
         "healthy": report.healthy,
-        "root_cause": root_cause,
+        "root_cause": crypto_gen::redact_string(&root_cause),
         "confidence": confidence,
         "analysis": crypto_gen::redact_string(&analysis_text),
         "tool_trace": tool_trace,

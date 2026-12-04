@@ -22,6 +22,7 @@ import {
   isOpenWrtOnlyFixCode,
 } from '../../../helpers/platformInfo';
 import { Tachyon } from '../../../types';
+import { renderAiDoctorMarkdown } from './renderAiDoctorMarkdown';
 
 export interface AiDoctorHistoryEntry {
   timestamp: string;
@@ -350,13 +351,13 @@ export function renderAiDoctorModal(options: AiDoctorModalOptions): void {
     return E('div', { class: 'cbi-section-node' }, [
       renderRootCauseBanner(),
       E(
-        'pre',
+        'div',
         {
           class: 'tachyon-partial-modal__content alert-message notice',
           style:
-            'white-space: pre-wrap; font-family: inherit; font-size: 12px; line-height: 1.5; max-height: 320px; overflow-y: auto; margin: 0; padding: 12px; border-radius: 6px; border: 1px solid var(--border-color, rgba(0,0,0,0.1));',
+            'font-family: inherit; font-size: 12px; line-height: 1.5; max-height: 340px; overflow-y: auto; margin: 0; padding: 12px; border-radius: 6px; border: 1px solid var(--border-color, rgba(0,0,0,0.1));',
         },
-        report,
+        renderAiDoctorMarkdown(report, E),
       ),
       quickFixes.length > 0
         ? E(

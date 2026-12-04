@@ -10,9 +10,7 @@ use serde_json::{Value, json};
 use crate::core_mgr::CoreManager;
 use crate::crypto_gen;
 use crate::diagnostics;
-use crate::net_stack;
 use crate::store::AppState;
-use crate::sys_info;
 use crate::transaction;
 use crate::watchdog;
 
@@ -130,80 +128,13 @@ fn mcp_tools_list_response(id: Value) -> Value {
     })
 }
 
-async fn refresh_live_telemetry_for_mcp(state: &Arc<AppState>, core: &Arc<CoreManager>) {
-    let (health_res, nft_active) = tokio::join!(
-        Box::pin(core.get_core_health()),
-        Box::pin(net_stack::check_nft_table_active()),
-    );
-
-    let fallback_proc = if health_res.is_err() {
-        sys_info::find_running_process_by_name("tachyon-core")
-    } else {
-        None
-    };
-
-    let mut live = state.live.write().await;
-    live.nft_table_active = nft_active;
-
-    match health_res {
-        Ok(health) => {
-            let pid_opt = health
-                .pointer("/config_state/pid")
-                .or_else(|| health.get("pid"))
-                .and_then(Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok())
-                .or(live.core_pid);
-            let uptime = health
-                .get("uptime_secs")
-                .and_then(Value::as_u64)
-                .unwrap_or(live.core_uptime_secs);
-            let rss = health
-                .pointer("/memory/rss_bytes")
-                .and_then(Value::as_u64)
-                .unwrap_or_else(|| pid_opt.map(sys_info::process_rss_bytes).unwrap_or(0));
-            let active_conns = health
-                .pointer("/connections/active")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
-            let version = health
-                .get("version")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-
-            live.core_running = true;
-            live.core_pid = pid_opt;
-            live.core_uptime_secs = uptime;
-            live.core_rss_bytes = rss;
-            live.active_connections = active_conns;
-            if let Some(ver) = version {
-                live.core_version = ver.to_string();
-            }
-        }
-        Err(_) => {
-            if let Some((pid, uptime)) = fallback_proc {
-                live.core_running = true;
-                live.core_pid = Some(pid);
-                live.core_uptime_secs = uptime;
-                live.core_rss_bytes = sys_info::process_rss_bytes(pid);
-            } else {
-                live.core_running = false;
-                live.core_pid = None;
-                live.core_uptime_secs = 0;
-                live.core_rss_bytes = 0;
-                live.active_connections = 0;
-            }
-        }
-    }
-}
-
 #[inline(never)]
 fn mcp_build_support_bundle<'a>(
     state: &'a Arc<AppState>,
     core: &'a Arc<CoreManager>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
     Box::pin(async move {
-        refresh_live_telemetry_for_mcp(state, core).await;
+        diagnostics::refresh_live_telemetry(state, core).await;
         diagnostics::build_support_bundle_with_core(state, core).await
     })
 }
@@ -222,9 +153,10 @@ fn mcp_apply_quick_fix<'a>(
             + 'a,
     >,
 > {
-    Box::pin(diagnostics::apply_quick_fix_verified(
-        state, core, fix_id, dry_run, force,
-    ))
+    Box::pin(async move {
+        diagnostics::refresh_live_telemetry(state, core).await;
+        diagnostics::apply_quick_fix_verified(state, core, fix_id, dry_run, force).await
+    })
 }
 
 #[inline(never)]
@@ -232,7 +164,10 @@ fn mcp_run_local_doctor<'a>(
     state: &'a Arc<AppState>,
     core: &'a Arc<CoreManager>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = diagnostics::DoctorReport> + Send + 'a>> {
-    Box::pin(diagnostics::run_local_doctor_with_core(state, core))
+    Box::pin(async move {
+        diagnostics::refresh_live_telemetry(state, core).await;
+        diagnostics::run_local_doctor_with_core(state, core).await
+    })
 }
 
 #[inline(never)]
@@ -287,7 +222,10 @@ fn mcp_capture_blackbox<'a>(
         dyn std::future::Future<Output = anyhow::Result<crate::store::BlackboxSummary>> + Send + 'a,
     >,
 > {
-    Box::pin(watchdog::capture_blackbox(state, core, reason))
+    Box::pin(async move {
+        diagnostics::refresh_live_telemetry(state, core).await;
+        watchdog::capture_blackbox(state, core, reason).await
+    })
 }
 
 pub async fn handle_mcp_rpc(state: &Arc<AppState>, core: &Arc<CoreManager>, req: &Value) -> Value {
@@ -477,16 +415,27 @@ pub async fn run_stdio_mcp(state: Arc<AppState>, core: Arc<CoreManager>) -> anyh
         if trimmed.is_empty() {
             continue;
         }
-        if let Ok(req) = serde_json::from_str::<Value>(trimmed) {
-            let has_id = req.get("id").is_some_and(|v| !v.is_null());
-            let is_notification = !has_id
-                || req
-                    .get("method")
-                    .and_then(Value::as_str)
-                    .is_some_and(|m| m.starts_with("notifications/"));
-            let resp = handle_mcp_rpc(&state, &core, &req).await;
-            if !is_notification {
-                let mut out = serde_json::to_vec(&resp)?;
+        match serde_json::from_str::<Value>(trimmed) {
+            Ok(req) => {
+                let has_id = req.get("id").is_some_and(|v| !v.is_null());
+                let resp = handle_mcp_rpc(&state, &core, &req).await;
+                if has_id {
+                    let mut out = serde_json::to_vec(&resp)?;
+                    out.push(b'\n');
+                    stdout.write_all(&out)?;
+                    stdout.flush()?;
+                }
+            }
+            Err(_) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": {
+                        "code": -32700,
+                        "message": "Parse error"
+                    }
+                });
+                let mut out = serde_json::to_vec(&err_resp)?;
                 out.push(b'\n');
                 stdout.write_all(&out)?;
                 stdout.flush()?;
@@ -564,6 +513,12 @@ mod tests {
                 id: "sub_secret".into(),
                 source_type: "subscription".into(),
                 subscription_urls: vec!["https://example.invalid/super-secret-sub".into()],
+                cached_nodes: vec![crate::store::ParsedProxyNode {
+                    tag: "Secret Node".into(),
+                    protocol: "vless".into(),
+                    raw_uri: "vless://secret-uuid@1.2.3.4:443#Node".into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
             });
         }
@@ -606,6 +561,35 @@ mod tests {
             .and_then(|arr| arr.iter().find(|s| s["id"] == "sub_secret"))
             .expect("sub_secret must be present in config_redacted");
         assert_eq!(secret_src["subscription_urls"], json!(["[REDACTED]"]));
+        assert!(secret_src.get("cached_nodes").is_none());
+        assert_eq!(secret_src["cached_nodes_count"], json!(1));
+        assert!(!text.contains("secret-uuid"));
+
+        let doctor_resp = handle_mcp_rpc(
+            &state,
+            &core,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "resources/read",
+                "params": { "uri": "tachyon://doctor" }
+            }),
+        )
+        .await;
+        let doc_text = doctor_resp["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap();
+        let doc_val: Value = serde_json::from_str(doc_text).unwrap();
+        let findings = doc_val["findings"].as_array().unwrap();
+        for f in findings {
+            if matches!(f["id"].as_str(), Some("core_stopped") | Some("nft_missing")) {
+                assert!(
+                    !f["evidence"].is_null(),
+                    "finding {} must include structured evidence",
+                    f["id"]
+                );
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

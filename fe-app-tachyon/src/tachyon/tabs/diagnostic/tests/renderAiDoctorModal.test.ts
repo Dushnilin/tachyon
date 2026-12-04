@@ -99,6 +99,7 @@ import {
   renderAiDoctorModal,
   saveAiDoctorHistory,
 } from '../partials/renderAiDoctorModal';
+import { renderAiDoctorMarkdown } from '../partials/renderAiDoctorMarkdown';
 
 describe('renderAiDoctorModal helpers', () => {
   let mockStorage: Record<string, string>;
@@ -178,5 +179,26 @@ describe('renderAiDoctorModal helpers', () => {
     });
 
     expect(showModalMock).toHaveBeenCalled();
+  });
+
+  it('renders markdown report safely into structured elements without breaking snake_case', () => {
+    const nodes = renderAiDoctorMarkdown(
+      [
+        '### Заголовок отчёта',
+        '- **Ядро `tachyon-core`**: _локальный режим_',
+        '- **[ПОДАВЛЕНО: dns_resolving_ok]** _Ошибок нет_',
+        'Обычная <script>alert(1)</script> строка',
+      ].join('\n'),
+      (globalThis as any).E,
+    );
+
+    expect(nodes.some((n: any) => n.tagName === 'H3')).toBe(true);
+    const list = nodes.find((n: any) => n.tagName === 'UL');
+    expect(list).toBeDefined();
+    expect(list.children).toHaveLength(2);
+    const serialized = JSON.stringify(nodes);
+    expect(serialized).toContain('dns_resolving_ok');
+    expect(serialized).toContain('<script>alert(1)</script>');
+    expect(nodes.every((n: any) => n.tagName !== 'SCRIPT')).toBe(true);
   });
 });

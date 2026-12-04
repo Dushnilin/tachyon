@@ -163,11 +163,42 @@ pub fn is_sensitive_key(key: &str) -> bool {
         || k.contains("web_page_url")
         || k.contains("webpageurl")
         || k.contains("subscription_url")
+        || k.contains("subscription_link")
         || k.contains("sub_url")
         || k.contains("raw_links")
         || k.contains("raw_config")
         || k.contains("proxy_links")
         || k.contains("proxy_url")
+        || k.contains("outbound_json")
+        || k.contains("custom_json")
+        || k.contains("inbound_json")
+        || k.contains("amnezia_config")
+        || k.contains("amnezia_conf")
+        || k.contains("openvpn_key")
+        || k.contains("openvpn_tls_auth")
+        || k.contains("openvpn_tls_crypt")
+        || k.contains("openvpn_cert")
+        || k.contains("openvpn_config")
+        || k == "psk"
+        || k.ends_with("_psk")
+        || k.contains("short_id")
+        || k.contains("public_key")
+        || k.contains("crypto_key")
+        || k.contains("protection_key")
+        || k.contains("cookie")
+        || matches!(
+            k.as_str(),
+            "csqtt_hashes"
+                | "csqtt_uri"
+                | "masque_uri"
+                | "warp_flow_uri"
+                | "raw_uri"
+                | "naive_extra_headers"
+                | "hwid"
+                | "sub_id"
+                | "auth_str"
+                | "sub_support_url"
+        )
 }
 
 /// Redact inline URI credentials, UUIDs, and tokens from free-form text or logs.
@@ -178,6 +209,7 @@ pub fn redact_string(input: &str) -> String {
         "vmess://",
         "trojan://",
         "ss://",
+        "ssr://",
         "hysteria2://",
         "hy2://",
         "tuic://",
@@ -186,13 +218,24 @@ pub fn redact_string(input: &str) -> String {
         "wg://",
         "awg://",
         "fptn://",
+        "fptnb://",
         "wdtt://",
         "csqtt://",
         "qwdtt://",
         "anytls://",
         "naive://",
+        "naive+https://",
+        "snell://",
+        "sudoku://",
+        "masque://",
+        "tewfai://",
+        "trusttunnel://",
+        "shadowtls://",
         "socks5://",
         "socks4://",
+        "socks://",
+        "turn://",
+        "turns://",
         "http://",
         "https://",
     ] {
@@ -216,7 +259,7 @@ pub fn redact_string(input: &str) -> String {
     }
 
     // Mask opaque Base64/Brotli URI payloads without userinfo `@`.
-    for prefix in ["vmess://", "vpn://", "fptnb:", "fptn:"] {
+    for prefix in ["vmess://", "vpn://", "fptnb:", "fptn:", "ssr://", "ss://"] {
         let mut search_from = 0;
         while let Some(pos) = out[search_from..].find(prefix) {
             let start = search_from + pos + prefix.len();
@@ -233,11 +276,93 @@ pub fn redact_string(input: &str) -> String {
                     c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']' | '}' | ';' | '<')
                 })
                 .unwrap_or(out.len() - start);
+            if prefix == "ss://" {
+                // Legacy `ss://<base64>#name` has no `@`; SIP002 `ss://userinfo@host` was already handled above.
+                let token = &out[start..start + payload_len];
+                if token.contains('@') {
+                    search_from = start + payload_len;
+                    continue;
+                }
+                let mask_len = token.find('#').unwrap_or(payload_len);
+                if mask_len > 0 {
+                    out.replace_range(start..start + mask_len, "[REDACTED]");
+                    search_from = start + "[REDACTED]".len();
+                } else {
+                    search_from = start;
+                }
+                continue;
+            }
             if payload_len > 0 {
                 out.replace_range(start..start + payload_len, "[REDACTED]");
                 search_from = start + "[REDACTED]".len();
             } else {
                 search_from = start;
+            }
+        }
+    }
+
+    // Mask PEM private key blocks.
+    let mut pem_cursor = 0;
+    while let Some(rel) = out[pem_cursor..].find("-----BEGIN ") {
+        let begin_pos = pem_cursor + rel;
+        if let Some(hdr_end_rel) = out[begin_pos..].find("PRIVATE KEY-----") {
+            let hdr_end = begin_pos + hdr_end_rel + "PRIVATE KEY-----".len();
+            if let Some(end_rel) = out[hdr_end..].find("-----END ")
+                && let Some(tail_rel) = out[hdr_end + end_rel..].find("PRIVATE KEY-----")
+            {
+                let end_pos = hdr_end + end_rel + tail_rel + "PRIVATE KEY-----".len();
+                out.replace_range(begin_pos..end_pos, "[REDACTED PRIVATE KEY]");
+                pem_cursor = begin_pos + "[REDACTED PRIVATE KEY]".len();
+                continue;
+            }
+        }
+        pem_cursor = begin_pos + "-----BEGIN ".len();
+    }
+
+    // Mask WireGuard / AmneziaWG INI assignments with spaces around `=` (`PrivateKey = ...`, `PresharedKey = ...`).
+    for marker in ["privatekey", "presharedkey"] {
+        let mut cursor = 0;
+        loop {
+            let lower = out[cursor..].to_ascii_lowercase();
+            let Some(rel) = lower.find(marker) else {
+                break;
+            };
+            let match_start = cursor + rel;
+            let after_key = match_start + marker.len();
+            if !out.is_char_boundary(after_key) {
+                break;
+            }
+            let prev_is_ident = match_start > 0
+                && out.is_char_boundary(match_start)
+                && out[..match_start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            if prev_is_ident {
+                cursor = after_key;
+                continue;
+            }
+            let rest = &out[after_key..];
+            let ws_before_eq = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+            let after_ws = &rest[ws_before_eq..];
+            if !after_ws.starts_with('=') {
+                cursor = after_key;
+                continue;
+            }
+            let after_eq = &after_ws[1..];
+            let ws_after_eq = after_eq.len() - after_eq.trim_start_matches([' ', '\t']).len();
+            let val_start = after_key + ws_before_eq + 1 + ws_after_eq;
+            let val_end_rel = out[val_start..]
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '&' | '"' | '\'' | ';' | ',' | ')' | ']')
+                })
+                .unwrap_or(out.len() - val_start);
+            let val_end = val_start + val_end_rel;
+            if val_end > val_start && &out[val_start..val_end] != "[REDACTED]" {
+                out.replace_range(val_start..val_end, "[REDACTED]");
+                cursor = val_start + "[REDACTED]".len();
+            } else {
+                cursor = val_end.max(val_start).min(out.len());
             }
         }
     }
@@ -259,6 +384,9 @@ pub fn redact_string(input: &str) -> String {
         ("private_key=", false),
         ("bot_token=", false),
         ("pass=", true),
+        ("sid=", true),
+        ("pbk=", true),
+        ("psk=", true),
     ] {
         let mut cursor = 0;
         loop {
@@ -1239,5 +1367,75 @@ mod tests {
         assert_eq!(src["sub_web_page_url"], "[REDACTED]");
         assert_eq!(src["raw_links"], serde_json::json!(["[REDACTED]"]));
         assert_eq!(src["empty_urls"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn redact_masks_extended_secrets_uris_pem_and_ini() {
+        let j = serde_json::json!({
+            "sections": [{
+                "id": "main",
+                "warp_flow_subscription_links": ["https://example.invalid/warp-secret-1"],
+                "olcrtc_subscription_links": ["https://example.invalid/olcrtc-secret-2"],
+                "csqtt_vk_cookie": "remixsid=secretcookie"
+            }],
+            "outbound_sources": [{
+                "id": "src1",
+                "outbound_jsons": ["{\"uuid\":\"1111-secret\"}"],
+                "amnezia_configs": ["[Interface]\nPrivateKey = superprivkey\nPresharedKey = superpsk\n"],
+                "openvpn_key": "-----BEGIN PRIVATE KEY-----\nSECRETBASE64\n-----END PRIVATE KEY-----",
+                "psk": "my-snell-psk",
+                "reality_short_id": "abcd1234",
+                "awg_header_protection_key": "awg-secret",
+                "hwid": "hw-secret-99"
+            }],
+            "inbounds": [{
+                "id": "in1",
+                "inbound_json": "{\"password\":\"inpass\"}"
+            }],
+            "log_line": "err on ss://YWVzLTI1Ni1nY206cGFzc0AxLjIuMy40OjQ0Mw==#Node1 sid=deadbeef pbk=pub123 psk=psk99"
+        });
+        let r = redact_json_value(&j);
+        assert_eq!(
+            r["sections"][0]["warp_flow_subscription_links"],
+            serde_json::json!(["[REDACTED]"])
+        );
+        assert_eq!(
+            r["sections"][0]["olcrtc_subscription_links"],
+            serde_json::json!(["[REDACTED]"])
+        );
+        assert_eq!(r["sections"][0]["csqtt_vk_cookie"], "[REDACTED]");
+        assert_eq!(
+            r["outbound_sources"][0]["outbound_jsons"],
+            serde_json::json!(["[REDACTED]"])
+        );
+        assert_eq!(
+            r["outbound_sources"][0]["amnezia_configs"],
+            serde_json::json!(["[REDACTED]"])
+        );
+        assert_eq!(r["outbound_sources"][0]["openvpn_key"], "[REDACTED]");
+        assert_eq!(r["outbound_sources"][0]["psk"], "[REDACTED]");
+        assert_eq!(r["outbound_sources"][0]["reality_short_id"], "[REDACTED]");
+        assert_eq!(
+            r["outbound_sources"][0]["awg_header_protection_key"],
+            "[REDACTED]"
+        );
+        assert_eq!(r["outbound_sources"][0]["hwid"], "[REDACTED]");
+        assert_eq!(r["inbounds"][0]["inbound_json"], "[REDACTED]");
+        let log = r["log_line"].as_str().unwrap();
+        assert!(!log.contains("YWVzLTI1Ni"));
+        assert!(!log.contains("deadbeef"));
+        assert!(!log.contains("pub123"));
+        assert!(!log.contains("psk99"));
+        assert!(log.contains("ss://[REDACTED]#Node1"));
+
+        let raw_ini = "[Interface]\nPrivateKey = AAAA1111BBBB\nPresharedKey = CCCC2222\n";
+        let ini_redacted = redact_string(raw_ini);
+        assert!(!ini_redacted.contains("AAAA1111BBBB"));
+        assert!(!ini_redacted.contains("CCCC2222"));
+
+        let pem = "cert:\n-----BEGIN EC PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END EC PRIVATE KEY-----\ndone";
+        let pem_redacted = redact_string(pem);
+        assert!(!pem_redacted.contains("MIIEpAIBAAKCAQEA"));
+        assert!(pem_redacted.contains("[REDACTED PRIVATE KEY]"));
     }
 }

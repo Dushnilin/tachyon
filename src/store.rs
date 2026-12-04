@@ -1618,7 +1618,7 @@ impl Default for GlobalSettings {
             enable_badwan_interface_monitoring: false,
             show_router_connections: false,
             badwan_monitored_interfaces: Vec::new(),
-            badwan_reload_delay: 5,
+            badwan_reload_delay: 2000,
             ipv6_mode: "auto".to_string(),
             ipv6_leak_guard: true,
             enable_ipv6: false,
@@ -6109,6 +6109,80 @@ impl RouterStoreData {
                     {
                         self.settings.ai_metrics_retention_hours = v;
                     }
+                    if let Some(v) = b.opt("ai_reload_dedup_enabled") {
+                        self.settings.ai_reload_dedup_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("ai_metrics_enabled") {
+                        self.settings.ai_metrics_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("ai_smart_cooldowns_enabled") {
+                        self.settings.ai_smart_cooldowns_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("ai_config_validation_enabled") {
+                        self.settings.ai_config_validation_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("ai_graceful_degradation_enabled") {
+                        self.settings.ai_graceful_degradation_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("ai_adaptive_intervals_enabled") {
+                        self.settings.ai_adaptive_intervals_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("ai_anomaly_detection_enabled") {
+                        self.settings.ai_anomaly_detection_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("ai_anomaly_reconnect_threshold")
+                        .and_then(|s| s.parse::<u32>().ok())
+                    {
+                        self.settings.ai_anomaly_reconnect_threshold = v.clamp(1, 1000);
+                    }
+                    if let Some(v) = b.opt("enable_rag") {
+                        self.settings.enable_rag = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("qos_priority_engine") {
+                        self.settings.qos_priority_engine = v.to_string();
+                    }
+                    if let Some(v) = b.opt("honeypot_enabled") {
+                        self.settings.honeypot_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("decoy_mode") {
+                        self.settings.decoy_mode = v.to_string();
+                    }
+                    if let Some(v) = b.opt("enable_badwan_interface_monitoring") {
+                        self.settings.enable_badwan_interface_monitoring = parse_bool(v);
+                    }
+                    let badwan_ifaces = b.list("badwan_monitored_interfaces");
+                    if !badwan_ifaces.is_empty()
+                        || (reset_omitted_fields && has_key("badwan_monitored_interfaces"))
+                    {
+                        self.settings.badwan_monitored_interfaces = badwan_ifaces;
+                    }
+                    if let Some(v) = b
+                        .opt("badwan_reload_delay")
+                        .and_then(|s| s.parse::<u32>().ok())
+                    {
+                        self.settings.badwan_reload_delay = v;
+                    }
+                    let torr_ports: Vec<u16> = b
+                        .list("torrserver_ports")
+                        .into_iter()
+                        .flat_map(|s| {
+                            s.split([',', ' '])
+                                .filter_map(|p| p.trim().parse::<u16>().ok())
+                                .collect::<Vec<_>>()
+                        })
+                        .collect();
+                    if !torr_ports.is_empty()
+                        || (reset_omitted_fields && has_key("torrserver_ports"))
+                    {
+                        self.settings.torrserver_ports = torr_ports;
+                    }
+                    if let Some(v) = b.opt("tailscale_enabled") {
+                        self.settings.tailscale_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("download_all_presets") {
+                        self.settings.download_all_presets = parse_bool(v);
+                    }
                     if let Some(v) = b.opt("ai_proxy_health_enabled") {
                         self.settings.ai_proxy_health_enabled = parse_bool(v);
                     }
@@ -9311,7 +9385,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                     "detect_server_country",
                     "detect_server_country_mode",
                 ],
-                &[],
+                &["section"],
                 existing_obj(&bal.id),
                 &bal_extra,
             ),
@@ -14632,6 +14706,44 @@ config outbound_source 'awg31_src'
             exported["main"]["dashboard_include_outbounds"],
             serde_json::json!(["DE #1", "NL #2"])
         );
+    }
+
+    #[test]
+    fn test_ai_watchdog_settings_and_log_level_json_sections_roundtrip() {
+        let mut store = RouterStoreData::default();
+        assert!(!store.settings.ai_adaptive_intervals_enabled);
+        assert!(!store.settings.ai_anomaly_detection_enabled);
+
+        let payload = serde_json::json!({
+            "settings": {
+                ".type": "settings",
+                ".name": "settings",
+                "log_level": "error",
+                "ai_adaptive_intervals_enabled": "1",
+                "ai_anomaly_detection_enabled": "1",
+                "ai_anomaly_reconnect_threshold": "12",
+                "ai_reload_dedup_enabled": "0",
+                "qos_priority_engine": "cake"
+            }
+        });
+
+        store.import_from_json_sections(payload.as_object().unwrap());
+        assert_eq!(store.settings.log_level, "error");
+        assert!(store.settings.ai_adaptive_intervals_enabled);
+        assert!(store.settings.ai_anomaly_detection_enabled);
+        assert_eq!(store.settings.ai_anomaly_reconnect_threshold, 12);
+        assert!(!store.settings.ai_reload_dedup_enabled);
+        assert_eq!(store.settings.qos_priority_engine, "cake");
+
+        let exported = store.to_json_sections(None);
+        let mut reloaded = RouterStoreData::default();
+        reloaded.import_from_json_sections(exported.as_object().unwrap());
+        assert_eq!(reloaded.settings.log_level, "error");
+        assert!(reloaded.settings.ai_adaptive_intervals_enabled);
+        assert!(reloaded.settings.ai_anomaly_detection_enabled);
+        assert_eq!(reloaded.settings.ai_anomaly_reconnect_threshold, 12);
+        assert!(!reloaded.settings.ai_reload_dedup_enabled);
+        assert_eq!(reloaded.settings.qos_priority_engine, "cake");
     }
 
     #[test]

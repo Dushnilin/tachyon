@@ -557,6 +557,7 @@ fn load_community_list_cidrs_for_selective(
 fn collect_community_subnet_tokens_for_selective(
     store: &RouterStoreData,
     community_lists: &[String],
+    rule_set: &[String],
     rule_set_with_subnets: &[String],
     community_subnets: bool,
     sink: &mut SelectiveCidrSink<'_>,
@@ -569,6 +570,17 @@ fn collect_community_subnet_tokens_for_selective(
             lists_with_subnets.push(t.to_string());
         }
     };
+    let low_ram = crate::config_gen::is_low_ram_device();
+    for l in community_lists.iter().chain(rule_set.iter()) {
+        let low = l.trim().to_ascii_lowercase();
+        let canonical = crate::config_gen::resolve_tachyon_list_canonical_name(
+            low.trim_start_matches("trs-"),
+            low_ram,
+        );
+        if canonical == "telegram" {
+            push_list("telegram");
+        }
+    }
     if community_subnets {
         for l in community_lists {
             push_list(l);
@@ -723,6 +735,7 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
             collect_community_subnet_tokens_for_selective(
                 store,
                 &sec.community_lists,
+                &[],
                 &sec.rule_set_with_subnets,
                 sec.community_subnets,
                 &mut sink,
@@ -810,6 +823,7 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
                 collect_community_subnet_tokens_for_selective(
                     store,
                     &cond.community_lists,
+                    &cond.rule_set,
                     &cond.rule_set_with_subnets,
                     cond.community_subnets,
                     &mut sink,
@@ -876,6 +890,7 @@ pub(crate) fn collect_selective_tproxy_targets_with_ipv6(
                 collect_community_subnet_tokens_for_selective(
                     store,
                     &cond.community_lists,
+                    &cond.rule_set,
                     &cond.rule_set_with_subnets,
                     cond.community_subnets,
                     &mut sink,
@@ -9985,6 +10000,37 @@ dhcp.cfg01411c.tachyon_prev_server='1.1.1.1 8.8.8.8'
         assert!(nft.contains("ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } udp dport { 443, 5000-5020, 3478, 19294-19344, 50000-65535 } tproxy"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_selective_tproxy_telegram_emits_dc_subnets_without_community_subnets() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "tproxy".to_string();
+        store.settings.routing_strategy = "split".to_string();
+        store.settings.fakeip_enabled = true;
+        store.settings.selective_tproxy = true;
+        store.sections = vec![crate::store::RoutingSection {
+            id: "Telegram".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            community_lists: vec!["telegram".to_string()],
+            community_subnets: false,
+            ..Default::default()
+        }];
+
+        let nft = compile_nftables_ruleset(&store);
+        assert!(nft.contains("set selective_dst_v4"));
+        for cidr in [
+            "91.108.4.0/22",
+            "91.108.8.0/21",
+            "91.108.16.0/21",
+            "91.108.56.0/22",
+            "149.154.160.0/20",
+            "185.76.151.0/24",
+        ] {
+            assert!(nft.contains(cidr), "missing {cidr} in selective_dst_v4");
+        }
     }
 
     #[test]

@@ -2039,6 +2039,25 @@ fn safe_snapshot_file_path(state: &AppState, file_arg: &str) -> Option<(String, 
     None
 }
 
+fn format_snapshot_stamp_utc(stamp: &str) -> String {
+    let b = stamp.trim().as_bytes();
+    if b.len() == 15
+        && b[8] == b'-'
+        && b[0..8].iter().all(u8::is_ascii_digit)
+        && b[9..15].iter().all(u8::is_ascii_digit)
+    {
+        return format!(
+            "{}-{}-{} {}:{} UTC",
+            &stamp[0..4],
+            &stamp[4..6],
+            &stamp[6..8],
+            &stamp[9..11],
+            &stamp[11..13]
+        );
+    }
+    stamp.to_string()
+}
+
 async fn render_snapshots_list(state: &Arc<AppState>) -> BotReply {
     let ru = {
         let d = state.data.read().await;
@@ -2072,6 +2091,7 @@ async fn render_snapshots_list(state: &Arc<AppState>) -> BotReply {
             let file = item.get("file").and_then(Value::as_str).unwrap_or("");
             let name = item.get("name").and_then(Value::as_str).unwrap_or(file);
             let stamp = item.get("stamp").and_then(Value::as_str).unwrap_or("-");
+            let stamp_display = format_snapshot_stamp_utc(stamp);
             let size = item.get("size").and_then(Value::as_u64).unwrap_or(0);
             let secs = item
                 .pointer("/counts/sections")
@@ -2080,12 +2100,15 @@ async fn render_snapshots_list(state: &Arc<AppState>) -> BotReply {
             lines.push(format!(
                 "- <b>{}</b> (<code>{}</code>, {}, {} sec)",
                 escape_html(name),
-                escape_html(stamp),
+                escape_html(&stamp_display),
                 format_bytes_human(size),
                 secs
             ));
             rows.push(vec![
-                cb_btn(&format!("{name} ({stamp})"), &format!("snap_view {file}")),
+                cb_btn(
+                    &format!("{name} ({stamp_display})"),
+                    &format!("snap_view {file}"),
+                ),
                 cb_btn(tr(ru, "Файл", "File"), &format!("snap_doc {file}")),
             ]);
         }

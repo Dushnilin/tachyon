@@ -1153,6 +1153,13 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
         (live.lkg_observing, live.safe_minimal_active)
     };
 
+    Box::pin(maybe_tick_wan_failover(
+        core,
+        core_alive && !manual_stop,
+        now,
+    ))
+    .await;
+
     if !core_alive && !manual_stop {
         let store_snapshot = core.state.data.read().await.clone();
         let _ = net_stack::hold_kill_switch(&store_snapshot).await;
@@ -1602,6 +1609,627 @@ pub(crate) fn mark_drift_reload_executed(
     wd.last_drift_reload_key = Some((desired_digest.to_string(), applied_digest.to_string()));
     wd.last_drift_reload_desired_digest = desired_digest.to_string();
     wd.drift_reload_streak = wd.drift_reload_streak.saturating_add(1);
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultRouteEntry {
+    pub dev: String,
+    pub via: Option<String>,
+    pub metric: u32,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WanIfaceStatus {
+    pub up: bool,
+    pub device: Option<String>,
+    pub gateway: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WanIfaceRuntime {
+    pub logical_iface: String,
+    pub device: String,
+    pub gateway: Option<String>,
+    pub link_up: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct WanFailoverState {
+    pub enabled: bool,
+    pub active_wan: String,
+    pub active_interface: String,
+    pub primary_interface: String,
+    pub backup_interface: String,
+    pub primary_up: bool,
+    pub backup_up: bool,
+    pub fail_count: u32,
+    pub ok_count: u32,
+    pub last_check_ts: i64,
+    pub last_switch_ts: i64,
+    pub last_switch_reason: String,
+}
+
+impl Default for WanFailoverState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            active_wan: "primary".to_string(),
+            active_interface: "wan".to_string(),
+            primary_interface: "wan".to_string(),
+            backup_interface: "wan2".to_string(),
+            primary_up: false,
+            backup_up: false,
+            fail_count: 0,
+            ok_count: 0,
+            last_check_ts: 0,
+            last_switch_ts: 0,
+            last_switch_reason: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WanFailoverSwitch {
+    ToBackup {
+        from: String,
+        to: String,
+        reason: String,
+    },
+    ToPrimary {
+        from: String,
+        to: String,
+        reason: String,
+    },
+}
+
+fn wan_failover_state_path() -> PathBuf {
+    crate::store::runtime_state_dir().join("wan_failover_state.json")
+}
+
+fn load_wan_failover_state_for_settings(
+    settings: &crate::store::GlobalSettings,
+) -> WanFailoverState {
+    let primary = normalized_wan_iface_name(&settings.wan_failover_primary, "wan");
+    let backup = normalized_wan_iface_name(&settings.wan_failover_backup, "wan2");
+    let mut st = std::fs::read_to_string(wan_failover_state_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<WanFailoverState>(&raw).ok())
+        .unwrap_or_default();
+    st.enabled = settings.wan_failover_enabled;
+    st.primary_interface = primary.clone();
+    st.backup_interface = backup.clone();
+    if st.active_wan != "backup" {
+        st.active_wan = "primary".to_string();
+        st.active_interface = primary;
+    } else {
+        st.active_interface = backup;
+    }
+    st
+}
+
+fn save_wan_failover_state(st: &WanFailoverState) {
+    if let Ok(bytes) = serde_json::to_vec(st) {
+        let _ = crypto_gen::write_file_if_changed(wan_failover_state_path(), &bytes);
+    }
+}
+
+fn normalized_wan_iface_name(raw: &str, fallback: &str) -> String {
+    net_stack::sanitize_iface_name(raw).unwrap_or_else(|| fallback.to_string())
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn parse_ipv4_default_routes(stdout: &str) -> Vec<DefaultRouteEntry> {
+    let mut routes = Vec::new();
+    for line in stdout.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.first().copied() != Some("default") {
+            continue;
+        }
+        let mut dev: Option<String> = None;
+        let mut via: Option<String> = None;
+        let mut metric: u32 = 0;
+        let mut i = 1;
+        while i < tokens.len() {
+            match tokens[i] {
+                "dev" if i + 1 < tokens.len() => {
+                    dev = net_stack::sanitize_iface_name(tokens[i + 1]);
+                    i += 2;
+                }
+                "via" if i + 1 < tokens.len() => {
+                    if let Ok(ip) = tokens[i + 1].parse::<Ipv4Addr>() {
+                        via = Some(ip.to_string());
+                    }
+                    i += 2;
+                }
+                "metric" if i + 1 < tokens.len() => {
+                    if let Ok(m) = tokens[i + 1].parse::<u32>() {
+                        metric = m;
+                    }
+                    i += 2;
+                }
+                _ => {
+                    i += 1;
+                }
+            }
+        }
+        if let Some(dev_name) = dev {
+            routes.push(DefaultRouteEntry {
+                dev: dev_name,
+                via,
+                metric,
+            });
+        }
+    }
+    routes
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn parse_ubus_interface_status(json_str: &str) -> Option<WanIfaceStatus> {
+    let val: Value = serde_json::from_str(json_str).ok()?;
+    let up = val.get("up").and_then(Value::as_bool).unwrap_or(false);
+    let device = ["l3_device", "device"]
+        .into_iter()
+        .find_map(|k| val.get(k).and_then(Value::as_str))
+        .and_then(net_stack::sanitize_iface_name);
+    let gateway = val.get("route").and_then(Value::as_array).and_then(|arr| {
+        arr.iter().find_map(|r| {
+            let target = r.get("target").and_then(Value::as_str)?;
+            let mask = r.get("mask").and_then(Value::as_u64)?;
+            if target == "0.0.0.0" && mask == 0 {
+                r.get("nexthop")
+                    .and_then(Value::as_str)
+                    .and_then(|ip| ip.parse::<Ipv4Addr>().ok())
+                    .map(|ip| ip.to_string())
+            } else {
+                None
+            }
+        })
+    });
+    Some(WanIfaceStatus {
+        up,
+        device,
+        gateway,
+    })
+}
+
+pub fn evaluate_wan_failover_transition(
+    state: &mut WanFailoverState,
+    settings: &crate::store::GlobalSettings,
+    primary_probe_ok: bool,
+    backup_probe_ok: bool,
+    now: i64,
+) -> Option<WanFailoverSwitch> {
+    let primary = normalized_wan_iface_name(&settings.wan_failover_primary, "wan");
+    let backup = normalized_wan_iface_name(&settings.wan_failover_backup, "wan2");
+    state.primary_interface = primary.clone();
+    state.backup_interface = backup.clone();
+    state.primary_up = primary_probe_ok;
+    state.backup_up = backup_probe_ok;
+    state.last_check_ts = now;
+
+    if !settings.wan_failover_enabled {
+        state.enabled = false;
+        state.fail_count = 0;
+        state.ok_count = 0;
+        return None;
+    }
+
+    state.enabled = true;
+    let fail_threshold = settings.wan_failover_failure_threshold.max(1);
+    let recovery_threshold = settings.wan_failover_recovery_threshold.max(1);
+
+    if state.active_wan != "backup" {
+        state.active_wan = "primary".to_string();
+        state.active_interface = primary.clone();
+        if primary_probe_ok {
+            state.fail_count = 0;
+            state.ok_count = 0;
+            return None;
+        }
+        state.fail_count = state.fail_count.saturating_add(1);
+        state.ok_count = 0;
+        if state.fail_count >= fail_threshold && backup_probe_ok && primary != backup {
+            let reason = format!(
+                "Основной интерфейс {primary} недоступен ({} сбоев), переключение на резервный {backup}",
+                state.fail_count
+            );
+            state.active_wan = "backup".to_string();
+            state.active_interface = backup.clone();
+            state.fail_count = 0;
+            state.ok_count = 0;
+            state.last_switch_ts = now;
+            state.last_switch_reason = reason.clone();
+            return Some(WanFailoverSwitch::ToBackup {
+                from: primary,
+                to: backup,
+                reason,
+            });
+        }
+        return None;
+    }
+
+    state.active_interface = backup.clone();
+    if primary_probe_ok {
+        state.ok_count = state.ok_count.saturating_add(1);
+        state.fail_count = 0;
+        if state.ok_count >= recovery_threshold {
+            let reason = format!(
+                "Основной интерфейс {primary} восстановился ({} проверок), возврат с резервного {backup}",
+                state.ok_count
+            );
+            state.active_wan = "primary".to_string();
+            state.active_interface = primary.clone();
+            state.fail_count = 0;
+            state.ok_count = 0;
+            state.last_switch_ts = now;
+            state.last_switch_reason = reason.clone();
+            return Some(WanFailoverSwitch::ToPrimary {
+                from: backup,
+                to: primary,
+                reason,
+            });
+        }
+    } else {
+        state.ok_count = 0;
+    }
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn sanitize_probe_hosts(hosts: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in hosts {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty()
+            && trimmed.len() <= 253
+            && !trimmed.starts_with('-')
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':')
+            && !out.iter().any(|x| x == trimmed)
+        {
+            out.push(trimmed.to_string());
+        }
+    }
+    if out.is_empty() {
+        out = vec![
+            "77.88.8.8".to_string(),
+            "1.1.1.1".to_string(),
+            "8.8.8.8".to_string(),
+        ];
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+async fn resolve_wan_iface_info(iface: &str) -> WanIfaceRuntime {
+    let logical = normalized_wan_iface_name(iface, "wan");
+    let mut ubus_status: Option<WanIfaceStatus> = None;
+    if Path::new("/sbin/ubus").exists() || Path::new("/bin/ubus").exists() {
+        let obj = format!("network.interface.{logical}");
+        if let Ok(Ok(out)) = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::process::Command::new("ubus")
+                .args(["call", &obj, "status"])
+                .output(),
+        )
+        .await
+            && out.status.success()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            ubus_status = parse_ubus_interface_status(&text);
+        }
+    }
+
+    let device = ubus_status
+        .as_ref()
+        .and_then(|s| s.device.clone())
+        .unwrap_or_else(|| logical.clone());
+    let mut gateway = ubus_status.as_ref().and_then(|s| s.gateway.clone());
+
+    if gateway.is_none()
+        && let Ok(Ok(out)) = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::process::Command::new("ip")
+                .args(["-4", "route", "show", "default", "dev", &device])
+                .output(),
+        )
+        .await
+        && out.status.success()
+    {
+        let routes = parse_ipv4_default_routes(&String::from_utf8_lossy(&out.stdout));
+        gateway = routes.into_iter().find_map(|r| r.via);
+    }
+
+    let sys_net = Path::new("/sys/class/net").join(&device);
+    let link_up = if let Some(ref st) = ubus_status {
+        st.up
+    } else if sys_net.exists() {
+        let oper = std::fs::read_to_string(sys_net.join("operstate"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let carrier_ok = std::fs::read_to_string(sys_net.join("carrier"))
+            .map(|c| c.trim() != "0")
+            .unwrap_or(true);
+        (oper == "up" || oper == "unknown") && carrier_ok
+    } else {
+        false
+    };
+
+    WanIfaceRuntime {
+        logical_iface: logical,
+        device,
+        gateway,
+        link_up,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn resolve_wan_iface_info(iface: &str) -> WanIfaceRuntime {
+    let logical = normalized_wan_iface_name(iface, "wan");
+    WanIfaceRuntime {
+        logical_iface: logical.clone(),
+        device: logical,
+        gateway: None,
+        link_up: false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn probe_wan_iface(info: &WanIfaceRuntime, hosts: &[String]) -> bool {
+    if !info.link_up || info.device.is_empty() {
+        return false;
+    }
+    let targets = sanitize_probe_hosts(hosts);
+    let mut set = JoinSet::new();
+    for host in targets {
+        let dev = info.device.clone();
+        set.spawn(async move {
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                tokio::process::Command::new("ping")
+                    .args(["-n", "-c", "1", "-W", "2", "-I", &dev, &host])
+                    .output(),
+            )
+            .await
+            .is_ok_and(|res| res.is_ok_and(|out| out.status.success()))
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        if let Ok(true) = res {
+            set.abort_all();
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn probe_wan_iface(_info: &WanIfaceRuntime, _hosts: &[String]) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+async fn apply_wan_default_route_preference(
+    target: &WanIfaceRuntime,
+    other: Option<&WanIfaceRuntime>,
+) -> bool {
+    let current_routes = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::process::Command::new("ip")
+            .args(["-4", "route", "show", "default"])
+            .output(),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .filter(|o| o.status.success())
+    .map(|o| parse_ipv4_default_routes(&String::from_utf8_lossy(&o.stdout)))
+    .unwrap_or_default();
+
+    let target_gw = target.gateway.clone().or_else(|| {
+        current_routes
+            .iter()
+            .find(|r| r.dev == target.device)
+            .and_then(|r| r.via.clone())
+    });
+
+    let mut args = vec![
+        "-4".to_string(),
+        "route".to_string(),
+        "replace".to_string(),
+        "default".to_string(),
+    ];
+    if let Some(ref gw) = target_gw {
+        args.push("via".to_string());
+        args.push(gw.clone());
+    }
+    args.push("dev".to_string());
+    args.push(target.device.clone());
+    args.push("metric".to_string());
+    args.push("5".to_string());
+
+    let target_ok = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::process::Command::new("ip").args(&args).status(),
+    )
+    .await
+    .is_ok_and(|r| r.is_ok_and(|s| s.success()));
+
+    if let Some(other_rt) = other
+        && !other_rt.device.is_empty()
+        && other_rt.device != target.device
+    {
+        let other_gw = other_rt.gateway.clone().or_else(|| {
+            current_routes
+                .iter()
+                .find(|r| r.dev == other_rt.device)
+                .and_then(|r| r.via.clone())
+        });
+        let has_zero_metric = current_routes
+            .iter()
+            .any(|r| r.dev == other_rt.device && r.metric == 0);
+        if has_zero_metric {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                tokio::process::Command::new("ip")
+                    .args(["-4", "route", "del", "default", "dev", &other_rt.device])
+                    .status(),
+            )
+            .await;
+        }
+        let mut deprio_args = vec![
+            "-4".to_string(),
+            "route".to_string(),
+            "replace".to_string(),
+            "default".to_string(),
+        ];
+        if let Some(ref gw) = other_gw {
+            deprio_args.push("via".to_string());
+            deprio_args.push(gw.clone());
+        }
+        deprio_args.push("dev".to_string());
+        deprio_args.push(other_rt.device.clone());
+        deprio_args.push("metric".to_string());
+        deprio_args.push("200".to_string());
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::process::Command::new("ip")
+                .args(&deprio_args)
+                .status(),
+        )
+        .await;
+    }
+
+    target_ok
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn apply_wan_default_route_preference(
+    _target: &WanIfaceRuntime,
+    _other: Option<&WanIfaceRuntime>,
+) -> bool {
+    false
+}
+
+async fn run_wan_failover_check_inner(
+    core: &CoreManager,
+    can_reload_core: bool,
+    now: i64,
+) -> (WanFailoverState, Option<WanFailoverSwitch>) {
+    let settings = core.state.data.read().await.settings.clone();
+    let mut wf_state = load_wan_failover_state_for_settings(&settings);
+    if !settings.wan_failover_enabled {
+        let sw = evaluate_wan_failover_transition(&mut wf_state, &settings, false, false, now);
+        save_wan_failover_state(&wf_state);
+        return (wf_state, sw);
+    }
+
+    let primary_iface = normalized_wan_iface_name(&settings.wan_failover_primary, "wan");
+    let backup_iface = normalized_wan_iface_name(&settings.wan_failover_backup, "wan2");
+    let (primary_info, backup_info) = tokio::join!(
+        resolve_wan_iface_info(&primary_iface),
+        resolve_wan_iface_info(&backup_iface),
+    );
+    let (primary_ok, backup_ok) = tokio::join!(
+        probe_wan_iface(&primary_info, &settings.wan_failover_probe_hosts),
+        probe_wan_iface(&backup_info, &settings.wan_failover_probe_hosts),
+    );
+
+    let sw = evaluate_wan_failover_transition(&mut wf_state, &settings, primary_ok, backup_ok, now);
+
+    if let Some(ref transition) = sw {
+        match transition {
+            WanFailoverSwitch::ToBackup { reason, .. } => {
+                let _ = apply_wan_default_route_preference(&backup_info, Some(&primary_info)).await;
+                core.state
+                    .live
+                    .write()
+                    .await
+                    .push_event("warn", "wan_failover", reason);
+            }
+            WanFailoverSwitch::ToPrimary { reason, .. } => {
+                let _ = apply_wan_default_route_preference(&primary_info, Some(&backup_info)).await;
+                core.state
+                    .live
+                    .write()
+                    .await
+                    .push_event("info", "wan_failover", reason);
+            }
+        }
+        if can_reload_core {
+            let _ = boxed_core_reload(core).await;
+        }
+    }
+
+    save_wan_failover_state(&wf_state);
+    (wf_state, sw)
+}
+
+async fn maybe_tick_wan_failover(core: &CoreManager, can_reload_core: bool, now: i64) {
+    let enabled = core.state.data.read().await.settings.wan_failover_enabled;
+    if !enabled {
+        return;
+    }
+    let ready = core
+        .watchdog
+        .lock()
+        .await
+        .cooldown_ready("wan_failover_tick", now, 15);
+    if !ready {
+        return;
+    }
+    let _ = Box::pin(run_wan_failover_check_inner(core, can_reload_core, now)).await;
+}
+
+pub async fn wan_failover_status(state: &Arc<AppState>) -> Value {
+    let settings = state.data.read().await.settings.clone();
+    let wf = load_wan_failover_state_for_settings(&settings);
+    json!({
+        "success": true,
+        "enabled": settings.wan_failover_enabled,
+        "active_wan": wf.active_wan,
+        "active_interface": wf.active_interface,
+        "primary_interface": wf.primary_interface,
+        "backup_interface": wf.backup_interface,
+        "primary_up": wf.primary_up,
+        "backup_up": wf.backup_up,
+        "fail_count": wf.fail_count,
+        "ok_count": wf.ok_count,
+        "failure_threshold": settings.wan_failover_failure_threshold.max(1),
+        "recovery_threshold": settings.wan_failover_recovery_threshold.max(1),
+        "last_check_ts": wf.last_check_ts,
+        "last_switch_ts": wf.last_switch_ts,
+        "last_switch_reason": wf.last_switch_reason,
+    })
+}
+
+pub async fn wan_failover_check_now(core: &Arc<CoreManager>) -> Value {
+    let now = unix_now_secs();
+    let can_reload = !core.is_manually_stopped();
+    let (wf, sw) = Box::pin(run_wan_failover_check_inner(core, can_reload, now)).await;
+    let settings = core.state.data.read().await.settings.clone();
+    json!({
+        "success": true,
+        "switched": sw.is_some(),
+        "enabled": settings.wan_failover_enabled,
+        "active_wan": wf.active_wan,
+        "active_interface": wf.active_interface,
+        "primary_interface": wf.primary_interface,
+        "backup_interface": wf.backup_interface,
+        "primary_up": wf.primary_up,
+        "backup_up": wf.backup_up,
+        "fail_count": wf.fail_count,
+        "ok_count": wf.ok_count,
+        "last_check_ts": wf.last_check_ts,
+        "last_switch_ts": wf.last_switch_ts,
+        "last_switch_reason": wf.last_switch_reason,
+    })
 }
 
 #[cfg(test)]
@@ -2199,5 +2827,124 @@ mod tests {
             manual,
             "Сжатие памяти ядра (pressure=critical, core_rss=120 МБ, limit=128 МБ)"
         );
+    }
+
+    #[test]
+    fn parse_ipv4_default_routes_extracts_dev_via_and_metric() {
+        let out = "\
+default via 192.168.10.1 dev eth0 proto static metric 10
+default via 10.0.0.1 dev usb0 metric 200
+default dev pppoe-wan scope link
+";
+        let routes = parse_ipv4_default_routes(out);
+        assert_eq!(routes.len(), 3);
+        assert_eq!(
+            routes[0],
+            DefaultRouteEntry {
+                dev: "eth0".to_string(),
+                via: Some("192.168.10.1".to_string()),
+                metric: 10,
+            }
+        );
+        assert_eq!(
+            routes[1],
+            DefaultRouteEntry {
+                dev: "usb0".to_string(),
+                via: Some("10.0.0.1".to_string()),
+                metric: 200,
+            }
+        );
+        assert_eq!(
+            routes[2],
+            DefaultRouteEntry {
+                dev: "pppoe-wan".to_string(),
+                via: None,
+                metric: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn parse_ubus_interface_status_extracts_up_l3_device_and_gateway() {
+        let raw = r#"{
+            "up": true,
+            "l3_device": "pppoe-wan",
+            "device": "eth0.2",
+            "route": [
+                { "target": "192.168.1.0", "mask": 24, "nexthop": "0.0.0.0" },
+                { "target": "0.0.0.0", "mask": 0, "nexthop": "100.64.0.1" }
+            ]
+        }"#;
+        let parsed = parse_ubus_interface_status(raw).expect("valid ubus status");
+        assert!(parsed.up);
+        assert_eq!(parsed.device.as_deref(), Some("pppoe-wan"));
+        assert_eq!(parsed.gateway.as_deref(), Some("100.64.0.1"));
+    }
+
+    #[test]
+    fn evaluate_wan_failover_transition_switches_and_recovers_with_hysteresis() {
+        let settings = crate::store::GlobalSettings {
+            wan_failover_enabled: true,
+            wan_failover_primary: "wan".to_string(),
+            wan_failover_backup: "wan2".to_string(),
+            wan_failover_failure_threshold: 3,
+            wan_failover_recovery_threshold: 2,
+            ..Default::default()
+        };
+        let mut st = WanFailoverState::default();
+
+        // 1 & 2 primary failures do not switch yet
+        assert_eq!(
+            evaluate_wan_failover_transition(&mut st, &settings, false, true, 100),
+            None
+        );
+        assert_eq!(st.fail_count, 1);
+        assert_eq!(st.active_wan, "primary");
+
+        assert_eq!(
+            evaluate_wan_failover_transition(&mut st, &settings, false, true, 115),
+            None
+        );
+        assert_eq!(st.fail_count, 2);
+
+        // If backup is also down at threshold, no switch happens
+        assert_eq!(
+            evaluate_wan_failover_transition(&mut st, &settings, false, false, 130),
+            None
+        );
+        assert_eq!(st.active_wan, "primary");
+
+        // Next check with backup alive triggers switch to backup
+        let sw_back = evaluate_wan_failover_transition(&mut st, &settings, false, true, 145);
+        assert!(matches!(sw_back, Some(WanFailoverSwitch::ToBackup { .. })));
+        assert_eq!(st.active_wan, "backup");
+        assert_eq!(st.active_interface, "wan2");
+        assert_eq!(st.fail_count, 0);
+
+        // First recovery probe increments ok_count but waits for threshold=2
+        assert_eq!(
+            evaluate_wan_failover_transition(&mut st, &settings, true, true, 160),
+            None
+        );
+        assert_eq!(st.ok_count, 1);
+        assert_eq!(st.active_wan, "backup");
+
+        // Flap resets ok_count
+        assert_eq!(
+            evaluate_wan_failover_transition(&mut st, &settings, false, true, 175),
+            None
+        );
+        assert_eq!(st.ok_count, 0);
+
+        // Two consecutive successes restore primary
+        assert_eq!(
+            evaluate_wan_failover_transition(&mut st, &settings, true, true, 190),
+            None
+        );
+        let sw_prim = evaluate_wan_failover_transition(&mut st, &settings, true, true, 205);
+        assert!(matches!(sw_prim, Some(WanFailoverSwitch::ToPrimary { .. })));
+        assert_eq!(st.active_wan, "primary");
+        assert_eq!(st.active_interface, "wan");
+        assert_eq!(st.ok_count, 0);
     }
 }

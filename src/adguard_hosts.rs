@@ -1784,7 +1784,27 @@ fn load_stats_store_locked(rt_dir: &Path) -> DnsBlockStatsStore {
 }
 
 fn save_stats_store_locked(rt_dir: &Path, store: &DnsBlockStatsStore) -> anyhow::Result<bool> {
-    write_json_if_changed(rt_dir.join(DNS_BLOCK_STATS_FILE), store)
+    let bytes = serde_json::to_vec(store)?;
+    write_file_if_changed(rt_dir.join(DNS_BLOCK_STATS_FILE), &bytes)
+}
+
+fn compact_matched_rule(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() > 96
+        && let Some(inner) = trimmed
+            .strip_prefix("rule_set=[")
+            .and_then(|s| s.strip_suffix(']'))
+    {
+        let mut parts = inner.split_whitespace();
+        if let Some(first) = parts.next() {
+            let rest = parts.count();
+            if rest > 0 {
+                return format!("rule_set=[{first} +{rest}]");
+            }
+            return format!("rule_set=[{first}]");
+        }
+    }
+    trimmed.to_string()
 }
 
 fn push_event_into_store(store: &mut DnsBlockStatsStore, mut event: DnsBlockEvent) {
@@ -1795,7 +1815,7 @@ fn push_event_into_store(store: &mut DnsBlockStatsStore, mut event: DnsBlockEven
         .to_ascii_lowercase();
     event.client_ip = event.client_ip.trim().to_string();
     event.client_name = event.client_name.trim().to_string();
-    event.matched_rule = event.matched_rule.trim().to_string();
+    event.matched_rule = compact_matched_rule(&event.matched_rule);
     event.list_source = event.list_source.trim().to_string();
 
     if event.domain.is_empty() {
@@ -3941,6 +3961,34 @@ example.com#%#//scriptlet('noop')
         assert_eq!(desk.client_name, "Desk");
         assert_eq!(desk.top_domains.len(), 20);
 
+        let _ = std::fs::remove_dir_all(&rt_dir);
+    }
+
+    #[test]
+    fn compacts_verbose_rule_set_matched_rule_and_writes_compact_json() {
+        let rt_dir = temp_rt_dir("compact_stats");
+        let now = 1_700_100_000i64;
+        let long_rule = "rule_set=[trs-ads_hagezi_pro trs-win_spy trs-xiaomi_smarttv_ads trs-phishing_malware_block trs-telemetry_mobile_block trs-android_ads_block trs-gambling_block]";
+        assert!(long_rule.len() > 96);
+        ingest_dns_block_events_in(
+            &rt_dir,
+            vec![DnsBlockEvent {
+                timestamp_unix: now,
+                client_ip: "192.168.1.10".into(),
+                client_name: String::new(),
+                domain: "ads.example.org".into(),
+                matched_rule: long_rule.into(),
+                list_source: "trs-ads_hagezi_pro".into(),
+            }],
+        )
+        .unwrap();
+        let raw = std::fs::read_to_string(rt_dir.join(DNS_BLOCK_STATS_FILE)).unwrap();
+        assert!(!raw.contains('\n'), "stats JSON must be written compactly");
+        let stats = query_dns_block_stats_in(&rt_dir, "24h", now + 10, &HashMap::new()).unwrap();
+        assert_eq!(
+            stats.top_domains[0].matched_rule,
+            "rule_set=[trs-ads_hagezi_pro +6]"
+        );
         let _ = std::fs::remove_dir_all(&rt_dir);
     }
 

@@ -513,6 +513,58 @@ pub(crate) fn analyze_config_plan_with_compiled(
                 ));
             }
         }
+        let raw_bs = sec.balancer_settings.trim();
+        if !raw_bs.is_empty()
+            && let Ok(Value::Object(bs_map)) = serde_json::from_str::<Value>(raw_bs)
+        {
+            for bref in &sec.balancer_refs {
+                let Some(bal) = candidate
+                    .balancers
+                    .iter()
+                    .find(|b| b.id == *bref && b.enabled)
+                else {
+                    continue;
+                };
+                if let Some(Value::Object(st)) = bs_map.get(&bal.id) {
+                    let fmode = st
+                        .get("filter_mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    if fmode == "include" {
+                        let has_any = [
+                            "include_outbounds",
+                            "include_servers",
+                            "include_countries",
+                            "include_country_flags",
+                            "include_regex",
+                            "include_name_regex",
+                            "include_protocols",
+                            "include_transports",
+                            "include_securities",
+                            "include_security_types",
+                            "include_ports",
+                            "include_proxy_parameters",
+                        ]
+                        .iter()
+                        .any(|k| match st.get(*k) {
+                            Some(Value::Array(arr)) => arr
+                                .iter()
+                                .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())),
+                            Some(Value::String(s)) => !s.trim().is_empty(),
+                            _ => false,
+                        });
+                        if !has_any {
+                            warnings.push(format!(
+                                "Section '{}', balancer '{}': filter_mode is 'include' with no criteria; full section pool will be used",
+                                sec.id, bal.id
+                            ));
+                        }
+                    }
+                }
+            }
+        }
     }
     drop(prepared_sources);
 

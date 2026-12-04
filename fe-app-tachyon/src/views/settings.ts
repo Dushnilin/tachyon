@@ -1279,8 +1279,8 @@ function createSnapshotsWidget() {
     class: 'tachyon-snapshots-list tachyon-snapshots-list--empty',
   });
 
-  function formatStamp(stamp) {
-    return main.formatSnapshotStamp(stamp);
+  function formatStamp(stamp, createdAtUnix) {
+    return main.formatSnapshotStamp(stamp, createdAtUnix);
   }
 
   function formatSize(size) {
@@ -1561,7 +1561,7 @@ function createSnapshotsWidget() {
               {
                 class: 'tachyon-snapshot-meta',
               },
-              formatStamp(snap.stamp) +
+              formatStamp(snap.stamp, snap.created_at) +
                 (snap.size != null ? ' \u00b7 ' + formatSize(snap.size) : ''),
             ),
           );
@@ -6874,8 +6874,11 @@ function createSettingsContent(section, capabilities) {
   o.value('warn', 'Warn');
   o.value('error', 'Error');
   o.value('fatal', 'Fatal');
-  o.cfgvalue = function (section_id) {
-    const val = form.ListValue.prototype.cfgvalue.call(this, section_id);
+  o.cfgvalue = function (section_id, set_value) {
+    const val =
+      arguments.length >= 2
+        ? form.ListValue.prototype.cfgvalue.call(this, section_id, set_value)
+        : form.ListValue.prototype.cfgvalue.call(this, section_id);
     return val === 'panic' ? 'fatal' : val;
   };
   o.default = 'warn';
@@ -7434,7 +7437,7 @@ function createSettingsContent(section, capabilities) {
       'Automatically increase check intervals when healthy (to 5 min) and decrease on problems (to 120s).',
     ),
   );
-  o.default = '1';
+  o.default = '0';
   o.rmempty = false;
   o.depends('enable_watchdog', '1');
 
@@ -7448,7 +7451,7 @@ function createSettingsContent(section, capabilities) {
       'Monitors Tachyon Core reconnect frequency. Alerts if too many reconnects per hour.',
     ),
   );
-  o.default = '1';
+  o.default = '0';
   o.rmempty = false;
   o.depends('enable_watchdog', '1');
 
@@ -7457,9 +7460,9 @@ function createSettingsContent(section, capabilities) {
     form.Value,
     'ai_anomaly_reconnect_threshold',
     _('Reconnect Threshold'),
-    _('Max reconnects per hour before alert (default 10).'),
+    _('Max reconnects per hour before alert (default 5).'),
   );
-  o.default = '10';
+  o.default = '5';
   o.datatype = 'min(1)';
   o.depends('ai_anomaly_detection_enabled', '1');
 

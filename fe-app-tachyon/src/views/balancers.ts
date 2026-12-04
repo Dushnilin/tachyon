@@ -424,6 +424,36 @@ function updateSectionsRef(refKey, targetId, selectedSectionIds) {
       const next = current.filter((id) => id !== targetId);
       if (next.length) uci.set(UCI_PACKAGE, sid, refKey, next);
       else uci.unset(UCI_PACKAGE, sid, refKey);
+
+      if (refKey === 'balancer_refs') {
+        const rawSettings = uci.get(UCI_PACKAGE, sid, 'balancer_settings');
+        if (
+          typeof rawSettings === 'string' &&
+          rawSettings.trim().startsWith('{')
+        ) {
+          try {
+            const parsed = JSON.parse(rawSettings);
+            if (
+              parsed &&
+              typeof parsed === 'object' &&
+              !Array.isArray(parsed) &&
+              targetId in parsed
+            ) {
+              delete parsed[targetId];
+              if (Object.keys(parsed).length) {
+                uci.set(
+                  UCI_PACKAGE,
+                  sid,
+                  'balancer_settings',
+                  JSON.stringify(parsed),
+                );
+              } else {
+                uci.unset(UCI_PACKAGE, sid, 'balancer_settings');
+              }
+            }
+          } catch (_e) {}
+        }
+      }
     }
   });
 }

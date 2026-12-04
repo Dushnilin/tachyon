@@ -2021,6 +2021,11 @@ function compactItemSettings(values) {
       return;
     }
 
+    if (key === 'filter_mode' && String(value) === 'include') {
+      result[key] = 'include';
+      return;
+    }
+
     if (Array.isArray(value)) {
       const items = value
         .map((item) => `${item || ''}`.trim())
@@ -4629,6 +4634,7 @@ function subscriptionUserAgentChoices() {
   return [
     'tachyon-core/2.0',
     'Happ/4.4.0',
+    'Throne/1.4.6',
     'v2rayNG/2.3.15',
     'v2rayN/7.12',
     'v2RayTun',
@@ -5304,7 +5310,7 @@ function addSubscriptionUrlItemOptions(itemSection, options = {}) {
   o = itemSection.option(
     form.Flag,
     'subscription_insecure',
-    _('Allow insecure TLS'),
+    _('Skip TLS Verification when Downloading Subscription'),
     _(
       'Download this subscription without TLS certificate verification (for panels with self-signed or mismatched certificates)',
     ),
@@ -8094,6 +8100,16 @@ function detachSharedLinkedConditionIds(section_id) {
   return resultIds;
 }
 
+const initialConditionRefsBySection = new Map();
+
+function captureInitialConditionRefs(section_id) {
+  if (!section_id) return;
+  const refs = normalizeOptionValues(
+    uci.get(UCI_PACKAGE, section_id, 'condition_refs'),
+  );
+  initialConditionRefsBySection.set(section_id, new Set(refs));
+}
+
 function syncLinkedConditionOption(section_id, key, value) {
   if (!LINKED_CONDITION_OPTION_KEYS.has(key)) return;
   const previewIds = getLinkedSectionConditionIds(section_id);
@@ -8104,6 +8120,12 @@ function syncLinkedConditionOption(section_id, key, value) {
     value === undefined ||
     value === '' ||
     (Array.isArray(value) && value.length === 0);
+  if (isEmptyValue) {
+    const initialRefs = initialConditionRefsBySection.get(section_id);
+    if (previewIds.every((cid) => !initialRefs || !initialRefs.has(cid))) {
+      return;
+    }
+  }
   const firstExisting = uci.get(UCI_PACKAGE, previewIds[0], key);
   const firstChanged = isEmptyValue
     ? firstExisting !== undefined && firstExisting !== null
@@ -16051,11 +16073,14 @@ function createSectionContent(section) {
 
   const getAvailableBalancerChoices = () =>
     (uci.sections(UCI_PACKAGE, 'balancer') || [])
-      .filter((bal) => bal && bal.enabled !== '0')
-      .map((bal) => ({
-        value: bal['.name'],
-        label: `[${(bal.balancer_type || 'urltest').toUpperCase()}] ${bal.name || bal.label || bal['.name']}`,
-      }));
+      .filter((bal) => Boolean(bal && bal['.name']))
+      .map((bal) => {
+        const disabledTag = bal.enabled === '0' ? ` (${_('disabled')})` : '';
+        return {
+          value: bal['.name'],
+          label: `[${(bal.balancer_type || 'urltest').toUpperCase()}] ${bal.name || bal.label || bal['.name']}${disabledTag}`,
+        };
+      });
 
   const parsePriorityLevelsList = (raw) => {
     if (!raw) return [];
@@ -16465,6 +16490,46 @@ function createSectionContent(section) {
                 );
               }
             }
+            const fmode = String((nextSettings || {}).filter_mode || '').trim();
+            const hasIncludeCriterion =
+              fmode !== 'include' ||
+              Object.entries(nextSettings || {}).some(
+                ([k, v]) =>
+                  k.startsWith('include_') &&
+                  (Array.isArray(v)
+                    ? v.some((x) => String(x || '').trim().length > 0)
+                    : Boolean(v && v !== '0')),
+              );
+            if (
+              typeof ui !== 'undefined' &&
+              typeof ui.addNotification === 'function'
+            ) {
+              if (fmode === 'include' && !hasIncludeCriterion) {
+                ui.addNotification(
+                  null,
+                  E(
+                    'p',
+                    {},
+                    _(
+                      'Include filter has no criteria specified, so all servers will be excluded from this balancer. Remember to save the section.',
+                    ),
+                  ),
+                  'warning',
+                );
+              } else {
+                ui.addNotification(
+                  null,
+                  E(
+                    'p',
+                    {},
+                    _(
+                      'Balancer settings updated in draft. Save the section to apply changes.',
+                    ),
+                  ),
+                  'info',
+                );
+              }
+            }
           },
         );
       })
@@ -16494,6 +16559,7 @@ function createSectionContent(section) {
     const labelText = balSec
       ? `[${(balSec.balancer_type || 'urltest').toUpperCase()}] ${balSec.name || balSec.label || balId}`
       : text || balId;
+    const isDisabled = balSec && balSec.enabled === '0';
     const summary = summarizeSectionBalancerSettings(sectionId, balId);
     return E(
       'span',
@@ -16503,6 +16569,19 @@ function createSectionContent(section) {
       },
       [
         E('span', {}, labelText),
+        ...(isDisabled
+          ? [
+              E(
+                'span',
+                {
+                  class: 'tachyon-balancer-item-disabled',
+                  style:
+                    'font-size:11px;padding:1px 6px;border-radius:4px;background:rgba(220,53,69,0.16);color:#f87171;',
+                },
+                _('disabled'),
+              ),
+            ]
+          : []),
         E(
           'span',
           {
@@ -16521,7 +16600,7 @@ function createSectionContent(section) {
   o.cfgvalue = function (sectionId) {
     return normalizeOptionValues(
       uci.get(UCI_PACKAGE, sectionId, 'balancer_refs'),
-    ).filter((id) => uci.get(UCI_PACKAGE, id, 'enabled') !== '0');
+    );
   };
   o.load = function (sectionId) {
     refreshOptionChoices(this, getAvailableBalancerChoices());
@@ -17609,6 +17688,10 @@ function createSectionContent(section) {
   o.modalonly = true;
   dependsOnRoutingAction(o);
   o.depends('action', 'dns');
+  o.load = function (sectionId) {
+    captureInitialConditionRefs(sectionId);
+    return form.DynamicList.prototype.load.call(this, sectionId);
+  };
   configureLiveDynamicListChoices(o, () =>
     (uci.sections(UCI_PACKAGE, 'condition') || []).map((c) => ({
       value: c['.name'],

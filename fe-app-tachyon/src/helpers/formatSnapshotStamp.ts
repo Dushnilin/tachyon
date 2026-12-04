@@ -1,24 +1,38 @@
 /**
- * Formats a UTC snapshot stamp (`YYYYMMDD-HHMMSS`) in local time with an explicit UTC offset label.
+ * Formats a UTC snapshot stamp (`YYYYMMDD-HHMMSS`) or unix timestamp (`createdAtUnix`)
+ * in local time with an explicit UTC offset label.
  */
-export function formatSnapshotStamp(stamp: string): string {
-  if (!stamp) return '';
-  const match = String(stamp).match(
-    /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/,
-  );
-  if (!match) return stamp;
+export function formatSnapshotStamp(
+  stamp: string,
+  createdAtUnix?: number,
+): string {
+  let dt: Date | null = null;
+  if (
+    typeof createdAtUnix === 'number' &&
+    Number.isFinite(createdAtUnix) &&
+    createdAtUnix > 0
+  ) {
+    dt = new Date(createdAtUnix * 1000);
+  }
+  if (!dt || Number.isNaN(dt.getTime())) {
+    if (!stamp) return '';
+    const match = String(stamp).match(
+      /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/,
+    );
+    if (!match) return stamp;
 
-  const dt = new Date(
-    Date.UTC(
-      Number(match[1]),
-      Number(match[2]) - 1,
-      Number(match[3]),
-      Number(match[4]),
-      Number(match[5]),
-      Number(match[6]),
-    ),
-  );
-  if (Number.isNaN(dt.getTime())) return stamp;
+    dt = new Date(
+      Date.UTC(
+        Number(match[1]),
+        Number(match[2]) - 1,
+        Number(match[3]),
+        Number(match[4]),
+        Number(match[5]),
+        Number(match[6]),
+      ),
+    );
+  }
+  if (Number.isNaN(dt.getTime())) return stamp || '';
 
   const pad = (n: number): string => String(n).padStart(2, '0');
   const y = dt.getFullYear();

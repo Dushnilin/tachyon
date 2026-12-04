@@ -842,6 +842,8 @@ function configureGridSection(sectionRef, type, title, addTitle) {
     };
   }
 
+  const balancerSettingsBackupBySection = new Map();
+
   const origMoreModal = Object.prototype.hasOwnProperty.call(
     sectionRef,
     'renderMoreOptionsModal',
@@ -853,6 +855,17 @@ function configureGridSection(sectionRef, type, title, addTitle) {
       typeof section_id === 'string' && section_id
         ? uci.resolveSID?.(UCI_PACKAGE, section_id) || section_id
         : null;
+    if (type === 'section' && rawSid) {
+      const existingBalSettings = uci.get(
+        UCI_PACKAGE,
+        rawSid,
+        'balancer_settings',
+      );
+      balancerSettingsBackupBySection.set(
+        rawSid,
+        existingBalSettings === undefined ? null : existingBalSettings,
+      );
+    }
     const prevNode =
       typeof this.getPreviousModalMap === 'function'
         ? this.getPreviousModalMap()
@@ -1185,12 +1198,29 @@ function configureGridSection(sectionRef, type, title, addTitle) {
   };
 
   const origModalCancel = sectionRef.handleModalCancel;
-  sectionRef.handleModalCancel = function (modalMap) {
+  sectionRef.handleModalCancel = function (modalMap, _ev, isSaving) {
     const targetMap =
       modalMap ||
       (typeof this.getActiveModalMap === 'function'
         ? dom.findClassInstance(this.getActiveModalMap())
         : null);
+    const targetSid =
+      targetMap?.section || targetMap?.children?.[0]?.section || null;
+    if (
+      type === 'section' &&
+      targetSid &&
+      balancerSettingsBackupBySection.has(targetSid)
+    ) {
+      if (!isSaving) {
+        const backup = balancerSettingsBackupBySection.get(targetSid);
+        if (backup === null || backup === undefined) {
+          uci.unset(UCI_PACKAGE, targetSid, 'balancer_settings');
+        } else {
+          uci.set(UCI_PACKAGE, targetSid, 'balancer_settings', backup);
+        }
+      }
+      balancerSettingsBackupBySection.delete(targetSid);
+    }
     if (targetMap && typeof targetMap.__clearModalNoOpGuards === 'function') {
       targetMap.__clearModalNoOpGuards();
     }

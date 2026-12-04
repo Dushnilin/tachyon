@@ -2070,7 +2070,7 @@ function createConditionsContent(section) {
     ),
   );
   o.modalonly = true;
-  o.default = '0';
+  o.default = '1';
   o.depends('condition_type', 'atomic');
 
   function syncConditionOptionToParentSection(condId, key, val) {

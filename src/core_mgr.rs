@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -3587,6 +3587,7 @@ impl CoreManager {
         let mut pruned_dirty = false;
         let mut validated = Vec::with_capacity(sel_map.len());
         let mut synced_updates = Vec::new();
+        let mut store_sec_updates: Vec<(String, String)> = Vec::new();
         for (group, tag) in &sel_map {
             let mut chosen = tag.clone();
             let Some(group_obj) = body
@@ -3646,6 +3647,9 @@ impl CoreManager {
                             continue;
                         }
                     }
+                    if let Some(sec_id) = group.strip_prefix("sel-") {
+                        store_sec_updates.push((sec_id.to_string(), chosen.clone()));
+                    }
                 }
             }
             if group_obj.get("now").and_then(Value::as_str) == Some(chosen.as_str()) {
@@ -3666,6 +3670,21 @@ impl CoreManager {
                 .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
                 .await;
             sel_map.insert(group.clone(), tag.clone());
+        }
+        if !store_sec_updates.is_empty() {
+            let mut d = self.state.data.write().await;
+            let mut changed = false;
+            for (sec_id, next_tag) in store_sec_updates {
+                if let Some(sec) = d.sections.iter_mut().find(|s| s.id == sec_id)
+                    && sec.active_selected_tag != next_tag
+                {
+                    sec.active_selected_tag = next_tag;
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = self.state.save_locked(&d);
+            }
         }
         if pruned_dirty && let Ok(raw) = serde_json::to_string_pretty(&sel_map) {
             let sel_path = crate::store::runtime_state_dir().join("selector_state.json");
@@ -3913,39 +3932,18 @@ impl CoreManager {
             "mihomo" | "clash" | "clash-meta" | "clash.meta" => "Mihomo/1.19.16".to_string(),
             "flclash" => "FlClash/v0.8.72".to_string(),
             "hiddify" | "hiddifynext" => "HiddifyNext/2.5.7".to_string(),
+            "throne" => "Throne/1.4.6".to_string(),
             _ => trimmed.to_string(),
         }
     }
 
-    pub(crate) fn compute_deterministic_router_hwid() -> String {
-        static HWID_CACHE: OnceLock<String> = OnceLock::new();
-        HWID_CACHE
-            .get_or_init(|| {
-                let seed = [
-                    "/etc/machine-id",
-                    "/sys/class/net/br-lan/address",
-                    "/sys/class/net/eth0/address",
-                    "/proc/sys/kernel/hostname",
-                ]
-                .iter()
-                .find_map(|p| {
-                    std::fs::read_to_string(p)
-                        .ok()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                })
-                .unwrap_or_else(|| "tachyon-router-default".to_string());
-                let mut hasher = Sha256::new();
-                hasher.update(b"tachyon-hwid-v1:");
-                hasher.update(seed.as_bytes());
-                let digest = hasher.finalize();
-                let mut hex = String::with_capacity(24);
-                for b in &digest[..12] {
-                    hex.push_str(&format!("{b:02x}"));
-                }
-                hex
-            })
-            .clone()
+    pub(crate) fn resolve_subscription_hwid_args(
+        src: &crate::store::OutboundSource,
+    ) -> (bool, Option<String>) {
+        let explicit = src.hwid.trim();
+        let custom_hwid = (!explicit.is_empty()).then(|| explicit.to_string());
+        let send_hwid = src.auto_hwid || custom_hwid.is_some();
+        (send_hwid, custom_hwid)
     }
 
     /// Build only explicit user-configured custom headers for `tachyon-core subscription fetch -H`.
@@ -5667,17 +5665,7 @@ impl CoreManager {
                 .map(|raw_u| Self::strip_sub_entry_label(raw_u).to_string())
                 .filter(|u| !u.is_empty())
                 .collect();
-            let src_hwid_val = {
-                let explicit = src.hwid.trim();
-                if !explicit.is_empty() {
-                    Some(explicit.to_string())
-                } else if src.auto_hwid {
-                    Some(Self::compute_deterministic_router_hwid())
-                } else {
-                    None
-                }
-            };
-            let send_hwid = src.auto_hwid || src_hwid_val.is_some();
+            let (send_hwid, src_hwid_val) = Self::resolve_subscription_hwid_args(&src);
             let allow_insecure_tls = src.subscription_insecure;
             let ua_opt = if !src.auto_user_agent {
                 let explicit_ua = Self::normalize_subscription_user_agent(&src.user_agent);
@@ -7330,9 +7318,9 @@ impl CoreManager {
         }
         let mut nodes = Vec::new();
         let mut sub_meta = crate::store::OutboundSource::default();
-        let (fallback_proxy_opt, router_hwid) = {
+        let fallback_proxy_opt = {
             let d = self.state.data.read().await;
-            let px = read_service_mixed_port_from_config(&d.settings.core_config_path)
+            read_service_mixed_port_from_config(&d.settings.core_config_path)
                 .or_else(|| {
                     d.sections
                         .iter()
@@ -7340,22 +7328,13 @@ impl CoreManager {
                         .map(|s| s.mixed_proxy_port)
                         .min()
                 })
-                .map(|p| format!("http://127.0.0.1:{p}"));
-            (px, Self::compute_deterministic_router_hwid())
+                .map(|p| format!("http://127.0.0.1:{p}"))
         };
 
         let entry_whole = Self::strip_sub_entry_label(trimmed);
         if !entry_whole.contains('\n') && Self::is_remote_or_wrapper_sub_entry(entry_whole) {
             let mut res = self
-                .try_core_subscription_fetch(
-                    entry_whole,
-                    None,
-                    true,
-                    Some(&router_hwid),
-                    false,
-                    None,
-                    &[],
-                )
+                .try_core_subscription_fetch(entry_whole, None, true, None, false, None, &[])
                 .await;
             if let Err(ref first_err) = res
                 && let Some(fb_px) = fallback_proxy_opt.as_deref()
@@ -7366,7 +7345,7 @@ impl CoreManager {
                         entry_whole,
                         None,
                         true,
-                        Some(&router_hwid),
+                        None,
                         false,
                         Some(fb_px),
                         &[],
@@ -7382,14 +7361,14 @@ impl CoreManager {
             }
         } else if !trimmed.contains('\n') {
             if let Ok((core_nodes, _, core_meta)) = self
-                .try_core_subscription_parse(trimmed.as_bytes(), "", Some(&router_hwid), None)
+                .try_core_subscription_parse(trimmed.as_bytes(), "", None, None)
                 .await
             {
                 nodes = core_nodes;
                 merge_sub_source_metadata(&mut sub_meta, &core_meta);
             }
         } else if let Ok((core_nodes, _, core_meta)) = self
-            .try_core_subscription_parse(trimmed.as_bytes(), "", Some(&router_hwid), None)
+            .try_core_subscription_parse(trimmed.as_bytes(), "", None, None)
             .await
         {
             nodes = core_nodes;
@@ -7404,15 +7383,7 @@ impl CoreManager {
                 }
                 let fetched_nodes = if Self::is_remote_or_wrapper_sub_entry(entry) {
                     let mut res = self
-                        .try_core_subscription_fetch(
-                            entry,
-                            None,
-                            true,
-                            Some(&router_hwid),
-                            false,
-                            None,
-                            &[],
-                        )
+                        .try_core_subscription_fetch(entry, None, true, None, false, None, &[])
                         .await;
                     if let Err(ref first_err) = res
                         && let Some(fb_px) = fallback_proxy_opt.as_deref()
@@ -7423,7 +7394,7 @@ impl CoreManager {
                                 entry,
                                 None,
                                 true,
-                                Some(&router_hwid),
+                                None,
                                 false,
                                 Some(fb_px),
                                 &[],
@@ -7441,7 +7412,7 @@ impl CoreManager {
                         Err(_) => Vec::new(),
                     }
                 } else if let Ok((core_nodes, _, core_meta)) = self
-                    .try_core_subscription_parse(entry.as_bytes(), "", Some(&router_hwid), None)
+                    .try_core_subscription_parse(entry.as_bytes(), "", None, None)
                     .await
                 {
                     merge_sub_source_metadata(&mut sub_meta, &core_meta);
@@ -11577,6 +11548,39 @@ mod core_mgr_tests {
                 Some("{\"host\":\"youtube.com\",\"timeout_ms\":10000}")
             ),
             Duration::from_secs(40)
+        );
+    }
+
+    #[test]
+    fn test_subscription_auto_hwid_delegates_to_native_core_without_override() {
+        let auto_src = crate::store::OutboundSource {
+            auto_hwid: true,
+            hwid: String::new(),
+            ..Default::default()
+        };
+        assert_eq!(
+            CoreManager::resolve_subscription_hwid_args(&auto_src),
+            (true, None)
+        );
+
+        let custom_src = crate::store::OutboundSource {
+            auto_hwid: true,
+            hwid: "  custom-hwid-777  ".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            CoreManager::resolve_subscription_hwid_args(&custom_src),
+            (true, Some("custom-hwid-777".to_string()))
+        );
+
+        let disabled_src = crate::store::OutboundSource {
+            auto_hwid: false,
+            hwid: String::new(),
+            ..Default::default()
+        };
+        assert_eq!(
+            CoreManager::resolve_subscription_hwid_args(&disabled_src),
+            (false, None)
         );
     }
 }

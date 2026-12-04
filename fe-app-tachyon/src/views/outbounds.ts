@@ -8091,6 +8091,7 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.value('tachyon-core', 'Tachyon Core (Default)');
   o.value('Happ/4.4.0', 'Happ (Happ/4.4.0)');
+  o.value('Throne/1.4.6', 'Throne (Throne/1.4.6)');
   o.value('v2rayNG/2.3.15', 'v2rayNG (v2rayNG/2.3.15)');
   o.value('v2rayN/7.12', 'v2rayN (v2rayN/7.12)');
   o.value(
@@ -8256,7 +8257,7 @@ function createOutboundsContent(section) {
     'advanced',
     form.Flag,
     'subscription_insecure',
-    _('Skip TLS Verification for Imported Nodes (insecure)'),
+    _('Skip TLS Verification when Downloading Subscription'),
     _(
       'Download this subscription without TLS certificate verification (for panels with self-signed or mismatched certificates)',
     ),
@@ -8264,6 +8265,20 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.default = '0';
   o.depends('source_type', 'subscription');
+
+  o = section.taboption(
+    'advanced',
+    form.Flag,
+    'tls_insecure',
+    _('Skip TLS Verification for Proxy Nodes (insecure)'),
+    _(
+      'Disable TLS certificate validation when connecting to proxy nodes imported from this source (only enable if a server uses a self-signed or mismatched certificate).',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '0';
+  o.depends('source_type', 'subscription');
+  o.depends('source_type', 'proxy_links');
 
   o = section.taboption(
     'advanced',

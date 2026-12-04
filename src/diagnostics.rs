@@ -452,12 +452,85 @@ pub fn apply_causal_suppression(
         }
     }
     if root_causes.is_empty()
-        && let Some(first_active) = findings.iter_mut().find(|f| f.suppressed_by.is_none())
+        && let Some(first_active) = findings
+            .iter_mut()
+            .find(|f| f.suppressed_by.is_none() && f.severity != "info")
     {
         first_active.root_cause = true;
         root_causes.push(first_active.title.clone());
     }
     root_causes
+}
+
+fn format_anomalies_detail(anom_hosts: &[Value]) -> String {
+    let mut parts = Vec::new();
+    let mut all_direct = !anom_hosts.is_empty();
+    let mut has_proxy = false;
+
+    for item in anom_hosts.iter().take(5) {
+        let host = item
+            .get("host")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let outbound = item
+            .get("last_outbound")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let err_class = item
+            .get("last_err_class")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let fails = item.get("fail_count").and_then(Value::as_u64).unwrap_or(0);
+        let rate = item
+            .get("fail_rate_pct")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+
+        if outbound.is_empty() {
+            all_direct = false;
+        } else if outbound != "direct" && outbound != "direct-out" {
+            all_direct = false;
+            has_proxy = true;
+        }
+
+        let mut meta = Vec::new();
+        if !outbound.is_empty() {
+            meta.push(format!("outbound: {outbound}"));
+        }
+        if !err_class.is_empty() {
+            meta.push(format!("ошибка: {err_class}"));
+        }
+        if fails > 0 {
+            meta.push(format!("отказов: {fails} ({rate}%)"));
+        }
+        if meta.is_empty() {
+            parts.push(host.to_string());
+        } else {
+            parts.push(format!("{host} ({})", meta.join(", ")));
+        }
+    }
+
+    let extra = if anom_hosts.len() > 5 {
+        format!(" и ещё {}", anom_hosts.len() - 5)
+    } else {
+        String::new()
+    };
+    let hint = if all_direct {
+        " Хосты идут напрямую — проверьте правила маршрутизации (списки/секции) или IPv6."
+    } else if has_proxy {
+        " Проверьте состояние или транспорт выбранного узла."
+    } else {
+        ""
+    };
+
+    format!(
+        "Отказы в 5-минутном окне: {}{}.{}",
+        parts.join("; "),
+        extra,
+        hint
+    )
 }
 
 /// Returns `true` only when a failover-capable group is actually degraded/on backup,
@@ -494,6 +567,88 @@ pub fn has_true_failover_backup(failover_val: Option<&Value>) -> bool {
         .unwrap_or(false)
 }
 
+/// Refresh live Core/nftables telemetry directly (used by standalone CLI/MCP processes).
+pub async fn refresh_live_telemetry(state: &Arc<AppState>, core: &Arc<CoreManager>) {
+    let (health_res, nft_active) = tokio::join!(
+        Box::pin(core.get_core_health()),
+        Box::pin(net_stack::check_nft_table_active()),
+    );
+
+    let fallback_proc = sys_info::find_running_process_by_name("tachyon-core");
+
+    let mut live = state.live.write().await;
+    live.nft_table_active = nft_active;
+
+    match health_res {
+        Ok(health) => {
+            let pid_opt = health
+                .pointer("/config_state/pid")
+                .or_else(|| health.get("pid"))
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .or_else(|| fallback_proc.map(|(p, _)| p))
+                .or(live.core_pid);
+            let uptime = health
+                .get("uptime_secs")
+                .and_then(Value::as_u64)
+                .unwrap_or(live.core_uptime_secs);
+            let rss = health
+                .pointer("/memory/rss_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| pid_opt.map(sys_info::process_rss_bytes).unwrap_or(0));
+            let active_conns = health
+                .pointer("/connections/active")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            let version = health
+                .get("version")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let edition = health
+                .get("edition")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            live.core_running = true;
+            live.core_pid = pid_opt;
+            live.core_uptime_secs = uptime;
+            live.core_rss_bytes = rss;
+            live.active_connections = active_conns;
+            if let Some(ver) = version {
+                live.core_version = ver.to_string();
+            }
+            if let Some(ed) = edition {
+                live.core_edition = ed.to_string();
+            }
+            if health.get("dns").is_some()
+                && health
+                    .pointer("/dns/errors_total")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    < 5
+            {
+                live.dns_healthy = true;
+            }
+        }
+        Err(_) => {
+            if let Some((pid, uptime)) = fallback_proc {
+                live.core_running = true;
+                live.core_pid = Some(pid);
+                live.core_uptime_secs = uptime;
+                live.core_rss_bytes = sys_info::process_rss_bytes(pid);
+            } else {
+                live.core_running = false;
+                live.core_pid = None;
+                live.core_uptime_secs = 0;
+                live.core_rss_bytes = 0;
+                live.active_connections = 0;
+            }
+        }
+    }
+}
+
 /// Run Local Doctor without querying live Clash endpoints directly (uses stored telemetry).
 pub async fn run_local_doctor(state: &Arc<AppState>) -> DoctorReport {
     Box::pin(build_doctor_report(state, None, None, None, None, None)).await
@@ -504,6 +659,9 @@ pub async fn run_local_doctor_with_core(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> DoctorReport {
+    if !state.live.read().await.core_running {
+        refresh_live_telemetry(state, core).await;
+    }
     let core_up = state.live.read().await.core_running;
     let (health, anomalies, flight_failures, failover) = if core_up {
         let (h, a, f, fo) = tokio::join!(
@@ -1041,7 +1199,7 @@ fn assemble_doctor_report_with_platform(
     }
 
     // 1. Core process liveness
-    if !live.core_running {
+    if !live.core_running && health_val.is_none() {
         findings.push(DoctorFinding {
             id: "core_stopped".to_string(),
             severity: "critical".to_string(),
@@ -1065,6 +1223,12 @@ fn assemble_doctor_report_with_platform(
                 "Запустить tachyon-core"
             }
             .to_string(),
+            evidence: json!({
+                "core_running": live.core_running,
+                "core_pid": live.core_pid,
+                "proxy_mode": proxy_mode,
+                "health_reachable": false,
+            }),
             ..Default::default()
         });
     }
@@ -1261,6 +1425,11 @@ fn assemble_doctor_report_with_platform(
                 "Восстановить сетевой стек"
             }
             .to_string(),
+            evidence: json!({
+                "nft_table_active": live.nft_table_active,
+                "proxy_mode": proxy_mode,
+                "firewall_backend": if is_iptables { "iptables" } else { "nftables" },
+            }),
             ..Default::default()
         });
     }
@@ -1782,7 +1951,7 @@ fn assemble_doctor_report_with_platform(
                 anom_hosts.len(),
                 top_host
             ),
-            detail: "Фиксируются повторяющиеся отказы соединения в 5-минутном окне.".to_string(),
+            detail: format_anomalies_detail(&anom_hosts),
             quick_fix_id: "capture_blackbox".to_string(),
             quick_fix_label: "Снять дамп Blackbox".to_string(),
             evidence: json!({ "count": anom_hosts.len(), "top": anom_hosts.first() }),
@@ -8541,15 +8710,28 @@ pub fn read_router_conntrack(limit: usize) -> Vec<Value> {
 }
 
 async fn assemble_support_bundle(state: &Arc<AppState>, doctor: DoctorReport) -> Value {
-    let raw_store = {
+    let mut raw_store = {
         let d = state.data.read().await;
         serde_json::to_value(&*d).unwrap_or_else(|_| json!({}))
     };
+    if let Some(sources) = raw_store
+        .get_mut("outbound_sources")
+        .and_then(Value::as_array_mut)
+    {
+        for src in sources {
+            if let Some(obj) = src.as_object_mut()
+                && let Some(nodes) = obj.remove("cached_nodes")
+                && let Some(arr) = nodes.as_array()
+            {
+                obj.insert("cached_nodes_count".to_string(), json!(arr.len()));
+            }
+        }
+    }
     let redacted_store = crypto_gen::redact_json_value(&raw_store);
     let sys = sys_info::collect_host_info();
     let live = state.live.read().await;
 
-    json!({
+    let bundle = json!({
         "bundle_version": crate::store::TACHYON_VERSION,
         "generated_at": unix_now_secs(),
         "system": sys,
@@ -8566,10 +8748,12 @@ async fn assemble_support_bundle(state: &Arc<AppState>, doctor: DoctorReport) ->
             "recent_logs": live.recent_logs,
         },
         "config_redacted": redacted_store,
-    })
+    });
+    crypto_gen::redact_json_value(&bundle)
 }
 
 /// Assemble a fully redacted Support Bundle JSON snapshot for sharing or AI Doctor analysis.
+#[cfg_attr(not(feature = "tg-bot"), allow(dead_code))]
 pub async fn build_support_bundle(state: &Arc<AppState>) -> Value {
     let doctor = run_local_doctor(state).await;
     assemble_support_bundle(state, doctor).await
@@ -8881,7 +9065,7 @@ pub async fn build_diag_report(
         "generated_at": unix_now_secs(),
         "redacted": redacted,
         "versions": {
-            "tachyon": env!("CARGO_PKG_VERSION"),
+            "tachyon": crate::store::TACHYON_VERSION,
             "tachyon_core": core_version,
         },
         "platform": platform_info,
@@ -13008,5 +13192,54 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert_eq!(ru_trace["engine_reconciled"], true);
         assert_eq!(ru_trace["selected_outbound"], "block");
         assert_eq!(ru_trace["verdict"], "block");
+    }
+
+    #[test]
+    fn anomalies_detail_and_info_severity_not_promoted_to_root_cause() {
+        let hosts = vec![
+            json!({
+                "host": "androidtvwatsonfe-pa.googleapis.com",
+                "last_outbound": "direct-out",
+                "last_err_class": "timeout",
+                "fail_count": 5,
+                "fail_rate_pct": 100
+            }),
+            json!({
+                "host": "play.googleapis.com",
+                "last_outbound": "direct-out",
+                "last_err_class": "reset",
+                "fail_count": 3,
+                "fail_rate_pct": 75
+            }),
+        ];
+        let detail = format_anomalies_detail(&hosts);
+        assert!(detail.contains("androidtvwatsonfe-pa.googleapis.com"));
+        assert!(detail.contains("outbound: direct-out"));
+        assert!(detail.contains("ошибка: timeout"));
+        assert!(detail.contains("отказов: 5 (100%)"));
+        assert!(detail.contains("проверьте правила маршрутизации"));
+
+        let mut findings = vec![
+            DoctorFinding {
+                id: "dns_upstream_errors".to_string(),
+                severity: "warning".to_string(),
+                subsystem: "dns".to_string(),
+                title: "DNS errors".to_string(),
+                ..Default::default()
+            },
+            DoctorFinding {
+                id: "anomalies_hosts".to_string(),
+                severity: "info".to_string(),
+                subsystem: "outbounds".to_string(),
+                title: "Anomalies".to_string(),
+                ..Default::default()
+            },
+        ];
+        let root_causes = apply_causal_suppression(&mut findings, true);
+        assert!(
+            root_causes.is_empty(),
+            "info findings must not be promoted to root cause: {root_causes:?}"
+        );
+        assert!(!findings[1].root_cause);
     }
 }

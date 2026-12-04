@@ -11337,13 +11337,21 @@ fn apply_outbound_common_opts(src: &OutboundSource, v: &mut Value) {
         && tls_obj.get("enabled").and_then(Value::as_bool) == Some(true)
     {
         let pin_without_sni = !tls_obj.contains_key("insecure")
-            && tls_obj.get("certificate_sha256").is_some_and(|v| match v {
+            && (tls_obj.get("certificate_sha256").is_some_and(|v| match v {
                 Value::String(s) => !s.trim().is_empty(),
                 Value::Array(arr) => arr
                     .iter()
                     .any(|item| item.as_str().is_some_and(|s| !s.trim().is_empty())),
                 _ => false,
-            })
+            }) || tls_obj
+                .get("certificate_public_key_sha256")
+                .is_some_and(|v| match v {
+                    Value::String(s) => !s.trim().is_empty(),
+                    Value::Array(arr) => arr
+                        .iter()
+                        .any(|item| item.as_str().is_some_and(|s| !s.trim().is_empty())),
+                    _ => false,
+                }))
             && tls_obj
                 .get("server_name")
                 .and_then(Value::as_str)
@@ -23549,7 +23557,8 @@ fn register_ruleset_reference(
     }
     if is_community_list_token(clean) {
         let clean_lc = clean.to_ascii_lowercase();
-        let canonical = resolve_tachyon_list_canonical_name(&clean_lc, is_low_ram_device());
+        let list_key = clean_lc.strip_prefix("trs-").unwrap_or(&clean_lc);
+        let canonical = resolve_tachyon_list_canonical_name(list_key, is_low_ram_device());
         if canonical == "telegram" {
             *has_telegram = true;
         }
@@ -24032,7 +24041,8 @@ fn collect_atomic_condition_parts_with_tables(
             continue;
         }
         let clean_lc = clean.to_ascii_lowercase();
-        let canonical = resolve_tachyon_list_canonical_name(&clean_lc, low_ram);
+        let list_key = clean_lc.strip_prefix("trs-").unwrap_or(&clean_lc);
+        let canonical = resolve_tachyon_list_canonical_name(list_key, low_ram);
         if canonical == "telegram" {
             has_telegram = true;
         }
@@ -24253,7 +24263,7 @@ fn collect_atomic_condition_parts_with_tables(
             push_unique_str(&mut ip_cidrs, &cidr);
         }
     }
-    if (cond.community_subnets && has_telegram) || has_telegram_with_subnets {
+    if has_telegram || has_telegram_with_subnets {
         for sub in DEFAULT_TELEGRAM_SUBNETS {
             if enable_ipv6 || !sub.contains(':') {
                 push_unique_str(&mut ip_cidrs, sub);
@@ -37878,5 +37888,51 @@ proxies:
         });
         apply_outbound_common_opts(&src_default, &mut vless_pin_explicit_false);
         assert_eq!(vless_pin_explicit_false["tls"]["insecure"], false);
+    }
+
+    #[test]
+    fn test_telegram_community_list_always_emits_dc_subnets_even_without_community_subnets() {
+        let mut store = RouterStoreData::default();
+        store.sections.clear();
+        store.conditions.push(TrafficCondition {
+            id: "cond_tg".to_string(),
+            enabled: true,
+            condition_type: "atomic".to_string(),
+            community_lists: vec!["telegram".to_string()],
+            community_subnets: false,
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "tg_sec".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            condition_refs: vec!["cond_tg".to_string()],
+            community_subnets: false,
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config(&store).expect("compile telegram section");
+        let rules = cfg["route"]["rules"].as_array().expect("route rules");
+        let has_dc_cidrs = rules.iter().any(|r| {
+            r.get("ip_cidr")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    [
+                        "91.108.4.0/22",
+                        "91.108.8.0/21",
+                        "91.108.16.0/21",
+                        "91.108.56.0/22",
+                        "149.154.160.0/20",
+                        "185.76.151.0/24",
+                    ]
+                    .iter()
+                    .all(|cidr| arr.iter().any(|v| v.as_str() == Some(*cidr)))
+                })
+        });
+        assert!(
+            has_dc_cidrs,
+            "Telegram DC IP CIDRs must be emitted even when community_subnets is false"
+        );
     }
 }

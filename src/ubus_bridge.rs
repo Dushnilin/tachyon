@@ -4546,7 +4546,7 @@ async fn try_fast_diag_and_ruleset(
             Some((0, format!("{s}\n"), String::new()))
         }
         "support_bundle" => {
-            let bundle = Box::pin(diagnostics::build_support_bundle(state)).await;
+            let bundle = Box::pin(diagnostics::build_support_bundle_with_core(state, core)).await;
             let s = serde_json::to_string(&bundle).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
@@ -14355,6 +14355,8 @@ async fn execute_cli_part_routes_state(
         "watchdog" | "watchdog_start" | "watchdog_stop" => {
             Box::pin(handle_watchdog_command(method, d, state, core)).await
         }
+        "wan_failover_status" => Box::pin(crate::watchdog::wan_failover_status(state)).await,
+        "wan_failover_check" => Box::pin(crate::watchdog::wan_failover_check_now(core)).await,
         "telegram" | "telegram_status" | "telegram_start" | "telegram_stop"
         | "telegram_diagnose" | "telegram_test" | "telegram_set_lang" => {
             #[cfg(not(feature = "tg-bot"))]

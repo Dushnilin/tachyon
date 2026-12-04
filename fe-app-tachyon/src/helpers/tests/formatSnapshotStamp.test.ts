@@ -31,4 +31,11 @@ describe('formatSnapshotStamp', () => {
       Date.prototype.getTimezoneOffset = orig;
     }
   });
+
+  it('prefers explicit createdAtUnix when provided', () => {
+    const unixSec = Math.floor(Date.UTC(2026, 11, 3, 14, 19, 6) / 1000);
+    expect(formatSnapshotStamp('custom-or-local-stamp', unixSec)).toBe(
+      formatSnapshotStamp('20261203-141906'),
+    );
+  });
 });

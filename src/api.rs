@@ -320,7 +320,6 @@ async fn handle_conn(
         let allowed_origin = {
             let d = state.data.read().await;
             origin_hdr
-                .as_deref()
                 .map(str::trim)
                 .filter(|o| !o.is_empty() && host_matches_cors(o, &d.settings.cors_origins))
                 .map(str::to_string)
@@ -333,13 +332,7 @@ async fn handle_conn(
             let d = state.data.read().await;
             d.settings.cors_origins.clone()
         };
-        if !is_request_origin_allowed(
-            &method,
-            host_hdr.as_deref(),
-            origin_hdr.as_deref(),
-            referer_hdr.as_deref(),
-            &cors_origins,
-        ) {
+        if !is_request_origin_allowed(method, host_hdr, origin_hdr, referer_hdr, &cors_origins) {
             return send_json(
                 &mut stream,
                 403,
@@ -349,12 +342,12 @@ async fn handle_conn(
         }
     }
 
-    // Normalize `/cgi-bin/tachyon-agent/*` alias to `/api/agent/v1/*`
-    let path = if let Some(rest) = raw_path.strip_prefix("/cgi-bin/tachyon-agent") {
-        format!("/api/agent/v1{rest}")
-    } else {
-        raw_path
-    };
+    // Normalize `/cgi-bin/tachyon-agent/*` alias to `/api/agent/v1/*`.
+    // Keep the common path borrowed; allocate only when the alias is used.
+    let normalized_path = raw_path
+        .strip_prefix("/cgi-bin/tachyon-agent")
+        .map(|rest| format!("/api/agent/v1{rest}"));
+    let path = normalized_path.as_deref().unwrap_or(raw_path);
 
     #[cfg(feature = "parental")]
     {
@@ -410,7 +403,7 @@ async fn handle_conn(
 
     // Serve 1:1 TypeScript LuCI SPA (`fe-app-tachyon`) or login page at `/`, `/tachyon*`, and `/cgi-bin/luci/admin/services/tachyon*`
     if method == "GET" {
-        if let Some(sub) = extract_luci_shell_subview(&path) {
+        if let Some(sub) = extract_luci_shell_subview(path) {
             let (ui_lang, auth_enabled, auth_mode) = {
                 let d = state.data.read().await;
                 (
@@ -420,7 +413,7 @@ async fn handle_conn(
                 )
             };
             if auth_enabled
-                && !is_authenticated(state, &token, &local_ipc_hdr, peer_ip, local_ip).await
+                && !is_authenticated(state, token, local_ipc_hdr, peer_ip, local_ip).await
             {
                 let html = ubus_bridge::serve_login_page(&ui_lang, &auth_mode);
                 return send_html(&mut stream, &html).await;
@@ -431,7 +424,7 @@ async fn handle_conn(
         if path == "/favicon.svg" || path == "/favicon.ico" {
             let etag = "\"tachyon-favicon-v1\"";
             let inm = parse_header(&head_str, "if-none-match");
-            if inm.as_deref() == Some(etag) {
+            if inm == Some(etag) {
                 return send_not_modified(&mut stream, etag).await;
             }
             let cache_ctrl = if query.contains("v=") {
@@ -457,7 +450,7 @@ async fn handle_conn(
                     ubus_bridge::resolve_static_asset("resources/view/tachyon/i18n_ru.js")
             {
                 let inm = parse_header(&head_str, "if-none-match");
-                if inm.as_deref() == Some(etag.as_str()) {
+                if inm == Some(etag.as_str()) {
                     return send_not_modified(&mut stream, &etag).await;
                 }
                 let cache_ctrl = if query.contains("v=") {
@@ -470,7 +463,7 @@ async fn handle_conn(
             }
             let etag = ubus_bridge::translations_etag(lang);
             let inm = parse_header(&head_str, "if-none-match");
-            if inm.as_deref() == Some(etag) {
+            if inm == Some(etag) {
                 return send_not_modified(&mut stream, etag).await;
             }
             let js = ubus_bridge::serve_translations_js(lang);
@@ -491,7 +484,7 @@ async fn handle_conn(
         if path == "/yacd" || path.starts_with("/yacd/") {
             let auth_enabled = state.data.read().await.settings.panel_auth_enabled;
             if auth_enabled
-                && !is_authenticated(state, &token, &local_ipc_hdr, peer_ip, local_ip).await
+                && !is_authenticated(state, token, local_ipc_hdr, peer_ip, local_ip).await
             {
                 return send_redirect(&mut stream, "/").await;
             }
@@ -552,7 +545,7 @@ async fn handle_conn(
                             .unwrap_or(0);
                         let etag = format!("\"yacd-{size}-{mtime}\"");
                         let inm = parse_header(&head_str, "if-none-match");
-                        if inm.as_deref() == Some(etag.as_str()) {
+                        if inm == Some(etag.as_str()) {
                             return send_not_modified(&mut stream, &etag).await;
                         }
                         return stream_static_file(
@@ -577,7 +570,7 @@ async fn handle_conn(
         if let Some(rel) = path.strip_prefix("/luci-static/") {
             if let Some((file_path, mime, size, etag)) = ubus_bridge::resolve_static_asset(rel) {
                 let inm = parse_header(&head_str, "if-none-match");
-                if inm.as_deref() == Some(etag.as_str()) {
+                if inm == Some(etag.as_str()) {
                     return send_not_modified(&mut stream, &etag).await;
                 }
                 let cache_ctrl = if query.contains("v=") {
@@ -594,7 +587,7 @@ async fn handle_conn(
 
     // Public Router Subscription Endpoint (`/sub/:token`, `/cgi-bin/tachyon-sub/:token`, or `/cgi-bin/tachyon-sub?token=:token`)
     if method == "GET"
-        && let Some(sub_tok) = extract_router_sub_token(&path, &query)
+        && let Some(sub_tok) = extract_router_sub_token(path, query)
     {
         #[cfg(not(feature = "server-inbounds"))]
         {
@@ -625,7 +618,7 @@ async fn handle_conn(
                     .or_else(|| kv.strip_prefix("format="))
             });
             let fmt = app_param.unwrap_or(&d.settings.server_subscription_format);
-            let eff_host = resolve_effective_sub_host(&d, host_hdr.as_deref());
+            let eff_host = resolve_effective_sub_host(&d, host_hdr);
             let payload =
                 config_gen::build_router_subscription_payload(&d, eff_host.as_deref(), fmt);
             return send_plain(&mut stream, &payload).await;
@@ -661,30 +654,23 @@ async fn handle_conn(
         .await;
     }
     if method == "GET" && path == "/api/auth/status" {
-        return handle_auth_status(
-            &mut stream,
-            state,
-            &token,
-            &local_ipc_hdr,
-            peer_ip,
-            local_ip,
-        )
-        .await;
+        return handle_auth_status(&mut stream, state, token, local_ipc_hdr, peer_ip, local_ip)
+            .await;
     }
     if method == "POST" && (path == "/api/login" || path == "/login") {
         return handle_login(&mut stream, state, body, peer_ip).await;
     }
     if method == "POST" && (path == "/api/logout" || path == "/logout") {
-        return handle_logout(&mut stream, state, &token).await;
+        return handle_logout(&mut stream, state, token).await;
     }
 
     // Authenticate session token, local IPC token, Agent API Bearer token, or trusted LAN/Tailscale peer (when auth is disabled)
-    if !is_authenticated(state, &token, &local_ipc_hdr, peer_ip, local_ip).await {
+    if !is_authenticated(state, token, local_ipc_hdr, peer_ip, local_ip).await {
         return send_json(&mut stream, 401, &json!({"error": "unauthorized"})).await;
     }
 
     if method == "POST" && path == "/api/auth/credentials" {
-        return handle_update_credentials(&mut stream, state, &token, body).await;
+        return handle_update_credentials(&mut stream, state, token, body).await;
     }
 
     // Model Context Protocol endpoint
@@ -699,7 +685,15 @@ async fn handle_conn(
             let Ok(req_val) = serde_json::from_slice::<Value>(body) else {
                 return send_json(&mut stream, 400, &json!({"error": "invalid json"})).await;
             };
+            let is_notification = req_val.get("id").is_none_or(Value::is_null)
+                && req_val
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.starts_with("notifications/"));
             let resp = mcp::handle_mcp_rpc(state, core, &req_val).await;
+            if is_notification {
+                return send_json(&mut stream, 202, &json!({})).await;
+            }
             return send_json(&mut stream, 200, &resp).await;
         }
     }
@@ -731,7 +725,7 @@ async fn handle_conn(
     // Direct CGI helpers (`fs.exec_direct` / `fs.read_direct`)
     if method == "POST" && (path == "/cgi-bin/cgi-exec" || path == "/cgi-bin/cgi-download") {
         let (status, mime, out_bytes) =
-            ubus_bridge::handle_cgi_direct(&path, body, state, core).await;
+            ubus_bridge::handle_cgi_direct(path, body, state, core).await;
         return send_bytes(&mut stream, status, mime, &out_bytes).await;
     }
 
@@ -739,11 +733,11 @@ async fn handle_conn(
         &mut stream,
         state,
         core,
-        &method,
-        &path,
-        &query,
+        method,
+        path,
+        query,
         body,
-        host_hdr.as_deref(),
+        host_hdr,
     ))
     .await
 }
@@ -1418,6 +1412,17 @@ async fn dispatch_api(
             candidate.balancers.retain(|b| b.id != id);
             for sec in &mut candidate.sections {
                 sec.balancer_refs.retain(|r| r != id);
+                let raw_bs = sec.balancer_settings.trim();
+                if !raw_bs.is_empty()
+                    && let Ok(Value::Object(mut bs_map)) = serde_json::from_str::<Value>(raw_bs)
+                    && bs_map.remove(id).is_some()
+                {
+                    sec.balancer_settings = if bs_map.is_empty() {
+                        String::new()
+                    } else {
+                        Value::Object(bs_map).to_string()
+                    };
+                }
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
@@ -2324,7 +2329,7 @@ async fn dispatch_api(
             .await
         }
         ("GET", "/api/diagnostics/support-bundle") | ("GET", "/api/agent/v1/support-bundle") => {
-            let bundle = diagnostics::build_support_bundle(state).await;
+            let bundle = diagnostics::build_support_bundle_with_core(state, core).await;
             send_json(stream, 200, &bundle).await
         }
         ("GET", "/api/diagnostics/known-good") | ("GET", "/api/agent/v1/known-good") => {
@@ -2970,7 +2975,7 @@ async fn dispatch_api(
             .await
         }
         ("GET", "/api/agent/v1/snapshot") => {
-            let bundle = diagnostics::build_support_bundle(state).await;
+            let bundle = diagnostics::build_support_bundle_with_core(state, core).await;
             send_json(stream, 200, &bundle).await
         }
         ("GET", "/api/dns/block-stats") => {
@@ -4129,41 +4134,41 @@ async fn is_authenticated(
     false
 }
 
-fn extract_token(head: &str) -> String {
+fn extract_token(head: &str) -> &str {
     if let Some(auth) = parse_header(head, "authorization")
         && let Some(tok) = auth.strip_prefix("Bearer ")
     {
-        return tok.trim().to_string();
+        return tok.trim();
     }
     if let Some(cookie) = parse_header(head, "cookie") {
         for part in cookie.split(';') {
             if let Some(v) = part.trim().strip_prefix("tachyon_session=") {
-                return v.trim().to_string();
+                return v.trim();
             }
         }
     }
-    String::new()
+    ""
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
 }
 
-fn parse_request_line(head: &str) -> (String, String, String) {
+fn parse_request_line(head: &str) -> (&str, &str, &str) {
     let first_line = head.lines().next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
-    let method = parts.next().unwrap_or("GET").to_string();
-    let uri = parts.next().unwrap_or("/").to_string();
-    let (path, query) = uri.split_once('?').unwrap_or((&uri, ""));
-    (method, path.to_string(), query.to_string())
+    let method = parts.next().unwrap_or("GET");
+    let uri = parts.next().unwrap_or("/");
+    let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
+    (method, path, query)
 }
 
-fn parse_header(head: &str, name: &str) -> Option<String> {
-    let prefix = format!("{name}:");
-    let prefix_lower = prefix.to_ascii_lowercase();
+fn parse_header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     for line in head.lines().skip(1) {
-        if line.to_ascii_lowercase().starts_with(&prefix_lower) {
-            return Some(line[prefix.len()..].trim().to_string());
+        if let Some((hdr_name, hdr_val)) = line.split_once(':')
+            && hdr_name.eq_ignore_ascii_case(name)
+        {
+            return Some(hdr_val.trim());
         }
     }
     None
@@ -4558,6 +4563,35 @@ fn apply_settings_save_payload(
                     && v.as_str().is_some_and(|s| s.trim() == "[REDACTED]"))
             {
                 continue;
+            } else if matches!(
+                k.as_str(),
+                "ai_adaptive_intervals_enabled"
+                    | "ai_anomaly_detection_enabled"
+                    | "ai_reload_dedup_enabled"
+                    | "ai_metrics_enabled"
+                    | "ai_smart_cooldowns_enabled"
+                    | "ai_config_validation_enabled"
+                    | "ai_graceful_degradation_enabled"
+                    | "ai_persistent_smart_detect"
+                    | "ai_proxy_health_enabled"
+                    | "ai_dns_continuous_enabled"
+                    | "enable_rag"
+                    | "honeypot_enabled"
+                    | "enable_badwan_interface_monitoring"
+                    | "wan_failover_enabled"
+                    | "tailscale_enabled"
+                    | "download_all_presets"
+            ) && v.is_string()
+            {
+                let parsed = matches!(
+                    v.as_str()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "1" | "true" | "yes" | "on"
+                );
+                dst.insert(k.clone(), json!(parsed));
             } else {
                 dst.insert(k.clone(), v.clone());
             }
@@ -4580,6 +4614,7 @@ fn apply_settings_save_payload(
     let mut updated: crate::store::GlobalSettings =
         serde_json::from_value(cur_json).map_err(|_| "invalid settings schema".to_string())?;
     updated.ui_mode = crate::store::normalize_ui_mode(&updated.ui_mode);
+    updated.log_level = crate::store::normalize_core_log_level(&updated.log_level).to_string();
     updated.ipv6_mode = crate::store::normalize_ipv6_mode(&updated.ipv6_mode);
     if sent_enable_ipv6 && !sent_ipv6_mode {
         updated.ipv6_mode = if updated.enable_ipv6 {
@@ -4661,10 +4696,14 @@ fn apply_section_save_payload(
     let obj = raw_val.as_object();
     let has_ipv6_support_key = obj.is_some_and(|o| o.contains_key("ipv6_support"));
     let has_active_selected_tag_key = obj.is_some_and(|o| o.contains_key("active_selected_tag"));
+    let has_balancer_settings_key = obj.is_some_and(|o| o.contains_key("balancer_settings"));
     let mut sec: RoutingSection =
         serde_json::from_value(raw_val).map_err(|_| "invalid section".to_string())?;
     if !has_active_selected_tag_key && let Some(prev) = existing {
         sec.active_selected_tag = prev.active_selected_tag.clone();
+    }
+    if !has_balancer_settings_key && let Some(prev) = existing {
+        sec.balancer_settings = prev.balancer_settings.clone();
     }
     if !has_ipv6_support_key && let Some(prev) = existing {
         sec.ipv6_support = prev.ipv6_support.clone();
@@ -6073,5 +6112,36 @@ mod tests {
         );
         assert!(apply_settings_save_payload(&base, &json!({ "entware_dns_port": 0 })).is_err());
         assert!(apply_settings_save_payload(&base, &json!({ "entware_dns_port": 70000 })).is_err());
+    }
+
+    #[test]
+    fn test_parse_request_line_splits_method_path_and_query_without_changing_values() {
+        let request = "POST /api/diagnostics/doctor?scope=routes&refresh=1 HTTP/1.1";
+        assert_eq!(
+            parse_request_line(request),
+            ("POST", "/api/diagnostics/doctor", "scope=routes&refresh=1")
+        );
+        assert_eq!(parse_request_line(""), ("GET", "/", ""));
+        assert_eq!(parse_request_line("PATCH"), ("PATCH", "/", ""));
+    }
+
+    #[test]
+    fn test_parse_header_is_case_insensitive_and_borrows_trimmed_value() {
+        let head = "GET / HTTP/1.1\r\nHost: 192.168.1.1\r\nx-token-extra: skip\r\nX-TOKEN:   abc-123  \r\nEmpty:\r\n";
+        assert_eq!(parse_header(head, "host"), Some("192.168.1.1"));
+        assert_eq!(parse_header(head, "x-token"), Some("abc-123"));
+        assert_eq!(parse_header(head, "empty"), Some(""));
+        assert_eq!(parse_header(head, "missing"), None);
+    }
+
+    #[test]
+    fn test_extract_token_borrows_bearer_and_cookie_values() {
+        let bearer = "GET / HTTP/1.1\r\nAuthorization: Bearer bearer-token\r\n";
+        assert_eq!(extract_token(bearer), "bearer-token");
+
+        let cookie = "GET / HTTP/1.1\r\nCookie: theme=dark; tachyon_session=cookie-token\r\n";
+        assert_eq!(extract_token(cookie), "cookie-token");
+
+        assert_eq!(extract_token("GET / HTTP/1.1"), "");
     }
 }

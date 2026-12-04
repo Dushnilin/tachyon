@@ -504,7 +504,8 @@ fn main() -> anyhow::Result<()> {
                 Ok(())
             }
             "support_bundle" => {
-                let bundle = diagnostics::build_support_bundle(&state).await;
+                diagnostics::refresh_live_telemetry(&state, &core).await;
+                let bundle = diagnostics::build_support_bundle_with_core(&state, &core).await;
                 println!("{}", serde_json::to_string_pretty(&bundle)?);
                 Ok(())
             }
@@ -575,6 +576,7 @@ fn main() -> anyhow::Result<()> {
             }
             "doctor" => {
                 let do_fix = args.iter().any(|a| a == "--fix");
+                diagnostics::refresh_live_telemetry(&state, &core).await;
                 if do_fix {
                     let initial = diagnostics::run_local_doctor_with_core(&state, &core).await;
                     let safe_fixes: Vec<String> = initial

@@ -11,15 +11,49 @@ case "$ACTION" in
     *) exit 0 ;;
 esac
 
-# WAN family plus lan: a LAN address change alters the bypass set, but the
-# fingerprint below still drops flaps that keep the same addresses.
-case "$INTERFACE" in
-    wan*|wwan*|secondwan*|tethering*|lte*|modem*|pppoe*|usb*|*_6|6in4*|6to4*|he*|dslite*|v6*|ipv6*|lan*)
-        ;;
-    *)
+# Read interface monitoring settings from /etc/tachyon/config_sections.json if present.
+_cfg="/etc/tachyon/config_sections.json"
+_mon_enabled=""
+_mon_ifaces=""
+_delay_secs=2
+if [ -r "$_cfg" ] && command -v jsonfilter >/dev/null 2>&1; then
+    _mon_enabled="$(jsonfilter -i "$_cfg" -e '@.settings.enable_badwan_interface_monitoring' 2>/dev/null || true)"
+    if [ "$_mon_enabled" = "0" ]; then
         exit 0
-        ;;
-esac
+    fi
+    _mon_ifaces="$(jsonfilter -i "$_cfg" -e '@.settings.badwan_monitored_interfaces[*]' 2>/dev/null | tr '\n' ' ' || true)"
+    _delay_ms="$(jsonfilter -i "$_cfg" -e '@.settings.badwan_reload_delay' 2>/dev/null || true)"
+    case "$_delay_ms" in
+        ''|*[!0-9]*) ;;
+        *)
+            if [ "$_delay_ms" -ge 100 ]; then
+                _delay_secs=$(( (_delay_ms + 999) / 1000 ))
+                [ "$_delay_secs" -lt 1 ] && _delay_secs=1
+                [ "$_delay_secs" -gt 15 ] && _delay_secs=15
+            fi
+            ;;
+    esac
+fi
+
+# WAN family plus lan (or explicit monitored interfaces from settings).
+_iface_matched=0
+if [ -n "$_mon_ifaces" ]; then
+    for _m in $_mon_ifaces; do
+        if [ "$_m" = "$INTERFACE" ]; then
+            _iface_matched=1
+            break
+        fi
+    done
+fi
+if [ "$_iface_matched" -eq 0 ]; then
+    case "$INTERFACE" in
+        wan*|wwan*|secondwan*|tethering*|lte*|modem*|pppoe*|usb*|*_6|6in4*|6to4*|he*|dslite*|v6*|ipv6*|lan*)
+            ;;
+        *)
+            exit 0
+            ;;
+    esac
+fi
 
 if [ -e /var/run/tachyon/manual_stop ] || [ -e /tmp/tachyon-rs/manual_stop ]; then
     exit 0
@@ -65,7 +99,7 @@ _reason="hotplug_${INTERFACE}_${ACTION}"
 
 (
     # Settle first: a down/up pair inside this window collapses into one reload.
-    sleep 2
+    sleep "$_delay_secs"
     _pass=0
     while [ "$_pass" -lt 3 ]; do
         _cur="$(_uplink_fingerprint)"

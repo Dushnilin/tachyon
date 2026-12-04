@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-03 00:33+0300\n"
-"PO-Revision-Date: 2026-12-03 00:33+0300\n"
+"POT-Creation-Date: 2026-12-04 07:31+0300\n"
+"PO-Revision-Date: 2026-12-04 07:31+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -803,9 +803,6 @@ msgstr "Разрешить гостевым устройствам исполь�
 msgid "Allow in interval"
 msgstr "Разрешено в интервале"
 
-msgid "Allow insecure TLS"
-msgstr "Разрешить небезопасный TLS"
-
 msgid "Allow only"
 msgstr "Только разрешённые"
 
@@ -1438,6 +1435,9 @@ msgstr "Выбор серверов балансировщика в секции
 
 msgid "Balancer Type"
 msgstr "Тип балансировщика"
+
+msgid "Balancer settings updated in draft. Save the section to apply changes."
+msgstr ""
 
 msgid "Balancers"
 msgstr "Балансировщики"
@@ -3451,6 +3451,9 @@ msgstr "Выключить Эко-режим (Tachyon Lite)"
 
 msgid "Disable QUIC"
 msgstr "Отключить QUIC"
+
+msgid "Disable TLS certificate validation when connecting to proxy nodes imported from this source (only enable if a server uses a self-signed or mismatched certificate)."
+msgstr ""
 
 msgid "Disable UDP DTLS (force TCP TLS only)"
 msgstr "Отключить UDP DTLS (работать только поверх TCP TLS)"
@@ -5819,6 +5822,9 @@ msgstr "Включить по регулярному выражению"
 msgid "Include countries"
 msgstr "Включить страны"
 
+msgid "Include filter has no criteria specified, so all servers will be excluded from this balancer. Remember to save the section."
+msgstr ""
+
 msgid "Include only matching servers"
 msgstr "Включить только совпадающие серверы"
 
@@ -7052,8 +7058,8 @@ msgstr "Макс. активных клиентов"
 msgid "Max active connections"
 msgstr "Макс. активных соединений"
 
-msgid "Max reconnects per hour before alert (default 10)."
-msgstr "Макс. переподключений в час до оповещения (по умолчанию 10)."
+msgid "Max reconnects per hour before alert (default 5)."
+msgstr ""
 
 msgid "MaxHandshakeAttempts"
 msgstr "Макс. число попыток рукопожатия (MaxHandshakeAttempts)"
@@ -10715,8 +10721,11 @@ msgstr "Размер"
 msgid "Skip TLS Certificate Verification (Insecure)"
 msgstr "Пропускать проверку TLS-сертификата (небезопасно)"
 
-msgid "Skip TLS Verification for Imported Nodes (insecure)"
-msgstr "Отключить проверку TLS-сертификатов для серверов подписки (insecure)"
+msgid "Skip TLS Verification for Proxy Nodes (insecure)"
+msgstr ""
+
+msgid "Skip TLS Verification when Downloading Subscription"
+msgstr ""
 
 msgid "Skip TLS certificate verification (Allow Insecure)"
 msgstr "Пропускать проверку TLS-сертификата (Allow Insecure)"
@@ -13172,6 +13181,9 @@ msgstr "устр."
 msgid "dev."
 msgstr "устр."
 
+msgid "disabled"
+msgstr ""
+
 msgid "disorder (Out-of-order TCP Split)"
 msgstr "disorder (нарезка TCP в обратном порядке)"
 
@@ -13759,6 +13771,15 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Allow insecure TLS"
+msgstr "Разрешить небезопасный TLS"
+
+msgid "Max reconnects per hour before alert (default 10)."
+msgstr "Макс. переподключений в час до оповещения (по умолчанию 10)."
+
+msgid "Skip TLS Verification for Imported Nodes (insecure)"
+msgstr "Отключить проверку TLS-сертификатов для серверов подписки (insecure)"
 
 msgid "Client-only Light edition: routing, subscriptions, balancers, Split-DNS and network diagnostics without inbound server hosting or extra modules."
 msgstr "Клиентская редакция Light: маршрутизация, подписки, балансировщики, Split-DNS и диагностика сети без серверных входящих соединений и дополнительных сервисов."
