@@ -12331,23 +12331,52 @@ async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) 
 }
 
 async fn handle_engine_status(state: &Arc<AppState>) -> Value {
-    let live = state.live.read().await.clone();
-    let d = state.data.read().await;
+    let (
+        running,
+        pid,
+        version,
+        uptime_seconds,
+        config_drift,
+        desired_config_digest,
+        applied_config_digest,
+        safe_minimal_active,
+    ) = {
+        let live = state.live.read().await;
+        (
+            live.core_running,
+            live.core_pid,
+            live.core_version.clone(),
+            live.core_uptime_secs,
+            live.config_drift,
+            live.desired_config_digest.clone(),
+            live.applied_config_digest.clone(),
+            live.safe_minimal_active,
+        )
+    };
+    let (sections, outbounds, conditions, balancers) = {
+        let d = state.data.read().await;
+        (
+            d.sections.len(),
+            d.outbound_sources.len(),
+            d.conditions.len(),
+            d.balancers.len(),
+        )
+    };
     json!({
         "success": true,
         "engine": "tachyon-core",
-        "running": live.core_running,
-        "pid": live.core_pid,
-        "version": live.core_version,
-        "uptime_seconds": live.core_uptime_secs,
-        "config_drift": live.config_drift,
-        "desired_config_digest": live.desired_config_digest,
-        "applied_config_digest": live.applied_config_digest,
-        "safe_minimal_active": live.safe_minimal_active,
-        "sections": d.sections.len(),
-        "outbounds": d.outbound_sources.len(),
-        "conditions": d.conditions.len(),
-        "balancers": d.balancers.len(),
+        "running": running,
+        "pid": pid,
+        "version": version,
+        "uptime_seconds": uptime_seconds,
+        "config_drift": config_drift,
+        "desired_config_digest": desired_config_digest,
+        "applied_config_digest": applied_config_digest,
+        "safe_minimal_active": safe_minimal_active,
+        "sections": sections,
+        "outbounds": outbounds,
+        "conditions": conditions,
+        "balancers": balancers,
     })
 }
 
@@ -22726,6 +22755,53 @@ tls=TLSv1.3
         assert_eq!(status["engine_version"], "0.6.9-test");
         assert_eq!(status["core_edition"], "full");
         assert_eq!(status["lite_mode"], 1);
+    }
+
+    #[tokio::test]
+    async fn test_engine_status_preserves_status_fields() {
+        let state = Arc::new(AppState {
+            path: std::env::temp_dir().join(format!("tachyon-engine-status-{}", std::process::id())),
+            lkg_path: std::env::temp_dir()
+                .join(format!("tachyon-engine-status-lkg-{}", std::process::id())),
+            data: tokio::sync::RwLock::new(crate::store::RouterStoreData::default()),
+            live: tokio::sync::RwLock::new(crate::store::LiveTelemetry::default()),
+            sessions: tokio::sync::RwLock::new(std::collections::HashMap::new()),
+            session_users: tokio::sync::RwLock::new(std::collections::HashMap::new()),
+            local_ipc_token: "test-engine-status-token".to_string(),
+            dirty: std::sync::atomic::AtomicBool::new(false),
+            last_telemetry_access_ts: crate::store::PortableAtomicU64::new(0),
+            last_disk_mtime_ns: crate::store::PortableAtomicU64::new(0),
+            last_disk_sha256: std::sync::RwLock::new(String::new()),
+            store_generation: crate::store::PortableAtomicU64::new(1),
+        });
+        {
+            let mut live = state.live.write().await;
+            live.core_running = true;
+            live.core_pid = Some(4321);
+            live.core_version = "0.6.9-test".to_string();
+            live.core_uptime_secs = 123;
+            live.config_drift = true;
+            live.desired_config_digest = "desired-test".to_string();
+            live.applied_config_digest = "applied-test".to_string();
+            live.safe_minimal_active = true;
+            live.recent_logs.push("not part of engine status".to_string());
+        }
+
+        let status = handle_engine_status(&state).await;
+        assert_eq!(status["success"], true);
+        assert_eq!(status["engine"], "tachyon-core");
+        assert_eq!(status["running"], true);
+        assert_eq!(status["pid"], 4321);
+        assert_eq!(status["version"], "0.6.9-test");
+        assert_eq!(status["uptime_seconds"], 123);
+        assert_eq!(status["config_drift"], true);
+        assert_eq!(status["desired_config_digest"], "desired-test");
+        assert_eq!(status["applied_config_digest"], "applied-test");
+        assert_eq!(status["safe_minimal_active"], true);
+        assert_eq!(status["sections"], 0);
+        assert_eq!(status["outbounds"], 0);
+        assert_eq!(status["conditions"], 0);
+        assert_eq!(status["balancers"], 0);
     }
 
     #[test]
