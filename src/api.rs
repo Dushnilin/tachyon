@@ -1730,20 +1730,32 @@ async fn dispatch_api(
             }
             #[cfg(feature = "tg-bot")]
             {
-                let d = state.data.read().await.clone();
-                let running = tg_bot::is_bot_effectively_running(&d);
-                let configured =
-                    !d.telegram.bot_token.trim().is_empty() && !d.telegram.admin_ids.is_empty();
+                let (enabled, running, configured, router_name, bot_proxy_section) = {
+                    let d = state.data.read().await;
+                    let token_present = !d.telegram.bot_token.trim().is_empty();
+                    let admins_present = !d.telegram.admin_ids.is_empty();
+                    (
+                        d.telegram.enabled,
+                        tg_bot::is_bot_effectively_running_parts(
+                            d.telegram.enabled,
+                            token_present,
+                            admins_present,
+                        ),
+                        token_present && admins_present,
+                        d.telegram.router_name.clone(),
+                        d.telegram.bot_proxy_section.clone(),
+                    )
+                };
                 send_json(
                     stream,
                     200,
                     &json!({
                         "ok": true,
-                        "enabled": d.telegram.enabled,
+                        "enabled": enabled,
                         "running": running,
                         "configured": configured,
-                        "router_name": d.telegram.router_name,
-                        "bot_proxy_section": d.telegram.bot_proxy_section,
+                        "router_name": router_name,
+                        "bot_proxy_section": bot_proxy_section,
                     }),
                 )
                 .await
