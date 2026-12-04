@@ -86,9 +86,10 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 
 ## P1 — состояние и транзакции
 
-- [ ] Завершить Beads `hl4252bdf-asj`: сериализация reload store с subscription transaction persistence.
-- [ ] Измерить время удержания store read/write locks во время save/reload.
-- [ ] Рассмотреть сериализацию JSON/file I/O после создания согласованного snapshot, но только с generation/CAS и transaction lock против lost updates.
+- [x] Не дублировать уже интегрированные upstream fixes по reload/transaction ordering (#561/#565, commit `a9461377a3d70e9fc032ac14febf4e326e2ec085`) и subscription due-scan (#662, commit `3e21a39d37c2fc00d9c04825a04654003f03d65b`).
+- [ ] Сохранить `hl4252bdf-asj` как историческую tracking-запись; закрывать только штатным workflow после проверки receipts.
+- [ ] Отдельно измерить время удержания store read/write locks во время save/reload.
+- [ ] Рассматривать перенос JSON/file I/O за пределы lock только с generation/CAS и transaction lock против lost updates; не менять существующую синхронизацию механически.
 - [ ] Продолжать narrow snapshots для API discovery, Telegram status, Local Doctor, AI Doctor, FakeIP Probe, bootstrap, subscription refresh и telemetry.
 - [ ] Разделять persisted configuration, live observations, session/security state и worker/job state.
 - [ ] Не дробить `LiveTelemetry` на множество locks до анализа lock order и измерений.
@@ -99,7 +100,7 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 |---|---|---|
 | `hl4252bdf-htx` | DNS benchmark/fuzzer CLI dispatch до full snapshots | #680 |
 | `hl4252bdf-7lr` | Core telemetry metadata snapshot | `hl4252bdf-wiv` / PR #675 |
-| `hl4252bdf-asj` | Serialize store reload с subscription persistence | Независимая, требует анализа transaction ordering |
+| `hl4252bdf-asj` | Историческая tracking-запись: reload/transaction fixes интегрированы; #662 due-scan тоже в main | Не дублировать; закрывать только через workflow receipts |
 | `hl4252bdf-olr` | API discovery narrow store snapshot | Независимая |
 | `hl4252bdf-evi` | Telegram status narrow store snapshot | Независимая |
 | `hl4252bdf-3xk` | LiveTelemetry/status lock scope | Зависит от endpoint read-set audit |
@@ -193,3 +194,9 @@ OpenSpec: `tachyon-modular-boundaries-and-store-config-cycle`
 - Created Beads `hl4252bdf-yfv` / OpenSpec `portable-atomic-neutral-module` to break platform→store via neutral sync primitive; `hl4252bdf-eh3` is now sequenced after it.
 
 - The roadmap synchronization itself produced commit `0b47de99963d208843104f3188d3f9699a416a2c`; this is the latest PR head and requires a fresh CI run before review readiness.
+
+
+### 2026-12-04 08:44 UTC — cleanup transaction roadmap
+- Повторно проверен PR #662: closed (not merged), maintainer подтверждает интеграцию subscription due-scan в main commit `3e21a39d`.
+- Предыдущие store reload/transaction synchronization fixes #561/#565 уже интегрированы в main commit `a9461377`.
+- Убрана неверная формулировка о необходимости повторной реализации этих fixes. Остались только отдельный lock-duration audit и CAS review при наличии конкретного race evidence.
