@@ -19277,6 +19277,15 @@ mod tests {
     }
 
     #[test]
+    fn leak_check_settings_snapshot_uses_default_dns_server_when_missing() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.settings.dns_servers.clear();
+
+        let snapshot = LeakCheckSettingsSnapshot::from_store(&store);
+        assert_eq!(snapshot.dns_server, "1.1.1.1");
+    }
+
+    #[test]
     fn ubus_leak_check_payload_places_ipv6_in_top_level_and_nested_ipv6_leak() {
         let mut store = crate::store::RouterStoreData::default();
         store.settings.ipv6_leak_guard = true;
@@ -19295,6 +19304,7 @@ mod tests {
             "direct_ipv6": "2001:4860::1",
             "ipv6_leaked": ipv6_leak["ipv6_leaked"],
             "ipv6_leak": ipv6_leak,
+            "base_marker": { "preserved": true },
         });
         store.settings.dns_servers = vec!["1.1.1.1".to_string()];
         let settings = LeakCheckSettingsSnapshot::from_store(&store);
@@ -19309,6 +19319,12 @@ mod tests {
             true,
         );
         assert_eq!(payload["direct_ipv6"], "2001:4860::1");
+        assert_eq!(payload["base_marker"]["preserved"], true);
+        assert_eq!(payload["dns_leak"]["dns_servers"][0]["ip"], "1.1.1.1");
+        assert_eq!(
+            payload["dns_leak"]["dns_servers"][0]["type"],
+            store.settings.dns_type
+        );
         assert_eq!(payload["ipv6_leaked"], true);
         assert_eq!(payload["ipv6_leak"]["direct_ipv6"], "2001:4860::1");
         assert_eq!(payload["ipv6_leak"]["ipv6_leaked"], true);
