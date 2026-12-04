@@ -2646,7 +2646,7 @@ fn parse_json_entry_dns_block(
     }
 
     if !explicit_adguard && !is_route_block {
-        let inline = inline_cache.get_or_insert_with(|| collect_inline_rules(store));
+        let inline = inline_cache.get_or_insert_with(|| inline_inputs.parse());
         let mut index_src = CompiledIndexSource::Lazy(index);
         resolve_rule_for_domain_with_inline(&domain, &client_ip, inline, &mut index_src)
             .filter(|m| m.kind == Some(RuleKind::Block))?;
@@ -2832,7 +2832,7 @@ fn ingest_core_telemetry_payloads_with_sync_inputs_in(
                 entry,
                 "flight",
                 now_unix,
-                store,
+                inline_inputs,
                 &mut index,
                 &mut inline_cache,
                 &dedup_tracker,
