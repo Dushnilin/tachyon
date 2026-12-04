@@ -2306,6 +2306,8 @@ async fn observe_and_notify_events(
     core: &Arc<CoreManager>,
 ) {
     let d = state.data.read().await.clone();
+    // The observer only needs these fields; avoid cloning throughput, jobs, logs,
+    // incidents, node latency maps and the rest of the full LiveTelemetry snapshot.
     let (core_pid, core_running, wan_healthy, dns_healthy, events, honeypot_hits) = {
         let live = state.live.read().await;
         (
