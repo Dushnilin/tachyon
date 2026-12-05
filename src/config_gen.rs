@@ -6709,6 +6709,187 @@ pub(crate) fn build_source_outbounds(src: &OutboundSource) -> Vec<(String, Value
         .collect()
 }
 
+fn split_wg_local_addresses(raw: &str, default_addr: &str) -> Vec<String> {
+    let mut addrs: Vec<String> = Vec::new();
+    for tok in raw.split([',', ' ', '\t', '\r', '\n']) {
+        let trimmed = tok.trim();
+        if !trimmed.is_empty() && !addrs.iter().any(|existing| existing == trimmed) {
+            addrs.push(trimmed.to_string());
+        }
+    }
+    if addrs.is_empty() {
+        vec![default_addr.to_string()]
+    } else {
+        addrs
+    }
+}
+
+fn insert_wg_reserved_field(obj: &mut Map<String, Value>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let clean = trimmed.trim_start_matches('[').trim_end_matches(']');
+    let bytes: Vec<u8> = clean
+        .split([',', ' ', '\t'])
+        .filter_map(|t| {
+            let t = t.trim();
+            (!t.is_empty()).then(|| t.parse::<u8>().ok()).flatten()
+        })
+        .collect();
+    if bytes.len() == 3 {
+        obj.insert("reserved".into(), json!(bytes));
+    } else {
+        obj.insert("reserved".into(), json!(trimmed));
+    }
+}
+
+fn apply_awg_obfuscation_fields(
+    src: &OutboundSource,
+    obj: &mut Map<String, Value>,
+    emit_warp_defaults: bool,
+) {
+    let hpk = src.awg_header_protection_key.trim();
+    let has_hpk = is_valid_non_zero_awg_hpk(hpk);
+    let has_explicit_awg = !src.awg_version.trim().is_empty()
+        || src.awg_jc > 0
+        || src.awg_jmin > 0
+        || src.awg_jmax > 0
+        || src.awg_s1 > 0
+        || src.awg_s2 > 0
+        || src.awg_s3 > 0
+        || src.awg_s4 > 0
+        || src.awg_itime > 0
+        || has_hpk
+        || !src.awg_content_padding_addition.trim().is_empty()
+        || src.awg_random_trailers
+        || src.awg_disable_cookies
+        || [&src.awg_h1, &src.awg_h2, &src.awg_h3, &src.awg_h4]
+            .iter()
+            .any(|s| !s.trim().is_empty() && s.trim() != "0")
+        || [
+            &src.awg_i1,
+            &src.awg_i2,
+            &src.awg_i3,
+            &src.awg_i4,
+            &src.awg_i5,
+            &src.awg_j1,
+            &src.awg_j2,
+            &src.awg_j3,
+            &src.awg_rekey_after_time,
+            &src.awg_rekey_timeout,
+            &src.awg_reject_after_time,
+            &src.awg_keepalive_timeout,
+            &src.awg_max_handshake_attempts,
+        ]
+        .iter()
+        .any(|s| !s.trim().is_empty() && s.trim() != "0");
+
+    if has_explicit_awg || src.source_type.eq_ignore_ascii_case("awg") {
+        let (eff_jmin, eff_jmax) = normalize_awg_jmin_jmax(src.awg_jmin, src.awg_jmax);
+        if src.awg_jc > 0 || eff_jmin > 0 || eff_jmax > 0 {
+            obj.insert("jc".into(), json!(src.awg_jc));
+            obj.insert("jmin".into(), json!(eff_jmin));
+            obj.insert("jmax".into(), json!(eff_jmax));
+        }
+        if has_hpk {
+            let s1 = if src.awg_s1 < 12 { 20 } else { src.awg_s1 };
+            let s2 = if src.awg_s2 < 12 { 20 } else { src.awg_s2 };
+            let s3 = if src.awg_s3 < 12 { 20 } else { src.awg_s3 };
+            let s4 = if src.awg_s4 < 12 { 20 } else { src.awg_s4 };
+            obj.insert("s1".into(), json!(s1));
+            obj.insert("s2".into(), json!(s2));
+            obj.insert("s3".into(), json!(s3));
+            obj.insert("s4".into(), json!(s4));
+        } else {
+            if src.awg_s1 > 0 || src.awg_jc > 0 {
+                obj.insert("s1".into(), json!(src.awg_s1));
+            }
+            if src.awg_s2 > 0 || src.awg_jc > 0 {
+                obj.insert("s2".into(), json!(src.awg_s2));
+            }
+            if src.awg_s3 > 0 {
+                obj.insert("s3".into(), json!(src.awg_s3));
+            }
+            if src.awg_s4 > 0 {
+                obj.insert("s4".into(), json!(src.awg_s4));
+            }
+        }
+        for (h_key, h_raw) in [
+            ("h1", &src.awg_h1),
+            ("h2", &src.awg_h2),
+            ("h3", &src.awg_h3),
+            ("h4", &src.awg_h4),
+        ] {
+            let trimmed = h_raw.trim();
+            if !trimmed.is_empty()
+                && trimmed != "0"
+                && let Some(val) = parse_awg_h_value(trimmed)
+            {
+                obj.insert(h_key.into(), val);
+            }
+        }
+        for (k, v) in [
+            ("i1", &src.awg_i1),
+            ("i2", &src.awg_i2),
+            ("i3", &src.awg_i3),
+            ("i4", &src.awg_i4),
+            ("i5", &src.awg_i5),
+            ("j1", &src.awg_j1),
+            ("j2", &src.awg_j2),
+            ("j3", &src.awg_j3),
+        ] {
+            if let Some(norm) = normalize_awg_tag_chain(v) {
+                obj.insert(k.into(), json!(norm));
+            }
+        }
+        if src.awg_itime > 0 {
+            obj.insert("itime".into(), json!(src.awg_itime));
+        }
+        if has_hpk {
+            obj.insert("header_protection_key".into(), json!(hpk));
+        }
+        let cpa = src.awg_content_padding_addition.trim();
+        if !cpa.is_empty()
+            && cpa != "0"
+            && let Some(val) = parse_awg_int_or_range(cpa)
+        {
+            obj.insert("content_padding_addition".into(), val);
+        }
+        if src.awg_random_trailers {
+            obj.insert("random_trailers".into(), json!(true));
+        }
+        if src.awg_disable_cookies {
+            obj.insert("disable_cookies".into(), json!(true));
+        }
+        for (r_key, r_raw) in [
+            ("rekey_after_time", &src.awg_rekey_after_time),
+            ("rekey_timeout", &src.awg_rekey_timeout),
+            ("reject_after_time", &src.awg_reject_after_time),
+            ("keepalive_timeout", &src.awg_keepalive_timeout),
+            ("max_handshake_attempts", &src.awg_max_handshake_attempts),
+        ] {
+            let trimmed = r_raw.trim();
+            if !trimmed.is_empty()
+                && trimmed != "0"
+                && let Some(val) = parse_awg_int_or_range(trimmed)
+            {
+                obj.insert(r_key.into(), val);
+            }
+        }
+    } else if emit_warp_defaults && src.warp_fake_packets.trim().is_empty() {
+        obj.insert("jc".into(), json!(4));
+        obj.insert("jmin".into(), json!(40));
+        obj.insert("jmax".into(), json!(70));
+        obj.insert("s1".into(), json!(0));
+        obj.insert("s2".into(), json!(0));
+        obj.insert("h1".into(), json!(1));
+        obj.insert("h2".into(), json!(2));
+        obj.insert("h3".into(), json!(3));
+        obj.insert("h4".into(), json!(4));
+    }
+}
+
 fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, bool)> {
     let mut raw_out: Vec<(String, Value)> = Vec::new();
     if !src.enabled {
@@ -6773,19 +6954,14 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             if !src.wg_preshared_key.trim().is_empty() {
                 obj.insert("pre_shared_key".into(), json!(src.wg_preshared_key.trim()));
             }
-            let addrs: Vec<String> = src
-                .wg_local_address
-                .split([',', ' ', '\t'])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect();
-            let local_addrs = if addrs.is_empty() {
-                vec!["10.8.0.2/32".to_string()]
-            } else {
-                addrs
-            };
+            let local_addrs = split_wg_local_addresses(&src.wg_local_address, "10.8.0.2/32");
             obj.insert("local_address".into(), json!(local_addrs));
+            let reserved_raw = if !src.wg_reserved.trim().is_empty() {
+                &src.wg_reserved
+            } else {
+                &src.warp_reserved
+            };
+            insert_wg_reserved_field(&mut obj, reserved_raw);
             if src.wg_mtu > 0 {
                 obj.insert("mtu".into(), json!(src.wg_mtu));
             }
@@ -6802,137 +6978,7 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             {
                 obj.insert("persistent_keepalive_interval".into(), ka_val);
             }
-
-            let hpk = src.awg_header_protection_key.trim();
-            let has_hpk = is_valid_non_zero_awg_hpk(hpk);
-            let has_awg = src.source_type.eq_ignore_ascii_case("awg")
-                || !src.awg_version.trim().is_empty()
-                || src.awg_jc > 0
-                || src.awg_jmin > 0
-                || src.awg_jmax > 0
-                || src.awg_s1 > 0
-                || src.awg_s2 > 0
-                || src.awg_s3 > 0
-                || src.awg_s4 > 0
-                || src.awg_itime > 0
-                || has_hpk
-                || !src.awg_content_padding_addition.trim().is_empty()
-                || src.awg_random_trailers
-                || src.awg_disable_cookies
-                || [&src.awg_h1, &src.awg_h2, &src.awg_h3, &src.awg_h4]
-                    .iter()
-                    .any(|s| !s.trim().is_empty() && s.trim() != "0")
-                || [
-                    &src.awg_i1,
-                    &src.awg_i2,
-                    &src.awg_i3,
-                    &src.awg_i4,
-                    &src.awg_i5,
-                    &src.awg_j1,
-                    &src.awg_j2,
-                    &src.awg_j3,
-                    &src.awg_rekey_after_time,
-                    &src.awg_rekey_timeout,
-                    &src.awg_reject_after_time,
-                    &src.awg_keepalive_timeout,
-                    &src.awg_max_handshake_attempts,
-                ]
-                .iter()
-                .any(|s| !s.trim().is_empty() && s.trim() != "0");
-
-            if has_awg {
-                let (eff_jmin, eff_jmax) = normalize_awg_jmin_jmax(src.awg_jmin, src.awg_jmax);
-                if src.awg_jc > 0 || eff_jmin > 0 || eff_jmax > 0 {
-                    obj.insert("jc".into(), json!(src.awg_jc));
-                    obj.insert("jmin".into(), json!(eff_jmin));
-                    obj.insert("jmax".into(), json!(eff_jmax));
-                }
-                if has_hpk {
-                    let s1 = if src.awg_s1 < 12 { 20 } else { src.awg_s1 };
-                    let s2 = if src.awg_s2 < 12 { 20 } else { src.awg_s2 };
-                    let s3 = if src.awg_s3 < 12 { 20 } else { src.awg_s3 };
-                    let s4 = if src.awg_s4 < 12 { 20 } else { src.awg_s4 };
-                    obj.insert("s1".into(), json!(s1));
-                    obj.insert("s2".into(), json!(s2));
-                    obj.insert("s3".into(), json!(s3));
-                    obj.insert("s4".into(), json!(s4));
-                } else {
-                    if src.awg_s1 > 0 || src.awg_jc > 0 {
-                        obj.insert("s1".into(), json!(src.awg_s1));
-                    }
-                    if src.awg_s2 > 0 || src.awg_jc > 0 {
-                        obj.insert("s2".into(), json!(src.awg_s2));
-                    }
-                    if src.awg_s3 > 0 {
-                        obj.insert("s3".into(), json!(src.awg_s3));
-                    }
-                    if src.awg_s4 > 0 {
-                        obj.insert("s4".into(), json!(src.awg_s4));
-                    }
-                }
-                for (h_key, h_raw) in [
-                    ("h1", &src.awg_h1),
-                    ("h2", &src.awg_h2),
-                    ("h3", &src.awg_h3),
-                    ("h4", &src.awg_h4),
-                ] {
-                    let trimmed = h_raw.trim();
-                    if !trimmed.is_empty()
-                        && trimmed != "0"
-                        && let Some(val) = parse_awg_h_value(trimmed)
-                    {
-                        obj.insert(h_key.into(), val);
-                    }
-                }
-                for (k, v) in [
-                    ("i1", &src.awg_i1),
-                    ("i2", &src.awg_i2),
-                    ("i3", &src.awg_i3),
-                    ("i4", &src.awg_i4),
-                    ("i5", &src.awg_i5),
-                    ("j1", &src.awg_j1),
-                    ("j2", &src.awg_j2),
-                    ("j3", &src.awg_j3),
-                ] {
-                    if let Some(norm) = normalize_awg_tag_chain(v) {
-                        obj.insert(k.into(), json!(norm));
-                    }
-                }
-                if src.awg_itime > 0 {
-                    obj.insert("itime".into(), json!(src.awg_itime));
-                }
-                if has_hpk {
-                    obj.insert("header_protection_key".into(), json!(hpk));
-                }
-                let cpa = src.awg_content_padding_addition.trim();
-                if !cpa.is_empty()
-                    && cpa != "0"
-                    && let Some(val) = parse_awg_int_or_range(cpa)
-                {
-                    obj.insert("content_padding_addition".into(), val);
-                }
-                if src.awg_random_trailers {
-                    obj.insert("random_trailers".into(), json!(true));
-                }
-                if src.awg_disable_cookies {
-                    obj.insert("disable_cookies".into(), json!(true));
-                }
-                for (r_key, r_raw) in [
-                    ("rekey_after_time", &src.awg_rekey_after_time),
-                    ("rekey_timeout", &src.awg_rekey_timeout),
-                    ("reject_after_time", &src.awg_reject_after_time),
-                    ("keepalive_timeout", &src.awg_keepalive_timeout),
-                    ("max_handshake_attempts", &src.awg_max_handshake_attempts),
-                ] {
-                    let trimmed = r_raw.trim();
-                    if !trimmed.is_empty()
-                        && trimmed != "0"
-                        && let Some(val) = parse_awg_int_or_range(trimmed)
-                    {
-                        obj.insert(r_key.into(), val);
-                    }
-                }
-            }
+            apply_awg_obfuscation_fields(src, &mut obj, false);
             out.push((tag, Value::Object(obj)));
         }
         "amnezia_config" => {
@@ -7078,18 +7124,18 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
                 let tag = format!("awg-{}", src.id);
                 let (host, port) = split_host_port(&src.wg_endpoint, 51820)
                     .unwrap_or_else(|| ("127.0.0.1".to_string(), 51820));
-                out.push((
-                    tag.clone(),
-                    json!({
-                        "type": "wireguard",
-                        "tag": tag,
-                        "server": host,
-                        "server_port": port,
-                        "private_key": src.wg_private_key,
-                        "peer_public_key": src.wg_peer_public_key,
-                        "local_address": [if src.wg_local_address.is_empty() { "10.8.0.2/32" } else { &src.wg_local_address }],
-                    }),
-                ));
+                let local_addrs = split_wg_local_addresses(&src.wg_local_address, "10.8.0.2/32");
+                let mut obj = Map::new();
+                obj.insert("type".into(), json!("wireguard"));
+                obj.insert("tag".into(), json!(tag));
+                obj.insert("server".into(), json!(host));
+                obj.insert("server_port".into(), json!(port));
+                obj.insert("private_key".into(), json!(src.wg_private_key));
+                obj.insert("peer_public_key".into(), json!(src.wg_peer_public_key));
+                obj.insert("local_address".into(), json!(local_addrs));
+                insert_wg_reserved_field(&mut obj, &src.wg_reserved);
+                apply_awg_obfuscation_fields(src, &mut obj, false);
+                out.push((tag, Value::Object(obj)));
             }
         }
         "warp" => {
@@ -7116,14 +7162,27 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             } else {
                 "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
             };
-            let mut local_addrs = vec![if src.warp_ipv4.is_empty() {
-                "172.16.0.2/32".to_string()
+            let local_addrs = if !src.warp_ipv4.trim().is_empty()
+                || !src.warp_ipv6.trim().is_empty()
+            {
+                let mut addrs: Vec<String> = Vec::new();
+                for raw in [&src.warp_ipv4, &src.warp_ipv6] {
+                    for tok in raw.split([',', ' ', '\t', '\r', '\n']) {
+                        let trimmed = tok.trim();
+                        if !trimmed.is_empty() && !addrs.iter().any(|existing| existing == trimmed)
+                        {
+                            addrs.push(trimmed.to_string());
+                        }
+                    }
+                }
+                if addrs.is_empty() {
+                    vec!["172.16.0.2/32".to_string()]
+                } else {
+                    addrs
+                }
             } else {
-                src.warp_ipv4.clone()
-            }];
-            if !src.warp_ipv6.trim().is_empty() {
-                local_addrs.push(src.warp_ipv6.trim().to_string());
-            }
+                split_wg_local_addresses(&src.wg_local_address, "172.16.0.2/32")
+            };
             let mut obj = Map::new();
             obj.insert("type".into(), json!("wireguard"));
             obj.insert("tag".into(), json!(tag));
@@ -7134,20 +7193,28 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             obj.insert("local_address".into(), json!(local_addrs));
             obj.insert(
                 "mtu".into(),
-                json!(if src.warp_mtu > 0 { src.warp_mtu } else { 1280 }),
-            );
-            if !src.warp_reserved.trim().is_empty() {
-                let bytes: Vec<u8> = src
-                    .warp_reserved
-                    .split([',', ' '])
-                    .filter_map(|t| t.trim().parse::<u8>().ok())
-                    .collect();
-                if bytes.len() == 3 {
-                    obj.insert("reserved".into(), json!(bytes));
+                json!(if src.warp_mtu > 0 {
+                    src.warp_mtu
+                } else if src.wg_mtu > 0 {
+                    src.wg_mtu
                 } else {
-                    obj.insert("reserved".into(), json!(src.warp_reserved.trim()));
-                }
+                    1280
+                }),
+            );
+            let reserved_raw = if !src.warp_reserved.trim().is_empty() {
+                &src.warp_reserved
+            } else {
+                &src.wg_reserved
+            };
+            insert_wg_reserved_field(&mut obj, reserved_raw);
+            let ka_trimmed = src.awg_keepalive.trim();
+            if !ka_trimmed.is_empty()
+                && ka_trimmed != "0"
+                && let Some(ka_val) = parse_awg_int_or_range(ka_trimmed)
+            {
+                obj.insert("persistent_keepalive_interval".into(), ka_val);
             }
+            apply_awg_obfuscation_fields(src, &mut obj, true);
             if !src.warp_fake_packets.trim().is_empty() {
                 obj.insert("fake_packets".into(), json!(src.warp_fake_packets.trim()));
                 if !src.warp_fake_packets_size.trim().is_empty() {
@@ -8002,8 +8069,18 @@ pub(crate) fn build_all_source_outbounds(
                 let mut seen_node_keys: HashSet<String> = merged
                     .cached_nodes
                     .iter()
+                    .filter(|n| !n.raw_uri.starts_with("json:hidden"))
                     .map(outbound_dedup_key_pub)
                     .filter(|k| !k.is_empty())
+                    .collect();
+                let mut seen_hidden_keys: HashSet<(String, String)> = merged
+                    .cached_nodes
+                    .iter()
+                    .filter(|n| n.raw_uri.starts_with("json:hidden"))
+                    .filter_map(|n| {
+                        let k = outbound_dedup_key_pub(n);
+                        (!k.is_empty()).then_some((n.tag.clone(), k))
+                    })
                     .collect();
                 for dep_id in &src.merged_subscription_ids {
                     let mut stack = vec![dep_id.as_str()];
@@ -8019,7 +8096,14 @@ pub(crate) fn build_all_source_outbounds(
                         }
                         for n in &dep_src.cached_nodes {
                             let k = outbound_dedup_key_pub(n);
-                            if k.is_empty() || seen_node_keys.insert(k) {
+                            let keep = if k.is_empty() {
+                                true
+                            } else if n.raw_uri.starts_with("json:hidden") {
+                                seen_hidden_keys.insert((n.tag.clone(), k))
+                            } else {
+                                seen_node_keys.insert(k)
+                            };
+                            if keep {
                                 merged.cached_nodes.push(n.clone());
                             }
                         }
@@ -11327,6 +11411,7 @@ fn build_filtered_source_nodes(src: &OutboundSource) -> Vec<(String, Value, bool
     }
 
     let mut aux_balancer_members: HashSet<String> = HashSet::new();
+    let mut always_hidden_aux: HashSet<String> = HashSet::new();
     let mut fallback_group_remarks: HashMap<String, String> = HashMap::new();
     let mut member_best_group: HashMap<String, (bool, usize, String)> = HashMap::new();
 
@@ -11358,10 +11443,14 @@ fn build_filtered_source_nodes(src: &OutboundSource) -> Vec<(String, Value, bool
                 let dkey = outbound_dedup_key(m_obj);
                 let is_dup_standalone = !dkey.is_empty() && survivor_keys.contains(&dkey);
                 let m_tag_lc = m_tag.to_ascii_lowercase();
+                let is_reserve = is_reserve_like_tag(&m_tag_lc);
+                if m_hidden && (is_dup_standalone || is_reserve) {
+                    always_hidden_aux.insert(m_tag.to_string());
+                }
                 let is_aux = m_hidden
-                    && (is_bal_internal_tag(&m_tag_lc)
-                        || is_reserve_like_tag(&m_tag_lc)
-                        || is_dup_standalone);
+                    && (is_dup_standalone
+                        || is_reserve
+                        || (is_bal_internal_tag(&m_tag_lc) && !survivor_keys.is_empty()));
                 if is_aux {
                     candidate_aux_tags.push(m_tag.to_string());
                 } else {
@@ -11550,7 +11639,10 @@ fn build_filtered_source_nodes(src: &OutboundSource) -> Vec<(String, Value, bool
         if is_hidden_sub {
             hidden_sub_tags.insert(final_tag.clone());
         }
-        let visible_in_selector = !(aux_balancer_members.contains(&n.tag)
+        let hide_aux_member = always_hidden_aux.contains(&n.tag)
+            || (aux_balancer_members.contains(&n.tag)
+                && (!src.include_urltest_groups || src.hide_urltest_group_outbounds));
+        let visible_in_selector = !(hide_aux_member
             || (src.include_urltest_groups
                 && src.hide_urltest_group_outbounds
                 && ((urltest_member_tags.contains(&n.tag) && n.raw_uri != "json:exposed")
@@ -15393,26 +15485,58 @@ pub fn resolve_outbound_group_member_tags(store: &RouterStoreData) -> HashMap<St
     PreparedSources::build(store).raw_group_tag_map
 }
 
+fn section_allows_all_enabled_sources_fallback(sec: &RoutingSection) -> bool {
+    if section_effective_builtin_outbound(sec).is_some() {
+        return false;
+    }
+    if !sec.outbound_source_refs.is_empty()
+        || !sec.outbound_group_ref.trim().is_empty()
+        || !sec.outbound_group_refs.is_empty()
+        || !sec.section_refs.is_empty()
+    {
+        return false;
+    }
+    let ct = sec.connection_type.trim().to_ascii_lowercase();
+    if matches!(
+        ct.as_str(),
+        "fptn" | "csqtt" | "wdtt" | "desync" | "tailscale" | "direct" | "block"
+    ) {
+        return false;
+    }
+    ct.is_empty()
+        || matches!(
+            ct.as_str(),
+            "proxy" | "group" | "auto" | "urltest" | "selector"
+        )
+}
+
+fn collect_enabled_source_candidate_tags(
+    sources: &[OutboundSource],
+    source_tag_map: &HashMap<String, Vec<String>>,
+    out: &mut Vec<String>,
+) {
+    for src in sources.iter().filter(|s| s.enabled) {
+        if let Some(tags) = source_tag_map.get(&src.id) {
+            for t in tags {
+                if !out.contains(t) {
+                    out.push(t.clone());
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn resolve_section_allowed_member_tags_with_prepared(
     store: &RouterStoreData,
     sec: &RoutingSection,
     prepared: &PreparedSources,
 ) -> Option<std::collections::HashSet<String>> {
-    let sec_filter = matches!(
-        sec.section_filter_mode.trim().to_ascii_lowercase().as_str(),
-        "include" | "exclude" | "mixed"
-    );
-    let dash_filter = matches!(
-        sec.dashboard_filter_mode
-            .trim()
-            .to_ascii_lowercase()
-            .as_str(),
-        "include" | "exclude" | "mixed"
-    );
+    let sec_spec = resolve_section_filter_spec(sec);
+    let dash_spec = resolve_section_dashboard_filter_spec(sec);
     if sec.outbound_group_ref.trim().is_empty()
         && sec.outbound_group_refs.is_empty()
-        && !sec_filter
-        && !dash_filter
+        && sec_spec.is_none()
+        && dash_spec.is_none()
     {
         return None;
     }
@@ -15424,6 +15548,16 @@ pub(crate) fn resolve_section_allowed_member_tags_with_prepared(
         &prepared.raw_group_tag_map,
         &mut candidate_tags,
     );
+    if candidate_tags.is_empty()
+        && (sec_spec.is_some() || dash_spec.is_some())
+        && section_allows_all_enabled_sources_fallback(sec)
+    {
+        collect_enabled_source_candidate_tags(
+            &store.outbound_sources,
+            &prepared.raw_source_tag_map,
+            &mut candidate_tags,
+        );
+    }
 
     let raw_outbounds = prepared.visible_outbound_refs(store);
     candidate_tags = filter_section_subscription_keywords(
@@ -15433,7 +15567,7 @@ pub(crate) fn resolve_section_allowed_member_tags_with_prepared(
         &prepared.raw_source_tag_map,
         &raw_outbounds,
     );
-    if let Some(sec_spec) = resolve_section_filter_spec(sec) {
+    if let Some(sec_spec) = sec_spec {
         candidate_tags = apply_server_filter_spec(
             &candidate_tags,
             &sec_spec,
@@ -15442,7 +15576,7 @@ pub(crate) fn resolve_section_allowed_member_tags_with_prepared(
             &raw_outbounds,
         );
     }
-    if let Some(dash_spec) = resolve_section_dashboard_filter_spec(sec) {
+    if let Some(dash_spec) = dash_spec {
         let narrowed = apply_server_filter_spec(
             &candidate_tags,
             &dash_spec,
@@ -15463,21 +15597,10 @@ pub fn resolve_section_allowed_member_tags(
     store: &RouterStoreData,
     sec: &RoutingSection,
 ) -> Option<std::collections::HashSet<String>> {
-    let sec_filter = matches!(
-        sec.section_filter_mode.trim().to_ascii_lowercase().as_str(),
-        "include" | "exclude" | "mixed"
-    );
-    let dash_filter = matches!(
-        sec.dashboard_filter_mode
-            .trim()
-            .to_ascii_lowercase()
-            .as_str(),
-        "include" | "exclude" | "mixed"
-    );
     if sec.outbound_group_ref.trim().is_empty()
         && sec.outbound_group_refs.is_empty()
-        && !sec_filter
-        && !dash_filter
+        && resolve_section_filter_spec(sec).is_none()
+        && resolve_section_dashboard_filter_spec(sec).is_none()
     {
         return None;
     }
@@ -19816,7 +19939,11 @@ fn collect_condition_aaaa_dns_rules(
         return;
     }
     let ctype = cond.condition_type.trim().to_ascii_lowercase();
-    if matches!(ctype.as_str(), "all" | "any" | "not") && !cond.children.is_empty() {
+    if matches!(
+        ctype.as_str(),
+        "all" | "any" | "not" | "composite" | "and" | "or"
+    ) && !cond.children.is_empty()
+    {
         let mut child_matchers = Vec::new();
         for cid in &cond.children {
             if let Some(child) = cond_map.get(cid.as_str()).copied() {
@@ -22289,6 +22416,15 @@ fn resolve_section_outbound(
 
     visited.pop();
 
+    let sec_spec = resolve_section_filter_spec(sec);
+    let dash_spec = resolve_section_dashboard_filter_spec(sec);
+    if candidate_tags.is_empty()
+        && (sec_spec.is_some() || dash_spec.is_some())
+        && section_allows_all_enabled_sources_fallback(sec)
+    {
+        collect_enabled_source_candidate_tags(sources, source_tag_map, &mut candidate_tags);
+    }
+
     candidate_tags = filter_section_subscription_keywords(
         candidate_tags,
         sec,
@@ -22298,7 +22434,7 @@ fn resolve_section_outbound(
     );
 
     // Apply section-level server narrowing filters (country, prefix, regex & proxy params)
-    if let Some(sec_spec) = resolve_section_filter_spec(sec) {
+    if let Some(sec_spec) = sec_spec {
         candidate_tags = apply_server_filter_spec(
             &candidate_tags,
             &sec_spec,
@@ -22307,7 +22443,7 @@ fn resolve_section_outbound(
             outbounds,
         );
     }
-    if let Some(dash_spec) = resolve_section_dashboard_filter_spec(sec) {
+    if let Some(dash_spec) = dash_spec {
         let narrowed = apply_server_filter_spec(
             &candidate_tags,
             &dash_spec,
@@ -23191,6 +23327,18 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                 push_unique_str(&mut candidate_tags, &child_tag);
             }
         }
+        let sec_spec = resolve_section_filter_spec(sec);
+        let dash_spec = resolve_section_dashboard_filter_spec(sec);
+        if candidate_tags.is_empty()
+            && (sec_spec.is_some() || dash_spec.is_some())
+            && section_allows_all_enabled_sources_fallback(sec)
+        {
+            collect_enabled_source_candidate_tags(
+                &store.outbound_sources,
+                source_tag_map,
+                &mut candidate_tags,
+            );
+        }
         candidate_tags = filter_section_subscription_keywords(
             candidate_tags,
             sec,
@@ -23198,7 +23346,7 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
             source_tag_map,
             &outbounds,
         );
-        if let Some(sec_spec) = resolve_section_filter_spec(sec) {
+        if let Some(sec_spec) = sec_spec {
             candidate_tags = apply_server_filter_spec(
                 &candidate_tags,
                 &sec_spec,
@@ -23207,7 +23355,7 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                 &outbounds,
             );
         }
-        if let Some(dash_spec) = resolve_section_dashboard_filter_spec(sec) {
+        if let Some(dash_spec) = dash_spec {
             let narrowed = apply_server_filter_spec(
                 &candidate_tags,
                 &dash_spec,
@@ -24331,6 +24479,25 @@ fn collect_atomic_condition_parts_with_tables(
         scope.insert("source_ip_cidr".into(), json!(cidrs));
     }
 
+    if !cond.source_inbounds.is_empty() {
+        let in_tags: Vec<String> = cond
+            .source_inbounds
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+            .map(|id| {
+                if id.starts_with("srv-") {
+                    id.to_string()
+                } else {
+                    format!("srv-{id}")
+                }
+            })
+            .collect();
+        if !in_tags.is_empty() {
+            scope.insert("inbound".into(), json!(in_tags));
+        }
+    }
+
     if !cond.ports.is_empty() {
         insert_port_matchers(&mut scope, &cond.ports, "port", "port_range");
     }
@@ -24841,7 +25008,11 @@ fn build_condition_rule(
     }
     let ctype = cond.condition_type.trim().to_ascii_lowercase();
     let effective_negation = in_negation || ctype == "not" || cond.invert;
-    if matches!(ctype.as_str(), "all" | "any" | "not") && !cond.children.is_empty() {
+    if matches!(
+        ctype.as_str(),
+        "all" | "any" | "not" | "composite" | "and" | "or"
+    ) && !cond.children.is_empty()
+    {
         let mut sub_rules = Vec::new();
         let mut enabled_child_count = 0usize;
         let mut missing_child = false;
@@ -24884,7 +25055,7 @@ fn build_condition_rule(
                 }
             }
         }
-        if (matches!(ctype.as_str(), "all" | "not") || effective_negation)
+        if (matches!(ctype.as_str(), "all" | "and" | "composite" | "not") || effective_negation)
             && (sub_rules.len() < enabled_child_count || missing_child)
         {
             return None;
@@ -24909,7 +25080,11 @@ fn build_condition_rule(
             log_obj.insert("type".into(), json!("logical"));
             log_obj.insert(
                 "mode".into(),
-                json!(if ctype == "any" { "or" } else { "and" }),
+                json!(if matches!(ctype.as_str(), "any" | "or") {
+                    "or"
+                } else {
+                    "and"
+                }),
             );
             log_obj.insert("rules".into(), Value::Array(sub_rules));
             if ctype == "not" || cond.invert {
@@ -24979,7 +25154,11 @@ fn build_condition_rules(
     let (cond_exc_dom_subs, cond_exc_subs) =
         collect_condition_exclusion_subrules(cond, enable_ipv6);
     let ctype = cond.condition_type.trim().to_ascii_lowercase();
-    if matches!(ctype.as_str(), "all" | "any" | "not") && !cond.children.is_empty() {
+    if matches!(
+        ctype.as_str(),
+        "all" | "any" | "not" | "composite" | "and" | "or"
+    ) && !cond.children.is_empty()
+    {
         return build_condition_rule(
             cond,
             cond_map,
@@ -25168,7 +25347,7 @@ fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
                 "type": "wireguard",
                 "tag": tag,
                 "listen_port": srv.listen_port,
-                "address": [if srv.awg_local_address.is_empty() { "10.8.0.1/24" } else { &srv.awg_local_address }],
+                "address": split_wg_local_addresses(&srv.awg_local_address, "10.8.0.1/24"),
                 "private_key": srv.awg_private_key,
                 "mtu": srv.awg_mtu.max(1280),
                 "peers": peers,
@@ -38863,5 +39042,378 @@ mod reserved_outbound_tag_tests {
             .find(|(tag, _, _)| tag == "relay-via-block")
             .expect("block relay node must remain present");
         assert_eq!(block_relay.1["detour"], "block-1");
+    }
+
+    #[test]
+    fn test_3xui_json_subscription_urltest_first_matrix_and_stale_cache() {
+        let make_hy2 = |tag: &str, raw_uri: &str| ParsedProxyNode {
+            tag: tag.to_string(),
+            protocol: "hysteria2".to_string(),
+            server: "edge.example.org".to_string(),
+            server_port: 8443,
+            country: "DE".to_string(),
+            raw_uri: raw_uri.to_string(),
+            outbound_json: json!({
+                "type": "hysteria2",
+                "tag": tag,
+                "server": "edge.example.org",
+                "server_port": 8443,
+                "password": "secret-hy2-password",
+                "tls": { "enabled": true, "server_name": "edge.example.org" }
+            }),
+        };
+        let make_vless = |tag: &str, raw_uri: &str| ParsedProxyNode {
+            tag: tag.to_string(),
+            protocol: "vless".to_string(),
+            server: "edge.example.org".to_string(),
+            server_port: 443,
+            country: "DE".to_string(),
+            raw_uri: raw_uri.to_string(),
+            outbound_json: json!({
+                "type": "vless",
+                "tag": tag,
+                "server": "edge.example.org",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "server_name": "edge.example.org" },
+                "transport": { "type": "xhttp", "path": "/x" }
+            }),
+        };
+        let urltest_node = ParsedProxyNode {
+            tag: "Автовыбор".to_string(),
+            protocol: "urltest".to_string(),
+            server: String::new(),
+            server_port: 0,
+            country: String::new(),
+            raw_uri: "json:urltest|Автовыбор".to_string(),
+            outbound_json: json!({
+                "type": "urltest",
+                "tag": "Автовыбор",
+                "outbounds": ["bal-1-hysteria", "bal-1-vless"]
+            }),
+        };
+
+        // Full 3x-ui subscription after dedup fix: urltest first + bal-1-* hidden + standalone profiles.
+        let full_nodes = vec![
+            urltest_node.clone(),
+            make_hy2("bal-1-hysteria", "json:hidden|"),
+            make_vless("bal-1-vless", "json:hidden|"),
+            make_hy2("My Hysteria2", "json:standalone"),
+            make_vless("My VLESS", "json:standalone"),
+        ];
+
+        let mut src = OutboundSource {
+            id: "sub_3xui".to_string(),
+            enabled: true,
+            source_type: "subscription".to_string(),
+            cached_nodes: full_nodes,
+            ..Default::default()
+        };
+
+        let visible_tags = |s: &OutboundSource| -> Vec<String> {
+            build_source_outbounds(s)
+                .into_iter()
+                .filter(|(_, _, vis)| *vis)
+                .map(|(t, _, _)| t)
+                .collect()
+        };
+
+        // (include_urltest_groups = false, hide = true / false) -> standalone profiles remain available.
+        for hide in [true, false] {
+            src.include_urltest_groups = false;
+            src.hide_urltest_group_outbounds = hide;
+            assert_eq!(
+                visible_tags(&src),
+                vec!["My Hysteria2".to_string(), "My VLESS".to_string()],
+                "include_urltest_groups=false (hide={hide}) must keep standalone profiles"
+            );
+        }
+
+        // (include_urltest_groups = true, hide = true / false) -> Автовыбор + standalone profiles, no duplicate bal-1-*.
+        for hide in [true, false] {
+            src.include_urltest_groups = true;
+            src.hide_urltest_group_outbounds = hide;
+            let built = build_source_outbounds(&src);
+            let vis: Vec<&str> = built
+                .iter()
+                .filter(|(_, _, v)| *v)
+                .map(|(t, _, _)| t.as_str())
+                .collect();
+            assert_eq!(
+                vis,
+                vec!["Автовыбор", "My Hysteria2", "My VLESS"],
+                "include_urltest_groups=true (hide={hide}) must expose urltest and standalone profiles"
+            );
+            let ut = built
+                .iter()
+                .find(|(t, _, _)| t == "Автовыбор")
+                .expect("urltest group");
+            assert_eq!(ut.1["outbounds"], json!(["bal-1-hysteria", "bal-1-vless"]));
+        }
+
+        // Balancer-only / pre-refresh cache (only urltest + bal-1-* hidden members, no standalone nodes):
+        src.cached_nodes = vec![
+            urltest_node,
+            make_hy2("bal-1-hysteria", "json:hidden|"),
+            make_vless("bal-1-vless", "json:hidden|"),
+        ];
+        src.include_urltest_groups = false;
+        src.hide_urltest_group_outbounds = true;
+        assert_eq!(
+            visible_tags(&src),
+            vec!["bal-1-hysteria".to_string(), "bal-1-vless".to_string()],
+            "balancer-only subscription must not become empty when include_urltest_groups=false"
+        );
+        src.include_urltest_groups = true;
+        src.hide_urltest_group_outbounds = true;
+        assert_eq!(visible_tags(&src), vec!["Автовыбор".to_string()]);
+        src.hide_urltest_group_outbounds = false;
+        assert_eq!(
+            visible_tags(&src),
+            vec![
+                "Автовыбор".to_string(),
+                "bal-1-hysteria".to_string(),
+                "bal-1-vless".to_string()
+            ],
+            "hide_urltest_group_outbounds=false must expose bal-1-* members in selector"
+        );
+    }
+
+    #[test]
+    fn test_section_country_filter_without_explicit_pool_uses_enabled_sources() {
+        let mut store = RouterStoreData::default();
+        store.settings.ipv6_mode = "off".to_string();
+        store.outbound_sources = vec![
+            OutboundSource {
+                id: "src_eu".to_string(),
+                enabled: true,
+                source_type: "proxy_links".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-1111-4111-8111-111111111111@de.example.org:443?security=none#DE-Frankfurt"
+                        .to_string(),
+                    "vless://22222222-2222-4222-8222-222222222222@fi.example.org:443?security=none#FI-Helsinki"
+                        .to_string(),
+                ],
+                ..Default::default()
+            },
+            OutboundSource {
+                id: "src_us".to_string(),
+                enabled: true,
+                source_type: "proxy_links".to_string(),
+                proxy_links: vec![
+                    "vless://33333333-3333-4333-8333-333333333333@us.example.org:443?security=none#US-NewYork"
+                        .to_string(),
+                ],
+                ..Default::default()
+            },
+            OutboundSource {
+                id: "src_disabled_fi".to_string(),
+                enabled: false,
+                source_type: "proxy_links".to_string(),
+                proxy_links: vec![
+                    "vless://44444444-4444-4444-8444-444444444444@fi2.example.org:443?security=none#FI-Disabled"
+                        .to_string(),
+                ],
+                ..Default::default()
+            },
+        ];
+        store.sections = vec![RoutingSection {
+            id: "sec_fi".to_string(),
+            enabled: true,
+            label: "Finland Only".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            domains: vec!["example.fi".to_string()],
+            dashboard_filter_mode: "only".to_string(),
+            dashboard_include_countries: vec!["FI".to_string()],
+            ..Default::default()
+        }];
+
+        let prepared = PreparedSources::build(&store);
+        let allowed = resolve_section_allowed_member_tags_with_prepared(
+            &store,
+            &store.sections[0],
+            &prepared,
+        )
+        .expect("allowed tags for country-filtered section without explicit pool");
+        assert_eq!(allowed.len(), 1);
+        assert!(allowed.contains("FI-Helsinki"));
+        assert!(!allowed.contains("DE-Frankfurt"));
+        assert!(!allowed.contains("US-NewYork"));
+        assert!(!allowed.contains("FI-Disabled"));
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        let fi_rule = rules
+            .iter()
+            .find(|r| r["domain_suffix"] == json!(["example.fi"]))
+            .expect("rule for example.fi");
+        assert_eq!(fi_rule["outbound"], "FI-Helsinki");
+
+        // Also test section_filter_mode="include" without explicit source/group refs.
+        store.sections[0].dashboard_filter_mode.clear();
+        store.sections[0].dashboard_include_countries.clear();
+        store.sections[0].section_filter_mode = "include".to_string();
+        store.sections[0].section_include_countries = vec!["FI".to_string()];
+        let allowed_sec = resolve_section_allowed_member_tags(&store, &store.sections[0])
+            .expect("section filter");
+        assert_eq!(allowed_sec.len(), 1);
+        assert!(allowed_sec.contains("FI-Helsinki"));
+    }
+
+    #[test]
+    fn test_awg_multi_address_reserved_and_warp_dual_stack_obfuscation_compile() {
+        let mut store = RouterStoreData::default();
+        store.settings.ipv6_mode = "auto".to_string();
+        store.outbound_sources = vec![
+            OutboundSource {
+                id: "awg_dual".to_string(),
+                enabled: true,
+                name: "AWG Dual".to_string(),
+                source_type: "awg".to_string(),
+                wg_endpoint: "198.51.100.10:51820".to_string(),
+                wg_private_key: "AWG_PRIV==".to_string(),
+                wg_peer_public_key: "AWG_PUB==".to_string(),
+                wg_local_address: "172.16.0.2/32, 2606:4700:110:8a36::1/128".to_string(),
+                wg_reserved: "12,34,56".to_string(),
+                wg_mtu: 1280,
+                awg_jc: 4,
+                awg_jmin: 40,
+                awg_jmax: 70,
+                awg_s1: 0,
+                awg_s2: 0,
+                awg_h1: "1".to_string(),
+                awg_h2: "2".to_string(),
+                awg_h3: "3".to_string(),
+                awg_h4: "4".to_string(),
+                ..Default::default()
+            },
+            OutboundSource {
+                id: "warp_cf".to_string(),
+                enabled: true,
+                name: "WARP CF".to_string(),
+                source_type: "warp".to_string(),
+                warp_server: "162.159.192.1".to_string(),
+                warp_server_port: 2408,
+                warp_private_key: "WARP_PRIV==".to_string(),
+                warp_peer_public_key: "WARP_PUB==".to_string(),
+                warp_ipv4: "172.16.0.2/32".to_string(),
+                warp_ipv6: "2606:4700:110:8a36::2/128".to_string(),
+                warp_reserved: "7,8,9".to_string(),
+                warp_mtu: 1280,
+                ..Default::default()
+            },
+        ];
+        store.sections = vec![RoutingSection {
+            id: "MAIN".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["awg_dual".to_string(), "warp_cf".to_string()],
+            domains: vec!["ipinfo.io".to_string()],
+            ..Default::default()
+        }];
+
+        let cfg = compile_core_config_with_wan6(&store, true).expect("compile");
+        let endpoints = cfg["endpoints"].as_array().expect("endpoints array");
+
+        let awg_ep = endpoints
+            .iter()
+            .find(|e| e["tag"] == "wg-awg_dual")
+            .expect("awg endpoint");
+        assert_eq!(
+            awg_ep["address"],
+            json!(["172.16.0.2/32", "2606:4700:110:8a36::1/128"])
+        );
+        assert_eq!(awg_ep["peers"][0]["reserved"], json!([12, 34, 56]));
+        assert_eq!(awg_ep["jc"], json!(4));
+        assert_eq!(awg_ep["jmin"], json!(40));
+        assert_eq!(awg_ep["jmax"], json!(70));
+
+        let warp_ep = endpoints
+            .iter()
+            .find(|e| e["tag"] == "warp-warp_cf")
+            .expect("warp endpoint");
+        assert_eq!(
+            warp_ep["address"],
+            json!(["172.16.0.2/32", "2606:4700:110:8a36::2/128"])
+        );
+        assert_eq!(warp_ep["peers"][0]["reserved"], json!([7, 8, 9]));
+        assert_eq!(warp_ep["jc"], json!(4));
+        assert_eq!(warp_ep["jmin"], json!(40));
+        assert_eq!(warp_ep["jmax"], json!(70));
+        assert_eq!(warp_ep["h1"], json!(1));
+        assert_eq!(warp_ep["h4"], json!(4));
+    }
+
+    #[test]
+    fn test_atomic_condition_source_inbounds_and_composite_compile() {
+        let mut store = RouterStoreData::default();
+        store.settings.ipv6_mode = "off".to_string();
+        store.outbound_sources = vec![OutboundSource {
+            id: "s1".to_string(),
+            enabled: true,
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-4111-8111-111111111111@de.example.org:443?security=none#DE-1"
+                    .to_string(),
+            ],
+            ..Default::default()
+        }];
+        store.conditions = vec![
+            TrafficCondition {
+                id: "c_inb".to_string(),
+                enabled: true,
+                name: "From Inbound".to_string(),
+                condition_type: "atomic".to_string(),
+                source_inbounds: vec!["vless_in".to_string()],
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "c_dom".to_string(),
+                enabled: true,
+                name: "Domain".to_string(),
+                condition_type: "atomic".to_string(),
+                domains: vec!["example.net".to_string()],
+                ..Default::default()
+            },
+            TrafficCondition {
+                id: "c_comp".to_string(),
+                enabled: true,
+                name: "Composite".to_string(),
+                condition_type: "any".to_string(),
+                children: vec!["c_inb".to_string(), "c_dom".to_string()],
+                ..Default::default()
+            },
+        ];
+        store.sections = vec![RoutingSection {
+            id: "SEC_COMP".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["s1".to_string()],
+            condition_refs: vec!["c_comp".to_string()],
+            ..Default::default()
+        }];
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        let comp_rule = rules
+            .iter()
+            .find(|r| r["type"] == "logical" && r["mode"] == "or" && r["outbound"] == "DE-1")
+            .expect("composite OR logical rule");
+        let sub_rules = comp_rule["rules"].as_array().expect("sub rules");
+        assert!(
+            sub_rules
+                .iter()
+                .any(|sr| sr["inbound"] == json!(["srv-vless_in"])),
+            "atomic source_inbounds must compile into inbound matcher: {sub_rules:?}"
+        );
+        assert!(
+            sub_rules
+                .iter()
+                .any(|sr| sr["domain_suffix"] == json!(["example.net"])),
+            "sibling domain condition must compile into sub-rule: {sub_rules:?}"
+        );
     }
 }

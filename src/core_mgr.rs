@@ -5384,6 +5384,35 @@ impl CoreManager {
         raw_nodes
     }
 
+    pub(crate) fn append_deduped_subscription_nodes<I>(
+        incoming: I,
+        out: &mut Vec<ParsedProxyNode>,
+        seen_node_keys: &mut HashSet<String>,
+        seen_hidden_keys: &mut HashSet<(String, String)>,
+        taken_tags: &mut HashSet<String>,
+    ) where
+        I: IntoIterator<Item = ParsedProxyNode>,
+    {
+        for mut n in incoming {
+            let dkey = config_gen::outbound_dedup_key_pub(&n);
+            let is_hidden = n.raw_uri.starts_with("json:hidden");
+            let keep = if dkey.is_empty() {
+                true
+            } else if is_hidden {
+                // Keep hidden urltest/detour dependency nodes in their own dedup namespace so
+                // internal group members (e.g. `bal-1-*`) never evict standalone profiles with the
+                // same endpoint, and standalone profiles never break urltest tag references.
+                seen_hidden_keys.insert((n.tag.clone(), dkey))
+            } else {
+                seen_node_keys.insert(dkey)
+            };
+            if keep {
+                config_gen::assign_unique_node_tag(&mut n, taken_tags);
+                out.push(n);
+            }
+        }
+    }
+
     async fn try_core_subscription_cli(
         &self,
         args: &[String],
@@ -5447,7 +5476,9 @@ impl CoreManager {
             if let Some(t) = ui.get("Total").and_then(Value::as_u64) {
                 meta_src.sub_total_bytes = t;
             }
-            if let Some(e) = ui.get("Expire").and_then(Value::as_i64) {
+            if let Some(e) = ui.get("Expire").and_then(Value::as_i64)
+                && e > 0
+            {
                 meta_src.sub_expire_unix = e;
             }
         }
@@ -5769,8 +5800,11 @@ impl CoreManager {
             };
 
             let mut final_src = Box::new(src.as_ref().clone());
+            let mut fresh_meta = crate::store::OutboundSource::default();
+            let mut had_successful_entry = false;
             let mut nodes: Vec<ParsedProxyNode> = Vec::new();
             let mut seen_node_keys: HashSet<String> = HashSet::new();
+            let mut seen_hidden_keys: HashSet<(String, String)> = HashSet::new();
             let mut taken_tags: HashSet<String> = HashSet::new();
             let mut last_fetch_err: Option<String> = None;
 
@@ -5786,13 +5820,13 @@ impl CoreManager {
                             for child in &dep_src.merged_subscription_ids {
                                 stack.push(child.as_str());
                             }
-                            for mut n in dep_src.cached_nodes.iter().cloned() {
-                                let dkey = config_gen::outbound_dedup_key_pub(&n);
-                                if dkey.is_empty() || seen_node_keys.insert(dkey) {
-                                    config_gen::assign_unique_node_tag(&mut n, &mut taken_tags);
-                                    nodes.push(n);
-                                }
-                            }
+                            Self::append_deduped_subscription_nodes(
+                                dep_src.cached_nodes.iter().cloned(),
+                                &mut nodes,
+                                &mut seen_node_keys,
+                                &mut seen_hidden_keys,
+                                &mut taken_tags,
+                            );
                         }
                     }
                 }
@@ -5835,19 +5869,20 @@ impl CoreManager {
                     }
                     match res {
                         Ok((core_nodes, _stubs, core_meta, ua_used)) => {
-                            merge_sub_source_metadata(&mut final_src, &core_meta);
+                            had_successful_entry = true;
+                            merge_sub_source_metadata(&mut fresh_meta, &core_meta);
                             if !ua_used.is_empty() && ua_used != "inline" {
                                 final_src.sub_preferred_user_agent = ua_used;
                             } else if let Some(ref explicit) = ua_opt {
                                 final_src.sub_preferred_user_agent = explicit.clone();
                             }
-                            for mut n in core_nodes {
-                                let dkey = config_gen::outbound_dedup_key_pub(&n);
-                                if dkey.is_empty() || seen_node_keys.insert(dkey) {
-                                    config_gen::assign_unique_node_tag(&mut n, &mut taken_tags);
-                                    nodes.push(n);
-                                }
-                            }
+                            Self::append_deduped_subscription_nodes(
+                                core_nodes,
+                                &mut nodes,
+                                &mut seen_node_keys,
+                                &mut seen_hidden_keys,
+                                &mut taken_tags,
+                            );
                         }
                         Err(err_str) => {
                             if last_fetch_err.is_none() {
@@ -5868,14 +5903,15 @@ impl CoreManager {
                     .await
                     {
                         Ok((core_nodes, _stubs, core_meta)) => {
-                            merge_sub_source_metadata(&mut final_src, &core_meta);
-                            for mut n in core_nodes {
-                                let dkey = config_gen::outbound_dedup_key_pub(&n);
-                                if dkey.is_empty() || seen_node_keys.insert(dkey) {
-                                    config_gen::assign_unique_node_tag(&mut n, &mut taken_tags);
-                                    nodes.push(n);
-                                }
-                            }
+                            had_successful_entry = true;
+                            merge_sub_source_metadata(&mut fresh_meta, &core_meta);
+                            Self::append_deduped_subscription_nodes(
+                                core_nodes,
+                                &mut nodes,
+                                &mut seen_node_keys,
+                                &mut seen_hidden_keys,
+                                &mut taken_tags,
+                            );
                         }
                         Err(err_str) => {
                             // Local payloads must keep parsing when the core
@@ -5887,13 +5923,14 @@ impl CoreManager {
                                     last_fetch_err = Some(format!("{entry}: {err_str}"));
                                 }
                             } else {
-                                for mut n in fallback_nodes {
-                                    let dkey = config_gen::outbound_dedup_key_pub(&n);
-                                    if dkey.is_empty() || seen_node_keys.insert(dkey) {
-                                        config_gen::assign_unique_node_tag(&mut n, &mut taken_tags);
-                                        nodes.push(n);
-                                    }
-                                }
+                                had_successful_entry = true;
+                                Self::append_deduped_subscription_nodes(
+                                    fallback_nodes,
+                                    &mut nodes,
+                                    &mut seen_node_keys,
+                                    &mut seen_hidden_keys,
+                                    &mut taken_tags,
+                                );
                             }
                         }
                     }
@@ -5902,6 +5939,9 @@ impl CoreManager {
 
             if !nodes.is_empty() {
                 last_fetch_err = None;
+                if had_successful_entry {
+                    apply_refreshed_sub_metadata(&mut final_src, &fresh_meta, true);
+                }
             }
             src = final_src;
             fetched_results.push(SubFetchResult {
@@ -5937,42 +5977,42 @@ impl CoreManager {
             {
                 continue;
             }
-            let static_meta_changed = src.sub_title != res.updated_src.sub_title
-                || src.sub_support_url != res.updated_src.sub_support_url
-                || src.sub_web_page_url != res.updated_src.sub_web_page_url
-                || src.sub_announce != res.updated_src.sub_announce
-                || src.sub_total_bytes != res.updated_src.sub_total_bytes
-                || src.sub_expire_unix != res.updated_src.sub_expire_unix
-                || src.sub_preferred_user_agent != res.updated_src.sub_preferred_user_agent
-                || (src.subscription_update_interval.trim().is_empty()
+            if !res.nodes.is_empty() {
+                let static_meta_changed = src.sub_title != res.updated_src.sub_title
+                    || src.sub_support_url != res.updated_src.sub_support_url
+                    || src.sub_web_page_url != res.updated_src.sub_web_page_url
+                    || src.sub_announce != res.updated_src.sub_announce
+                    || src.sub_total_bytes != res.updated_src.sub_total_bytes
+                    || src.sub_expire_unix != res.updated_src.sub_expire_unix
+                    || src.sub_preferred_user_agent != res.updated_src.sub_preferred_user_agent
+                    || (src.subscription_update_interval.trim().is_empty()
+                        && !res
+                            .updated_src
+                            .subscription_update_interval
+                            .trim()
+                            .is_empty());
+
+                src.sub_title = res.updated_src.sub_title;
+                src.sub_support_url = res.updated_src.sub_support_url;
+                src.sub_web_page_url = res.updated_src.sub_web_page_url;
+                src.sub_announce = res.updated_src.sub_announce;
+                src.sub_upload_bytes = res.updated_src.sub_upload_bytes;
+                src.sub_download_bytes = res.updated_src.sub_download_bytes;
+                src.sub_total_bytes = res.updated_src.sub_total_bytes;
+                src.sub_expire_unix = res.updated_src.sub_expire_unix;
+                if src.sub_preferred_user_agent != res.updated_src.sub_preferred_user_agent {
+                    src.sub_preferred_user_agent = res.updated_src.sub_preferred_user_agent;
+                }
+                if src.subscription_update_interval.trim().is_empty()
                     && !res
                         .updated_src
                         .subscription_update_interval
                         .trim()
-                        .is_empty());
+                        .is_empty()
+                {
+                    src.subscription_update_interval = res.updated_src.subscription_update_interval;
+                }
 
-            src.sub_title = res.updated_src.sub_title;
-            src.sub_support_url = res.updated_src.sub_support_url;
-            src.sub_web_page_url = res.updated_src.sub_web_page_url;
-            src.sub_announce = res.updated_src.sub_announce;
-            src.sub_upload_bytes = res.updated_src.sub_upload_bytes;
-            src.sub_download_bytes = res.updated_src.sub_download_bytes;
-            src.sub_total_bytes = res.updated_src.sub_total_bytes;
-            src.sub_expire_unix = res.updated_src.sub_expire_unix;
-            if src.sub_preferred_user_agent != res.updated_src.sub_preferred_user_agent {
-                src.sub_preferred_user_agent = res.updated_src.sub_preferred_user_agent;
-            }
-            if src.subscription_update_interval.trim().is_empty()
-                && !res
-                    .updated_src
-                    .subscription_update_interval
-                    .trim()
-                    .is_empty()
-            {
-                src.subscription_update_interval = res.updated_src.subscription_update_interval;
-            }
-
-            if !res.nodes.is_empty() {
                 let nodes_changed = !nodes_materially_equal(&src.cached_nodes, &res.nodes);
                 if nodes_changed {
                     core_reload_needed = true;
@@ -5985,9 +6025,6 @@ impl CoreManager {
                 src.sub_last_error.clear();
                 updated_sources += 1;
             } else {
-                if static_meta_changed {
-                    persist_needed = true;
-                }
                 src.sub_last_error = res.last_fetch_err.unwrap_or_else(|| {
                     "Не удалось загрузить или разобрать узлы подписки".to_string()
                 });
@@ -6688,35 +6725,58 @@ impl CoreManager {
         Ok(self.provision_warp_internal().await?.payload)
     }
 
+    fn build_warp_outbound_source(
+        prov: &WarpProvisioned,
+        now_unix: i64,
+    ) -> crate::store::OutboundSource {
+        let mut local_addrs = Vec::new();
+        for addr in [prov.ipv4.trim(), prov.ipv6.trim()] {
+            if !addr.is_empty() && !local_addrs.iter().any(|a: &String| a == addr) {
+                local_addrs.push(addr.to_string());
+            }
+        }
+        crate::store::OutboundSource {
+            id: "warp_cf".to_string(),
+            enabled: true,
+            name: "Cloudflare WARP".to_string(),
+            source_type: "warp".to_string(),
+            wg_endpoint: prov.endpoint.clone(),
+            wg_private_key: prov.private_key.clone(),
+            wg_peer_public_key: prov.peer_public_key.clone(),
+            wg_local_address: local_addrs.join(", "),
+            wg_reserved: prov.reserved_csv.clone(),
+            wg_mtu: 1280,
+            awg_jc: 4,
+            awg_jmin: 40,
+            awg_jmax: 70,
+            awg_s1: 0,
+            awg_s2: 0,
+            awg_h1: "1".to_string(),
+            awg_h2: "2".to_string(),
+            awg_h3: "3".to_string(),
+            awg_h4: "4".to_string(),
+            warp_device_id: prov.dev_id.clone(),
+            warp_access_token: prov.access_token.clone(),
+            warp_ipv4: prov.ipv4.clone(),
+            warp_ipv6: prov.ipv6.clone(),
+            warp_private_key: prov.private_key.clone(),
+            warp_peer_public_key: prov.peer_public_key.clone(),
+            warp_server: prov.server.clone(),
+            warp_server_port: prov.server_port,
+            warp_reserved: prov.reserved_csv.clone(),
+            warp_mtu: 1280,
+            last_updated_unix: now_unix,
+            ..Default::default()
+        }
+    }
+
     /// Register or provision a 1-click Cloudflare WARP / MASQUE `OutboundSource`,
     /// persisting `warp_cf` into the router store and triggering hot reload.
     pub async fn register_warp_source(&self) -> anyhow::Result<Value> {
         let prov = self.provision_warp_internal().await?;
 
         let mut candidate = self.state.data.read().await.clone();
-        let warp_src = crate::store::OutboundSource {
-            id: "warp_cf".to_string(),
-            enabled: true,
-            name: "Cloudflare WARP".to_string(),
-            source_type: "warp".to_string(),
-            wg_endpoint: prov.endpoint,
-            wg_private_key: prov.private_key.clone(),
-            wg_peer_public_key: prov.peer_public_key.clone(),
-            wg_local_address: prov.ipv4.clone(),
-            wg_mtu: 1280,
-            warp_device_id: prov.dev_id,
-            warp_access_token: prov.access_token,
-            warp_ipv4: prov.ipv4,
-            warp_ipv6: prov.ipv6,
-            warp_private_key: prov.private_key,
-            warp_peer_public_key: prov.peer_public_key,
-            warp_server: prov.server,
-            warp_server_port: prov.server_port,
-            warp_reserved: prov.reserved_csv,
-            warp_mtu: 1280,
-            last_updated_unix: unix_now_secs(),
-            ..Default::default()
-        };
+        let warp_src = Self::build_warp_outbound_source(&prov, unix_now_secs());
 
         if let Some(existing) = candidate
             .outbound_sources
@@ -8150,34 +8210,61 @@ fn merge_sub_source_metadata(
     dst: &mut crate::store::OutboundSource,
     meta: &crate::store::OutboundSource,
 ) {
-    if dst.sub_title.trim().is_empty() && !meta.sub_title.trim().is_empty() {
+    if !meta.sub_title.trim().is_empty() {
         dst.sub_title = meta.sub_title.clone();
     }
-    if dst.sub_support_url.trim().is_empty() && !meta.sub_support_url.trim().is_empty() {
+    if !meta.sub_support_url.trim().is_empty() {
         dst.sub_support_url = meta.sub_support_url.clone();
     }
-    if dst.sub_web_page_url.trim().is_empty() && !meta.sub_web_page_url.trim().is_empty() {
+    if !meta.sub_web_page_url.trim().is_empty() {
         dst.sub_web_page_url = meta.sub_web_page_url.clone();
     }
-    if dst.sub_announce.trim().is_empty() && !meta.sub_announce.trim().is_empty() {
+    if !meta.sub_announce.trim().is_empty() {
         dst.sub_announce = meta.sub_announce.clone();
     }
-    if dst.sub_upload_bytes == 0 && meta.sub_upload_bytes > 0 {
+    if meta.sub_upload_bytes > 0 {
         dst.sub_upload_bytes = meta.sub_upload_bytes;
     }
-    if dst.sub_download_bytes == 0 && meta.sub_download_bytes > 0 {
+    if meta.sub_download_bytes > 0 {
         dst.sub_download_bytes = meta.sub_download_bytes;
     }
-    if dst.sub_total_bytes == 0 && meta.sub_total_bytes > 0 {
+    if meta.sub_total_bytes > 0 {
         dst.sub_total_bytes = meta.sub_total_bytes;
     }
-    if dst.sub_expire_unix == 0 && meta.sub_expire_unix > 0 {
+    if meta.sub_expire_unix > 0 {
         dst.sub_expire_unix = meta.sub_expire_unix;
     }
     if dst.subscription_update_interval.trim().is_empty()
         && !meta.subscription_update_interval.trim().is_empty()
     {
         dst.subscription_update_interval = meta.subscription_update_interval.clone();
+    }
+}
+
+/// Apply freshly fetched subscription metadata onto `dst` after a refresh attempt.
+/// On success, replaces provider-driven metadata (including resetting `sub_expire_unix` and
+/// traffic quota counters to `0` when the provider omits `subscription-userinfo` on HTTP 200).
+/// On failure (`refresh_succeeded == false`), keeps previous cached metadata intact.
+fn apply_refreshed_sub_metadata(
+    dst: &mut crate::store::OutboundSource,
+    fresh_meta: &crate::store::OutboundSource,
+    refresh_succeeded: bool,
+) {
+    if !refresh_succeeded {
+        return;
+    }
+    dst.sub_title = fresh_meta.sub_title.clone();
+    dst.sub_support_url = fresh_meta.sub_support_url.clone();
+    dst.sub_web_page_url = fresh_meta.sub_web_page_url.clone();
+    dst.sub_announce = fresh_meta.sub_announce.clone();
+    dst.sub_upload_bytes = fresh_meta.sub_upload_bytes;
+    dst.sub_download_bytes = fresh_meta.sub_download_bytes;
+    dst.sub_total_bytes = fresh_meta.sub_total_bytes;
+    dst.sub_expire_unix = fresh_meta.sub_expire_unix.max(0);
+    if dst.subscription_update_interval.trim().is_empty()
+        && !fresh_meta.subscription_update_interval.trim().is_empty()
+    {
+        dst.subscription_update_interval = fresh_meta.subscription_update_interval.clone();
     }
 }
 
@@ -8919,6 +9006,7 @@ mod core_mgr_tests {
 
     #[tokio::test]
     async fn refresh_subscription_source_parses_single_node_local_file() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
         let dir = std::env::temp_dir().join(format!(
             "tachyon_sub_local_file_{}_{}",
             std::process::id(),
@@ -9000,6 +9088,7 @@ mod core_mgr_tests {
 
     #[tokio::test]
     async fn refresh_due_subscriptions_prunes_retired_attempts() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
         let dir = std::env::temp_dir().join(format!(
             "tachyon_subscription_retired_{}_{}",
             std::process::id(),
@@ -9140,6 +9229,7 @@ mod core_mgr_tests {
 
     #[tokio::test]
     async fn refresh_due_subscriptions_skips_source_refreshed_while_waiting_for_lock() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
         let dir = std::env::temp_dir().join(format!(
             "tachyon_sub_due_lock_{}_{}",
             std::process::id(),
@@ -10072,6 +10162,7 @@ mod core_mgr_tests {
         }
 
         Box::pin(async move {
+            let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
             let dir = std::env::temp_dir().join(format!("tachyon_auto_rb_{}", std::process::id()));
             let hist_dir = dir.join("history");
             let _ = std::fs::remove_dir_all(&dir);
@@ -12128,5 +12219,196 @@ mod core_mgr_tests {
             "one invalid node skipped".to_string(),
         );
         assert!(CoreManager::ensure_no_safe_minimal_downgrade(&partial, true).is_ok());
+    }
+
+    #[test]
+    fn test_append_deduped_subscription_nodes_keeps_standalone_after_hidden_urltest_members() {
+        let make_hy2 = |tag: &str, raw_uri: &str| ParsedProxyNode {
+            tag: tag.to_string(),
+            protocol: "hysteria2".to_string(),
+            server: "edge.example.org".to_string(),
+            server_port: 8443,
+            country: "DE".to_string(),
+            raw_uri: raw_uri.to_string(),
+            outbound_json: json!({
+                "type": "hysteria2",
+                "tag": tag,
+                "server": "edge.example.org",
+                "server_port": 8443,
+                "password": "secret-hy2-password",
+                "tls": { "enabled": true, "server_name": "edge.example.org" }
+            }),
+        };
+        let make_vless = |tag: &str, raw_uri: &str| ParsedProxyNode {
+            tag: tag.to_string(),
+            protocol: "vless".to_string(),
+            server: "edge.example.org".to_string(),
+            server_port: 443,
+            country: "DE".to_string(),
+            raw_uri: raw_uri.to_string(),
+            outbound_json: json!({
+                "type": "vless",
+                "tag": tag,
+                "server": "edge.example.org",
+                "server_port": 443,
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "tls": { "enabled": true, "server_name": "edge.example.org" },
+                "transport": { "type": "xhttp", "path": "/x" }
+            }),
+        };
+        let make_batch = || {
+            vec![
+                ParsedProxyNode {
+                    tag: "Автовыбор".to_string(),
+                    protocol: "urltest".to_string(),
+                    server: String::new(),
+                    server_port: 0,
+                    country: String::new(),
+                    raw_uri: "json:urltest|Автовыбор".to_string(),
+                    outbound_json: json!({
+                        "type": "urltest",
+                        "tag": "Автовыбор",
+                        "outbounds": ["bal-1-hysteria", "bal-1-vless"]
+                    }),
+                },
+                make_hy2("bal-1-hysteria", "json:hidden|"),
+                make_vless("bal-1-vless", "json:hidden|"),
+                make_hy2("DE Hysteria2", "json:standalone"),
+                make_vless("DE VLESS", "json:standalone"),
+                // Exact duplicate standalone profile must still be deduplicated.
+                make_vless("DE VLESS Duplicate", "json:standalone"),
+            ]
+        };
+
+        // Run twice to verify repeat refresh produces identical surviving nodes.
+        for _ in 0..2 {
+            let mut out = Vec::new();
+            let mut seen_node_keys = HashSet::new();
+            let mut seen_hidden_keys = HashSet::new();
+            let mut taken_tags = HashSet::new();
+            CoreManager::append_deduped_subscription_nodes(
+                make_batch(),
+                &mut out,
+                &mut seen_node_keys,
+                &mut seen_hidden_keys,
+                &mut taken_tags,
+            );
+            let tags: Vec<&str> = out.iter().map(|n| n.tag.as_str()).collect();
+            assert_eq!(
+                tags,
+                vec![
+                    "Автовыбор",
+                    "bal-1-hysteria",
+                    "bal-1-vless",
+                    "DE Hysteria2",
+                    "DE VLESS"
+                ],
+                "hidden urltest members must not evict standalone profiles, while exact standalone duplicates still dedup"
+            );
+        }
+    }
+
+    #[test]
+    fn test_build_warp_outbound_source_persists_dual_stack_and_awg_obfuscation() {
+        let prov = WarpProvisioned {
+            payload: json!({"ok": true}),
+            access_token: "tok-123".to_string(),
+            endpoint: "162.159.192.1:2408".to_string(),
+            server: "162.159.192.1".to_string(),
+            server_port: 2408,
+            private_key: "PRIVKEY==".to_string(),
+            peer_public_key: "PUBKEY==".to_string(),
+            dev_id: "dev-warp-1".to_string(),
+            ipv4: "172.16.0.2/32".to_string(),
+            ipv6: "2606:4700:110:8a36::1/128".to_string(),
+            reserved_csv: "12,34,56".to_string(),
+        };
+        let src = CoreManager::build_warp_outbound_source(&prov, 1_796_400_000);
+        assert_eq!(src.source_type, "warp");
+        assert_eq!(
+            src.wg_local_address,
+            "172.16.0.2/32, 2606:4700:110:8a36::1/128"
+        );
+        assert_eq!(src.warp_ipv4, "172.16.0.2/32");
+        assert_eq!(src.warp_ipv6, "2606:4700:110:8a36::1/128");
+        assert_eq!(src.warp_reserved, "12,34,56");
+        assert_eq!(src.wg_reserved, "12,34,56");
+        assert_eq!(src.awg_jc, 4);
+        assert_eq!(src.awg_jmin, 40);
+        assert_eq!(src.awg_jmax, 70);
+        assert_eq!(src.awg_s1, 0);
+        assert_eq!(src.awg_s2, 0);
+        assert_eq!(src.awg_h1, "1");
+        assert_eq!(src.awg_h2, "2");
+        assert_eq!(src.awg_h3, "3");
+        assert_eq!(src.awg_h4, "4");
+    }
+
+    #[test]
+    fn test_subscription_expiry_metadata_renewal_date_change_omitted_and_error() {
+        let mut src = crate::store::OutboundSource {
+            id: "sub_alisa".to_string(),
+            source_type: "subscription".to_string(),
+            subscription_update_interval: "6h".to_string(),
+            sub_title: "Old Title".to_string(),
+            sub_announce: "Old Announce".to_string(),
+            sub_upload_bytes: 100,
+            sub_download_bytes: 200,
+            sub_total_bytes: 1_000,
+            sub_expire_unix: 1_796_388_179,
+            ..Default::default()
+        };
+
+        // 1. Renewal: larger expire timestamp and updated quota must overwrite stale values.
+        let renewed = crate::store::OutboundSource {
+            sub_title: "Renewed Title".to_string(),
+            sub_announce: "Active".to_string(),
+            sub_upload_bytes: 150,
+            sub_download_bytes: 500,
+            sub_total_bytes: 2_000,
+            sub_expire_unix: 1_827_924_179,
+            subscription_update_interval: "1h".to_string(),
+            ..Default::default()
+        };
+        apply_refreshed_sub_metadata(&mut src, &renewed, true);
+        assert_eq!(src.sub_expire_unix, 1_827_924_179);
+        assert_eq!(src.sub_upload_bytes, 150);
+        assert_eq!(src.sub_download_bytes, 500);
+        assert_eq!(src.sub_total_bytes, 2_000);
+        assert_eq!(src.sub_title, "Renewed Title");
+        assert_eq!(src.sub_announce, "Active");
+        assert_eq!(
+            src.subscription_update_interval, "6h",
+            "user-defined interval must be preserved"
+        );
+
+        // 2. Date change to a different (earlier) expire date must also overwrite.
+        let changed = crate::store::OutboundSource {
+            sub_title: "Changed Plan".to_string(),
+            sub_upload_bytes: 0,
+            sub_download_bytes: 50,
+            sub_total_bytes: 500,
+            sub_expire_unix: 1_810_000_000,
+            ..Default::default()
+        };
+        apply_refreshed_sub_metadata(&mut src, &changed, true);
+        assert_eq!(src.sub_expire_unix, 1_810_000_000);
+        assert_eq!(src.sub_upload_bytes, 0);
+        assert_eq!(src.sub_download_bytes, 50);
+        assert_eq!(src.sub_total_bytes, 500);
+
+        // 3. Failed refresh must NOT wipe existing valid metadata.
+        let empty_meta = crate::store::OutboundSource::default();
+        apply_refreshed_sub_metadata(&mut src, &empty_meta, false);
+        assert_eq!(src.sub_expire_unix, 1_810_000_000);
+        assert_eq!(src.sub_total_bytes, 500);
+        assert_eq!(src.sub_title, "Changed Plan");
+
+        // 4. Successful HTTP 200 without subscription-userinfo must reset expire & quota to 0.
+        apply_refreshed_sub_metadata(&mut src, &empty_meta, true);
+        assert_eq!(src.sub_expire_unix, 0);
+        assert_eq!(src.sub_upload_bytes, 0);
+        assert_eq!(src.sub_download_bytes, 0);
+        assert_eq!(src.sub_total_bytes, 0);
     }
 }

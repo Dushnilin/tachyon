@@ -2293,7 +2293,7 @@ pub struct TrafficCondition {
     /// `atomic`, `all`, `any`, or `not`
     #[serde(default, alias = "operator")]
     pub condition_type: String,
-    #[serde(default)]
+    #[serde(default, alias = "members")]
     pub children: Vec<String>,
     #[serde(default)]
     pub community_lists: Vec<String>,
@@ -2547,6 +2547,8 @@ pub struct OutboundSource {
     pub wg_preshared_key: String,
     #[serde(default)]
     pub wg_local_address: String,
+    #[serde(default, alias = "awg_reserved")]
+    pub wg_reserved: String,
     #[serde(default)]
     pub wg_mtu: u16,
     #[serde(default)]
@@ -6370,10 +6372,46 @@ impl RouterStoreData {
                     let user_domains = b.clean_tokens(&["user_domains", "user_domains_text"]);
                     let user_subnets =
                         b.clean_tokens(&["user_subnets", "ip_cidr", "ip_cidrs", "subnets"]);
-                    let mut children = b.list("children");
-                    if children.is_empty() {
-                        children = b.list("condition_refs");
+                    let mut children = Vec::new();
+                    let push_unique_trimmed = |target: &mut Vec<String>, items: Vec<String>| {
+                        for item in items {
+                            let trimmed = item.trim();
+                            if !trimmed.is_empty()
+                                && !target.iter().any(|existing| existing == trimmed)
+                            {
+                                target.push(trimmed.to_string());
+                            }
+                        }
+                    };
+                    if b.lists.contains_key("members") || b.options.contains_key("members") {
+                        push_unique_trimmed(&mut children, b.list("members"));
+                    } else {
+                        push_unique_trimmed(&mut children, b.list("children"));
+                        push_unique_trimmed(&mut children, b.list("condition_refs"));
                     }
+                    let raw_ctype = b
+                        .opt("condition_type")
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let raw_op = b.opt("operator").unwrap_or("").trim().to_ascii_lowercase();
+                    let condition_type = if raw_ctype == "composite" {
+                        match raw_op.as_str() {
+                            "or" | "any" => "any".to_string(),
+                            "not" => "not".to_string(),
+                            _ => "all".to_string(),
+                        }
+                    } else if !raw_ctype.is_empty() {
+                        raw_ctype
+                    } else if !raw_op.is_empty() {
+                        match raw_op.as_str() {
+                            "and" => "all".to_string(),
+                            "or" => "any".to_string(),
+                            other => other.to_string(),
+                        }
+                    } else {
+                        "atomic".to_string()
+                    };
                     let mut time_window = b.opt("time_window").unwrap_or("").trim().to_string();
                     if time_window.is_empty()
                         && let (Some(st), Some(et)) = (b.opt("start_time"), b.opt("end_time"))
@@ -6407,11 +6445,7 @@ impl RouterStoreData {
                         id: b.name.clone(),
                         enabled: b.opt("enabled").is_none_or(parse_bool),
                         name: b.opt("name").unwrap_or(&b.name).to_string(),
-                        condition_type: b
-                            .opt("condition_type")
-                            .or_else(|| b.opt("operator"))
-                            .unwrap_or("atomic")
-                            .to_string(),
+                        condition_type,
                         children,
                         community_lists: comm_lists,
                         community_subnets: comm_subnets,
@@ -6481,7 +6515,7 @@ impl RouterStoreData {
                             }
                             macs
                         },
-                        source_inbounds: b.list("source_inbounds"),
+                        source_inbounds: b.csv_list("source_inbounds"),
                     });
                     imported += 1;
                 }
@@ -7519,7 +7553,7 @@ impl RouterStoreData {
                             }
                         },
                         excluded_ips: b.clean_tokens(&["excluded_ips"]),
-                        source_inbounds: b.list("source_inbounds"),
+                        source_inbounds: b.csv_list("source_inbounds"),
                         default_interface_address: b.list("default_interface_address"),
                         interface_address: b.list("interface_address"),
                         ports: b.list("ports"),
@@ -8132,9 +8166,8 @@ impl RouterStoreData {
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(1280),
                         awg_local_address: b
-                            .opt("awg_local_address")
-                            .unwrap_or("10.8.0.1/24")
-                            .to_string(),
+                            .csv_any(&["awg_local_address"])
+                            .unwrap_or_else(|| "10.8.0.1/24".to_string()),
                         awg_client_address: b
                             .opt("awg_client_address")
                             .unwrap_or("10.8.0.2/32")
@@ -9575,10 +9608,30 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             continue;
         }
         let ex_obj = existing_obj(&cond.id);
-        let domain_extra = resolve_json_domain_field(ex_obj, &cond.domains)
+        let mut cond_extra = resolve_json_domain_field(ex_obj, &cond.domains)
             .into_iter()
             .map(|val| ("domain", val))
             .collect::<Vec<_>>();
+        let ctype_lc = cond.condition_type.trim().to_ascii_lowercase();
+        let composite_op = match ctype_lc.as_str() {
+            "all" | "and" => Some("and"),
+            "any" | "or" => Some("or"),
+            "not" => Some("not"),
+            "composite" => Some(
+                ex_obj
+                    .and_then(|o| o.get("operator"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("and"),
+            ),
+            _ => None,
+        };
+        if let Some(op) = composite_op {
+            cond_extra.push(("condition_type", json!("composite")));
+            cond_extra.push(("operator", json!(op)));
+        }
+        if !cond.children.is_empty() {
+            cond_extra.push(("members", json!(cond.children)));
+        }
         out.insert(
             cond.id.clone(),
             struct_to_json_section(
@@ -9604,9 +9657,11 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                     "domain_keyword",
                     "domain_regex",
                     "user_domains_text",
+                    "members",
+                    "operator",
                 ],
                 ex_obj,
-                &domain_extra,
+                &cond_extra,
             ),
         );
         idx += 1;
@@ -9616,14 +9671,52 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         if src.id.trim().is_empty() {
             continue;
         }
-        let src_fptn_extra = if src.source_type == "fptn"
-            && src.sni.trim().is_empty()
-            && !src.fptn_sni.trim().is_empty()
+        let mut src_extra: Vec<(&str, Value)> = Vec::new();
+        if src.source_type == "fptn" && src.sni.trim().is_empty() && !src.fptn_sni.trim().is_empty()
         {
-            vec![("sni", json!(src.fptn_sni.trim()))]
-        } else {
-            Vec::new()
-        };
+            src_extra.push(("sni", json!(src.fptn_sni.trim())));
+        }
+        let is_awg_src = src.source_type.eq_ignore_ascii_case("awg");
+        let is_warp_src = src.source_type.eq_ignore_ascii_case("warp");
+        if is_awg_src {
+            let addrs: Vec<Value> = src
+                .wg_local_address
+                .split([',', ' ', '\t', '\r', '\n'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| json!(s))
+                .collect();
+            if !addrs.is_empty() {
+                src_extra.push(("awg_local_address", Value::Array(addrs)));
+            }
+            if !src.wg_reserved.trim().is_empty() {
+                src_extra.push(("awg_reserved", json!(src.wg_reserved.trim())));
+            }
+        }
+        if is_warp_src {
+            let raw_sources: &[&str] =
+                if !src.warp_ipv4.trim().is_empty() || !src.warp_ipv6.trim().is_empty() {
+                    &[src.warp_ipv4.as_str(), src.warp_ipv6.as_str()]
+                } else {
+                    &[src.wg_local_address.as_str()]
+                };
+            let mut seen_addrs: Vec<String> = Vec::new();
+            for raw in raw_sources {
+                for tok in raw.split([',', ' ', '\t', '\r', '\n']) {
+                    let trimmed = tok.trim();
+                    if !trimmed.is_empty() && !seen_addrs.iter().any(|existing| existing == trimmed)
+                    {
+                        seen_addrs.push(trimmed.to_string());
+                    }
+                }
+            }
+            if !seen_addrs.is_empty() {
+                src_extra.push((
+                    "warp_local_address",
+                    Value::Array(seen_addrs.into_iter().map(|s| json!(s)).collect()),
+                ));
+            }
+        }
         let is_desync_src = matches!(
             src.source_type.trim().to_ascii_lowercase().as_str(),
             "desync" | "zapret" | "zapret2"
@@ -9635,6 +9728,23 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         };
         let src_omit: &[&str] = if is_desync_src {
             &["url"]
+        } else if is_awg_src {
+            &[
+                "url",
+                "nfqws2_opt",
+                "nfqws_opt",
+                "byedpi_cmd_opts",
+                "awg_local_address",
+                "awg_reserved",
+            ]
+        } else if is_warp_src {
+            &[
+                "url",
+                "nfqws2_opt",
+                "nfqws_opt",
+                "byedpi_cmd_opts",
+                "warp_local_address",
+            ]
         } else {
             &["url", "nfqws2_opt", "nfqws_opt", "byedpi_cmd_opts"]
         };
@@ -9655,7 +9765,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 src_skip,
                 src_omit,
                 existing_obj(&src.id),
-                &src_fptn_extra,
+                &src_extra,
             ),
         );
         idx += 1;
@@ -10466,15 +10576,56 @@ fn fill_outbound_source_from_uci_block(
         {
             src.wg_preshared_key = v.to_string();
         }
-        if src.wg_local_address.is_empty()
-            && let Some(v) = b.opt_any(&[
-                "wg_local_address",
-                "awg_local_address",
-                "awg_address",
-                "local_address",
-            ])
-        {
-            src.wg_local_address = v.to_string();
+        if src.wg_local_address.is_empty() {
+            if st == "awg"
+                && (b.lists.contains_key("awg_local_address")
+                    || b.options.contains_key("awg_local_address"))
+            {
+                src.wg_local_address = b.csv_list("awg_local_address").join(", ");
+            } else {
+                let keys: &[&str] = if st == "awg" {
+                    &[
+                        "awg_local_address",
+                        "wg_local_address",
+                        "awg_address",
+                        "local_address",
+                    ]
+                } else if st == "warp" {
+                    &[
+                        "warp_local_address",
+                        "wg_local_address",
+                        "awg_local_address",
+                        "awg_address",
+                        "local_address",
+                    ]
+                } else {
+                    &[
+                        "wg_local_address",
+                        "awg_local_address",
+                        "awg_address",
+                        "local_address",
+                    ]
+                };
+                if let Some(v) = b.csv_any(keys) {
+                    src.wg_local_address = v;
+                }
+            }
+        }
+        if src.wg_reserved.is_empty() {
+            if st == "awg"
+                && (b.lists.contains_key("awg_reserved") || b.options.contains_key("awg_reserved"))
+            {
+                src.wg_reserved = b.csv_list("awg_reserved").join(", ");
+            } else {
+                let keys: &[&str] = if st == "awg" {
+                    &["awg_reserved", "wg_reserved", "reserved"]
+                } else {
+                    &["wg_reserved", "awg_reserved", "reserved"]
+                };
+                if let Some(v) = b.csv_any(keys) {
+                    src.wg_reserved = v;
+                }
+            }
         }
         if src.wg_mtu == 0 {
             src.wg_mtu = b.opt_u16(&["wg_mtu", "awg_mtu", "mtu"]);
@@ -10639,6 +10790,78 @@ fn fill_outbound_source_from_uci_block(
             src.warp_server_port = b.opt_u16(&["warp_server_port"]);
         }
     }
+    if st == "warp" {
+        if b.lists.contains_key("warp_local_address")
+            || b.options.contains_key("warp_local_address")
+        {
+            // `warp_local_address` is the authoritative UI key; split into IPv4/IPv6
+            // and override stale `warp_ipv4`/`warp_ipv6`/`wg_local_address`.
+            let mut addrs = b.csv_list("warp_local_address");
+            let mut v4_addrs: Vec<String> = Vec::new();
+            let mut v6_addrs: Vec<String> = Vec::new();
+            for addr in &addrs {
+                if addr.contains(':') {
+                    v6_addrs.push(addr.clone());
+                } else {
+                    v4_addrs.push(addr.clone());
+                }
+            }
+            // Connection wizard writes scalar `option warp_local_address <ipv4>` alongside
+            // separate `option warp_ipv6 <ipv6>` (without `warp_ipv4` or list form): preserve IPv6.
+            if v6_addrs.is_empty()
+                && !b.lists.contains_key("warp_local_address")
+                && !b.options.contains_key("warp_ipv4")
+                && !src.warp_ipv6.trim().is_empty()
+            {
+                for tok in src.warp_ipv6.split([',', ' ', '\t', '\r', '\n']) {
+                    let trimmed = tok.trim();
+                    if !trimmed.is_empty() {
+                        if !v6_addrs.iter().any(|existing| existing == trimmed) {
+                            v6_addrs.push(trimmed.to_string());
+                        }
+                        if !addrs.iter().any(|existing| existing == trimmed) {
+                            addrs.push(trimmed.to_string());
+                        }
+                    }
+                }
+            }
+            src.warp_ipv4 = v4_addrs.join(", ");
+            src.warp_ipv6 = v6_addrs.join(", ");
+            src.wg_local_address = addrs.join(", ");
+        } else if src.warp_ipv4.trim().is_empty()
+            && src.warp_ipv6.trim().is_empty()
+            && !src.wg_local_address.trim().is_empty()
+        {
+            let mut v4_addrs: Vec<String> = Vec::new();
+            let mut v6_addrs: Vec<String> = Vec::new();
+            for tok in src.wg_local_address.split([',', ' ', '\t', '\r', '\n']) {
+                let trimmed = tok.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if trimmed.contains(':') {
+                    v6_addrs.push(trimmed.to_string());
+                } else {
+                    v4_addrs.push(trimmed.to_string());
+                }
+            }
+            src.warp_ipv4 = v4_addrs.join(", ");
+            src.warp_ipv6 = v6_addrs.join(", ");
+        } else if src.wg_local_address.trim().is_empty()
+            && (!src.warp_ipv4.trim().is_empty() || !src.warp_ipv6.trim().is_empty())
+        {
+            let mut combined: Vec<String> = Vec::new();
+            for raw in [&src.warp_ipv4, &src.warp_ipv6] {
+                for tok in raw.split([',', ' ', '\t', '\r', '\n']) {
+                    let trimmed = tok.trim();
+                    if !trimmed.is_empty() && !combined.iter().any(|existing| existing == trimmed) {
+                        combined.push(trimmed.to_string());
+                    }
+                }
+            }
+            src.wg_local_address = combined.join(", ");
+        }
+    }
     if (!from_section || st == "mieru")
         && src.mieru_transport.is_empty()
         && let Some(v) = b.opt_any(&["mieru_transport"])
@@ -10726,6 +10949,15 @@ impl LegacyUciBlock {
     fn opt_any(&self, keys: &[&str]) -> Option<&str> {
         keys.iter()
             .find_map(|k| self.opt(k).map(str::trim).filter(|v| !v.is_empty()))
+    }
+    fn csv_any(&self, keys: &[&str]) -> Option<String> {
+        for &k in keys {
+            let items = self.csv_list(k);
+            if !items.is_empty() {
+                return Some(items.join(", "));
+            }
+        }
+        None
     }
     fn bool_any(&self, keys: &[&str]) -> bool {
         keys.iter().any(|k| self.opt(k).is_some_and(parse_uci_bool))
@@ -11537,12 +11769,14 @@ pub fn sanitize_duplicate_alias_keys(val: &mut Value) -> usize {
     const CONDITION_ALIASES: &[(&str, &[&str])] = &[
         ("name", &["label"]),
         ("condition_type", &["operator"]),
+        ("children", &["members", "condition_refs"]),
         ("exclude_domains", &["excluded_domains"]),
         ("user_subnets", &["ip_cidrs"]),
     ];
     const SOURCE_ALIASES: &[(&str, &[&str])] = &[
         ("name", &["display_name", "label"]),
         ("tailscale_use_exit_node", &["tailscale_exit_node"]),
+        ("wg_reserved", &["awg_reserved"]),
     ];
     const BALANCER_ALIASES: &[(&str, &[&str])] = &[
         ("name", &["label"]),
@@ -16525,5 +16759,283 @@ config section 'discord_tcp'
         store.settings.selective_tproxy = false;
         assert!(!store.apply_selective_tproxy_default_v1());
         assert!(!store.settings.selective_tproxy);
+    }
+
+    #[test]
+    fn test_awg_multi_address_and_reserved_uci_json_roundtrip() {
+        let uci = "\
+config outbound_source 'awg_warp'
+\toption enabled '1'
+\toption name 'AWG WARP'
+\toption source_type 'awg'
+\toption wg_endpoint '162.159.192.1:2408'
+\toption wg_private_key 'PRIV=='
+\toption wg_peer_public_key 'PUB=='
+\tlist awg_local_address '172.16.0.2/32'
+\tlist awg_local_address '2606:4700:110:8a36::1/128'
+\toption awg_reserved '12,34,56'
+\toption awg_jc '4'
+\toption awg_jmin '40'
+\toption awg_jmax '70'
+";
+        let parsed = parse_uci_text_to_json_sections(uci);
+        let mut store = RouterStoreData::default();
+        store.import_from_json_sections(&parsed);
+        let awg = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_warp")
+            .expect("awg_warp source");
+        assert_eq!(
+            awg.wg_local_address,
+            "172.16.0.2/32, 2606:4700:110:8a36::1/128"
+        );
+        assert_eq!(awg.wg_reserved, "12, 34, 56");
+
+        let exported = sync_store_to_json_sections(&store, None);
+        assert_eq!(
+            exported["awg_warp"]["awg_local_address"],
+            serde_json::json!(["172.16.0.2/32", "2606:4700:110:8a36::1/128"])
+        );
+        assert_eq!(exported["awg_warp"]["awg_reserved"], "12, 34, 56");
+        assert_eq!(exported["awg_warp"]["wg_reserved"], "12, 34, 56");
+
+        // Re-import from exported JSON sections: both IPv4+IPv6 and reserved must survive.
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(exported.as_object().unwrap());
+        let awg2 = reimported
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_warp")
+            .expect("reimported awg_warp");
+        assert_eq!(
+            awg2.wg_local_address,
+            "172.16.0.2/32, 2606:4700:110:8a36::1/128"
+        );
+        assert_eq!(awg2.wg_reserved, "12, 34, 56");
+
+        // Clearing awg_reserved / awg_local_address explicitly must not resurrect stale wg_* keys.
+        let mut cleared = exported.clone();
+        cleared["awg_warp"]["awg_reserved"] = serde_json::json!("");
+        cleared["awg_warp"]["awg_local_address"] = serde_json::json!([]);
+        let mut cleared_store = RouterStoreData::default();
+        cleared_store.import_from_json_sections(cleared.as_object().unwrap());
+        let awg_cleared = cleared_store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_warp")
+            .expect("cleared awg_warp");
+        assert!(awg_cleared.wg_reserved.is_empty());
+        assert!(awg_cleared.wg_local_address.is_empty());
+        let cleared_exported = sync_store_to_json_sections(&cleared_store, Some(&cleared));
+        assert!(cleared_exported["awg_warp"].get("awg_reserved").is_none());
+        assert!(cleared_exported["awg_warp"].get("wg_reserved").is_none());
+        assert!(
+            cleared_exported["awg_warp"]
+                .get("awg_local_address")
+                .is_none()
+        );
+        assert!(
+            cleared_exported["awg_warp"]
+                .get("wg_local_address")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_warp_local_address_uci_json_roundtrip() {
+        let uci = "\
+config outbound_source 'warp_ui'
+\toption enabled '1'
+\toption name 'WARP UI'
+\toption source_type 'warp'
+\toption warp_server '162.159.192.1'
+\toption warp_server_port '2408'
+\toption warp_private_key 'WPRIV=='
+\toption warp_peer_public_key 'WPUB=='
+\tlist warp_local_address '172.16.0.2/32'
+\tlist warp_local_address '2606:4700:110:8a36::2/128'
+\toption warp_reserved '7,8,9'
+";
+        let parsed = parse_uci_text_to_json_sections(uci);
+        let mut store = RouterStoreData::default();
+        store.import_from_json_sections(&parsed);
+
+        let warp = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "warp_ui")
+            .expect("warp_ui source");
+        assert_eq!(warp.warp_ipv4, "172.16.0.2/32");
+        assert_eq!(warp.warp_ipv6, "2606:4700:110:8a36::2/128");
+        assert_eq!(
+            warp.wg_local_address,
+            "172.16.0.2/32, 2606:4700:110:8a36::2/128"
+        );
+
+        let exported = sync_store_to_json_sections(&store, None);
+        assert_eq!(
+            exported["warp_ui"]["warp_local_address"],
+            serde_json::json!(["172.16.0.2/32", "2606:4700:110:8a36::2/128"])
+        );
+
+        // Editing warp_local_address to IPv4-only must override stale warp_ipv4/warp_ipv6.
+        let mut edited = exported.clone();
+        edited["warp_ui"]["warp_local_address"] = serde_json::json!(["172.16.0.9/32"]);
+        edited["warp_ui"]["warp_ipv4"] = serde_json::json!("172.16.0.2/32");
+        edited["warp_ui"]["warp_ipv6"] = serde_json::json!("2606:4700:110:8a36::2/128");
+        let mut store2 = RouterStoreData::default();
+        store2.import_from_json_sections(edited.as_object().unwrap());
+        let warp2 = store2
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "warp_ui")
+            .expect("warp_ui after edit");
+        assert_eq!(warp2.warp_ipv4, "172.16.0.9/32");
+        assert!(warp2.warp_ipv6.is_empty());
+        assert_eq!(warp2.wg_local_address, "172.16.0.9/32");
+
+        let reexported = sync_store_to_json_sections(&store2, Some(&edited));
+        assert_eq!(
+            reexported["warp_ui"]["warp_local_address"],
+            serde_json::json!(["172.16.0.9/32"])
+        );
+
+        // Clearing warp_local_address must clear all tunnel addresses and omit stale key.
+        let mut cleared = reexported.clone();
+        cleared["warp_ui"]["warp_local_address"] = serde_json::json!([]);
+        let mut store3 = RouterStoreData::default();
+        store3.import_from_json_sections(cleared.as_object().unwrap());
+        let warp3 = store3
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "warp_ui")
+            .expect("warp_ui after clear");
+        assert!(warp3.warp_ipv4.is_empty());
+        assert!(warp3.warp_ipv6.is_empty());
+        assert!(warp3.wg_local_address.is_empty());
+        let cleared_exported = sync_store_to_json_sections(&store3, Some(&cleared));
+        assert!(
+            cleared_exported["warp_ui"]
+                .get("warp_local_address")
+                .is_none()
+        );
+
+        // Connection wizard scalar `option warp_local_address` (IPv4) + separate `option warp_ipv6`
+        // (without `warp_ipv4` or list form) must preserve IPv6.
+        let wizard_uci = "\
+config outbound_source 'warp_wizard'
+\toption enabled '1'
+\toption name 'WARP Wizard'
+\toption source_type 'warp'
+\toption warp_server '162.159.192.1'
+\toption warp_server_port '2408'
+\toption warp_private_key 'WPRIV=='
+\toption warp_peer_public_key 'WPUB=='
+\toption warp_local_address '172.16.0.2/32'
+\toption warp_ipv6 '2606:4700:110:8a36::5/128'
+";
+        let wizard_parsed = parse_uci_text_to_json_sections(wizard_uci);
+        let mut wizard_store = RouterStoreData::default();
+        wizard_store.import_from_json_sections(&wizard_parsed);
+        let warp_wiz = wizard_store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "warp_wizard")
+            .expect("warp_wizard source");
+        assert_eq!(warp_wiz.warp_ipv4, "172.16.0.2/32");
+        assert_eq!(warp_wiz.warp_ipv6, "2606:4700:110:8a36::5/128");
+        assert_eq!(
+            warp_wiz.wg_local_address,
+            "172.16.0.2/32, 2606:4700:110:8a36::5/128"
+        );
+    }
+
+    #[test]
+    fn test_condition_members_and_source_inbounds_uci_json_roundtrip() {
+        let initial = serde_json::json!({
+            "cond_inb": {
+                ".type": "condition",
+                ".name": "cond_inb",
+                ".index": 0,
+                "enabled": "1",
+                "name": "Inbound Servers",
+                "condition_type": "atomic",
+                "source_inbounds": ["srv_vless", "srv_hy2"]
+            },
+            "cond_dom": {
+                ".type": "condition",
+                ".name": "cond_dom",
+                ".index": 1,
+                "enabled": "1",
+                "name": "Domains",
+                "condition_type": "atomic",
+                "domain": ["example.org"]
+            },
+            "cond_comp": {
+                ".type": "condition",
+                ".name": "cond_comp",
+                ".index": 2,
+                "enabled": "1",
+                "name": "Composite OR",
+                "condition_type": "composite",
+                "operator": "or",
+                "members": ["cond_inb", "cond_dom", "cond_inb"]
+            }
+        });
+
+        let mut store = RouterStoreData::default();
+        store.import_from_json_sections(initial.as_object().unwrap());
+
+        let inb = store
+            .conditions
+            .iter()
+            .find(|c| c.id == "cond_inb")
+            .expect("cond_inb");
+        assert_eq!(
+            inb.source_inbounds,
+            vec!["srv_vless".to_string(), "srv_hy2".to_string()]
+        );
+
+        let comp = store
+            .conditions
+            .iter()
+            .find(|c| c.id == "cond_comp")
+            .expect("cond_comp");
+        assert_eq!(comp.condition_type, "any");
+        assert_eq!(
+            comp.children,
+            vec!["cond_inb".to_string(), "cond_dom".to_string()]
+        );
+
+        // Export back to JSON sections and verify UI keys (`condition_type=composite`, `operator=or`, `members`, `source_inbounds`).
+        let exported = sync_store_to_json_sections(&store, Some(&initial));
+        assert_eq!(
+            exported["cond_inb"]["source_inbounds"],
+            serde_json::json!(["srv_vless", "srv_hy2"])
+        );
+        assert_eq!(exported["cond_comp"]["condition_type"], "composite");
+        assert_eq!(exported["cond_comp"]["operator"], "or");
+        assert_eq!(
+            exported["cond_comp"]["members"],
+            serde_json::json!(["cond_inb", "cond_dom"])
+        );
+        assert_eq!(
+            exported["cond_comp"]["children"],
+            serde_json::json!(["cond_inb", "cond_dom"])
+        );
+
+        // Re-import edited members where UI removed one child (even if stale `children` remained).
+        let mut edited = exported.clone();
+        edited["cond_comp"]["members"] = serde_json::json!(["cond_inb"]);
+        let mut store2 = RouterStoreData::default();
+        store2.import_from_json_sections(edited.as_object().unwrap());
+        let comp2 = store2
+            .conditions
+            .iter()
+            .find(|c| c.id == "cond_comp")
+            .expect("cond_comp after edit");
+        assert_eq!(comp2.children, vec!["cond_inb".to_string()]);
+        assert_eq!(comp2.condition_type, "any");
     }
 }

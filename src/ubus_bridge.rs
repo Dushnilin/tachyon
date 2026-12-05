@@ -5746,10 +5746,11 @@ fn collect_section_sources_with_owner<'a>(
         // Proxy/group section with no explicit refs falls back to the enabled source pool
         if depth == 0
             && result.len() == before
-            && matches!(
+            && (matches!(
                 sec.connection_type.as_str(),
                 "proxy" | "group" | "auto" | "urltest" | "selector"
-            )
+            ) || (sec.connection_type.is_empty()
+                && matches!(sec.action.as_str(), "proxy" | "connection")))
             && sec.outbound_source_refs.is_empty()
             && sec.outbound_group_ref.is_empty()
             && sec.outbound_group_refs.is_empty()
@@ -6127,6 +6128,21 @@ fn build_outbound_metadata_and_links_with_prepared(
                 protocols
                     .entry(tag.clone())
                     .or_insert_with(|| json!(detected_proto));
+            } else if src.source_type.eq_ignore_ascii_case("awg")
+                || src.source_type.eq_ignore_ascii_case("amneziawg")
+                || src.source_type.eq_ignore_ascii_case("amnezia_config")
+            {
+                let out_type = out_val.get("type").and_then(Value::as_str).unwrap_or("");
+                let proto = if out_type.is_empty() || out_type == "wireguard" {
+                    "amneziawg"
+                } else {
+                    out_type
+                };
+                protocols.entry(tag.clone()).or_insert_with(|| json!(proto));
+            } else if src.source_type.eq_ignore_ascii_case("warp") {
+                protocols
+                    .entry(tag.clone())
+                    .or_insert_with(|| json!("warp"));
             } else if let Some(proto) = out_val.get("type").and_then(Value::as_str) {
                 protocols.entry(tag.clone()).or_insert_with(|| json!(proto));
             }
@@ -23640,5 +23656,50 @@ tls=TLSv1.3
         assert_eq!(sn_meta["nodeCount"], json!(2));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_dashboard_metadata_maps_awg_and_warp_protocol_types() {
+        let store = crate::store::RouterStoreData {
+            outbound_sources: vec![
+                crate::store::OutboundSource {
+                    id: "src_awg".to_string(),
+                    enabled: true,
+                    name: "AWG Node".to_string(),
+                    source_type: "awg".to_string(),
+                    wg_endpoint: "198.51.100.10:51820".to_string(),
+                    wg_private_key: "AWG_PRIV==".to_string(),
+                    wg_peer_public_key: "AWG_PUB==".to_string(),
+                    wg_local_address: "172.16.0.2/32, 2606:4700:110:8a36::1/128".to_string(),
+                    ..Default::default()
+                },
+                crate::store::OutboundSource {
+                    id: "src_warp".to_string(),
+                    enabled: true,
+                    name: "Cloudflare WARP".to_string(),
+                    source_type: "warp".to_string(),
+                    warp_server: "162.159.192.1".to_string(),
+                    warp_server_port: 2408,
+                    warp_private_key: "WARP_PRIV==".to_string(),
+                    warp_peer_public_key: "WARP_PUB==".to_string(),
+                    warp_ipv4: "172.16.0.2/32".to_string(),
+                    warp_ipv6: "2606:4700:110:8a36::2/128".to_string(),
+                    ..Default::default()
+                },
+            ],
+            sections: vec![crate::store::RoutingSection {
+                id: "FINAL".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["src_awg".to_string(), "src_warp".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let (meta, _, _) = build_outbound_metadata_and_links(&store, "FINAL", false);
+        assert_eq!(meta["protocols"]["wg-src_awg"], json!("amneziawg"));
+        assert_eq!(meta["protocols"]["warp-src_warp"], json!("warp"));
     }
 }
