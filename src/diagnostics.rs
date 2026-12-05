@@ -6170,13 +6170,16 @@ fn match_list_tag_against_domain(tag_lower: &str, target_lower: &str) -> bool {
         "spotify" => has(&["spotify.com", "scdn.co", "spotifycdn.com"]),
         "netflix" => has(&["netflix.com", "nflxvideo.net", "nflximg.net"]),
         "twitch" => has(&["twitch.tv", "ttvnw.net", "jtvnw.net"]),
-        "twitch_ads" => has(&[
-            "gql.twitch.tv",
-            "usher.ttvnw.net",
-            "ads.twitch.tv",
-            "playlist.ttvnw.net",
-            "static-cdn.jtvnw.net",
-        ]),
+        "twitch_ads" => {
+            matches!(target_lower, "twitch.tv" | "www.twitch.tv")
+                || has(&[
+                    "gql.twitch.tv",
+                    "usher.ttvnw.net",
+                    "ads.twitch.tv",
+                    "playlist.ttvnw.net",
+                    "static-cdn.jtvnw.net",
+                ])
+        }
         "tiktok" => has(&["tiktok.com", "tiktokcdn.com", "tiktokv.com", "musical.ly"]),
         "google" => has(&[
             "google.com",
@@ -14083,6 +14086,8 @@ IP address       HW type     Flags       HW address            Mask     Device
             );
         }
 
+        assert!(match_list_tag_against_domain("twitch_ads", "twitch.tv"));
+        assert!(match_list_tag_against_domain("twitch_ads", "www.twitch.tv"));
         assert!(match_list_tag_against_domain("twitch_ads", "gql.twitch.tv"));
         assert!(match_list_tag_against_domain(
             "twitch_ads",
@@ -14095,6 +14100,10 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert!(!match_list_tag_against_domain(
             "twitch_ads",
             "video-weaver.fra02.hls.ttvnw.net"
+        ));
+        assert!(!match_list_tag_against_domain(
+            "twitch_ads",
+            "irc-ws.chat.twitch.tv"
         ));
     }
 
