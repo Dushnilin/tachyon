@@ -11,29 +11,80 @@ case "$ACTION" in
     *) exit 0 ;;
 esac
 
-# Read interface monitoring settings from /etc/tachyon/config_sections.json if present.
+# Read interface monitoring settings from /etc/tachyon/config_sections.json or /etc/tachyon/tachyon.yaml.
 _cfg="/etc/tachyon/config_sections.json"
+_yaml_cfg="/etc/tachyon/tachyon.yaml"
 _mon_enabled=""
 _mon_ifaces=""
+_delay_ms=""
 _delay_secs=2
 if [ -r "$_cfg" ] && command -v jsonfilter >/dev/null 2>&1; then
     _mon_enabled="$(jsonfilter -i "$_cfg" -e '@.settings.enable_badwan_interface_monitoring' 2>/dev/null || true)"
-    if [ "$_mon_enabled" = "0" ]; then
-        exit 0
-    fi
     _mon_ifaces="$(jsonfilter -i "$_cfg" -e '@.settings.badwan_monitored_interfaces[*]' 2>/dev/null | tr '\n' ' ' || true)"
     _delay_ms="$(jsonfilter -i "$_cfg" -e '@.settings.badwan_reload_delay' 2>/dev/null || true)"
-    case "$_delay_ms" in
-        ''|*[!0-9]*) ;;
-        *)
-            if [ "$_delay_ms" -ge 100 ]; then
-                _delay_secs=$(( (_delay_ms + 999) / 1000 ))
-                [ "$_delay_secs" -lt 1 ] && _delay_secs=1
-                [ "$_delay_secs" -gt 15 ] && _delay_secs=15
-            fi
-            ;;
-    esac
+elif [ -r "$_yaml_cfg" ]; then
+    _yaml_vals="$(awk '
+        function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+        function unquote(s) { gsub(/^["'\'']|["'\'']$/, "", s); return s }
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        /^router:[[:space:]]*$/ { in_router=1; next }
+        in_router && /^[^[:space:]]/ { in_router=0; in_settings=0; in_ifaces=0 }
+        in_router && /^  settings:[[:space:]]*$/ { in_settings=1; next }
+        in_settings && /^  [^[:space:]]/ { in_settings=0; in_ifaces=0 }
+        in_settings && /^    [a-zA-Z0-9_]+:/ {
+            in_ifaces=0
+            line=$0
+            sub(/^    /, "", line)
+            pos=index(line, ":")
+            key=substr(line, 1, pos-1)
+            val=trim(substr(line, pos+1))
+            if (key == "enable_badwan_interface_monitoring") {
+                en=unquote(val)
+            } else if (key == "badwan_reload_delay") {
+                del=unquote(val)
+            } else if (key == "badwan_monitored_interfaces") {
+                if (val == "" || val == "|") {
+                    in_ifaces=1
+                } else if (substr(val, 1, 1) == "[") {
+                    gsub(/^\[|\]$/, "", val)
+                    n=split(val, arr, ",")
+                    for (i=1; i<=n; i++) {
+                        item=unquote(trim(arr[i]))
+                        if (item != "") ifaces=(ifaces=="" ? item : ifaces " " item)
+                    }
+                }
+            }
+            next
+        }
+        in_ifaces && /^      -[[:space:]]+/ {
+            item=$0
+            sub(/^      -[[:space:]]+/, "", item)
+            item=unquote(trim(item))
+            if (item != "") ifaces=(ifaces=="" ? item : ifaces " " item)
+            next
+        }
+        END {
+            printf "EN=%s\nDEL=%s\nIF=%s\n", en, del, ifaces
+        }
+    ' "$_yaml_cfg" 2>/dev/null || true)"
+    _mon_enabled="$(printf '%s\n' "$_yaml_vals" | sed -n 's/^EN=//p')"
+    _delay_ms="$(printf '%s\n' "$_yaml_vals" | sed -n 's/^DEL=//p')"
+    _mon_ifaces="$(printf '%s\n' "$_yaml_vals" | sed -n 's/^IF=//p')"
 fi
+
+if [ "$_mon_enabled" = "0" ] || [ "$_mon_enabled" = "false" ]; then
+    exit 0
+fi
+case "$_delay_ms" in
+    ''|*[!0-9]*) ;;
+    *)
+        if [ "$_delay_ms" -ge 100 ]; then
+            _delay_secs=$(( (_delay_ms + 999) / 1000 ))
+            [ "$_delay_secs" -lt 1 ] && _delay_secs=1
+            [ "$_delay_secs" -gt 15 ] && _delay_secs=15
+        fi
+        ;;
+esac
 
 # WAN family plus lan (or explicit monitored interfaces from settings).
 _iface_matched=0

@@ -1152,37 +1152,78 @@ fn json_tree_references_tag(value: Option<&Value>, field: &str, tag: &str) -> bo
 }
 
 fn inbound_only_wireguard_endpoint_tags(config: &Value) -> Vec<String> {
-    let Some(endpoints) = config.get("endpoints").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let outbounds = config
-        .get("outbounds")
+    let endpoints = config
+        .get("endpoints")
+        .or_else(|| config.get("upstreams"))
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let route = config.get("route");
+    if endpoints.is_empty() {
+        return Vec::new();
+    }
+    let outbounds = config
+        .get("outbounds")
+        .or_else(|| config.get("upstreams"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let outbounds_container = config.get("outbounds").or_else(|| config.get("upstreams"));
+    let route = config.get("route").or_else(|| config.get("routing"));
     let rules = route.and_then(|route| route.get("rules"));
-    let final_outbound = route.and_then(|route| route.get("final"));
+    let final_outbound =
+        route.and_then(|route| route.get("final").or_else(|| route.get("default")));
 
     endpoints
         .iter()
         .filter_map(|endpoint| {
-            if endpoint.get("type").and_then(Value::as_str) != Some("wireguard") {
+            let ty = endpoint.get("type").and_then(Value::as_str).unwrap_or("");
+            if ty != "wireguard" && ty != "awg" {
                 return None;
             }
-            let tag = endpoint.get("tag").and_then(Value::as_str)?;
+            let is_endpoint_shape = config.get("endpoints").is_some()
+                || endpoint.get("peers").is_some()
+                || endpoint.get("address").is_some()
+                || endpoint.get("local_address").is_some()
+                || endpoint.get("private_key").is_some();
+            if !is_endpoint_shape {
+                return None;
+            }
+            let tag = endpoint
+                .get("tag")
+                .or_else(|| endpoint.get("id"))
+                .and_then(Value::as_str)?;
             if tag.is_empty() {
                 return None;
             }
 
-            let direct_outbound = outbounds
-                .iter()
-                .any(|outbound| outbound.get("tag").and_then(Value::as_str) == Some(tag));
-            let selector_member =
-                json_tree_references_tag(config.get("outbounds"), "outbounds", tag);
-            let route_outbound = json_tree_references_tag(rules, "outbound", tag);
+            let direct_outbound = outbounds.iter().any(|outbound| {
+                !outbound
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| k == "wireguard" || k == "awg")
+                    && outbound
+                        .get("tag")
+                        .or_else(|| outbound.get("id"))
+                        .and_then(Value::as_str)
+                        == Some(tag)
+            });
+            let selector_member = json_tree_references_tag(outbounds_container, "outbounds", tag)
+                || json_tree_references_tag(outbounds_container, "members", tag);
+            let route_outbound = json_tree_references_tag(rules, "outbound", tag)
+                || rules.and_then(Value::as_array).is_some_and(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .any(|s| s.split_once("->").is_some_and(|(_, rhs)| rhs.trim() == tag))
+                });
             let final_outbound = json_value_references_tag(final_outbound, tag);
-            let route_inbound = json_tree_references_tag(rules, "inbound", tag);
+            let route_inbound = json_tree_references_tag(rules, "inbound", tag)
+                || rules.and_then(Value::as_array).is_some_and(|arr| {
+                    arr.iter().filter_map(Value::as_str).any(|s| {
+                        let lhs = s.split_once("->").map(|(l, _)| l).unwrap_or(s);
+                        lhs.split(&[',', ' ', '&', ';'][..])
+                            .any(|tok| tok.trim() == format!("inbound:{tag}"))
+                    })
+                });
             let detour_reference = json_tree_references_tag(Some(config), "detour", tag);
 
             (route_inbound
@@ -1206,7 +1247,8 @@ fn parse_core_config_doc(raw: &str) -> Option<Value> {
 }
 
 fn read_inbound_only_wireguard_endpoint_tags(config_path: &str) -> Vec<String> {
-    let Ok(raw) = std::fs::read_to_string(config_path) else {
+    let resolved = first_existing_runtime_core_config_path(config_path);
+    let Ok(raw) = std::fs::read_to_string(&resolved) else {
         return Vec::new();
     };
     let Some(config) = parse_core_config_doc(&raw) else {
@@ -1219,7 +1261,8 @@ fn read_inbound_only_wireguard_endpoint_tags(config_path: &str) -> Vec<String> {
 /// Used to tell selector-pool members apart from standalone outbounds so dead
 /// unselected pool members aggregate instead of flooding the report.
 fn read_selector_group_membership(config_path: &str) -> BTreeMap<String, Vec<String>> {
-    let Ok(raw) = std::fs::read_to_string(config_path) else {
+    let resolved = first_existing_runtime_core_config_path(config_path);
+    let Ok(raw) = std::fs::read_to_string(&resolved) else {
         return BTreeMap::new();
     };
     let Some(config) = parse_core_config_doc(&raw) else {
@@ -14422,5 +14465,31 @@ IP address       HW type     Flags       HW address            Mask     Device
             .expect("subsystem 13 present");
         assert_eq!(sub13_ok["status"], "ok");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn yaml_runtime_readers_parse_groups_and_wg_inbound_tags() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-diag-yaml-readers-{}-{}",
+            std::process::id(),
+            crate::store::unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let yaml_path = dir.join("tachyon.yaml");
+        std::fs::write(
+            &yaml_path,
+            "schema: tachyon/v1\nupstreams:\n  - id: sel-Main\n    type: select\n    members: [node-a, node-b]\n  - id: wg-srv\n    type: wireguard\n    peers:\n      - public_key: aaa\n        allowed_ips: [10.0.0.2/32]\nrouting:\n  final: direct\n  rules:\n    - inbound:wg-srv -> direct\n",
+        )
+        .unwrap();
+        let p = yaml_path.to_string_lossy().to_string();
+        let groups = read_selector_group_membership(&p);
+        assert_eq!(
+            groups.get("sel-Main"),
+            Some(&vec!["node-a".to_string(), "node-b".to_string()])
+        );
+        let wg_tags = read_inbound_only_wireguard_endpoint_tags(&p);
+        assert_eq!(wg_tags, vec!["wg-srv".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

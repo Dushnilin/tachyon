@@ -9075,15 +9075,33 @@ fn subscription_source_is_due(
 }
 
 fn read_inbound_port_from_config(config_path: &str, tag: &str) -> Option<u16> {
-    let raw = std::fs::read_to_string(config_path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
-    let inbounds = val.get("inbounds")?.as_array()?;
+    let resolved = CoreManager::candidate_runtime_core_config_paths(config_path)
+        .into_iter()
+        .find(|p| p.is_file())?;
+    let raw = std::fs::read_to_string(&resolved).ok()?;
+    let val = crate::yaml_codec::parse_json_or_yaml(&raw)?;
+    let inbounds = val
+        .get("inbounds")
+        .or_else(|| val.get("listeners"))
+        .and_then(Value::as_array)?;
     inbounds.iter().find_map(|inb| {
-        if inb.get("tag").and_then(Value::as_str) == Some(tag) {
+        let item_tag = inb
+            .get("tag")
+            .or_else(|| inb.get("id"))
+            .and_then(Value::as_str);
+        if item_tag == Some(tag) {
             inb.get("listen_port")
+                .or_else(|| inb.get("port"))
                 .and_then(Value::as_u64)
                 .and_then(|p| u16::try_from(p).ok())
                 .filter(|p| *p > 0)
+                .or_else(|| {
+                    inb.get("listen")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.rsplit_once(':'))
+                        .and_then(|(_, p)| p.trim().parse::<u16>().ok())
+                        .filter(|p| *p > 0)
+                })
         } else {
             None
         }
@@ -12564,5 +12582,27 @@ mod core_mgr_tests {
         assert_eq!(src.sub_upload_bytes, 0);
         assert_eq!(src.sub_download_bytes, 0);
         assert_eq!(src.sub_total_bytes, 0);
+    }
+
+    #[test]
+    fn read_inbound_port_from_config_supports_yaml_listeners() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-core-mgr-yaml-port-{}-{}",
+            std::process::id(),
+            crate::store::unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let yaml_path = dir.join("tachyon.yaml");
+        std::fs::write(
+            &yaml_path,
+            "schema: tachyon/v1\nlisteners:\n  - id: service-mixed-in\n    type: mixed\n    listen: 127.0.0.1:4534\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_inbound_port_from_config(&yaml_path.to_string_lossy(), "service-mixed-in"),
+            Some(4534)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

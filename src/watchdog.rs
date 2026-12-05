@@ -628,6 +628,39 @@ pub(crate) fn compute_desired_digest(store: &crate::store::RouterStoreData) -> S
     compute_desired_digest_with_wan6(store, crate::store::detect_wan6_runtime_available())
 }
 
+#[inline(never)]
+pub(crate) fn compute_yaml_desired_digest_with_wan6(
+    store: &crate::store::RouterStoreData,
+    wan6_available: bool,
+) -> String {
+    config_gen::compile_core_config_with_wan6(store, wan6_available)
+        .map(|mut v| {
+            CoreManager::sanitize_candidate_local_rulesets(&mut v);
+            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&v);
+            compute_config_digest(&v1)
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn calibrate_cold_yaml_watchdog_if_needed(
+    wd: &mut WatchdogState,
+    is_yaml: bool,
+    desired_digest: &str,
+    disk_digest: Option<&str>,
+    yaml_desired_fn: impl FnOnce() -> String,
+) {
+    if is_yaml
+        && wd.last_applied_desired_digest.is_empty()
+        && !desired_digest.is_empty()
+        && let Some(disk) = disk_digest
+    {
+        let yaml_desired = yaml_desired_fn();
+        if !yaml_desired.is_empty() && disk == yaml_desired {
+            wd.record_applied_config_with_prepared(desired_digest.to_string(), yaml_desired);
+        }
+    }
+}
+
 fn read_disk_config_digest(path: &str) -> Option<String> {
     let raw = std::fs::read_to_string(path).ok()?;
     let val = crate::yaml_codec::parse_json_or_yaml(&raw)?;
@@ -954,10 +987,39 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
     } else {
         None
     };
+    let is_yaml_cfg = crate::store::is_yaml_store_path(Path::new(&core_config_path));
+    let cold_yaml_calibration = if need_disk_digest && disk_digest.is_some() && is_yaml_cfg {
+        let cold = core
+            .watchdog
+            .lock()
+            .await
+            .last_applied_desired_digest
+            .is_empty();
+        if cold {
+            let store_guard = core.state.data.read().await;
+            Some(compute_yaml_desired_digest_with_wan6(
+                &store_guard,
+                wan6_available,
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let config_drift = if reload_in_progress {
         false
     } else {
         let mut wd = core.watchdog.lock().await;
+        if let Some(yaml_desired) = cold_yaml_calibration {
+            calibrate_cold_yaml_watchdog_if_needed(
+                &mut wd,
+                is_yaml_cfg,
+                &desired_digest,
+                disk_digest.as_deref(),
+                || yaml_desired,
+            );
+        }
         detect_config_drift(
             &mut wd,
             core_alive,
@@ -3092,6 +3154,27 @@ default dev pppoe-wan scope link
             "raw-1",
             "core-ir-1",
             Some(&disk_digest),
+        ));
+
+        // Cold daemon restart while core already runs on unified tachyon.yaml must calibrate without false drift
+        let store_data = crate::store::RouterStoreData::factory_defaults();
+        let desired_json = compute_desired_digest_with_wan6(&store_data, false);
+        let desired_yaml = compute_yaml_desired_digest_with_wan6(&store_data, false);
+        let mut cold_yaml_wd = WatchdogState::default();
+        calibrate_cold_yaml_watchdog_if_needed(
+            &mut cold_yaml_wd,
+            true,
+            &desired_json,
+            Some(&desired_yaml),
+            || desired_yaml.clone(),
+        );
+        assert!(!detect_config_drift(
+            &mut cold_yaml_wd,
+            true,
+            true,
+            &desired_json,
+            "core-canonical-digest",
+            Some(&desired_yaml),
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
