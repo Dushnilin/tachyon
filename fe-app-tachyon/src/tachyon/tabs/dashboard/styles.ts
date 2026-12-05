@@ -1238,15 +1238,15 @@ body.dark-theme .tachyon_proto-popover__desc {
 }
 
 .tachyon_dashboard-page__outbound-grid__item__latency--green {
-    color: var(--success-color-medium, green);
+    color: var(--success, #30d158);
 }
 
 .tachyon_dashboard-page__outbound-grid__item__latency--yellow {
-    color: var(--warn-color-medium, orange);
+    color: var(--warn, #ff9f0a);
 }
 
 .tachyon_dashboard-page__outbound-grid__item__latency--red {
-    color: var(--error-color-medium, red);
+    color: var(--danger, #ff453a);
 }
 
 .tachyon_dashboard-page__outbound-grid__item__latency--clickable {
@@ -1667,11 +1667,11 @@ body.dark-theme .tachyon_proto-popover__desc {
     border: 1px solid transparent !important;
     border-radius: 6px !important;
     background: transparent !important;
-    color: var(--text-color-medium, inherit) !important;
+    color: var(--text2, inherit) !important;
     font-size: 12px !important;
     font-weight: 600 !important;
     cursor: pointer;
-    opacity: 0.82;
+    opacity: 1;
     line-height: 1 !important;
     box-shadow: none !important;
     white-space: nowrap !important;
@@ -1740,7 +1740,7 @@ body.dark-theme .tachyon_proto-popover__desc {
     font-size: 11.5px;
     font-weight: 600;
     letter-spacing: 0.01em;
-    color: var(--text-color-medium, #94a3b8);
+    color: var(--text2, #94a3b8);
     background: var(--background-color-high, rgba(15, 23, 42, 0.35));
     white-space: nowrap;
 }
@@ -2867,9 +2867,9 @@ body.dark-theme .tachyon_proto-popover__desc {
 }
 
 .tachyon-stat-pill--idle {
-    background: var(--warn-soft);
-    color: var(--warn);
-    border: 1px solid var(--warn-border);
+    background: var(--hover);
+    color: var(--text2);
+    border: 1px solid var(--border);
 }
 
 .tachyon-port-pill--online {

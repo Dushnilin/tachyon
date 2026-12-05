@@ -112,7 +112,7 @@ export const styles = `
     font-size: 10px;
     font-weight: 500;
     letter-spacing: 0.05em;
-    color: var(--text3);
+    color: var(--text2);
 }
 
 .tachyon_diagnostic-sys-grid {
@@ -881,7 +881,7 @@ export const styles = `
 .tachyon_diagnostic-page__left-bar__subtitle {
     font-family: var(--mono);
     font-size: 10.5px;
-    color: var(--text3);
+    color: var(--text2);
     line-height: 1.25;
 }
 
@@ -1046,7 +1046,7 @@ export const styles = `
     font-size: 9.5px;
     font-weight: 600;
     letter-spacing: 0.04em;
-    color: var(--text3);
+    color: var(--text2);
     white-space: nowrap;
 }
 
@@ -1137,7 +1137,7 @@ export const styles = `
     font-size: 9.5px;
     font-weight: 600;
     letter-spacing: 0.04em;
-    color: var(--text3);
+    color: var(--text2);
 }
 
 .tachyon_diagnostic-page__right-bar__wiki > .tachyon-partial-button,
@@ -1478,7 +1478,7 @@ export const styles = `
 
 .tachyon_diagnostic_alert--skipped {
     border-color: var(--border);
-    opacity: 0.72;
+    opacity: 0.86;
 }
 
 /* GPUI-Kit Diagnostics Modal */
