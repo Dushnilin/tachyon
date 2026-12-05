@@ -39,6 +39,8 @@ export function getComponentCardTitle(
       return 'Tachyon';
     case 'tachyon-core':
       return 'Tachyon Core';
+    case 'warp-scanner':
+      return 'WARP Scanner';
     default:
       return String(component);
   }
@@ -53,6 +55,10 @@ export function getComponentCurrentVersion(
       return sys.tachyon_version;
     case 'tachyon-core':
       return sys.tachyon_core_version;
+    case 'warp-scanner':
+      return sys.warp_scanner_installed === 1 && sys.warp_scanner_version
+        ? sys.warp_scanner_version
+        : sys.warp_scanner_version || 'not installed';
     default:
       return undefined;
   }
@@ -80,6 +86,8 @@ export function getComponentInstallKey(
       return 'tachyonInstall';
     case 'tachyon-core':
       return 'tachyonCoreInstall';
+    case 'warp-scanner':
+      return 'warpScannerInstall';
     default:
       return 'tachyonInstall';
   }
@@ -169,4 +177,5 @@ export function getInstalledUpdateActions({
 export const COMPONENT_REPO_URLS: Record<Tachyon.ComponentName, string> = {
   tachyon: 'https://github.com/Dushnilin/tachyon',
   'tachyon-core': 'https://github.com/Dushnilin/tachyon-core',
+  'warp-scanner': 'https://github.com/vernette/warpscout',
 };

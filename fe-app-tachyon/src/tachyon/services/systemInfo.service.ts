@@ -16,6 +16,8 @@ const UNKNOWN_SYSTEM_INFO: StoreType['diagnosticsSystemInfo'] = {
   tachyon_core_tailscale: 1,
   tachyon_core_cert_pin: 1,
   tachyon_core_repo_url: '',
+  warp_scanner_installed: 0,
+  warp_scanner_version: '',
   server_inbounds_enabled_count: -1,
   openwrt_version: _('unknown'),
   device_model: _('unknown'),

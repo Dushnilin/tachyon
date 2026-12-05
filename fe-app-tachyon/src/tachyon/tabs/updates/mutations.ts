@@ -33,6 +33,20 @@ export function computeSystemInfoMutation(
     nextSystemInfo.tachyon_core_cert_pin = 1;
   }
 
+  if (result.component === 'warp-scanner') {
+    if (result.action === 'remove') {
+      nextSystemInfo.warp_scanner_installed = 0;
+      nextSystemInfo.warp_scanner_version = 'not installed';
+    } else if (
+      result.action === 'install' ||
+      result.action === 'reinstall' ||
+      result.action === 'install_version'
+    ) {
+      nextSystemInfo.warp_scanner_installed = 1;
+      nextSystemInfo.warp_scanner_version = version;
+    }
+  }
+
   return {
     nextSystemInfo,
   };

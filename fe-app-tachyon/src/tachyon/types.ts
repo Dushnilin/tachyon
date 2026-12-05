@@ -1179,6 +1179,8 @@ export namespace Tachyon {
     tachyon_core_tailscale: 0 | 1;
     tachyon_core_cert_pin?: 0 | 1;
     tachyon_core_repo_url?: string;
+    warp_scanner_installed?: 0 | 1;
+    warp_scanner_version?: string;
     active_engine?: string;
     fptn_supported?: 0 | 1;
     fptn_mode?: 'native' | 'component';
@@ -1325,7 +1327,7 @@ export namespace Tachyon {
     };
   }
 
-  export type ComponentName = 'tachyon' | 'tachyon-core';
+  export type ComponentName = 'tachyon' | 'tachyon-core' | 'warp-scanner';
 
   export type ComponentAction =
     | 'check_update'
