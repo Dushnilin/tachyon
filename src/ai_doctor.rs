@@ -1033,6 +1033,54 @@ async fn run_gemini_loop(
 }
 
 /// Public AI Doctor v4 entry point used by `/api/diagnostics/ai-doctor`.
+struct AiDoctorTelemetrySnapshot {
+    core_running: bool,
+    core_pid: Option<u32>,
+    core_rss_bytes: u64,
+    core_pressure_level: String,
+    core_fd_open: u64,
+    core_fd_limit: u64,
+    wan_healthy: bool,
+    wan_probe_ms: u64,
+    dns_healthy: bool,
+    dns_probe_ms: u64,
+    fakeip_v4_used: u64,
+    fakeip_v4_cap: u64,
+    fakeip_evictions: u64,
+    udp_nat_active: u64,
+    udp_nat_evictions: u64,
+    config_drift: bool,
+    outbound_health: Vec<crate::store::OutboundHealthEntry>,
+    recent_flight_failures: usize,
+    anomalies_count: usize,
+}
+
+impl AiDoctorTelemetrySnapshot {
+    fn from_live(live: &crate::store::LiveTelemetry) -> Self {
+        Self {
+            core_running: live.core_running,
+            core_pid: live.core_pid,
+            core_rss_bytes: live.core_rss_bytes,
+            core_pressure_level: live.core_pressure_level.clone(),
+            core_fd_open: live.core_fd_open,
+            core_fd_limit: live.core_fd_limit,
+            wan_healthy: live.wan_healthy,
+            wan_probe_ms: live.wan_probe_ms,
+            dns_healthy: live.dns_healthy,
+            dns_probe_ms: live.dns_probe_ms,
+            fakeip_v4_used: live.fakeip_v4_used,
+            fakeip_v4_cap: live.fakeip_v4_cap,
+            fakeip_evictions: live.fakeip_evictions,
+            udp_nat_active: live.udp_nat_active,
+            udp_nat_evictions: live.udp_nat_evictions,
+            config_drift: live.config_drift,
+            outbound_health: live.outbound_health.clone(),
+            recent_flight_failures: live.recent_flight_failures,
+            anomalies_count: live.anomalies_count,
+        }
+    }
+}
+
 pub async fn run_ai_doctor_v4(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -1053,7 +1101,10 @@ pub async fn run_ai_doctor_v4_with_endpoint(
         let d = state.data.read().await;
         resolve_provider_target(&d, endpoint_override)
     };
-    let live = Box::new(state.live.read().await.clone());
+    let live = {
+        let live = state.live.read().await;
+        AiDoctorTelemetrySnapshot::from_live(&live)
+    };
     let sys = sys_info::collect_host_info();
     let query_str = user_query
         .map(str::trim)
@@ -1315,6 +1366,59 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn ai_doctor_telemetry_snapshot_preserves_report_fields() {
+        let mut live = crate::store::LiveTelemetry {
+            core_running: true,
+            core_pid: Some(4321),
+            core_rss_bytes: 12_345,
+            core_pressure_level: "elevated".to_string(),
+            core_fd_open: 12,
+            core_fd_limit: 1024,
+            wan_healthy: true,
+            wan_probe_ms: 25,
+            dns_healthy: false,
+            dns_probe_ms: 50,
+            fakeip_v4_used: 10,
+            fakeip_v4_cap: 100,
+            fakeip_evictions: 2,
+            udp_nat_active: 4,
+            udp_nat_evictions: 1,
+            config_drift: true,
+            recent_flight_failures: 3,
+            anomalies_count: 5,
+            ..Default::default()
+        };
+        live.outbound_health
+            .push(crate::store::OutboundHealthEntry {
+                tag: "proxy-a".to_string(),
+                ..Default::default()
+            });
+        live.throughput_history.push((1, 2, 3));
+
+        let snapshot = AiDoctorTelemetrySnapshot::from_live(&live);
+        assert!(snapshot.core_running);
+        assert_eq!(snapshot.core_pid, Some(4321));
+        assert_eq!(snapshot.core_rss_bytes, 12_345);
+        assert_eq!(snapshot.core_pressure_level, "elevated");
+        assert_eq!(snapshot.core_fd_open, 12);
+        assert_eq!(snapshot.core_fd_limit, 1024);
+        assert!(snapshot.wan_healthy);
+        assert_eq!(snapshot.wan_probe_ms, 25);
+        assert!(!snapshot.dns_healthy);
+        assert_eq!(snapshot.dns_probe_ms, 50);
+        assert_eq!(snapshot.fakeip_v4_used, 10);
+        assert_eq!(snapshot.fakeip_v4_cap, 100);
+        assert_eq!(snapshot.fakeip_evictions, 2);
+        assert_eq!(snapshot.udp_nat_active, 4);
+        assert_eq!(snapshot.udp_nat_evictions, 1);
+        assert!(snapshot.config_drift);
+        assert_eq!(snapshot.outbound_health.len(), 1);
+        assert_eq!(snapshot.outbound_health[0].tag, "proxy-a");
+        assert_eq!(snapshot.recent_flight_failures, 3);
+        assert_eq!(snapshot.anomalies_count, 5);
+    }
 
     #[test]
     fn test_backend_enforces_risk_tier_over_llm_claim() {
