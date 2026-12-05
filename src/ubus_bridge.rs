@@ -18498,39 +18498,78 @@ async fn probe_udp_dns_rtt_ms(target: &str, domain: &str) -> Result<f64, String>
     Ok((t0.elapsed().as_secs_f64() * 1000.0).max(0.5))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LeakCheckSettingsSnapshot {
+    fakeip_inet4_range: String,
+    fakeip_enabled: bool,
+    lang: String,
+    dns_type: String,
+    dns_server: String,
+}
+
+impl LeakCheckSettingsSnapshot {
+    fn from_store(store: &crate::store::RouterStoreData) -> Self {
+        let settings = &store.settings;
+        Self {
+            fakeip_inet4_range: settings.fakeip_inet4_range.clone(),
+            fakeip_enabled: settings.fakeip_enabled,
+            lang: settings.lang.clone(),
+            dns_type: settings.dns_type.clone(),
+            dns_server: settings
+                .dns_servers
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "1.1.1.1".to_string()),
+        }
+    }
+}
+
+fn first_dns_address(dns_probe: &Value) -> String {
+    dns_probe
+        .get("addresses")
+        .and_then(Value::as_array)
+        .and_then(|addresses| addresses.first())
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finalize_ubus_leak_check_payload(
     base_report: Value,
-    d: &crate::store::RouterStoreData,
+    settings: &LeakCheckSettingsSnapshot,
     wan_ip: &str,
     exit_ip: &str,
     exit_country: &str,
     exit_org: &str,
-    dns_srv: &str,
     resolved_first: &str,
     core_running: bool,
 ) -> Value {
+    let mut out = match base_report {
+        Value::Object(object) => object,
+        _ => Map::new(),
+    };
     let ip_leaked = !wan_ip.is_empty() && !exit_ip.is_empty() && wan_ip == exit_ip;
-    let dns_reachable = base_report
+    let dns_reachable = out
         .get("dns_listener_reachable")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let fakeip_v4 = if d.settings.fakeip_inet4_range.trim().is_empty() {
+    let fakeip_v4 = if settings.fakeip_inet4_range.trim().is_empty() {
         "198.18.0.0/15"
     } else {
-        d.settings.fakeip_inet4_range.trim()
+        settings.fakeip_inet4_range.trim()
     };
-    let ipv6_leaked = base_report
+    let ipv6_leaked = out
         .get("ipv6_leaked")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let dns_leaked = !dns_reachable
-        || (d.settings.fakeip_enabled
+        || (settings.fakeip_enabled
             && !resolved_first.is_empty()
             && !resolved_first.starts_with("198.18.")
             && !resolved_first.starts_with("198.19."));
 
-    let en = d.settings.lang.trim().eq_ignore_ascii_case("en");
+    let en = settings.lang.trim().eq_ignore_ascii_case("en");
     let mut warnings = Vec::new();
     if !core_running {
         warnings.push(if en {
@@ -18566,7 +18605,6 @@ fn finalize_ubus_leak_check_payload(
     } else {
         "safe"
     };
-    let mut out = base_report.as_object().cloned().unwrap_or_default();
     out.insert(
         "ip_leak".to_string(),
         json!({
@@ -18603,12 +18641,12 @@ fn finalize_ubus_leak_check_payload(
         "dns_leak".to_string(),
         json!({
             "leaked": dns_leaked,
-            "fakeip_working": d.settings.fakeip_enabled && dns_reachable,
-            "fakeip_enabled": d.settings.fakeip_enabled,
+            "fakeip_working": settings.fakeip_enabled && dns_reachable,
+            "fakeip_enabled": settings.fakeip_enabled,
             "fakeip_subnet": fakeip_v4,
             "resolved_ip": resolved_first,
             "dns_through_tunnel": dns_reachable && core_running,
-            "dns_servers": [{ "ip": dns_srv, "type": d.settings.dns_type }],
+            "dns_servers": [{ "ip": settings.dns_server.as_str(), "type": settings.dns_type.as_str() }],
             "router_dns_servers": [{ "ip": "127.0.0.42#53", "organization": "Tachyon Core DNS" }],
             "details": [out.get("verdict").and_then(Value::as_str).unwrap_or("")]
         }),
@@ -18626,29 +18664,36 @@ fn finalize_ubus_leak_check_payload(
 
 async fn run_full_ubus_leak_check(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
     let base_report = diagnostics::run_leak_check(state, Some(core)).await;
-    let d = state.data.read().await.clone();
-    let live = state.live.read().await.clone();
 
     let (_lan_ip, wan_ip) = tokio::task::spawn_blocking(sys_info::detect_router_ips)
         .await
         .unwrap_or_default();
     let dns_probe = diagnostics::run_dns_check_with_engine(core, "www.youtube.com").await;
+    let proxies_val = core.clash_request("GET", "/proxies", None).await.ok();
+    let proxies_map = proxies_val
+        .as_ref()
+        .and_then(|value| value.get("proxies"))
+        .and_then(Value::as_object);
 
-    let mut exit_tag = resolve_clash_group_for_target(&d, None, "Main");
-    if let Ok(proxies_val) = core.clash_request("GET", "/proxies", None).await
-        && let Some(proxies_map) = proxies_val.get("proxies").and_then(Value::as_object)
-    {
-        exit_tag = resolve_clash_group_for_target(&d, Some(proxies_map), "Main");
-        if let Some(now_node) = proxies_map
+    let (mut exit_tag, settings) = {
+        let store = state.data.read().await;
+        let exit_tag = resolve_clash_group_for_target(&store, proxies_map, "Main");
+        let settings = LeakCheckSettingsSnapshot::from_store(&store);
+        (exit_tag, settings)
+    };
+    let core_running = { state.live.read().await.core_running };
+
+    if let Some(map) = proxies_map
+        && let Some(now_node) = map
             .get(&exit_tag)
-            .and_then(|v| v.get("now"))
+            .and_then(|value| value.get("now"))
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            exit_tag = now_node.to_string();
-        }
+            .filter(|value| !value.is_empty())
+    {
+        exit_tag = now_node.to_string();
     }
-    let exit_info = if live.core_running && !exit_tag.is_empty() {
+
+    let exit_info = if core_running && !exit_tag.is_empty() {
         core.probe_node_exit_ip(&exit_tag).await
     } else {
         json!({ "ok": false })
@@ -18670,34 +18715,17 @@ async fn run_full_ubus_leak_check(state: &Arc<AppState>, core: &Arc<CoreManager>
         .and_then(Value::as_str)
         .unwrap_or(exit_tag.as_str())
         .to_string();
-
-    let resolved_ips = dns_probe
-        .get("addresses")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let resolved_first = resolved_ips
-        .first()
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let dns_srv = d
-        .settings
-        .dns_servers
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "1.1.1.1".to_string());
+    let resolved_first = first_dns_address(&dns_probe);
 
     finalize_ubus_leak_check_payload(
         base_report,
-        &d,
+        &settings,
         &wan_ip,
         &exit_ip,
         &exit_country,
         &exit_org,
-        &dns_srv,
         &resolved_first,
-        live.core_running,
+        core_running,
     )
 }
 
@@ -19222,6 +19250,73 @@ mod tests {
     }
 
     #[test]
+    fn leak_check_settings_snapshot_copies_only_finalizer_inputs() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.settings.fakeip_inet4_range = "203.0.113.0/24".to_string();
+        store.settings.fakeip_enabled = false;
+        store.settings.lang = "en".to_string();
+        store.settings.dns_type = "tls".to_string();
+        store.settings.dns_servers = vec!["9.9.9.9".to_string(), "1.1.1.1".to_string()];
+
+        let snapshot = LeakCheckSettingsSnapshot::from_store(&store);
+        assert_eq!(snapshot.fakeip_inet4_range, "203.0.113.0/24");
+        assert!(!snapshot.fakeip_enabled);
+        assert_eq!(snapshot.lang, "en");
+        assert_eq!(snapshot.dns_type, "tls");
+        assert_eq!(snapshot.dns_server, "9.9.9.9");
+    }
+
+    #[test]
+    fn first_dns_address_reads_only_the_first_string() {
+        assert_eq!(
+            first_dns_address(&json!({"addresses": ["198.18.0.1", "1.1.1.1"]})),
+            "198.18.0.1"
+        );
+        assert_eq!(first_dns_address(&json!({"addresses": []})), "");
+        assert_eq!(first_dns_address(&json!({"addresses": [7, "1.1.1.1"]})), "");
+        assert_eq!(first_dns_address(&json!({})), "");
+    }
+
+    #[test]
+    fn leak_check_main_route_resolver_preserves_store_leaf_fallback() {
+        let store = crate::store::RouterStoreData {
+            sections: vec![RoutingSection {
+                id: "Main".to_string(),
+                outbound_source_refs: vec!["links".to_string()],
+                ..Default::default()
+            }],
+            outbound_sources: vec![OutboundSource {
+                id: "links".to_string(),
+                enabled: true,
+                source_type: "proxy_links".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-1111-4111-8111-111111111111@198.51.100.1:443#Fallback%20Node"
+                        .to_string(),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let proxies = json!({
+            "Fallback Node": { "type": "VLESS" }
+        });
+
+        assert_eq!(
+            resolve_clash_group_for_target(&store, proxies.as_object(), "Main"),
+            "Fallback Node"
+        );
+    }
+
+    #[test]
+    fn leak_check_settings_snapshot_uses_default_dns_server_when_missing() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.settings.dns_servers.clear();
+
+        let snapshot = LeakCheckSettingsSnapshot::from_store(&store);
+        assert_eq!(snapshot.dns_server, "1.1.1.1");
+    }
+
+    #[test]
     fn ubus_leak_check_payload_places_ipv6_in_top_level_and_nested_ipv6_leak() {
         let mut store = crate::store::RouterStoreData::default();
         store.settings.ipv6_leak_guard = true;
@@ -19240,19 +19335,27 @@ mod tests {
             "direct_ipv6": "2001:4860::1",
             "ipv6_leaked": ipv6_leak["ipv6_leaked"],
             "ipv6_leak": ipv6_leak,
+            "base_marker": { "preserved": true },
         });
+        store.settings.dns_servers = vec!["1.1.1.1".to_string()];
+        let settings = LeakCheckSettingsSnapshot::from_store(&store);
         let payload = finalize_ubus_leak_check_payload(
             base_report,
-            &store,
+            &settings,
             "203.0.113.2",
             "198.51.100.9",
             "DE",
             "Node",
-            "1.1.1.1",
             "198.18.0.25",
             true,
         );
         assert_eq!(payload["direct_ipv6"], "2001:4860::1");
+        assert_eq!(payload["base_marker"]["preserved"], true);
+        assert_eq!(payload["dns_leak"]["dns_servers"][0]["ip"], "1.1.1.1");
+        assert_eq!(
+            payload["dns_leak"]["dns_servers"][0]["type"].as_str(),
+            Some(store.settings.dns_type.as_str())
+        );
         assert_eq!(payload["ipv6_leaked"], true);
         assert_eq!(payload["ipv6_leak"]["direct_ipv6"], "2001:4860::1");
         assert_eq!(payload["ipv6_leak"]["ipv6_leaked"], true);
