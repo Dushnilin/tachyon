@@ -12184,11 +12184,17 @@ fn save_rejected_store_backup(path: &Path, corrupt_bytes: &[u8]) -> Option<PathB
     if corrupt_bytes.is_empty() {
         return None;
     }
-    let corrupt_backup = path.with_file_name("tachyon.json.corrupt");
+    let base_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("tachyon.json");
+    let corrupt_name = format!("{base_name}.corrupt");
+    let corrupt_backup = path.with_file_name(&corrupt_name);
     let _ = crate::crypto_gen::write_file_if_changed(&corrupt_backup, corrupt_bytes);
 
     let ts = unix_now_u64();
-    let rejected_name = format!("tachyon.json.rejected.{ts}");
+    let rejected_prefix = format!("{base_name}.rejected.");
+    let rejected_name = format!("{rejected_prefix}{ts}");
     let rejected_path = path.with_file_name(&rejected_name);
     let _ = crate::crypto_gen::write_file_if_changed(&rejected_path, corrupt_bytes);
 
@@ -12200,7 +12206,7 @@ fn save_rejected_store_backup(path: &Path, corrupt_bytes: &[u8]) -> Option<PathB
             .filter_map(|e| {
                 let fname = e.file_name().to_string_lossy().to_string();
                 fname
-                    .starts_with("tachyon.json.rejected.")
+                    .starts_with(&rejected_prefix)
                     .then(|| (fname, e.path()))
             })
             .collect();
@@ -12622,22 +12628,51 @@ impl AppState {
         }
         let yaml_mode = is_yaml_store_path(&path);
         let lkg_path = if yaml_mode {
-            let yaml_lkg = path.with_file_name("tachyon.known_good.yaml");
-            let legacy_lkg = path.with_file_name("tachyon.known_good.json");
-            if yaml_lkg.exists() || !legacy_lkg.exists() {
-                yaml_lkg
-            } else {
-                legacy_lkg
-            }
+            path.with_file_name("tachyon.known_good.yaml")
         } else {
             path.with_file_name("tachyon.known_good.json")
         };
+        let legacy_lkg_path = path.with_file_name("tachyon.known_good.json");
 
         let mut recovery_warning: Option<String> = None;
         let legacy_json_path = path.with_file_name("tachyon.json");
 
-        // Bootstrap defaults only on a fresh installation, where neither store exists.
-        let mut data = if path.try_exists()? || lkg_path.try_exists()? {
+        // Live legacy `tachyon.json` always takes precedence over stale `tachyon.known_good.json`
+        // when auto-migrating to unified `tachyon.yaml`.
+        let mut data = if yaml_mode && !path.try_exists()? && legacy_json_path.try_exists()? {
+            let legacy_raw = std::fs::read_to_string(&legacy_json_path)?;
+            if let Some(parent) = path.parent() {
+                let backup_dir = parent.join("backup-pre-yaml");
+                let backup_path = backup_dir.join("tachyon.json");
+                let _ = crypto_gen::write_file_if_changed(&backup_path, legacy_raw.as_bytes());
+                if legacy_lkg_path.is_file()
+                    && let Ok(lkg_raw) = std::fs::read(&legacy_lkg_path)
+                {
+                    let _ = crypto_gen::write_file_if_changed(
+                        backup_dir.join("tachyon.known_good.json"),
+                        &lkg_raw,
+                    );
+                }
+            }
+            let (mut parsed, _) = parse_store_from_str_tolerant(&legacy_raw)?;
+            let _ = normalize_loaded_store_data(&mut parsed, &legacy_raw, &path);
+            let written_yaml = write_store_json_if_changed(&path, &parsed).unwrap_or(false);
+            let _ = write_store_json_if_changed(&lkg_path, &parsed);
+            if path.is_file()
+                && (written_yaml || std::fs::metadata(&path).is_ok_and(|m| m.len() > 0))
+            {
+                let _ = std::fs::remove_file(&legacy_json_path);
+                if legacy_lkg_path.is_file() {
+                    let _ = std::fs::remove_file(&legacy_lkg_path);
+                }
+            }
+            recovery_warning = Some(format!(
+                "Автомиграция {} -> {} (резервная копия сохранена в backup-pre-yaml/tachyon.json)",
+                legacy_json_path.display(),
+                path.display()
+            ));
+            parsed
+        } else if path.try_exists()? || lkg_path.try_exists()? {
             let (raw, mut parsed, needs_rewrite, warn_opt) =
                 recover_or_load_existing_store(&path, &lkg_path)?;
             recovery_warning = warn_opt;
@@ -12649,21 +12684,14 @@ impl AppState {
                 let _ = write_store_json_if_changed(&path, &parsed);
             }
             parsed
-        } else if yaml_mode && legacy_json_path.try_exists()? {
-            // Automatic one-shot migration from legacy `tachyon.json` -> `tachyon.yaml`
-            let legacy_raw = std::fs::read_to_string(&legacy_json_path)?;
-            if let Some(parent) = path.parent() {
-                let backup_path = parent.join("backup-pre-yaml").join("tachyon.json");
-                let _ = crypto_gen::write_file_if_changed(&backup_path, legacy_raw.as_bytes());
-            }
-            let (mut parsed, _) = parse_store_from_str_tolerant(&legacy_raw)?;
-            let _ = normalize_loaded_store_data(&mut parsed, &legacy_raw, &path);
+        } else if yaml_mode && legacy_lkg_path.try_exists()? {
+            let (raw, mut parsed, _, warn_opt) =
+                recover_or_load_existing_store(&path, &legacy_lkg_path)?;
+            recovery_warning = warn_opt;
+            hydrate_sub_cache_from_tmpfs(&path, &mut parsed);
+            let _ = normalize_loaded_store_data(&mut parsed, &raw, &path);
             let _ = write_store_json_if_changed(&path, &parsed);
-            recovery_warning = Some(format!(
-                "Автомиграция {} -> {} (резервная копия сохранена в backup-pre-yaml/tachyon.json)",
-                legacy_json_path.display(),
-                path.display()
-            ));
+            let _ = write_store_json_if_changed(&lkg_path, &parsed);
             parsed
         } else {
             let default_data = RouterStoreData::default();
@@ -17467,8 +17495,16 @@ config outbound_source 'warp_wizard'
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        // 1. Seed legacy tachyon.json and verify automatic migration -> tachyon.yaml + backup
+        // 1. Seed legacy tachyon.json + stale tachyon.known_good.json and verify live tachyon.json wins migration -> tachyon.yaml
         let legacy_json_path = dir.join("tachyon.json");
+        let legacy_lkg_path = dir.join("tachyon.known_good.json");
+        let mut stale_lkg = RouterStoreData::factory_defaults();
+        stale_lkg.settings.tun_mtu = 1280;
+        std::fs::write(
+            &legacy_lkg_path,
+            serde_json::to_vec_pretty(&stale_lkg).unwrap(),
+        )
+        .unwrap();
         let mut seed = RouterStoreData::factory_defaults();
         seed.settings.tun_mtu = 1420;
         std::fs::write(&legacy_json_path, serde_json::to_vec_pretty(&seed).unwrap()).unwrap();
@@ -17477,6 +17513,20 @@ config outbound_source 'warp_wizard'
         let state = AppState::load_or_create(&yaml_path).expect("migrate legacy json to yaml");
         assert!(yaml_path.exists());
         assert!(dir.join("backup-pre-yaml").join("tachyon.json").exists());
+        assert!(
+            dir.join("backup-pre-yaml")
+                .join("tachyon.known_good.json")
+                .exists()
+        );
+        assert!(
+            !legacy_json_path.exists(),
+            "legacy tachyon.json must be removed after backup & migration"
+        );
+        assert!(
+            !legacy_lkg_path.exists(),
+            "legacy tachyon.known_good.json must be removed after backup & migration"
+        );
+        assert!(dir.join("tachyon.known_good.yaml").exists());
         assert!(state.lkg_path.ends_with("tachyon.known_good.yaml"));
         assert_eq!(state.data.read().await.settings.tun_mtu, 1420);
 

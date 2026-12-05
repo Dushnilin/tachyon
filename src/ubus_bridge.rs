@@ -2768,11 +2768,11 @@ pub fn cli_help_text() -> &'static str {
         "Service & Engine:\n",
         "  daemon | serve               Start control plane daemon and panel server\n",
         "  start | stop                 Start or stop tachyon-core\n",
-        "  reload | restart             Reload tachyon.json (if edited externally) and apply to core\n",
+        "  reload | restart             Reload tachyon.yaml / tachyon.json and apply to core\n",
         "  engine_status                Show tachyon-core runtime status and digest state\n",
         "  engine_apply | engine_reload Sync store and apply configuration to tachyon-core\n\n",
         "Configuration & Validation:\n",
-        "  config_import [path]         Import & validate tachyon.json (or path) and apply\n",
+        "  config_import [path]         Import & validate YAML/JSON store and apply\n",
         "  config_validate              Validate store plan and compiled core config\n",
         "  config_plan                  Print dry-run execution plan\n",
         "  compile_config               Print compiled tachyon-core JSON config\n",
@@ -3452,11 +3452,7 @@ fn format_mixed_proxy_url_from_inbound(inb: &Value) -> Option<String> {
     if !matches!(ty, "mixed" | "http" | "socks") {
         return None;
     }
-    let port = inb
-        .get("listen_port")
-        .and_then(Value::as_u64)
-        .and_then(|p| u16::try_from(p).ok())
-        .filter(|&p| p > 0)?;
+    let port = crate::yaml_codec::extract_inbound_port(inb)?;
     let scheme = if ty == "socks" { "socks5h" } else { "http" };
     if let Some(user) = inb
         .get("users")
@@ -3484,11 +3480,14 @@ fn resolve_section_mixed_proxy_url_from_raw(
     }
     let expected_tag = format!("mixed-sec-{}", section_id.trim());
     if let Some(raw) = raw_cfg
-        && let Ok(val) = serde_json::from_str::<Value>(raw)
-        && let Some(inbounds) = val.get("inbounds").and_then(Value::as_array)
+        && let Some(val) = crate::yaml_codec::parse_json_or_yaml(raw)
+        && let Some(inbounds) = val
+            .get("inbounds")
+            .or_else(|| val.get("listeners"))
+            .and_then(Value::as_array)
         && let Some(inb) = inbounds
             .iter()
-            .find(|inb| inb.get("tag").and_then(Value::as_str) == Some(expected_tag.as_str()))
+            .find(|inb| crate::yaml_codec::extract_inbound_tag(inb) == expected_tag.as_str())
         && let Some(url) = format_mixed_proxy_url_from_inbound(inb)
     {
         return Some(url);
@@ -3513,16 +3512,11 @@ fn resolve_section_mixed_proxy_url(
     d: &crate::store::RouterStoreData,
     section_id: &str,
 ) -> Option<String> {
-    let cfg_path = if d.settings.core_config_path.trim().is_empty() {
-        crate::platform::paths()
-            .core_config_dir
-            .join("config.json")
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        d.settings.core_config_path.clone()
-    };
-    let raw = std::fs::read_to_string(&cfg_path).ok();
+    let raw = crate::core_mgr::CoreManager::candidate_runtime_core_config_paths(
+        &d.settings.core_config_path,
+    )
+    .into_iter()
+    .find_map(|p| std::fs::read_to_string(p).ok());
     resolve_section_mixed_proxy_url_from_raw(d, raw.as_deref(), section_id)
 }
 
@@ -3602,19 +3596,18 @@ fn resolve_primary_exit_section_id(
 }
 
 fn resolve_local_proxy_url_from_core_config(d: &crate::store::RouterStoreData) -> Option<String> {
-    // 1. Inspect core config JSON for local mixed/http/socks inbounds
-    let cfg_path = if d.settings.core_config_path.trim().is_empty() {
-        crate::platform::paths()
-            .core_config_dir
-            .join("config.json")
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        d.settings.core_config_path.clone()
-    };
-    if let Ok(raw) = std::fs::read_to_string(&cfg_path)
-        && let Ok(val) = serde_json::from_str::<Value>(&raw)
-        && let Some(inbounds) = val.get("inbounds").and_then(Value::as_array)
+    // 1. Inspect core config (YAML or JSON) for local mixed/http/socks inbounds
+    let raw_opt = crate::core_mgr::CoreManager::candidate_runtime_core_config_paths(
+        &d.settings.core_config_path,
+    )
+    .into_iter()
+    .find_map(|p| std::fs::read_to_string(p).ok());
+    if let Some(raw) = raw_opt
+        && let Some(val) = crate::yaml_codec::parse_json_or_yaml(&raw)
+        && let Some(inbounds) = val
+            .get("inbounds")
+            .or_else(|| val.get("listeners"))
+            .and_then(Value::as_array)
     {
         let mut preferred: Option<(&str, u16)> = None;
         let mut fallback: Option<(&str, u16)> = None;
@@ -3623,15 +3616,10 @@ fn resolve_local_proxy_url_from_core_config(d: &crate::store::RouterStoreData) -
             if !matches!(ty, "mixed" | "http" | "socks") {
                 continue;
             }
-            let Some(port) = inb
-                .get("listen_port")
-                .and_then(Value::as_u64)
-                .and_then(|p| u16::try_from(p).ok())
-                .filter(|&p| p > 0)
-            else {
+            let Some(port) = crate::yaml_codec::extract_inbound_port(inb) else {
                 continue;
             };
-            let tag = inb.get("tag").and_then(Value::as_str).unwrap_or("");
+            let tag = crate::yaml_codec::extract_inbound_tag(inb);
             if matches!(tag, "service-mixed-in" | "client-mixed-in" | "mixed-in") {
                 preferred = Some((ty, port));
                 break;
@@ -4326,22 +4314,28 @@ async fn try_fast_core_and_crypto(
         }
         "show_sing_box_config" | "show_tachyon_core_config" => {
             let want_raw = rest.iter().any(|a| a == "raw" || a == "--raw");
-            let cfg_path = {
+            let (cfg_path, yaml_store) = {
                 let d = state.data.read().await;
-                if d.settings.core_config_path.trim().is_empty() {
-                    crate::platform::paths().core_config_dir.join("config.json")
-                } else {
-                    PathBuf::from(d.settings.core_config_path.trim())
-                }
+                (
+                    crate::core_mgr::CoreManager::effective_core_config_path_for(
+                        state,
+                        &d.settings,
+                    ),
+                    crate::store::is_yaml_store_path(&state.path),
+                )
             };
             let val = if let Ok(raw) = std::fs::read_to_string(&cfg_path)
                 && !raw.trim().is_empty()
-                && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+                && let Some(parsed) = crate::yaml_codec::parse_json_or_yaml(&raw)
             {
                 parsed
             } else {
                 let d = state.data.read().await;
-                config_gen::compile_core_config(&d).unwrap_or_else(|_| json!({}))
+                if yaml_store {
+                    config_gen::compile_core_config_v1_yaml(&d).unwrap_or_else(|_| json!({}))
+                } else {
+                    config_gen::compile_core_config(&d).unwrap_or_else(|_| json!({}))
+                }
             };
             let out_val = if want_raw {
                 val
@@ -4731,32 +4725,31 @@ fn build_core_health_check_payload(
     let service_exist = Path::new(&core_init_path).exists() || plat.init_script.exists();
     let mut missing_ports: Vec<String> = Vec::new();
     let mut active_ports: Vec<String> = Vec::new();
-    let cfg_path = std::env::var("TACHYON_CORE_CONFIG_PATH")
+    let cfg_raw = std::env::var("TACHYON_CORE_CONFIG_PATH")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            if d.settings.core_config_path.trim().is_empty() {
-                plat.core_config_dir
-                    .join("config.json")
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                d.settings.core_config_path.clone()
-            }
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(
+            crate::core_mgr::CoreManager::candidate_runtime_core_config_paths(
+                &d.settings.core_config_path,
+            ),
+        )
+        .find_map(|p| {
+            std::fs::read_to_string(p)
+                .ok()
+                .and_then(|s| crate::yaml_codec::parse_json_or_yaml(&s))
         });
-    let cfg_raw = std::fs::read_to_string(&cfg_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
     if let Some(inbounds) = cfg_raw
         .as_ref()
-        .and_then(|v| v.get("inbounds"))
+        .and_then(|v| v.get("inbounds").or_else(|| v.get("listeners")))
         .and_then(Value::as_array)
     {
         for ib in inbounds {
             let ib_type = ib.get("type").and_then(Value::as_str).unwrap_or("");
-            let ib_tag = ib.get("tag").and_then(Value::as_str).unwrap_or("");
-            let port = ib.get("listen_port").and_then(Value::as_u64).unwrap_or(0) as u16;
+            let ib_tag = crate::yaml_codec::extract_inbound_tag(ib);
+            let port = crate::yaml_codec::extract_inbound_port(ib).unwrap_or(0);
             if ib_type == "tun" || ib_tag == "tun-in" {
                 let tun_if = ib
                     .get("interface_name")
@@ -10139,18 +10132,23 @@ fn parse_nft_table_summary(text: &str) -> NftTableSummary {
 
 #[cfg(feature = "server-inbounds")]
 fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
-    let config_path = if d.settings.core_config_path.trim().is_empty() {
-        crate::platform::paths()
-            .core_config_dir
-            .join("config.json")
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        d.settings.core_config_path.clone()
-    };
-    let sb_config: Option<Value> = std::fs::read_to_string(&config_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok());
+    let candidates = crate::core_mgr::CoreManager::candidate_runtime_core_config_paths(
+        &d.settings.core_config_path,
+    );
+    let mut config_path = candidates
+        .first()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| d.settings.core_config_path.clone());
+    let mut sb_config: Option<Value> = None;
+    for p in candidates {
+        if let Ok(raw) = std::fs::read_to_string(&p)
+            && let Some(parsed) = crate::yaml_codec::parse_json_or_yaml(&raw)
+        {
+            config_path = p.to_string_lossy().into_owned();
+            sb_config = Some(parsed);
+            break;
+        }
+    }
     let (_lan_ip, wan_ip) = sys_info::detect_router_ips();
     let (_lan_ipv6, wan_ipv6, _) = sys_info::detect_router_ipv6_ips();
     let wan_ipv6_public = i32::from(!wan_ipv6.is_empty() && is_public_routable_ip(&wan_ipv6));
@@ -10238,19 +10236,19 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
             runtime_exists = 1;
             runtime_type = expected_type.clone();
         } else {
-            let section_key = if matches!(srv.protocol.as_str(), "tailscale" | "awg" | "wireguard")
-            {
-                "endpoints"
-            } else {
-                "inbounds"
-            };
+            let (primary_key, alt_key) =
+                if matches!(srv.protocol.as_str(), "tailscale" | "awg" | "wireguard") {
+                    ("endpoints", "upstreams")
+                } else {
+                    ("inbounds", "listeners")
+                };
             if let Some(arr) = sb_config
                 .as_ref()
-                .and_then(|c| c.get(section_key))
+                .and_then(|c| c.get(primary_key).or_else(|| c.get(alt_key)))
                 .and_then(Value::as_array)
                 && let Some(entry) = arr
                     .iter()
-                    .find(|item| item.get("tag").and_then(Value::as_str) == Some(tag.as_str()))
+                    .find(|item| crate::yaml_codec::extract_inbound_tag(item) == tag.as_str())
             {
                 runtime_exists = 1;
                 runtime_type = entry
@@ -10258,15 +10256,21 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                runtime_listen = entry
+                let raw_listen = entry
                     .get("listen")
                     .and_then(Value::as_str)
                     .unwrap_or("")
-                    .to_string();
-                runtime_port = entry
-                    .get("listen_port")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
+                    .trim();
+                runtime_listen = if let Some((h, p)) = raw_listen.rsplit_once(':')
+                    && p.parse::<u16>().is_ok()
+                    && (!h.contains(':') || h.starts_with('['))
+                {
+                    h.trim_start_matches('[').trim_end_matches(']').to_string()
+                } else {
+                    raw_listen.to_string()
+                };
+                runtime_port =
+                    u64::from(crate::yaml_codec::extract_inbound_port(entry).unwrap_or(0));
             }
         }
 
@@ -12225,7 +12229,12 @@ fn load_and_parse_import_store(src_path: &Path, state_path: &Path) -> ImportPars
     let raw = std::fs::read_to_string(src_path)
         .map_err(|e| format!("Не удалось прочитать {}: {e}", src_path.display()))?;
     let (candidate_val, normalized_aliases) = crate::store::parse_store_from_str_tolerant(&raw)
-        .map_err(|e| format!("Невалидный JSON хранилища {}: {e:#}", src_path.display()))?;
+        .map_err(|e| {
+            format!(
+                "Невалидный YAML/JSON конфигурации {}: {e:#}",
+                src_path.display()
+            )
+        })?;
     let mut candidate = Box::new(candidate_val);
     let _ = crate::store::normalize_loaded_store_data(&mut candidate, &raw, state_path);
     let counts = (
@@ -21024,6 +21033,7 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
         ));
         assert!(!is_allowed_bridge_read_path("/etc/shadow"));
         assert!(!is_allowed_bridge_read_path("/etc/tachyon/tachyon.json"));
+        assert!(!is_allowed_bridge_read_path("/etc/tachyon/tachyon.yaml"));
         assert!(!is_allowed_bridge_read_path(
             "/var/run/tachyon/../etc/shadow"
         ));

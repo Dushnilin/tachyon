@@ -9895,11 +9895,14 @@ pub async fn probe_local_fakeip_dns_at(
 
 fn resolve_check_proxy_inbound_url(cfg_path: &str) -> Option<String> {
     let raw = std::fs::read_to_string(cfg_path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
-    let inbounds = val.get("inbounds")?.as_array()?;
+    let val: Value = parse_core_config_doc(&raw)?;
+    let inbounds = val
+        .get("inbounds")
+        .or_else(|| val.get("listeners"))?
+        .as_array()?;
 
     let format_ep = |inb: &Value, default_port: u16| -> Option<String> {
-        let tag = inb.get("tag").and_then(Value::as_str).unwrap_or("");
+        let tag = crate::yaml_codec::extract_inbound_tag(inb);
         if tag == "direct-bypass-in" {
             return None;
         }
@@ -9914,12 +9917,7 @@ fn resolve_check_proxy_inbound_url(cfg_path: &str) -> Option<String> {
         {
             return None;
         }
-        let port = inb
-            .get("listen_port")
-            .and_then(Value::as_u64)
-            .and_then(|p| u16::try_from(p).ok())
-            .filter(|&p| p > 0)
-            .unwrap_or(default_port);
+        let port = crate::yaml_codec::extract_inbound_port(inb).unwrap_or(default_port);
         if port == 0 {
             return None;
         }
@@ -9928,6 +9926,12 @@ fn resolve_check_proxy_inbound_url(cfg_path: &str) -> Option<String> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
+        if let Some((h_part, p_part)) = host.rsplit_once(':')
+            && p_part.parse::<u16>().is_ok()
+            && (!h_part.contains(':') || h_part.starts_with('['))
+        {
+            host = h_part;
+        }
         if host.starts_with('[') && host.ends_with(']') && host.len() >= 2 {
             host = &host[1..host.len() - 1];
         }
@@ -9950,7 +9954,7 @@ fn resolve_check_proxy_inbound_url(cfg_path: &str) -> Option<String> {
     };
 
     for inb in inbounds {
-        let tag = inb.get("tag").and_then(Value::as_str).unwrap_or("");
+        let tag = crate::yaml_codec::extract_inbound_tag(inb);
         if (tag == "service-mixed-in" || tag == "mixed-in")
             && let Some(url) = format_ep(inb, 4534)
         {
@@ -9959,7 +9963,7 @@ fn resolve_check_proxy_inbound_url(cfg_path: &str) -> Option<String> {
     }
     for pass_local in [true, false] {
         for inb in inbounds {
-            let tag = inb.get("tag").and_then(Value::as_str).unwrap_or("");
+            let tag = crate::yaml_codec::extract_inbound_tag(inb);
             let has_auth = inb
                 .get("users")
                 .and_then(Value::as_array)
@@ -9973,8 +9977,15 @@ fn resolve_check_proxy_inbound_url(cfg_path: &str) -> Option<String> {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .trim();
+                let host_only = listen
+                    .rsplit_once(':')
+                    .filter(|(h, p)| {
+                        p.parse::<u16>().is_ok() && (!h.contains(':') || h.starts_with('['))
+                    })
+                    .map(|(h, _)| h)
+                    .unwrap_or(listen);
                 if !matches!(
-                    listen,
+                    host_only,
                     "" | "127.0.0.1" | "::1" | "[::1]" | "0.0.0.0" | "::" | "[::]"
                 ) {
                     continue;
@@ -10030,19 +10041,26 @@ pub(crate) fn is_retryable_proxy_probe_error(raw_output: &str) -> bool {
         || lower.contains("temporarily unavailable")
 }
 
+fn first_existing_runtime_core_config_path(configured: &str) -> String {
+    for cand in crate::core_mgr::CoreManager::candidate_runtime_core_config_paths(configured) {
+        if cand.is_file() {
+            return cand.to_string_lossy().into_owned();
+        }
+    }
+    if configured.trim().is_empty() {
+        "/etc/tachyon-core/config.json".to_string()
+    } else {
+        configured.trim().to_string()
+    }
+}
+
 /// Probe outbound proxy connectivity via `curl` through the active local mixed inbound (`check_proxy`).
 pub async fn run_proxy_check_cli(d: &RouterStoreData, core_running: bool) -> (i32, String) {
     let cfg_path = std::env::var("TACHYON_CORE_CONFIG_PATH")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            if d.settings.core_config_path.trim().is_empty() {
-                "/etc/tachyon-core/config.json".to_string()
-            } else {
-                d.settings.core_config_path.clone()
-            }
-        });
+        .unwrap_or_else(|| first_existing_runtime_core_config_path(&d.settings.core_config_path));
     let mut out_lines = vec![format!("Checking {cfg_path} configuration...")];
     let Some(proxy_url) = resolve_check_proxy_inbound_url(&cfg_path) else {
         out_lines.push("Local mixed proxy inbound not found".to_string());
@@ -10141,17 +10159,20 @@ pub async fn run_proxy_check_cli(d: &RouterStoreData, core_running: bool) -> (i3
 }
 
 fn read_service_mixed_in_port() -> u16 {
-    std::fs::read_to_string("/etc/tachyon-core/config.json")
+    let path = first_existing_runtime_core_config_path("");
+    std::fs::read_to_string(path)
         .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| v.get("inbounds").and_then(Value::as_array).cloned())
+        .and_then(|raw| parse_core_config_doc(&raw))
+        .and_then(|v| {
+            v.get("inbounds")
+                .or_else(|| v.get("listeners"))
+                .and_then(Value::as_array)
+                .cloned()
+        })
         .and_then(|arr| {
             arr.into_iter().find_map(|ib| {
-                if ib.get("tag").and_then(Value::as_str) == Some("service-mixed-in") {
-                    ib.get("listen_port")
-                        .and_then(Value::as_u64)
-                        .and_then(|p| u16::try_from(p).ok())
-                        .filter(|&p| p > 0)
+                if crate::yaml_codec::extract_inbound_tag(&ib) == "service-mixed-in" {
+                    crate::yaml_codec::extract_inbound_port(&ib)
                 } else {
                     None
                 }
@@ -10201,19 +10222,24 @@ fn read_fakeip_probe_proxy_port_from_str(raw: &str) -> u16 {
     if let Some(p) = port_for_tag("tg-bot-in") {
         let tg_routed_to_proxy = v
             .get("route")
+            .or_else(|| v.get("routing"))
             .and_then(|r| r.get("rules"))
             .and_then(Value::as_array)
             .is_some_and(|rules| {
                 rules.iter().any(|rule| {
-                    rule.get("inbound")
+                    let inbound_matches = rule
+                        .get("inbound")
                         .and_then(Value::as_array)
                         .is_some_and(|ibs| ibs.iter().any(|x| x.as_str() == Some("tg-bot-in")))
-                        && rule
-                            .get("outbound")
-                            .and_then(Value::as_str)
-                            .is_some_and(|o| {
-                                o != "direct" && o != "block" && !o.starts_with("desync-")
-                            })
+                        || rule.get("inbound").and_then(Value::as_str) == Some("tg-bot-in");
+                    let target_out = rule
+                        .get("outbound")
+                        .or_else(|| rule.get("to"))
+                        .and_then(Value::as_str);
+                    inbound_matches
+                        && target_out.is_some_and(|o| {
+                            o != "direct" && o != "block" && !o.starts_with("desync-")
+                        })
                 })
             });
         if tg_routed_to_proxy {
@@ -10224,11 +10250,7 @@ fn read_fakeip_probe_proxy_port_from_str(raw: &str) -> u16 {
 }
 
 fn read_fakeip_probe_proxy_port(cfg_path: &str) -> u16 {
-    let path = if cfg_path.trim().is_empty() {
-        "/etc/tachyon-core/config.json"
-    } else {
-        cfg_path.trim()
-    };
+    let path = first_existing_runtime_core_config_path(cfg_path);
     std::fs::read_to_string(path)
         .map(|raw| read_fakeip_probe_proxy_port_from_str(&raw))
         .unwrap_or(4534)

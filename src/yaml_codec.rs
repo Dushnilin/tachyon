@@ -1895,6 +1895,73 @@ pub fn is_control_plane_key(key: &str) -> bool {
     CONTROL_PLANE_TOP_KEYS.contains(&key) || key.starts_with("x-")
 }
 
+/// Parse either JSON or YAML config text into a `serde_json::Value`.
+pub fn parse_json_or_yaml(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim_start_matches('\u{FEFF}').trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        serde_json::from_str::<Value>(trimmed).ok()
+    } else {
+        parse_yaml(raw).ok()
+    }
+}
+
+/// Extract inbound tag from legacy JSON (`tag`) or `tachyon/v1` YAML (`id`).
+pub fn extract_inbound_tag(inb: &Value) -> &str {
+    inb.get("tag")
+        .or_else(|| inb.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+/// Extract inbound listening port from legacy JSON (`listen_port`), v1 (`port`), or `listen` (`"host:port"`).
+pub fn extract_inbound_port(inb: &Value) -> Option<u16> {
+    inb.get("listen_port")
+        .or_else(|| inb.get("port"))
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|&p| p > 0)
+        .or_else(|| {
+            inb.get("listen")
+                .and_then(Value::as_str)
+                .and_then(|s| s.rsplit_once(':'))
+                .and_then(|(_, ps)| ps.trim().parse::<u16>().ok())
+                .filter(|&p| p > 0)
+        })
+}
+
+/// Extract Clash/Controller API `(listen_addr, secret)` from either `tachyon/v1` (`/api`)
+/// or legacy JSON (`/experimental/clash_api`).
+pub fn extract_clash_api(val: &Value) -> Option<(&str, &str)> {
+    if let Some(api_obj) = val.get("api").and_then(Value::as_object) {
+        let listen = api_obj
+            .get("listen")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let secret = api_obj.get("secret").and_then(Value::as_str).unwrap_or("");
+        return Some((listen, secret));
+    }
+    if let Some(clash_obj) = val
+        .pointer("/experimental/clash_api")
+        .and_then(Value::as_object)
+    {
+        let listen = clash_obj
+            .get("external_controller")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let secret = clash_obj
+            .get("secret")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        return Some((listen, secret));
+    }
+    None
+}
+
 pub fn strip_control_plane_sections(root: &Value) -> Value {
     let Some(obj) = root.as_object() else {
         return root.clone();

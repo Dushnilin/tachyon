@@ -390,7 +390,11 @@ pub(crate) struct Groups(HashMap<String, Group>);
 
 impl Groups {
     pub(crate) fn from_config(config: &Value) -> Self {
-        let Some(outbounds) = config.get("outbounds").and_then(Value::as_array) else {
+        let Some(outbounds) = config
+            .get("outbounds")
+            .or_else(|| config.get("upstreams"))
+            .and_then(Value::as_array)
+        else {
             return Self::default();
         };
         let mut tier_members_left = MAX_TIER_MEMBERS;
@@ -398,8 +402,15 @@ impl Groups {
             outbounds
                 .iter()
                 .filter_map(|outbound| {
-                    let tag = outbound.get("tag")?.as_str()?.trim();
-                    if !identifier(tag) || outbound.get("type")?.as_str()? != "urltest" {
+                    let tag = outbound
+                        .get("tag")
+                        .or_else(|| outbound.get("id"))?
+                        .as_str()?
+                        .trim();
+                    let ty = outbound.get("type")?.as_str()?;
+                    if !identifier(tag)
+                        || !matches!(ty, "urltest" | "auto" | "priority" | "balance")
+                    {
                         return None;
                     }
                     let mut levels = HashMap::new();

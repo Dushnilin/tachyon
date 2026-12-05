@@ -629,8 +629,8 @@ pub(crate) fn compute_desired_digest(store: &crate::store::RouterStoreData) -> S
 }
 
 fn read_disk_config_digest(path: &str) -> Option<String> {
-    let raw = std::fs::read(path).ok()?;
-    let val: Value = serde_json::from_slice(&raw).ok()?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let val = crate::yaml_codec::parse_json_or_yaml(&raw)?;
     Some(compute_config_digest(&val))
 }
 
@@ -876,7 +876,9 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
         (
             digest,
             enable,
-            store_guard.settings.core_config_path.clone(),
+            CoreManager::effective_core_config_path_for(&core.state, &store_guard.settings)
+                .to_string_lossy()
+                .into_owned(),
             target,
             store_guard.settings.memory_limit_mb,
             did_recompute,
@@ -3045,5 +3047,44 @@ default dev pppoe-wan scope link
             "core-51",
             Some("tampered-disk"),
         ));
+    }
+
+    #[test]
+    fn test_read_disk_config_digest_supports_yaml_runtime_without_false_drift() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-wd-yaml-digest-{}-{}",
+            std::process::id(),
+            crate::store::unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let runtime_yaml = dir.join("core-runtime.yaml");
+        let ir = serde_json::json!({
+            "log": { "level": "warn" },
+            "outbounds": [{ "type": "direct", "tag": "direct" }],
+            "route": { "final": "direct" }
+        });
+        let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&ir);
+        let yaml_str = crate::yaml_codec::to_yaml_string(&v1);
+        std::fs::write(&runtime_yaml, &yaml_str).unwrap();
+
+        let expected_prepared = compute_config_digest(&v1);
+        let disk_digest = read_disk_config_digest(&runtime_yaml.to_string_lossy())
+            .expect("disk digest must parse YAML");
+        assert_eq!(disk_digest, expected_prepared);
+
+        let mut wd = WatchdogState::default();
+        wd.record_applied_config_with_prepared("raw-1".to_string(), expected_prepared);
+        assert!(!detect_config_drift(
+            &mut wd,
+            true,
+            true,
+            "raw-1",
+            "core-ir-1",
+            Some(&disk_digest),
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

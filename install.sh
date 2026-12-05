@@ -2120,11 +2120,25 @@ _entware_rand_hex() {
 
 entware_ensure_initial_config() {
     _cfg_dir="${ENTWARE_ROOT}/etc/tachyon"
-    _cfg_file="${_cfg_dir}/tachyon.json"
+    _cfg_yaml="${_cfg_dir}/tachyon.yaml"
+    _cfg_json="${_cfg_dir}/tachyon.json"
     mkdir -p "$_cfg_dir" "${ENTWARE_ROOT}/etc/tachyon-core" "${_cfg_dir}/rulesets"
 
-    if [ -s "$_cfg_file" ]; then
-        ok "Existing configuration preserved: ${_cfg_file}"
+    if [ -s "$_cfg_yaml" ]; then
+        ok "Existing YAML configuration preserved: ${_cfg_yaml}"
+        return 0
+    fi
+
+    if [ -s "$_cfg_json" ]; then
+        if [ -x "${ENTWARE_ROOT}/bin/tachyon" ]; then
+            TACHYON_ROOT="$ENTWARE_ROOT" TACHYON_DATA_DIR="$_cfg_dir" "${ENTWARE_ROOT}/bin/tachyon" config_plan >/dev/null 2>&1 || true
+        fi
+        if [ -s "$_cfg_yaml" ]; then
+            chmod 600 "$_cfg_yaml" 2>/dev/null || true
+            ok "Migrated Entware configuration to ${_cfg_yaml} (backup in backup-pre-yaml/tachyon.json)"
+            return 0
+        fi
+        ok "Existing JSON configuration preserved: ${_cfg_json}"
         return 0
     fi
 
@@ -2133,19 +2147,19 @@ entware_ensure_initial_config() {
         _init_proxy_mode="tproxy"
     fi
 
-    # Prefer letting the tachyon binary generate its complete factory-default store first.
+    # Prefer letting the tachyon binary generate its unified factory-default tachyon.yaml first.
     if [ -x "${ENTWARE_ROOT}/bin/tachyon" ]; then
         TACHYON_ROOT="$ENTWARE_ROOT" TACHYON_DATA_DIR="$_cfg_dir" "${ENTWARE_ROOT}/bin/tachyon" config_plan >/dev/null 2>&1 || true
     fi
 
-    if [ -s "$_cfg_file" ]; then
+    if [ -s "$_cfg_yaml" ]; then
         if [ "$_init_proxy_mode" != "tproxy" ]; then
-            sed -i "s/\"proxy_mode\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"proxy_mode\": \"${_init_proxy_mode}\"/" "$_cfg_file" 2>/dev/null || true
+            sed -i "s/^[[:space:]]*proxy_mode:[[:space:]]*.*/    proxy_mode: ${_init_proxy_mode}/" "$_cfg_yaml" 2>/dev/null || true
         fi
-        sed -i 's/"entware_dns_mode"[[:space:]]*:[[:space:]]*"[^"]*"/"entware_dns_mode": "redirect"/' "$_cfg_file" 2>/dev/null || true
-        sed -i 's/"entware_dns_port"[[:space:]]*:[[:space:]]*[0-9][0-9]*/"entware_dns_port": 1053/' "$_cfg_file" 2>/dev/null || true
-        chmod 600 "$_cfg_file" 2>/dev/null || true
-        ok "Initialized ${_cfg_file} (proxy_mode=${_init_proxy_mode}, entware_dns_mode=redirect, entware_dns_port=1053)"
+        sed -i 's/^[[:space:]]*entware_dns_mode:[[:space:]]*.*/    entware_dns_mode: redirect/' "$_cfg_yaml" 2>/dev/null || true
+        sed -i 's/^[[:space:]]*entware_dns_port:[[:space:]]*.*/    entware_dns_port: 1053/' "$_cfg_yaml" 2>/dev/null || true
+        chmod 600 "$_cfg_yaml" 2>/dev/null || true
+        ok "Initialized ${_cfg_yaml} (proxy_mode=${_init_proxy_mode}, entware_dns_mode=redirect, entware_dns_port=1053)"
         return 0
     fi
 
@@ -2156,7 +2170,7 @@ entware_ensure_initial_config() {
     _sec="$(_entware_rand_hex 32)"
     _clash_sec="$(_entware_rand_hex 12)"
 
-    cat >"$_cfg_file" <<EOF
+    cat >"$_cfg_json" <<EOF
 {
   "settings": {
     "config_version": "2.0.0",
@@ -2185,8 +2199,8 @@ entware_ensure_initial_config() {
   }
 }
 EOF
-    chmod 600 "$_cfg_file" 2>/dev/null || true
-    ok "Created initial Entware config: ${_cfg_file} (proxy_mode=${_init_proxy_mode}, entware_dns_mode=redirect, entware_dns_port=1053)"
+    chmod 600 "$_cfg_json" 2>/dev/null || true
+    ok "Created initial Entware config (auto-migrates to tachyon.yaml on first start): ${_cfg_json} (proxy_mode=${_init_proxy_mode}, entware_dns_mode=redirect, entware_dns_port=1053)"
 }
 
 entware_detect_lan_ip() {

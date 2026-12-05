@@ -84,14 +84,30 @@ struct ListenPortSettingsProbe {
 }
 
 fn listen_port_from_store(raw: &str) -> Option<u16> {
-    let probe: ListenPortProbe = serde_json::from_str(raw).ok()?;
-    let port = probe.settings?.listen_port?;
+    let trimmed = raw.trim_start_matches('\u{FEFF}').trim_start();
+    if trimmed.starts_with('{') {
+        let probe: ListenPortProbe = serde_json::from_str(trimmed).ok()?;
+        let port = probe.settings?.listen_port?;
+        return (1..=65535).contains(&port).then_some(port as u16);
+    }
+    let val = yaml_codec::parse_yaml(raw).ok()?;
+    let port = val
+        .pointer("/router/settings/listen_port")
+        .or_else(|| val.pointer("/settings/listen_port"))
+        .and_then(|v| v.as_u64())?;
     (1..=65535).contains(&port).then_some(port as u16)
 }
 
 fn resolve_cli_forward_port() -> u16 {
-    let store_path = resolve_effective_data_dir().join("tachyon.json");
-    std::fs::read_to_string(&store_path)
+    let data_dir = resolve_effective_data_dir();
+    let yaml_path = data_dir.join("tachyon.yaml");
+    if let Ok(raw) = std::fs::read_to_string(&yaml_path)
+        && let Some(port) = listen_port_from_store(&raw)
+    {
+        return port;
+    }
+    let json_path = data_dir.join("tachyon.json");
+    std::fs::read_to_string(&json_path)
         .ok()
         .and_then(|raw| listen_port_from_store(&raw))
         .unwrap_or(1680)
@@ -926,6 +942,18 @@ mod tests {
             None
         );
         assert_eq!(listen_port_from_store("not json"), None);
+        assert_eq!(
+            listen_port_from_store(
+                "schema: tachyon/v1\nrouter:\n  settings:\n    listen_port: 2680\n"
+            ),
+            Some(2680)
+        );
+        assert_eq!(
+            listen_port_from_store(
+                "schema: tachyon/v1\nlisteners:\n  - id: web\n    port: 8443\nrouter:\n  settings:\n    listen_port: 1689\n"
+            ),
+            Some(1689)
+        );
     }
 
     #[test]

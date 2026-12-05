@@ -1374,6 +1374,29 @@ impl CoreManager {
         }
     }
 
+    pub fn candidate_runtime_core_config_paths(configured: &str) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::with_capacity(4);
+        let push_unique = |list: &mut Vec<PathBuf>, p: PathBuf| {
+            if !p.as_os_str().is_empty() && !list.contains(&p) {
+                list.push(p);
+            }
+        };
+        push_unique(
+            &mut out,
+            crate::store::runtime_state_dir().join("core-runtime.yaml"),
+        );
+        let trimmed = configured.trim();
+        if !trimmed.is_empty() {
+            push_unique(&mut out, PathBuf::from(trimmed));
+        }
+        push_unique(
+            &mut out,
+            crate::platform::paths().core_config_dir.join("config.json"),
+        );
+        push_unique(&mut out, PathBuf::from("/etc/tachyon-core/config.json"));
+        out
+    }
+
     pub(crate) fn write_core_runtime_config_if_changed(
         path: &Path,
         ir_cfg: &Value,
@@ -3026,7 +3049,14 @@ impl CoreManager {
         if _quarantined.contains_key("_core_runtime") {
             return;
         }
-        let prepared_digest = crate::watchdog::compute_config_digest(prepared_cfg);
+        let effective_cfg_path =
+            Self::effective_core_config_path_for(&self.state, &store_snapshot.settings);
+        let prepared_digest = if crate::store::is_yaml_store_path(&effective_cfg_path) {
+            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(prepared_cfg);
+            crate::watchdog::compute_config_digest(&v1)
+        } else {
+            crate::watchdog::compute_config_digest(prepared_cfg)
+        };
         let mut raw_desired_digest =
             crate::watchdog::compute_desired_digest_with_wan6(store_snapshot, wan6_available);
         if raw_desired_digest.is_empty() {
@@ -4468,25 +4498,24 @@ impl CoreManager {
             });
         let mut switch_groups = None;
 
-        let (mut addr, mut secret, cfg_path) = {
+        let (mut addr, mut secret, cfg_path, eff_path) = {
             let d = self.state.data.read().await;
             (
                 d.settings.clash_api_addr.clone(),
                 d.settings.clash_api_secret.clone(),
                 d.settings.core_config_path.clone(),
+                Self::effective_core_config_path_for(&self.state, &d.settings),
             )
         };
-        let default_core_cfg = crate::platform::paths()
-            .core_config_dir
-            .join("config.json")
-            .to_string_lossy()
-            .into_owned();
-        for candidate_cfg in [
-            cfg_path.as_str(),
-            default_core_cfg.as_str(),
-            "/etc/tachyon-core/config.json",
-        ] {
-            if let Ok(meta) = std::fs::metadata(candidate_cfg) {
+        let mut candidates = vec![eff_path];
+        for p in Self::candidate_runtime_core_config_paths(&cfg_path) {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+        for candidate_path in &candidates {
+            let candidate_cfg = candidate_path.to_string_lossy();
+            if let Ok(meta) = std::fs::metadata(candidate_path) {
                 let mtime = meta
                     .modified()
                     .ok()
@@ -4496,7 +4525,7 @@ impl CoreManager {
                 if let Ok(guard) = CACHED_CLASH_CRED.lock()
                     && let Some(cached) = guard.as_ref()
                     && cached.epoch == cur_epoch
-                    && cached.path == candidate_cfg
+                    && cached.path == candidate_cfg.as_ref()
                     && cached.mtime == mtime
                     && !cached.addr.is_empty()
                 {
@@ -4507,15 +4536,10 @@ impl CoreManager {
                     }
                     break;
                 }
-                if let Ok(raw_cfg) = std::fs::read_to_string(candidate_cfg)
-                    && let Ok(val) = serde_json::from_str::<Value>(&raw_cfg)
-                    && let Some(clash_obj) = val.pointer("/experimental/clash_api")
+                if let Ok(raw_cfg) = std::fs::read_to_string(candidate_path)
+                    && let Some(val) = crate::yaml_codec::parse_json_or_yaml(&raw_cfg)
+                    && let Some((raw_ext, raw_sec)) = crate::yaml_codec::extract_clash_api(&val)
                 {
-                    let raw_ext = clash_obj
-                        .get("external_controller")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim();
                     let found_addr = if let Some(port) = raw_ext.strip_prefix("0.0.0.0:") {
                         format!("127.0.0.1:{port}")
                     } else if let Some(port) = raw_ext.strip_prefix("[::]:") {
@@ -4527,11 +4551,7 @@ impl CoreManager {
                     } else {
                         addr.clone()
                     };
-                    let found_sec = clash_obj
-                        .get("secret")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
+                    let found_sec = raw_sec.to_string();
                     addr = found_addr.clone();
                     secret = found_sec.clone();
                     if let Ok(mut guard) = CACHED_CLASH_CRED.lock() {
@@ -4544,7 +4564,7 @@ impl CoreManager {
                             switch_groups = Some(Arc::clone(&groups));
                         }
                         *guard = Some(ClashConfig {
-                            path: candidate_cfg.to_owned(),
+                            path: candidate_cfg.into_owned(),
                             mtime,
                             epoch: cur_epoch,
                             addr: found_addr,
@@ -4675,25 +4695,24 @@ impl CoreManager {
             std::sync::Mutex::new(None);
         let cur_epoch = CLASH_CRED_EPOCH.load(Ordering::Acquire);
 
-        let (mut addr, mut secret, cfg_path) = {
+        let (mut addr, mut secret, cfg_path, eff_path) = {
             let d = self.state.data.read().await;
             (
                 d.settings.clash_api_addr.clone(),
                 d.settings.clash_api_secret.clone(),
                 d.settings.core_config_path.clone(),
+                Self::effective_core_config_path_for(&self.state, &d.settings),
             )
         };
-        let default_core_cfg = crate::platform::paths()
-            .core_config_dir
-            .join("config.json")
-            .to_string_lossy()
-            .into_owned();
-        for candidate_cfg in [
-            cfg_path.as_str(),
-            default_core_cfg.as_str(),
-            "/etc/tachyon-core/config.json",
-        ] {
-            if let Ok(meta) = std::fs::metadata(candidate_cfg) {
+        let mut candidates = vec![eff_path];
+        for p in Self::candidate_runtime_core_config_paths(&cfg_path) {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+        for candidate_path in &candidates {
+            let candidate_cfg = candidate_path.to_string_lossy();
+            if let Ok(meta) = std::fs::metadata(candidate_path) {
                 let mtime = meta
                     .modified()
                     .ok()
@@ -4703,7 +4722,7 @@ impl CoreManager {
                 if let Ok(guard) = CACHED_CLASH_CRED.lock()
                     && let Some(cached) = guard.as_ref()
                     && cached.epoch == cur_epoch
-                    && cached.path == candidate_cfg
+                    && cached.path == candidate_cfg.as_ref()
                     && cached.mtime == mtime
                     && !cached.addr.is_empty()
                 {
@@ -4711,15 +4730,10 @@ impl CoreManager {
                     secret = cached.secret.clone();
                     break;
                 }
-                if let Ok(raw_cfg) = std::fs::read_to_string(candidate_cfg)
-                    && let Ok(val) = serde_json::from_str::<Value>(&raw_cfg)
-                    && let Some(clash_obj) = val.pointer("/experimental/clash_api")
+                if let Ok(raw_cfg) = std::fs::read_to_string(candidate_path)
+                    && let Some(val) = crate::yaml_codec::parse_json_or_yaml(&raw_cfg)
+                    && let Some((raw_ext, raw_sec)) = crate::yaml_codec::extract_clash_api(&val)
                 {
-                    let raw_ext = clash_obj
-                        .get("external_controller")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim();
                     let found_addr = if let Some(port) = raw_ext.strip_prefix("0.0.0.0:") {
                         format!("127.0.0.1:{port}")
                     } else if let Some(port) = raw_ext.strip_prefix("[::]:") {
@@ -4731,16 +4745,12 @@ impl CoreManager {
                     } else {
                         addr.clone()
                     };
-                    let found_sec = clash_obj
-                        .get("secret")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
+                    let found_sec = raw_sec.to_string();
                     addr = found_addr.clone();
                     secret = found_sec.clone();
                     if let Ok(mut guard) = CACHED_CLASH_CRED.lock() {
                         *guard = Some(ClashConfig {
-                            path: candidate_cfg.to_owned(),
+                            path: candidate_cfg.into_owned(),
                             mtime,
                             epoch: cur_epoch,
                             addr: found_addr,
