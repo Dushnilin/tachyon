@@ -17742,6 +17742,261 @@ function createSectionContent(section) {
   dependsOnRoutingAction(o);
   o.depends('action', 'dns');
 
+  const condLogicPreviewOpt = section.taboption(
+    'conditions',
+    form.DummyValue,
+    '_condition_logic_preview',
+    _('Compiled Condition Logic'),
+  );
+  condLogicPreviewOpt.modalonly = true;
+  dependsOnRoutingAction(condLogicPreviewOpt);
+  condLogicPreviewOpt.depends('action', 'dns');
+  condLogicPreviewOpt.renderWidget = function (sectionId) {
+    const ownerOption = this;
+    let timerId = null;
+
+    const summaryBox = E('div', {
+      class: 'tachyon-condition-logic-summary',
+      style:
+        'padding:8px 10px;border-radius:6px;border:1px solid rgba(128,128,128,0.22);background:rgba(128,128,128,0.05);font-size:12px;line-height:1.45;',
+    });
+    const warningBox = E('div', {
+      class: 'alert-message warning tachyon-condition-and-warning',
+      style: 'display:none;margin-top:8px;font-size:12px;line-height:1.45;',
+    });
+    const root = E(
+      'div',
+      {
+        class: 'tachyon-condition-logic-preview',
+        style: 'display:none;',
+      },
+      [summaryBox, warningBox],
+    );
+
+    const hasListVals = (raw) => {
+      if (Array.isArray(raw)) {
+        return raw.some((v) => String(v ?? '').trim().length > 0);
+      }
+      if (typeof raw === 'string') {
+        return raw
+          .split(/[\s,;]+/)
+          .some((v) => v.trim().length > 0);
+      }
+      return false;
+    };
+
+    const hasSourceKeys = (obj) =>
+      obj &&
+      [
+        'source_ip_cidr',
+        'source_ip_cidr_text',
+        'source_macs',
+        'fully_routed_ips',
+        'fully_routed_ips_text',
+      ].some((k) => hasListVals(obj[k]));
+
+    const hasDestKeys = (obj) =>
+      obj &&
+      [
+        'community_lists',
+        'community_subnets',
+        'rule_set',
+        'rule_set_with_subnets',
+        'domain_ip_lists',
+        'domain',
+        'domain_text',
+        'domain_suffix',
+        'domain_suffix_text',
+        'domain_keyword',
+        'domain_keyword_text',
+        'domain_regex',
+        'domain_regex_text',
+        'user_domains',
+        'user_domains_text',
+        'ip_cidr',
+        'ip_cidr_text',
+        'geoip_country',
+      ].some((k) => hasListVals(obj[k]));
+
+    function updateLogicPreview() {
+      const refs = parseConditionRefs(
+        readLiveFilterOptionValue(ownerOption, sectionId, 'condition_refs', []),
+      );
+      const operator = String(
+        readLiveFilterOptionValue(
+          ownerOption,
+          sectionId,
+          'condition_operator',
+          'and',
+        ) || 'and',
+      )
+        .trim()
+        .toLowerCase();
+      const expr = String(
+        readLiveFilterOptionValue(
+          ownerOption,
+          sectionId,
+          'condition_expression',
+          '',
+        ) || '',
+      ).trim();
+
+      const allConds = uci.sections(UCI_PACKAGE, 'condition') || [];
+      const condById = {};
+      allConds.forEach((c) => {
+        if (c && c['.name']) condById[c['.name']] = c;
+      });
+
+      const activeConds = refs
+        .map((id) => ({ id, data: condById[id] }))
+        .filter((item) => {
+          if (!item.data) return true;
+          return (
+            item.data.enabled !== '0' &&
+            item.data.enabled !== 0 &&
+            item.data.enabled !== false
+          );
+        });
+
+      const directObj = {
+        source_ip_cidr: readLiveFilterOptionValue(
+          ownerOption,
+          sectionId,
+          'source_ip_cidr',
+          [],
+        ),
+        source_macs: readLiveFilterOptionValue(
+          ownerOption,
+          sectionId,
+          'source_macs',
+          [],
+        ),
+        community_lists: readLiveFilterOptionValue(
+          ownerOption,
+          sectionId,
+          'community_lists',
+          [],
+        ),
+        user_domains: readLiveFilterOptionValue(
+          ownerOption,
+          sectionId,
+          'user_domains',
+          [],
+        ),
+        ip_cidr: readLiveFilterOptionValue(
+          ownerOption,
+          sectionId,
+          'ip_cidr',
+          [],
+        ),
+      };
+
+      const hasSource =
+        activeConds.some((c) => hasSourceKeys(c.data)) ||
+        hasSourceKeys(directObj);
+      const hasDest =
+        activeConds.some((c) => hasDestKeys(c.data)) || hasDestKeys(directObj);
+
+      const isAndMode =
+        activeConds.length >= 2
+          ? expr
+            ? /\bAND\b/i.test(expr)
+            : operator !== 'or' && operator !== 'not'
+          : hasSourceKeys(directObj) && hasDestKeys(directObj);
+
+      const showWarning = hasSource && hasDest && isAndMode;
+      const showSummary = activeConds.length >= 2 || showWarning;
+
+      if (!showSummary) {
+        root.style.display = 'none';
+        return;
+      }
+      root.style.display = '';
+
+      const labels = activeConds.map((c) =>
+        c.data && (c.data.name || c.data.label)
+          ? String(c.data.name || c.data.label).trim()
+          : c.id,
+      );
+
+      if (activeConds.length >= 2) {
+        let modeLine = '';
+        let compiledLine = '';
+        if (expr) {
+          modeLine = _tr(
+            'Логика объединения: задана булевым выражением.',
+            'Combination logic: custom boolean expression.',
+          );
+          compiledLine = expr;
+        } else if (operator === 'or') {
+          modeLine = _tr(
+            'Достаточно ЛЮБОГО условия (OR) — правило сработает, если выполнено хотя бы одно из выбранных условий.',
+            'ANY selected condition matches (OR) — rule triggers when at least one selected condition matches.',
+          );
+          compiledLine = labels.join(' OR ');
+        } else if (operator === 'not') {
+          modeLine = _tr(
+            'Инверсия условий (NOT) — выбранные условия исключаются.',
+            'Inverted conditions (NOT) — selected conditions are negated.',
+          );
+          compiledLine = `NOT (${labels.join(' OR ')})`;
+        } else {
+          modeLine = _tr(
+            'Совпадают ВСЕ выбранные условия (AND) — правило сработает только при одновременном выполнении каждого условия.',
+            'ALL selected conditions must match (AND) — rule triggers only when every selected condition matches simultaneously.',
+          );
+          compiledLine = labels.join(' AND ');
+        }
+        summaryBox.style.display = '';
+        summaryBox.innerHTML = '';
+        summaryBox.appendChild(E('div', { style: 'font-weight:600;' }, modeLine));
+        summaryBox.appendChild(
+          E(
+            'div',
+            {
+              style:
+                'margin-top:4px;font-family:monospace;font-size:11px;opacity:0.85;word-break:break-word;',
+            },
+            `${_tr('Скомпилируется', 'Compiled rule')}: ${compiledLine}`,
+          ),
+        );
+      } else {
+        summaryBox.style.display = 'none';
+      }
+
+      if (showWarning) {
+        warningBox.style.display = '';
+        warningBox.textContent = _tr(
+          'Внимание: при режиме AND выбраны и условие источника (устройство / source_ip / MAC), и условие назначения (домены / ip_cidr / списки). Правило сработает только с выбранного устройства и НЕ затронет приложение на телефоне и других клиентах. Для совместной маршрутизации устройства и приложения выберите OR.',
+          'Warning: in AND mode, both a source condition (device / source_ip / MAC) and a destination condition (domains / ip_cidr / lists) are active. The rule will match ONLY traffic from the selected device and will NOT affect the app on phones or other clients. Select OR to route both the device and the app.',
+        );
+      } else {
+        warningBox.style.display = 'none';
+      }
+    }
+
+    function scheduleUpdate() {
+      if (timerId) clearTimeout(timerId);
+      timerId = setTimeout(updateLogicPreview, 60);
+    }
+
+    setTimeout(() => {
+      const scopeEl =
+        root.closest('.cbi-section') ||
+        root.closest('.modal') ||
+        root.parentElement;
+      if (scopeEl && !scopeEl._tachyonCondLogicBound) {
+        scopeEl._tachyonCondLogicBound = true;
+        scopeEl.addEventListener('change', scheduleUpdate, true);
+        scopeEl.addEventListener('input', scheduleUpdate, true);
+        scopeEl.addEventListener('click', scheduleUpdate, true);
+      }
+      updateLogicPreview();
+    }, 60);
+
+    return root;
+  };
+
   let geoipModeOption = section.taboption(
     'conditions',
     form.ListValue,

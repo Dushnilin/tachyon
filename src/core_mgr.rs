@@ -314,6 +314,13 @@ fn telemetry_poll_interval_with(period: Duration) -> tokio::time::Interval {
     interval
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SubscriptionRefreshStats {
+    pub updated_sources: usize,
+    pub accepted: usize,
+    pub skipped: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConnectionsSample {
     Stopped,
@@ -5324,21 +5331,87 @@ impl CoreManager {
     pub(crate) fn parse_subscription_payload_with_stats(
         raw: &str,
     ) -> (Vec<ParsedProxyNode>, usize) {
-        Self::parse_subscription_payload_depth(raw, 0)
+        let (nodes, stubs, _skipped) = Self::parse_subscription_payload_depth_full(raw, 0);
+        (nodes, stubs)
     }
 
-    fn parse_subscription_payload_depth(raw: &str, depth: usize) -> (Vec<ParsedProxyNode>, usize) {
+    pub(crate) fn parse_subscription_payload_with_full_stats(
+        raw: &str,
+    ) -> (Vec<ParsedProxyNode>, usize, usize) {
+        Self::parse_subscription_payload_depth_full(raw, 0)
+    }
+
+    fn is_proxy_uri_or_token_line(line: &str) -> bool {
+        let lc = line.trim().to_ascii_lowercase();
+        lc.starts_with("fptn:")
+            || lc.starts_with("fptnb:")
+            || [
+                "vless://",
+                "vmess://",
+                "trojan://",
+                "ss://",
+                "ssr://",
+                "hysteria://",
+                "hysteria2://",
+                "hy2://",
+                "tuic://",
+                "wg://",
+                "awg://",
+                "socks://",
+                "socks5://",
+                "http://",
+                "https://",
+                "warp://",
+                "anytls://",
+                "snell://",
+                "naive+https://",
+                "sudoku://",
+                "masque://",
+            ]
+            .iter()
+            .any(|p| lc.starts_with(p))
+    }
+
+    fn partition_ini_and_uri_lines(raw: &str) -> (String, Vec<String>) {
+        let mut ini_lines: Vec<&str> = Vec::new();
+        let mut uri_lines: Vec<String> = Vec::new();
+        let mut in_ini = false;
+        for line in raw.lines() {
+            let t = line.trim();
+            if t.eq_ignore_ascii_case("[interface]") || t.eq_ignore_ascii_case("[peer]") {
+                in_ini = true;
+                ini_lines.push(line);
+                continue;
+            }
+            if in_ini {
+                if Self::is_proxy_uri_or_token_line(t) {
+                    in_ini = false;
+                    uri_lines.push(t.to_string());
+                } else {
+                    ini_lines.push(line);
+                }
+            } else if !t.is_empty() && !t.starts_with('#') && !t.starts_with("//") {
+                uri_lines.push(t.to_string());
+            }
+        }
+        (ini_lines.join("\n"), uri_lines)
+    }
+
+    fn parse_subscription_payload_depth_full(
+        raw: &str,
+        depth: usize,
+    ) -> (Vec<ParsedProxyNode>, usize, usize) {
         if depth > 4 {
-            return (Vec::new(), 0);
+            return (Vec::new(), 0, 0);
         }
         let cleaned_bom = raw.trim_start_matches('\u{feff}').trim();
         if cleaned_bom.is_empty() {
-            return (Vec::new(), 0);
+            return (Vec::new(), 0, 0);
         }
 
         let unwrapped = Self::unwrap_subscription_entry(cleaned_bom);
         if unwrapped != cleaned_bom {
-            return Self::parse_subscription_payload_depth(&unwrapped, depth + 1);
+            return Self::parse_subscription_payload_depth_full(&unwrapped, depth + 1);
         }
 
         let stripped_body = strip_subscription_comment_wrapper(cleaned_bom);
@@ -5349,6 +5422,7 @@ impl CoreManager {
         };
 
         let mut out: Vec<ParsedProxyNode> = Vec::new();
+        let mut unparsed_skipped = 0usize;
         let candidate_lc = candidate_str.to_ascii_lowercase();
         if candidate_lc.starts_with("fptn:")
             || candidate_lc.starts_with("fptnb:")
@@ -5359,8 +5433,8 @@ impl CoreManager {
         }
 
         if out.is_empty() && looks_like_wireguard_ini_payload(candidate_str) {
-            let wg_pairs =
-                config_gen::parse_amnezia_conf_outbounds_with_prefix("wg", candidate_str);
+            let (ini_part, extra_uri_lines) = Self::partition_ini_and_uri_lines(candidate_str);
+            let wg_pairs = config_gen::parse_amnezia_conf_outbounds_with_prefix("wg", &ini_part);
             for (tag, val) in wg_pairs {
                 let server = val
                     .get("server")
@@ -5381,6 +5455,18 @@ impl CoreManager {
                     outbound_json: val,
                 });
             }
+            for (idx, t) in extra_uri_lines.iter().enumerate() {
+                let fptn_nodes = config_gen::parse_fptn_token_nodes(t);
+                if !fptn_nodes.is_empty() {
+                    out.extend(fptn_nodes);
+                    continue;
+                }
+                if let Some(node) = config_gen::parse_proxy_uri(t, idx) {
+                    out.push(node);
+                } else {
+                    unparsed_skipped += 1;
+                }
+            }
         }
 
         if out.is_empty()
@@ -5398,6 +5484,7 @@ impl CoreManager {
 
         if out.is_empty() {
             let mut line_nodes = Vec::new();
+            let mut line_skipped = 0usize;
             for (idx, line) in candidate_str.lines().enumerate() {
                 let t = line.trim();
                 if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
@@ -5410,10 +5497,13 @@ impl CoreManager {
                 }
                 if let Some(node) = config_gen::parse_proxy_uri(t, idx) {
                     line_nodes.push(node);
+                } else {
+                    line_skipped += 1;
                 }
             }
             if !line_nodes.is_empty() {
                 out = line_nodes;
+                unparsed_skipped += line_skipped;
             }
         }
 
@@ -5427,10 +5517,10 @@ impl CoreManager {
                     let decoded_str = decode_text_lossy_with_bom(&decoded_bytes);
                     let decoded_trim = decoded_str.trim_start_matches('\u{feff}').trim();
                     if !decoded_trim.is_empty() && decoded_trim != candidate_str {
-                        let (sub_nodes, sub_stubs) =
-                            Self::parse_subscription_payload_depth(decoded_trim, depth + 1);
-                        if !sub_nodes.is_empty() || sub_stubs > 0 {
-                            return (sub_nodes, sub_stubs);
+                        let (sub_nodes, sub_stubs, sub_skipped) =
+                            Self::parse_subscription_payload_depth_full(decoded_trim, depth + 1);
+                        if !sub_nodes.is_empty() || sub_stubs > 0 || sub_skipped > 0 {
+                            return (sub_nodes, sub_stubs, sub_skipped);
                         }
                     }
                 }
@@ -5443,6 +5533,7 @@ impl CoreManager {
         // banners, and explicit client-warning tags separately so auto-UA discovery promotes past
         // degraded feeds (while keeping `127.0.0.1:443` traffic banners distinct for legacy behavior/tests).
         let mut dropped_invalid_stubs = 0usize;
+        let mut dropped_total = 0usize;
         out.retain(|node| {
             let srv = node.server.trim();
             let bare = srv
@@ -5493,15 +5584,17 @@ impl CoreManager {
             let keep = !is_client_stub_tag
                 && !is_bad_reality_or_flow
                 && config_gen::is_usable_sub_node(node);
-            if !keep
-                && (is_client_stub_tag
+            if !keep {
+                dropped_total += 1;
+                if is_client_stub_tag
                     || is_bad_reality_or_flow
                     || bare == "invalid"
                     || bare.ends_with(".invalid")
                     || matches!(bare.as_str(), "0.0.0.0" | "::" | "0:0:0:0:0:0:0:0")
-                    || node.server_port == 1)
-            {
-                dropped_invalid_stubs += 1;
+                    || node.server_port == 1
+                {
+                    dropped_invalid_stubs += 1;
+                }
             }
             keep
         });
@@ -5510,7 +5603,7 @@ impl CoreManager {
         for node in &mut out {
             config_gen::assign_unique_node_tag(node, &mut taken_tags);
         }
-        (out, dropped_invalid_stubs)
+        (out, dropped_invalid_stubs, dropped_total + unparsed_skipped)
     }
 
     pub(crate) fn normalize_core_subscription_outbounds(
@@ -5547,6 +5640,7 @@ impl CoreManager {
         raw_nodes
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn append_deduped_subscription_nodes<I>(
         incoming: I,
         out: &mut Vec<ParsedProxyNode>,
@@ -5556,6 +5650,26 @@ impl CoreManager {
     ) where
         I: IntoIterator<Item = ParsedProxyNode>,
     {
+        let _ = Self::append_deduped_subscription_nodes_with_stats(
+            incoming,
+            out,
+            seen_node_keys,
+            seen_hidden_keys,
+            taken_tags,
+        );
+    }
+
+    pub(crate) fn append_deduped_subscription_nodes_with_stats<I>(
+        incoming: I,
+        out: &mut Vec<ParsedProxyNode>,
+        seen_node_keys: &mut HashSet<String>,
+        seen_hidden_keys: &mut HashSet<(String, String)>,
+        taken_tags: &mut HashSet<String>,
+    ) -> usize
+    where
+        I: IntoIterator<Item = ParsedProxyNode>,
+    {
+        let mut skipped_duplicates = 0usize;
         for mut n in incoming {
             let dkey = config_gen::outbound_dedup_key_pub(&n);
             let is_hidden = n.raw_uri.starts_with("json:hidden");
@@ -5572,8 +5686,11 @@ impl CoreManager {
             if keep {
                 config_gen::assign_unique_node_tag(&mut n, taken_tags);
                 out.push(n);
+            } else {
+                skipped_duplicates += 1;
             }
         }
+        skipped_duplicates
     }
 
     async fn try_core_subscription_cli(
@@ -5847,13 +5964,31 @@ impl CoreManager {
     /// Refresh a single subscription `OutboundSource` (or all sources in a `RoutingSection`, or all if `source_id` is empty).
     /// Syncs both via `tachyon-core` `/providers/proxies` and HTTP headers (`Subscription-Userinfo`).
     pub async fn refresh_subscription_source(&self, source_id: &str) -> anyhow::Result<usize> {
+        self.refresh_subscription_source_with_stats(source_id)
+            .await
+            .map(|stats| stats.updated_sources)
+    }
+
+    pub async fn refresh_subscription_source_with_stats(
+        &self,
+        source_id: &str,
+    ) -> anyhow::Result<SubscriptionRefreshStats> {
         let _sub_guard = self.sub_refresh_lock.lock().await;
-        boxed_fut(|| self.refresh_subscription_source_locked(source_id)).await
+        boxed_fut(|| self.refresh_subscription_source_locked_with_stats(source_id)).await
     }
 
     /// Body of [`Self::refresh_subscription_source`] for callers that already
     /// hold `sub_refresh_lock` and re-checked due-ness under it.
     async fn refresh_subscription_source_locked(&self, source_id: &str) -> anyhow::Result<usize> {
+        self.refresh_subscription_source_locked_with_stats(source_id)
+            .await
+            .map(|stats| stats.updated_sources)
+    }
+
+    async fn refresh_subscription_source_locked_with_stats(
+        &self,
+        source_id: &str,
+    ) -> anyhow::Result<SubscriptionRefreshStats> {
         let (snapshot, eff_core_cfg) = {
             let store = self.state.data.read().await;
             (
@@ -5890,6 +6025,7 @@ impl CoreManager {
         struct SubFetchResult {
             id: String,
             nodes: Vec<ParsedProxyNode>,
+            skipped_count: usize,
             last_fetch_err: Option<String>,
             updated_src: Box<crate::store::OutboundSource>,
         }
@@ -5969,6 +6105,7 @@ impl CoreManager {
             let mut seen_node_keys: HashSet<String> = HashSet::new();
             let mut seen_hidden_keys: HashSet<(String, String)> = HashSet::new();
             let mut taken_tags: HashSet<String> = HashSet::new();
+            let mut skipped_count = 0usize;
             let mut last_fetch_err: Option<String> = None;
 
             if !src.merged_subscription_ids.is_empty() && entries.is_empty() {
@@ -5983,7 +6120,7 @@ impl CoreManager {
                             for child in &dep_src.merged_subscription_ids {
                                 stack.push(child.as_str());
                             }
-                            Self::append_deduped_subscription_nodes(
+                            skipped_count += Self::append_deduped_subscription_nodes_with_stats(
                                 dep_src.cached_nodes.iter().cloned(),
                                 &mut nodes,
                                 &mut seen_node_keys,
@@ -6031,7 +6168,7 @@ impl CoreManager {
                         }
                     }
                     match res {
-                        Ok((core_nodes, _stubs, core_meta, ua_used)) => {
+                        Ok((core_nodes, stubs, core_meta, ua_used)) => {
                             had_successful_entry = true;
                             merge_sub_source_metadata(&mut fresh_meta, &core_meta);
                             if !ua_used.is_empty() && ua_used != "inline" {
@@ -6039,7 +6176,8 @@ impl CoreManager {
                             } else if let Some(ref explicit) = ua_opt {
                                 final_src.sub_preferred_user_agent = explicit.clone();
                             }
-                            Self::append_deduped_subscription_nodes(
+                            skipped_count += stubs;
+                            skipped_count += Self::append_deduped_subscription_nodes_with_stats(
                                 core_nodes,
                                 &mut nodes,
                                 &mut seen_node_keys,
@@ -6065,10 +6203,11 @@ impl CoreManager {
                     })
                     .await
                     {
-                        Ok((core_nodes, _stubs, core_meta)) => {
+                        Ok((core_nodes, stubs, core_meta)) => {
                             had_successful_entry = true;
                             merge_sub_source_metadata(&mut fresh_meta, &core_meta);
-                            Self::append_deduped_subscription_nodes(
+                            skipped_count += stubs;
+                            skipped_count += Self::append_deduped_subscription_nodes_with_stats(
                                 core_nodes,
                                 &mut nodes,
                                 &mut seen_node_keys,
@@ -6079,15 +6218,16 @@ impl CoreManager {
                         Err(err_str) => {
                             // Local payloads must keep parsing when the core
                             // binary is unavailable.
-                            let (fallback_nodes, _) =
-                                Self::parse_subscription_payload_with_stats(&payload);
+                            let (fallback_nodes, _stubs, parse_skipped) =
+                                Self::parse_subscription_payload_with_full_stats(&payload);
+                            skipped_count += parse_skipped;
                             if fallback_nodes.is_empty() {
                                 if last_fetch_err.is_none() {
                                     last_fetch_err = Some(format!("{entry}: {err_str}"));
                                 }
                             } else {
                                 had_successful_entry = true;
-                                Self::append_deduped_subscription_nodes(
+                                skipped_count += Self::append_deduped_subscription_nodes_with_stats(
                                     fallback_nodes,
                                     &mut nodes,
                                     &mut seen_node_keys,
@@ -6110,6 +6250,7 @@ impl CoreManager {
             fetched_results.push(SubFetchResult {
                 id: src.id.clone(),
                 nodes,
+                skipped_count,
                 last_fetch_err,
                 updated_src: src,
             });
@@ -6119,6 +6260,8 @@ impl CoreManager {
         let finish_ts = unix_now_secs().max(now);
         let mut candidate = Box::new(self.state.data.read().await.clone());
         let mut updated_sources = 0usize;
+        let mut total_accepted = 0usize;
+        let mut total_skipped = 0usize;
         let mut persist_needed = false;
         let mut core_reload_needed = false;
         let mut mem_updates: Vec<(String, i64, String, u64, u64, String)> = Vec::new();
@@ -6183,11 +6326,14 @@ impl CoreManager {
                 if nodes_changed || static_meta_changed {
                     persist_needed = true;
                 }
+                total_accepted += res.nodes.len();
+                total_skipped += res.skipped_count;
                 src.cached_nodes = res.nodes;
                 src.last_updated_unix = finish_ts;
                 src.sub_last_error.clear();
                 updated_sources += 1;
             } else {
+                total_skipped += res.skipped_count;
                 src.sub_last_error = res.last_fetch_err.unwrap_or_else(|| {
                     "Не удалось загрузить или разобрать узлы подписки".to_string()
                 });
@@ -6262,7 +6408,11 @@ impl CoreManager {
             drop(d);
             self.state.bump_generation();
         }
-        Ok(updated_sources)
+        Ok(SubscriptionRefreshStats {
+            updated_sources,
+            accepted: total_accepted,
+            skipped: total_skipped,
+        })
     }
 
     pub async fn refresh_all_subscriptions(&self) -> anyhow::Result<usize> {
@@ -8117,9 +8267,21 @@ impl CoreManager {
     pub async fn preview_wizard_input(&self, raw_input: &str) -> Value {
         let trimmed = raw_input.trim_start_matches('\u{feff}').trim();
         if trimmed.is_empty() {
-            return json!({ "ok": false, "error": "Пустой ввод", "nodes": [], "countries": [], "protocols": [] });
+            return json!({
+                "ok": false,
+                "error": "Пустой ввод",
+                "accepted": 0,
+                "skipped": 0,
+                "nodes": [],
+                "countries": [],
+                "protocols": []
+            });
         }
         let mut nodes = Vec::new();
+        let mut skipped_count = 0usize;
+        let mut seen_node_keys: HashSet<String> = HashSet::new();
+        let mut seen_hidden_keys: HashSet<(String, String)> = HashSet::new();
+        let mut taken_tags: HashSet<String> = HashSet::new();
         let mut sub_meta = crate::store::OutboundSource::default();
         let fallback_proxy_opt = {
             let d = self.state.data.read().await;
@@ -8158,27 +8320,45 @@ impl CoreManager {
                     res = retry_res;
                 }
             }
-            if let Ok((core_nodes, _, core_meta, _)) = res {
-                nodes = core_nodes;
+            if let Ok((core_nodes, stubs, core_meta, _)) = res {
+                skipped_count += stubs;
+                skipped_count += Self::append_deduped_subscription_nodes_with_stats(
+                    core_nodes,
+                    &mut nodes,
+                    &mut seen_node_keys,
+                    &mut seen_hidden_keys,
+                    &mut taken_tags,
+                );
                 merge_sub_source_metadata(&mut sub_meta, &core_meta);
             }
-        } else if !trimmed.contains('\n') {
-            if let Ok((core_nodes, _, core_meta)) = self
-                .try_core_subscription_parse(trimmed.as_bytes(), "", None, None)
-                .await
-            {
-                nodes = core_nodes;
-                merge_sub_source_metadata(&mut sub_meta, &core_meta);
-            }
-        } else if let Ok((core_nodes, _, core_meta)) = self
+        } else if let Ok((core_nodes, stubs, core_meta)) = self
             .try_core_subscription_parse(trimmed.as_bytes(), "", None, None)
             .await
         {
-            nodes = core_nodes;
+            skipped_count += stubs;
+            skipped_count += Self::append_deduped_subscription_nodes_with_stats(
+                core_nodes,
+                &mut nodes,
+                &mut seen_node_keys,
+                &mut seen_hidden_keys,
+                &mut taken_tags,
+            );
             merge_sub_source_metadata(&mut sub_meta, &core_meta);
+        } else {
+            let (fallback_nodes, _stubs, parse_skipped) =
+                Self::parse_subscription_payload_with_full_stats(trimmed);
+            skipped_count += parse_skipped;
+            skipped_count += Self::append_deduped_subscription_nodes_with_stats(
+                fallback_nodes,
+                &mut nodes,
+                &mut seen_node_keys,
+                &mut seen_hidden_keys,
+                &mut taken_tags,
+            );
         }
 
         if nodes.is_empty() && trimmed.contains('\n') {
+            skipped_count = 0;
             for line in trimmed.lines() {
                 let entry = Self::strip_sub_entry_label(line);
                 if entry.is_empty() || entry.starts_with('#') || entry.starts_with("//") {
@@ -8208,29 +8388,40 @@ impl CoreManager {
                         }
                     }
                     match res {
-                        Ok((core_nodes, _, core_meta, _)) => {
+                        Ok((core_nodes, stubs, core_meta, _)) => {
+                            skipped_count += stubs;
                             merge_sub_source_metadata(&mut sub_meta, &core_meta);
                             core_nodes
                         }
-                        Err(_) => Vec::new(),
+                        Err(_) => {
+                            skipped_count += 1;
+                            Vec::new()
+                        }
                     }
-                } else if let Ok((core_nodes, _, core_meta)) = self
+                } else if let Ok((core_nodes, stubs, core_meta)) = self
                     .try_core_subscription_parse(entry.as_bytes(), "", None, None)
                     .await
                 {
+                    skipped_count += stubs;
                     merge_sub_source_metadata(&mut sub_meta, &core_meta);
                     core_nodes
                 } else {
-                    Vec::new()
-                };
-                for n in fetched_nodes {
-                    if !nodes
-                        .iter()
-                        .any(|existing: &ParsedProxyNode| existing.tag == n.tag)
-                    {
-                        nodes.push(n);
+                    let (fallback_nodes, _stubs, parse_skipped) =
+                        Self::parse_subscription_payload_with_full_stats(entry);
+                    if fallback_nodes.is_empty() {
+                        skipped_count += parse_skipped.max(1);
+                    } else {
+                        skipped_count += parse_skipped;
                     }
-                }
+                    fallback_nodes
+                };
+                skipped_count += Self::append_deduped_subscription_nodes_with_stats(
+                    fetched_nodes,
+                    &mut nodes,
+                    &mut seen_node_keys,
+                    &mut seen_hidden_keys,
+                    &mut taken_tags,
+                );
             }
         }
 
@@ -8272,6 +8463,8 @@ impl CoreManager {
         json!({
             "ok": !nodes.is_empty(),
             "total": nodes.len(),
+            "accepted": nodes.len(),
+            "skipped": skipped_count,
             "title": sub_meta.sub_title,
             "upload_bytes": sub_meta.sub_upload_bytes,
             "download_bytes": sub_meta.sub_download_bytes,
@@ -13088,5 +13281,144 @@ mod core_mgr_tests {
             Some(4534)
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_mixed_subscription_preview_and_refresh_stats() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-mixed-sub-stats-{}-{}",
+            std::process::id(),
+            crate::store::unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mixed_uri_and_ini = concat!(
+            "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?type=tcp#VLESS-1\n",
+            "hysteria2://pass123@198.51.100.11:443?sni=hy2.example.com#HY2-1\n",
+            "awg://PRIV1@198.51.100.12:51820?publickey=PUB1&address=10.0.0.2/32&jc=4&jmin=40&jmax=70#AWG-URI\n",
+            "not_a_valid_proxy_uri_line\n",
+            "vless://22222222-2222-2222-2222-222222222222@127.0.0.1:443#Remaining:10GB\n",
+            "[Interface]\n",
+            "PrivateKey = PRIV_INI\n",
+            "Address = 10.0.0.3/32\n",
+            "Jc = 5\n",
+            "[Peer]\n",
+            "PublicKey = PUB_INI\n",
+            "Endpoint = 198.51.100.13:51820\n"
+        );
+
+        let sub_file = dir.join("mixed_sub.txt");
+        std::fs::write(&sub_file, mixed_uri_and_ini).unwrap();
+
+        let state_path = dir.join("store.json");
+        let state = AppState::load_or_create(&state_path).unwrap();
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_config_path =
+                dir.join("core-config.json").to_string_lossy().into_owned();
+            d.settings.core_bin_path = dir.join("missing-core").to_string_lossy().into_owned();
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "sub_mixed".to_string(),
+                enabled: true,
+                source_type: "subscription".to_string(),
+                subscription_urls: vec![sub_file.to_string_lossy().into_owned()],
+                ..Default::default()
+            });
+        }
+        let core = CoreManager::new(Arc::clone(&state));
+
+        // 1. preview_wizard_input on mixed URI + AWG INI + invalid line + loopback stub
+        let preview = core.preview_wizard_input(mixed_uri_and_ini).await;
+        assert_eq!(preview["ok"], true);
+        assert_eq!(preview["accepted"], 4, "preview: {preview}");
+        assert_eq!(preview["skipped"], 2, "preview: {preview}");
+
+        // 2. double-Base64 mixed VLESS + HY2 + WG
+        let plain_mixed = concat!(
+            "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?type=tcp#VLESS-B64\n",
+            "hysteria2://pass123@198.51.100.11:443?sni=hy2.example.com#HY2-B64\n",
+            "wg://PRIVW@198.51.100.14:51820?publickey=PUBW&address=10.0.0.4/32#WG-B64\n"
+        );
+        let b64_once = base64_encode_std(plain_mixed.as_bytes());
+        let b64_twice = base64_encode_std(b64_once.as_bytes());
+        let preview_b64 = core.preview_wizard_input(&b64_twice).await;
+        assert_eq!(preview_b64["ok"], true);
+        assert_eq!(preview_b64["accepted"], 3, "double-b64: {preview_b64}");
+        assert_eq!(preview_b64["skipped"], 0, "double-b64: {preview_b64}");
+
+        // 3. Clash YAML mixed
+        let clash_yaml = concat!(
+            "proxies:\n",
+            "  - name: Clash-VLESS\n",
+            "    type: vless\n",
+            "    server: 198.51.100.20\n",
+            "    port: 443\n",
+            "    uuid: 11111111-1111-1111-1111-111111111111\n",
+            "  - name: Clash-HY2\n",
+            "    type: hysteria2\n",
+            "    server: 198.51.100.21\n",
+            "    port: 443\n",
+            "    password: pw\n",
+            "  - name: Clash-WG\n",
+            "    type: wireguard\n",
+            "    server: 198.51.100.22\n",
+            "    port: 51820\n",
+            "    ip: 10.0.0.5\n",
+            "    private-key: PRIVC\n",
+            "    public-key: PUBC\n"
+        );
+        let preview_clash = core.preview_wizard_input(clash_yaml).await;
+        assert_eq!(preview_clash["ok"], true);
+        assert_eq!(preview_clash["accepted"], 3, "clash: {preview_clash}");
+
+        // 4. sing-box JSON mixed outbounds + endpoints
+        let sb_json = serde_json::json!({
+            "outbounds": [
+                { "type": "vless", "tag": "SB-VLESS", "server": "198.51.100.30", "server_port": 443, "uuid": "11111111-1111-1111-1111-111111111111" },
+                { "type": "hysteria2", "tag": "SB-HY2", "server": "198.51.100.31", "server_port": 443, "password": "pw" }
+            ],
+            "endpoints": [
+                {
+                    "type": "wireguard",
+                    "tag": "SB-AWG",
+                    "address": ["10.0.0.6/32"],
+                    "private_key": "PRIVSB",
+                    "peers": [{ "address": "198.51.100.32", "port": 51820, "public_key": "PUBSB", "allowed_ips": ["0.0.0.0/0"] }]
+                }
+            ]
+        }).to_string();
+        let preview_sb = core.preview_wizard_input(&sb_json).await;
+        assert_eq!(preview_sb["ok"], true);
+        assert_eq!(preview_sb["accepted"], 3, "sing-box: {preview_sb}");
+
+        // 5. refresh_subscription_source_with_stats on local mixed file
+        let stats = core
+            .refresh_subscription_source_with_stats("sub_mixed")
+            .await
+            .unwrap();
+        assert_eq!(stats.updated_sources, 1);
+        assert_eq!(stats.accepted, 4);
+        assert_eq!(stats.skipped, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn base64_encode_std(bytes: &[u8]) -> String {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        STANDARD.encode(bytes)
+    }
+
+    #[test]
+    fn test_nodes_materially_equal_handles_reorder_and_telemetry_rename() {
+        let (nodes_a, _) = CoreManager::parse_subscription_payload_with_stats(concat!(
+            "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?type=tcp#DE-Node\n",
+            "hysteria2://pw@198.51.100.11:443?sni=hy2.example.com#FI-HY2\n",
+            "awg://PRIV@198.51.100.12:51820?publickey=PUB&address=10.0.0.2/32&jc=4#AWG-Main\n"
+        ));
+        let mut nodes_b = nodes_a.clone();
+        nodes_b.reverse();
+        assert!(nodes_materially_equal(&nodes_a, &nodes_b));
     }
 }

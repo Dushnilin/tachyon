@@ -1529,11 +1529,21 @@ async fn dispatch_api(
                 .ok()
                 .and_then(|v| v.get("id").and_then(Value::as_str).map(String::from))
                 .unwrap_or_default();
-            match core.refresh_subscription_source(&id).await {
-                Ok(cnt) => {
+            match core.refresh_subscription_source_with_stats(&id).await {
+                Ok(stats) => {
                     let cur = state.data.read().await.clone();
                     ubus_bridge::sync_from_store_to_json_and_cache(&cur);
-                    send_json(stream, 200, &json!({"ok": true, "updated": cnt})).await
+                    send_json(
+                        stream,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "updated": stats.updated_sources,
+                            "accepted": stats.accepted,
+                            "skipped": stats.skipped
+                        }),
+                    )
+                    .await
                 }
                 Err(e) => {
                     send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await

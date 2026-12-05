@@ -204,6 +204,31 @@ export function render() {
             E('label', { class: 'tachyon_monitoring-page__search' }, [
               E('span', { class: 'tachyon_monitoring-page__search-icon' }, []),
               E('input', {
+                id: 'monitoring-source-ip-filter',
+                class: 'cbi-input-text tachyon_monitoring-page__search-input',
+                type: 'search',
+                placeholder: tr('Source IP...', 'Source IP...'),
+                'aria-label': tr('Фильтр по Source IP', 'Filter by Source IP'),
+                autocomplete: 'off',
+              }),
+            ]),
+            E('label', { class: 'tachyon_monitoring-page__search' }, [
+              E('span', { class: 'tachyon_monitoring-page__search-icon' }, []),
+              E('input', {
+                id: 'monitoring-destination-filter',
+                class: 'cbi-input-text tachyon_monitoring-page__search-input',
+                type: 'search',
+                placeholder: tr('Dest IP / порт...', 'Dest IP / port...'),
+                'aria-label': tr(
+                  'Фильтр по Destination IP / порту',
+                  'Filter by Destination IP / port',
+                ),
+                autocomplete: 'off',
+              }),
+            ]),
+            E('label', { class: 'tachyon_monitoring-page__search' }, [
+              E('span', { class: 'tachyon_monitoring-page__search-icon' }, []),
+              E('input', {
                 id: 'monitoring-search',
                 class: 'cbi-input-text tachyon_monitoring-page__search-input',
                 type: 'search',

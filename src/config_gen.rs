@@ -11107,7 +11107,35 @@ fn compact_dedup_json(val: Option<&Value>) -> String {
     }
 }
 
+fn canonical_wireguard_outbound_dedup_key(node: &ParsedProxyNode) -> String {
+    let mut normalized = node.outbound_json.clone();
+    if let Some(map) = normalized.as_object_mut() {
+        if !map.contains_key("server") && !node.server.trim().is_empty() {
+            map.insert("server".to_string(), json!(node.server.trim()));
+        }
+        if !map.contains_key("server_port") && node.server_port > 0 {
+            map.insert("server_port".to_string(), json!(node.server_port));
+        }
+        normalize_wireguard_endpoint_map(map);
+    }
+    format!("wg:{}", canonical_wireguard_json(&normalized, true))
+}
+
 fn outbound_dedup_key(node: &ParsedProxyNode) -> String {
+    let proto_lc = node.protocol.trim().to_ascii_lowercase();
+    let ob_type_lc = node
+        .outbound_json
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(proto_lc.as_str(), "wireguard" | "awg")
+        || matches!(ob_type_lc.as_str(), "wireguard" | "awg")
+    {
+        return canonical_wireguard_outbound_dedup_key(node);
+    }
+
     let host = node.server.trim().to_ascii_lowercase();
     if host.is_empty() {
         return String::new();
@@ -15297,6 +15325,57 @@ fn sanitize_tewfai_outbounds(outbounds: &mut [Value]) {
     }
 }
 
+fn normalize_wireguard_endpoint_map(endpoint: &mut Map<String, Value>) {
+    if let Some(address) = endpoint.remove("local_address") {
+        endpoint.entry("address").or_insert(address);
+    }
+    if let Some(addresses) = endpoint.get_mut("address").and_then(Value::as_array_mut) {
+        for entry in addresses {
+            if let Some(ip) = entry
+                .as_str()
+                .and_then(|raw| raw.parse::<std::net::IpAddr>().ok())
+            {
+                let prefix = if ip.is_ipv4() { 32 } else { 128 };
+                *entry = json!(format!("{ip}/{prefix}"));
+            }
+        }
+    }
+
+    let mut legacy_peer = Map::new();
+    for (legacy, native) in [
+        ("server", "address"),
+        ("server_port", "port"),
+        ("peer_public_key", "public_key"),
+        ("pre_shared_key", "pre_shared_key"),
+        ("persistent_keepalive", "persistent_keepalive_interval"),
+        (
+            "persistent_keepalive_interval",
+            "persistent_keepalive_interval",
+        ),
+        ("reserved", "reserved"),
+        ("allowed_ips", "allowed_ips"),
+    ] {
+        if let Some(value) = endpoint.remove(legacy) {
+            legacy_peer.entry(native.to_string()).or_insert(value);
+        }
+    }
+    let peers = endpoint.entry("peers").or_insert_with(|| {
+        legacy_peer
+            .entry("allowed_ips")
+            .or_insert_with(|| json!(["0.0.0.0/0", "::/0"]));
+        json!([legacy_peer])
+    });
+    if let Some(peers) = peers.as_array_mut() {
+        for peer in peers.iter_mut().filter_map(Value::as_object_mut) {
+            for (legacy, native) in [("server", "address"), ("server_port", "port")] {
+                if let Some(value) = peer.remove(legacy) {
+                    peer.entry(native).or_insert(value);
+                }
+            }
+        }
+    }
+}
+
 /// Move client definitions into the native endpoint schema before deduplication.
 fn move_wireguard_outbounds_to_endpoints(outbounds: &mut Vec<Value>, endpoints: &mut Vec<Value>) {
     for mut outbound in std::mem::take(outbounds) {
@@ -15307,54 +15386,7 @@ fn move_wireguard_outbounds_to_endpoints(outbounds: &mut Vec<Value>, endpoints: 
         let Some(endpoint) = outbound.as_object_mut() else {
             continue;
         };
-        if let Some(address) = endpoint.remove("local_address") {
-            endpoint.entry("address").or_insert(address);
-        }
-        if let Some(addresses) = endpoint.get_mut("address").and_then(Value::as_array_mut) {
-            for entry in addresses {
-                if let Some(ip) = entry
-                    .as_str()
-                    .and_then(|raw| raw.parse::<std::net::IpAddr>().ok())
-                {
-                    let prefix = if ip.is_ipv4() { 32 } else { 128 };
-                    *entry = json!(format!("{ip}/{prefix}"));
-                }
-            }
-        }
-
-        let mut legacy_peer = Map::new();
-        for (legacy, native) in [
-            ("server", "address"),
-            ("server_port", "port"),
-            ("peer_public_key", "public_key"),
-            ("pre_shared_key", "pre_shared_key"),
-            ("persistent_keepalive", "persistent_keepalive_interval"),
-            (
-                "persistent_keepalive_interval",
-                "persistent_keepalive_interval",
-            ),
-            ("reserved", "reserved"),
-            ("allowed_ips", "allowed_ips"),
-        ] {
-            if let Some(value) = endpoint.remove(legacy) {
-                legacy_peer.entry(native.to_string()).or_insert(value);
-            }
-        }
-        let peers = endpoint.entry("peers").or_insert_with(|| {
-            legacy_peer
-                .entry("allowed_ips")
-                .or_insert_with(|| json!(["0.0.0.0/0", "::/0"]));
-            json!([legacy_peer])
-        });
-        if let Some(peers) = peers.as_array_mut() {
-            for peer in peers.iter_mut().filter_map(Value::as_object_mut) {
-                for (legacy, native) in [("server", "address"), ("server_port", "port")] {
-                    if let Some(value) = peer.remove(legacy) {
-                        peer.entry(native).or_insert(value);
-                    }
-                }
-            }
-        }
+        normalize_wireguard_endpoint_map(endpoint);
         endpoints.push(outbound);
     }
 }
@@ -39569,6 +39601,220 @@ mod reserved_outbound_tag_tests {
         assert!(
             wg_conf.contains("Endpoint = vpn.example.com:51820"),
             "WG conf must use public_port for Endpoint: {wg_conf}"
+        );
+    }
+
+    #[test]
+    fn test_mixed_vless_hy2_awg_in_selector_urltest_and_priority() {
+        let mut store = RouterStoreData::default();
+        store.outbound_sources.push(OutboundSource {
+            id: "src_mixed".to_string(),
+            enabled: true,
+            source_type: "links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?type=tcp#VLESS-Node".to_string(),
+                "hysteria2://pw@198.51.100.11:443?sni=hy2.example.com#HY2-Node".to_string(),
+                "awg://PRIV1@198.51.100.12:51820?publickey=PUB1&address=10.0.0.2/32&jc=4&jmin=40&jmax=70#AWG-Node".to_string(),
+            ],
+            ..Default::default()
+        });
+        store.outbound_groups = vec![
+            crate::store::OutboundGroup {
+                id: "grp_tier1".to_string(),
+                enabled: true,
+                name: "Tier1".to_string(),
+                source_refs: vec!["src_mixed".to_string()],
+                filter_mode: "include".to_string(),
+                include_servers: vec!["VLESS-Node".to_string(), "HY2-Node".to_string()],
+                ..Default::default()
+            },
+            crate::store::OutboundGroup {
+                id: "grp_tier2".to_string(),
+                enabled: true,
+                name: "Tier2".to_string(),
+                source_refs: vec!["src_mixed".to_string()],
+                filter_mode: "include".to_string(),
+                include_servers: vec!["AWG-Node".to_string()],
+                ..Default::default()
+            },
+        ];
+        store.balancers = vec![
+            crate::store::BalancerConfig {
+                id: "bal_sel".to_string(),
+                enabled: true,
+                name: "Sel".to_string(),
+                balancer_type: "selector".to_string(),
+                mode: "manual".to_string(),
+                ..Default::default()
+            },
+            crate::store::BalancerConfig {
+                id: "bal_ut".to_string(),
+                enabled: true,
+                name: "UT".to_string(),
+                balancer_type: "urltest".to_string(),
+                mode: "least_test".to_string(),
+                ..Default::default()
+            },
+            crate::store::BalancerConfig {
+                id: "bal_prio".to_string(),
+                enabled: true,
+                name: "Prio".to_string(),
+                balancer_type: "priority".to_string(),
+                mode: "priority".to_string(),
+                outbound_group_levels: vec!["grp_tier1".to_string(), "grp_tier2".to_string()],
+                ..Default::default()
+            },
+        ];
+        store.sections.push(RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            label: "Main".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["src_mixed".to_string()],
+            outbound_group_refs: vec!["grp_tier1".to_string(), "grp_tier2".to_string()],
+            balancer_refs: vec![
+                "bal_sel".to_string(),
+                "bal_ut".to_string(),
+                "bal_prio".to_string(),
+            ],
+            user_domains: vec!["example.com".to_string()],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config(&store).expect("compile mixed config");
+        let endpoints = cfg["endpoints"].as_array().expect("endpoints");
+        assert!(
+            endpoints
+                .iter()
+                .any(|ep| ep["tag"] == "AWG-Node" && ep["type"] == "wireguard"),
+            "AWG-Node must compile into endpoints[]: {endpoints:?}"
+        );
+        let outs = cfg["outbounds"].as_array().expect("outbounds");
+        for bal_tag in ["bal-Main-bal_sel", "bal-Main-bal_ut", "bal-Main-bal_prio"] {
+            let bal = outs
+                .iter()
+                .find(|o| o["tag"] == bal_tag)
+                .unwrap_or_else(|| panic!("missing balancer {bal_tag}"));
+            let members = bal["outbounds"].as_array().expect("balancer outbounds");
+            assert!(
+                members.contains(&json!("VLESS-Node")),
+                "{bal_tag}: {members:?}"
+            );
+            assert!(
+                members.contains(&json!("HY2-Node")),
+                "{bal_tag}: {members:?}"
+            );
+            assert!(
+                members.contains(&json!("AWG-Node")),
+                "{bal_tag}: {members:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_awg_endpoints_dedup_by_canonical_key_and_split_by_policy() {
+        let mut store = RouterStoreData::default();
+        let awg_1 = json!({
+            "type": "wireguard",
+            "tag": "AWG-Alpha",
+            "server": "198.51.100.50",
+            "server_port": 51820,
+            "local_address": ["10.0.0.2"],
+            "private_key": "PRIV_SAME",
+            "peer_public_key": "PUB_SAME",
+            "jc": 4,
+            "jmin": 40,
+            "jmax": 70
+        });
+        let awg_2_same_diff_name = json!({
+            "type": "wireguard",
+            "tag": "AWG-Beta",
+            "address": ["10.0.0.2/32"],
+            "private_key": "PRIV_SAME",
+            "jc": 4,
+            "jmin": 40,
+            "jmax": 70,
+            "peers": [{
+                "address": "198.51.100.50",
+                "port": 51820,
+                "public_key": "PUB_SAME",
+                "allowed_ips": ["0.0.0.0/0", "::/0"]
+            }]
+        });
+        let awg_3_diff_policy = json!({
+            "type": "wireguard",
+            "tag": "AWG-SplitPolicy",
+            "address": ["10.0.0.2/32"],
+            "private_key": "PRIV_SAME",
+            "jc": 4,
+            "jmin": 40,
+            "jmax": 70,
+            "peers": [{
+                "address": "198.51.100.50",
+                "port": 51820,
+                "public_key": "PUB_SAME",
+                "allowed_ips": ["10.8.0.0/16"]
+            }]
+        });
+
+        store.outbound_sources.push(OutboundSource {
+            id: "src_awg1".to_string(),
+            enabled: true,
+            source_type: "custom_json".to_string(),
+            custom_json: awg_1.to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(OutboundSource {
+            id: "src_awg2".to_string(),
+            enabled: true,
+            source_type: "custom_json".to_string(),
+            custom_json: awg_2_same_diff_name.to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(OutboundSource {
+            id: "src_awg3".to_string(),
+            enabled: true,
+            source_type: "custom_json".to_string(),
+            custom_json: awg_3_diff_policy.to_string(),
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            label: "Main".to_string(),
+            action: "proxy".to_string(),
+            outbound_source_refs: vec![
+                "src_awg1".to_string(),
+                "src_awg2".to_string(),
+                "src_awg3".to_string(),
+            ],
+            user_domains: vec!["example.org".to_string()],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config(&store).expect("compile awg dedup config");
+        let endpoints = cfg["endpoints"].as_array().expect("endpoints");
+        let wg_eps: Vec<_> = endpoints
+            .iter()
+            .filter(|ep| ep["type"] == "wireguard")
+            .collect();
+        assert_eq!(
+            wg_eps.len(),
+            2,
+            "identical AWG-Alpha & AWG-Beta must share 1 endpoint, while AWG-SplitPolicy stays separate: {wg_eps:?}"
+        );
+        assert!(wg_eps.iter().any(|ep| ep["tag"] == "AWG-Alpha"));
+        assert!(wg_eps.iter().any(|ep| ep["tag"] == "AWG-SplitPolicy"));
+
+        let outs = cfg["outbounds"].as_array().expect("outbounds");
+        assert!(
+            outs.iter().any(|o| {
+                o["tag"] == "AWG-Beta"
+                    && o["type"] == "selector"
+                    && o["outbounds"] == json!(["AWG-Alpha"])
+            }),
+            "AWG-Beta must remain selectable via selector alias pointing to AWG-Alpha"
         );
     }
 }

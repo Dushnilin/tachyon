@@ -42,6 +42,8 @@ import {
   isDirectOrDnsCoreRoute,
   getRoute,
   getRouteTooltip,
+  getSelectedNodeLabel,
+  getConnectionInterceptionMode,
   formatMatchedRuleSummary,
   getNetwork,
   getTargetCellParts,
@@ -262,6 +264,8 @@ const selectedRouteFilters = new Set<string>();
 const selectedNetworkFilters = new Set<string>();
 let openDropdownId: 'device' | 'route' | null = null;
 let searchQuery = '';
+let sourceIpFilter = '';
+let destinationFilter = '';
 let localDeviceChoices: LocalDeviceChoices = {};
 let lastDeviceFilterSignature = '';
 let lastRouteFilterSignature = '';
@@ -351,6 +355,8 @@ function getVisibleConnections(): MonitoredConnection[] {
     deviceFilters: selectedDeviceFilters,
     routeFilters: selectedRouteFilters,
     networkFilters: selectedNetworkFilters,
+    sourceIpFilter,
+    destinationFilter,
     hideUnmatchedDirectInCore: !hasExplicitDirectSection(),
     hideInternalRouterConnections: !shouldShowRouterConnections(),
     searchQuery,
@@ -1389,11 +1395,29 @@ function renderConnectionRow(connection: MonitoredConnection) {
   if (networkLower) {
     networkBadge.setAttribute('data-filter-network', networkLower);
   }
+  const interceptionMode = getConnectionInterceptionMode(connection);
+  const typeCellChildren: HTMLElement[] = [networkBadge];
+  if (interceptionMode) {
+    typeCellChildren.push(
+      E(
+        'span',
+        {
+          class: 'tachyon_monitoring-page__source-ip',
+          style: 'margin-left: 4px; font-size: 11px; opacity: 0.78;',
+          title: tr('Способ перехвата', 'Interception mode'),
+        },
+        interceptionMode,
+      ),
+    );
+  }
+
   const routeBadge = renderValue(route, routeClass, routeTooltip);
   if (isFilterableRouteName(route)) {
     routeBadge.setAttribute('data-filter-route', route);
   }
   const routeCellChildren: HTMLElement[] = [routeBadge];
+  const selectedNode = getSelectedNodeLabel(connection, route);
+  const matchedRule = formatMatchedRuleSummary(connection);
   if (dsEntry) {
     const shortStrat = dsEntry.recipe_label || dsEntry.mode || '';
     if (shortStrat) {
@@ -1410,6 +1434,34 @@ function renderConnectionRow(connection: MonitoredConnection) {
         ),
       );
     }
+  } else if (selectedNode || matchedRule) {
+    const subParts = [selectedNode, matchedRule].filter(Boolean);
+    routeCellChildren.push(
+      E(
+        'span',
+        {
+          class: 'tachyon_monitoring-page__source-ip',
+          title: routeTooltip,
+          style:
+            'display: block; font-size: 11px; opacity: 0.78; margin-top: 2px;',
+        },
+        subParts.join(' · '),
+      ),
+    );
+  }
+
+  const hostCellChildren: HTMLElement[] = [renderValue(target.primary)];
+  if (target.destinationIp) {
+    hostCellChildren.push(
+      E(
+        'span',
+        {
+          class: 'tachyon_monitoring-page__source-ip',
+          style: 'display: block; font-size: 11px; opacity: 0.75;',
+        },
+        target.destinationIp,
+      ),
+    );
   }
 
   const row = E(
@@ -1418,8 +1470,8 @@ function renderConnectionRow(connection: MonitoredConnection) {
       class: isClosing ? 'tachyon_monitoring-page__row--closing' : '',
     },
     [
-      renderTableCell(_('Host'), [renderValue(target.primary)]),
-      renderTableCell(_('Type'), [networkBadge]),
+      renderTableCell(_('Host'), hostCellChildren),
+      renderTableCell(_('Type'), typeCellChildren),
       renderTableCell(_('Route'), routeCellChildren),
       renderTableCell(_('Time'), [
         renderValue(formatConnectionDuration(connection)),
@@ -1764,8 +1816,11 @@ function getConnectionRowSignature(connection: MonitoredConnection): string {
 
   return [
     target.primary,
+    target.destinationIp,
     getNetwork(connection),
+    getConnectionInterceptionMode(connection),
     getRoute(connection),
+    getSelectedNodeLabel(connection),
     formatMatchedRuleSummary(connection),
     source.primary,
     source.ip,
@@ -2032,6 +2087,12 @@ function bindControls() {
     'monitoring-route-filter-trigger',
   );
   const networkGroup = document.getElementById('monitoring-network-filters');
+  const sourceIpInput = document.getElementById(
+    'monitoring-source-ip-filter',
+  ) as HTMLInputElement | null;
+  const destinationInput = document.getElementById(
+    'monitoring-destination-filter',
+  ) as HTMLInputElement | null;
   const searchInput = document.getElementById(
     'monitoring-search',
   ) as HTMLInputElement | null;
@@ -2100,6 +2161,22 @@ function bindControls() {
       } else {
         selectedNetworkFilters.delete(proto);
       }
+      renderControls();
+      renderConnections();
+    };
+  }
+
+  if (sourceIpInput) {
+    sourceIpInput.oninput = () => {
+      sourceIpFilter = sourceIpInput.value;
+      renderControls();
+      renderConnections();
+    };
+  }
+
+  if (destinationInput) {
+    destinationInput.oninput = () => {
+      destinationFilter = destinationInput.value;
       renderControls();
       renderConnections();
     };
@@ -2738,6 +2815,8 @@ function resetMonitoringState() {
   selectedNetworkFilters.clear();
   setDropdownOpen(null);
   searchQuery = '';
+  sourceIpFilter = '';
+  destinationFilter = '';
   lastDeviceFilterSignature = '';
   lastRouteFilterSignature = '';
   lastControlsSignature = '';
@@ -2753,6 +2832,18 @@ function resetMonitoringState() {
   closedConnections.clear();
   closingConnectionIds.clear();
 
+  const sourceIpInput = document.getElementById(
+    'monitoring-source-ip-filter',
+  ) as HTMLInputElement | null;
+  if (sourceIpInput) {
+    sourceIpInput.value = '';
+  }
+  const destinationInput = document.getElementById(
+    'monitoring-destination-filter',
+  ) as HTMLInputElement | null;
+  if (destinationInput) {
+    destinationInput.value = '';
+  }
   const searchInput = document.getElementById(
     'monitoring-search',
   ) as HTMLInputElement | null;
