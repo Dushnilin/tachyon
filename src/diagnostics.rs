@@ -14083,10 +14083,7 @@ IP address       HW type     Flags       HW address            Mask     Device
             );
         }
 
-        assert!(match_list_tag_against_domain(
-            "twitch_ads",
-            "gql.twitch.tv"
-        ));
+        assert!(match_list_tag_against_domain("twitch_ads", "gql.twitch.tv"));
         assert!(match_list_tag_against_domain(
             "twitch_ads",
             "usher.ttvnw.net"
