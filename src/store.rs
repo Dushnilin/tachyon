@@ -12021,22 +12021,6 @@ fn sub_cache_path_for(store_path: &Path) -> PathBuf {
     }
 }
 
-fn persist_sub_cache_to_tmpfs(store_path: &Path, data: &RouterStoreData) {
-    let mut cache_map = serde_json::Map::new();
-    for src in &data.outbound_sources {
-        if !src.cached_nodes.is_empty()
-            && let Ok(v) = serde_json::to_value(&src.cached_nodes)
-        {
-            cache_map.insert(src.id.clone(), v);
-        }
-    }
-    if cache_map.is_empty() {
-        return;
-    }
-    let cache_path = sub_cache_path_for(store_path);
-    let _ = crypto_gen::write_json_if_changed(&cache_path, &Value::Object(cache_map));
-}
-
 fn hydrate_sub_cache_from_tmpfs(store_path: &Path, data: &mut RouterStoreData) {
     let cache_path = sub_cache_path_for(store_path);
     let Ok(raw) = std::fs::read_to_string(&cache_path) else {
@@ -12055,8 +12039,43 @@ fn hydrate_sub_cache_from_tmpfs(store_path: &Path, data: &mut RouterStoreData) {
     }
 }
 
+fn build_control_plane_yaml_map(data: &RouterStoreData) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    let router_obj = json!({
+        "settings": data.settings,
+        "sections": data.sections,
+        "conditions": data.conditions,
+        "outbound_sources": data.outbound_sources,
+        "balancers": data.balancers,
+        "outbound_groups": data.outbound_groups,
+        "servers": data.servers,
+        "applied_migrations": data.applied_migrations,
+    });
+    map.insert("router".to_string(), router_obj);
+    map.insert(
+        "devices".to_string(),
+        serde_json::to_value(&data.device_registry).unwrap_or_else(|_| json!({})),
+    );
+    map.insert(
+        "policies".to_string(),
+        json!({
+            "profiles": data.profiles,
+            "schedules": data.schedules,
+            "guest_mode": data.guest_mode,
+        }),
+    );
+    map.insert(
+        "telegram".to_string(),
+        serde_json::to_value(&data.telegram).unwrap_or_else(|_| json!({})),
+    );
+    map
+}
+
 pub fn build_unified_tachyon_yaml_map(data: &RouterStoreData) -> serde_json::Map<String, Value> {
-    let mut doc = match crate::config_gen::compile_core_config_v1_yaml_with_wan6(data, false) {
+    let mut doc = match crate::config_gen::compile_core_config_v1_yaml_with_wan6(
+        data,
+        detect_wan6_runtime_available(),
+    ) {
         Ok(Value::Object(m)) => m,
         _ => {
             let mut fallback = serde_json::Map::new();
@@ -12068,45 +12087,9 @@ pub fn build_unified_tachyon_yaml_map(data: &RouterStoreData) -> serde_json::Map
         }
     };
 
-    // Strip volatile `cached_nodes` from the persisted flash document so
-    // subscription refreshes never cause NAND flash writes.
-    let stripped_sources: Vec<OutboundSource> = data
-        .outbound_sources
-        .iter()
-        .map(|s| {
-            let mut copy = s.clone();
-            copy.cached_nodes.clear();
-            copy
-        })
-        .collect();
-
-    let router_obj = json!({
-        "settings": data.settings,
-        "sections": data.sections,
-        "conditions": data.conditions,
-        "outbound_sources": stripped_sources,
-        "balancers": data.balancers,
-        "outbound_groups": data.outbound_groups,
-        "servers": data.servers,
-        "applied_migrations": data.applied_migrations,
-    });
-    doc.insert("router".to_string(), router_obj);
-    doc.insert(
-        "devices".to_string(),
-        serde_json::to_value(&data.device_registry).unwrap_or_else(|_| json!({})),
-    );
-    doc.insert(
-        "policies".to_string(),
-        json!({
-            "profiles": data.profiles,
-            "schedules": data.schedules,
-            "guest_mode": data.guest_mode,
-        }),
-    );
-    doc.insert(
-        "telegram".to_string(),
-        serde_json::to_value(&data.telegram).unwrap_or_else(|_| json!({})),
-    );
+    for (k, v) in build_control_plane_yaml_map(data) {
+        doc.insert(k, v);
+    }
     doc
 }
 
@@ -12586,14 +12569,41 @@ pub(crate) fn write_store_json_if_changed(
     data: &RouterStoreData,
 ) -> anyhow::Result<bool> {
     let raw_bytes: Vec<u8> = if is_yaml_store_path(path) {
-        persist_sub_cache_to_tmpfs(path, data);
-        let doc_map = build_unified_tachyon_yaml_map(data);
+        let is_known_good = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.contains("known_good"));
         let yaml_text = match std::fs::read_to_string(path) {
+            Ok(existing)
+                if !is_known_good
+                    && !existing.trim().is_empty()
+                    && crate::yaml_codec::parse_yaml(&existing)
+                        .ok()
+                        .and_then(|v| v.as_object().cloned())
+                        .is_some_and(|m| {
+                            m.contains_key("listeners")
+                                || m.contains_key("upstreams")
+                                || m.contains_key("routing")
+                        }) =>
+            {
+                let cp_map = build_control_plane_yaml_map(data);
+                crate::yaml_codec::patch_yaml_sections(&existing, &cp_map, &[]).unwrap_or_else(
+                    |_| {
+                        crate::yaml_codec::to_yaml_string(&Value::Object(
+                            build_unified_tachyon_yaml_map(data),
+                        ))
+                    },
+                )
+            }
             Ok(existing) if !existing.trim().is_empty() => {
+                let doc_map = build_unified_tachyon_yaml_map(data);
                 crate::yaml_codec::patch_yaml_document(&existing, &doc_map, true)
                     .unwrap_or_else(|_| crate::yaml_codec::to_yaml_string(&Value::Object(doc_map)))
             }
-            _ => crate::yaml_codec::to_yaml_string(&Value::Object(doc_map)),
+            _ => {
+                let doc_map = build_unified_tachyon_yaml_map(data);
+                crate::yaml_codec::to_yaml_string(&Value::Object(doc_map))
+            }
         };
         yaml_text.into_bytes()
     } else {
@@ -12638,8 +12648,12 @@ impl AppState {
         let legacy_json_path = path.with_file_name("tachyon.json");
 
         // Live legacy `tachyon.json` always takes precedence over stale `tachyon.known_good.json`
+        // (and over an older `tachyon.yaml`, e.g. after a temporary rollback to JSON)
         // when auto-migrating to unified `tachyon.yaml`.
-        let mut data = if yaml_mode && !path.try_exists()? && legacy_json_path.try_exists()? {
+        let should_migrate_legacy = yaml_mode
+            && legacy_json_path.try_exists()?
+            && (!path.try_exists()? || file_mtime_ns(&legacy_json_path) > file_mtime_ns(&path));
+        let mut data = if should_migrate_legacy {
             let legacy_raw = std::fs::read_to_string(&legacy_json_path)?;
             if let Some(parent) = path.parent() {
                 let backup_dir = parent.join("backup-pre-yaml");
@@ -12652,6 +12666,15 @@ impl AppState {
                         backup_dir.join("tachyon.known_good.json"),
                         &lkg_raw,
                     );
+                }
+                if path.is_file()
+                    && let Ok(prev_yaml) = std::fs::read(&path)
+                {
+                    let _ = crypto_gen::write_file_if_changed(
+                        backup_dir.join("tachyon.yaml.prev"),
+                        &prev_yaml,
+                    );
+                    let _ = std::fs::remove_file(&path);
                 }
             }
             let (mut parsed, _) = parse_store_from_str_tolerant(&legacy_raw)?;
@@ -12764,6 +12787,19 @@ impl AppState {
             }
         };
         let migrated = normalize_loaded_store_data(&mut parsed, &raw, &self.path) || normalized > 0;
+        if is_yaml_store_path(&self.path) {
+            for src in &mut parsed.outbound_sources {
+                if src.cached_nodes.is_empty()
+                    && let Some(prev_src) = current.outbound_sources.iter().find(|prev| {
+                        prev.id == src.id
+                            && prev.subscription_urls == src.subscription_urls
+                            && !prev.cached_nodes.is_empty()
+                    })
+                {
+                    src.cached_nodes = prev_src.cached_nodes.clone();
+                }
+            }
+        }
         if migrated {
             let _ = write_store_json_if_changed(&self.path, &parsed);
         }
@@ -17486,7 +17522,7 @@ config outbound_source 'warp_wizard'
     }
 
     #[tokio::test]
-    async fn test_yaml_store_automigrates_preserves_comments_and_isolates_sub_cache() {
+    async fn test_yaml_store_single_file_preserves_sub_nodes_comments_and_dataplane() {
         let dir = std::env::temp_dir().join(format!(
             "tachyon-yaml-store-test-{}-{}",
             std::process::id(),
@@ -17495,7 +17531,8 @@ config outbound_source 'warp_wizard'
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        // 1. Seed legacy tachyon.json + stale tachyon.known_good.json and verify live tachyon.json wins migration -> tachyon.yaml
+        // 1. Seed legacy tachyon.json (with cached_nodes) + stale tachyon.known_good.json
+        //    and verify live tachyon.json wins migration into a single tachyon.yaml without extra sub_cache files.
         let legacy_json_path = dir.join("tachyon.json");
         let legacy_lkg_path = dir.join("tachyon.known_good.json");
         let mut stale_lkg = RouterStoreData::factory_defaults();
@@ -17507,6 +17544,23 @@ config outbound_source 'warp_wizard'
         .unwrap();
         let mut seed = RouterStoreData::factory_defaults();
         seed.settings.tun_mtu = 1420;
+        if let Some(src) = seed.outbound_sources.first_mut() {
+            src.cached_nodes.push(ParsedProxyNode {
+                tag: "sub-node-1".to_string(),
+                protocol: "vless".to_string(),
+                server: "1.2.3.4".to_string(),
+                server_port: 443,
+                country: "DE".to_string(),
+                raw_uri: "vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443".to_string(),
+                outbound_json: serde_json::json!({
+                    "type": "vless",
+                    "tag": "sub-node-1",
+                    "server": "1.2.3.4",
+                    "server_port": 443,
+                    "uuid": "11111111-1111-1111-1111-111111111111"
+                }),
+            });
+        }
         std::fs::write(&legacy_json_path, serde_json::to_vec_pretty(&seed).unwrap()).unwrap();
 
         let yaml_path = dir.join("tachyon.yaml");
@@ -17517,6 +17571,10 @@ config outbound_source 'warp_wizard'
             dir.join("backup-pre-yaml")
                 .join("tachyon.known_good.json")
                 .exists()
+        );
+        assert!(
+            !dir.join(".tachyon.sub_cache.json").exists(),
+            "cached_nodes must live inside unified tachyon.yaml without extra sub_cache files"
         );
         assert!(
             !legacy_json_path.exists(),
@@ -17534,45 +17592,13 @@ config outbound_source 'warp_wizard'
         assert!(yaml_raw.contains("schema: tachyon/v1"));
         assert!(yaml_raw.contains("router:"));
         assert!(yaml_raw.contains("routing:"));
-
-        // 2. Inject user comment + x-* extension, save with modified setting, verify preserved
-        let annotated = format!("# User header comment\n{yaml_raw}\nx-user-meta:\n  note: keep\n");
-        std::fs::write(&yaml_path, &annotated).unwrap();
-        {
-            let mut d = state.data.write().await;
-            d.settings.tun_mtu = 1408;
-        }
-        assert!(state.save().await.unwrap());
-        let saved_raw = std::fs::read_to_string(&yaml_path).unwrap();
-        assert!(saved_raw.contains("# User header comment"));
-        assert!(saved_raw.contains("x-user-meta:"));
-        assert!(saved_raw.contains("tun_mtu: 1408"));
-
-        // 3. Updating cached_nodes must write to tmpfs sub_cache, NOT rewrite tachyon.yaml
-        let before_yaml_bytes = std::fs::read(&yaml_path).unwrap();
-        {
-            let mut d = state.data.write().await;
-            if let Some(src) = d.outbound_sources.first_mut() {
-                src.cached_nodes.push(ParsedProxyNode {
-                    tag: "sub-node-1".to_string(),
-                    protocol: "vless".to_string(),
-                    server: "1.2.3.4".to_string(),
-                    server_port: 443,
-                    country: "DE".to_string(),
-                    raw_uri: "vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443".to_string(),
-                    outbound_json: serde_json::json!({"type": "vless", "tag": "sub-node-1", "server": "1.2.3.4", "server_port": 443, "uuid": "11111111-1111-1111-1111-111111111111"}),
-                });
-            }
-        }
-        let _ = state.save().await.unwrap();
-        let after_yaml_bytes = std::fs::read(&yaml_path).unwrap();
-        assert_eq!(
-            before_yaml_bytes, after_yaml_bytes,
-            "cached_nodes update must not rewrite tachyon.yaml"
+        assert!(
+            yaml_raw.contains("sub-node-1"),
+            "cached_nodes must be persisted inside tachyon.yaml"
         );
 
-        // Reload and verify cached_nodes are hydrated from sub_cache
-        let reloaded = AppState::load_or_create(&yaml_path).expect("reload yaml with sub_cache");
+        // 2. Cold reload from tachyon.yaml must keep cached_nodes directly from unified file
+        let reloaded = AppState::load_or_create(&yaml_path).expect("cold load yaml");
         assert!(
             reloaded
                 .data
@@ -17583,15 +17609,92 @@ config outbound_source 'warp_wizard'
                 .is_some_and(|s| s.cached_nodes.iter().any(|n| n.tag == "sub-node-1"))
         );
 
-        // 4. effective_core_config_path_for with default legacy path resolves to core-runtime.yaml
+        // 3. Inject user comment + x-* extension, simulate CoreManager DP update + refresh_disk_fingerprint,
+        //    then call state.save() and verify neither DP nor comments/x-* nor cached_nodes are clobbered.
+        let annotated = format!("# User header comment\n{yaml_raw}\nx-user-meta:\n  note: keep\n");
+        std::fs::write(&yaml_path, &annotated).unwrap();
+
+        let dp_cfg = serde_json::json!({
+            "log": { "level": "warn" },
+            "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "vless", "tag": "dp-preserved-node", "server": "203.0.113.10", "server_port": 443, "uuid": "22222222-2222-2222-2222-222222222222" }
+            ],
+            "route": { "final": "direct" }
+        });
+        assert!(
+            crate::core_mgr::CoreManager::write_core_runtime_config_if_changed(&yaml_path, &dp_cfg)
+                .expect("write dp sections into unified yaml")
+        );
+        reloaded.refresh_disk_fingerprint();
+        assert!(
+            !reloaded.is_disk_modified_externally(),
+            "in-process fingerprint refresh must avoid false external-edit detection"
+        );
+
+        {
+            let mut d = reloaded.data.write().await;
+            d.settings.tun_mtu = 1408;
+        }
+        assert!(reloaded.save().await.unwrap());
+        let saved_raw = std::fs::read_to_string(&yaml_path).unwrap();
+        assert!(saved_raw.contains("# User header comment"));
+        assert!(saved_raw.contains("x-user-meta:"));
+        assert!(saved_raw.contains("tun_mtu: 1408"));
+        assert!(
+            saved_raw.contains("dp-preserved-node"),
+            "store.save() must patch Control Plane only and not clobber Data Plane"
+        );
+        assert!(
+            saved_raw.contains("sub-node-1"),
+            "store.save() must keep cached_nodes in unified tachyon.yaml"
+        );
+
+        // 4. External comment edit marks disk modified; reload_from_disk preserves cached_nodes even if wiped on disk
+        let with_ext_comment = format!("# External admin note\n{saved_raw}");
+        std::fs::write(&yaml_path, &with_ext_comment).unwrap();
+        assert!(reloaded.is_disk_modified_externally());
+        reloaded.reload_from_disk().await.unwrap();
+        assert!(
+            reloaded
+                .data
+                .read()
+                .await
+                .outbound_sources
+                .first()
+                .is_some_and(|s| s.cached_nodes.iter().any(|n| n.tag == "sub-node-1"))
+        );
+
+        // 5. effective_core_config_path_for with default legacy path resolves directly to unified tachyon.yaml
         let eff_path = crate::core_mgr::CoreManager::effective_core_config_path_for(
             &reloaded,
             &reloaded.data.read().await.settings,
         );
         assert_eq!(
             eff_path.file_name().and_then(|s| s.to_str()),
-            Some("core-runtime.yaml")
+            Some("tachyon.yaml")
         );
+
+        // 6. Newer legacy tachyon.json appearing over older tachyon.yaml (temporary rollback scenario)
+        //    must migrate cleanly into tachyon.yaml and preserve prior yaml in backup-pre-yaml/tachyon.yaml.prev
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let mut rollback_seed = RouterStoreData::factory_defaults();
+        rollback_seed.settings.tun_mtu = 1492;
+        std::fs::write(
+            &legacy_json_path,
+            serde_json::to_vec_pretty(&rollback_seed).unwrap(),
+        )
+        .unwrap();
+        let remigrated =
+            AppState::load_or_create(&yaml_path).expect("re-migrate newer tachyon.json over yaml");
+        assert_eq!(remigrated.data.read().await.settings.tun_mtu, 1492);
+        assert!(
+            dir.join("backup-pre-yaml")
+                .join("tachyon.yaml.prev")
+                .exists(),
+            "old tachyon.yaml must be backed up as tachyon.yaml.prev on newer json re-migration"
+        );
+        assert!(!legacy_json_path.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

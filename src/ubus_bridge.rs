@@ -120,6 +120,12 @@ fn json_sections_path() -> PathBuf {
         .join("config_sections.json")
 }
 
+fn is_yaml_store_active() -> bool {
+    json_sections_path()
+        .with_file_name("tachyon.yaml")
+        .is_file()
+}
+
 fn json_sections_store() -> &'static RwLock<Map<String, Value>> {
     let is_entware = crate::platform::is_entware();
     let lock = JSON_SECTIONS_STORE.get_or_init(|| {
@@ -168,10 +174,12 @@ fn json_sections_store() -> &'static RwLock<Map<String, Value>> {
             );
             m
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        if !is_yaml_store_active() {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(initial_map.clone()));
         }
-        let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(initial_map.clone()));
         RwLock::new(initial_map)
     });
     if !is_entware {
@@ -189,8 +197,10 @@ fn json_sections_store() -> &'static RwLock<Map<String, Value>> {
                 {
                     *guard = parsed.clone();
                     LAST_UCI_MTIME_NS.store(cur_mtime, std::sync::atomic::Ordering::Relaxed);
-                    let path = json_sections_path();
-                    let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(parsed));
+                    if !is_yaml_store_active() {
+                        let path = json_sections_path();
+                        let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(parsed));
+                    }
                 }
             }
         }
@@ -199,6 +209,9 @@ fn json_sections_store() -> &'static RwLock<Map<String, Value>> {
 }
 
 fn persist_json_sections(map: &Map<String, Value>) {
+    if is_yaml_store_active() {
+        return;
+    }
     let path = json_sections_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);

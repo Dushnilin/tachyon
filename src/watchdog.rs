@@ -631,7 +631,8 @@ pub(crate) fn compute_desired_digest(store: &crate::store::RouterStoreData) -> S
 fn read_disk_config_digest(path: &str) -> Option<String> {
     let raw = std::fs::read_to_string(path).ok()?;
     let val = crate::yaml_codec::parse_json_or_yaml(&raw)?;
-    Some(compute_config_digest(&val))
+    let dp = crate::yaml_codec::strip_control_plane_sections(&val);
+    Some(compute_config_digest(&dp))
 }
 
 pub(crate) fn detect_config_drift(
@@ -3059,19 +3060,27 @@ default dev pppoe-wan scope link
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let runtime_yaml = dir.join("core-runtime.yaml");
+        let runtime_yaml = dir.join("tachyon.yaml");
         let ir = serde_json::json!({
             "log": { "level": "warn" },
             "outbounds": [{ "type": "direct", "tag": "direct" }],
             "route": { "final": "direct" }
         });
         let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&ir);
-        let yaml_str = crate::yaml_codec::to_yaml_string(&v1);
+        let mut unified_map = v1.as_object().cloned().unwrap_or_default();
+        unified_map.insert(
+            "router".to_string(),
+            serde_json::json!({ "settings": { "listen_port": 1680 } }),
+        );
+        let yaml_str = format!(
+            "# Unified router config\n{}",
+            crate::yaml_codec::to_yaml_string(&Value::Object(unified_map))
+        );
         std::fs::write(&runtime_yaml, &yaml_str).unwrap();
 
         let expected_prepared = compute_config_digest(&v1);
         let disk_digest = read_disk_config_digest(&runtime_yaml.to_string_lossy())
-            .expect("disk digest must parse YAML");
+            .expect("disk digest must parse unified YAML");
         assert_eq!(disk_digest, expected_prepared);
 
         let mut wd = WatchdogState::default();

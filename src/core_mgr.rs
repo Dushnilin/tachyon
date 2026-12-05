@@ -1342,32 +1342,23 @@ impl CoreManager {
         settings: &crate::store::GlobalSettings,
     ) -> PathBuf {
         let p = crate::platform::paths();
-        let state_dir = state.path.parent().unwrap_or_else(|| Path::new("data"));
-        let is_tmp_staging = state_dir.to_string_lossy().starts_with("/tmp/tachyon-rs")
-            && (p.init_script.exists() || Path::new("/etc/init.d/tachyon").exists());
-        if is_tmp_staging {
-            return if crate::store::is_yaml_store_path(&state.path) {
-                state_dir.join("core-runtime.yaml")
-            } else {
-                state_dir.join("tachyon-core-config.json")
-            };
-        }
         let configured = settings.core_config_path.trim();
         let default_legacy_path = p.core_config_dir.join("config.json");
         let is_default_legacy = configured.is_empty()
             || configured == "/etc/tachyon-core/config.json"
-            || Path::new(configured) == default_legacy_path;
+            || Path::new(configured) == default_legacy_path
+            || Path::new(configured) == state.path;
         if crate::store::is_yaml_store_path(&state.path) && is_default_legacy {
-            // Keep runtime compiled core config strictly in tmpfs (0 flash writes in /etc/tachyon-core)
-            #[cfg(test)]
-            {
-                state_dir.join("core-runtime.yaml")
-            }
-            #[cfg(not(test))]
-            {
-                crate::store::runtime_state_dir().join("core-runtime.yaml")
-            }
-        } else if configured.is_empty() {
+            // Single-file contract: core runs directly off the unified `tachyon.yaml`.
+            return state.path.clone();
+        }
+        let state_dir = state.path.parent().unwrap_or_else(|| Path::new("data"));
+        let is_tmp_staging = state_dir.to_string_lossy().starts_with("/tmp/tachyon-rs")
+            && (p.init_script.exists() || Path::new("/etc/init.d/tachyon").exists());
+        if is_tmp_staging {
+            return state_dir.join("tachyon-core-config.json");
+        }
+        if configured.is_empty() {
             default_legacy_path
         } else {
             PathBuf::from(configured)
@@ -1383,7 +1374,7 @@ impl CoreManager {
         };
         push_unique(
             &mut out,
-            crate::store::runtime_state_dir().join("core-runtime.yaml"),
+            crate::platform::paths().data_dir.join("tachyon.yaml"),
         );
         let trimmed = configured.trim();
         if !trimmed.is_empty() {
@@ -1403,8 +1394,31 @@ impl CoreManager {
     ) -> anyhow::Result<bool> {
         if crate::store::is_yaml_store_path(path) {
             let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(ir_cfg);
-            let yaml = crate::yaml_codec::to_yaml_string(&v1);
-            crypto_gen::write_file_if_changed(path, yaml.as_bytes())
+            let dp_map = v1.as_object().cloned().unwrap_or_default();
+            let yaml = if let Ok(existing) = std::fs::read_to_string(path)
+                && !existing.trim().is_empty()
+                && let Ok(parsed_existing) = crate::yaml_codec::parse_yaml(&existing)
+                && parsed_existing
+                    .as_object()
+                    .is_some_and(|m| m.keys().any(|k| crate::yaml_codec::is_control_plane_key(k)))
+            {
+                let removals: Vec<&str> = crate::yaml_codec::DATA_PLANE_TOP_KEYS
+                    .iter()
+                    .copied()
+                    .filter(|k| !dp_map.contains_key(*k))
+                    .collect();
+                crate::yaml_codec::patch_yaml_sections(&existing, &dp_map, &removals)
+                    .unwrap_or_else(|_| crate::yaml_codec::to_yaml_string(&v1))
+            } else {
+                crate::yaml_codec::to_yaml_string(&v1)
+            };
+            let written =
+                crypto_gen::write_bytes_with_mode_if_changed(path, yaml.as_bytes(), 0o600)?;
+            #[cfg(unix)]
+            if written {
+                crate::platform::sync_parent_dir(path);
+            }
+            Ok(written)
         } else {
             crypto_gen::write_json_if_changed(path, ir_cfg)
         }
@@ -2204,6 +2218,36 @@ impl CoreManager {
         candidate_cfg: &Value,
         use_yaml: bool,
     ) -> Result<(), String> {
+        if use_yaml {
+            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(candidate_cfg);
+            let yaml = crate::yaml_codec::to_yaml_string(&v1);
+            let mut stdin_cmd = Command::new(bin_path);
+            stdin_cmd.args(["check", "-c", "-"]);
+            match Self::run_command_stdin_output_with_timeout(
+                &mut stdin_cmd,
+                Some(yaml.as_bytes()),
+                Duration::from_secs(15),
+            )
+            .await
+            {
+                Ok(out) if out.status.success() => return Ok(()),
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let combined = format!("{}{}", stderr.trim(), stdout.trim());
+                    // Fallback to temp file only if an older binary does not recognize `-c -`
+                    let unsupported_stdin = combined.contains("read -:");
+                    if !unsupported_stdin {
+                        return Err(combined);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                    return Err("tachyon-core check timed out after 15s".to_string());
+                }
+                Err(e) => return Err(format!("failed to invoke tachyon-core check: {e}")),
+            }
+        }
+
         static CHECK_CANDIDATE_SEQ: PortableAtomicU64 = PortableAtomicU64::new(0);
         struct CandidateFileGuard(PathBuf);
         impl Drop for CandidateFileGuard {
@@ -2488,11 +2532,14 @@ impl CoreManager {
 
         if is_tmp_staging {
             let staging_cfg = if crate::store::is_yaml_store_path(&self.state.path) {
-                state_dir.join("core-runtime.yaml")
+                self.state.path.clone()
             } else {
                 state_dir.join("tachyon-core-config.json")
             };
             Self::write_core_runtime_config_if_changed(&staging_cfg, &prepared_cfg)?;
+            if staging_cfg == self.state.path {
+                self.state.refresh_disk_fingerprint();
+            }
             return Ok((staging_cfg, prepared_cfg, quarantined));
         }
 
@@ -2505,13 +2552,16 @@ impl CoreManager {
             target_cfg_path
         } else {
             let fallback = if crate::store::is_yaml_store_path(&self.state.path) {
-                state_dir.join("core-runtime.yaml")
+                self.state.path.clone()
             } else {
                 state_dir.join("tachyon-core-config.json")
             };
             Self::write_core_runtime_config_if_changed(&fallback, &prepared_cfg)?;
             fallback
         };
+        if written_path == self.state.path {
+            self.state.refresh_disk_fingerprint();
+        }
         Ok((written_path, prepared_cfg, quarantined))
     }
 
@@ -2846,6 +2896,9 @@ impl CoreManager {
                     )
                     .await;
                     return Err(e);
+                }
+                if cfg_path == self.state.path {
+                    self.state.refresh_disk_fingerprint();
                 }
                 match boxed_fut(|| Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit))
                     .await
