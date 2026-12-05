@@ -1369,6 +1369,46 @@ function createSnapshotsWidget() {
     return execSnapshotJson(args).then(function () {});
   }
 
+  function isTemplatePayloadText(rawText: string): boolean {
+    const trimmed = (rawText || '').trim();
+    if (!trimmed.startsWith('{')) return false;
+    try {
+      const obj = JSON.parse(trimmed);
+      const prof = obj && obj.profile ? obj.profile : obj;
+      return Boolean(
+        prof &&
+          (prof.template === true || prof.scope === 'template'),
+      );
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function notifySectionsNeedingProxy(res: any) {
+    const sections =
+      res && Array.isArray(res.sections_needing_proxy)
+        ? res.sections_needing_proxy.filter(
+            (s: any) => typeof s === 'string' && s.trim() !== '',
+          )
+        : [];
+    if (sections.length === 0) return;
+    ui.addNotification(
+      null,
+      E('div', {}, [
+        E(
+          'p',
+          { style: 'font-weight:600;margin-bottom:4px;' },
+          _tr(
+            'Для следующих proxy-секций нужно выбрать узел или добавить подписку:',
+            'Select a node or add a subscription for the following proxy sections:',
+          ),
+        ),
+        E('p', { style: 'margin:0;' }, sections.join(', ')),
+      ]),
+      'warning',
+    );
+  }
+
   function showDiffModal(snap) {
     execSnapshotJson(['snapshot_diff', snap.file])
       .then(function (data) {
@@ -1888,6 +1928,14 @@ function createSnapshotsWidget() {
 
   btnImport.addEventListener('click', function () {
     let loadedFileText = '';
+    let preserveTouched = false;
+    const preserveCheckbox = E('input', {
+      type: 'checkbox',
+      style: 'margin:0;',
+    }) as HTMLInputElement;
+    preserveCheckbox.addEventListener('change', function () {
+      preserveTouched = true;
+    });
     const textarea = E('textarea', {
       class: 'cbi-input-textarea',
       style:
@@ -1896,6 +1944,9 @@ function createSnapshotsWidget() {
     });
     textarea.addEventListener('input', function () {
       loadedFileText = '';
+      if (!preserveTouched && isTemplatePayloadText(textarea.value)) {
+        preserveCheckbox.checked = true;
+      }
     });
     const fileInput = E('input', {
       type: 'file',
@@ -1909,6 +1960,9 @@ function createSnapshotsWidget() {
       reader.onload = function (ev) {
         const text = String((ev && ev.target && ev.target.result) || '');
         loadedFileText = text;
+        if (!preserveTouched && isTemplatePayloadText(text)) {
+          preserveCheckbox.checked = true;
+        }
         textarea.value =
           text.length > 65536
             ? text.slice(0, 4096) +
@@ -1928,7 +1982,11 @@ function createSnapshotsWidget() {
       return btoa(binary);
     }
 
-    function uploadImportChunks(rawText: string, tmpImportPath: string) {
+    function uploadImportChunks(
+      rawText: string,
+      tmpImportPath: string,
+      preservePrefix: string,
+    ) {
       const bytes =
         typeof TextEncoder !== 'undefined'
           ? new TextEncoder().encode(rawText)
@@ -1954,7 +2012,10 @@ function createSnapshotsWidget() {
           return chain;
         })
         .then(function () {
-          return execSnapshot(['snapshot_import', tmpImportPath]);
+          return execSnapshotJson([
+            'snapshot_import',
+            preservePrefix + tmpImportPath,
+          ]);
         });
     }
 
@@ -1970,6 +2031,24 @@ function createSnapshotsWidget() {
         ),
         fileInput,
         textarea,
+        E(
+          'label',
+          {
+            style:
+              'display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;margin:8px 0;',
+          },
+          [
+            preserveCheckbox,
+            E(
+              'span',
+              {},
+              _tr(
+                'Сохранить текущие подписки и узлы',
+                'Preserve current subscriptions and nodes',
+              ),
+            ),
+          ],
+        ),
         E('div', { class: 'button-row' }, [
           E(
             'button',
@@ -1990,6 +2069,9 @@ function createSnapshotsWidget() {
               click: function () {
                 const raw = (loadedFileText || textarea.value || '').trim();
                 if (!raw) return;
+                const preservePrefix = preserveCheckbox.checked
+                  ? 'preserve:'
+                  : 'no-preserve:';
                 ui.hideModal();
                 const tmpImportPath = '/tmp/tachyon-snapshot-import.json';
                 const buildSlimPayload = function (text: string) {
@@ -2011,7 +2093,7 @@ function createSnapshotsWidget() {
                   } catch (_e) {}
                   return text;
                 };
-                uploadImportChunks(raw, tmpImportPath)
+                uploadImportChunks(raw, tmpImportPath, preservePrefix)
                   .catch(function () {
                     return fs
                       .write(tmpImportPath, raw)
@@ -2023,14 +2105,21 @@ function createSnapshotsWidget() {
                         throw new Error('write_failed');
                       })
                       .then(function () {
-                        return execSnapshot(['snapshot_import', tmpImportPath]);
+                        return execSnapshotJson([
+                          'snapshot_import',
+                          preservePrefix + tmpImportPath,
+                        ]);
                       });
                   })
                   .catch(function () {
                     const slim = buildSlimPayload(raw);
-                    return execSnapshot(['snapshot_import', slim]);
+                    return execSnapshotJson([
+                      'snapshot_import',
+                      preservePrefix + slim,
+                    ]);
                   })
-                  .then(function () {
+                  .then(function (res: any) {
+                    notifySectionsNeedingProxy(res);
                     loadSnapshots();
                   })
                   .catch(function () {
@@ -2118,7 +2207,7 @@ function createSnapshotsWidget() {
   }
 
   btnCopyCode.addEventListener('click', function () {
-    let currentScope: 'routes' | 'full' = 'routes';
+    let currentScope: 'routes' | 'full' | 'template' = 'routes';
     let currentCode = '';
 
     const radioRoutes = E('input', {
@@ -2132,6 +2221,12 @@ function createSnapshotsWidget() {
       type: 'radio',
       name: 'tachyon-transfer-scope',
       value: 'full',
+    }) as HTMLInputElement;
+
+    const radioTemplate = E('input', {
+      type: 'radio',
+      name: 'tachyon-transfer-scope',
+      value: 'template',
     }) as HTMLInputElement;
 
     const summaryEl = E(
@@ -2151,7 +2246,7 @@ function createSnapshotsWidget() {
       placeholder: 'tachyon://cfg1/...',
     }) as HTMLTextAreaElement;
 
-    function loadCodeForScope(scope: 'routes' | 'full') {
+    function loadCodeForScope(scope: 'routes' | 'full' | 'template') {
       currentScope = scope;
       currentCode = '';
       codeArea.value = '';
@@ -2210,6 +2305,11 @@ function createSnapshotsWidget() {
         loadCodeForScope('full');
       }
     });
+    radioTemplate.addEventListener('change', function () {
+      if (radioTemplate.checked && currentScope !== 'template') {
+        loadCodeForScope('template');
+      }
+    });
 
     ui.showModal(
       _('Copy Transfer Code'),
@@ -2260,6 +2360,24 @@ function createSnapshotsWidget() {
                 ),
               ],
             ),
+            E(
+              'label',
+              {
+                style:
+                  'display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;',
+              },
+              [
+                radioTemplate,
+                E(
+                  'span',
+                  {},
+                  _tr(
+                    'Шаблон без подписок и ключей',
+                    'Template without subscriptions and keys',
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
         summaryEl,
@@ -2303,7 +2421,9 @@ function createSnapshotsWidget() {
                 a.download =
                   currentScope === 'routes'
                     ? 'tachyon-routes.json'
-                    : 'tachyon-config.json';
+                    : currentScope === 'template'
+                      ? 'tachyon-template.json'
+                      : 'tachyon-config.json';
                 document.body.appendChild(a);
                 a.click();
                 setTimeout(function () {
@@ -2365,6 +2485,15 @@ function createSnapshotsWidget() {
     let inspectedSource = '';
     let inspectPromise: Promise<string> | null = null;
     let inspectTimer: any = null;
+    let pastePreserveTouched = false;
+
+    const pastePreserveCheckbox = E('input', {
+      type: 'checkbox',
+      style: 'margin:0;',
+    }) as HTMLInputElement;
+    pastePreserveCheckbox.addEventListener('change', function () {
+      pastePreserveTouched = true;
+    });
 
     function normalizeTransferInput(rawText: string): string {
       const trimmed = (rawText || '').trim();
@@ -2453,8 +2582,18 @@ function createSnapshotsWidget() {
           ]);
         })
         .then(function (info: any) {
-          const scopeLabel =
-            info && info.scope === 'full'
+          const isTmpl = Boolean(
+            info && (info.template === true || info.scope === 'template'),
+          );
+          if (isTmpl && !pastePreserveTouched) {
+            pastePreserveCheckbox.checked = true;
+          }
+          const scopeLabel = isTmpl
+            ? _tr(
+                'Шаблон без подписок и ключей',
+                'Template without subscriptions and keys',
+              )
+            : info && info.scope === 'full'
               ? _('Full configuration')
               : _('Routes only');
           const summaryStr = formatTransferCountsSummary(
@@ -2562,6 +2701,24 @@ function createSnapshotsWidget() {
               },
               [radioMerge, E('span', {}, _('Merge (add to existing routes)'))],
             ),
+            E(
+              'label',
+              {
+                style:
+                  'display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;',
+              },
+              [
+                pastePreserveCheckbox,
+                E(
+                  'span',
+                  {},
+                  _tr(
+                    'Сохранить текущие подписки и узлы',
+                    'Preserve current subscriptions and nodes',
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
         E('div', { class: 'button-row' }, [
@@ -2605,12 +2762,16 @@ function createSnapshotsWidget() {
                   : inspectPromise || uploadCodeBufferIfNeeded(raw);
                 targetPromise
                   .then(function (argTarget) {
+                    const preserveFlag = pastePreserveCheckbox.checked
+                      ? 'preserve:'
+                      : 'no-preserve:';
                     return execSnapshotJson([
                       'snapshot_import',
-                      'code-apply:' + applyMode + ':' + argTarget,
+                      'code-apply:' + applyMode + ':' + preserveFlag + argTarget,
                     ]);
                   })
-                  .then(function () {
+                  .then(function (res: any) {
+                    notifySectionsNeedingProxy(res);
                     ui.addNotification(
                       null,
                       E(
@@ -5130,6 +5291,39 @@ function createSettingsContent(section, capabilities) {
   o = section.taboption(
     'network',
     form.Flag,
+    'game_console_optimizer',
+    _('Game Console Optimizer (NAT Type 1)'),
+    _(
+      'Bypasses UDP traffic for selected game consoles (PS5/Xbox) to achieve NAT Type 1 / 2 (Full Cone NAT) for P2P matchmaking, while keeping TCP (PSN/Auth) routed through the proxy.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  const gameConsoleIpsOpt = section.taboption(
+    'network',
+    form.DynamicList,
+    'game_console_ips',
+    _('Game Console IPs'),
+    _('Select or enter the IP addresses of your game consoles.'),
+  );
+  gameConsoleIpsOpt.depends('game_console_optimizer', '1');
+  gameConsoleIpsOpt.datatype = 'ipaddr';
+  gameConsoleIpsOpt.renderWidget = function (
+    section_id,
+    option_index,
+    cfgvalue,
+  ) {
+    return local_devices.createLocalDeviceDynamicListWidget(
+      this,
+      section_id,
+      cfgvalue,
+    );
+  };
+
+  o = section.taboption(
+    'network',
+    form.Flag,
     'tun_kill_switch',
     _tr(
       'Kill-switch TUN при падении ядра',
@@ -6006,39 +6200,6 @@ function createSettingsContent(section, capabilities) {
     }
 
     return true;
-  };
-
-  o = section.taboption(
-    'services',
-    form.Flag,
-    'game_console_optimizer',
-    _('Game Console Optimizer (NAT Type 1)'),
-    _(
-      'Bypasses UDP traffic for selected game consoles (PS5/Xbox) to achieve NAT Type 1 / 2 (Full Cone NAT) for P2P matchmaking, while keeping TCP (PSN/Auth) routed through the proxy.',
-    ),
-  );
-  o.default = '0';
-  o.rmempty = false;
-
-  const gameConsoleIpsOpt = section.taboption(
-    'services',
-    form.DynamicList,
-    'game_console_ips',
-    _('Game Console IPs'),
-    _('Select or enter the IP addresses of your game consoles.'),
-  );
-  gameConsoleIpsOpt.depends('game_console_optimizer', '1');
-  gameConsoleIpsOpt.datatype = 'ipaddr';
-  gameConsoleIpsOpt.renderWidget = function (
-    section_id,
-    option_index,
-    cfgvalue,
-  ) {
-    return local_devices.createLocalDeviceDynamicListWidget(
-      this,
-      section_id,
-      cfgvalue,
-    );
   };
 
   o = section.taboption(

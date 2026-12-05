@@ -2879,13 +2879,35 @@ async fn dispatch_api(
         }
         ("POST", "/api/snapshots/export") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
-            let target = val
+            let is_template = val
+                .get("template")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || val.get("scope").and_then(Value::as_str) == Some("template");
+            let raw_target = val
                 .get("target")
                 .or_else(|| val.get("mode"))
                 .or_else(|| val.get("file"))
+                .or_else(|| val.get("scope"))
                 .and_then(Value::as_str);
+            let target_owned;
+            let effective_target = if is_template {
+                match raw_target {
+                    Some("code")
+                    | Some("code:routes")
+                    | Some("code:full")
+                    | Some("code:template") => Some("code:template"),
+                    Some(t) if t != "template" && !t.starts_with("template:") => {
+                        target_owned = format!("template:{t}");
+                        Some(target_owned.as_str())
+                    }
+                    _ => Some("template"),
+                }
+            } else {
+                raw_target
+            };
             let cur_secs = ubus_bridge::get_json_sections_snapshot();
-            let res = snapshots::snapshot_export(state, &cur_secs, target).await;
+            let res = snapshots::snapshot_export(state, &cur_secs, effective_target).await;
             send_json(stream, 200, &res).await
         }
         ("POST", "/api/snapshots/import") => {
@@ -2894,8 +2916,16 @@ async fn dispatch_api(
                 .get("spec")
                 .or_else(|| val.get("code"))
                 .and_then(Value::as_str);
+            let preserve_subscriptions = val.get("preserve_subscriptions").and_then(Value::as_bool);
             let cur_secs = ubus_bridge::get_json_sections_snapshot();
-            match snapshots::snapshot_import(state, &cur_secs, spec).await {
+            match snapshots::snapshot_import_with_options(
+                state,
+                &cur_secs,
+                spec,
+                preserve_subscriptions,
+            )
+            .await
+            {
                 snapshots::ImportOutcome::ResponseOnly(v) => send_json(stream, 200, &v).await,
                 snapshots::ImportOutcome::AppliedState {
                     response,

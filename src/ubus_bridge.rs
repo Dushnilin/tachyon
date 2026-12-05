@@ -15125,10 +15125,22 @@ async fn execute_cli_part_routes_state(
         }
         "snapshot_import" => {
             let cur_secs = get_json_sections_snapshot();
-            match Box::pin(crate::snapshots::snapshot_import(
+            let preserve_subscriptions = rest.get(1).and_then(|s| match s.trim() {
+                "preserve" | "preserve=true" | "preserve_subscriptions=true" | "true" | "1" => {
+                    Some(true)
+                }
+                "no-preserve"
+                | "preserve=false"
+                | "preserve_subscriptions=false"
+                | "false"
+                | "0" => Some(false),
+                _ => None,
+            });
+            match Box::pin(crate::snapshots::snapshot_import_with_options(
                 state,
                 &cur_secs,
                 rest.first().map(String::as_str),
+                preserve_subscriptions,
             ))
             .await
             {
