@@ -4176,14 +4176,45 @@ impl CoreManager {
             "https://",
             "happ://add/",
             "happ://import/",
+            "happ://sub/",
             "happ://crypt",
+            "crypt/",
+            "crypt2/",
+            "crypt3/",
+            "crypt4/",
+            "crypt5/",
             "v2raytun://import/",
+            "v2raytun://add/",
             "v2raytun://crypt/",
             "incy://add/",
             "incy://import/",
+            "incy://crypt1/",
             "hiddify://import/",
+            "hiddify://add/",
             "clash://install-config",
+            "clashmeta://install-config",
+            "clash-verge://install-config",
+            "mihomo://install-config",
+            "flclash://install-config",
+            "karing://install-config",
             "sing-box://import-remote-profile",
+            "v2rayng://install-config",
+            "v2rayng://install-sub",
+            "v2rayng://import/",
+            "v2rayng://add/",
+            "v2rayn://install-config",
+            "v2rayn://install-sub",
+            "v2rayn://import/",
+            "v2rayn://add/",
+            "shadowrocket://add/",
+            "shadowrocket://import/",
+            "streisand://import/",
+            "streisand://add/",
+            "nekobox://install-config",
+            "nekobox://import/",
+            "nekobox://add/",
+            "amnezia://import/",
+            "amnezia://add/",
             "ssconf://",
             "sub://",
         ]
@@ -5263,12 +5294,25 @@ impl CoreManager {
             for prefix in [
                 "happ://add/",
                 "happ://import/",
+                "happ://sub/",
                 "v2raytun://import/",
                 "v2raytun://add/",
                 "incy://add/",
                 "incy://import/",
                 "hiddify://import/",
                 "hiddify://add/",
+                "v2rayn://import/",
+                "v2rayn://add/",
+                "v2rayng://import/",
+                "v2rayng://add/",
+                "shadowrocket://add/",
+                "shadowrocket://import/",
+                "streisand://import/",
+                "streisand://add/",
+                "nekobox://import/",
+                "nekobox://add/",
+                "amnezia://import/",
+                "amnezia://add/",
             ] {
                 if lc.starts_with(prefix) {
                     let rest = trimmed[prefix.len()..].trim();
@@ -5286,7 +5330,16 @@ impl CoreManager {
             if next.is_none()
                 && (lc.starts_with("clash://install-config")
                     || lc.starts_with("clashmeta://install-config")
-                    || lc.starts_with("sing-box://import-remote-profile"))
+                    || lc.starts_with("clash-verge://install-config")
+                    || lc.starts_with("mihomo://install-config")
+                    || lc.starts_with("flclash://install-config")
+                    || lc.starts_with("karing://install-config")
+                    || lc.starts_with("sing-box://import-remote-profile")
+                    || lc.starts_with("v2rayng://install-config")
+                    || lc.starts_with("v2rayng://install-sub")
+                    || lc.starts_with("v2rayn://install-config")
+                    || lc.starts_with("v2rayn://install-sub")
+                    || lc.starts_with("nekobox://install-config"))
                 && let Some((_, q)) = trimmed.split_once('?')
             {
                 for pair in q.split('&') {
@@ -5311,12 +5364,16 @@ impl CoreManager {
             }
             if next.is_none() && lc.starts_with("sub://") {
                 let rest = trimmed["sub://".len()..].trim();
-                let (b64_part, _) = rest.split_once('#').unwrap_or((rest, ""));
-                if let Some(decoded) = decode_base64_flex_bytes(b64_part)
-                    && let Ok(url_str) = String::from_utf8(decoded)
-                    && !url_str.trim().is_empty()
-                {
-                    next = Some(url_str.trim().to_string());
+                if rest.starts_with("http://") || rest.starts_with("https://") {
+                    next = Some(rest.to_string());
+                } else {
+                    let (b64_part, _) = rest.split_once('#').unwrap_or((rest, ""));
+                    if let Some(decoded) = decode_base64_flex_bytes(b64_part)
+                        && let Ok(url_str) = String::from_utf8(decoded)
+                        && !url_str.trim().is_empty()
+                    {
+                        next = Some(url_str.trim().to_string());
+                    }
                 }
             }
             match next {
@@ -14002,5 +14059,65 @@ mod core_mgr_tests {
         assert_eq!(dec.to, "backup-vless");
         assert_eq!(dec.reason, "desync_degradation");
         assert!(dec.on_backup);
+    }
+
+    #[test]
+    fn subscription_all_wrappers_and_encrypted_schemes_parity() {
+        let target = "https://sub.example.com/feed?a=1";
+        let enc = "https%3A%2F%2Fsub.example.com%2Ffeed%3Fa%3D1";
+        for wrapped in [
+            format!("happ://add/{target}"),
+            format!("happ://import/{target}"),
+            format!("happ://sub/{enc}"),
+            format!("v2raytun://import/{enc}"),
+            format!("v2raytun://add/{target}"),
+            format!("incy://add/{target}"),
+            format!("incy://import/{enc}"),
+            format!("hiddify://import/{target}"),
+            format!("hiddify://add/{target}"),
+            format!("clash://install-config?url={enc}"),
+            format!("clashmeta://install-config?url={enc}"),
+            format!("clash-verge://install-config?url={enc}"),
+            format!("mihomo://install-config?url={enc}"),
+            format!("flclash://install-config?url={enc}"),
+            format!("karing://install-config?url={enc}"),
+            format!("sing-box://import-remote-profile?url={enc}"),
+            format!("v2rayng://install-config?url={enc}"),
+            format!("v2rayng://install-sub?url={enc}"),
+            format!("v2rayng://import/{target}"),
+            format!("v2rayn://install-sub?url={enc}"),
+            format!("shadowrocket://add/{enc}"),
+            format!("streisand://import/{target}"),
+            format!("nekobox://install-config?url={enc}"),
+            format!("nekobox://import/{target}"),
+            format!("amnezia://import/{target}"),
+            format!("sub://{target}"),
+            "ssconf://sub.example.com/feed?a=1".to_string(),
+        ] {
+            assert!(
+                CoreManager::is_remote_or_wrapper_sub_entry(&wrapped),
+                "is_remote_or_wrapper_sub_entry failed for {wrapped}"
+            );
+            let unwrapped = CoreManager::unwrap_subscription_entry(&wrapped);
+            assert_eq!(unwrapped, target, "unwrap mismatch for {wrapped}");
+        }
+
+        for enc_scheme in [
+            "happ://crypt/abc",
+            "happ://crypt2/abc",
+            "happ://crypt3/abc",
+            "happ://crypt4/abc",
+            "happ://crypt5/abc",
+            "crypt/abc",
+            "crypt4/abc",
+            "crypt5/abc",
+            "v2raytun://crypt/abc",
+            "incy://crypt1/abc",
+        ] {
+            assert!(
+                CoreManager::is_remote_or_wrapper_sub_entry(enc_scheme),
+                "encrypted link rejected by is_remote_or_wrapper_sub_entry: {enc_scheme}"
+            );
+        }
     }
 }
