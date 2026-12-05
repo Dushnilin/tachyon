@@ -6,7 +6,9 @@
 //! `direct`, `bypass`, `dns`, `desync`), and persists confirmed domains to the chosen
 //! target section's `user_domains` via transactional config updates + hot-reload.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -25,10 +27,19 @@ use crate::ubus_bridge;
 
 const MAX_STREAKS: usize = 256;
 const MAX_COOLDOWNS: usize = 512;
+const MAX_ZONE_UNREACH_HITS: usize = 128;
 const MAX_RECENT_EVENTS: usize = 40;
 const COOLDOWN_SECS: i64 = 300;
+const TRANSIENT_RETRY_SECS: i64 = 60;
+const EXCLUDED_RULE_COOLDOWN_SECS: i64 = 1800;
+const NEGATIVE_DIRECT_BACKOFF_SECS: &[i64] = &[300, 600, 1200, 1800];
+const NEGATIVE_UNREACH_BACKOFF_SECS: &[i64] = &[300, 900, 1800, 3600];
+const NEGATIVE_BACKOFF_DECAY_SECS: i64 = 3600;
+const ZONE_UNREACH_WINDOW_SECS: i64 = 900;
 const DEFAULT_CONFIRM_WINDOW_SECS: i64 = 60;
+const PLUS_REPEAT_CONFIRM_WINDOW_SECS: i64 = 30;
 const DEFAULT_MIN_FAILURES: u32 = 2;
+const PLUS_REPEAT_MIN_FAILURES: u32 = 2;
 const LOOP_INTERVAL_SECS: u64 = 30;
 const MAX_PROBES_PER_TICK: usize = 3;
 const PLUS_SHORT_COMPLETED_MIN_HITS: usize = 2;
@@ -95,6 +106,14 @@ const MULTI_LABEL_PUBLIC_SUFFIXES: &[&str] = &[
     "fly.dev",
     "onrender.com",
     "r2.dev",
+    "blogspot.com",
+    "wordpress.com",
+    "myshopify.com",
+    "substack.com",
+    "duckdns.org",
+    "ddns.net",
+    "no-ip.org",
+    "azureedge.net",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,12 +133,48 @@ pub struct SmartDetectEvent {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CooldownKind {
+    Positive,
+    DirectReachable,
+    UnreachableEverywhere,
+    ExcludedByRule,
+    TransientRetry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct CooldownEntry {
+    expires_at: i64,
+    #[serde(default)]
+    decay_at: i64,
+    #[serde(default)]
+    neg_step: u8,
+    kind: CooldownKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedCooldownCache {
+    v: u8,
+    entries: HashMap<String, CooldownEntry>,
+}
+
 #[derive(Debug, Default)]
 struct SmartDetectRuntimeState {
     last_tick_unix: i64,
     paused_reason: String,
     streaks: HashMap<String, CandidateStreak>,
-    cooldowns: HashMap<String, i64>,
+    cooldowns: HashMap<String, CooldownEntry>,
+    zone_unreach_hits: HashMap<String, (u8, i64)>,
+    adaptive_suppressed_probes: u64,
+    network_epoch_resets: u64,
+    last_core_running: Option<bool>,
+    last_wan_healthy: Option<bool>,
+    last_dns_healthy: Option<bool>,
+    last_targets_healthy: Option<bool>,
+    last_config_fingerprint: Option<u64>,
+    last_outbound_fingerprint: Option<u64>,
+    last_wan_failover_switch_ts: Option<i64>,
     cooldowns_loaded: bool,
     recent_events: Vec<SmartDetectEvent>,
 }
@@ -310,28 +365,72 @@ pub fn normalize_candidate_host(raw: &str) -> Option<String> {
     Some(host)
 }
 
+enum ParsedDomainRule {
+    Exact(String),
+    Suffix(String),
+    Keyword(String),
+}
+
+fn parse_domain_rule_tokens(raw_rule: &str) -> Vec<ParsedDomainRule> {
+    let before_comment = raw_rule.split('#').next().unwrap_or("").trim();
+    if before_comment.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for tok in before_comment.split([',', ' ', '\t']) {
+        let lower = tok.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            continue;
+        }
+        if let Some(rest) = lower.strip_prefix("full:") {
+            let clean = rest.trim_start_matches('.').trim_end_matches('.');
+            if !clean.is_empty() {
+                out.push(ParsedDomainRule::Exact(clean.to_string()));
+            }
+        } else if let Some(rest) = lower
+            .strip_prefix("domain:")
+            .or_else(|| lower.strip_prefix("domain_suffix:"))
+        {
+            let clean = rest
+                .trim_start_matches("*.")
+                .trim_start_matches('.')
+                .trim_end_matches('.');
+            if !clean.is_empty() {
+                out.push(ParsedDomainRule::Suffix(clean.to_string()));
+            }
+        } else if let Some(rest) = lower
+            .strip_prefix("keyword:")
+            .or_else(|| lower.strip_prefix("domain_keyword:"))
+        {
+            let clean = rest.trim();
+            if !clean.is_empty() {
+                out.push(ParsedDomainRule::Keyword(clean.to_string()));
+            }
+        } else if lower.starts_with("regex:") || lower.starts_with("domain_regex:") {
+            continue;
+        } else {
+            let clean = lower
+                .trim_start_matches("*.")
+                .trim_start_matches('.')
+                .trim_end_matches('.');
+            if !clean.is_empty() {
+                out.push(ParsedDomainRule::Suffix(clean.to_string()));
+            }
+        }
+    }
+    out
+}
+
 fn host_matches_domain_rule(host: &str, raw_rule: &str) -> bool {
-    let token = raw_rule
-        .split('#')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if token.is_empty() {
-        return false;
-    }
-    let clean = token
-        .strip_prefix("domain:")
-        .or_else(|| token.strip_prefix("full:"))
-        .or_else(|| token.strip_prefix("domain_suffix:"))
-        .unwrap_or(&token)
-        .trim_start_matches("*.")
-        .trim_start_matches('.')
-        .trim_end_matches('.');
-    if clean.is_empty() {
-        return false;
-    }
-    host == clean || host.ends_with(&format!(".{clean}"))
+    parse_domain_rule_tokens(raw_rule)
+        .into_iter()
+        .any(|rule| match rule {
+            ParsedDomainRule::Exact(clean) => host == clean,
+            ParsedDomainRule::Suffix(clean) => {
+                host == clean || host.ends_with(&format!(".{clean}"))
+            }
+            ParsedDomainRule::Keyword(kw) => host.contains(&kw),
+        })
 }
 
 /// Expand a detected subdomain to its registrable root domain when `expand_to_root` is true,
@@ -378,24 +477,49 @@ pub fn expand_to_registrable_domain(
     };
 
     // Never expand to a parent domain if an explicit exclusion sits underneath it.
+    let candidate_suffix = format!(".{candidate}");
     let would_swallow_exclude = excludes.iter().any(|ex| {
-        let ex_clean = ex
-            .split('#')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .trim_start_matches("*.")
-            .trim_start_matches('.')
-            .trim_end_matches('.')
-            .to_ascii_lowercase();
-        !ex_clean.is_empty()
-            && (ex_clean == candidate || ex_clean.ends_with(&format!(".{candidate}")))
+        parse_domain_rule_tokens(ex)
+            .into_iter()
+            .any(|rule| match rule {
+                ParsedDomainRule::Exact(clean) | ParsedDomainRule::Suffix(clean) => {
+                    clean == candidate || clean.ends_with(&candidate_suffix)
+                }
+                ParsedDomainRule::Keyword(kw) => candidate.contains(&kw) && !host.contains(&kw),
+            })
     });
     if would_swallow_exclude {
         host.to_string()
     } else {
         candidate
     }
+}
+
+fn collect_expansion_exclusion_rules(data: &RouterStoreData, targets: &[String]) -> Vec<String> {
+    let mut out = data.settings.smart_detect_exclude.clone();
+    for sec in data.sections.iter().filter(|s| s.enabled) {
+        let act = sec.action.trim().to_ascii_lowercase();
+        let ct = sec.connection_type.trim().to_ascii_lowercase();
+        let is_non_tunnel = matches!(act.as_str(), "block" | "reject" | "bypass" | "direct")
+            || matches!(ct.as_str(), "block" | "reject" | "bypass" | "direct");
+        if targets.iter().any(|id| id == &sec.id) || is_non_tunnel {
+            out.extend(sec.exclude_domains.iter().cloned());
+            if is_non_tunnel {
+                out.extend(sec.domains.iter().cloned());
+                out.extend(sec.user_domains.iter().cloned());
+            }
+            for cref in &sec.condition_refs {
+                if let Some(cond) = data.conditions.iter().find(|c| c.id == *cref) {
+                    out.extend(cond.exclude_domains.iter().cloned());
+                    if is_non_tunnel {
+                        out.extend(cond.domains.iter().cloned());
+                        out.extend(cond.user_domains.iter().cloned());
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Extract normalized `.trs` list tokens configured for `smart_detect_exclude_lists`
@@ -711,6 +835,45 @@ pub fn extract_direct_failure_candidates(
     out
 }
 
+/// Extract hostnames that completed substantial direct data transfers cleanly in `/tachyon/flight`
+/// so stale negative-backoff entries can reset when a domain recovers directly.
+fn extract_direct_healthy_hosts(flight_records: Option<&Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(entries) = flight_records
+        .and_then(|v| v.get("records").or_else(|| v.get("entries")))
+        .and_then(Value::as_array)
+    {
+        for e in entries {
+            let outbound = e.get("outbound").and_then(Value::as_str).unwrap_or("");
+            if !is_direct_outbound_tag(outbound) {
+                continue;
+            }
+            let status = e.get("status").and_then(Value::as_str).unwrap_or("");
+            let err_kind = e.get("error_kind").and_then(Value::as_str).unwrap_or("");
+            if !status.trim().eq_ignore_ascii_case("completed") || !err_kind.trim().is_empty() {
+                continue;
+            }
+            let rx = flight_rx_bytes(e).unwrap_or(0);
+            if rx <= PLUS_SHORT_COMPLETED_MAX_RX_BYTES {
+                continue;
+            }
+            let raw_host = e
+                .get("host")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| e.get("destination").and_then(Value::as_str))
+                .unwrap_or("");
+            if let Some(host) = normalize_candidate_host(raw_host)
+                && seen.insert(host.clone())
+            {
+                out.push(host);
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SmartDetectProbeOutcome {
     pub domain: String,
@@ -766,7 +929,7 @@ async fn resolve_live_leaf_outbounds(
     tags: &[String],
 ) -> HashMap<String, String> {
     let mut resolved = HashMap::new();
-    let Ok(proxies_json) = core.clash_request("GET", "/proxies", None).await else {
+    let Ok(proxies_json) = Box::pin(core.clash_request("GET", "/proxies", None)).await else {
         return resolved;
     };
     for tag in tags {
@@ -790,8 +953,7 @@ async fn run_delay_batch_probe(
         "timeout": timeout_ms,
     })
     .to_string();
-    core.clash_request("POST", "/tachyon/delay-batch", Some(&body))
-        .await
+    Box::pin(core.clash_request("POST", "/tachyon/delay-batch", Some(&body))).await
 }
 
 fn delay_from_batch(resp: &Value, tag: &str) -> Option<u64> {
@@ -888,6 +1050,24 @@ fn stage_detected_domains_batch(
         .collect())
 }
 
+#[inline(never)]
+fn clone_store_boxed(data: &RouterStoreData) -> Box<RouterStoreData> {
+    Box::new(data.clone())
+}
+
+async fn commit_boxed_candidate(
+    state: &Arc<AppState>,
+    candidate: Box<RouterStoreData>,
+) -> anyhow::Result<()> {
+    Box::pin(transaction::commit_transaction_with_source(
+        state,
+        *candidate,
+        "smart_detect",
+    ))
+    .await
+    .map(|_| ())
+}
+
 pub(crate) async fn apply_detected_domains_batch(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -896,13 +1076,16 @@ pub(crate) async fn apply_detected_domains_batch(
     if items.is_empty() {
         return Ok(0);
     }
-    let mut candidate = state.data.read().await.clone();
+    let mut candidate = {
+        let guard = state.data.read().await;
+        clone_store_boxed(&guard)
+    };
     let sync_list = stage_detected_domains_batch(&mut candidate, items)?;
     if sync_list.is_empty() {
         return Ok(0);
     }
 
-    transaction::commit_transaction_with_source(state, candidate, "smart_detect").await?;
+    Box::pin(commit_boxed_candidate(state, candidate)).await?;
     for (sec_id, (updated_sec_domains, sync_cond_id, updated_cond_domains)) in &sync_list {
         ubus_bridge::sync_section_user_domains_to_json(
             sec_id,
@@ -911,7 +1094,7 @@ pub(crate) async fn apply_detected_domains_batch(
             updated_cond_domains.as_deref(),
         );
     }
-    if let Err(err) = core.apply_or_reload().await {
+    if let Err(err) = Box::pin(core.apply_or_reload()).await {
         eprintln!("[tachyon] smart_detect apply_or_reload failed: {err:#}");
         state.live.write().await.push_event(
             "warn",
@@ -937,50 +1120,449 @@ async fn apply_detected_domain_to_section(
     .map(|n| n > 0)
 }
 
-async fn load_cooldowns_once(st: &mut SmartDetectRuntimeState) {
+fn registrable_zone_for(host: &str) -> String {
+    expand_to_registrable_domain(host, true, &[])
+}
+
+fn next_backoff_secs(ladder: &[i64], step: u8) -> i64 {
+    let idx = usize::from(step).min(ladder.len() - 1);
+    ladder[idx]
+}
+
+fn parse_persisted_cooldowns(raw: &str, now_ts: i64) -> HashMap<String, CooldownEntry> {
+    if let Ok(cache) = serde_json::from_str::<PersistedCooldownCache>(raw)
+        && cache.v == 2
+    {
+        return cache
+            .entries
+            .into_iter()
+            .filter(|(_, entry)| now_ts < entry.expires_at || now_ts < entry.decay_at)
+            .take(MAX_COOLDOWNS)
+            .collect();
+    }
+    if let Ok(legacy_map) = serde_json::from_str::<HashMap<String, i64>>(raw) {
+        return legacy_map
+            .into_iter()
+            .filter_map(|(k, ts)| {
+                let (expires_at, decay_at, neg_step) = if ts <= now_ts {
+                    let exp = ts.saturating_add(COOLDOWN_SECS);
+                    (exp, exp, 0)
+                } else {
+                    let exp = ts.min(now_ts.saturating_add(3600));
+                    (exp, exp.saturating_add(NEGATIVE_BACKOFF_DECAY_SECS), 1)
+                };
+                (now_ts < expires_at).then_some((
+                    k,
+                    CooldownEntry {
+                        expires_at,
+                        decay_at,
+                        neg_step,
+                        kind: CooldownKind::DirectReachable,
+                    },
+                ))
+            })
+            .take(MAX_COOLDOWNS)
+            .collect();
+    }
+    HashMap::new()
+}
+
+async fn load_cooldowns_once(
+    st: &mut SmartDetectRuntimeState,
+    cooldown_path: Option<&Path>,
+    now: i64,
+) {
     if st.cooldowns_loaded {
         return;
     }
     st.cooldowns_loaded = true;
-    if let Ok(raw) = tokio::fs::read_to_string(TMPFS_COOLDOWN_PATH).await
-        && let Ok(map) = serde_json::from_str::<HashMap<String, i64>>(&raw)
-    {
-        let now = unix_now_secs();
-        st.cooldowns = map
-            .into_iter()
-            .filter(|(_, ts)| now.saturating_sub(*ts) < COOLDOWN_SECS)
-            .take(MAX_COOLDOWNS)
-            .collect();
+    let Some(path) = cooldown_path else {
+        return;
+    };
+    if let Ok(raw) = tokio::fs::read_to_string(path).await {
+        st.cooldowns = parse_persisted_cooldowns(&raw, now);
     }
 }
 
-fn persist_cooldowns_tmpfs(cooldowns: &HashMap<String, i64>) {
+fn persist_cooldowns_tmpfs(entries: &HashMap<String, CooldownEntry>, cooldown_path: Option<&Path>) {
     if cfg!(windows) {
         return;
     }
-    let path = Path::new(TMPFS_COOLDOWN_PATH);
+    let Some(path) = cooldown_path else {
+        return;
+    };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(raw) = serde_json::to_string(cooldowns) {
+    let payload = PersistedCooldownCache {
+        v: 2,
+        entries: entries.clone(),
+    };
+    if let Ok(raw) = serde_json::to_string(&payload) {
         let _ = crypto_gen::write_file_if_changed(path, raw.as_bytes());
     }
 }
 
-fn record_cooldown_bounded(st: &mut SmartDetectRuntimeState, host: &str, now_ts: i64) {
-    st.streaks.remove(host);
-    st.cooldowns.insert(host.to_string(), now_ts);
+fn trim_cooldowns_bounded(st: &mut SmartDetectRuntimeState, now_ts: i64) {
+    if st.cooldowns.len() <= MAX_COOLDOWNS {
+        return;
+    }
+    st.cooldowns
+        .retain(|_, entry| now_ts < entry.expires_at || now_ts < entry.decay_at);
     while st.cooldowns.len() > MAX_COOLDOWNS {
-        let Some(oldest) = st
+        // Evict already-expired (false < true) then soonest-expiring entries first.
+        let Some(victim) = st
             .cooldowns
             .iter()
-            .min_by_key(|(_, ts)| *ts)
+            .min_by_key(|(_, entry)| (now_ts < entry.expires_at, entry.expires_at, entry.decay_at))
             .map(|(k, _)| k.clone())
         else {
             break;
         };
-        st.cooldowns.remove(&oldest);
+        st.cooldowns.remove(&victim);
     }
+}
+
+fn trim_zone_unreach_bounded(st: &mut SmartDetectRuntimeState) {
+    while st.zone_unreach_hits.len() > MAX_ZONE_UNREACH_HITS {
+        let Some(oldest) = st
+            .zone_unreach_hits
+            .iter()
+            .min_by_key(|(_, (_, ts))| *ts)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        st.zone_unreach_hits.remove(&oldest);
+    }
+}
+
+fn insert_streak_bounded<'a>(
+    streaks: &'a mut HashMap<String, CandidateStreak>,
+    host: &str,
+    now: i64,
+) -> &'a mut CandidateStreak {
+    if !streaks.contains_key(host)
+        && streaks.len() >= MAX_STREAKS
+        && let Some(victim) = streaks
+            .iter()
+            .min_by_key(|(_, s)| (s.failures, s.last_seen_unix))
+            .map(|(k, _)| k.clone())
+    {
+        streaks.remove(&victim);
+    }
+    streaks.entry(host.to_string()).or_insert(CandidateStreak {
+        first_fail_unix: now,
+        last_seen_unix: now,
+        failures: 0,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ProbeFeedback {
+    Positive,
+    DirectReachable,
+    UnreachableEverywhere { targets_healthy: bool },
+    ExcludedByRule,
+    TransientError,
+}
+
+fn record_probe_feedback(
+    st: &mut SmartDetectRuntimeState,
+    host: &str,
+    feedback: ProbeFeedback,
+    now_ts: i64,
+) {
+    st.streaks.remove(host);
+    let prev_active = st
+        .cooldowns
+        .get(host)
+        .copied()
+        .filter(|c| now_ts < c.decay_at);
+
+    let entry = match feedback {
+        ProbeFeedback::Positive => CooldownEntry {
+            expires_at: now_ts.saturating_add(COOLDOWN_SECS),
+            decay_at: now_ts.saturating_add(COOLDOWN_SECS),
+            neg_step: 0,
+            kind: CooldownKind::Positive,
+        },
+        ProbeFeedback::ExcludedByRule => CooldownEntry {
+            expires_at: now_ts.saturating_add(EXCLUDED_RULE_COOLDOWN_SECS),
+            decay_at: now_ts.saturating_add(EXCLUDED_RULE_COOLDOWN_SECS),
+            neg_step: 0,
+            kind: CooldownKind::ExcludedByRule,
+        },
+        ProbeFeedback::TransientError
+        | ProbeFeedback::UnreachableEverywhere {
+            targets_healthy: false,
+        } => {
+            let prev_step = prev_active.map(|c| c.neg_step).unwrap_or(0);
+            let exp = now_ts.saturating_add(TRANSIENT_RETRY_SECS);
+            CooldownEntry {
+                expires_at: exp,
+                decay_at: exp.saturating_add(NEGATIVE_BACKOFF_DECAY_SECS),
+                neg_step: prev_step,
+                kind: CooldownKind::TransientRetry,
+            }
+        }
+        ProbeFeedback::DirectReachable => {
+            let step = prev_active
+                .filter(|c| c.kind != CooldownKind::Positive)
+                .map(|c| c.neg_step)
+                .unwrap_or(0);
+            let cd = next_backoff_secs(NEGATIVE_DIRECT_BACKOFF_SECS, step);
+            let next_step = step
+                .saturating_add(1)
+                .min((NEGATIVE_DIRECT_BACKOFF_SECS.len() - 1) as u8);
+            let exp = now_ts.saturating_add(cd);
+            CooldownEntry {
+                expires_at: exp,
+                decay_at: exp.saturating_add(NEGATIVE_BACKOFF_DECAY_SECS),
+                neg_step: next_step,
+                kind: CooldownKind::DirectReachable,
+            }
+        }
+        ProbeFeedback::UnreachableEverywhere {
+            targets_healthy: true,
+        } => {
+            let step = prev_active
+                .filter(|c| c.kind != CooldownKind::Positive)
+                .map(|c| c.neg_step)
+                .unwrap_or(0);
+            let cd = next_backoff_secs(NEGATIVE_UNREACH_BACKOFF_SECS, step);
+            let next_step = step
+                .saturating_add(1)
+                .min((NEGATIVE_UNREACH_BACKOFF_SECS.len() - 1) as u8);
+            let exp = now_ts.saturating_add(cd);
+
+            let zone = registrable_zone_for(host);
+            if !zone.is_empty() {
+                let prev = st
+                    .zone_unreach_hits
+                    .get(&zone)
+                    .copied()
+                    .unwrap_or((0, now_ts));
+                let hits = if now_ts.saturating_sub(prev.1) >= ZONE_UNREACH_WINDOW_SECS {
+                    1
+                } else {
+                    prev.0.saturating_add(1)
+                };
+                st.zone_unreach_hits.insert(zone, (hits, now_ts));
+                trim_zone_unreach_bounded(st);
+            }
+
+            CooldownEntry {
+                expires_at: exp,
+                decay_at: exp.saturating_add(NEGATIVE_BACKOFF_DECAY_SECS),
+                neg_step: next_step,
+                kind: CooldownKind::UnreachableEverywhere,
+            }
+        }
+    };
+
+    st.cooldowns.insert(host.to_string(), entry);
+    trim_cooldowns_bounded(st, now_ts);
+}
+
+fn clear_negative_backoff_for_healthy_hosts(
+    st: &mut SmartDetectRuntimeState,
+    healthy_hosts: &[String],
+    failing_hosts: &HashSet<String>,
+) {
+    for host in healthy_hosts {
+        if failing_hosts.contains(host) {
+            continue;
+        }
+        if let Some(entry) = st.cooldowns.get(host)
+            && matches!(
+                entry.kind,
+                CooldownKind::DirectReachable
+                    | CooldownKind::UnreachableEverywhere
+                    | CooldownKind::TransientRetry
+            )
+        {
+            st.cooldowns.remove(host);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SmartDetectTickContext {
+    core_running: bool,
+    wan_healthy: bool,
+    dns_healthy: bool,
+    targets_healthy: bool,
+    config_fingerprint: u64,
+    outbound_fingerprint: u64,
+    wan_failover_switch_ts: i64,
+}
+
+fn observe_runtime_context(
+    st: &mut SmartDetectRuntimeState,
+    ctx: SmartDetectTickContext,
+    now: i64,
+) {
+    let wan_recovered = st.last_wan_healthy == Some(false) && ctx.wan_healthy;
+    let dns_recovered = st.last_dns_healthy == Some(false) && ctx.dns_healthy;
+    let core_recovered = st.last_core_running == Some(false) && ctx.core_running;
+    let targets_recovered = st.last_targets_healthy == Some(false) && ctx.targets_healthy;
+    let wan_switched = st
+        .last_wan_failover_switch_ts
+        .is_some_and(|prev| prev != ctx.wan_failover_switch_ts);
+    let config_changed = st
+        .last_config_fingerprint
+        .is_some_and(|prev| prev != ctx.config_fingerprint);
+    let outbound_changed = st
+        .last_outbound_fingerprint
+        .is_some_and(|prev| prev != ctx.outbound_fingerprint);
+
+    st.last_core_running = Some(ctx.core_running);
+    st.last_wan_healthy = Some(ctx.wan_healthy);
+    st.last_dns_healthy = Some(ctx.dns_healthy);
+    st.last_targets_healthy = Some(ctx.targets_healthy);
+    st.last_config_fingerprint = Some(ctx.config_fingerprint);
+    st.last_outbound_fingerprint = Some(ctx.outbound_fingerprint);
+    st.last_wan_failover_switch_ts = Some(ctx.wan_failover_switch_ts);
+
+    if config_changed {
+        st.cooldowns
+            .retain(|_, entry| entry.kind == CooldownKind::Positive);
+        st.zone_unreach_hits.clear();
+        st.network_epoch_resets = st.network_epoch_resets.saturating_add(1);
+        return;
+    }
+
+    if wan_recovered || dns_recovered || core_recovered || wan_switched {
+        // Expire negative cooldowns immediately while retaining `kind` for 1-cycle priority ordering
+        // so fresh/direct-flaky hosts are probed ahead of persistently unreachable hosts.
+        for entry in st.cooldowns.values_mut() {
+            if matches!(
+                entry.kind,
+                CooldownKind::DirectReachable
+                    | CooldownKind::UnreachableEverywhere
+                    | CooldownKind::TransientRetry
+            ) {
+                entry.expires_at = now;
+                entry.neg_step = 0;
+            }
+        }
+        st.zone_unreach_hits.clear();
+        st.network_epoch_resets = st.network_epoch_resets.saturating_add(1);
+        return;
+    }
+
+    if targets_recovered || outbound_changed {
+        for entry in st.cooldowns.values_mut() {
+            if matches!(
+                entry.kind,
+                CooldownKind::UnreachableEverywhere | CooldownKind::TransientRetry
+            ) {
+                entry.expires_at = now;
+                entry.neg_step = 0;
+            }
+        }
+        st.zone_unreach_hits.clear();
+        st.network_epoch_resets = st.network_epoch_resets.saturating_add(1);
+    }
+}
+
+fn compute_smart_detect_config_fingerprint(data: &RouterStoreData) -> u64 {
+    let mut h = DefaultHasher::new();
+    data.settings.smart_detect_mode.hash(&mut h);
+    data.settings.smart_detect_expand_to_root.hash(&mut h);
+    data.settings.smart_detect_section.hash(&mut h);
+    data.settings.smart_detect_sections.hash(&mut h);
+    data.settings.smart_detect_exclude.hash(&mut h);
+    data.settings.smart_detect_exclude_lists.hash(&mut h);
+    data.settings.rulesets_dir.hash(&mut h);
+    for sec in &data.sections {
+        sec.id.hash(&mut h);
+        sec.enabled.hash(&mut h);
+        sec.action.hash(&mut h);
+        sec.connection_type.hash(&mut h);
+        sec.condition_refs.hash(&mut h);
+        sec.outbound_source_refs.hash(&mut h);
+        sec.outbound_group_ref.hash(&mut h);
+        sec.outbound_group_refs.hash(&mut h);
+        sec.section_refs.hash(&mut h);
+        sec.balancer_refs.hash(&mut h);
+        sec.interfaces.hash(&mut h);
+        sec.output_interface.hash(&mut h);
+        sec.community_lists.hash(&mut h);
+        sec.domains.hash(&mut h);
+        sec.exclude_domains.hash(&mut h);
+        // Deliberately omit `user_domains` so Smart Detect's own rule additions do not wipe backoff.
+    }
+    for cond in &data.conditions {
+        cond.id.hash(&mut h);
+        cond.enabled.hash(&mut h);
+        cond.invert.hash(&mut h);
+        cond.community_lists.hash(&mut h);
+        cond.domains.hash(&mut h);
+        cond.exclude_domains.hash(&mut h);
+    }
+    for src in &data.outbound_sources {
+        src.id.hash(&mut h);
+        src.enabled.hash(&mut h);
+        src.source_type.hash(&mut h);
+        src.cached_nodes.len().hash(&mut h);
+    }
+    for grp in &data.outbound_groups {
+        grp.id.hash(&mut h);
+        grp.enabled.hash(&mut h);
+        grp.primary_refs.hash(&mut h);
+        grp.backup_refs.hash(&mut h);
+        grp.source_refs.hash(&mut h);
+    }
+    for bal in &data.balancers {
+        bal.id.hash(&mut h);
+        bal.enabled.hash(&mut h);
+        bal.balancer_type.hash(&mut h);
+        bal.mode.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn summarize_outbound_health(entries: &[crate::store::OutboundHealthEntry]) -> (bool, u64) {
+    let mut h = DefaultHasher::new();
+    let mut proxy_count = 0usize;
+    let mut healthy_proxy_count = 0usize;
+    for e in entries {
+        let tag_low = e.tag.trim().to_ascii_lowercase();
+        let kind_low = e.kind.trim().to_ascii_lowercase();
+        if is_direct_outbound_tag(&tag_low)
+            || matches!(tag_low.as_str(), "block" | "reject" | "dns" | "dns-out")
+            || matches!(
+                kind_low.as_str(),
+                "direct" | "block" | "reject" | "dns" | "desync"
+            )
+        {
+            continue;
+        }
+        proxy_count += 1;
+        e.tag.hash(&mut h);
+        e.selected.hash(&mut h);
+        let entry_healthy = e.wg_up != Some(false)
+            && !(e.dial_fail > e.dial_ok && !e.last_err_class.trim().is_empty());
+        if entry_healthy {
+            healthy_proxy_count += 1;
+        }
+    }
+    let targets_healthy = proxy_count == 0 || healthy_proxy_count > 0;
+    (targets_healthy, h.finish())
+}
+
+fn read_wan_failover_switch_ts(enabled: bool) -> i64 {
+    if !enabled {
+        return 0;
+    }
+    let path = crate::store::runtime_state_dir().join("wan_failover_state.json");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|val| val.get("last_switch_ts").and_then(Value::as_i64))
+        .unwrap_or(0)
 }
 
 fn record_event(st: &mut SmartDetectRuntimeState, ev: SmartDetectEvent) {
@@ -1000,10 +1582,22 @@ pub async fn probe_single_domain(
     raw_domain: &str,
     apply: bool,
 ) -> anyhow::Result<SmartDetectProbeOutcome> {
+    Box::pin(probe_single_domain_inner(state, core, raw_domain, apply)).await
+}
+
+async fn probe_single_domain_inner(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    raw_domain: &str,
+    apply: bool,
+) -> anyhow::Result<SmartDetectProbeOutcome> {
     let Some(domain) = normalize_candidate_host(raw_domain) else {
         anyhow::bail!("Некорректное или локальное доменное имя: '{raw_domain}'");
     };
-    let data = state.data.read().await.clone();
+    let data = {
+        let guard = state.data.read().await;
+        clone_store_boxed(&guard)
+    };
     let targets = resolve_target_sections(&data);
     if targets.is_empty() {
         anyhow::bail!("Нет активных прокси-секций для проверки Smart Detect");
@@ -1028,7 +1622,7 @@ pub async fn probe_single_domain(
         anyhow::bail!("Выбранные целевые секции не имеют активного outbound в tachyon-core");
     }
 
-    let leaf_map = resolve_live_leaf_outbounds(core, &raw_tags).await;
+    let leaf_map = Box::pin(resolve_live_leaf_outbounds(core, &raw_tags)).await;
     let mut probe_pairs: Vec<(String, String, String)> = Vec::new();
     let mut names = vec!["direct".to_string()];
     for (sec_id, sec_tag) in raw_pairs {
@@ -1051,15 +1645,20 @@ pub async fn probe_single_domain(
         anyhow::bail!("Выбранные целевые секции не имеют активного outbound в tachyon-core");
     }
 
-    let batch = run_delay_batch_probe(core, &domain, &names, 5000).await?;
+    let batch = Box::pin(run_delay_batch_probe(core, &domain, &names, 5000)).await?;
     let mut direct_ms = delay_from_batch(&batch, "direct");
 
     // Always confirm an apparent direct failure with a second short probe so transient
     // handshake/packet jitter on reachable sites cannot poison routing lists.
     if direct_ms.is_none() {
         tokio::time::sleep(Duration::from_millis(1200)).await;
-        if let Ok(recheck) =
-            run_delay_batch_probe(core, &domain, &["direct".to_string()], 4000).await
+        if let Ok(recheck) = Box::pin(run_delay_batch_probe(
+            core,
+            &domain,
+            &["direct".to_string()],
+            4000,
+        ))
+        .await
         {
             direct_ms = delay_from_batch(&recheck, "direct");
         }
@@ -1087,21 +1686,27 @@ pub async fn probe_single_domain(
         }
     }
 
+    let expansion_guards = collect_expansion_exclusion_rules(&data, &targets);
     let mut saved_rule = expand_to_registrable_domain(
         &domain,
         data.settings.smart_detect_expand_to_root,
-        &data.settings.smart_detect_exclude,
+        &expansion_guards,
     );
 
     if direct_ms.is_none() && matched_section.is_some() && saved_rule != domain {
         // Never expand a failing subdomain (e.g. a dead tracker host) onto a root domain
         // that is either directly reachable itself or covered by an exclusion list.
         let expanded_excluded = is_domain_excluded_or_routed(&saved_rule, &data)
-            || domain_matches_exclusion_trs_lists(core, &saved_rule, &data).await;
+            || Box::pin(domain_matches_exclusion_trs_lists(core, &saved_rule, &data)).await;
         if expanded_excluded {
             saved_rule = domain.clone();
-        } else if let Ok(root_probe) =
-            run_delay_batch_probe(core, &saved_rule, &["direct".to_string()], 4000).await
+        } else if let Ok(root_probe) = Box::pin(run_delay_batch_probe(
+            core,
+            &saved_rule,
+            &["direct".to_string()],
+            4000,
+        ))
+        .await
             && delay_from_batch(&root_probe, "direct").is_some()
         {
             saved_rule = domain.clone();
@@ -1112,10 +1717,10 @@ pub async fn probe_single_domain(
         Some(reason)
     } else if let Some(reason) = explain_domain_exclusion(&saved_rule, &data) {
         Some(reason)
-    } else if let Some(reason) = explain_exclusion_trs_match(core, &domain, &data).await {
+    } else if let Some(reason) = Box::pin(explain_exclusion_trs_match(core, &domain, &data)).await {
         Some(reason)
     } else if saved_rule != domain {
-        explain_exclusion_trs_match(core, &saved_rule, &data).await
+        Box::pin(explain_exclusion_trs_match(core, &saved_rule, &data)).await
     } else {
         None
     };
@@ -1126,7 +1731,13 @@ pub async fn probe_single_domain(
         ("excluded_by_rule".to_string(), false)
     } else if let Some(ref sec_id) = matched_section {
         if apply {
-            let added = apply_detected_domain_to_section(state, core, sec_id, &saved_rule).await?;
+            let added = Box::pin(apply_detected_domain_to_section(
+                state,
+                core,
+                sec_id,
+                &saved_rule,
+            ))
+            .await?;
             let mut rt = runtime_state().write().await;
             record_event(
                 &mut rt,
@@ -1189,7 +1800,10 @@ pub async fn remove_detected_domain(
         anyhow::bail!("Домен не указан");
     }
 
-    let mut candidate = state.data.read().await.clone();
+    let mut candidate = {
+        let guard = state.data.read().await;
+        clone_store_boxed(&guard)
+    };
     let mut removed = false;
     let mut updated_sec_domains: Option<Vec<String>> = None;
     let mut linked_cond_id: Option<String> = None;
@@ -1239,7 +1853,7 @@ pub async fn remove_detected_domain(
     }
 
     if removed || excluded_added {
-        transaction::commit_transaction_with_source(state, candidate, "smart_detect").await?;
+        Box::pin(commit_boxed_candidate(state, candidate)).await?;
         if let Some(ref sdoms) = updated_sec_domains {
             ubus_bridge::sync_section_user_domains_to_json(
                 section_id,
@@ -1251,7 +1865,7 @@ pub async fn remove_detected_domain(
         if let Some(ref excl) = updated_excludes {
             ubus_bridge::sync_smart_detect_exclude_to_json(excl);
         }
-        if let Err(err) = core.apply_or_reload().await {
+        if let Err(err) = Box::pin(core.apply_or_reload()).await {
             eprintln!("[tachyon] smart_detect apply_or_reload failed: {err:#}");
             state.live.write().await.push_event(
                 "warn",
@@ -1259,6 +1873,12 @@ pub async fn remove_detected_domain(
                 &format!("Перезагрузка ядра после smart_detect не выполнена: {err:#}"),
             );
         }
+    }
+
+    if removed && !add_to_exclude {
+        let now = unix_now_secs();
+        let mut rt = runtime_state().write().await;
+        record_probe_feedback(&mut rt, &target_dom, ProbeFeedback::DirectReachable, now);
     }
 
     Ok(json!({
@@ -1272,7 +1892,7 @@ pub async fn remove_detected_domain(
 
 /// Snapshot of Smart Detect 2.0 configuration, resolved target sections, learned domains, and runtime status.
 pub async fn get_status(state: &Arc<AppState>) -> Value {
-    let data = state.data.read().await.clone();
+    let data = Box::new(state.data.read().await.clone());
     let rt = runtime_state().read().await;
     let resolved_targets = resolve_target_sections(&data);
     let eligible_sections = list_eligible_sections(&data);
@@ -1291,6 +1911,13 @@ pub async fn get_status(state: &Arc<AppState>) -> Value {
         }
     }
 
+    let now = unix_now_secs();
+    let active_cooldowns = rt
+        .cooldowns
+        .values()
+        .filter(|entry| now < entry.expires_at)
+        .count();
+
     json!({
         "ok": true,
         "enabled": data.settings.smart_detect,
@@ -1306,7 +1933,11 @@ pub async fn get_status(state: &Arc<AppState>) -> Value {
         "last_tick_unix": rt.last_tick_unix,
         "paused_reason": rt.paused_reason,
         "tracked_candidates": rt.streaks.len(),
-        "cooldown_entries": rt.cooldowns.len(),
+        "cooldown_entries": active_cooldowns,
+        "backoff_entries": rt.cooldowns.len(),
+        "dead_zone_entries": rt.zone_unreach_hits.len(),
+        "adaptive_suppressed_probes": rt.adaptive_suppressed_probes,
+        "network_epoch_resets": rt.network_epoch_resets,
         "recent_events": rt.recent_events,
         "detected_domains": detected_domains,
     })
@@ -1314,16 +1945,16 @@ pub async fn get_status(state: &Arc<AppState>) -> Value {
 
 /// Build the read-only store subset used by the 30-second Smart Detect worker.
 /// Omit cached nodes and all unrelated config collections.
-fn snapshot_smart_detect_tick_store(data: &RouterStoreData) -> RouterStoreData {
-    let settings = crate::store::GlobalSettings {
-        rulesets_dir: data.settings.rulesets_dir.clone(),
-        smart_detect_section: data.settings.smart_detect_section.clone(),
-        smart_detect_sections: data.settings.smart_detect_sections.clone(),
-        smart_detect_exclude: data.settings.smart_detect_exclude.clone(),
-        smart_detect_exclude_lists: data.settings.smart_detect_exclude_lists.clone(),
-        ..Default::default()
-    };
-    let sections = data
+#[inline(never)]
+fn snapshot_smart_detect_tick_store(data: &RouterStoreData) -> Box<RouterStoreData> {
+    let mut snap = Box::new(RouterStoreData::default());
+    snap.settings.rulesets_dir = data.settings.rulesets_dir.clone();
+    snap.settings.smart_detect_expand_to_root = data.settings.smart_detect_expand_to_root;
+    snap.settings.smart_detect_section = data.settings.smart_detect_section.clone();
+    snap.settings.smart_detect_sections = data.settings.smart_detect_sections.clone();
+    snap.settings.smart_detect_exclude = data.settings.smart_detect_exclude.clone();
+    snap.settings.smart_detect_exclude_lists = data.settings.smart_detect_exclude_lists.clone();
+    snap.sections = data
         .sections
         .iter()
         .map(|sec| RoutingSection {
@@ -1346,7 +1977,7 @@ fn snapshot_smart_detect_tick_store(data: &RouterStoreData) -> RouterStoreData {
             ..Default::default()
         })
         .collect();
-    let conditions = data
+    snap.conditions = data
         .conditions
         .iter()
         .map(|cond| crate::store::TrafficCondition {
@@ -1358,7 +1989,7 @@ fn snapshot_smart_detect_tick_store(data: &RouterStoreData) -> RouterStoreData {
             ..Default::default()
         })
         .collect();
-    let outbound_sources = data
+    snap.outbound_sources = data
         .outbound_sources
         .iter()
         .map(|src| OutboundSource {
@@ -1368,14 +1999,7 @@ fn snapshot_smart_detect_tick_store(data: &RouterStoreData) -> RouterStoreData {
             ..Default::default()
         })
         .collect();
-
-    RouterStoreData {
-        settings,
-        sections,
-        conditions,
-        outbound_sources,
-        ..Default::default()
-    }
+    snap
 }
 
 fn select_candidates_for_probe(
@@ -1388,39 +2012,135 @@ fn select_candidates_for_probe(
     rt.last_tick_unix = now;
     rt.paused_reason.clear();
     rt.cooldowns
-        .retain(|_, ts| now.saturating_sub(*ts) < COOLDOWN_SECS);
+        .retain(|_, entry| now < entry.expires_at || now < entry.decay_at);
+    rt.zone_unreach_hits
+        .retain(|_, (_, ts)| now.saturating_sub(*ts) < ZONE_UNREACH_WINDOW_SECS);
     rt.streaks
         .retain(|_, s| now.saturating_sub(s.last_seen_unix) < COOLDOWN_SECS);
 
-    let mut ready_to_probe: Vec<String> = Vec::new();
+    let mut seen_hosts_this_tick: HashSet<String> = HashSet::new();
+    let mut tier_fresh: Vec<(String, String)> = Vec::new();
+    let mut tier_prior_direct: Vec<(String, String)> = Vec::new();
+    let mut tier_prior_unreach: Vec<(String, String)> = Vec::new();
+    let mut tier_dead_zone: Vec<(String, String)> = Vec::new();
+
     for host in candidates {
-        if rt.cooldowns.contains_key(&host) {
+        if !seen_hosts_this_tick.insert(host.clone()) {
+            continue;
+        }
+        if let Some(cd) = rt.cooldowns.get(&host)
+            && now < cd.expires_at
+        {
+            rt.adaptive_suppressed_probes = rt.adaptive_suppressed_probes.saturating_add(1);
             continue;
         }
         if is_domain_excluded_or_routed(&host, data_snap) {
             continue;
         }
-        let entry = rt.streaks.entry(host.clone()).or_insert(CandidateStreak {
-            first_fail_unix: now,
-            last_seen_unix: now,
-            failures: 0,
-        });
+
+        let entry = insert_streak_bounded(&mut rt.streaks, &host, now);
         entry.failures = entry.failures.saturating_add(1);
         entry.last_seen_unix = now;
+        let streak_failures = entry.failures;
+        let streak_elapsed = now.saturating_sub(entry.first_fail_unix);
 
-        let confirmed = if is_plus {
-            entry.failures >= 1
+        let prior_entry = rt.cooldowns.get(&host).copied();
+        let prior_neg_step = prior_entry
+            .filter(|c| now < c.decay_at)
+            .map(|c| c.neg_step)
+            .unwrap_or(0);
+        let prior_kind = prior_entry.map(|c| c.kind);
+
+        let zone = registrable_zone_for(&host);
+        let zone_unreach = if zone.is_empty() {
+            0
         } else {
-            entry.failures >= DEFAULT_MIN_FAILURES
-                && now.saturating_sub(entry.first_fail_unix) >= DEFAULT_CONFIRM_WINDOW_SECS
+            rt.zone_unreach_hits
+                .get(&zone)
+                .map(|(hits, _)| *hits)
+                .unwrap_or(0)
         };
-        if confirmed && ready_to_probe.len() < MAX_PROBES_PER_TICK {
-            ready_to_probe.push(host);
+
+        let confirmed = if !is_plus {
+            streak_failures >= DEFAULT_MIN_FAILURES && streak_elapsed >= DEFAULT_CONFIRM_WINDOW_SECS
+        } else if prior_neg_step >= 1 || zone_unreach >= 2 {
+            // Known flaky hosts and siblings in repeatedly-unreachable zones require 2-tick
+            // confirmation even in Plus mode, while fresh #692 candidates remain immediate.
+            streak_failures >= PLUS_REPEAT_MIN_FAILURES
+                && streak_elapsed >= PLUS_REPEAT_CONFIRM_WINDOW_SECS
+        } else {
+            streak_failures >= 1
+        };
+
+        if !confirmed {
+            continue;
         }
-        if rt.streaks.len() > MAX_STREAKS {
-            break;
+
+        if zone_unreach >= 2 {
+            tier_dead_zone.push((host, zone));
+        } else if prior_kind == Some(CooldownKind::UnreachableEverywhere) {
+            tier_prior_unreach.push((host, zone));
+        } else if prior_kind == Some(CooldownKind::DirectReachable) {
+            tier_prior_direct.push((host, zone));
+        } else {
+            tier_fresh.push((host, zone));
         }
     }
+
+    let mut ready_to_probe: Vec<String> = Vec::new();
+    let mut picked_hosts: HashSet<String> = HashSet::new();
+    let mut seen_zones_pass1: HashSet<String> = HashSet::new();
+
+    // Pass 1: maximize zone diversity across fresh -> direct-flaky -> prior-unreachable tiers.
+    for (host, zone) in tier_fresh
+        .iter()
+        .chain(tier_prior_direct.iter())
+        .chain(tier_prior_unreach.iter())
+    {
+        if ready_to_probe.len() >= MAX_PROBES_PER_TICK {
+            break;
+        }
+        if !zone.is_empty() && !seen_zones_pass1.insert(zone.clone()) {
+            continue;
+        }
+        if picked_hosts.insert(host.clone()) {
+            ready_to_probe.push(host.clone());
+        }
+    }
+
+    // Pass 2: use leftover probe capacity for remaining non-dead-zone candidates.
+    if ready_to_probe.len() < MAX_PROBES_PER_TICK {
+        for (host, _) in tier_fresh
+            .iter()
+            .chain(tier_prior_direct.iter())
+            .chain(tier_prior_unreach.iter())
+        {
+            if ready_to_probe.len() >= MAX_PROBES_PER_TICK {
+                break;
+            }
+            if picked_hosts.insert(host.clone()) {
+                ready_to_probe.push(host.clone());
+            }
+        }
+    }
+
+    // Pass 3: deprioritized dead-zone siblings get at most 1 slot per zone per tick.
+    if ready_to_probe.len() < MAX_PROBES_PER_TICK {
+        let mut seen_dead_zones: HashSet<String> = HashSet::new();
+        for (host, zone) in tier_dead_zone {
+            if ready_to_probe.len() >= MAX_PROBES_PER_TICK {
+                break;
+            }
+            if !zone.is_empty() && !seen_dead_zones.insert(zone) {
+                rt.adaptive_suppressed_probes = rt.adaptive_suppressed_probes.saturating_add(1);
+                continue;
+            }
+            if picked_hosts.insert(host.clone()) {
+                ready_to_probe.push(host);
+            }
+        }
+    }
+
     ready_to_probe
 }
 
@@ -1437,53 +2157,103 @@ fn probe_outcome_confirmed_section(outcome: &SmartDetectProbeOutcome) -> Option<
 
 /// Execute one bounded Smart Detect poll cycle (called by the background loop).
 pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager>) {
-    let now = unix_now_secs();
-    let (smart_detect_enabled, smart_detect_mode, ai_persistent_smart_detect, data_snap) = {
+    Box::pin(run_smart_detect_tick_inner(
+        state,
+        core,
+        runtime_state(),
+        unix_now_secs(),
+        Some(Path::new(TMPFS_COOLDOWN_PATH)),
+    ))
+    .await;
+}
+
+async fn run_smart_detect_tick_inner(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    rt_lock: &RwLock<SmartDetectRuntimeState>,
+    now: i64,
+    cooldown_path: Option<&Path>,
+) {
+    let (
+        smart_detect_enabled,
+        smart_detect_mode,
+        ai_persistent_smart_detect,
+        wan_failover_enabled,
+        config_fingerprint,
+        data_snap,
+    ) = {
         let data = state.data.read().await;
         (
             data.settings.smart_detect,
             data.settings.smart_detect_mode.clone(),
             data.settings.ai_persistent_smart_detect,
+            data.settings.wan_failover_enabled,
+            compute_smart_detect_config_fingerprint(&data),
             snapshot_smart_detect_tick_store(&data),
         )
     };
-    let (core_running, wan_healthy, dns_healthy, config_drift) = {
+    let (
+        core_running,
+        wan_healthy,
+        dns_healthy,
+        config_drift,
+        targets_healthy,
+        outbound_fingerprint,
+    ) = {
         let live = state.live.read().await;
+        let (th, oh_fp) = summarize_outbound_health(&live.outbound_health);
         (
             live.core_running,
             live.wan_healthy,
             live.dns_healthy,
             live.config_drift,
+            th,
+            oh_fp,
         )
     };
+    let wan_failover_switch_ts = read_wan_failover_switch_ts(wan_failover_enabled);
 
-    if !smart_detect_enabled {
-        let mut rt = runtime_state().write().await;
-        rt.paused_reason = "disabled".to_string();
-        return;
-    }
-    if !core_running {
-        let mut rt = runtime_state().write().await;
-        rt.last_tick_unix = now;
-        rt.paused_reason = "core_stopped".to_string();
-        return;
-    }
-    if !wan_healthy || !dns_healthy {
-        let mut rt = runtime_state().write().await;
-        rt.last_tick_unix = now;
-        rt.paused_reason = "wan_or_dns_unhealthy".to_string();
-        return;
-    }
-    if config_drift {
-        let mut rt = runtime_state().write().await;
-        rt.last_tick_unix = now;
-        rt.paused_reason = "config_drift".to_string();
-        return;
+    {
+        let mut rt = rt_lock.write().await;
+        load_cooldowns_once(&mut rt, cooldown_path, now).await;
+        observe_runtime_context(
+            &mut rt,
+            SmartDetectTickContext {
+                core_running,
+                wan_healthy,
+                dns_healthy,
+                targets_healthy,
+                config_fingerprint,
+                outbound_fingerprint,
+                wan_failover_switch_ts,
+            },
+            now,
+        );
+
+        if !smart_detect_enabled {
+            rt.paused_reason = "disabled".to_string();
+            return;
+        }
+        if !core_running {
+            rt.last_tick_unix = now;
+            rt.paused_reason = "core_stopped".to_string();
+            return;
+        }
+        if !wan_healthy || !dns_healthy {
+            rt.last_tick_unix = now;
+            rt.paused_reason = "wan_or_dns_unhealthy".to_string();
+            return;
+        }
+        if config_drift {
+            rt.last_tick_unix = now;
+            rt.paused_reason = "config_drift".to_string();
+            return;
+        }
     }
 
     let targets = resolve_target_sections(&data_snap);
     if targets.is_empty() {
-        let mut rt = runtime_state().write().await;
+        let mut rt = rt_lock.write().await;
         rt.last_tick_unix = now;
         rt.paused_reason = "no_eligible_target_sections".to_string();
         return;
@@ -1492,24 +2262,33 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
     let is_plus = smart_detect_mode.eq_ignore_ascii_case("plus");
     let (anomalies_res, flight_res) = if is_plus {
         tokio::join!(
-            core.clash_request("GET", "/tachyon/anomalies?min_failures=1", None),
-            core.get_core_flight_filtered(false, None, 60),
+            Box::pin(core.clash_request("GET", "/tachyon/anomalies?min_failures=1", None)),
+            Box::pin(core.get_core_flight_filtered(false, None, 60)),
         )
     } else {
         tokio::join!(
-            core.get_core_anomalies(),
-            core.get_core_flight_filtered(true, None, 40),
+            Box::pin(core.get_core_anomalies()),
+            Box::pin(core.get_core_flight_filtered(true, None, 40)),
         )
     };
+    let flight_ok = flight_res.ok();
     let candidates = extract_direct_failure_candidates(
         anomalies_res.ok().as_ref(),
-        flight_res.ok().as_ref(),
+        flight_ok.as_ref(),
         &smart_detect_mode,
     );
+    let healthy_hosts = if is_plus {
+        extract_direct_healthy_hosts(flight_ok.as_ref())
+    } else {
+        Vec::new()
+    };
 
     let ready_to_probe = {
-        let mut rt = runtime_state().write().await;
-        load_cooldowns_once(&mut rt).await;
+        let mut rt = rt_lock.write().await;
+        if !healthy_hosts.is_empty() {
+            let failing_set: HashSet<String> = candidates.iter().cloned().collect();
+            clear_negative_backoff_for_healthy_hosts(&mut rt, &healthy_hosts, &failing_set);
+        }
         select_candidates_for_probe(&mut rt, candidates, &data_snap, is_plus, now)
     };
 
@@ -1521,17 +2300,31 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
         proxy_ms: Option<u64>,
     }
     let mut pending_batch: Vec<PendingDetect> = Vec::new();
+    let mut cooldowns_dirty = false;
 
     for host in ready_to_probe {
-        if domain_matches_exclusion_trs_lists(core, &host, &data_snap).await {
-            let mut rt = runtime_state().write().await;
+        // Skip siblings already covered by an earlier confirmed rule in this same tick.
+        if data_snap.settings.smart_detect_expand_to_root
+            && pending_batch
+                .iter()
+                .any(|p| host_matches_domain_rule(&host, &p.saved_rule))
+        {
+            let mut rt = rt_lock.write().await;
             rt.streaks.remove(&host);
-            rt.cooldowns.insert(host, unix_now_secs());
+            rt.adaptive_suppressed_probes = rt.adaptive_suppressed_probes.saturating_add(1);
             continue;
         }
+
+        if Box::pin(domain_matches_exclusion_trs_lists(core, &host, &data_snap)).await {
+            let mut rt = rt_lock.write().await;
+            record_probe_feedback(&mut rt, &host, ProbeFeedback::ExcludedByRule, now);
+            cooldowns_dirty = true;
+            continue;
+        }
+
         match Box::pin(probe_single_domain(state, core, &host, false)).await {
             Ok(outcome) => {
-                if let Some(sec_id) = probe_outcome_confirmed_section(&outcome) {
+                let feedback = if let Some(sec_id) = probe_outcome_confirmed_section(&outcome) {
                     if should_apply {
                         pending_batch.push(PendingDetect {
                             domain: outcome.domain.clone(),
@@ -1540,11 +2333,11 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
                             proxy_ms: outcome.proxy_ms,
                         });
                     } else {
-                        let mut rt = runtime_state().write().await;
+                        let mut rt = rt_lock.write().await;
                         record_event(
                             &mut rt,
                             SmartDetectEvent {
-                                timestamp: unix_now_secs(),
+                                timestamp: now,
                                 domain: outcome.domain.clone(),
                                 saved_rule: outcome.saved_rule.clone(),
                                 section_id: sec_id.to_string(),
@@ -1555,23 +2348,29 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
                             },
                         );
                     }
-                }
-                let snap = {
-                    let mut rt = runtime_state().write().await;
-                    record_cooldown_bounded(&mut rt, &host, unix_now_secs());
-                    rt.cooldowns.clone()
+                    ProbeFeedback::Positive
+                } else if outcome.direct_ok {
+                    ProbeFeedback::DirectReachable
+                } else if outcome.exclude_reason.is_some() {
+                    ProbeFeedback::ExcludedByRule
+                } else {
+                    ProbeFeedback::UnreachableEverywhere { targets_healthy }
                 };
-                persist_cooldowns_tmpfs(&snap);
+                let mut rt = rt_lock.write().await;
+                record_probe_feedback(&mut rt, &host, feedback, now);
+                cooldowns_dirty = true;
             }
             Err(_) => {
-                let snap = {
-                    let mut rt = runtime_state().write().await;
-                    record_cooldown_bounded(&mut rt, &host, unix_now_secs());
-                    rt.cooldowns.clone()
-                };
-                persist_cooldowns_tmpfs(&snap);
+                let mut rt = rt_lock.write().await;
+                record_probe_feedback(&mut rt, &host, ProbeFeedback::TransientError, now);
+                cooldowns_dirty = true;
             }
         }
+    }
+
+    if cooldowns_dirty {
+        let snap = { rt_lock.read().await.cooldowns.clone() };
+        persist_cooldowns_tmpfs(&snap, cooldown_path);
     }
 
     if !pending_batch.is_empty() {
@@ -1579,8 +2378,8 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
             .iter()
             .map(|p| (p.section_id.clone(), p.saved_rule.clone()))
             .collect();
-        let batch_res = apply_detected_domains_batch(state, core, &pairs).await;
-        let mut rt = runtime_state().write().await;
+        let batch_res = Box::pin(apply_detected_domains_batch(state, core, &pairs)).await;
+        let mut rt = rt_lock.write().await;
         match batch_res {
             Ok(applied_sections) => {
                 let action = if applied_sections > 0 {
@@ -1592,7 +2391,7 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
                     record_event(
                         &mut rt,
                         SmartDetectEvent {
-                            timestamp: unix_now_secs(),
+                            timestamp: now,
                             domain: item.domain,
                             saved_rule: item.saved_rule,
                             section_id: item.section_id,
@@ -1610,7 +2409,7 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
                     record_event(
                         &mut rt,
                         SmartDetectEvent {
-                            timestamp: unix_now_secs(),
+                            timestamp: now,
                             domain: item.domain,
                             saved_rule: item.saved_rule,
                             section_id: item.section_id,
@@ -1998,8 +2797,12 @@ mod tests {
 
         let mut rt = SmartDetectRuntimeState::default();
         let now = 1_800_000_000i64;
-        rt.cooldowns
-            .insert("cooled-down.example.org".to_string(), now - 60);
+        record_probe_feedback(
+            &mut rt,
+            "cooled-down.example.org",
+            ProbeFeedback::Positive,
+            now - 60,
+        );
 
         let candidates = vec![
             "excluded.example.org".to_string(),
@@ -2323,5 +3126,801 @@ mod tests {
             Some("section:sec_direct")
         );
         assert_eq!(explain_domain_exclusion("unmatched.org", &data), None);
+    }
+
+    #[test]
+    fn adaptive_backoff_differentiates_direct_vs_unreachable_and_decays_cleanly() {
+        let mut st = SmartDetectRuntimeState::default();
+
+        // DirectReachable ladder is capped at 1800s (30m) so silent censorship shifts recover faster.
+        record_probe_feedback(
+            &mut st,
+            "direct-flaky.example.org",
+            ProbeFeedback::DirectReachable,
+            1000,
+        );
+        assert_eq!(st.cooldowns["direct-flaky.example.org"].expires_at, 1300);
+        assert_eq!(st.cooldowns["direct-flaky.example.org"].neg_step, 1);
+
+        record_probe_feedback(
+            &mut st,
+            "direct-flaky.example.org",
+            ProbeFeedback::DirectReachable,
+            1400,
+        );
+        assert_eq!(st.cooldowns["direct-flaky.example.org"].expires_at, 2000); // +600s
+        record_probe_feedback(
+            &mut st,
+            "direct-flaky.example.org",
+            ProbeFeedback::DirectReachable,
+            2100,
+        );
+        assert_eq!(st.cooldowns["direct-flaky.example.org"].expires_at, 3300); // +1200s
+        record_probe_feedback(
+            &mut st,
+            "direct-flaky.example.org",
+            ProbeFeedback::DirectReachable,
+            3400,
+        );
+        assert_eq!(st.cooldowns["direct-flaky.example.org"].expires_at, 5200); // +1800s cap
+        record_probe_feedback(
+            &mut st,
+            "direct-flaky.example.org",
+            ProbeFeedback::DirectReachable,
+            5300,
+        );
+        assert_eq!(st.cooldowns["direct-flaky.example.org"].expires_at, 7100); // still 1800s cap
+
+        // After decay_at (5300 + 1800 + 3600 = 10700), backoff decays back to step 0 (300s).
+        record_probe_feedback(
+            &mut st,
+            "direct-flaky.example.org",
+            ProbeFeedback::DirectReachable,
+            11000,
+        );
+        assert_eq!(st.cooldowns["direct-flaky.example.org"].expires_at, 11300);
+        assert_eq!(st.cooldowns["direct-flaky.example.org"].neg_step, 1);
+
+        // UnreachableEverywhere with unhealthy target proxy does NOT advance backoff.
+        record_probe_feedback(
+            &mut st,
+            "proxy-outage.example.org",
+            ProbeFeedback::UnreachableEverywhere {
+                targets_healthy: false,
+            },
+            2000,
+        );
+        assert_eq!(st.cooldowns["proxy-outage.example.org"].expires_at, 2060);
+        assert_eq!(st.cooldowns["proxy-outage.example.org"].neg_step, 0);
+        assert_eq!(
+            st.cooldowns["proxy-outage.example.org"].kind,
+            CooldownKind::TransientRetry
+        );
+    }
+
+    #[test]
+    fn bounded_maps_evict_soonest_expiry_and_never_starve_new_candidates() {
+        let mut st = SmartDetectRuntimeState::default();
+        let data = RouterStoreData::default();
+
+        // Fill cooldowns to MAX_COOLDOWNS; while all entries are still within decay, adding a
+        // newcomer must evict the soonest-expiring entry (`h0.zone0.org`) rather than overflow.
+        for i in 0..MAX_COOLDOWNS {
+            let host = format!("h{i}.zone{}.org", i % 200);
+            record_probe_feedback(
+                &mut st,
+                &host,
+                ProbeFeedback::DirectReachable,
+                1000 + i as i64,
+            );
+        }
+        assert_eq!(st.cooldowns.len(), MAX_COOLDOWNS);
+        record_probe_feedback(
+            &mut st,
+            "newcomer.unique.org",
+            ProbeFeedback::DirectReachable,
+            1600,
+        );
+        assert_eq!(st.cooldowns.len(), MAX_COOLDOWNS);
+        assert!(st.cooldowns.contains_key("newcomer.unique.org"));
+        assert!(!st.cooldowns.contains_key("h0.zone0.org"));
+
+        // Past decay_at (1000 + 300 + 3600 = 4900), trimming reclaims decayed entries cleanly.
+        record_probe_feedback(
+            &mut st,
+            "post-decay.unique.org",
+            ProbeFeedback::DirectReachable,
+            5000,
+        );
+        assert!(st.cooldowns.len() < MAX_COOLDOWNS);
+        assert!(st.cooldowns.contains_key("post-decay.unique.org"));
+
+        // Flood > MAX_STREAKS single-hit hosts followed by a real blocked candidate in Plus mode:
+        // must evict oldest/lowest streak instead of `break`-starving the trailing candidate.
+        let mut candidates: Vec<String> = (0..(MAX_STREAKS + 25))
+            .map(|i| format!("flood-{i}.noise{}.org", i % 50))
+            .collect();
+        candidates.push("real-victim.target.org".to_string());
+
+        let picked = select_candidates_for_probe(&mut st, candidates, &data, true, 6000);
+        assert_eq!(st.streaks.len(), MAX_STREAKS);
+        assert_eq!(picked.len(), MAX_PROBES_PER_TICK);
+        assert!(st.streaks.contains_key("real-victim.target.org"));
+    }
+
+    #[test]
+    fn plus_mode_preserves_immediate_fresh_triggers_while_suppressing_flaky_and_dead_zones() {
+        let mut st = SmartDetectRuntimeState::default();
+        let data = RouterStoreData::default();
+
+        // 1. Fresh candidate in Plus mode fires immediately (0 extra ticks delay).
+        let t0 = select_candidates_for_probe(
+            &mut st,
+            vec!["fresh.blocked.org".to_string()],
+            &data,
+            true,
+            1000,
+        );
+        assert_eq!(t0, vec!["fresh.blocked.org".to_string()]);
+
+        // 2. Previously negative-probed host whose cooldown just expired requires 2-tick >=30s confirm.
+        record_probe_feedback(
+            &mut st,
+            "flaky.isp.org",
+            ProbeFeedback::DirectReachable,
+            1000,
+        );
+        assert_eq!(st.cooldowns["flaky.isp.org"].expires_at, 1300);
+
+        // At t=1310 cooldown expired, but neg_step==1 -> single hit must wait for confirmation.
+        let t1 = select_candidates_for_probe(
+            &mut st,
+            vec!["flaky.isp.org".to_string()],
+            &data,
+            true,
+            1310,
+        );
+        assert!(t1.is_empty());
+        // 30s later, persistent second hit confirms and probes.
+        let t2 = select_candidates_for_probe(
+            &mut st,
+            vec!["flaky.isp.org".to_string()],
+            &data,
+            true,
+            1340,
+        );
+        assert_eq!(t2, vec!["flaky.isp.org".to_string()]);
+
+        // 3. Mixed zone: 2 dead siblings + 1 blocked sibling under same eTLD+1 must NOT lock out the blocked sibling.
+        record_probe_feedback(
+            &mut st,
+            "t1.mixed-site.org",
+            ProbeFeedback::UnreachableEverywhere {
+                targets_healthy: true,
+            },
+            2000,
+        );
+        record_probe_feedback(
+            &mut st,
+            "t2.mixed-site.org",
+            ProbeFeedback::UnreachableEverywhere {
+                targets_healthy: true,
+            },
+            2030,
+        );
+        // Zone has 2 unreachable_everywhere hits: new sibling requires 2 ticks >=30s and is deprioritized
+        // behind fresh zones, yet still gets detected (not dropped for 3600s!).
+        let m1 = select_candidates_for_probe(
+            &mut st,
+            vec![
+                "blocked-api.mixed-site.org".to_string(),
+                "fresh-other.org".to_string(),
+            ],
+            &data,
+            true,
+            2060,
+        );
+        assert_eq!(m1, vec!["fresh-other.org".to_string()]);
+        let m2 = select_candidates_for_probe(
+            &mut st,
+            vec!["blocked-api.mixed-site.org".to_string()],
+            &data,
+            true,
+            2090,
+        );
+        assert_eq!(m2, vec!["blocked-api.mixed-site.org".to_string()]);
+    }
+
+    #[test]
+    fn wildcard_suffix_exact_keyword_and_root_expansion_rules_match_config_gen() {
+        let mut data = RouterStoreData::default();
+        data.settings.smart_detect_exclude = vec![
+            "full:exact.example.org".to_string(),
+            "*.wild.example.org".to_string(),
+            ".dot.example.org".to_string(),
+            "keyword:intranet".to_string(),
+            "multi-a.example.net, domain_suffix:multi-b.example.net # inline comment".to_string(),
+        ];
+
+        // `full:` matches exact host only, NEVER subdomains.
+        assert!(is_domain_excluded_or_routed("exact.example.org", &data));
+        assert!(!is_domain_excluded_or_routed(
+            "api.exact.example.org",
+            &data
+        ));
+
+        // Wildcard `*.`, `.` and `domain_suffix:` match both base and subdomains.
+        assert!(is_domain_excluded_or_routed("wild.example.org", &data));
+        assert!(is_domain_excluded_or_routed("cdn.wild.example.org", &data));
+        assert!(is_domain_excluded_or_routed("a.dot.example.org", &data));
+        assert!(is_domain_excluded_or_routed(
+            "sub.multi-a.example.net",
+            &data
+        ));
+        assert!(is_domain_excluded_or_routed(
+            "sub.multi-b.example.net",
+            &data
+        ));
+
+        // Keyword rules match substrings.
+        assert!(is_domain_excluded_or_routed("git.intranet.corp", &data));
+        assert!(!is_domain_excluded_or_routed("notwild.example.org", &data));
+
+        // Root expansion must refuse collapsing `blocked.example.com` -> `example.com` when `full:example.com`
+        // is excluded (otherwise `blocked.example.com` would falsely become `excluded_by_rule`).
+        assert_eq!(
+            expand_to_registrable_domain(
+                "blocked.example.com",
+                true,
+                &["full:example.com".to_string()]
+            ),
+            "blocked.example.com"
+        );
+        assert_eq!(
+            expand_to_registrable_domain("myblog.blogspot.com", true, &[]),
+            "myblog.blogspot.com"
+        );
+        assert_eq!(
+            expand_to_registrable_domain("sub.myblog.blogspot.com", true, &[]),
+            "myblog.blogspot.com"
+        );
+
+        // `collect_expansion_exclusion_rules` includes direct/block domains and section exclude_domains.
+        data.sections.push(RoutingSection {
+            id: "vpn".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            exclude_domains: vec!["allow.service.org".to_string()],
+            ..Default::default()
+        });
+        data.sections.push(RoutingSection {
+            id: "direct".to_string(),
+            enabled: true,
+            action: "direct".to_string(),
+            domains: vec!["bank.corp.org".to_string()],
+            ..Default::default()
+        });
+        let guards = collect_expansion_exclusion_rules(&data, &["vpn".to_string()]);
+        assert_eq!(
+            expand_to_registrable_domain("bad.service.org", true, &guards),
+            "bad.service.org"
+        );
+        assert_eq!(
+            expand_to_registrable_domain("bad.corp.org", true, &guards),
+            "bad.corp.org"
+        );
+    }
+
+    #[test]
+    fn persisted_cooldowns_v2_roundtrips_without_shifting_expiring_entries() {
+        let now = 2_000_000_000i64;
+        // An entry with 30s remaining must NOT be misclassified as legacy and extended by +300s.
+        let mut entries = HashMap::new();
+        entries.insert(
+            "soon-expiring.example.org".to_string(),
+            CooldownEntry {
+                expires_at: now + 30,
+                decay_at: now + 3630,
+                neg_step: 1,
+                kind: CooldownKind::DirectReachable,
+            },
+        );
+        let raw_v2 = serde_json::to_string(&PersistedCooldownCache { v: 2, entries }).unwrap();
+        let loaded_v2 = parse_persisted_cooldowns(&raw_v2, now);
+        assert_eq!(loaded_v2["soon-expiring.example.org"].expires_at, now + 30);
+
+        // Legacy recorded_at map converts `now - 50` -> `now + 250` and drops expired `now - 400`.
+        let raw_legacy = serde_json::to_string(&HashMap::from([
+            ("active.legacy.org".to_string(), now - 50),
+            ("expired.legacy.org".to_string(), now - 400),
+        ]))
+        .unwrap();
+        let loaded_legacy = parse_persisted_cooldowns(&raw_legacy, now);
+        assert_eq!(loaded_legacy["active.legacy.org"].expires_at, now + 250);
+        assert!(!loaded_legacy.contains_key("expired.legacy.org"));
+    }
+
+    #[test]
+    fn network_and_proxy_recovery_invalidates_negative_backoff_while_preserving_config_priority() {
+        let mut st = SmartDetectRuntimeState::default();
+        let mut data = RouterStoreData::default();
+        data.settings.smart_detect_mode = "plus".to_string();
+        let fp1 = compute_smart_detect_config_fingerprint(&data);
+
+        observe_runtime_context(
+            &mut st,
+            SmartDetectTickContext {
+                core_running: true,
+                wan_healthy: true,
+                dns_healthy: true,
+                targets_healthy: true,
+                config_fingerprint: fp1,
+                outbound_fingerprint: 1,
+                wan_failover_switch_ts: 0,
+            },
+            1000,
+        );
+
+        // Escalate both a direct-flaky host and an unreachable dead host.
+        for t in [1000, 1400] {
+            record_probe_feedback(
+                &mut st,
+                "shifted.service.org",
+                ProbeFeedback::DirectReachable,
+                t,
+            );
+            record_probe_feedback(
+                &mut st,
+                "dead.iot.org",
+                ProbeFeedback::UnreachableEverywhere {
+                    targets_healthy: true,
+                },
+                t,
+            );
+        }
+        assert!(st.cooldowns["shifted.service.org"].expires_at > 1900);
+        assert!(st.cooldowns["dead.iot.org"].expires_at > 2200);
+
+        // Proxy outage -> proxy recovery clears UnreachableEverywhere, keeps DirectReachable.
+        observe_runtime_context(
+            &mut st,
+            SmartDetectTickContext {
+                core_running: true,
+                wan_healthy: true,
+                dns_healthy: true,
+                targets_healthy: false,
+                config_fingerprint: fp1,
+                outbound_fingerprint: 1,
+                wan_failover_switch_ts: 0,
+            },
+            1500,
+        );
+        observe_runtime_context(
+            &mut st,
+            SmartDetectTickContext {
+                core_running: true,
+                wan_healthy: true,
+                dns_healthy: true,
+                targets_healthy: true,
+                config_fingerprint: fp1,
+                outbound_fingerprint: 1,
+                wan_failover_switch_ts: 0,
+            },
+            1530,
+        );
+        assert!(st.cooldowns["shifted.service.org"].expires_at > 1900);
+        assert_eq!(st.cooldowns["dead.iot.org"].expires_at, 1530);
+
+        // WAN drop -> WAN recovery expires DirectReachable too and resets neg_step=0.
+        observe_runtime_context(
+            &mut st,
+            SmartDetectTickContext {
+                core_running: true,
+                wan_healthy: false,
+                dns_healthy: true,
+                targets_healthy: true,
+                config_fingerprint: fp1,
+                outbound_fingerprint: 1,
+                wan_failover_switch_ts: 0,
+            },
+            1600,
+        );
+        observe_runtime_context(
+            &mut st,
+            SmartDetectTickContext {
+                core_running: true,
+                wan_healthy: true,
+                dns_healthy: true,
+                targets_healthy: true,
+                config_fingerprint: fp1,
+                outbound_fingerprint: 1,
+                wan_failover_switch_ts: 0,
+            },
+            1630,
+        );
+        assert_eq!(st.cooldowns["shifted.service.org"].expires_at, 1630);
+        assert_eq!(st.cooldowns["shifted.service.org"].neg_step, 0);
+
+        // On tick at 1630, `shifted.service.org` (prior DirectReachable) takes priority ahead of `dead.iot.org`.
+        let ready = select_candidates_for_probe(
+            &mut st,
+            vec![
+                "dead.iot.org".to_string(),
+                "shifted.service.org".to_string(),
+            ],
+            &data,
+            true,
+            1630,
+        );
+        assert_eq!(
+            ready,
+            vec![
+                "shifted.service.org".to_string(),
+                "dead.iot.org".to_string(),
+            ]
+        );
+
+        // Adding a learned `user_domains` rule must NOT alter `config_fingerprint`.
+        data.sections.push(mk_section("vpn", "proxy", "proxy", &[]));
+        let fp_before_ud = compute_smart_detect_config_fingerprint(&data);
+        data.sections[0]
+            .user_domains
+            .push("learned.example.org".to_string());
+        assert_eq!(compute_smart_detect_config_fingerprint(&data), fp_before_ud);
+    }
+
+    #[tokio::test]
+    async fn stateful_tick_harness_verifies_plus_short_tls_cdn_dedup_proxy_and_wan_recovery() {
+        Box::pin(run_stateful_tick_harness_impl()).await;
+    }
+
+    async fn run_stateful_tick_harness_impl() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        #[derive(Default)]
+        struct MockCoreWorld {
+            proxy_up: AtomicBool,
+            anomalies_json: std::sync::Mutex<Value>,
+            flight_json: std::sync::Mutex<Value>,
+            blocked_direct_fail: std::sync::Mutex<HashSet<String>>,
+            delay_batch_calls: AtomicUsize,
+            probed_hosts: std::sync::Mutex<Vec<String>>,
+        }
+
+        let world = Arc::new(MockCoreWorld {
+            proxy_up: AtomicBool::new(true),
+            anomalies_json: std::sync::Mutex::new(json!({"hosts": []})),
+            flight_json: std::sync::Mutex::new(json!({"records": []})),
+            blocked_direct_fail: std::sync::Mutex::new(HashSet::from([
+                "instagram.com".to_string(),
+                "cdn-storm.org".to_string(),
+                "vpn-test.org".to_string(),
+            ])),
+            delay_batch_calls: AtomicUsize::new(0),
+            probed_hosts: std::sync::Mutex::new(Vec::new()),
+        });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock clash api");
+        let port = listener.local_addr().unwrap().port();
+        let world_srv = Arc::clone(&world);
+        let srv_handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let w = Arc::clone(&world_srv);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16384];
+                    let mut total = 0usize;
+                    let mut content_len = 0usize;
+                    let mut header_end = None;
+                    while total < buf.len() {
+                        let Ok(n) = sock.read(&mut buf[total..]).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        total += n;
+                        if header_end.is_none()
+                            && let Some(pos) =
+                                buf[..total].windows(4).position(|win| win == b"\r\n\r\n")
+                        {
+                            let h_end = pos + 4;
+                            header_end = Some(h_end);
+                            let hdr = String::from_utf8_lossy(&buf[..h_end]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.trim().eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(h_end) = header_end
+                            && total >= h_end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let req_head = String::from_utf8_lossy(&buf[..header_end.unwrap_or(total)]);
+                    let first_line = req_head.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
+                    let body_str = if let Some(h_end) = header_end {
+                        String::from_utf8_lossy(&buf[h_end..total.min(h_end + content_len)])
+                            .to_string()
+                    } else {
+                        String::new()
+                    };
+
+                    let resp_body = if path.starts_with("/tachyon/anomalies") {
+                        w.anomalies_json.lock().unwrap().to_string()
+                    } else if path.starts_with("/tachyon/flight") {
+                        w.flight_json.lock().unwrap().to_string()
+                    } else if path == "/proxies" {
+                        json!({
+                            "proxies": {
+                                "bal-vpn": { "type": "Selector", "now": "node-1" },
+                                "node-1": { "type": "VLESS" }
+                            }
+                        })
+                        .to_string()
+                    } else if method == "POST" && path == "/tachyon/delay-batch" {
+                        w.delay_batch_calls.fetch_add(1, Ordering::SeqCst);
+                        let req_json: Value = serde_json::from_str(&body_str).unwrap_or_default();
+                        let url = req_json.get("url").and_then(Value::as_str).unwrap_or("");
+                        let host = url
+                            .strip_prefix("https://")
+                            .and_then(|s| s.split('/').next())
+                            .unwrap_or("")
+                            .to_string();
+                        let names: Vec<String> = req_json
+                            .get("names")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if names.iter().any(|n| n != "direct") {
+                            w.probed_hosts.lock().unwrap().push(host.clone());
+                        }
+                        let direct_fails = {
+                            let set = w.blocked_direct_fail.lock().unwrap();
+                            set.iter().any(|rule| host_matches_domain_rule(&host, rule))
+                        };
+                        let proxy_up = w.proxy_up.load(Ordering::SeqCst);
+                        let mut results = serde_json::Map::new();
+                        for name in names {
+                            if name == "direct" {
+                                if !direct_fails {
+                                    results.insert(name, json!({ "delay": 25 }));
+                                }
+                            } else if proxy_up {
+                                results.insert(name, json!({ "delay": 95 }));
+                            }
+                        }
+                        json!({ "results": results }).to_string()
+                    } else {
+                        json!({ "ok": true }).to_string()
+                    };
+
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sd_stateful_{}_{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store_path = dir.join("store.json");
+        let cooldown_path = dir.join("seen.json");
+        let state = AppState::load_or_create(&store_path).expect("load store");
+        {
+            let mut d = state.data.write().await;
+            d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+            d.settings.clash_api_secret.clear();
+            d.settings.core_config_path = dir.join("core-cfg.json").to_string_lossy().into_owned();
+            d.settings.core_bin_path = dir.join("no-core-bin").to_string_lossy().into_owned();
+            d.settings.smart_detect = true;
+            d.settings.smart_detect_mode = "plus".to_string();
+            d.settings.smart_detect_expand_to_root = true;
+            d.settings.smart_detect_section = "vpn".to_string();
+            d.settings.ai_persistent_smart_detect = true;
+            d.outbound_sources.clear();
+            d.outbound_sources.push(OutboundSource {
+                id: "src_vpn".to_string(),
+                enabled: true,
+                source_type: "urls".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#DE".to_string(),
+                ],
+                ..Default::default()
+            });
+            d.sections.clear();
+            d.sections.push(RoutingSection {
+                id: "vpn".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                outbound_source_refs: vec!["src_vpn".to_string()],
+                ..Default::default()
+            });
+        }
+        {
+            let mut live = state.live.write().await;
+            live.core_running = true;
+            live.core_pid = Some(std::process::id());
+            live.wan_healthy = true;
+            live.dns_healthy = true;
+            live.config_drift = false;
+            live.outbound_health
+                .push(crate::store::OutboundHealthEntry {
+                    tag: "node-1".to_string(),
+                    kind: "vless".to_string(),
+                    dial_ok: 10,
+                    ..Default::default()
+                });
+        }
+        let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+        let rt_lock = RwLock::new(SmartDetectRuntimeState::default());
+
+        // Phase 1: Plus short-TLS (#692) + blocked CDN storm intra-tick deduplication.
+        *world.flight_json.lock().unwrap() = json!({
+            "records": [
+                {"inbound": "tproxy-in", "outbound": "direct", "host": "www.instagram.com", "status": "completed", "error_kind": "", "tx_bytes": 464, "rx_bytes": 2171},
+                {"inbound": "tproxy-in", "outbound": "direct", "host": "www.instagram.com", "status": "completed", "error_kind": "", "tx_bytes": 464, "rx_bytes": 2171},
+                {"inbound": "tproxy-in", "outbound": "direct", "host": "s0.cdn-storm.org", "status": "error", "error_kind": "timeout"},
+                {"inbound": "tproxy-in", "outbound": "direct", "host": "s1.cdn-storm.org", "status": "error", "error_kind": "timeout"}
+            ]
+        });
+        Box::pin(run_smart_detect_tick_inner(
+            &state,
+            &core,
+            &rt_lock,
+            1_800_000_000,
+            Some(&cooldown_path),
+        ))
+        .await;
+
+        let learned_p1 = state.data.read().await.sections[0].user_domains.clone();
+        assert!(learned_p1.contains(&"instagram.com".to_string()));
+        assert!(learned_p1.contains(&"cdn-storm.org".to_string()));
+        let probed_p1 = world.probed_hosts.lock().unwrap().clone();
+        assert_eq!(
+            probed_p1
+                .iter()
+                .filter(|h| h.ends_with("cdn-storm.org"))
+                .count(),
+            1,
+            "s1.cdn-storm.org must be skipped intra-tick once s0.cdn-storm.org confirms cdn-storm.org: {probed_p1:?}"
+        );
+
+        // Phase 2: Proxy outage produces `unreachable_everywhere`, then proxy recovery resets it in 1 tick!
+        world.proxy_up.store(false, Ordering::SeqCst);
+        {
+            let mut live = state.live.write().await;
+            live.outbound_health[0].dial_ok = 0;
+            live.outbound_health[0].dial_fail = 5;
+            live.outbound_health[0].last_err_class = "connect_timeout".to_string();
+        }
+        *world.flight_json.lock().unwrap() = json!({"records": []});
+        *world.anomalies_json.lock().unwrap() = json!({
+            "hosts": [
+                {"host": "during-outage.vpn-test.org", "fail_count": 2, "last_outbound": "direct", "last_err_class": "timeout"}
+            ]
+        });
+        Box::pin(run_smart_detect_tick_inner(
+            &state,
+            &core,
+            &rt_lock,
+            1_800_000_030,
+            Some(&cooldown_path),
+        ))
+        .await;
+        assert!(
+            !state.data.read().await.sections[0]
+                .user_domains
+                .contains(&"vpn-test.org".to_string())
+        );
+
+        // Proxy recovers at t+60s: even within 60s transient retry, targets_healthy false->true resets immediately!
+        world.proxy_up.store(true, Ordering::SeqCst);
+        {
+            let mut live = state.live.write().await;
+            live.outbound_health[0].dial_ok = 2;
+            live.outbound_health[0].dial_fail = 0;
+            live.outbound_health[0].last_err_class.clear();
+        }
+        Box::pin(run_smart_detect_tick_inner(
+            &state,
+            &core,
+            &rt_lock,
+            1_800_000_060,
+            Some(&cooldown_path),
+        ))
+        .await;
+        assert!(
+            state.data.read().await.sections[0]
+                .user_domains
+                .contains(&"vpn-test.org".to_string()),
+            "blocked domain during proxy outage must be re-detected on the first recovery tick"
+        );
+
+        // Phase 3: Host probed DirectReachable enters backoff, then WAN drops -> WAN recovers & ISP blocks it.
+        *world.anomalies_json.lock().unwrap() = json!({
+            "hosts": [
+                {"host": "post-wan.shift-test.org", "fail_count": 2, "last_outbound": "direct", "last_err_class": "timeout"}
+            ]
+        });
+        Box::pin(run_smart_detect_tick_inner(
+            &state,
+            &core,
+            &rt_lock,
+            1_800_000_090,
+            Some(&cooldown_path),
+        ))
+        .await;
+        assert!(
+            !state.data.read().await.sections[0]
+                .user_domains
+                .contains(&"shift-test.org".to_string())
+        );
+        {
+            let rt = rt_lock.read().await;
+            assert_eq!(
+                rt.cooldowns["post-wan.shift-test.org"].kind,
+                CooldownKind::DirectReachable
+            );
+            assert!(rt.cooldowns["post-wan.shift-test.org"].expires_at > 1_800_000_300);
+        }
+
+        // WAN goes down -> tick observes unhealthy early -> WAN returns and ISP now blocks host.
+        state.live.write().await.wan_healthy = false;
+        Box::pin(run_smart_detect_tick_inner(
+            &state,
+            &core,
+            &rt_lock,
+            1_800_000_120,
+            Some(&cooldown_path),
+        ))
+        .await;
+        world
+            .blocked_direct_fail
+            .lock()
+            .unwrap()
+            .insert("shift-test.org".to_string());
+        state.live.write().await.wan_healthy = true;
+        Box::pin(run_smart_detect_tick_inner(
+            &state,
+            &core,
+            &rt_lock,
+            1_800_000_150,
+            Some(&cooldown_path),
+        ))
+        .await;
+        assert!(
+            state.data.read().await.sections[0]
+                .user_domains
+                .contains(&"shift-test.org".to_string()),
+            "domain backed off prior to WAN outage must be re-detected immediately upon WAN recovery"
+        );
+
+        srv_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
