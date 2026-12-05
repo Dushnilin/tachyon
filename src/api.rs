@@ -2314,6 +2314,46 @@ async fn dispatch_api(
                 .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
             send_json(stream, 200, &res).await
         }
+        ("POST", "/api/diagnostics/desync/diagnose") | ("POST", "/api/desync/diagnose") => {
+            let body_str = std::str::from_utf8(body).unwrap_or("{}");
+            let req_body = if body_str.trim().is_empty() {
+                "{}"
+            } else {
+                body_str
+            };
+            let res = core
+                .clash_request("POST", "/tachyon/desync/diagnose", Some(req_body))
+                .await
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+            send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/diagnostics/desync/probe") | ("POST", "/api/desync/probe") => {
+            let body_str = std::str::from_utf8(body).unwrap_or("{}");
+            let req_body = if body_str.trim().is_empty() {
+                "{}"
+            } else {
+                body_str
+            };
+            let res = core
+                .clash_request("POST", "/tachyon/desync/probe", Some(req_body))
+                .await
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+            send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/diagnostics/desync/calibrate-ttl")
+        | ("POST", "/api/desync/calibrate-ttl") => {
+            let body_str = std::str::from_utf8(body).unwrap_or("{}");
+            let req_body = if body_str.trim().is_empty() {
+                "{}"
+            } else {
+                body_str
+            };
+            let res = core
+                .clash_request("POST", "/tachyon/desync/calibrate-ttl", Some(req_body))
+                .await
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+            send_json(stream, 200, &res).await
+        }
         ("GET", "/api/diagnostics/flight-failures") => {
             let outbound = query.split('&').find_map(|p| p.strip_prefix("outbound="));
             let limit = query

@@ -9913,6 +9913,9 @@ function createOutboundsContent(section) {
   o.default = 'fake_split';
   o.value('fake_split', _('fake_split (Fake + Split)'));
   o.value('fake_disorder', _('fake_disorder (Fake + Out-of-order Split)'));
+  o.value('fakedsplit', _('fakedsplit (Fake + Split + Deep SeqOvl)'));
+  o.value('fakeddisorder', _('fakeddisorder (Fake + Disorder + Deep SeqOvl)'));
+  o.value('firstbyte', _('firstbyte (1B PSH=0 Pacing + TLS Minor)'));
   o.value(
     'multi_disorder',
     _('multi_disorder (TLSRec + Fake + 3-way Out-of-order Split)'),
@@ -9923,6 +9926,7 @@ function createOutboundsContent(section) {
   o.value('split', _('split (TCP Segment Split)'));
   o.value('fake', _('fake (Fake Packet Only)'));
   o.value('oob', _('oob (TCP Urgent OOB)'));
+  o.value('disoob', _('disoob (Disorder + TCP Urgent OOB)'));
   o.value('none', _('none (UDP Desync Only, TCP Unchanged)'));
   o.depends({ source_type: 'desync', desync_preset: 'custom' });
 
@@ -9950,6 +9954,12 @@ function createOutboundsContent(section) {
     'badseq_badack_badsum',
     _('Compound BadSeq + BadAck + TS-Up + BadSum'),
   );
+  o.value('pastseq', _('Past Sequence Offset (pastseq)'));
+  o.value('randseq', _('Random Sequence Offset (randseq)'));
+  o.value('tcbteardown', _('Pre-flight TCB Teardown (RST + FIN|ACK)'));
+  o.value('ip6routing', _('IPv6 Routing Extension Header (ip6routing)'));
+  o.value('ip6destopt', _('IPv6 Destination Options Header (ip6destopt)'));
+  o.value('finrst', _('TCP FIN|RST Decoy Invalidator (finrst)'));
   o.value('hopbyhop', _('IPv6 Dual Hop-by-Hop Extension (hopbyhop2)'));
   o.depends({ source_type: 'desync', desync_preset: 'auto' });
   o.depends({ source_type: 'desync', desync_preset: 'custom' });
@@ -9962,9 +9972,9 @@ function createOutboundsContent(section) {
     'general',
     form.Flag,
     'desync_auto_tune',
-    _('Adaptive 2.0 Auto-Learning (auto_tune)'),
+    _('Adaptive 3.0 Auto-Learning (auto_tune)'),
     _(
-      'Automatically rotate strategies on RST/cutoff/throttling (<20 KiB/s) and persist working profile per SNI in cache.db.',
+      'Automatically rotate strategies on RST/cutoff/throttling (<45 KiB/s) and persist working profile per SNI in cache.db.',
     ),
   );
   o.modalonly = true;

@@ -11562,9 +11562,17 @@ pub async fn build_desync_scoreboard(core: &Arc<CoreManager>) -> Value {
         }
     }
 
+    let route_dna = domains_res
+        .as_ref()
+        .ok()
+        .and_then(|v| v.get("route_dna"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+
     json!({
         "ok": true,
         "rows": rows,
+        "route_dna": route_dna,
         "adaptive_domains": domains_res.ok().unwrap_or_else(|| json!({})),
         "address_health": addrs_res.ok().unwrap_or_else(|| json!({})),
         "core_health": health_res.ok().unwrap_or_else(|| json!({})),

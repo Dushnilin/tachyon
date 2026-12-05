@@ -6264,7 +6264,7 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
             }
             "repeats" => {
                 if let Ok(n) = val.parse::<u8>() {
-                    obj.insert("repeats".into(), json!(n.clamp(1, 16)));
+                    obj.insert("repeats".into(), json!(n.clamp(1, 24)));
                 }
             }
             "split_delay_ms" => {
@@ -6356,6 +6356,70 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
             }
             "fake_tls" => {
                 obj.insert("fake_tls".into(), json!(val));
+            }
+            "ip_id" => {
+                obj.insert("ip_id".into(), json!(val));
+            }
+            "ipfrag_pos_tcp" => {
+                if let Ok(n) = val.parse::<u16>()
+                    && n > 0
+                {
+                    obj.insert("ipfrag_pos_tcp".into(), json!(n));
+                }
+            }
+            "ipfrag_pos_udp" => {
+                if let Ok(n) = val.parse::<u16>()
+                    && n > 0
+                {
+                    obj.insert("ipfrag_pos_udp".into(), json!(n));
+                }
+            }
+            "ts_delta" => {
+                if let Ok(n) = val.parse::<i32>() {
+                    obj.insert("ts_delta".into(), json!(n));
+                }
+            }
+            "firstbyte_delay_ms" => {
+                if let Ok(n) = val.parse::<u64>() {
+                    obj.insert("firstbyte_delay_ms".into(), json!(n.clamp(1, 1000)));
+                }
+            }
+            "tls_minor" => {
+                if let Ok(n) = val.parse::<u8>() {
+                    obj.insert("tls_minor".into(), json!(n.min(4)));
+                }
+            }
+            "drop_sack" | "rst_shield" | "route_dna_probe" => {
+                obj.insert(key.to_string(), json!(val == "true" || val == "1"));
+            }
+            "http_mutations" => {
+                let muts: Vec<Value> = val
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| json!(s))
+                    .collect();
+                if !muts.is_empty() {
+                    obj.insert("http_mutations".into(), Value::Array(muts));
+                }
+            }
+            "fallback_outbound" => {
+                if !sandbox_mark {
+                    obj.insert("fallback_outbound".into(), json!(val));
+                }
+            }
+            "fallback_on" => {
+                if !sandbox_mark {
+                    let triggers: Vec<Value> = val
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| json!(s))
+                        .collect();
+                    if !triggers.is_empty() {
+                        obj.insert("fallback_on".into(), Value::Array(triggers));
+                    }
+                }
             }
             _ => match normalize_desync_arg_key(key).as_str() {
                 "udp_fake_payload" => insert_desync_udp_fake_payload(&mut obj, val),

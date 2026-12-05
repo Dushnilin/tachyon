@@ -377,7 +377,7 @@ pub fn default_patterns_config() -> Value {
             "ipfrags": ["24"]
         },
         "desync": {
-            "modes": ["fake_disorder", "fake_split", "tlsrec", "disorder", "split", "oob"],
+            "modes": ["fake_disorder", "fake_split", "fakedsplit", "fakeddisorder", "firstbyte", "tlsrec", "disorder", "split", "oob"],
             "split_poses": ["sni", "midsld", "1,sni", "sni,endhost-1", 1, 2],
             "fake_ttls": [4, 5, 6, 8],
             "fake_snis": ["www.google.com", "ozon.ru", "rzd.ru", "ya.ru", "dl.google.com"],
@@ -605,6 +605,42 @@ pub fn builtin_desync_strategies() -> Vec<StrategySpec> {
             "Fake + Disorder @ MidSLD (BadSum, repeats=2)",
             "mode=fake_disorder split_pos=midsld fooling=badsum repeats=2",
             "Дозированная десинхронизация с повреждённой контрольной суммой (2 повтора)",
+        ),
+        (
+            "ds_fakedsplit_seqovl384",
+            "FakedSplit + Deep SeqOvl 384B (MD5 + RST Shield)",
+            "mode=fakedsplit split_pos=midsld fooling=md5 tlsrec_first=true fake_sni=vk.com seqovl=384 rst_shield=true",
+            "Раздвоенное перекрытие последовательности до 384 Б с защитой от инъекции RST",
+        ),
+        (
+            "ds_fakeddisorder_seqovl512",
+            "FakedDisorder + Deep SeqOvl 512B (MD5+BadAck)",
+            "mode=fakeddisorder split_pos=midsld fooling=md5_badack fake_sni=www.google.com seqovl=512 rst_shield=true",
+            "Глубокий out-of-order overlap до 512 Б со щитом приёма RST",
+        ),
+        (
+            "ds_firstbyte_tlsminor",
+            "FirstByte 1B Pacing + TLS Minor Version",
+            "mode=firstbyte split_pos=sni firstbyte_delay_ms=35 tls_minor=3",
+            "Отправка первого байта без PSH с микропаузой и мягкой модификацией версии TLS-записи",
+        ),
+        (
+            "ds_tcbteardown_multidisorder",
+            "TcbTeardown + 7-Point Multi-Disorder",
+            "mode=multidisorder split_pos=1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1 fooling=tcbteardown fake_sni=max.ru",
+            "Предварительный сброс состояния транзитного парсера и 7-точечный обратный порядок сегментов",
+        ),
+        (
+            "ds_fakesplit_pastseq",
+            "FakeSplit + PastSeq Window Fooling (IP-ID Seq)",
+            "mode=fake_split split_pos=sni fooling=pastseq fake_sni=gosuslugi.ru repeats=2 ip_id=seq",
+            "Изолированная доставка ложных пакетов за счёт смещения sequence назад от текущего окна",
+        ),
+        (
+            "ds_tls12_cert_breaker",
+            "TLS 1.2 Cert-Stage Breaker (WS1/6 + SeqOvl=64)",
+            "mode=fake_disorder split_pos=sni fooling=md5_badack tlsrec_first=true wsize=1 wscale=6 seqovl=64 fake_sni=rzd.ru rst_shield=true",
+            "Защита этапа проверки сертификата TLS 1.2 через зажатое TCP-окно и 64B seqovl",
         ),
     ];
 
@@ -3702,14 +3738,20 @@ fn strategy_family(args: &str) -> (&'static str, bool, u16, u32) {
     let uses_fake = has_fake
         || matches!(
             mode.as_str(),
-            "fake" | "fake_split" | "fake_disorder" | "hostfakesplit"
+            "fake"
+                | "fake_split"
+                | "fake_disorder"
+                | "hostfakesplit"
+                | "fakedsplit"
+                | "fakeddisorder"
         );
     (
         match mode.as_str() {
-            "tlsrec" | "split" | "multisplit" | "multi_split" => "direct_split",
+            "tlsrec" | "split" | "multisplit" | "multi_split" | "firstbyte" => "direct_split",
             "disorder" | "multidisorder" | "multi_disorder" => "disorder",
-            "fake" | "fake_split" | "fake_disorder" | "hostfakesplit" => "fake_combo",
-            "oob" => "oob",
+            "fake" | "fake_split" | "fake_disorder" | "hostfakesplit" | "fakedsplit"
+            | "fakeddisorder" => "fake_combo",
+            "oob" | "disoob" => "oob",
             _ => "auto",
         },
         uses_fake,
@@ -5772,6 +5814,43 @@ nameserver 213.180.193.3
         assert_eq!(out["wscale"], json!(6));
         assert_eq!(out["badseq_increment"], json!(-10000));
         assert_eq!(out["badack_increment"], json!(-66000));
+    }
+
+    #[test]
+    fn desync_3_0_args_family_and_builtin_strategies() {
+        let args = "mode=fakedsplit split_pos=midsld fooling=pastseq ip_id=seq ipfrag_pos_tcp=24 ipfrag_pos_udp=16 ts_delta=-600000 firstbyte_delay_ms=25 tls_minor=3 drop_sack=true rst_shield=true route_dna_probe=true http_mutations=hostcase,hostdot fallback_outbound=direct fallback_on=ip_block,exhausted repeats=20";
+        let live = parse_desync_args_to_outbound(args, "desync-live", false);
+        assert_eq!(live["mode"], json!("fakedsplit"));
+        assert_eq!(live["fooling"], json!("pastseq"));
+        assert_eq!(live["ip_id"], json!("seq"));
+        assert_eq!(live["ipfrag_pos_tcp"], json!(24));
+        assert_eq!(live["ipfrag_pos_udp"], json!(16));
+        assert_eq!(live["ts_delta"], json!(-600000));
+        assert_eq!(live["firstbyte_delay_ms"], json!(25));
+        assert_eq!(live["tls_minor"], json!(3));
+        assert_eq!(live["drop_sack"], json!(true));
+        assert_eq!(live["rst_shield"], json!(true));
+        assert_eq!(live["route_dna_probe"], json!(true));
+        assert_eq!(live["http_mutations"], json!(["hostcase", "hostdot"]));
+        assert_eq!(live["fallback_outbound"], json!("direct"));
+        assert_eq!(live["fallback_on"], json!(["ip_block", "exhausted"]));
+        assert_eq!(live["repeats"], json!(20));
+
+        let sandbox = parse_desync_args_to_outbound(args, "desync-sb", true);
+        assert!(sandbox.get("fallback_outbound").is_none());
+        assert!(sandbox.get("fallback_on").is_none());
+
+        assert_eq!(
+            strategy_family("mode=fakedsplit seqovl=384").0,
+            "fake_combo"
+        );
+        assert!(strategy_family("mode=fakeddisorder").1);
+        assert_eq!(strategy_family("mode=firstbyte").0, "direct_split");
+        assert_eq!(strategy_family("mode=disoob").0, "oob");
+
+        let builtins = builtin_desync_strategies();
+        assert!(builtins.iter().any(|s| s.id == "ds_fakedsplit_seqovl384"));
+        assert!(builtins.iter().any(|s| s.id == "ds_tls12_cert_breaker"));
     }
 
     #[test]

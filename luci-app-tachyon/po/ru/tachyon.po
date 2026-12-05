@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 22:09+0300\n"
-"PO-Revision-Date: 2026-12-05 22:09+0300\n"
+"POT-Creation-Date: 2026-12-05 23:14+0300\n"
+"PO-Revision-Date: 2026-12-05 23:14+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -461,8 +461,8 @@ msgstr "Адаптивный"
 msgid "Adaptive 2.0 (Auto-learning: ClientHello clone + RAW inject + cache.db) — Recommended"
 msgstr "Adaptive 2.0 (Автоподбор: клон ClientHello + RAW-инъекция + cache.db) — Рекомендуется"
 
-msgid "Adaptive 2.0 Auto-Learning (auto_tune)"
-msgstr "Автоподбор Adaptive 2.0 (auto_tune)"
+msgid "Adaptive 3.0 Auto-Learning (auto_tune)"
+msgstr "Автоподбор Adaptive 3.0 (auto_tune)"
 
 msgid "Adaptive L3 Desync & Address Scoreboard"
 msgstr "Таблица адаптивного L3 Desync и адресов"
@@ -1334,8 +1334,8 @@ msgstr "Автоматически зарегистрировать беспла
 msgid "Automatically resolve domains in this section via the upstream DNS servers received on the WAN interface."
 msgstr "Автоматически разрешать домены этой секции через вышестоящие DNS-серверы, полученные на WAN-интерфейсе провайдера."
 
-msgid "Automatically rotate strategies on RST/cutoff/throttling (<20 KiB/s) and persist working profile per SNI in cache.db."
-msgstr "Автоматически переключает стратегии при RST, обрыве потока (16 КиБ) или ограничении скорости (<20 КиБ/с) и сохраняет рабочий профиль по SNI в cache.db."
+msgid "Automatically rotate strategies on RST/cutoff/throttling (<45 KiB/s) and persist working profile per SNI in cache.db."
+msgstr "Автоматически переключает стратегии при RST, обрыве потока или снижении скорости (<45 КиБ/с) и сохраняет рабочий профиль по SNI в cache.db."
 
 msgid "Automatically runs a diagnostic probe against the target service, evaluates transit packet filtering behavior, and synthesizes 3-5 custom desync profiles."
 msgstr "Автоматически выполняет диагностическую пробу целевого сервиса, оценивает фильтрацию на транзитном маршруте и формирует 3–5 профилей десинхронизации."
@@ -5651,6 +5651,9 @@ msgstr "IPv6 и защита от утечек"
 msgid "IPv6 DNS only (AAAA)"
 msgstr "Только DNS IPv6 (AAAA)"
 
+msgid "IPv6 Destination Options Header (ip6destopt)"
+msgstr ""
+
 msgid "IPv6 Dual Hop-by-Hop Extension (hopbyhop2)"
 msgstr "Двойной заголовок расширения IPv6 Hop-by-Hop (hopbyhop2)"
 
@@ -5674,6 +5677,9 @@ msgstr "IPv6 НЕ НАСТРОЕН"
 
 msgid "IPv6 Route"
 msgstr "IPv6 контур"
+
+msgid "IPv6 Routing Extension Header (ip6routing)"
+msgstr ""
 
 msgid "IPv6 TUNNELED"
 msgstr "IPv6 В ТУННЕЛЕ"
@@ -8354,6 +8360,9 @@ msgstr "Пароль для авторизации auth-user-pass"
 msgid "Password must be at least 4 characters."
 msgstr "Пароль должен содержать минимум 4 символа."
 
+msgid "Past Sequence Offset (pastseq)"
+msgstr ""
+
 msgid "Paste Transfer Code"
 msgstr "Вставить код"
 
@@ -8650,6 +8659,9 @@ msgstr "Преднастроенный профиль десинхронизац
 
 msgid "Pre-download all preset lists"
 msgstr "Предзагрузить все предустановленные списки"
+
+msgid "Pre-flight TCB Teardown (RST + FIN|ACK)"
+msgstr ""
 
 msgid "Pre-shared Key (PSK)"
 msgstr "Pre-shared Key (PSK)"
@@ -9127,6 +9139,9 @@ msgstr "Моделирование и поиск правил"
 
 msgid "Random"
 msgstr "Случайный"
+
+msgid "Random Sequence Offset (randseq)"
+msgstr ""
 
 msgid "Random Trailers"
 msgstr "Случайные трейлеры (Random Trailers)"
@@ -11447,6 +11462,9 @@ msgstr "Пакеты данных TCP без флага ACK + MD5 (datanoack)"
 msgid "TCP Desync (First-Flight ClientHello Split)"
 msgstr "Десинхронизация TCP (нарезка первого пакета ClientHello)"
 
+msgid "TCP FIN|RST Decoy Invalidator (finrst)"
+msgstr ""
+
 msgid "TCP Fast Open SYN Data (syndata)"
 msgstr "Данные в TCP Fast Open SYN (syndata)"
 
@@ -13304,6 +13322,9 @@ msgstr "устр."
 msgid "disabled"
 msgstr ""
 
+msgid "disoob (Disorder + TCP Urgent OOB)"
+msgstr ""
+
 msgid "disorder (Out-of-order TCP Split)"
 msgstr "disorder (нарезка TCP в обратном порядке)"
 
@@ -13447,6 +13468,15 @@ msgstr "fake_disorder (фейк + нарезка в обратном поряд�
 
 msgid "fake_split (Fake + Split)"
 msgstr "fake_split (фейк + нарезка)"
+
+msgid "fakeddisorder (Fake + Disorder + Deep SeqOvl)"
+msgstr ""
+
+msgid "fakedsplit (Fake + Split + Deep SeqOvl)"
+msgstr ""
+
+msgid "firstbyte (1B PSH=0 Pacing + TLS Minor)"
+msgstr ""
 
 msgid "gRPC service"
 msgstr "Сервис gRPC"
@@ -13897,6 +13927,12 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Adaptive 2.0 Auto-Learning (auto_tune)"
+msgstr "Автоподбор Adaptive 2.0 (auto_tune)"
+
+msgid "Automatically rotate strategies on RST/cutoff/throttling (<20 KiB/s) and persist working profile per SNI in cache.db."
+msgstr "Автоматически переключает стратегии при RST, обрыве потока (16 КиБ) или ограничении скорости (<20 КиБ/с) и сохраняет рабочий профиль по SNI в cache.db."
 
 msgid "DNS · TPROXY · iptables · FakeIP · Outbounds"
 msgstr "DNS · TPROXY · iptables · FakeIP · Маршруты"
