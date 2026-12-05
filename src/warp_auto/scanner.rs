@@ -201,14 +201,14 @@ pub(super) fn build_warpscout_account_json(bundle: &WarpAccountBundle, is_mq: bo
     };
     json!({
         "id": top_id,
-        "access_token": top_tok,
+        "token": top_tok,
         "private_key": top_priv,
         "peer_public_key": top_peer,
         "ipv4": top_v4,
         "ipv6": top_v6,
         "masque": {
             "id": bundle.masque_device_id,
-            "access_token": bundle.masque_access_token,
+            "token": bundle.masque_access_token,
             "private_key": bundle.masque_private_key,
             "peer_public_key": peer_pem,
             "ipv4": bundle.masque_ipv4.split('/').next().unwrap_or("172.16.0.2"),
@@ -238,33 +238,24 @@ pub(super) fn build_warpscout_scan_args(
         "-no-report".to_string(),
         "-json".to_string(),
     ];
-    if !is_mq {
+    if is_mq {
+        args.push("-masque-sni".to_string());
+        args.push(sni.to_string());
+    } else {
         if proto == "awg31" && !i1.trim().is_empty() {
             args.push("-i1".to_string());
             args.push(i1.trim().to_string());
         }
-    } else {
-        args.push("-masque-sni".to_string());
-        args.push(sni.to_string());
+        if !src.warp_auto_include_colos.is_empty() {
+            args.push("-node".to_string());
+            args.push(normalize_code_list(&src.warp_auto_include_colos).join(","));
+        }
+        if !src.warp_auto_exclude_colos.is_empty() {
+            args.push("-exclude-node".to_string());
+            args.push(normalize_code_list(&src.warp_auto_exclude_colos).join(","));
+        }
     }
-    if !src.warp_auto_include_colos.is_empty() {
-        args.push("-node".to_string());
-        args.push(normalize_code_list(&src.warp_auto_include_colos).join(","));
-    }
-    if !src.warp_auto_exclude_colos.is_empty() {
-        args.push("-exclude-node".to_string());
-        args.push(normalize_code_list(&src.warp_auto_exclude_colos).join(","));
-    }
-    let inc_countries = normalize_code_list(&src.warp_auto_include_exit_countries);
-    if !inc_countries.is_empty() {
-        args.push("-country".to_string());
-        args.push(inc_countries.join(","));
-    }
-    let exc_countries = normalize_code_list(&src.warp_auto_exclude_exit_countries);
-    if !exc_countries.is_empty() {
-        args.push("-exclude-country".to_string());
-        args.push(exc_countries.join(","));
-    }
+    // Exit country is verified by Tachyon after dialing each candidate.
     args
 }
 

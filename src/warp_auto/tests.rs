@@ -825,8 +825,9 @@ fn delta_counter_tracking_resets_on_core_pid_change_and_recovery() {
 #[test]
 fn scanner_compat_schema_and_concurrency_cancel_cleanup() {
     assert!(!is_compatible_scanner_version("0.14.9"));
-    assert!(is_compatible_scanner_version("0.15.0"));
-    assert!(is_compatible_scanner_version("v0.16.2"));
+    assert!(!is_compatible_scanner_version("0.15.0"));
+    assert!(!is_compatible_scanner_version("v0.16.2"));
+    assert!(is_compatible_scanner_version("v0.18.0"));
 
     assert!(
         parse_warpscout_scan_json(r#"{"schema_version":2,"working":[]}"#, "awg31", "").is_err()
@@ -1845,10 +1846,10 @@ fn warpscout_account_json_and_args_align_with_schema() {
 
     let j = super::scanner::build_warpscout_account_json(&mq_only, true);
     assert_eq!(j["id"], "masque-only");
-    assert_eq!(j["access_token"], "masque-only");
+    assert_eq!(j["token"], "masque-only");
     assert!(!j["private_key"].as_str().unwrap_or("").is_empty());
     assert!(!j["peer_public_key"].as_str().unwrap_or("").is_empty());
-    assert_eq!(j["masque"]["access_token"], "mq-tok-1");
+    assert_eq!(j["masque"]["token"], "mq-tok-1");
     assert_eq!(j["masque"]["private_key"], "MQPRIVB64");
     assert!(
         j["masque"]["peer_public_key"]
@@ -1859,6 +1860,9 @@ fn warpscout_account_json_and_args_align_with_schema() {
 
     let mut src = sample_src("wa_awg");
     src.warp_auto_count = 1;
+    src.warp_auto_include_colos = vec!["AMS".to_string()];
+    src.warp_auto_exclude_colos = vec!["DME".to_string()];
+    src.warp_auto_include_exit_countries = vec!["NL".to_string()];
     let args = super::scanner::build_warpscout_scan_args(
         std::path::Path::new("/tmp/acct.json"),
         "awg31",
@@ -1870,4 +1874,21 @@ fn warpscout_account_json_and_args_align_with_schema() {
     assert!(args.contains(&DEFAULT_AWG_I1.to_string()));
     assert!(!args.contains(&"-P".to_string()));
     assert!(args.windows(2).any(|w| w == ["-jt", "4"]));
+    assert!(args.windows(2).any(|w| w == ["-node", "AMS"]));
+    assert!(!args.iter().any(|arg| arg == "-country"));
+
+    for proto in ["masque", "masque-h2"] {
+        let args = super::scanner::build_warpscout_scan_args(
+            std::path::Path::new("/tmp/acct.json"),
+            proto,
+            DEFAULT_MASQUE_SNI,
+            DEFAULT_AWG_I1,
+            &src,
+        );
+        assert!(args.windows(2).any(|w| w == ["-p", proto]));
+        assert!(!args.iter().any(|arg| matches!(
+            arg.as_str(),
+            "-node" | "-exclude-node" | "-country" | "-exclude-country"
+        )));
+    }
 }

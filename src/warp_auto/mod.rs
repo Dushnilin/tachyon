@@ -563,7 +563,7 @@ async fn scan_and_reconcile_source_with_reg(
     {
         if !scanner_compat {
             non_fatal_scanner_note = format!(
-                "Внешний сканер v'{scanner_ver}' несовместим (требуется >= 0.15.0) — использован встроенный движок"
+                "Внешний сканер v'{scanner_ver}' несовместим (требуется >= 0.18.0) — использован встроенный движок"
             );
             if scanner_mode == ScannerBackend::Warpscout {
                 anyhow::bail!("{non_fatal_scanner_note}");
