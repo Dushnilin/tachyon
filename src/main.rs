@@ -18,6 +18,7 @@ mod crypto_gen;
 mod diagnostics;
 #[cfg(feature = "fuzzer")]
 mod fuzzer;
+mod geo;
 #[cfg(feature = "mcp")]
 mod mcp;
 mod net_stack;

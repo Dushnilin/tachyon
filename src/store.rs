@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
-use crate::config_gen;
 use crate::crypto_gen;
 use crate::sys_info::{LanDevice, ProcessIdentity};
 
@@ -11165,7 +11164,7 @@ pub fn load_cached_subscription_nodes_from(src: &mut OutboundSource, cache_dir: 
             if let Some(obj) = outbound_json.as_object_mut() {
                 obj.remove("share_link");
             }
-            let country = config_gen::detect_country_code(&tag);
+            let country = crate::geo::detect_country_code(&tag);
             src.cached_nodes.push(ParsedProxyNode {
                 tag,
                 protocol: proto,
