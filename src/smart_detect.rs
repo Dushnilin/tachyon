@@ -31,6 +31,10 @@ const DEFAULT_CONFIRM_WINDOW_SECS: i64 = 60;
 const DEFAULT_MIN_FAILURES: u32 = 2;
 const LOOP_INTERVAL_SECS: u64 = 30;
 const MAX_PROBES_PER_TICK: usize = 3;
+const PLUS_SHORT_COMPLETED_MIN_HITS: usize = 2;
+const PLUS_SHORT_COMPLETED_MAX_TX_BYTES: u64 = 8192;
+const PLUS_SHORT_COMPLETED_MAX_RX_BYTES: u64 = 8192;
+const PLUS_SHORT_COMPLETED_MAX_CANDIDATES: usize = 8;
 const TMPFS_COOLDOWN_PATH: &str = "/tmp/tachyon/smart_detect_seen.json";
 
 /// Multi-label public suffixes that must never become the registered root domain.
@@ -549,22 +553,54 @@ pub fn is_domain_excluded_or_routed(host: &str, data: &RouterStoreData) -> bool 
 fn is_direct_outbound_tag(tag: &str) -> bool {
     matches!(
         tag.trim().to_ascii_lowercase().as_str(),
-        "" | "direct" | "direct-out" | "bypass" | "direct-bypass"
+        "direct" | "direct-out" | "bypass" | "direct-bypass"
     )
 }
 
+fn is_tproxy_inbound_tag(tag: &str) -> bool {
+    tag.trim().to_ascii_lowercase().starts_with("tproxy")
+}
+
+fn is_non_failure_err_class(err_class: &str) -> bool {
+    matches!(
+        err_class.trim().to_ascii_lowercase().as_str(),
+        "ok" | "none" | "success" | "blocked" | "rejected"
+    )
+}
+
+fn flight_tx_bytes(entry: &Value) -> Option<u64> {
+    entry
+        .get("tx_bytes")
+        .or_else(|| entry.get("upload"))
+        .and_then(Value::as_u64)
+}
+
+fn flight_rx_bytes(entry: &Value) -> Option<u64> {
+    entry
+        .get("rx_bytes")
+        .or_else(|| entry.get("download"))
+        .and_then(Value::as_u64)
+}
+
 /// Extract candidate hostnames that failed over the direct/unproxied path from
-/// `tachyon-core` `/tachyon/anomalies` and `/tachyon/flight?only_failed=true`.
+/// `tachyon-core` `/tachyon/anomalies` and `/tachyon/flight`.
+///
+/// In `plus` mode, repeated short `completed` direct `tproxy*` sessions without an explicit
+/// `error_kind` (typical for client-side TLS certificate verification failures) are also
+/// collected as bounded candidates for rate-limited active HTTPS probing.
 pub fn extract_direct_failure_candidates(
     anomalies: Option<&Value>,
     flight_failures: Option<&Value>,
     mode: &str,
 ) -> Vec<String> {
+    let is_plus = mode.eq_ignore_ascii_case("plus");
     let mut out = Vec::new();
     let mut seen = HashSet::new();
+    let mut short_completed_counts: HashMap<String, usize> = HashMap::new();
+    let mut short_completed_order: Vec<String> = Vec::new();
 
     if let Some(entries) = flight_failures
-        .and_then(|v| v.get("entries"))
+        .and_then(|v| v.get("records").or_else(|| v.get("entries")))
         .and_then(Value::as_array)
     {
         for e in entries {
@@ -574,20 +610,82 @@ pub fn extract_direct_failure_candidates(
             }
             let status = e.get("status").and_then(Value::as_str).unwrap_or("");
             let err_kind = e.get("error_kind").and_then(Value::as_str).unwrap_or("");
+            let raw_host = e
+                .get("host")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| e.get("destination").and_then(Value::as_str))
+                .unwrap_or("");
+            let Some(host) = normalize_candidate_host(raw_host) else {
+                continue;
+            };
+
             let is_explicit_failure = !err_kind.trim().is_empty()
                 || matches!(
                     status.trim().to_ascii_lowercase().as_str(),
                     "error" | "failed" | "timeout"
                 );
-            if !is_explicit_failure {
+            if is_explicit_failure {
+                if seen.insert(host.clone()) {
+                    out.push(host);
+                }
                 continue;
             }
-            let raw_host = e
-                .get("host")
+
+            if is_plus
+                && status.trim().eq_ignore_ascii_case("completed")
+                && err_kind.trim().is_empty()
+                && e.get("inbound")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_tproxy_inbound_tag)
+                && let (Some(tx), Some(rx)) = (flight_tx_bytes(e), flight_rx_bytes(e))
+                && tx > 0
+                && tx <= PLUS_SHORT_COMPLETED_MAX_TX_BYTES
+                && rx <= PLUS_SHORT_COMPLETED_MAX_RX_BYTES
+            {
+                let count = short_completed_counts.entry(host.clone()).or_insert(0);
+                if *count == 0 {
+                    short_completed_order.push(host);
+                }
+                *count = count.saturating_add(1);
+            }
+        }
+    }
+
+    let min_anom_fails = if is_plus { 1 } else { 2 };
+    if let Some(hosts) = anomalies
+        .and_then(|v| v.get("hosts"))
+        .and_then(Value::as_array)
+    {
+        for h in hosts {
+            let fails = h
+                .get("fail_count")
+                .or_else(|| h.get("failures"))
+                .or_else(|| h.get("count"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if fails < min_anom_fails {
+                continue;
+            }
+            let outbound = h
+                .get("last_outbound")
                 .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .or_else(|| e.get("destination").and_then(Value::as_str))
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| h.get("outbound").and_then(Value::as_str))
                 .unwrap_or("");
+            if !is_direct_outbound_tag(outbound) {
+                continue;
+            }
+            let err_class = h
+                .get("last_err_class")
+                .or_else(|| h.get("err_class"))
+                .or_else(|| h.get("error_kind"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if is_non_failure_err_class(err_class) {
+                continue;
+            }
+            let raw_host = h.get("host").and_then(Value::as_str).unwrap_or("");
             if let Some(host) = normalize_candidate_host(raw_host)
                 && seen.insert(host.clone())
             {
@@ -596,34 +694,16 @@ pub fn extract_direct_failure_candidates(
         }
     }
 
-    let min_anom_fails = if mode.eq_ignore_ascii_case("plus") {
-        1
-    } else {
-        2
-    };
-    if let Some(hosts) = anomalies
-        .and_then(|v| v.get("hosts"))
-        .and_then(Value::as_array)
-    {
-        for h in hosts {
-            let fails = h
-                .get("failures")
-                .or_else(|| h.get("count"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            if fails < min_anom_fails {
-                continue;
+    if is_plus {
+        let mut added_short = 0usize;
+        for host in short_completed_order {
+            if added_short >= PLUS_SHORT_COMPLETED_MAX_CANDIDATES {
+                break;
             }
-            if let Some(ob) = h.get("outbound").and_then(Value::as_str)
-                && !is_direct_outbound_tag(ob)
-            {
-                continue;
-            }
-            let raw_host = h.get("host").and_then(Value::as_str).unwrap_or("");
-            if let Some(host) = normalize_candidate_host(raw_host)
-                && seen.insert(host.clone())
-            {
+            let hits = short_completed_counts.get(&host).copied().unwrap_or(0);
+            if hits >= PLUS_SHORT_COMPLETED_MIN_HITS && seen.insert(host.clone()) {
                 out.push(host);
+                added_short += 1;
             }
         }
     }
@@ -956,7 +1036,10 @@ pub async fn probe_single_domain(
             .get(&sec_tag)
             .cloned()
             .unwrap_or_else(|| sec_tag.clone());
-        if is_direct_outbound_tag(&probe_tag) || probe_tag.eq_ignore_ascii_case("block") {
+        if probe_tag.trim().is_empty()
+            || is_direct_outbound_tag(&probe_tag)
+            || probe_tag.eq_ignore_ascii_case("block")
+        {
             continue;
         }
         probe_pairs.push((sec_id, sec_tag, probe_tag.clone()));
@@ -1295,6 +1378,63 @@ fn snapshot_smart_detect_tick_store(data: &RouterStoreData) -> RouterStoreData {
     }
 }
 
+fn select_candidates_for_probe(
+    rt: &mut SmartDetectRuntimeState,
+    candidates: Vec<String>,
+    data_snap: &RouterStoreData,
+    is_plus: bool,
+    now: i64,
+) -> Vec<String> {
+    rt.last_tick_unix = now;
+    rt.paused_reason.clear();
+    rt.cooldowns
+        .retain(|_, ts| now.saturating_sub(*ts) < COOLDOWN_SECS);
+    rt.streaks
+        .retain(|_, s| now.saturating_sub(s.last_seen_unix) < COOLDOWN_SECS);
+
+    let mut ready_to_probe: Vec<String> = Vec::new();
+    for host in candidates {
+        if rt.cooldowns.contains_key(&host) {
+            continue;
+        }
+        if is_domain_excluded_or_routed(&host, data_snap) {
+            continue;
+        }
+        let entry = rt.streaks.entry(host.clone()).or_insert(CandidateStreak {
+            first_fail_unix: now,
+            last_seen_unix: now,
+            failures: 0,
+        });
+        entry.failures = entry.failures.saturating_add(1);
+        entry.last_seen_unix = now;
+
+        let confirmed = if is_plus {
+            entry.failures >= 1
+        } else {
+            entry.failures >= DEFAULT_MIN_FAILURES
+                && now.saturating_sub(entry.first_fail_unix) >= DEFAULT_CONFIRM_WINDOW_SECS
+        };
+        if confirmed && ready_to_probe.len() < MAX_PROBES_PER_TICK {
+            ready_to_probe.push(host);
+        }
+        if rt.streaks.len() > MAX_STREAKS {
+            break;
+        }
+    }
+    ready_to_probe
+}
+
+fn probe_outcome_confirmed_section(outcome: &SmartDetectProbeOutcome) -> Option<&str> {
+    if !outcome.direct_ok
+        && outcome.verdict == "proxy_confirmed"
+        && outcome.exclude_reason.is_none()
+    {
+        outcome.matched_section.as_deref()
+    } else {
+        None
+    }
+}
+
 /// Execute one bounded Smart Detect poll cycle (called by the background loop).
 pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager>) {
     let now = unix_now_secs();
@@ -1349,57 +1489,29 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
         return;
     }
 
-    let (anomalies_res, flight_res) = tokio::join!(
-        core.get_core_anomalies(),
-        core.get_core_flight_filtered(true, None, 40),
-    );
+    let is_plus = smart_detect_mode.eq_ignore_ascii_case("plus");
+    let (anomalies_res, flight_res) = if is_plus {
+        tokio::join!(
+            core.clash_request("GET", "/tachyon/anomalies?min_failures=1", None),
+            core.get_core_flight_filtered(false, None, 60),
+        )
+    } else {
+        tokio::join!(
+            core.get_core_anomalies(),
+            core.get_core_flight_filtered(true, None, 40),
+        )
+    };
     let candidates = extract_direct_failure_candidates(
         anomalies_res.ok().as_ref(),
         flight_res.ok().as_ref(),
         &smart_detect_mode,
     );
 
-    let is_plus = smart_detect_mode.eq_ignore_ascii_case("plus");
-    let mut ready_to_probe: Vec<String> = Vec::new();
-    {
+    let ready_to_probe = {
         let mut rt = runtime_state().write().await;
         load_cooldowns_once(&mut rt).await;
-        rt.last_tick_unix = now;
-        rt.paused_reason.clear();
-        rt.cooldowns
-            .retain(|_, ts| now.saturating_sub(*ts) < COOLDOWN_SECS);
-        rt.streaks
-            .retain(|_, s| now.saturating_sub(s.last_seen_unix) < COOLDOWN_SECS);
-
-        for host in candidates {
-            if rt.cooldowns.contains_key(&host) {
-                continue;
-            }
-            if is_domain_excluded_or_routed(&host, &data_snap) {
-                continue;
-            }
-            let entry = rt.streaks.entry(host.clone()).or_insert(CandidateStreak {
-                first_fail_unix: now,
-                last_seen_unix: now,
-                failures: 0,
-            });
-            entry.failures = entry.failures.saturating_add(1);
-            entry.last_seen_unix = now;
-
-            let confirmed = if is_plus {
-                entry.failures >= 1
-            } else {
-                entry.failures >= DEFAULT_MIN_FAILURES
-                    && now.saturating_sub(entry.first_fail_unix) >= DEFAULT_CONFIRM_WINDOW_SECS
-            };
-            if confirmed && ready_to_probe.len() < MAX_PROBES_PER_TICK {
-                ready_to_probe.push(host);
-            }
-            if rt.streaks.len() > MAX_STREAKS {
-                break;
-            }
-        }
-    }
+        select_candidates_for_probe(&mut rt, candidates, &data_snap, is_plus, now)
+    };
 
     let should_apply = ai_persistent_smart_detect;
     struct PendingDetect {
@@ -1419,14 +1531,12 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
         }
         match Box::pin(probe_single_domain(state, core, &host, false)).await {
             Ok(outcome) => {
-                if outcome.verdict == "proxy_confirmed"
-                    && let Some(ref sec_id) = outcome.matched_section
-                {
+                if let Some(sec_id) = probe_outcome_confirmed_section(&outcome) {
                     if should_apply {
                         pending_batch.push(PendingDetect {
                             domain: outcome.domain.clone(),
                             saved_rule: outcome.saved_rule.clone(),
-                            section_id: sec_id.clone(),
+                            section_id: sec_id.to_string(),
                             proxy_ms: outcome.proxy_ms,
                         });
                     } else {
@@ -1437,7 +1547,7 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
                                 timestamp: unix_now_secs(),
                                 domain: outcome.domain.clone(),
                                 saved_rule: outcome.saved_rule.clone(),
-                                section_id: sec_id.clone(),
+                                section_id: sec_id.to_string(),
                                 action: "detected_non_persistent".to_string(),
                                 detail:
                                     "Домен подтверждён, но постоянная запись в конфиг отключена"
@@ -1737,8 +1847,8 @@ mod tests {
         });
         let anomalies = json!({
             "hosts": [
-                {"host": "anom-host.example.net", "failures": 3},
-                {"host": "single-hit.example.net", "failures": 1}
+                {"host": "anom-host.example.net", "failures": 3, "outbound": "direct"},
+                {"host": "single-hit.example.net", "failures": 1, "outbound": "direct"}
             ]
         });
         let default_cands =
@@ -1752,6 +1862,229 @@ mod tests {
         );
         let plus_cands = extract_direct_failure_candidates(Some(&anomalies), Some(&flight), "plus");
         assert!(plus_cands.contains(&"single-hit.example.net".to_string()));
+    }
+
+    #[test]
+    fn extract_candidates_parses_core_anomaly_schema_and_legacy_aliases() {
+        let anomalies = json!({
+            "hosts": [
+                {
+                    "host": "core-schema.example.org",
+                    "fail_count": 3,
+                    "last_outbound": "direct",
+                    "last_err_class": "tls_handshake_fail"
+                },
+                {
+                    "host": "core-plus-single.example.org",
+                    "fail_count": 1,
+                    "last_outbound": "direct-out",
+                    "last_err_class": "connect_timeout"
+                },
+                {
+                    "host": "legacy-failures.example.org",
+                    "failures": 2,
+                    "outbound": "direct"
+                },
+                {
+                    "host": "legacy-count.example.org",
+                    "count": 2,
+                    "outbound": "bypass"
+                },
+                {
+                    "host": "blocked-err.example.org",
+                    "fail_count": 5,
+                    "last_outbound": "direct",
+                    "last_err_class": "blocked"
+                }
+            ]
+        });
+
+        let default_cands = extract_direct_failure_candidates(Some(&anomalies), None, "default");
+        assert_eq!(
+            default_cands,
+            vec![
+                "core-schema.example.org".to_string(),
+                "legacy-failures.example.org".to_string(),
+                "legacy-count.example.org".to_string(),
+            ]
+        );
+
+        let plus_cands = extract_direct_failure_candidates(Some(&anomalies), None, "plus");
+        assert_eq!(
+            plus_cands,
+            vec![
+                "core-schema.example.org".to_string(),
+                "core-plus-single.example.org".to_string(),
+                "legacy-failures.example.org".to_string(),
+                "legacy-count.example.org".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn extract_candidates_fails_closed_on_missing_empty_or_non_direct_outbound() {
+        let anomalies = json!({
+            "hosts": [
+                {"host": "missing-outbound.example.org", "fail_count": 4, "last_err_class": "timeout"},
+                {"host": "empty-last-outbound.example.org", "fail_count": 4, "last_outbound": "", "last_err_class": "timeout"},
+                {"host": "whitespace-outbound.example.org", "failures": 4, "outbound": "   "},
+                {"host": "proxy-outbound.example.org", "fail_count": 4, "last_outbound": "bal-dynamic_vpn", "last_err_class": "timeout"},
+                {"host": "block-outbound.example.org", "fail_count": 4, "last_outbound": "block", "last_err_class": "reset"},
+                {"host": "direct-ok.example.org", "fail_count": 2, "last_outbound": "direct", "last_err_class": "timeout"}
+            ]
+        });
+        let flight = json!({
+            "records": [
+                {"host": "flight-missing-ob.example.org", "status": "error", "error_kind": "timeout"},
+                {"host": "flight-empty-ob.example.org", "outbound": "", "status": "error", "error_kind": "timeout"},
+                {"host": "flight-proxy-ob.example.org", "outbound": "sel-vpn", "status": "error", "error_kind": "timeout"}
+            ]
+        });
+
+        let default_cands =
+            extract_direct_failure_candidates(Some(&anomalies), Some(&flight), "default");
+        assert_eq!(default_cands, vec!["direct-ok.example.org".to_string()]);
+
+        let plus_cands = extract_direct_failure_candidates(Some(&anomalies), Some(&flight), "plus");
+        assert_eq!(plus_cands, vec!["direct-ok.example.org".to_string()]);
+    }
+
+    #[test]
+    fn extract_candidates_plus_selects_repeated_short_completed_tproxy_direct_records() {
+        // Mirrors real runtime telemetry from client-side TLS certificate failures
+        // (status=completed, error_kind="", inbound=tproxy-in, outbound=direct, tx=464, rx=2171).
+        let flight = json!({
+            "records": [
+                {"id": 4948, "inbound": "tproxy-in", "outbound": "direct", "host": "www.instagram.com", "status": "completed", "error_kind": "", "tx_bytes": 464, "rx_bytes": 2171},
+                {"id": 4951, "inbound": "tproxy-in", "outbound": "direct", "host": "www.instagram.com", "status": "completed", "error_kind": "", "tx_bytes": 464, "rx_bytes": 2171},
+                {"id": 4953, "inbound": "tproxy", "outbound": "direct", "host": "www.instagram.com", "status": "completed", "error_kind": "", "tx_bytes": 464, "rx_bytes": 2171},
+                // Single short hit must NOT be selected
+                {"id": 4954, "inbound": "tproxy-in", "outbound": "direct", "host": "single-short.example.org", "status": "completed", "error_kind": "", "tx_bytes": 464, "rx_bytes": 2171},
+                // Large completed sessions must NOT be selected
+                {"id": 4955, "inbound": "tproxy-in", "outbound": "direct", "host": "large-ok.example.org", "status": "completed", "error_kind": "", "tx_bytes": 512, "rx_bytes": 65536},
+                {"id": 4956, "inbound": "tproxy-in", "outbound": "direct", "host": "large-ok.example.org", "status": "completed", "error_kind": "", "tx_bytes": 512, "rx_bytes": 32768},
+                // Large upload with small response must NOT be selected
+                {"id": 4957, "inbound": "tproxy-in", "outbound": "direct", "host": "large-upload.example.org", "status": "completed", "error_kind": "", "tx_bytes": 32768, "rx_bytes": 256},
+                {"id": 4958, "inbound": "tproxy-in", "outbound": "direct", "host": "large-upload.example.org", "status": "completed", "error_kind": "", "tx_bytes": 32768, "rx_bytes": 256},
+                // Zero tx_bytes must NOT be selected
+                {"id": 4959, "inbound": "tproxy-in", "outbound": "direct", "host": "zero-tx.example.org", "status": "completed", "error_kind": "", "tx_bytes": 0, "rx_bytes": 128},
+                {"id": 4960, "inbound": "tproxy-in", "outbound": "direct", "host": "zero-tx.example.org", "status": "completed", "error_kind": "", "tx_bytes": 0, "rx_bytes": 128},
+                // Non-tproxy inbound must NOT be selected
+                {"id": 4961, "inbound": "mixed-in", "outbound": "direct", "host": "socks-short.example.org", "status": "completed", "error_kind": "", "tx_bytes": 464, "rx_bytes": 2171},
+                {"id": 4962, "inbound": "mixed-in", "outbound": "direct", "host": "socks-short.example.org", "status": "completed", "error_kind": "", "tx_bytes": 464, "rx_bytes": 2171},
+                // Non-direct outbound must NOT be selected
+                {"id": 4963, "inbound": "tproxy-in", "outbound": "bal-dynamic_vpn", "host": "vpn-short.example.org", "status": "completed", "error_kind": "", "tx_bytes": 464, "rx_bytes": 2171},
+                {"id": 4964, "inbound": "tproxy-in", "outbound": "bal-dynamic_vpn", "host": "vpn-short.example.org", "status": "completed", "error_kind": "", "tx_bytes": 464, "rx_bytes": 2171},
+                // Reserved .invalid domain must NOT be selected
+                {"id": 4965, "inbound": "tproxy-in", "outbound": "direct", "host": "probe.invalid", "status": "completed", "error_kind": "", "tx_bytes": 464, "rx_bytes": 2171},
+                {"id": 4966, "inbound": "tproxy-in", "outbound": "direct", "host": "probe.invalid", "status": "completed", "error_kind": "", "tx_bytes": 464, "rx_bytes": 2171}
+            ]
+        });
+
+        let default_cands = extract_direct_failure_candidates(None, Some(&flight), "default");
+        assert!(
+            default_cands.is_empty(),
+            "default mode must never select completed short flight records: {default_cands:?}"
+        );
+
+        let plus_cands = extract_direct_failure_candidates(None, Some(&flight), "plus");
+        assert_eq!(plus_cands, vec!["www.instagram.com".to_string()]);
+    }
+
+    #[test]
+    fn select_candidates_enforces_exclusions_cooldown_rate_limits_and_probe_confirmation_gate() {
+        let mut store = RouterStoreData::default();
+        store.settings.smart_detect_exclude = vec!["excluded.example.org".to_string()];
+
+        let mut rt = SmartDetectRuntimeState::default();
+        let now = 1_800_000_000i64;
+        rt.cooldowns
+            .insert("cooled-down.example.org".to_string(), now - 60);
+
+        let candidates = vec![
+            "excluded.example.org".to_string(),
+            "cooled-down.example.org".to_string(),
+            "one.example.org".to_string(),
+            "two.example.org".to_string(),
+            "three.example.org".to_string(),
+            "four.example.org".to_string(),
+        ];
+
+        let ready = select_candidates_for_probe(&mut rt, candidates, &store, true, now);
+        assert_eq!(
+            ready,
+            vec![
+                "one.example.org".to_string(),
+                "two.example.org".to_string(),
+                "three.example.org".to_string(),
+            ],
+            "must skip excluded/cooldown hosts and cap probes per tick at MAX_PROBES_PER_TICK"
+        );
+
+        // Rule application requires active probe confirmation: direct_ok=false, verdict=proxy_confirmed, no exclude_reason.
+        let mk_outcome =
+            |direct_ok: bool,
+             verdict: &str,
+             matched_section: Option<&str>,
+             exclude_reason: Option<&str>| SmartDetectProbeOutcome {
+                domain: "www.instagram.com".to_string(),
+                saved_rule: "www.instagram.com".to_string(),
+                direct_ok,
+                direct_ms: if direct_ok { Some(35) } else { None },
+                matched_section: matched_section.map(str::to_string),
+                matched_outbound: matched_section.map(|_| "node-1".to_string()),
+                proxy_ms: Some(149),
+                tested_sections: Vec::new(),
+                verdict: verdict.to_string(),
+                exclude_reason: exclude_reason.map(str::to_string),
+                applied: false,
+            };
+
+        assert_eq!(
+            probe_outcome_confirmed_section(&mk_outcome(
+                true,
+                "direct_reachable",
+                Some("dynamic_vpn"),
+                None
+            )),
+            None
+        );
+        assert_eq!(
+            probe_outcome_confirmed_section(&mk_outcome(
+                true,
+                "proxy_confirmed",
+                Some("dynamic_vpn"),
+                None
+            )),
+            None
+        );
+        assert_eq!(
+            probe_outcome_confirmed_section(&mk_outcome(
+                false,
+                "excluded_by_rule",
+                Some("dynamic_vpn"),
+                Some("smart_detect_exclude:instagram.com")
+            )),
+            None
+        );
+        assert_eq!(
+            probe_outcome_confirmed_section(&mk_outcome(
+                false,
+                "unreachable_everywhere",
+                None,
+                None
+            )),
+            None
+        );
+        assert_eq!(
+            probe_outcome_confirmed_section(&mk_outcome(
+                false,
+                "proxy_confirmed",
+                Some("dynamic_vpn"),
+                None
+            )),
+            Some("dynamic_vpn")
+        );
     }
 
     #[test]
