@@ -325,6 +325,16 @@ async fn run_graceful_shutdown_with_budget(
     }
 }
 
+#[cfg(unix)]
+fn detach_daemon_session() {
+    unsafe extern "C" {
+        fn setsid() -> i32;
+    }
+    // Detach from any controlling TTY when not already a process-group leader;
+    // EPERM is expected and harmless when already detached by setsid/start-stop-daemon.
+    let _ = unsafe { setsid() };
+}
+
 fn main() -> anyhow::Result<()> {
     sys_info::init_daemon_start_time();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -701,6 +711,8 @@ fn main() -> anyhow::Result<()> {
                 core.apply_or_reload().await
             }
             "daemon" | "serve" | "--daemon" => {
+                #[cfg(unix)]
+                detach_daemon_session();
                 ubus_bridge::mark_daemon_mode();
                 #[cfg(feature = "switch-history")]
                 core.enable_switch_history();
@@ -730,13 +742,30 @@ fn main() -> anyhow::Result<()> {
                 tokio::spawn(async move {
                     #[cfg(unix)]
                     {
+                        let mut sighup = tokio::signal::unix::signal(
+                            tokio::signal::unix::SignalKind::hangup(),
+                        )
+                        .ok();
                         let mut sigterm = tokio::signal::unix::signal(
                             tokio::signal::unix::SignalKind::terminate(),
                         )
                         .expect("failed to install SIGTERM handler");
-                        tokio::select! {
-                            _ = tokio::signal::ctrl_c() => {}
-                            _ = sigterm.recv() => {}
+                        loop {
+                            tokio::select! {
+                                _ = tokio::signal::ctrl_c() => break,
+                                _ = sigterm.recv() => break,
+                                res = async {
+                                    match sighup.as_mut() {
+                                        Some(s) => s.recv().await,
+                                        None => std::future::pending::<Option<()>>().await,
+                                    }
+                                } => {
+                                    if res.is_none() {
+                                        sighup = None;
+                                    }
+                                    eprintln!("[tachyon] ignoring SIGHUP in daemon mode");
+                                }
+                            }
                         }
                     }
                     #[cfg(not(unix))]
@@ -979,5 +1008,22 @@ mod tests {
         assert!(!tok_path.exists(), "own ipc.token must be removed");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_unix_daemon_ignores_sighup_signal_stream() {
+        let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .expect("install SIGHUP handler");
+        unsafe extern "C" {
+            fn raise(sig: i32) -> i32;
+        }
+        // SIGHUP = 1 on Linux/Unix; raising it must be delivered to the stream without terminating.
+        let rc = unsafe { raise(1) };
+        assert_eq!(rc, 0);
+        let recv = tokio::time::timeout(Duration::from_secs(2), sighup.recv())
+            .await
+            .expect("SIGHUP must be delivered within timeout");
+        assert!(recv.is_some());
     }
 }

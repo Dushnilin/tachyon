@@ -7046,6 +7046,7 @@ async fn apply_network_stack_inner(
             }
         } else if store.settings.proxy_mode == "tun" {
             cleanup_policy_rules_for(Some(fakeip_v6)).await;
+            ensure_tun_rp_filter_relaxed(store).await;
             if let Some(guard_nft) = compile_tun_guard_ruleset_with_wan6(
                 store,
                 wan6_cache.wan6_available,
@@ -7314,6 +7315,7 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
                 && opts.get("input").map(String::as_str) == Some("ACCEPT")
                 && opts.get("output").map(String::as_str) == Some("ACCEPT")
                 && opts.get("forward").map(String::as_str) == Some("ACCEPT")
+                && opts.get("masq").is_none_or(|v| v != "1")
         });
         if !zone_matches {
             cmds.push(vec!["set".into(), "firewall.tachyon_tun=zone".into()]);
@@ -7337,7 +7339,9 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
                 "set".into(),
                 "firewall.tachyon_tun.forward=ACCEPT".into(),
             ]);
-            cmds.push(vec!["set".into(), "firewall.tachyon_tun.masq=1".into()]);
+            // Do not masquerade LAN -> TUN traffic: TUN is a local userspace proxy
+            // that preserves client source IPs and relies on conntrack established/related.
+            cmds.push(vec!["set".into(), "firewall.tachyon_tun.masq=0".into()]);
             cmds.push(vec!["set".into(), "firewall.tachyon_tun.mtu_fix=1".into()]);
         }
         let fwd_matches = existing
@@ -7521,6 +7525,21 @@ async fn read_sysctl_fast(key: &str) -> String {
         .await
         .map(|s| s.trim().to_string())
         .unwrap_or_default()
+}
+
+async fn ensure_tun_rp_filter_relaxed(store: &RouterStoreData) {
+    if cfg!(not(target_os = "linux")) {
+        return;
+    }
+    let tun_if =
+        sanitize_iface_name(&store.settings.tun_interface).unwrap_or_else(|| "tun0".to_string());
+    let tun_key = format!("net.ipv4.conf.{tun_if}.rp_filter");
+    if read_sysctl_fast(&tun_key).await == "1" {
+        let _ = apply_sysctl_kv(&tun_key, "0").await;
+    }
+    if read_sysctl_fast("net.ipv4.conf.all.rp_filter").await == "1" {
+        let _ = apply_sysctl_kv("net.ipv4.conf.all.rp_filter", "2").await;
+    }
 }
 
 fn normalize_module_name(module: &str) -> String {
@@ -11237,5 +11256,44 @@ dhcp.cfg01411c.tachyon_prev_server='1.1.1.1'
             probe_rcode: rc_ok,
         };
         assert_eq!(healthy_status.evaluate(), (true, None));
+    }
+
+    #[test]
+    fn test_build_firewall_sync_commands_tun_zone_disables_masq() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "tun".to_string();
+        store.settings.tun_interface = "tun0".to_string();
+
+        let legacy_uci = "\
+firewall.tachyon_tun=zone
+firewall.tachyon_tun.name='tachyon'
+firewall.tachyon_tun.device='tun0'
+firewall.tachyon_tun.input='ACCEPT'
+firewall.tachyon_tun.output='ACCEPT'
+firewall.tachyon_tun.forward='ACCEPT'
+firewall.tachyon_tun.masq='1'
+firewall.tachyon_lan_tun=forwarding
+firewall.tachyon_lan_tun.src='lan'
+firewall.tachyon_lan_tun.dest='tachyon'
+";
+        let cmds = build_firewall_sync_commands(&store, legacy_uci);
+        assert!(
+            cmds.iter()
+                .any(|c| c == &vec!["set", "firewall.tachyon_tun.masq=0"]),
+            "legacy masq=1 on tun zone must be cleared: {cmds:?}"
+        );
+        assert!(
+            cmds.iter()
+                .any(|c| c == &vec!["set", "firewall.tachyon_tun.device=tun0"])
+        );
+
+        let clean_uci = legacy_uci.replace("masq='1'", "masq='0'");
+        let cmds_clean = build_firewall_sync_commands(&store, &clean_uci);
+        assert!(
+            !cmds_clean
+                .iter()
+                .any(|c| c.iter().any(|arg| arg.contains("tachyon_tun"))),
+            "clean tun zone must be idempotent: {cmds_clean:?}"
+        );
     }
 }

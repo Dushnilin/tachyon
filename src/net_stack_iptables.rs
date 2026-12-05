@@ -1934,26 +1934,44 @@ async fn run_stdin_command(bin: &str, args: &[&str], stdin_data: &str) -> anyhow
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = cmd.spawn()?;
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(write_err) = stdin.write_all(stdin_data.as_bytes()).await
-    {
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("failed to spawn `{bin} {}`: {e}", args.join(" ")))?;
+    let mut write_err_opt = None;
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(write_err) = stdin.write_all(stdin_data.as_bytes()).await {
+            write_err_opt = Some(write_err);
+        }
+        // Close stdin so the child finishes and flushes stderr instead of getting killed early.
         drop(stdin);
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        return Err(write_err.into());
     }
     let out = match tokio::time::timeout(CMD_TIMEOUT, child.wait_with_output()).await {
-        Ok(res) => res?,
+        Ok(res) => {
+            res.map_err(|e| anyhow::anyhow!("`{bin} {}` wait failed: {e}", args.join(" ")))?
+        }
         Err(_) => anyhow::bail!(
-            "{bin} {} timed out after {}ms",
+            "`{bin} {}` timed out after {}ms",
             args.join(" "),
             CMD_TIMEOUT.as_millis()
         ),
     };
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        anyhow::bail!("{bin} {} failed: {}", args.join(" "), err.trim());
+        let detail = err.trim();
+        if detail.is_empty() {
+            if let Some(we) = write_err_opt {
+                anyhow::bail!("`{bin} {}` failed ({we})", args.join(" "));
+            }
+            anyhow::bail!(
+                "`{bin} {}` failed with status {}",
+                args.join(" "),
+                out.status
+            );
+        }
+        anyhow::bail!("`{bin} {}` failed: {detail}", args.join(" "));
+    }
+    if let Some(we) = write_err_opt {
+        anyhow::bail!("`{bin} {}` stdin write failed: {we}", args.join(" "));
     }
     Ok(())
 }
@@ -2026,26 +2044,66 @@ async fn run_iptables_status(bin: &str, args: &[&str]) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-async fn run_iptables_output(bin: &str, args: &[&str]) -> Option<String> {
-    let mut cmd = Command::new(bin);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let out = tokio::time::timeout(CMD_TIMEOUT, cmd.output())
-        .await
-        .ok()?
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+fn is_xtables_lock_error(stderr: &str) -> bool {
+    let lc = stderr.to_ascii_lowercase();
+    lc.contains("xtables lock") || lc.contains("another app is currently holding")
 }
 
+fn is_missing_table_error(stderr: &str) -> bool {
+    let lc = stderr.to_ascii_lowercase();
+    lc.contains("table does not exist")
+        || lc.contains("can't initialize")
+        || lc.contains("no chain/target/match")
+}
+
+async fn run_iptables_output(bin: &str, args: &[&str]) -> Result<String, String> {
+    for attempt in 0..4u32 {
+        let mut cmd = Command::new(bin);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let out = match tokio::time::timeout(CMD_TIMEOUT, cmd.output()).await {
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => return Err(format!("{bin} {}: {e}", args.join(" "))),
+            Err(_) => {
+                return Err(format!(
+                    "{bin} {} timed out after {}ms",
+                    args.join(" "),
+                    CMD_TIMEOUT.as_millis()
+                ));
+            }
+        };
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if attempt < 3 && is_xtables_lock_error(&err) {
+            tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt + 1))).await;
+            continue;
+        }
+        let detail = if err.is_empty() {
+            format!("exit code {}", out.status.code().unwrap_or(-1))
+        } else {
+            err
+        };
+        return Err(format!("{bin} {}: {detail}", args.join(" ")));
+    }
+    Err(format!("{bin} {}: retry exhausted", args.join(" ")))
+}
+
+static LAST_CAPS_INITIALIZED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 static LAST_CAPS_SOCKET_MATCH: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 static LAST_CAPS_REDIRECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static IPTABLES_CHECK_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> =
+    std::sync::OnceLock::new();
+
+fn iptables_check_lock() -> &'static tokio::sync::Mutex<()> {
+    IPTABLES_CHECK_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
 
 async fn ensure_iptables_jump(bin: &str, table: &str, chain: &str, rule_args: &[&str]) -> bool {
     let mut check_args = Vec::with_capacity(rule_args.len() + 4);
@@ -2213,11 +2271,71 @@ async fn apply_tproxy_policy_routes(
     Ok(())
 }
 
+fn resolve_required_ipset_bin(
+    caps: &EntwareNetCaps,
+    finder: impl FnOnce() -> Option<String>,
+) -> anyhow::Result<Option<String>> {
+    if !caps.has_set {
+        return Ok(None);
+    }
+    match finder() {
+        Some(bin) => Ok(Some(bin)),
+        None => anyhow::bail!(
+            "ipset binary not found (checked /usr/sbin, /sbin, /opt/sbin, /opt/bin; install via: opkg install ipset)"
+        ),
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn acquire_iptables_apply_lock() -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd as _;
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+    unsafe extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    let lock_path = crate::store::runtime_state_dir().join("net_stack.lock");
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+    else {
+        return None;
+    };
+    for _ in 0..400u16 {
+        let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+        if rc == 0 {
+            return Some(file);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    None
+}
+
+async fn ensure_required_iptables_jump(
+    bin: &str,
+    table: &str,
+    chain: &str,
+    rule_args: &[&str],
+) -> anyhow::Result<()> {
+    if ensure_iptables_jump(bin, table, chain, rule_args).await {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "`{bin} -t {table} -I {chain} 1 {}` failed to install required jump rule",
+        rule_args.join(" ")
+    );
+}
+
 /// Apply `ipset`, `iptables-restore --noflush`, idempotent jump hooks, and policy routing.
 pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Result<()> {
     if cfg!(not(target_os = "linux")) {
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    let _net_stack_lock = acquire_iptables_apply_lock().await;
     if store.settings.proxy_mode == "socks" {
         teardown_iptables_network_stack().await;
         return Ok(());
@@ -2276,12 +2394,13 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
     let forward_guard = (ipv6_state.is_leak_guard() || ipv6_mode_off) && caps.has_ip6tables;
     let dns_port = effective_entware_dns_port(store);
 
-    // 1. Atomic ipset restore (if kernel xt_set + ipset binary are present)
+    // 1. Atomic ipset restore (if kernel xt_set is active; fail clearly if ipset binary is absent)
     LAST_CAPS_SOCKET_MATCH.store(caps.has_socket_match, std::sync::atomic::Ordering::Relaxed);
     LAST_CAPS_REDIRECT.store(caps.has_redirect, std::sync::atomic::Ordering::Relaxed);
-    if caps.has_set
-        && let Some(ipset_bin) = find_bin_with_path_fallback(IPSET_BIN_CANDIDATES, "ipset")
-    {
+    LAST_CAPS_INITIALIZED.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(ipset_bin) = resolve_required_ipset_bin(&caps, || {
+        find_bin_with_path_fallback(IPSET_BIN_CANDIDATES, "ipset")
+    })? {
         let ipset_script = compile_ipset_restore_script(store, ipv6_active);
         run_stdin_command(&ipset_bin, &["restore", "-!"], &ipset_script).await?;
     }
@@ -2312,17 +2431,19 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
         )
         .await;
         remove_iptables_jump_all(ipt_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"]).await;
-        ensure_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await;
-        ensure_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"]).await;
-        ensure_iptables_jump(
+        ensure_required_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await?;
+        ensure_required_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
+            .await?;
+        ensure_required_iptables_jump(
             ipt_bin,
             "nat",
             "POSTROUTING",
             &["-j", "TACHYON_POSTROUTING"],
         )
-        .await;
+        .await?;
         if caps.has_redirect {
-            ensure_iptables_jump(ipt_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"]).await;
+            ensure_required_iptables_jump(ipt_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"])
+                .await?;
         }
         cleanup_policy_rules().await;
         crate::net_stack::tun_guard_sync(store).await;
@@ -2334,28 +2455,31 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
             &["-j", "TACHYON_POSTROUTING"],
         )
         .await;
-        ensure_iptables_jump(
+        ensure_required_iptables_jump(
             ipt_bin,
             "mangle",
             "PREROUTING",
             &["-j", "TACHYON_PREROUTING"],
         )
-        .await;
+        .await?;
         if caps.has_socket_match {
-            ensure_iptables_jump(
+            ensure_required_iptables_jump(
                 ipt_bin,
                 "mangle",
                 "PREROUTING",
                 &["-p", "tcp", "-m", "socket", "-j", "TACHYON_DIVERT"],
             )
-            .await;
+            .await?;
         }
-        ensure_iptables_jump(ipt_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"]).await;
+        ensure_required_iptables_jump(ipt_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"])
+            .await?;
         if caps.has_redirect {
-            ensure_iptables_jump(ipt_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"]).await;
+            ensure_required_iptables_jump(ipt_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"])
+                .await?;
         }
-        ensure_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await;
-        ensure_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"]).await;
+        ensure_required_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await?;
+        ensure_required_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
+            .await?;
         apply_tproxy_policy_routes(store, ipv6_active).await?;
     }
 
@@ -2602,11 +2726,150 @@ fn iptables_s_has_jump(table_s: &str, chain: &str, target: &str) -> bool {
     })
 }
 
+/// Detailed result of `iptables` / `ip6tables` chain and jump inspection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IptablesActiveCheck {
+    pub active: bool,
+    pub ipv4_ok: bool,
+    pub ipv6_ok: bool,
+    pub ipv6_checked: bool,
+    pub iptables_bin: Option<String>,
+    pub ip6tables_bin: Option<String>,
+    pub missing: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+fn check_required_jump(
+    family: &str,
+    table: &str,
+    table_s: &str,
+    chain: &str,
+    target: &str,
+    missing: &mut Vec<String>,
+) {
+    if !iptables_s_has_jump(table_s, chain, target) {
+        if iptables_s_has_chain(table_s, target) {
+            missing.push(format!("{family} {table}: {chain} -> {target}"));
+        } else {
+            missing.push(format!(
+                "{family} {table}: {chain} -> {target} (chain {target} missing)"
+            ));
+        }
+    }
+}
+
+/// Pure evaluator of `iptables -t mangle|filter|nat -S` listings for a single IP family.
+/// Returns `(ok, missing_jumps)` with human-readable descriptions of every missing jump/chain.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_iptables_s_family(
+    family: &str,
+    proxy_mode: &str,
+    mangle_s: &str,
+    filter_s: &str,
+    nat_s: Option<&str>,
+    require_divert: bool,
+    require_dns_nat: bool,
+) -> (bool, Vec<String>) {
+    let mut missing = Vec::new();
+    let mode = proxy_mode.trim().to_ascii_lowercase();
+    if mode == "socks" {
+        return (true, missing);
+    }
+
+    let is_tun = match mode.as_str() {
+        "tproxy" | "redirect" => false,
+        "tun" => true,
+        _ => {
+            nat_s.is_some_and(|n| iptables_s_has_jump(n, "POSTROUTING", "TACHYON_POSTROUTING"))
+                && !iptables_s_has_chain(mangle_s, "TACHYON_PREROUTING")
+        }
+    };
+
+    if is_tun {
+        check_required_jump(
+            family,
+            "filter",
+            filter_s,
+            "FORWARD",
+            "TACHYON_FORWARD",
+            &mut missing,
+        );
+        if let Some(nat) = nat_s {
+            check_required_jump(
+                family,
+                "nat",
+                nat,
+                "POSTROUTING",
+                "TACHYON_POSTROUTING",
+                &mut missing,
+            );
+            if require_dns_nat {
+                check_required_jump(
+                    family,
+                    "nat",
+                    nat,
+                    "PREROUTING",
+                    "TACHYON_DNS_NAT",
+                    &mut missing,
+                );
+            }
+        }
+    } else {
+        check_required_jump(
+            family,
+            "mangle",
+            mangle_s,
+            "PREROUTING",
+            "TACHYON_PREROUTING",
+            &mut missing,
+        );
+        if require_divert {
+            check_required_jump(
+                family,
+                "mangle",
+                mangle_s,
+                "PREROUTING",
+                "TACHYON_DIVERT",
+                &mut missing,
+            );
+        }
+        check_required_jump(
+            family,
+            "mangle",
+            mangle_s,
+            "OUTPUT",
+            "TACHYON_OUTPUT",
+            &mut missing,
+        );
+        check_required_jump(
+            family,
+            "filter",
+            filter_s,
+            "FORWARD",
+            "TACHYON_FORWARD",
+            &mut missing,
+        );
+        if require_dns_nat && let Some(nat) = nat_s {
+            check_required_jump(
+                family,
+                "nat",
+                nat,
+                "PREROUTING",
+                "TACHYON_DNS_NAT",
+                &mut missing,
+            );
+        }
+    }
+
+    (missing.is_empty(), missing)
+}
+
 /// Pure evaluator of `iptables -t mangle|filter|nat -S` listings.
 /// In `tproxy`/`redirect` mode ALL required jumps (`mangle/PREROUTING` -> `TACHYON_PREROUTING`
 /// and `TACHYON_DIVERT` when socket match is supported, `mangle/OUTPUT` -> `TACHYON_OUTPUT`,
 /// `filter/FORWARD` -> `TACHYON_FORWARD`, `nat/PREROUTING` -> `TACHYON_DNS_NAT` when REDIRECT
 /// is supported) must be present simultaneously (`&&`, never `||`).
+#[allow(dead_code)]
 pub(crate) fn parse_iptables_s_active(
     proxy_mode: &str,
     mangle_s: &str,
@@ -2615,65 +2878,202 @@ pub(crate) fn parse_iptables_s_active(
     require_divert: bool,
     require_dns_nat: bool,
 ) -> bool {
-    let check_tproxy = || {
-        let has_prerouting = iptables_s_has_jump(mangle_s, "PREROUTING", "TACHYON_PREROUTING");
-        let has_divert =
-            !require_divert || iptables_s_has_jump(mangle_s, "PREROUTING", "TACHYON_DIVERT");
-        let has_output = iptables_s_has_jump(mangle_s, "OUTPUT", "TACHYON_OUTPUT");
-        let has_forward = iptables_s_has_jump(filter_s, "FORWARD", "TACHYON_FORWARD");
-        let has_dns =
-            !require_dns_nat || iptables_s_has_jump(nat_s, "PREROUTING", "TACHYON_DNS_NAT");
-        has_prerouting && has_divert && has_output && has_forward && has_dns
-    };
-    let check_tun = || {
-        let has_forward = iptables_s_has_jump(filter_s, "FORWARD", "TACHYON_FORWARD");
-        let has_postrouting = iptables_s_has_jump(nat_s, "POSTROUTING", "TACHYON_POSTROUTING");
-        let has_dns =
-            !require_dns_nat || iptables_s_has_jump(nat_s, "PREROUTING", "TACHYON_DNS_NAT");
-        has_forward && has_postrouting && has_dns
+    evaluate_iptables_s_family(
+        "IPv4",
+        proxy_mode,
+        mangle_s,
+        filter_s,
+        Some(nat_s),
+        require_divert,
+        require_dns_nat,
+    )
+    .0
+}
+
+fn collect_bin_candidates(primary: Option<String>, list: &[&str], fallback: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(p) = primary {
+        out.push(p);
+    }
+    for &c in list {
+        if Path::new(c).is_file() && !out.iter().any(|x| x == c) {
+            out.push(c.to_string());
+        }
+    }
+    if let Some(fb) = find_bin_with_path_fallback(&[], fallback)
+        && !out.iter().any(|x| x == &fb)
+    {
+        out.push(fb);
+    }
+    out
+}
+
+async fn read_family_tables_s(
+    family: &str,
+    candidates: &[String],
+    nat_optional: bool,
+) -> (
+    Option<String>,
+    Option<(String, String, Option<String>)>,
+    Vec<String>,
+) {
+    if candidates.is_empty() {
+        return (
+            None,
+            None,
+            vec![format!("{family}: iptables binary not found")],
+        );
+    }
+    let mut first_errors = Vec::new();
+    for (idx, bin) in candidates.iter().enumerate() {
+        // Sequential queries prevent concurrent /run/xtables.lock contention on Entware/iptables.
+        let mangle_res = run_iptables_output(bin, &["-t", "mangle", "-S"]).await;
+        let mangle_s = match mangle_res {
+            Ok(s) => s,
+            Err(e) => {
+                if idx == 0 {
+                    first_errors.push(format!("{family} mangle: {e}"));
+                }
+                continue;
+            }
+        };
+        let filter_s = match run_iptables_output(bin, &["-t", "filter", "-S"]).await {
+            Ok(s) => s,
+            Err(e) => {
+                return (
+                    Some(bin.clone()),
+                    None,
+                    vec![format!("{family} filter: {e}")],
+                );
+            }
+        };
+        let nat_s = match run_iptables_output(bin, &["-t", "nat", "-S"]).await {
+            Ok(s) => Some(s),
+            Err(e) if nat_optional && is_missing_table_error(&e) => None,
+            Err(e) => {
+                return (Some(bin.clone()), None, vec![format!("{family} nat: {e}")]);
+            }
+        };
+        return (
+            Some(bin.clone()),
+            Some((mangle_s, filter_s, nat_s)),
+            Vec::new(),
+        );
+    }
+    (candidates.first().cloned(), None, first_errors)
+}
+
+fn effective_require_divert_and_dns_nat(mangle_s: &str) -> (bool, bool) {
+    if LAST_CAPS_INITIALIZED.load(std::sync::atomic::Ordering::Relaxed) {
+        return (
+            LAST_CAPS_SOCKET_MATCH.load(std::sync::atomic::Ordering::Relaxed),
+            LAST_CAPS_REDIRECT.load(std::sync::atomic::Ordering::Relaxed),
+        );
+    }
+    let matches_raw = std::fs::read_to_string("/proc/net/ip_tables_matches").unwrap_or_default();
+    let targets_raw = std::fs::read_to_string("/proc/net/ip_tables_targets").unwrap_or_default();
+    let socket_ok = iptables_s_has_chain(mangle_s, "TACHYON_DIVERT")
+        || matches_raw.trim().is_empty()
+        || proc_table_contains_token(&matches_raw, "socket");
+    let redirect_ok =
+        targets_raw.trim().is_empty() || proc_table_contains_token(&targets_raw, "REDIRECT");
+    (socket_ok, redirect_ok)
+}
+
+/// Inspect active `TACHYON_*` iptables/ip6tables chains and jumps with detailed failure context.
+pub async fn inspect_iptables_active(proxy_mode: &str, check_ipv6: bool) -> IptablesActiveCheck {
+    if cfg!(not(target_os = "linux")) || proxy_mode.trim().eq_ignore_ascii_case("socks") {
+        return IptablesActiveCheck {
+            active: true,
+            ipv4_ok: true,
+            ipv6_ok: true,
+            ipv6_checked: check_ipv6,
+            iptables_bin: None,
+            ip6tables_bin: None,
+            missing: Vec::new(),
+            errors: Vec::new(),
+        };
+    }
+
+    let _guard = iptables_check_lock().lock().await;
+    let v4_cands = collect_bin_candidates(
+        select_iptables_pair(false).0,
+        IPTABLES_BIN_CANDIDATES,
+        "iptables",
+    );
+    let (v4_bin, v4_tables, mut errors) = read_family_tables_s("IPv4", &v4_cands, false).await;
+
+    let mut missing = Vec::new();
+    let ipv4_ok = if let Some((ref mangle_s, ref filter_s, ref nat_s)) = v4_tables {
+        let (req_divert, req_dns_nat) = effective_require_divert_and_dns_nat(mangle_s);
+        let (ok, fam_missing) = evaluate_iptables_s_family(
+            "IPv4",
+            proxy_mode,
+            mangle_s,
+            filter_s,
+            nat_s.as_deref(),
+            req_divert,
+            req_dns_nat,
+        );
+        missing.extend(fam_missing);
+        ok
+    } else {
+        false
     };
 
-    match proxy_mode.trim().to_ascii_lowercase().as_str() {
-        "tproxy" | "redirect" => check_tproxy(),
-        "tun" => check_tun(),
-        _ => {
-            if iptables_s_has_jump(nat_s, "POSTROUTING", "TACHYON_POSTROUTING")
-                && !iptables_s_has_chain(mangle_s, "TACHYON_PREROUTING")
-            {
-                check_tun()
-            } else {
-                check_tproxy()
+    let mut ip6_bin_used = None;
+    let mut ipv6_checked = false;
+    let mut ipv6_ok = true;
+
+    if check_ipv6 {
+        let v6_cands = collect_bin_candidates(
+            select_iptables_pair(true).0,
+            IP6TABLES_BIN_CANDIDATES,
+            "ip6tables",
+        );
+        if !v6_cands.is_empty() {
+            ipv6_checked = true;
+            let (v6_bin, v6_tables, v6_errs) = read_family_tables_s("IPv6", &v6_cands, true).await;
+            ip6_bin_used = v6_bin;
+            if !v6_errs.is_empty() {
+                errors.extend(v6_errs);
+                ipv6_ok = false;
+            } else if let Some((ref mangle_s, ref filter_s, ref nat_s)) = v6_tables {
+                let (req_divert, req_dns_nat) = effective_require_divert_and_dns_nat(mangle_s);
+                let (ok, fam_missing) = evaluate_iptables_s_family(
+                    "IPv6",
+                    proxy_mode,
+                    mangle_s,
+                    filter_s,
+                    nat_s.as_deref(),
+                    req_divert,
+                    req_dns_nat,
+                );
+                missing.extend(fam_missing);
+                ipv6_ok = ok;
             }
         }
+    }
+
+    let active = ipv4_ok && (!ipv6_checked || ipv6_ok) && errors.is_empty();
+    IptablesActiveCheck {
+        active,
+        ipv4_ok,
+        ipv6_ok,
+        ipv6_checked,
+        iptables_bin: v4_bin,
+        ip6tables_bin: ip6_bin_used,
+        missing,
+        errors,
     }
 }
 
 /// Check whether all required Tachyon iptables jump rules are currently active in the kernel.
 pub async fn check_iptables_active(proxy_mode: &str) -> bool {
-    if cfg!(not(target_os = "linux")) {
-        return true;
-    }
-    let Some(ipt_bin) = select_iptables_pair(false).0 else {
-        return false;
-    };
-    let (mangle_s, filter_s, nat_s) = tokio::join!(
-        run_iptables_output(&ipt_bin, &["-t", "mangle", "-S"]),
-        run_iptables_output(&ipt_bin, &["-t", "filter", "-S"]),
-        run_iptables_output(&ipt_bin, &["-t", "nat", "-S"]),
-    );
-    let (Some(mangle_s), Some(filter_s), Some(nat_s)) = (mangle_s, filter_s, nat_s) else {
-        return false;
-    };
-    let require_divert = LAST_CAPS_SOCKET_MATCH.load(std::sync::atomic::Ordering::Relaxed);
-    let require_dns_nat = LAST_CAPS_REDIRECT.load(std::sync::atomic::Ordering::Relaxed);
-    parse_iptables_s_active(
-        proxy_mode,
-        &mangle_s,
-        &filter_s,
-        &nat_s,
-        require_divert,
-        require_dns_nat,
-    )
+    let ipv6_active = crate::store::load_cached_wan6_runtime_state().wan6_available;
+    inspect_iptables_active(proxy_mode, ipv6_active)
+        .await
+        .active
 }
 
 /// Runtime summary of active `TACHYON_*` chains in iptables `mangle` and `nat` tables.
@@ -3288,6 +3688,202 @@ Chain TACHYON_OUTPUT (1 references)
         ));
         assert!(!parse_iptables_s_active(
             "tun", "", "", nat_tun_ok, true, true
+        ));
+    }
+
+    #[test]
+    fn test_resolve_required_ipset_bin_errors_clearly_when_missing() {
+        let mut caps = EntwareNetCaps::full_for_preview();
+        caps.has_set = true;
+        caps.has_ipset = false;
+        let err = resolve_required_ipset_bin(&caps, || None)
+            .expect_err("missing ipset binary must error when has_set=true");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("ipset"), "error must mention ipset: {msg}");
+        assert!(
+            msg.contains("opkg install ipset"),
+            "error must include install hint: {msg}"
+        );
+
+        let ok = resolve_required_ipset_bin(&caps, || Some("/opt/sbin/ipset".to_string()))
+            .expect("present ipset binary must succeed");
+        assert_eq!(ok.as_deref(), Some("/opt/sbin/ipset"));
+
+        caps.has_set = false;
+        let skipped = resolve_required_ipset_bin(&caps, || None)
+            .expect("disabled has_set must not require ipset binary");
+        assert_eq!(skipped, None);
+    }
+
+    #[tokio::test]
+    async fn test_run_stdin_command_reports_command_and_stderr_on_broken_pipe() {
+        #[cfg(windows)]
+        let (bin, args): (&str, &[&str]) =
+            ("cmd", &["/C", "echo ipset_err_marker 1>&2 & exit /B 1"]);
+        #[cfg(not(windows))]
+        let (bin, args): (&str, &[&str]) = ("sh", &["-c", "echo ipset_err_marker >&2; exit 1"]);
+
+        // Large stdin payload triggers BrokenPipe if child exits immediately without reading.
+        let large_input = "create tachyon_test hash:net\n".repeat(4096);
+        let err = run_stdin_command(bin, args, &large_input)
+            .await
+            .expect_err("non-zero exiting command must return error");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(bin),
+            "error must include failed command name '{bin}': {msg}"
+        );
+        assert!(
+            msg.contains("ipset_err_marker"),
+            "error must preserve child stderr even on broken pipe: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_keenetic_real_iptables_and_ip6tables_s_outputs_and_failure_details() {
+        // Real KeeneticOS 5.01 + Entware TProxy IPv4 `iptables -t <table> -S` format
+        // with NDM chains alongside TACHYON_* chains and jumps.
+        let keenetic_v4_mangle = "\
+-P PREROUTING ACCEPT
+-P INPUT ACCEPT
+-P FORWARD ACCEPT
+-P OUTPUT ACCEPT
+-P POSTROUTING ACCEPT
+-N TACHYON_DIVERT
+-N TACHYON_OUTPUT
+-N TACHYON_PREROUTING
+-N TACHYON_TPROXY
+-N _NDM_MANGLE_PRE
+-A PREROUTING -p tcp -m socket -j TACHYON_DIVERT
+-A PREROUTING -j TACHYON_PREROUTING
+-A PREROUTING -j _NDM_MANGLE_PRE
+-A OUTPUT -j TACHYON_OUTPUT
+-A TACHYON_DIVERT -j MARK --set-xmark 0x4000000/0x4000000
+-A TACHYON_DIVERT -j ACCEPT
+-A TACHYON_PREROUTING -i br0 -j TACHYON_TPROXY
+-A TACHYON_TPROXY -p tcp -j TPROXY --on-port 1602 --on-ip 127.0.0.1 --tproxy-mark 0x4000000/0x4000000
+";
+        let keenetic_v4_filter = "\
+-P INPUT ACCEPT
+-P FORWARD DROP
+-P OUTPUT ACCEPT
+-N TACHYON_FORWARD
+-N TACHYON_INPUT
+-N _NDM_FORWARD
+-N _NDM_INPUT
+-A INPUT -j TACHYON_INPUT
+-A INPUT -j _NDM_INPUT
+-A FORWARD -j TACHYON_FORWARD
+-A FORWARD -j _NDM_FORWARD
+";
+        let keenetic_v4_nat = "\
+-P PREROUTING ACCEPT
+-P INPUT ACCEPT
+-P OUTPUT ACCEPT
+-P POSTROUTING ACCEPT
+-N TACHYON_DNS_NAT
+-N _NDM_DNAT
+-A PREROUTING -j TACHYON_DNS_NAT
+-A PREROUTING -j _NDM_DNAT
+-A TACHYON_DNS_NAT -i br0 -p udp -m udp --dport 53 -j REDIRECT --to-ports 1053
+";
+
+        let (v4_ok, v4_missing) = evaluate_iptables_s_family(
+            "IPv4",
+            "",
+            keenetic_v4_mangle,
+            keenetic_v4_filter,
+            Some(keenetic_v4_nat),
+            true,
+            true,
+        );
+        assert!(
+            v4_ok,
+            "expected Keenetic IPv4 to be active, missing={v4_missing:?}"
+        );
+        assert!(v4_missing.is_empty());
+
+        // Real KeeneticOS 5.01 IPv6 `ip6tables -t <table> -S` format (Auto Dual-Stack).
+        let keenetic_v6_mangle = "\
+-P PREROUTING ACCEPT
+-P INPUT ACCEPT
+-P FORWARD ACCEPT
+-P OUTPUT ACCEPT
+-P POSTROUTING ACCEPT
+-N TACHYON_DIVERT
+-N TACHYON_OUTPUT
+-N TACHYON_PREROUTING
+-N TACHYON_TPROXY
+-A PREROUTING -p tcp -m socket -j TACHYON_DIVERT
+-A PREROUTING -j TACHYON_PREROUTING
+-A OUTPUT -j TACHYON_OUTPUT
+-A TACHYON_TPROXY -p tcp -j TPROXY --on-port 1602 --on-ip ::1 --tproxy-mark 0x4000000/0x4000000
+";
+        let keenetic_v6_filter = "\
+-P INPUT ACCEPT
+-P FORWARD DROP
+-P OUTPUT ACCEPT
+-N TACHYON_FORWARD
+-N TACHYON_INPUT
+-A INPUT -j TACHYON_INPUT
+-A FORWARD -j TACHYON_FORWARD
+";
+        let keenetic_v6_nat = "\
+-P PREROUTING ACCEPT
+-P POSTROUTING ACCEPT
+-N TACHYON_DNS_NAT
+-A PREROUTING -j TACHYON_DNS_NAT
+";
+
+        let (v6_ok, v6_missing) = evaluate_iptables_s_family(
+            "IPv6",
+            "tproxy",
+            keenetic_v6_mangle,
+            keenetic_v6_filter,
+            Some(keenetic_v6_nat),
+            true,
+            true,
+        );
+        assert!(
+            v6_ok,
+            "expected Keenetic IPv6 to be active, missing={v6_missing:?}"
+        );
+
+        // IPv6 without kernel ip6table_nat (nat_s = None) must still pass when mangle+filter are intact.
+        let (v6_no_nat_ok, v6_no_nat_missing) = evaluate_iptables_s_family(
+            "IPv6",
+            "tproxy",
+            keenetic_v6_mangle,
+            keenetic_v6_filter,
+            None,
+            true,
+            true,
+        );
+        assert!(v6_no_nat_ok, "unexpected missing: {v6_no_nat_missing:?}");
+
+        // Real failure: mangle PREROUTING -> TACHYON_PREROUTING flushed and TACHYON_DNS_NAT chain missing.
+        let broken_mangle = "-P PREROUTING ACCEPT\n-N TACHYON_PREROUTING\n-N TACHYON_OUTPUT\n-A PREROUTING -p tcp -m socket -j TACHYON_DIVERT\n-A OUTPUT -j TACHYON_OUTPUT\n";
+        let broken_nat = "-P PREROUTING ACCEPT\n";
+        let (bad_ok, bad_missing) = evaluate_iptables_s_family(
+            "IPv4",
+            "tproxy",
+            broken_mangle,
+            keenetic_v4_filter,
+            Some(broken_nat),
+            true,
+            true,
+        );
+        assert!(!bad_ok);
+        assert!(bad_missing.contains(&"IPv4 mangle: PREROUTING -> TACHYON_PREROUTING".to_string()));
+        assert!(bad_missing.contains(
+            &"IPv4 nat: PREROUTING -> TACHYON_DNS_NAT (chain TACHYON_DNS_NAT missing)".to_string()
+        ));
+
+        assert!(is_xtables_lock_error(
+            "Another app is currently holding the xtables lock. Perhaps you want to use the -w option?"
+        ));
+        assert!(is_missing_table_error(
+            "ip6tables v1.4.21: can't initialize ip6tables table `nat': Table does not exist (do you need to insmod?)"
         ));
     }
 }

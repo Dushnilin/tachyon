@@ -1076,6 +1076,20 @@ async fn build_doctor_report(
     } else {
         None
     };
+    let iptables_check = if pctx.firewall_kind == crate::platform::FirewallKind::Iptables
+        && d.settings.proxy_mode != "socks"
+    {
+        let wan6_available = crate::store::load_cached_wan6_runtime_state().wan6_available;
+        let ipv6_active =
+            crate::store::resolve_effective_ipv6_state(&d.settings, wan6_available).is_active();
+        let chk =
+            crate::net_stack_iptables::inspect_iptables_active(&d.settings.proxy_mode, ipv6_active)
+                .await;
+        state.live.write().await.nft_table_active = chk.active;
+        Some(chk)
+    } else {
+        None
+    };
     assemble_doctor_report_with_platform_snapshot(
         state,
         &d,
@@ -1092,6 +1106,7 @@ async fn build_doctor_report(
         legacy_notrack_active,
         &pctx,
         dnsmasq_cascade.as_ref(),
+        iptables_check.as_ref(),
     )
 }
 
@@ -1502,6 +1517,7 @@ fn assemble_doctor_report_with_platform(
         legacy_notrack_active,
         pctx,
         None,
+        None,
     )
 }
 
@@ -1523,11 +1539,17 @@ fn assemble_doctor_report_with_platform_snapshot(
     legacy_notrack_active: bool,
     pctx: &PlatformDoctorContext,
     dnsmasq_cascade_override: Option<&net_stack::DnsmasqCascadeStatus>,
+    iptables_check: Option<&crate::net_stack_iptables::IptablesActiveCheck>,
 ) -> DoctorReport {
     let inbound_only_wireguard_tags =
         read_inbound_only_wireguard_endpoint_tags(&d.settings.core_config_path);
     let is_entware = pctx.platform.is_entware();
     let is_iptables = pctx.firewall_kind == crate::platform::FirewallKind::Iptables;
+    let effective_nft_table_active = if is_iptables {
+        iptables_check.map_or(live.nft_table_active, |c| c.active)
+    } else {
+        live.nft_table_active
+    };
     let dns_probe_addr = local_dns_probe_addr_for(pctx.platform, &d.settings);
     let mut findings = Vec::new();
     let en = is_en_lang(&d.settings.lang);
@@ -1804,11 +1826,72 @@ fn assemble_doctor_report_with_platform_snapshot(
 
     // 4. Firewall interception rules check (nftables / iptables)
     let fw_rules_missing = if is_iptables {
-        !live.nft_table_active
+        proxy_mode != "socks" && !effective_nft_table_active
     } else {
-        proxy_mode == "tproxy" && !live.nft_table_active
+        proxy_mode == "tproxy" && !effective_nft_table_active
     };
+    let iptables_failure_summary = iptables_check.and_then(|chk| {
+        let mut parts = Vec::new();
+        if !chk.missing.is_empty() {
+            parts.push(if en {
+                format!("Missing: {}", chk.missing.join(", "))
+            } else {
+                format!("Отсутствуют: {}", chk.missing.join(", "))
+            });
+        }
+        if !chk.errors.is_empty() {
+            parts.push(if en {
+                format!("Check errors: {}", chk.errors.join("; "))
+            } else {
+                format!("Ошибки проверки: {}", chk.errors.join("; "))
+            });
+        }
+        (!parts.is_empty()).then(|| parts.join(". "))
+    });
     if fw_rules_missing {
+        let detail = if is_iptables {
+            match iptables_failure_summary {
+                Some(ref summary) => {
+                    if en {
+                        format!("iptables/ipset routing chains are incomplete or inactive. {summary}.")
+                    } else {
+                        format!("Цепочки iptables/ipset неполны или не активны в ядре Linux. {summary}.")
+                    }
+                }
+                None => {
+                    if en {
+                        "iptables/ipset routing chains are not loaded in the kernel (may have been flushed by router firmware)."
+                    } else {
+                        "Цепочки iptables/ipset не загружены в ядро Linux (возможно, сброшены прошивкой роутера)."
+                    }
+                    .to_string()
+                }
+            }
+        } else if en {
+            "Transparent TProxy interception rules are not loaded in the Linux kernel.".to_string()
+        } else {
+            "Правила перехвата TProxy не загружены в ядро Linux.".to_string()
+        };
+        let evidence = if let Some(chk) = iptables_check {
+            json!({
+                "nft_table_active": effective_nft_table_active,
+                "proxy_mode": proxy_mode,
+                "firewall_backend": if is_iptables { "iptables" } else { "nftables" },
+                "ipv4_ok": chk.ipv4_ok,
+                "ipv6_ok": chk.ipv6_ok,
+                "ipv6_checked": chk.ipv6_checked,
+                "iptables_bin": chk.iptables_bin,
+                "ip6tables_bin": chk.ip6tables_bin,
+                "missing": chk.missing,
+                "errors": chk.errors,
+            })
+        } else {
+            json!({
+                "nft_table_active": effective_nft_table_active,
+                "proxy_mode": proxy_mode,
+                "firewall_backend": if is_iptables { "iptables" } else { "nftables" },
+            })
+        };
         findings.push(DoctorFinding {
             id: "nft_missing".to_string(),
             severity: "warning".to_string(),
@@ -1825,18 +1908,7 @@ fn assemble_doctor_report_with_platform_snapshot(
                 "Таблица nftables inet TachyonTable не активна"
             }
             .to_string(),
-            detail: if is_iptables {
-                if en {
-                    "iptables/ipset routing chains are not loaded in the kernel (may have been flushed by router firmware)."
-                } else {
-                    "Цепочки iptables/ipset не загружены в ядро Linux (возможно, сброшены прошивкой роутера)."
-                }
-            } else if en {
-                "Transparent TProxy interception rules are not loaded in the Linux kernel."
-            } else {
-                "Правила перехвата TProxy не загружены в ядро Linux."
-            }
-            .to_string(),
+            detail,
             quick_fix_id: if is_iptables {
                 "reconcile_firewall".to_string()
             } else {
@@ -1848,11 +1920,7 @@ fn assemble_doctor_report_with_platform_snapshot(
                 "Восстановить сетевой стек"
             }
             .to_string(),
-            evidence: json!({
-                "nft_table_active": live.nft_table_active,
-                "proxy_mode": proxy_mode,
-                "firewall_backend": if is_iptables { "iptables" } else { "nftables" },
-            }),
+            evidence,
             ..Default::default()
         });
     }
@@ -2848,7 +2916,7 @@ fn assemble_doctor_report_with_platform_snapshot(
                 ..Default::default()
             });
         }
-        let has_tproxy_hook_issues = !live.nft_table_active
+        let has_tproxy_hook_issues = !effective_nft_table_active
             || findings.iter().any(|f| {
                 f.severity == "critical" && (f.subsystem == "nftables" || f.subsystem == "routing")
             });
@@ -3018,7 +3086,7 @@ fn assemble_doctor_report_with_platform_snapshot(
                 &["nft_missing", "flow_offloading"][..]
             },
             "nftables",
-            if live.nft_table_active {
+            if effective_nft_table_active {
                 if is_iptables && proxy_mode != "tproxy" {
                     format!("iptables ({proxy_mode})")
                 } else {
@@ -3480,7 +3548,7 @@ fn assemble_doctor_report_with_platform_snapshot(
     ));
     if is_entware {
         let entware_dns_override = d.settings.entware_dns_mode.eq_ignore_ascii_case("override");
-        let entware_dns_ok = live.nft_table_active || entware_dns_override;
+        let entware_dns_ok = effective_nft_table_active || entware_dns_override;
         subsystems.push(make_sub(
             if en {
                 "13. Entware DNS Interception"
@@ -3588,6 +3656,21 @@ fn assemble_doctor_report_with_platform_snapshot(
         },
     ));
     if is_entware {
+        let sub15_detail = if fw_rules_missing {
+            let base = if en {
+                "iptables TACHYON_* chains are inactive"
+            } else {
+                "Цепочки iptables TACHYON_* не активны"
+            };
+            match iptables_failure_summary {
+                Some(ref summary) => format!("{base} ({summary})"),
+                None => base.to_string(),
+            }
+        } else if en {
+            "No iptables/netfilter conflicts detected".to_string()
+        } else {
+            "Конфликтов с iptables/netfilter не обнаружено".to_string()
+        };
         subsystems.push(make_sub(
             if en {
                 "15. Firewall Rules Check"
@@ -3595,17 +3678,7 @@ fn assemble_doctor_report_with_platform_snapshot(
                 "15. Проверка правил Firewall"
             },
             if fw_rules_missing { "warn" } else { "ok" },
-            if fw_rules_missing {
-                if en {
-                    "iptables TACHYON_* chains are inactive"
-                } else {
-                    "Цепочки iptables TACHYON_* не активны"
-                }
-            } else if en {
-                "No iptables/netfilter conflicts detected"
-            } else {
-                "Конфликтов с iptables/netfilter не обнаружено"
-            },
+            sub15_detail,
             "reconcile_firewall",
             if en {
                 "Restore rules"
@@ -6168,6 +6241,16 @@ fn match_list_tag_against_domain(tag_lower: &str, target_lower: &str) -> bool {
         "spotify" => has(&["spotify.com", "scdn.co", "spotifycdn.com"]),
         "netflix" => has(&["netflix.com", "nflxvideo.net", "nflximg.net"]),
         "twitch" => has(&["twitch.tv", "ttvnw.net", "jtvnw.net"]),
+        "twitch_ads" => {
+            matches!(target_lower, "twitch.tv" | "www.twitch.tv")
+                || has(&[
+                    "gql.twitch.tv",
+                    "usher.ttvnw.net",
+                    "ads.twitch.tv",
+                    "playlist.ttvnw.net",
+                    "static-cdn.jtvnw.net",
+                ])
+        }
         "tiktok" => has(&["tiktok.com", "tiktokcdn.com", "tiktokv.com", "musical.ly"]),
         "google" => has(&[
             "google.com",
@@ -14111,6 +14194,26 @@ IP address       HW type     Flags       HW address            Mask     Device
                 "tag {ru_tag} must match gosuslugi.ru"
             );
         }
+
+        assert!(match_list_tag_against_domain("twitch_ads", "twitch.tv"));
+        assert!(match_list_tag_against_domain("twitch_ads", "www.twitch.tv"));
+        assert!(match_list_tag_against_domain("twitch_ads", "gql.twitch.tv"));
+        assert!(match_list_tag_against_domain(
+            "twitch_ads",
+            "usher.ttvnw.net"
+        ));
+        assert!(match_list_tag_against_domain(
+            "twitch_ads",
+            "edge.ads.twitch.tv"
+        ));
+        assert!(!match_list_tag_against_domain(
+            "twitch_ads",
+            "video-weaver.fra02.hls.ttvnw.net"
+        ));
+        assert!(!match_list_tag_against_domain(
+            "twitch_ads",
+            "irc-ws.chat.twitch.tv"
+        ));
     }
 
     #[test]
@@ -14373,6 +14476,7 @@ IP address       HW type     Flags       HW address            Mask     Device
             false,
             &pctx,
             Some(&refused),
+            None,
         );
         let f_refused = report_refused
             .findings
@@ -14412,6 +14516,7 @@ IP address       HW type     Flags       HW address            Mask     Device
             false,
             &pctx,
             Some(&stale),
+            None,
         );
         let f_stale = report_stale
             .findings
@@ -14450,6 +14555,7 @@ IP address       HW type     Flags       HW address            Mask     Device
             false,
             &pctx,
             Some(&healthy),
+            None,
         );
         assert!(
             !report_ok
@@ -14491,5 +14597,166 @@ IP address       HW type     Flags       HW address            Mask     Device
         let wg_tags = read_inbound_only_wireguard_endpoint_tags(&p);
         assert_eq!(wg_tags, vec!["wg-srv".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_entware_iptables_doctor_detail_and_evidence_on_active_and_missing_chains() {
+        use crate::net_stack_iptables::IptablesActiveCheck;
+        use crate::platform::{FirewallKind, PlatformKind, StorageInfo, StorageKind};
+
+        let tmp = std::env::temp_dir().join(format!(
+            "tachyon-test-ipt-doctor-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&tmp);
+        let state = AppState::load_or_create(tmp.join("tachyon.json")).unwrap();
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "tproxy".to_string();
+
+        let pctx = PlatformDoctorContext {
+            platform: PlatformKind::KeeneticEntware,
+            firewall_kind: FirewallKind::Iptables,
+            storage: StorageInfo {
+                kind: StorageKind::UsbExternal,
+                fs_type: "ext4".to_string(),
+                mount_point: "/opt".to_string(),
+                device: "/dev/sda1".to_string(),
+                is_posix: true,
+            },
+            runtime_dir: PathBuf::from("/var/run/tachyon"),
+            runtime_tmpfs_ok: true,
+            has_iptables: true,
+            has_ipset: true,
+            has_dev_tun: true,
+        };
+
+        // Even if stale live.nft_table_active was false, fresh active IptablesActiveCheck clears nft_missing.
+        let stale_live = crate::store::LiveTelemetry {
+            core_running: true,
+            nft_table_active: false,
+            wan_healthy: true,
+            dns_healthy: true,
+            ..Default::default()
+        };
+        let live_snap = DoctorLiveSnapshot::from(&stale_live);
+        let check_ok = IptablesActiveCheck {
+            active: true,
+            ipv4_ok: true,
+            ipv6_ok: true,
+            ipv6_checked: true,
+            iptables_bin: Some("/opt/sbin/iptables".to_string()),
+            ip6tables_bin: Some("/opt/sbin/ip6tables".to_string()),
+            missing: Vec::new(),
+            errors: Vec::new(),
+        };
+        let report_ok = assemble_doctor_report_with_platform_snapshot(
+            &state,
+            &store,
+            0,
+            &live_snap,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            "",
+            true,
+            false,
+            &pctx,
+            None,
+            Some(&check_ok),
+        );
+        assert!(
+            !report_ok.findings.iter().any(|f| f.id == "nft_missing"),
+            "active iptables/ip6tables check must not raise nft_missing"
+        );
+        let sub15_ok = report_ok
+            .subsystems
+            .iter()
+            .find(|s| s["fix_id"] == "reconcile_firewall")
+            .expect("subsystem 15 present");
+        assert_eq!(sub15_ok["status"], "ok");
+
+        // Real failure must surface missing table/family/jump and command errors in detail and evidence.
+        let check_bad = IptablesActiveCheck {
+            active: false,
+            ipv4_ok: false,
+            ipv6_ok: false,
+            ipv6_checked: true,
+            iptables_bin: Some("/opt/sbin/iptables".to_string()),
+            ip6tables_bin: Some("/opt/sbin/ip6tables".to_string()),
+            missing: vec![
+                "IPv4 mangle: PREROUTING -> TACHYON_PREROUTING".to_string(),
+                "IPv6 filter: FORWARD -> TACHYON_FORWARD".to_string(),
+            ],
+            errors: vec!["IPv6 nat: /opt/sbin/ip6tables -t nat -S: exit code 1".to_string()],
+        };
+        let report_bad = assemble_doctor_report_with_platform_snapshot(
+            &state,
+            &store,
+            0,
+            &live_snap,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            "",
+            true,
+            false,
+            &pctx,
+            None,
+            Some(&check_bad),
+        );
+        let finding = report_bad
+            .findings
+            .iter()
+            .find(|f| f.id == "nft_missing")
+            .expect("missing iptables chains must raise nft_missing");
+        assert!(
+            finding
+                .detail
+                .contains("IPv4 mangle: PREROUTING -> TACHYON_PREROUTING")
+        );
+        assert!(
+            finding
+                .detail
+                .contains("IPv6 filter: FORWARD -> TACHYON_FORWARD")
+        );
+        assert!(
+            finding
+                .detail
+                .contains("/opt/sbin/ip6tables -t nat -S: exit code 1")
+        );
+        assert_eq!(finding.evidence["ipv4_ok"], false);
+        assert_eq!(finding.evidence["ipv6_ok"], false);
+        assert_eq!(finding.evidence["iptables_bin"], "/opt/sbin/iptables");
+        assert_eq!(
+            finding.evidence["missing"][0],
+            "IPv4 mangle: PREROUTING -> TACHYON_PREROUTING"
+        );
+        assert_eq!(
+            finding.evidence["errors"][0],
+            "IPv6 nat: /opt/sbin/ip6tables -t nat -S: exit code 1"
+        );
+        let sub15_bad = report_bad
+            .subsystems
+            .iter()
+            .find(|s| s["name"] == "15. Проверка правил Firewall")
+            .expect("subsystem 15 present");
+        assert_eq!(sub15_bad["status"], "warn");
+        assert!(
+            sub15_bad["detail"]
+                .as_str()
+                .unwrap_or("")
+                .contains("IPv4 mangle: PREROUTING -> TACHYON_PREROUTING")
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

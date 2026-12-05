@@ -214,17 +214,38 @@ do_start() {
     _prepare_kernel
     _wait_for_network
 
-    if command -v nohup >/dev/null 2>&1; then
+    # Detach from the caller's session / SIGHUP (interactive SSH PTYs on Entware without nohup).
+    trap '' HUP
+    _new_pid=""
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$PROG" daemon >>"$LOG_FILE" 2>&1 </dev/null &
+        _new_pid=$!
+    elif command -v nohup >/dev/null 2>&1; then
         nohup "$PROG" daemon >>"$LOG_FILE" 2>&1 </dev/null &
         _new_pid=$!
+    elif command -v start-stop-daemon >/dev/null 2>&1; then
+        start-stop-daemon -S -b -m -p "$PID_FILE" -x "$PROG" -- daemon >>"$LOG_FILE" 2>&1 || true
+        _new_pid="$(_pid_from_file "$PID_FILE" 2>/dev/null || true)"
     else
-        "$PROG" daemon >>"$LOG_FILE" 2>&1 </dev/null &
+        (
+            trap '' HUP
+            exec "$PROG" daemon >>"$LOG_FILE" 2>&1 </dev/null
+        ) &
         _new_pid=$!
     fi
+    trap - HUP
 
-    printf '%s\n' "$_new_pid" >"$PID_FILE"
+    [ -n "$_new_pid" ] && printf '%s\n' "$_new_pid" >"$PID_FILE"
     sleep 1
-    if _pid_is_tachyon "$_new_pid"; then
+    if [ -z "$_new_pid" ] || ! _pid_is_tachyon "$_new_pid"; then
+        # setsid/start-stop-daemon may fork on some BusyBox builds; fall back to daemon.pid.
+        _dpid="$(_pid_from_file "$DAEMON_PID_FILE" 2>/dev/null || true)"
+        if [ -n "$_dpid" ] && _pid_is_tachyon "$_dpid"; then
+            _new_pid="$_dpid"
+            printf '%s\n' "$_new_pid" >"$PID_FILE"
+        fi
+    fi
+    if [ -n "$_new_pid" ] && _pid_is_tachyon "$_new_pid"; then
         _log_info "Started tachyon daemon (PID ${_new_pid})"
         return 0
     fi

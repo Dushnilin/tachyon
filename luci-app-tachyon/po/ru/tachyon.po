@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 13:55+0300\n"
-"PO-Revision-Date: 2026-12-05 13:55+0300\n"
+"POT-Creation-Date: 2026-12-05 19:54+0300\n"
+"PO-Revision-Date: 2026-12-05 19:54+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -1853,6 +1853,18 @@ msgstr "Канал"
 msgid "Channel Profile"
 msgstr "Профиль канала"
 
+msgid "Channel:"
+msgstr "Канал:"
+
+msgid "Channel: Auto"
+msgstr "Канал: Авто"
+
+msgid "Channel: Beta & RC"
+msgstr "Канал: Beta и RC"
+
+msgid "Channel: Stable"
+msgstr "Канал: Стабильные"
+
 msgid "ChatGPT / OpenAI Suite"
 msgstr "ChatGPT / OpenAI (полный пакет)"
 
@@ -3088,9 +3100,6 @@ msgstr "DNS через секцию"
 
 msgid "DNS · TPROXY · Nftables · FakeIP · Outbounds"
 msgstr "DNS · TPROXY · Nftables · FakeIP · Маршруты"
-
-msgid "DNS · TPROXY · iptables · FakeIP · Outbounds"
-msgstr "DNS · TPROXY · iptables · FakeIP · Маршруты"
 
 msgid "DNS-only sections"
 msgstr "DNS-секции"
@@ -4643,8 +4652,14 @@ msgstr "Не удалось остановить фаззер"
 msgid "Failed to stop watchdog"
 msgstr "Не удалось остановить watchdog"
 
+msgid "Failed to switch channel"
+msgstr "Не удалось сменить канал"
+
 msgid "Failed to switch proxy"
 msgstr "Не удалось переключить прокси"
+
+msgid "Failed to switch update channel"
+msgstr "Не удалось сменить канал обновлений"
 
 msgid "Failed to synthesize AI strategies"
 msgstr "Не удалось сгенерировать стратегии через ИИ"
@@ -13769,9 +13784,6 @@ msgstr "Amber (Gold) — #78350f"
 msgid "Янтарь"
 msgstr "Amber"
 
-msgid "— stable (TProxy)"
-msgstr "— стабильно (TProxy)"
-
 msgid "← Back"
 msgstr "← Назад"
 
@@ -13819,6 +13831,12 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "DNS · TPROXY · iptables · FakeIP · Outbounds"
+msgstr "DNS · TPROXY · iptables · FakeIP · Маршруты"
+
+msgid "— stable (TProxy)"
+msgstr "— стабильно (TProxy)"
 
 msgid "Choose whether this server listens on all interfaces, only Local (LAN), or a specific External (WAN) interface IP."
 msgstr "Выберите, слушает ли сервер на всех интерфейсах, только в локальной сети (LAN) или на конкретном внешнем адресе (WAN)."

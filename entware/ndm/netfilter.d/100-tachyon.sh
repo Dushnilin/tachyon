@@ -68,12 +68,32 @@ _rules_fingerprint() {
     printf '%s\n' "$_rules" | md5sum 2>/dev/null | cut -d' ' -f1
 }
 
+# Detect partial firmware flushes where IPv4 mangle lost Tachyon chains while nat/ip6tables kept them.
+_partial_flush_detected() {
+    command -v iptables >/dev/null 2>&1 || return 1
+    if [ -r "${TACHYON_DATA_DIR}/tachyon.json" ] && \
+       grep -qE '"proxy_mode"[[:space:]]*:[[:space:]]*"(tun|socks)"' "${TACHYON_DATA_DIR}/tachyon.json" 2>/dev/null; then
+        return 1
+    fi
+    case "${table:-}" in
+        ''|mangle)
+            if ! iptables -t mangle -S 2>/dev/null | grep -q 'TACHYON_'; then
+                if iptables -t nat -S 2>/dev/null | grep -q 'TACHYON_' || \
+                   (command -v ip6tables >/dev/null 2>&1 && ip6tables -t mangle -S 2>/dev/null | grep -q 'TACHYON_'); then
+                    return 0
+                fi
+            fi
+            ;;
+    esac
+    return 1
+}
+
 _daemon_running || exit 0
 
 mkdir -p "$RUN_DIR" 2>/dev/null || exit 0
 
 _fp="$(_rules_fingerprint)"
-if [ -n "$_fp" ] && [ "$_fp" = "$(cat "$FINGERPRINT_FILE" 2>/dev/null || true)" ]; then
+if [ -n "$_fp" ] && [ "$_fp" = "$(cat "$FINGERPRINT_FILE" 2>/dev/null || true)" ] && ! _partial_flush_detected; then
     exit 0
 fi
 
@@ -95,21 +115,29 @@ date +%s >"${LOCK_DIR}/ts" 2>/dev/null || true
 trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
 
 if "$PROG" reconcile-net >/dev/null 2>&1; then
-    _post="$(_rules_fingerprint)"
-    [ -n "$_post" ] && printf '%s\n' "$_post" >"$FINGERPRINT_FILE" 2>/dev/null
+    if _partial_flush_detected; then
+        rm -f "$FINGERPRINT_FILE" 2>/dev/null || true
+    else
+        _post="$(_rules_fingerprint)"
+        [ -n "$_post" ] && printf '%s\n' "$_post" >"$FINGERPRINT_FILE" 2>/dev/null
+    fi
 else
     # Unknown ruleset state: let the next event retry instead of trusting a marker.
     rm -f "$FINGERPRINT_FILE" 2>/dev/null || true
 fi
 
-# Run one follow-up pass if NDMS invoked subsequent tables while lock was held
+# Run follow-up passes if NDMS invoked subsequent tables while lock was held
 _pass=0
-while [ -f "$PENDING_FLAG" ] && [ "$_pass" -lt 2 ]; do
+while [ -f "$PENDING_FLAG" ] && [ "$_pass" -lt 4 ]; do
     rm -f "$PENDING_FLAG" 2>/dev/null || true
     sleep 1
     if "$PROG" reconcile-net >/dev/null 2>&1; then
-        _post="$(_rules_fingerprint)"
-        [ -n "$_post" ] && printf '%s\n' "$_post" >"$FINGERPRINT_FILE" 2>/dev/null
+        if _partial_flush_detected; then
+            rm -f "$FINGERPRINT_FILE" 2>/dev/null || true
+        else
+            _post="$(_rules_fingerprint)"
+            [ -n "$_post" ] && printf '%s\n' "$_post" >"$FINGERPRINT_FILE" 2>/dev/null
+        fi
     else
         rm -f "$FINGERPRINT_FILE" 2>/dev/null || true
     fi

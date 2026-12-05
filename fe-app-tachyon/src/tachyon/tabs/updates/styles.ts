@@ -467,6 +467,31 @@ export const styles = `
     flex-shrink: 0;
 }
 
+.tachyon-version-picker__channel-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border-color-low, #dee2e6);
+}
+
+.tachyon-version-picker__channel-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-color-medium, #6c757d);
+    white-space: nowrap;
+}
+
+.tachyon-version-picker__channel-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 30px;
+    padding: 4px 8px;
+    font-size: 12px;
+    border-radius: 6px;
+}
+
 .tachyon-version-picker__custom {
     display: flex;
     align-items: center;
@@ -523,6 +548,7 @@ export const styles = `
         white-space: normal !important;
         max-width: 100%;
     }
+    .tachyon-version-picker__channel-row,
     .tachyon-version-picker__custom {
         flex-wrap: wrap;
     }
@@ -568,6 +594,18 @@ export const styles = `
     flex-wrap: wrap;
     gap: 8px;
     margin-left: auto;
+}
+
+.tachyon_updates-channel-select {
+    height: 32px;
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 8px;
+    border: 1px solid var(--border-color-medium, rgba(128, 128, 128, 0.28));
+    background: var(--surface, transparent);
+    color: var(--text-color-high);
 }
 
 .tachyon_updates-panel__btn,

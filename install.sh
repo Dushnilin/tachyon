@@ -744,6 +744,23 @@ download_file() {
     return 1
 }
 
+_arm_cpuinfo_lacks_vfp() {
+    _ci="${TACHYON_PROC_CPUINFO:-/proc/cpuinfo}"
+    [ -r "$_ci" ] || return 1
+    awk '
+        tolower($0) ~ /^features[[:space:]]*:/ {
+            has_features = 1
+            for (i = 1; i <= NF; i++) {
+                f = tolower($i)
+                if (f == "vfp" || f == "neon" || f == "vfpd32" || f ~ /^vfpv[0-9]/) {
+                    has_vfp = 1
+                }
+            }
+        }
+        END { exit (has_features && !has_vfp) ? 0 : 1 }
+    ' "$_ci" 2>/dev/null
+}
+
 detect_arch() {
     if [ -n "$ARCH_OVERRIDE" ]; then
         case "$ARCH_OVERRIDE" in
@@ -785,7 +802,13 @@ detect_arch() {
             ;;
         *mipsel*|*mips32el*) echo "mipsel" ;;
         *mips*) echo "mips" ;;
-        *arm_cortex*|*armv7*) echo "armv7" ;;
+        *arm_cortex*|*armv7*)
+            if _arm_cpuinfo_lacks_vfp; then
+                echo "armv6"
+            else
+                echo "armv7"
+            fi
+            ;;
         *arm*) echo "armv6" ;;
         *i386_pentium4*|*i686*|*i586*|*i386*) echo "i386_pentium4" ;;
         *)
@@ -1834,7 +1857,13 @@ detect_entware_arch() {
                 echo "mips"
             fi
             ;;
-        *armv7*|*arm_cortex*) echo "armv7" ;;
+        *armv7*|*arm_cortex*)
+            if _arm_cpuinfo_lacks_vfp; then
+                echo "armv6"
+            else
+                echo "armv7"
+            fi
+            ;;
         *armv6*|*armv5*|*arm*) echo "armv6" ;;
         *i386*|*i686*|*i586*|*x86-32*) echo "i386_pentium4" ;;
         *)
@@ -1897,14 +1926,68 @@ entware_opkg_installed() {
     "$_eoi_opkg" status "$1" 2>/dev/null | grep -q '^Status: .* installed'
 }
 
+entware_verify_required_tools() {
+    _evrt_missing=""
+    for _tool in iptables iptables-restore ipset ip; do
+        if ! command_exists "$_tool"; then
+            _evrt_missing="${_evrt_missing} ${_tool}"
+        fi
+    done
+    if [ -n "$_evrt_missing" ]; then
+        err "Required Entware networking tool(s) missing:${_evrt_missing}. Check opkg feeds/network and ${LOG_FILE}."
+        return 1
+    fi
+    return 0
+}
+
+entware_opkg_update_retry() {
+    _eour_opkg="$1"
+    _eour_try=1
+    while [ "$_eour_try" -le 3 ]; do
+        if "$_eour_opkg" update >>"$LOG_FILE" 2>&1; then
+            return 0
+        fi
+        warn "opkg update attempt ${_eour_try}/3 failed (see ${LOG_FILE})"
+        [ "$_eour_try" -lt 3 ] && sleep 2
+        _eour_try=$((_eour_try + 1))
+    done
+    return 1
+}
+
+entware_opkg_install_retry() {
+    _eoir_opkg="$1"
+    _eoir_pkg="$2"
+    _eoir_try=1
+    while [ "$_eoir_try" -le 3 ]; do
+        if "$_eoir_opkg" install "$_eoir_pkg" >>"$LOG_FILE" 2>&1; then
+            return 0
+        fi
+        warn "Entware package '${_eoir_pkg}' install attempt ${_eoir_try}/3 failed (see ${LOG_FILE})"
+        if [ "$_eoir_try" -lt 3 ]; then
+            [ "$_eoir_try" -eq 2 ] && "$_eoir_opkg" update >>"$LOG_FILE" 2>&1 || true
+            sleep 2
+        fi
+        _eoir_try=$((_eoir_try + 1))
+    done
+    return 1
+}
+
 entware_install_deps() {
     _eid_opkg="${ENTWARE_ROOT}/bin/opkg"
-    [ -x "$_eid_opkg" ] || { warn "Entware opkg not found at ${_eid_opkg}; skipping package installation"; return 0; }
+    if [ ! -x "$_eid_opkg" ]; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            warn "Entware opkg not found at ${_eid_opkg}; skipping package installation in dry-run"
+            return 0
+        fi
+        warn "Entware opkg not found at ${_eid_opkg}; checking required networking tools"
+        entware_verify_required_tools || return 1
+        return 0
+    fi
 
     _eid_missing=""
     for _pkg in iptables ipset ip-full curl ca-bundle; do
         case "$_pkg" in
-            iptables) command_exists iptables-restore && continue ;;
+            iptables) command_exists iptables && command_exists iptables-restore && continue ;;
             ipset) command_exists ipset && continue ;;
             ip-full)
                 if entware_opkg_installed ip-full; then
@@ -1920,6 +2003,9 @@ entware_install_deps() {
     done
 
     if [ -z "$_eid_missing" ]; then
+        if [ "$DRY_RUN" -eq 0 ]; then
+            entware_verify_required_tools || return 1
+        fi
         ok "Entware base packages already present"
         return 0
     fi
@@ -1930,11 +2016,27 @@ entware_install_deps() {
     fi
 
     msg "Installing missing Entware packages:${_eid_missing}"
-    "$_eid_opkg" update >>"$LOG_FILE" 2>&1 || true
+    entware_opkg_update_retry "$_eid_opkg" || true
+    _eid_failed_required=""
     for _pkg in $_eid_missing; do
-        "$_eid_opkg" install "$_pkg" >>"$LOG_FILE" 2>&1 || warn "Entware package '${_pkg}' failed to install (see ${LOG_FILE})"
+        if ! entware_opkg_install_retry "$_eid_opkg" "$_pkg"; then
+            case "$_pkg" in
+                iptables|ipset|ip-full)
+                    _eid_failed_required="${_eid_failed_required} ${_pkg}"
+                    err "Required Entware package '${_pkg}' failed to install after 3 attempts (see ${LOG_FILE})"
+                    ;;
+                *)
+                    warn "Entware package '${_pkg}' failed to install (see ${LOG_FILE})"
+                    ;;
+            esac
+        fi
     done
     detect_fetcher || true
+    if [ -n "$_eid_failed_required" ]; then
+        err "Aborting installation: required Entware package(s) failed to install:${_eid_failed_required}"
+        return 1
+    fi
+    entware_verify_required_tools || return 1
 }
 
 entware_prepare_tachyon_core() {
@@ -2261,7 +2363,7 @@ run_entware_install() {
     msg "Package asset       : ${BUNDLE}"
 
     if [ "$DRY_RUN" -eq 1 ]; then
-        entware_install_deps
+        entware_install_deps || exit 1
         msg "[dry-run] would download ${BUNDLE_URL} and verify SHA256SUMS"
         if [ "$SKIP_CORE" -eq 0 ]; then
             msg "[dry-run] would download tachyon-core (${ARCH}) from ${CORE_REPO} into ${ENTWARE_ROOT}/bin/tachyon-core"
@@ -2281,7 +2383,7 @@ run_entware_install() {
         esac
     fi
 
-    entware_install_deps
+    entware_install_deps || exit 1
 
     download_tachyon_package "$BUNDLE" "$BUNDLE_URL" "$SUMS_URL" "$TAG" "tar.gz" || { err "Failed to download ${BUNDLE} (see ${LOG_FILE})"; exit 1; }
     entware_prepare_tachyon_core "$ARCH" || exit 1

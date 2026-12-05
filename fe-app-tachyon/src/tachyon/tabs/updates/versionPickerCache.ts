@@ -10,8 +10,12 @@ interface VersionPickerCacheEntry {
 export function createVersionPickerCache(ttlMs = VERSION_PICKER_CACHE_TTL_MS) {
   const entries = new Map<string, VersionPickerCacheEntry>();
 
-  function cacheKey(component: Tachyon.ComponentName, page: number) {
-    return `${component}:${page}`;
+  function cacheKey(
+    component: Tachyon.ComponentName,
+    page: number,
+    channel = 'default',
+  ) {
+    return `${channel}:${component}:${page}`;
   }
 
   return {
@@ -19,8 +23,9 @@ export function createVersionPickerCache(ttlMs = VERSION_PICKER_CACHE_TTL_MS) {
       component: Tachyon.ComponentName,
       page: number,
       now = Date.now(),
+      channel = 'default',
     ): Tachyon.ComponentRelease[] | undefined {
-      const key = cacheKey(component, page);
+      const key = cacheKey(component, page, channel);
       const entry = entries.get(key);
       if (!entry) {
         return undefined;
@@ -37,8 +42,9 @@ export function createVersionPickerCache(ttlMs = VERSION_PICKER_CACHE_TTL_MS) {
       page: number,
       releases: Tachyon.ComponentRelease[],
       now = Date.now(),
+      channel = 'default',
     ): void {
-      entries.set(cacheKey(component, page), {
+      entries.set(cacheKey(component, page, channel), {
         releases,
         cachedAt: now,
       });
@@ -49,9 +55,9 @@ export function createVersionPickerCache(ttlMs = VERSION_PICKER_CACHE_TTL_MS) {
         entries.clear();
         return;
       }
-      const prefix = `${component}:`;
+      const marker = `:${component}:`;
       for (const key of entries.keys()) {
-        if (key.startsWith(prefix)) {
+        if (key.includes(marker)) {
           entries.delete(key);
         }
       }
