@@ -30,16 +30,96 @@ pub(crate) const WARP_AUTO_FIXED_MTU: u16 = 1280;
 pub(crate) const WARP_AUTO_AWG31_FIXED_PARAMS: &str =
     "jc=6;jmin=10;jmax=50;s=0,0,0,0;h=1,2,3,4;pad=16-128;rt=1";
 
-/// Create an isolated `0o700` temporary directory with random suffix (fails on pre-existing/symlink).
+/// Verify a candidate runtime directory is a non-symlink directory and (when enforced on Linux)
+/// resides on RAM-backed `tmpfs` rather than flash/USB storage.
+pub(super) fn verify_tmpfs_dir_with_mounts(
+    dir: &Path,
+    mounts_raw: &str,
+    enforce_linux_tmpfs: bool,
+) -> std::io::Result<PathBuf> {
+    let meta = std::fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "runtime dir is not a non-symlink directory: {}",
+                dir.display()
+            ),
+        ));
+    }
+    let canonical = std::fs::canonicalize(dir)?;
+    if enforce_linux_tmpfs {
+        let info = crate::platform::detect_storage_info_from_mounts(&canonical, mounts_raw);
+        if info.kind != crate::platform::StorageKind::TmpfsOnly {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing non-tmpfs runtime directory {} (kind={:?}, fs={})",
+                    canonical.display(),
+                    info.kind,
+                    info.fs_type
+                ),
+            ));
+        }
+    }
+    Ok(canonical)
+}
+
+/// Resolve and harden the RAM-backed temporary runtime directory for WARP Auto.
+pub(super) fn warp_auto_runtime_tmpfs_dir() -> std::io::Result<PathBuf> {
+    #[cfg(all(target_os = "linux", not(test)))]
+    let (base, mounts_raw, enforce) = (
+        crate::platform::resolve_ram_tmpfs_dir(),
+        std::fs::read_to_string("/proc/mounts").unwrap_or_default(),
+        true,
+    );
+    #[cfg(not(all(target_os = "linux", not(test))))]
+    let (base, mounts_raw, enforce) = (
+        std::env::temp_dir().join(format!("tachyon-rs-test-{}", std::process::id())),
+        String::new(),
+        false,
+    );
+    if let Ok(meta) = std::fs::symlink_metadata(&base)
+        && (meta.file_type().is_symlink() || !meta.is_dir())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "runtime base dir is a symlink or non-directory",
+        ));
+    }
+    std::fs::create_dir_all(&base)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700));
+    }
+    let sub = base.join("warp-auto");
+    if let Ok(meta) = std::fs::symlink_metadata(&sub)
+        && (meta.file_type().is_symlink() || !meta.is_dir())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "warp-auto runtime dir is a symlink or non-directory",
+        ));
+    }
+    std::fs::create_dir_all(&sub)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700));
+    }
+    verify_tmpfs_dir_with_mounts(&sub, &mounts_raw, enforce)
+}
+
+/// Create an isolated `0o700` temporary directory inside verified RAM tmpfs (fails on pre-existing/symlink).
 pub(super) fn create_private_temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
-    let base = std::env::temp_dir();
+    let base = warp_auto_runtime_tmpfs_dir()?;
     for _ in 0..16 {
         let p = base.join(format!(
             "{prefix}_{}_{}",
             std::process::id(),
             crate::crypto_gen::generate_hex(8)
         ));
-        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -668,6 +748,14 @@ pub fn load_state_file(path: &Path) -> Option<WarpAutoStateFile> {
 
 pub fn save_state_file(path: &Path, st: &WarpAutoStateFile) -> anyhow::Result<bool> {
     if let Some(parent) = path.parent() {
+        if let Ok(meta) = std::fs::symlink_metadata(parent)
+            && (meta.file_type().is_symlink() || !meta.is_dir())
+        {
+            anyhow::bail!(
+                "refusing to save WARP Auto state into symlinked dir: {}",
+                parent.display()
+            );
+        }
         std::fs::create_dir_all(parent)?;
         #[cfg(unix)]
         {
@@ -747,7 +835,15 @@ pub fn reconcile_pending_state_in_dir(data_dir: &Path, store: &RouterStoreData) 
             !pending_pairs.is_empty() && pending_pairs == store_pairs
         });
         if promote {
-            let _ = std::fs::rename(&pending_path, &final_path);
+            let final_is_sym =
+                std::fs::symlink_metadata(&final_path).is_ok_and(|m| m.file_type().is_symlink());
+            let pending_is_sym =
+                std::fs::symlink_metadata(&pending_path).is_ok_and(|m| m.file_type().is_symlink());
+            if !final_is_sym && !pending_is_sym {
+                let _ = std::fs::rename(&pending_path, &final_path);
+            } else {
+                let _ = std::fs::remove_file(&pending_path);
+            }
         } else {
             let _ = std::fs::remove_file(&pending_path);
         }

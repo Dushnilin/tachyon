@@ -17950,4 +17950,243 @@ config outbound_source 'warp_wizard'
         drop(d2);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn test_yaml_store_preserves_awg_and_warp_auto_across_full_light_full() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-yaml-awg-wa-roundtrip-{}-{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let yaml_path = dir.join("tachyon.yaml");
+
+        // 1. Seed a Full RouterStoreData with both AWG and WARP Auto + Full-only sections, save to tachyon.yaml.
+        let mut full_store = RouterStoreData::factory_defaults();
+        full_store.settings.preferred_edition = "full".to_string();
+        full_store.settings.preferred_core_edition = "full".to_string();
+        full_store.settings.tun_mtu = 1420;
+        full_store.outbound_sources = vec![
+            OutboundSource {
+                id: "awg_yaml".to_string(),
+                enabled: true,
+                name: "AWG YAML".to_string(),
+                source_type: "awg".to_string(),
+                server: "198.51.100.70".to_string(),
+                server_port: 51820,
+                wg_local_address: "10.200.0.2/32, fd00::2/128".to_string(),
+                wg_private_key: "PRIV_AWG".to_string(),
+                wg_peer_public_key: "PUB_AWG".to_string(),
+                wg_reserved: "12, 34, 56".to_string(),
+                wg_mtu: 1380,
+                awg_jc: 4,
+                awg_jmin: 40,
+                awg_jmax: 70,
+                awg_s1: 15,
+                awg_s2: 25,
+                awg_h1: "100-200".to_string(),
+                awg_i1: "<b 0xc700000001>".to_string(),
+                ..Default::default()
+            },
+            OutboundSource {
+                id: "wa_yaml".to_string(),
+                enabled: true,
+                name: "WARP Auto YAML".to_string(),
+                source_type: "warp_auto".to_string(),
+                warp_auto_protocol: "masque".to_string(),
+                warp_auto_count: 4,
+                warp_auto_interval_mins: Some(180),
+                warp_auto_replace_degraded: true,
+                warp_auto_scanner: "builtin".to_string(),
+                warp_auto_sni: "consumer-masque.cloudflareclient.com".to_string(),
+                warp_auto_awg_i1: "<b 0x112233>".to_string(),
+                warp_auto_custom_targets: vec!["https://example.com/probe".to_string()],
+                warp_auto_conservative: Some(false),
+                warp_auto_pinned_slots: vec![1, 3],
+                warp_auto_include_colos: vec!["FRA".to_string(), "AMS".to_string()],
+                warp_auto_exclude_colos: vec!["DME".to_string()],
+                warp_auto_include_colo_countries: vec!["DE".to_string()],
+                warp_auto_exclude_colo_countries: vec!["RU".to_string()],
+                warp_auto_include_exit_countries: vec!["NL".to_string()],
+                warp_auto_exclude_exit_countries: vec!["US".to_string()],
+                warp_auto_min_data_kb: 2048,
+                warp_auto_check_youtube: true,
+                warp_auto_check_discord: true,
+                warp_auto_check_telegram: false,
+                warp_auto_check_custom_url: "https://example.org/app".to_string(),
+                warp_auto_services: vec!["telegram".to_string(), "youtube".to_string()],
+                warp_auto_match_mode: "and".to_string(),
+                warp_auto_resource_tier: "low".to_string(),
+                cached_nodes: vec![ParsedProxyNode {
+                    tag: "warp-auto-wa_yaml-1".to_string(),
+                    protocol: "masque".to_string(),
+                    server: "162.159.198.1".to_string(),
+                    server_port: 8095,
+                    outbound_json: serde_json::json!({
+                        "type": "masque",
+                        "tag": "warp-auto-wa_yaml-1",
+                        "server": "162.159.198.1",
+                        "server_port": 8095
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ];
+
+        // Also seed a Full-only section in legacy tachyon.json, then migrate to unified tachyon.yaml
+        // and inject user YAML comments + Data Plane keys before Light transition.
+        let mut seeded_val = serde_json::to_value(&full_store).unwrap();
+        seeded_val["servers"] = serde_json::json!([{
+            "id": "srv_yaml_keep",
+            "enabled": true,
+            "label": "YAML Full Server",
+            "protocol": "vless",
+            "listen_port": 8443
+        }]);
+        let seeded_store: RouterStoreData = serde_json::from_value(seeded_val).unwrap();
+        std::fs::write(
+            dir.join("tachyon.json"),
+            serde_json::to_vec_pretty(&seeded_store).unwrap(),
+        )
+        .unwrap();
+        let initial_yaml_state =
+            AppState::load_or_create(&yaml_path).expect("migrate seeded store to tachyon.yaml");
+        let dp_cfg = serde_json::json!({
+            "log": { "level": "warn" },
+            "outbounds": [{ "type": "direct", "tag": "direct" }],
+            "route": { "final": "direct" }
+        });
+        assert!(
+            crate::core_mgr::CoreManager::write_core_runtime_config_if_changed(&yaml_path, &dp_cfg)
+                .unwrap()
+        );
+        let with_comment = format!(
+            "# Full->Light->Full YAML preserve\n{}",
+            std::fs::read_to_string(&yaml_path).unwrap()
+        );
+        std::fs::write(&yaml_path, with_comment).unwrap();
+        drop(initial_yaml_state);
+
+        // 2. Load into Light-mode edition settings, perform a config edit & save to tachyon.yaml.
+        let light_state = AppState::load_or_create(&yaml_path).unwrap();
+        {
+            let mut d = light_state.data.write().await;
+            d.settings.preferred_edition = "light".to_string();
+            d.settings.preferred_core_edition = "light".to_string();
+            d.settings.tun_mtu = 1408;
+        }
+        assert!(light_state.save().await.unwrap());
+
+        // 3. Reload from tachyon.yaml back to Full, verifying every AWG/WARP Auto/cached_node/server survives.
+        let restored_state = AppState::load_or_create(&yaml_path).unwrap();
+        {
+            let mut d = restored_state.data.write().await;
+            d.settings.preferred_edition = "full".to_string();
+            d.settings.preferred_core_edition = "full".to_string();
+        }
+        assert!(restored_state.save().await.unwrap());
+
+        let d = restored_state.data.read().await;
+        assert_eq!(d.settings.tun_mtu, 1408);
+        assert_eq!(d.preserved_servers_counts(), (1, 1));
+        assert_eq!(
+            d.outbound_sources
+                .iter()
+                .filter(|s| s.source_type == "warp_auto" && s.enabled)
+                .count(),
+            1
+        );
+        let awg = d
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_yaml")
+            .expect("awg_yaml preserved");
+        assert_eq!(awg.awg_i1, "<b 0xc700000001>");
+        assert_eq!(awg.wg_reserved, "12, 34, 56");
+        assert_eq!(awg.wg_local_address, "10.200.0.2/32, fd00::2/128");
+        assert_eq!(awg.wg_mtu, 1380);
+
+        let wa = d
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "wa_yaml")
+            .expect("wa_yaml preserved");
+        assert_eq!(wa.warp_auto_protocol, "masque");
+        assert_eq!(wa.warp_auto_count, 4);
+        assert_eq!(wa.warp_auto_interval_mins, Some(180));
+        assert!(wa.warp_auto_replace_degraded);
+        assert_eq!(wa.warp_auto_scanner, "builtin");
+        assert_eq!(wa.warp_auto_sni, "consumer-masque.cloudflareclient.com");
+        assert_eq!(wa.warp_auto_awg_i1, "<b 0x112233>");
+        assert_eq!(
+            wa.warp_auto_custom_targets,
+            vec!["https://example.com/probe".to_string()]
+        );
+        assert_eq!(wa.warp_auto_conservative, Some(false));
+        assert_eq!(wa.warp_auto_pinned_slots, vec![1, 3]);
+        assert_eq!(wa.warp_auto_include_colos, vec!["FRA", "AMS"]);
+        assert_eq!(wa.warp_auto_exclude_colos, vec!["DME"]);
+        assert_eq!(wa.warp_auto_min_data_kb, 2048);
+        assert!(wa.warp_auto_check_youtube && wa.warp_auto_check_discord);
+        assert!(!wa.warp_auto_check_telegram);
+        assert_eq!(wa.warp_auto_check_custom_url, "https://example.org/app");
+        assert_eq!(
+            wa.warp_auto_services,
+            vec!["telegram".to_string(), "youtube".to_string()]
+        );
+        assert_eq!(wa.warp_auto_match_mode, "and");
+        assert_eq!(wa.warp_auto_resource_tier, "low");
+        assert_eq!(wa.cached_nodes.len(), 1);
+        assert_eq!(wa.cached_nodes[0].tag, "warp-auto-wa_yaml-1");
+
+        // 4. Verify sync_store_to_json_sections <-> import_from_blocks_impl roundtrip for both awg_* and warp_auto_*.
+        let exported = sync_store_to_json_sections(&d, None);
+        assert_eq!(exported["wa_yaml"]["warp_auto_protocol"], "masque");
+        assert_eq!(exported["wa_yaml"]["warp_auto_count"], "4");
+        assert_eq!(
+            exported["wa_yaml"]["warp_auto_pinned_slots"],
+            serde_json::json!(["1", "3"])
+        );
+        assert_eq!(
+            exported["wa_yaml"]["warp_auto_include_colos"],
+            serde_json::json!(["FRA", "AMS"])
+        );
+        assert_eq!(
+            exported["wa_yaml"]["warp_auto_services"],
+            serde_json::json!(["telegram", "youtube"])
+        );
+        assert_eq!(exported["wa_yaml"]["warp_auto_match_mode"], "and");
+        assert_eq!(exported["wa_yaml"]["warp_auto_resource_tier"], "low");
+        assert_eq!(exported["wa_yaml"]["warp_auto_scanner"], "builtin");
+        assert_eq!(exported["awg_yaml"]["awg_i1"], "<b 0xc700000001>");
+
+        let mut via_sections = RouterStoreData::default();
+        via_sections.import_from_json_sections(exported.as_object().unwrap());
+        let wa_sec = via_sections
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "wa_yaml")
+            .unwrap();
+        assert_eq!(wa_sec.warp_auto_pinned_slots, vec![1, 3]);
+        assert_eq!(wa_sec.warp_auto_conservative, Some(false));
+        assert_eq!(wa_sec.warp_auto_interval_mins, Some(180));
+        assert_eq!(wa_sec.warp_auto_min_data_kb, 2048);
+        assert_eq!(
+            wa_sec.warp_auto_services,
+            vec!["telegram".to_string(), "youtube".to_string()]
+        );
+        assert_eq!(wa_sec.warp_auto_match_mode, "and");
+        assert_eq!(wa_sec.warp_auto_resource_tier, "low");
+        assert_eq!(wa_sec.warp_auto_scanner, "builtin");
+
+        drop(d);
+        let raw_yaml = std::fs::read_to_string(&yaml_path).unwrap();
+        assert!(raw_yaml.contains("# Full->Light->Full YAML preserve"));
+        assert!(raw_yaml.contains("srv_yaml_keep"));
+        assert!(raw_yaml.contains("warp-auto-wa_yaml-1"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -237,15 +237,21 @@ pub(super) async fn run_cancellable_cmd(
     let read_out = async move {
         const MAX_CMD_STDOUT: u64 = 4 * 1024 * 1024;
         const MAX_CMD_STDERR: u64 = 64 * 1024;
-        let mut out_buf = Vec::new();
-        let mut err_buf = Vec::new();
-        if let Some(s) = stdout {
-            let _ = s.take(MAX_CMD_STDOUT).read_to_end(&mut out_buf).await;
-        }
-        if let Some(s) = stderr {
-            let _ = s.take(MAX_CMD_STDERR).read_to_end(&mut err_buf).await;
-        }
-        (out_buf, err_buf)
+        let out_fut = async {
+            let mut out_buf = Vec::new();
+            if let Some(s) = stdout {
+                let _ = s.take(MAX_CMD_STDOUT).read_to_end(&mut out_buf).await;
+            }
+            out_buf
+        };
+        let err_fut = async {
+            let mut err_buf = Vec::new();
+            if let Some(s) = stderr {
+                let _ = s.take(MAX_CMD_STDERR).read_to_end(&mut err_buf).await;
+            }
+            err_buf
+        };
+        tokio::join!(out_fut, err_fut)
     };
     let rem = deadline.saturating_duration_since(Instant::now());
     let wait_budget = timeout.min(rem.max(Duration::from_millis(50)));
@@ -829,6 +835,7 @@ pub(super) struct BatchProbeParams<'a> {
     pub(super) core_version: &'a str,
     pub(super) net_ctx: &'a super::service_discovery::ScanNetworkContext,
     pub(super) scan_budget: &'a super::service_discovery::ScanBudgetTracker,
+    pub(super) matrix: &'a Arc<std::sync::Mutex<super::service_discovery::CompatibilityMatrix>>,
 }
 
 pub(super) async fn verify_candidates_batch_isolated(
@@ -849,6 +856,7 @@ pub(super) async fn verify_candidates_batch_isolated(
         core_version,
         net_ctx,
         scan_budget,
+        matrix,
     } = params;
     let mut stats = BatchProbeStats {
         verified: Vec::new(),
@@ -1141,6 +1149,7 @@ pub(super) async fn verify_candidates_batch_isolated(
                 net_ctx,
                 data_dir,
                 scan_budget,
+                matrix,
                 ctrl,
                 deadline,
             )

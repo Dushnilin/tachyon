@@ -836,7 +836,10 @@ pub async fn resolve_service_profile_with_context(
         candidate_dirs.push(rdir.to_path_buf());
     }
     candidate_dirs.push(data_dir.join("rulesets"));
-    candidate_dirs.push(wa_dir.join("trs_json"));
+    let tmpfs_trs_dir = super::runtime_trs_json_dir();
+    if let Some(ref cache_dir) = tmpfs_trs_dir {
+        candidate_dirs.push(cache_dir.clone());
+    }
 
     let mut local_fallback: Option<ServiceProfileDef> = None;
     for dir in candidate_dirs {
@@ -856,13 +859,20 @@ pub async fn resolve_service_profile_with_context(
     if let Some(raw) = direct_curl_fetch_bounded(&url, MAX_JSON_RULESET_BYTES, 6).await
         && let Some(p) = extract_bounded_trs_profile(&clean, &raw)
     {
-        let cache_dir = wa_dir.join("trs_json");
-        let _ = std::fs::create_dir_all(&cache_dir);
-        let _ = write_bytes_with_mode_if_changed(
-            cache_dir.join(format!("{safe_id}.json")),
-            raw.as_bytes(),
-            0o600,
-        );
+        if let Some(ref cache_dir) = tmpfs_trs_dir {
+            let _ = std::fs::create_dir_all(cache_dir);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(cache_dir, std::fs::Permissions::from_mode(0o700));
+            }
+            let target = cache_dir.join(format!("{safe_id}.json"));
+            let is_sym =
+                std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
+            if !is_sym {
+                let _ = write_bytes_with_mode_if_changed(&target, raw.as_bytes(), 0o600);
+            }
+        }
         return Some(p);
     }
     None

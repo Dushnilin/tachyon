@@ -569,6 +569,11 @@ pub fn write_bytes_with_mode_if_changed(
     mode: u32,
 ) -> anyhow::Result<bool> {
     let path = path.as_ref();
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        anyhow::bail!("refusing to write through symlink: {}", path.display());
+    }
     if content_unchanged(path, new_bytes) {
         #[cfg(unix)]
         {
@@ -1614,6 +1619,27 @@ mod tests {
                 "openssl derived SPKI must match p256 SPKI"
             );
         }
+    }
+
+    #[test]
+    fn write_bytes_with_mode_if_changed_rejects_symlink() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "tachyon_crypto_sym_{}",
+            crate::crypto_gen::generate_hex(6)
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let target = tmp_dir.join("real_secret.txt");
+        let link = tmp_dir.join("link_secret.txt");
+        std::fs::write(&target, b"original").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(unix)]
+        {
+            let res = write_bytes_with_mode_if_changed(&link, b"overwritten", 0o600);
+            assert!(res.is_err(), "writing through symlink must fail closed");
+            assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     fn hex_literal_32(hex: &str) -> [u8; 32] {

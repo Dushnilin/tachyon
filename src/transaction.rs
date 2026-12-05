@@ -795,6 +795,146 @@ pub fn load_known_good(lkg_path: &Path) -> anyhow::Result<RouterStoreData> {
     Ok(*load_known_good_boxed(lkg_path)?)
 }
 
+async fn prepare_transaction_candidate(
+    candidate: Box<RouterStoreData>,
+) -> anyhow::Result<(Box<RouterStoreData>, ConfigPlanReport, Value)> {
+    tokio::task::spawn_blocking(move || {
+        let mut candidate = candidate;
+        candidate.deduplicate_cloned_conditions();
+        enforce_section_server_cascade(&mut candidate);
+
+        let (plan, compiled_core) = analyze_config_plan_with_compiled(&candidate);
+        if !plan.valid {
+            anyhow::bail!("Transaction validation failed: {}", plan.errors.join("; "));
+        }
+        let core_cfg = match compiled_core {
+            Some(cfg) => cfg,
+            None => config_gen::compile_core_config(&candidate)?,
+        };
+        Ok::<_, anyhow::Error>((candidate, plan, core_cfg))
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("Transaction compile task failed: {e}"))?
+}
+
+fn write_fallback_core_cfg(
+    state: &Arc<AppState>,
+    core_cfg: &Value,
+    primary_err: impl std::fmt::Display,
+) -> anyhow::Result<()> {
+    // Preserve the existing development-host fallback.
+    if let Some(parent) = state.path.parent() {
+        let fallback_core = parent.join("tachyon-core-config.json");
+        crypto_gen::write_json_if_changed(&fallback_core, core_cfg)
+            .map(|_| ())
+            .map_err(|fe| anyhow::anyhow!("Failed writing core config ({primary_err} / {fe})"))
+    } else {
+        Err(anyhow::anyhow!("{primary_err}"))
+    }
+}
+
+fn commit_locked_swap_and_persist(
+    state: &Arc<AppState>,
+    committed: &mut RouterStoreData,
+    mut candidate: Box<RouterStoreData>,
+    core_cfg: &Value,
+    source: &str,
+    hist_dir: Option<&Path>,
+    use_effective_core_path: bool,
+) -> anyhow::Result<Option<String>> {
+    if !state.lkg_path.exists() {
+        let _ = promote_to_known_good(&state.lkg_path, committed);
+    }
+    // Reuse the heap candidate as the rollback snapshot.
+    std::mem::swap(committed, &mut *candidate);
+    let mut previous = candidate;
+
+    if let Err(e) = state.save_locked(committed) {
+        std::mem::swap(committed, &mut *previous);
+        state.bump_generation();
+        anyhow::bail!("Transaction commit failed, rolled back in-memory state: {e}");
+    }
+
+    let core_cfg_res = if use_effective_core_path {
+        let eff_path = crate::core_mgr::CoreManager::effective_core_config_path_for(
+            state,
+            &committed.settings,
+        );
+        crate::core_mgr::CoreManager::write_core_runtime_config_if_changed(&eff_path, core_cfg)
+            .map(|written| {
+                if written && eff_path == state.path {
+                    state.refresh_disk_fingerprint();
+                }
+            })
+            .or_else(|e| write_fallback_core_cfg(state, core_cfg, e))
+    } else {
+        let core_cfg_path = Path::new(&committed.settings.core_config_path);
+        crypto_gen::write_json_if_changed(core_cfg_path, core_cfg)
+            .map(|_| ())
+            .or_else(|e| write_fallback_core_cfg(state, core_cfg, e))
+    };
+    if let Err(e) = core_cfg_res {
+        std::mem::swap(committed, &mut *previous);
+        state.bump_generation();
+        if let Err(rollback) = state.save_locked(committed) {
+            anyhow::bail!(
+                "Transaction commit failed writing core config: {e}; store rollback failed: {rollback}"
+            );
+        }
+        anyhow::bail!("Transaction commit failed writing core config, rolled back state: {e}");
+    }
+
+    #[cfg(feature = "config-history")]
+    {
+        Ok(match hist_dir {
+            Some(dir) => {
+                crate::config_history::record_commit_revision_in(dir, &previous, committed, source)
+            }
+            None => crate::config_history::record_commit_revision(&previous, committed, source),
+        }
+        .map(|s| s.id))
+    }
+    #[cfg(not(feature = "config-history"))]
+    {
+        let _ = (&hist_dir, &previous, &source);
+        Ok(None)
+    }
+}
+
+async fn finalize_live_transaction_state(
+    state: &Arc<AppState>,
+    recorded_id: Option<String>,
+    source: &str,
+) {
+    let mut live = state.live.write().await;
+    if let Some(id) = recorded_id {
+        live.active_revision_id = id;
+    }
+    if source == "auto_rollback" || source == "subscription" {
+        live.lkg_observing = false;
+        live.lkg_remaining_secs = 0;
+        if source == "auto_rollback" {
+            live.push_event(
+                "warn",
+                "transaction",
+                &format!("Committed automatic rollback at {}", unix_now_secs()),
+            );
+        }
+    } else {
+        live.lkg_observing = true;
+        live.lkg_remaining_secs = LKG_OBSERVATION_WINDOW_SECS;
+        live.push_event(
+            "info",
+            "transaction",
+            &format!(
+                "Committed transaction at {} (LKG observation window: {}s)",
+                unix_now_secs(),
+                LKG_OBSERVATION_WINDOW_SECS
+            ),
+        );
+    }
+}
+
 /// Execute an 8-phase atomic configuration transaction with LIFO rollback on failure,
 /// recording a structural history entry with the supplied `source` tag into `hist_dir`.
 #[inline(never)]
@@ -811,119 +951,25 @@ pub fn commit_transaction_boxed_in_history_dir<'a>(
 
         // Phase 1: PLAN (deduplicate cloned conditions and enforce cascade invariants)
         // Phase 2: PREFLIGHT & Phase 5: VALIDATE (offloaded so single-thread Tokio runtime stays responsive)
-        let (mut candidate, plan, core_cfg) = tokio::task::spawn_blocking(move || {
-            let mut candidate = candidate;
-            candidate.deduplicate_cloned_conditions();
-            enforce_section_server_cascade(&mut candidate);
-
-            let (plan, compiled_core) = analyze_config_plan_with_compiled(&candidate);
-            if !plan.valid {
-                anyhow::bail!("Transaction validation failed: {}", plan.errors.join("; "));
-            }
-            let core_cfg = match compiled_core {
-                Some(cfg) => cfg,
-                None => config_gen::compile_core_config(&candidate)?,
-            };
-            Ok::<_, anyhow::Error>((candidate, plan, core_cfg))
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("Transaction compile task failed: {e}"))??;
+        let (candidate, plan, core_cfg) = prepare_transaction_candidate(candidate).await?;
 
         // Keep the data lock through persistence, rollback and history. No other
         // in-process writer may interleave with publication of these two files.
         let recorded_id = {
             let mut committed = state.data.write().await;
-            if !state.lkg_path.exists() {
-                let _ = promote_to_known_good(&state.lkg_path, &committed);
-            }
-            // Reuse the heap candidate as the rollback snapshot.
-            std::mem::swap(&mut *committed, &mut *candidate);
-            let mut previous = candidate;
-
-            if let Err(e) = state.save_locked(&committed) {
-                std::mem::swap(&mut *committed, &mut *previous);
-                state.bump_generation();
-                anyhow::bail!("Transaction commit failed, rolled back in-memory state: {e}");
-            }
-
-            let core_cfg_path = Path::new(&committed.settings.core_config_path);
-            let core_cfg_res = crypto_gen::write_json_if_changed(core_cfg_path, &core_cfg)
-                .map(|_| ())
-                .or_else(|e| {
-                    // Preserve the existing development-host fallback.
-                    if let Some(parent) = state.path.parent() {
-                        let fallback_core = parent.join("tachyon-core-config.json");
-                        crypto_gen::write_json_if_changed(&fallback_core, &core_cfg)
-                            .map(|_| ())
-                            .map_err(|fe| {
-                                anyhow::anyhow!("Failed writing core config ({e} / {fe})")
-                            })
-                    } else {
-                        Err(anyhow::anyhow!("{e}"))
-                    }
-                });
-            if let Err(e) = core_cfg_res {
-                std::mem::swap(&mut *committed, &mut *previous);
-                state.bump_generation();
-                if let Err(rollback) = state.save_locked(&committed) {
-                    anyhow::bail!(
-                        "Transaction commit failed writing core config: {e}; store rollback failed: {rollback}"
-                    );
-                }
-                anyhow::bail!(
-                    "Transaction commit failed writing core config, rolled back state: {e}"
-                );
-            }
-
-            #[cfg(feature = "config-history")]
-            {
-                match hist_dir.as_deref() {
-                    Some(dir) => crate::config_history::record_commit_revision_in(
-                        dir, &previous, &committed, source,
-                    ),
-                    None => {
-                        crate::config_history::record_commit_revision(&previous, &committed, source)
-                    }
-                }
-                .map(|s| s.id)
-            }
-            #[cfg(not(feature = "config-history"))]
-            {
-                let _ = (&hist_dir, &previous, &source);
-                None
-            }
+            commit_locked_swap_and_persist(
+                state,
+                &mut committed,
+                candidate,
+                &core_cfg,
+                source,
+                hist_dir.as_deref(),
+                false,
+            )?
         };
 
         // Phase 6-8: ACTIVATE & COMMIT (start LKG 180s observation window unless auto_rollback)
-        {
-            let mut live = state.live.write().await;
-            if let Some(id) = recorded_id {
-                live.active_revision_id = id;
-            }
-            if source == "auto_rollback" || source == "subscription" {
-                live.lkg_observing = false;
-                live.lkg_remaining_secs = 0;
-                if source == "auto_rollback" {
-                    live.push_event(
-                        "warn",
-                        "transaction",
-                        &format!("Committed automatic rollback at {}", unix_now_secs()),
-                    );
-                }
-            } else {
-                live.lkg_observing = true;
-                live.lkg_remaining_secs = LKG_OBSERVATION_WINDOW_SECS;
-                live.push_event(
-                    "info",
-                    "transaction",
-                    &format!(
-                        "Committed transaction at {} (LKG observation window: {}s)",
-                        unix_now_secs(),
-                        LKG_OBSERVATION_WINDOW_SECS
-                    ),
-                );
-            }
-        }
+        finalize_live_transaction_state(state, recorded_id, source).await;
 
         Ok(plan)
     })
@@ -959,6 +1005,117 @@ pub async fn commit_transaction(
     candidate: RouterStoreData,
 ) -> anyhow::Result<ConfigPlanReport> {
     commit_transaction_boxed(state, Box::new(candidate), "save").await
+}
+
+/// Bounded retry budget for generation-checked targeted store patches.
+pub(crate) const MAX_PATCH_GENERATION_RETRIES: usize = 4;
+
+/// Error returned when bounded generation retries exhaust due to concurrent store writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GenerationConflictError {
+    pub expected_generation: u64,
+    pub actual_generation: u64,
+}
+
+impl std::fmt::Display for GenerationConflictError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Store generation conflict after retries (expected generation {}, observed {})",
+            self.expected_generation, self.actual_generation
+        )
+    }
+}
+
+impl std::error::Error for GenerationConflictError {}
+
+/// Decision returned by a targeted patch callback after inspecting live store state.
+pub(crate) enum StorePatchOutcome<T> {
+    Commit(T),
+    Abort(T),
+}
+
+/// Apply a targeted mutation over the latest live store state with generation verification and retry.
+pub(crate) async fn commit_patched_transaction_boxed<T, F>(
+    state: &Arc<AppState>,
+    source: &str,
+    patch: F,
+) -> anyhow::Result<StorePatchOutcome<T>>
+where
+    T: Send + 'static,
+    F: FnMut(&mut RouterStoreData) -> StorePatchOutcome<T> + Send,
+{
+    Box::pin(commit_patched_transaction_boxed_core(
+        state,
+        source,
+        MAX_PATCH_GENERATION_RETRIES,
+        |_, _| std::future::ready(()),
+        patch,
+    ))
+    .await
+}
+
+/// Apply a targeted store patch with an async pre-commit hook invoked before write-lock acquisition.
+#[inline(never)]
+pub(crate) async fn commit_patched_transaction_boxed_core<T, F, H, HFut>(
+    state: &Arc<AppState>,
+    source: &str,
+    max_retries: usize,
+    mut before_write_hook: H,
+    mut patch: F,
+) -> anyhow::Result<StorePatchOutcome<T>>
+where
+    T: Send + 'static,
+    F: FnMut(&mut RouterStoreData) -> StorePatchOutcome<T> + Send,
+    H: FnMut(usize, u64) -> HFut + Send,
+    HFut: std::future::Future<Output = ()> + Send,
+{
+    for attempt in 0..=max_retries {
+        let (observed_gen, mut candidate) = {
+            let guard = state.data.read().await;
+            (state.store_generation(), Box::new(guard.clone()))
+        };
+        let value = match patch(&mut candidate) {
+            StorePatchOutcome::Commit(val) => val,
+            StorePatchOutcome::Abort(val) => return Ok(StorePatchOutcome::Abort(val)),
+        };
+
+        let (candidate, _plan, core_cfg) = prepare_transaction_candidate(candidate).await?;
+
+        // Invoked unlocked so concurrent writers/tests can race before lock acquisition.
+        before_write_hook(attempt, observed_gen).await;
+
+        let _commit_guard = commit_lock().lock().await;
+        let recorded_id = {
+            let mut committed = state.data.write().await;
+            let actual_gen = state.store_generation();
+            if actual_gen != observed_gen {
+                drop(committed);
+                drop(_commit_guard);
+                if attempt < max_retries {
+                    continue;
+                }
+                return Err(anyhow::Error::new(GenerationConflictError {
+                    expected_generation: observed_gen,
+                    actual_generation: actual_gen,
+                }));
+            }
+            commit_locked_swap_and_persist(
+                state,
+                &mut committed,
+                candidate,
+                &core_cfg,
+                source,
+                None,
+                true,
+            )?
+        };
+        drop(_commit_guard);
+
+        finalize_live_transaction_state(state, recorded_id, source).await;
+        return Ok(StorePatchOutcome::Commit(value));
+    }
+    unreachable!("loop always returns on max_retries")
 }
 
 #[cfg(test)]

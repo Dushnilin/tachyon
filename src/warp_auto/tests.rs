@@ -1892,3 +1892,705 @@ fn warpscout_account_json_and_args_align_with_schema() {
         )));
     }
 }
+
+#[test]
+fn runtime_dial_counter_ticks_avoid_nand_writes_on_steady_state() {
+    let s1 = make_slot(
+        1,
+        "wa_nand_ss",
+        "188.114.96.1:2408",
+        "K1=",
+        SlotHealthState::Healthy,
+    );
+    let mut st = WarpAutoStateFile {
+        source_id: "wa_nand_ss".to_string(),
+        slots: vec![s1],
+        ..Default::default()
+    };
+    let mut counters = HashMap::new();
+    let mut hm = HashMap::new();
+
+    // Baseline establishment in RAM: must not mutate persistent state.
+    hm.insert(
+        "warp-auto-wa_nand_ss-1".to_string(),
+        json!({ "dial_ok": 100, "dial_fail": 2 }),
+    );
+    assert_eq!(
+        tick_slot_metrics_in_memory(&mut counters, &mut st, &hm, 100),
+        (false, false)
+    );
+
+    // Steady-state healthy dial counter progression: must update RAM only (0 NAND writes).
+    for ok in [150u64, 300, 900] {
+        hm.insert(
+            "warp-auto-wa_nand_ss-1".to_string(),
+            json!({ "dial_ok": ok, "dial_fail": 2 }),
+        );
+        assert_eq!(
+            tick_slot_metrics_in_memory(&mut counters, &mut st, &hm, 100),
+            (false, false)
+        );
+    }
+
+    // Core restart resets RAM baseline cleanly without writing flash.
+    hm.insert(
+        "warp-auto-wa_nand_ss-1".to_string(),
+        json!({ "dial_ok": 5, "dial_fail": 1 }),
+    );
+    assert_eq!(
+        tick_slot_metrics_in_memory(&mut counters, &mut st, &hm, 200),
+        (false, false)
+    );
+
+    // Health transition sets persist_mutated = true; recovery resets it back cleanly.
+    hm.insert(
+        "warp-auto-wa_nand_ss-1".to_string(),
+        json!({ "dial_ok": 5, "dial_fail": 4 }),
+    );
+    assert_eq!(
+        tick_slot_metrics_in_memory(&mut counters, &mut st, &hm, 200),
+        (true, false)
+    );
+    assert_eq!(st.slots[0].health, SlotHealthState::Suspect);
+
+    hm.insert(
+        "warp-auto-wa_nand_ss-1".to_string(),
+        json!({ "dial_ok": 8, "dial_fail": 4 }),
+    );
+    assert_eq!(
+        tick_slot_metrics_in_memory(&mut counters, &mut st, &hm, 200),
+        (true, false)
+    );
+    assert_eq!(st.slots[0].health, SlotHealthState::Healthy);
+}
+
+#[test]
+fn verify_tmpfs_dir_with_mounts_rejects_nand_overlay_and_accepts_tmpfs() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_wa_tmpfs_chk_{}_{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let canonical = std::fs::canonicalize(&dir).unwrap();
+
+    let nand_mounts = format!(
+        "/dev/root /rom squashfs ro 0 0\noverlayfs:/overlay {} overlay rw 0 0\n",
+        canonical.display()
+    );
+    let denied = super::types::verify_tmpfs_dir_with_mounts(&dir, &nand_mounts, true)
+        .expect_err("overlay/NAND mount must be refused when enforcing tmpfs");
+    assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
+
+    let tmpfs_mounts = format!(
+        "overlayfs:/overlay / overlay rw 0 0\ntmpfs {} tmpfs rw,nosuid,nodev 0 0\n",
+        canonical.display()
+    );
+    let accepted = super::types::verify_tmpfs_dir_with_mounts(&dir, &tmpfs_mounts, true)
+        .expect("tmpfs mount must be accepted");
+    assert_eq!(accepted, canonical);
+
+    #[cfg(unix)]
+    {
+        let link = dir.with_file_name(format!(
+            "tachyon_wa_tmpfs_link_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let sym_err = super::types::verify_tmpfs_dir_with_mounts(&link, &tmpfs_mounts, true)
+            .expect_err("symlink directory must be refused");
+        assert_eq!(sym_err.kind(), std::io::ErrorKind::InvalidInput);
+        let _ = std::fs::remove_file(&link);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn w03_r01_concurrent_subscription_update_preserved_during_warp_apply() {
+    let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_w03_r01_sub_apply_{}_{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let yaml_path = dir.join("tachyon.yaml");
+    let state = AppState::load_or_create(&yaml_path).unwrap();
+
+    let mut wa_src = sample_src("wa_tx");
+    let old_slot = make_slot(
+        1,
+        "wa_tx",
+        "188.114.96.1:2408",
+        "OLDK=",
+        SlotHealthState::Healthy,
+    );
+    let new_slot = make_slot(
+        1,
+        "wa_tx",
+        "162.159.198.1:8095",
+        "NEWK=",
+        SlotHealthState::Healthy,
+    );
+    wa_src.cached_nodes = materialize_cached_nodes(std::slice::from_ref(&old_slot));
+    let scan_hash = source_config_hash(&wa_src);
+
+    let sub_src = OutboundSource {
+        id: "sub_1".to_string(),
+        enabled: true,
+        name: "Primary Subscription".to_string(),
+        source_type: "subscription".to_string(),
+        subscription_urls: vec!["https://example.com/sub".to_string()],
+        last_updated_unix: 1000,
+        cached_nodes: vec![crate::store::ParsedProxyNode {
+            tag: "sub-old-node".to_string(),
+            protocol: "vless".to_string(),
+            server: "198.51.100.10".to_string(),
+            server_port: 443,
+            outbound_json: serde_json::json!({
+                "type": "vless",
+                "tag": "sub-old-node",
+                "server": "198.51.100.10",
+                "server_port": 443,
+                "uuid": "11111111-1111-1111-1111-111111111111"
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    {
+        let mut d = state.data.write().await;
+        d.sections.clear();
+        d.outbound_groups.clear();
+        d.balancers.clear();
+        d.outbound_sources = vec![sub_src, wa_src];
+    }
+    state.save().await.unwrap();
+
+    let data_dir = data_dir_for_state(&state);
+    let st_path = state_file_path(&data_dir, "wa_tx");
+    let prev_st = WarpAutoStateFile {
+        source_id: "wa_tx".to_string(),
+        slots: vec![old_slot],
+        ..Default::default()
+    };
+    save_state_file(&st_path, &prev_st).unwrap();
+    let mut next_st = prev_st.clone();
+    next_st.slots = vec![new_slot];
+
+    let injected = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let res = apply_reconciled_pool_with_test_hooks(
+        ApplyPoolParams {
+            state: &state,
+            source_id: "wa_tx",
+            scan_hash: &scan_hash,
+            st_path: &st_path,
+            prev_st: &prev_st,
+            next_st: &next_st,
+            validate_core_bin: None,
+        },
+        |_attempt, _gen| {
+            let state = Arc::clone(&state);
+            let injected = Arc::clone(&injected);
+            async move {
+                if !injected.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let mut c = state.data.read().await.clone();
+                    let sub = c
+                        .outbound_sources
+                        .iter_mut()
+                        .find(|s| s.id == "sub_1")
+                        .unwrap();
+                    sub.last_updated_unix = 5000;
+                    sub.cached_nodes = vec![crate::store::ParsedProxyNode {
+                        tag: "sub-fresh-node".to_string(),
+                        protocol: "vless".to_string(),
+                        server: "198.51.100.20".to_string(),
+                        server_port: 443,
+                        outbound_json: serde_json::json!({
+                            "type": "vless",
+                            "tag": "sub-fresh-node",
+                            "server": "198.51.100.20",
+                            "server_port": 443,
+                            "uuid": "22222222-2222-2222-2222-222222222222"
+                        }),
+                        ..Default::default()
+                    }];
+                    transaction::commit_transaction_with_source(&state, c, "subscription")
+                        .await
+                        .unwrap();
+                }
+            }
+        },
+        |_| async { ApplyHookOutcome::Ok },
+    )
+    .await
+    .unwrap();
+    assert_eq!(res, TwoPhaseCommitResult::Applied);
+
+    let reloaded = AppState::load_or_create(&yaml_path).unwrap();
+    let d = reloaded.data.read().await;
+    let sub_after = d.outbound_sources.iter().find(|s| s.id == "sub_1").unwrap();
+    let wa_after = d.outbound_sources.iter().find(|s| s.id == "wa_tx").unwrap();
+    assert_eq!(sub_after.last_updated_unix, 5000);
+    assert_eq!(sub_after.cached_nodes[0].tag, "sub-fresh-node");
+    assert_eq!(wa_after.cached_nodes[0].server, "162.159.198.1");
+    drop(d);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn w03_r01_concurrent_subscription_update_preserved_during_warp_rollback() {
+    let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_w03_r01_sub_rb_{}_{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let yaml_path = dir.join("tachyon.yaml");
+    let state = AppState::load_or_create(&yaml_path).unwrap();
+
+    let mut wa_src = sample_src("wa_tx");
+    let old_slot = make_slot(
+        1,
+        "wa_tx",
+        "188.114.96.1:2408",
+        "OLDK=",
+        SlotHealthState::Healthy,
+    );
+    let new_slot = make_slot(
+        1,
+        "wa_tx",
+        "162.159.198.1:8095",
+        "NEWK=",
+        SlotHealthState::Healthy,
+    );
+    wa_src.cached_nodes = materialize_cached_nodes(std::slice::from_ref(&old_slot));
+    let scan_hash = source_config_hash(&wa_src);
+
+    let sub_src = OutboundSource {
+        id: "sub_1".to_string(),
+        enabled: true,
+        name: "Primary Subscription".to_string(),
+        source_type: "subscription".to_string(),
+        subscription_urls: vec!["https://example.com/sub".to_string()],
+        last_updated_unix: 1000,
+        cached_nodes: vec![crate::store::ParsedProxyNode {
+            tag: "sub-before-window".to_string(),
+            protocol: "vless".to_string(),
+            server: "198.51.100.30".to_string(),
+            server_port: 443,
+            outbound_json: serde_json::json!({
+                "type": "vless",
+                "tag": "sub-before-window",
+                "server": "198.51.100.30",
+                "server_port": 443,
+                "uuid": "33333333-3333-3333-3333-333333333333"
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    {
+        let mut d = state.data.write().await;
+        d.sections.clear();
+        d.outbound_groups.clear();
+        d.balancers.clear();
+        d.outbound_sources = vec![sub_src, wa_src];
+    }
+    state.save().await.unwrap();
+
+    let data_dir = data_dir_for_state(&state);
+    let st_path = state_file_path(&data_dir, "wa_tx");
+    let prev_st = WarpAutoStateFile {
+        source_id: "wa_tx".to_string(),
+        slots: vec![old_slot],
+        ..Default::default()
+    };
+    save_state_file(&st_path, &prev_st).unwrap();
+    let mut next_st = prev_st.clone();
+    next_st.slots = vec![new_slot];
+
+    let state_for_hook = Arc::clone(&state);
+    let err = apply_reconciled_pool_with_hooks(
+        ApplyPoolParams {
+            state: &state,
+            source_id: "wa_tx",
+            scan_hash: &scan_hash,
+            st_path: &st_path,
+            prev_st: &prev_st,
+            next_st: &next_st,
+            validate_core_bin: None,
+        },
+        move |_| async move {
+            // Concurrent subscription refresh lands during post-apply async wait window before rollback.
+            let mut c = state_for_hook.data.read().await.clone();
+            let sub = c
+                .outbound_sources
+                .iter_mut()
+                .find(|s| s.id == "sub_1")
+                .unwrap();
+            sub.last_updated_unix = 7777;
+            sub.cached_nodes = vec![crate::store::ParsedProxyNode {
+                tag: "sub-fresh-during-window".to_string(),
+                protocol: "vless".to_string(),
+                server: "198.51.100.40".to_string(),
+                server_port: 443,
+                outbound_json: serde_json::json!({
+                    "type": "vless",
+                    "tag": "sub-fresh-during-window",
+                    "server": "198.51.100.40",
+                    "server_port": 443,
+                    "uuid": "44444444-4444-4444-4444-444444444444"
+                }),
+                ..Default::default()
+            }];
+            transaction::commit_transaction_with_source(&state_for_hook, c, "subscription")
+                .await
+                .unwrap();
+            ApplyHookOutcome::PostApplySlotFailed(1, "warp-auto-wa_tx-1".to_string())
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("Post-apply verification failed"));
+
+    let reloaded = AppState::load_or_create(&yaml_path).unwrap();
+    let d = reloaded.data.read().await;
+    let sub_after = d.outbound_sources.iter().find(|s| s.id == "sub_1").unwrap();
+    let wa_after = d.outbound_sources.iter().find(|s| s.id == "wa_tx").unwrap();
+    assert_eq!(wa_after.cached_nodes[0].server, "188.114.96.1");
+    assert_eq!(sub_after.last_updated_unix, 7777);
+    assert_eq!(sub_after.cached_nodes[0].tag, "sub-fresh-during-window");
+    drop(d);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn w03_r01_concurrent_user_settings_edit_preserved_during_warp_apply_and_rollback() {
+    let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_w03_r01_settings_{}_{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let yaml_path = dir.join("tachyon.yaml");
+    let state = AppState::load_or_create(&yaml_path).unwrap();
+
+    let mut wa_src = sample_src("wa_tx");
+    let slot_a = make_slot(
+        1,
+        "wa_tx",
+        "188.114.96.1:2408",
+        "K1=",
+        SlotHealthState::Healthy,
+    );
+    let slot_b = make_slot(
+        1,
+        "wa_tx",
+        "162.159.198.1:8095",
+        "K2=",
+        SlotHealthState::Healthy,
+    );
+    let slot_c = make_slot(
+        1,
+        "wa_tx",
+        "162.159.199.9:8095",
+        "K3=",
+        SlotHealthState::Healthy,
+    );
+    wa_src.cached_nodes = materialize_cached_nodes(std::slice::from_ref(&slot_a));
+    let scan_hash = source_config_hash(&wa_src);
+
+    {
+        let mut d = state.data.write().await;
+        d.sections.clear();
+        d.outbound_groups.clear();
+        d.balancers.clear();
+        d.outbound_sources = vec![wa_src];
+        d.settings.tun_mtu = 1400;
+        d.settings.fakeip_enabled = false;
+    }
+    state.save().await.unwrap();
+
+    let data_dir = data_dir_for_state(&state);
+    let st_path = state_file_path(&data_dir, "wa_tx");
+    let st_a = WarpAutoStateFile {
+        source_id: "wa_tx".to_string(),
+        slots: vec![slot_a],
+        ..Default::default()
+    };
+    let mut st_b = st_a.clone();
+    st_b.slots = vec![slot_b];
+    let mut st_c = st_a.clone();
+    st_c.slots = vec![slot_c];
+    save_state_file(&st_path, &st_a).unwrap();
+
+    // Part A: concurrent settings save during WARP apply must survive.
+    let edited_in_apply = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let res_a = apply_reconciled_pool_with_test_hooks(
+        ApplyPoolParams {
+            state: &state,
+            source_id: "wa_tx",
+            scan_hash: &scan_hash,
+            st_path: &st_path,
+            prev_st: &st_a,
+            next_st: &st_b,
+            validate_core_bin: None,
+        },
+        |_attempt, _gen| {
+            let state = Arc::clone(&state);
+            let edited_in_apply = Arc::clone(&edited_in_apply);
+            async move {
+                if !edited_in_apply.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let mut c = state.data.read().await.clone();
+                    c.settings.tun_mtu = 1440;
+                    c.settings.fakeip_enabled = true;
+                    transaction::commit_transaction(&state, c).await.unwrap();
+                }
+            }
+        },
+        |_| async { ApplyHookOutcome::Ok },
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_a, TwoPhaseCommitResult::Applied);
+    {
+        let d = state.data.read().await;
+        assert_eq!(d.settings.tun_mtu, 1440);
+        assert!(d.settings.fakeip_enabled);
+        assert_eq!(
+            d.outbound_sources[0].cached_nodes[0].server,
+            "162.159.198.1"
+        );
+    }
+
+    // Part B: concurrent settings save during WARP rollback must ALSO survive.
+    let state_for_rb = Arc::clone(&state);
+    let res_b = apply_reconciled_pool_with_hooks(
+        ApplyPoolParams {
+            state: &state,
+            source_id: "wa_tx",
+            scan_hash: &scan_hash,
+            st_path: &st_path,
+            prev_st: &st_b,
+            next_st: &st_c,
+            validate_core_bin: None,
+        },
+        move |_| async move {
+            let mut c = state_for_rb.data.read().await.clone();
+            c.settings.tun_mtu = 1468;
+            transaction::commit_transaction(&state_for_rb, c)
+                .await
+                .unwrap();
+            ApplyHookOutcome::CoreRejected("simulated reject".to_string())
+        },
+    )
+    .await;
+    assert!(res_b.is_err());
+
+    let reloaded = AppState::load_or_create(&yaml_path).unwrap();
+    let d = reloaded.data.read().await;
+    assert_eq!(d.settings.tun_mtu, 1468);
+    assert!(d.settings.fakeip_enabled);
+    assert_eq!(
+        d.outbound_sources[0].cached_nodes[0].server,
+        "162.159.198.1"
+    );
+    drop(d);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn w03_r01_state_generation_conflict_error_after_exhausted_retries() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_w03_r01_gen_err_{}_{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let yaml_path = dir.join("tachyon.yaml");
+    let state = AppState::load_or_create(&yaml_path).unwrap();
+
+    let mut wa_src = sample_src("wa_tx");
+    let old_slot = make_slot(
+        1,
+        "wa_tx",
+        "188.114.96.1:2408",
+        "OLDK=",
+        SlotHealthState::Healthy,
+    );
+    let new_nodes = materialize_cached_nodes(std::slice::from_ref(&make_slot(
+        1,
+        "wa_tx",
+        "162.159.198.1:8095",
+        "NEWK=",
+        SlotHealthState::Healthy,
+    )));
+    wa_src.cached_nodes = materialize_cached_nodes(std::slice::from_ref(&old_slot));
+
+    {
+        let mut d = state.data.write().await;
+        d.sections.clear();
+        d.outbound_groups.clear();
+        d.balancers.clear();
+        d.outbound_sources = vec![wa_src];
+    }
+    state.save().await.unwrap();
+
+    let hook_attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let res = Box::pin(transaction::commit_patched_transaction_boxed_core(
+        &state,
+        "warp_auto",
+        2,
+        |_attempt, _obs| {
+            let state = Arc::clone(&state);
+            let hook_attempts = Arc::clone(&hook_attempts);
+            async move {
+                hook_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                state.bump_generation();
+            }
+        },
+        |store| {
+            store.outbound_sources[0].cached_nodes = new_nodes.clone();
+            transaction::StorePatchOutcome::Commit(())
+        },
+    ))
+    .await;
+
+    assert_eq!(hook_attempts.load(std::sync::atomic::Ordering::SeqCst), 3);
+    let err = match res {
+        Ok(_) => panic!("exhausted generation retries must return GenerationConflictError"),
+        Err(e) => e,
+    };
+    let conflict = err
+        .downcast_ref::<transaction::GenerationConflictError>()
+        .expect("error must downcast to GenerationConflictError");
+    assert_eq!(conflict.actual_generation, conflict.expected_generation + 1);
+    assert_eq!(
+        state.data.read().await.outbound_sources[0].cached_nodes[0].server,
+        "188.114.96.1"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn w03_r01_generation_retry_applies_patch_without_losing_concurrent_updates() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_w03_r01_retry_ok_{}_{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let yaml_path = dir.join("tachyon.yaml");
+    let state = AppState::load_or_create(&yaml_path).unwrap();
+
+    let mut wa_src = sample_src("wa_tx");
+    let old_slot = make_slot(
+        1,
+        "wa_tx",
+        "188.114.96.1:2408",
+        "OLDK=",
+        SlotHealthState::Healthy,
+    );
+    let new_nodes = materialize_cached_nodes(std::slice::from_ref(&make_slot(
+        1,
+        "wa_tx",
+        "162.159.198.1:8095",
+        "NEWK=",
+        SlotHealthState::Healthy,
+    )));
+    wa_src.cached_nodes = materialize_cached_nodes(std::slice::from_ref(&old_slot));
+
+    let sub_src = OutboundSource {
+        id: "sub_1".to_string(),
+        enabled: true,
+        name: "Sub".to_string(),
+        source_type: "subscription".to_string(),
+        subscription_urls: vec!["https://example.com/sub".to_string()],
+        last_updated_unix: 100,
+        ..Default::default()
+    };
+
+    {
+        let mut d = state.data.write().await;
+        d.sections.clear();
+        d.outbound_groups.clear();
+        d.balancers.clear();
+        d.outbound_sources = vec![sub_src, wa_src];
+        d.settings.tun_mtu = 1400;
+    }
+    state.save().await.unwrap();
+
+    let mut patch_calls = 0usize;
+    let outcome = Box::pin(transaction::commit_patched_transaction_boxed_core(
+        &state,
+        "warp_auto",
+        transaction::MAX_PATCH_GENERATION_RETRIES,
+        |attempt, _obs| {
+            let state = Arc::clone(&state);
+            async move {
+                if attempt == 0 {
+                    let mut c = state.data.read().await.clone();
+                    c.settings.tun_mtu = 1480;
+                    c.outbound_sources[0].last_updated_unix = 9001;
+                    c.outbound_sources[0].cached_nodes = vec![crate::store::ParsedProxyNode {
+                        tag: "sub-v2".to_string(),
+                        protocol: "vless".to_string(),
+                        server: "198.51.100.55".to_string(),
+                        server_port: 443,
+                        outbound_json: serde_json::json!({
+                            "type": "vless",
+                            "tag": "sub-v2",
+                            "server": "198.51.100.55",
+                            "server_port": 443,
+                            "uuid": "55555555-5555-5555-5555-555555555555"
+                        }),
+                        ..Default::default()
+                    }];
+                    transaction::commit_transaction(&state, c).await.unwrap();
+                }
+            }
+        },
+        |store| {
+            patch_calls += 1;
+            let wa = store
+                .outbound_sources
+                .iter_mut()
+                .find(|s| s.id == "wa_tx")
+                .unwrap();
+            wa.cached_nodes = new_nodes.clone();
+            transaction::StorePatchOutcome::Commit(())
+        },
+    ))
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        outcome,
+        transaction::StorePatchOutcome::Commit(())
+    ));
+    assert_eq!(patch_calls, 2);
+
+    let reloaded = AppState::load_or_create(&yaml_path).unwrap();
+    let d = reloaded.data.read().await;
+    assert_eq!(d.settings.tun_mtu, 1480);
+    assert_eq!(d.outbound_sources[0].last_updated_unix, 9001);
+    assert_eq!(d.outbound_sources[0].cached_nodes[0].tag, "sub-v2");
+    assert_eq!(
+        d.outbound_sources[1].cached_nodes[0].server,
+        "162.159.198.1"
+    );
+    drop(d);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
