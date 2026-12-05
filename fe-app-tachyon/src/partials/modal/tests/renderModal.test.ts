@@ -111,6 +111,9 @@ describe('renderModal', () => {
 
     const footer = modal.children[0].children[1];
     expect(footer.children.length).toBe(3); // Download, Copy, Close
+    const closeBtn = footer.children[2];
+    expect(closeBtn.class).toContain('cbi-button-neutral');
+    expect(closeBtn.class).not.toContain('cbi-button-remove');
   });
 
   it('renders extraButtons at the beginning of the footer', () => {

@@ -3061,7 +3061,7 @@ function renderCommonDetailsModal(
                             {
                               type: 'button',
                               class:
-                                'btn cbi-button cbi-button-action tachyon_dashboard-page__urltest-details__select-btn',
+                                'btn cbi-button tachyon_dashboard-page__urltest-details__select-btn',
                               click: async (event: MouseEvent) => {
                                 event.preventDefault();
                                 const btn =
@@ -6614,10 +6614,10 @@ export async function renderSystemServicesWidget() {
           type: 'button',
           class: isLiteMode
             ? 'tachyon-mode-pill tachyon-mode-pill--active'
-            : 'tachyon-stat-pill tachyon-stat-pill--conns',
+            : 'tachyon-mode-pill',
           style: isLiteMode
-            ? 'cursor: pointer; border: 1px solid rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.16); color: #10b981; font-weight: 600;'
-            : 'cursor: pointer; opacity: 0.85;',
+            ? 'cursor: pointer; border: 1px solid var(--success-border); background: var(--success-soft); color: var(--success); font-weight: 600;'
+            : 'cursor: pointer;',
           title: liteTooltip,
           click: async (event: MouseEvent) => {
             event.preventDefault();
@@ -6694,7 +6694,7 @@ export async function renderSystemServicesWidget() {
       key: tr('Всего соединений', 'Active Connections'),
       value: E(
         'span',
-        { class: 'tachyon-stat-pill tachyon-stat-pill--conns' },
+        { class: 'tachyon-stat-value' },
         String(connectionsCount),
       ),
     },
@@ -6702,7 +6702,7 @@ export async function renderSystemServicesWidget() {
       key: tr('Секции правил', 'Routing Sections'),
       value: E(
         'span',
-        { class: 'tachyon-stat-pill tachyon-stat-pill--conns' },
+        { class: 'tachyon-stat-value' },
         String(activeSectionsCount),
       ),
     },
@@ -6710,7 +6710,7 @@ export async function renderSystemServicesWidget() {
       key: tr('Активные клиенты', 'Active Clients'),
       value: E(
         'span',
-        { class: 'tachyon-stat-pill tachyon-stat-pill--conns' },
+        { class: 'tachyon-stat-value' },
         String(activeClientsCount),
       ),
     },
@@ -6742,9 +6742,9 @@ export async function renderSystemServicesWidget() {
       ((cpuTempC !== null && cpuTempC >= 70) ||
         (cpuLoadPct !== null && cpuLoadPct >= 75));
     const pillStyle = isHot
-      ? 'font-variant-numeric: tabular-nums; border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.12); color: #ef4444;'
+      ? 'font-variant-numeric: tabular-nums; border-color: var(--danger-border); background: var(--danger-soft); color: var(--danger);'
       : isWarm
-        ? 'font-variant-numeric: tabular-nums; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); color: #f59e0b;'
+        ? 'font-variant-numeric: tabular-nums; border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn);'
         : 'font-variant-numeric: tabular-nums;';
     const cpuTitleParts: string[] = [];
     if (cpuLoadPct !== null) {
@@ -6760,7 +6760,7 @@ export async function renderSystemServicesWidget() {
       value: E(
         'span',
         {
-          class: 'tachyon-stat-pill tachyon-stat-pill--conns',
+          class: isHot || isWarm ? 'tachyon-stat-pill' : 'tachyon-stat-value',
           style: pillStyle,
           'data-cpu-telemetry': '1',
         } as any,
@@ -6787,11 +6787,11 @@ export async function renderSystemServicesWidget() {
     }
 
     const ipv6PillStyle = ipv6Snap.isWarning
-      ? 'border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); color: #f59e0b;'
+      ? 'border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn);'
       : ipv6Snap.leakGuardActive ||
           ipv6Snap.effectiveState === 'full' ||
           ipv6Snap.effectiveState === 'tunnel_over_v4'
-        ? 'border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.12); color: #10b981;'
+        ? 'border-color: var(--success-border); background: var(--success-soft); color: var(--success);'
         : '';
 
     const tooltipParts = [
@@ -6827,7 +6827,7 @@ export async function renderSystemServicesWidget() {
     if (platformInfo?.is_entware) {
       const badge = formatPlatformBadge(platformInfo);
       const badgeStyle = badge.warning
-        ? 'border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); color: #f59e0b;'
+        ? 'border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn);'
         : '';
       routingItems.push({
         key: tr('Среда', 'Environment'),

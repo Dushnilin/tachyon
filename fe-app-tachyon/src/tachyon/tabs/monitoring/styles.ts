@@ -2,10 +2,6 @@
 import { TACHYON_UCI_PACKAGE as TACHYON_CBI_PREFIX } from '../../../constants';
 
 export const styles = `
-.tachyon_monitoring-page {
-    --tachyon-monitoring-danger-color: #d9534f;
-}
-
 #cbi-${TACHYON_CBI_PREFIX}-monitoring-_mount_node {
     margin: 16px 0 22px;
     padding: 0;
@@ -35,111 +31,46 @@ export const styles = `
 .tachyon_monitoring-page {
     --tachyon-monitoring-control-height: 36px;
     --tachyon-monitoring-row-action-size: 26px;
-    --tachyon-monitoring-divider-color: rgba(148, 163, 184, 0.22);
-    --tachyon-monitoring-soft-bg: rgba(148, 163, 184, 0.10);
-    --tachyon-monitoring-soft-bg-hover: rgba(148, 163, 184, 0.18);
-    --tachyon-monitoring-danger-color: var(--error-color-medium, #ef4444);
-    --tachyon-monitoring-success-color: var(--success-color-medium, #10b981);
-    --tachyon-monitoring-paused-color: #0a84ff;
-    --tachyon-monitoring-tabs-bg: var(--background-color-low, #f1f5f9);
-    --tachyon-monitoring-tab-active-bg: rgba(10, 132, 255, 0.14);
-    --tachyon-monitoring-tab-active-color: #0a84ff;
-    --tachyon-monitoring-tab-badge-active-bg: rgba(10, 132, 255, 0.20);
-    --tachyon-monitoring-tab-badge-active-color: #0a84ff;
-    --tachyon-monitoring-table-bg: var(--background-color-high, #ffffff);
-    --tachyon-monitoring-th-bg: var(--background-color-low, rgba(148, 163, 184, 0.10));
-    --tachyon-monitoring-th-color: var(--text-color-medium, #475569);
-    --tachyon-monitoring-text-primary: var(--text-color-high, #0f172a);
-    --tachyon-monitoring-text-secondary: var(--text-color-medium, #475569);
-    --tachyon-monitoring-route-default-fg: #334155;
-    --tachyon-monitoring-route-proxy-fg: #0a84ff;
-    --tachyon-monitoring-route-dpi-fg: #b45309;
-    --tachyon-monitoring-route-direct-fg: #15803d;
-    --tachyon-monitoring-route-block-fg: #be123c;
-    --tachyon-monitoring-net-tcp-fg: #0369a1;
-    --tachyon-monitoring-net-udp-fg: #047857;
-    --tachyon-monitoring-net-quic-fg: #0284c7;
+    --tachyon-monitoring-divider-color: var(--border, rgba(148, 163, 184, 0.18));
+    --tachyon-monitoring-soft-bg: var(--hover, rgba(148, 163, 184, 0.08));
+    --tachyon-monitoring-soft-bg-hover: var(--elevated, rgba(148, 163, 184, 0.15));
+    --tachyon-monitoring-danger-color: var(--danger, #ef4444);
+    --tachyon-monitoring-success-color: var(--success, #10b981);
+    --tachyon-monitoring-paused-color: var(--tachyon-accent, #0a84ff);
+    --tachyon-monitoring-tabs-bg: var(--hover, rgba(128, 128, 128, 0.08));
+    --tachyon-monitoring-tab-active-bg: color-mix(in srgb, var(--tachyon-accent) 16%, transparent);
+    --tachyon-monitoring-tab-active-color: var(--tachyon-accent-text);
+    --tachyon-monitoring-tab-badge-active-bg: color-mix(in srgb, var(--tachyon-accent) 24%, transparent);
+    --tachyon-monitoring-tab-badge-active-color: var(--text, #f5f5f7);
+    --tachyon-monitoring-table-bg: var(--surface, rgba(128, 128, 128, 0.04));
+    --tachyon-monitoring-th-bg: var(--hover, rgba(148, 163, 184, 0.06));
+    --tachyon-monitoring-th-color: var(--text2, #a1a1a6);
+    --tachyon-monitoring-text-primary: var(--text, #f5f5f7);
+    --tachyon-monitoring-text-secondary: var(--text2, #a1a1a6);
+    --tachyon-monitoring-route-default-fg: var(--text, #e2e8f0);
+    --tachyon-monitoring-route-proxy-fg: var(--tachyon-accent-text, #60a5fa);
+    --tachyon-monitoring-route-dpi-fg: var(--warn, #fbbf24);
+    --tachyon-monitoring-route-direct-fg: var(--success, #4ade80);
+    --tachyon-monitoring-route-block-fg: var(--danger, #fb7185);
+    --tachyon-monitoring-net-tcp-fg: #38bdf8;
+    --tachyon-monitoring-net-udp-fg: #34d399;
+    --tachyon-monitoring-net-quic-fg: #60a5fa;
 
     width: 100%;
     min-width: 0;
 }
 
-@media (prefers-color-scheme: dark) {
-    .tachyon_monitoring-page {
-        --tachyon-monitoring-divider-color: rgba(148, 163, 184, 0.18);
-        --tachyon-monitoring-soft-bg: rgba(148, 163, 184, 0.08);
-        --tachyon-monitoring-soft-bg-hover: rgba(148, 163, 184, 0.15);
-        --tachyon-monitoring-paused-color: var(--tachyon-accent);
-        --tachyon-monitoring-tabs-bg: var(--background-color-low, rgba(128, 128, 128, 0.08));
-        --tachyon-monitoring-tab-active-bg: color-mix(in srgb, var(--tachyon-accent) 18%, transparent);
-        --tachyon-monitoring-tab-active-color: var(--tachyon-accent-text);
-        --tachyon-monitoring-tab-badge-active-bg: color-mix(in srgb, var(--tachyon-accent) 28%, transparent);
-        --tachyon-monitoring-tab-badge-active-color: #f1f5f9;
-        --tachyon-monitoring-table-bg: var(--background-color-high, rgba(128, 128, 128, 0.04));
-        --tachyon-monitoring-th-bg: rgba(148, 163, 184, 0.06);
-        --tachyon-monitoring-th-color: #94a3b8;
-        --tachyon-monitoring-text-primary: var(--text-color-high, #f1f5f9);
-        --tachyon-monitoring-text-secondary: var(--text-color-medium, #cbd5e1);
-        --tachyon-monitoring-route-default-fg: #e2e8f0;
-        --tachyon-monitoring-route-proxy-fg: #60a5fa;
-        --tachyon-monitoring-route-dpi-fg: #fbbf24;
-        --tachyon-monitoring-route-direct-fg: #4ade80;
-        --tachyon-monitoring-route-block-fg: #fb7185;
-        --tachyon-monitoring-net-tcp-fg: #38bdf8;
-        --tachyon-monitoring-net-udp-fg: #34d399;
-        --tachyon-monitoring-net-quic-fg: #60a5fa;
-    }
-}
-
-[data-darkmode="true"] .tachyon_monitoring-page,
-body.dark .tachyon_monitoring-page {
-    --tachyon-monitoring-divider-color: rgba(148, 163, 184, 0.18);
-    --tachyon-monitoring-soft-bg: rgba(148, 163, 184, 0.08);
-    --tachyon-monitoring-soft-bg-hover: rgba(148, 163, 184, 0.15);
-    --tachyon-monitoring-paused-color: var(--tachyon-accent);
-    --tachyon-monitoring-tabs-bg: var(--background-color-low, rgba(128, 128, 128, 0.08));
-    --tachyon-monitoring-tab-active-bg: color-mix(in srgb, var(--tachyon-accent) 18%, transparent);
-    --tachyon-monitoring-tab-active-color: var(--tachyon-accent-text);
-    --tachyon-monitoring-tab-badge-active-bg: color-mix(in srgb, var(--tachyon-accent) 28%, transparent);
-    --tachyon-monitoring-tab-badge-active-color: #f1f5f9;
-    --tachyon-monitoring-table-bg: var(--background-color-high, rgba(128, 128, 128, 0.04));
-    --tachyon-monitoring-th-bg: rgba(148, 163, 184, 0.06);
-    --tachyon-monitoring-th-color: #94a3b8;
-    --tachyon-monitoring-text-primary: var(--text-color-high, #f1f5f9);
-    --tachyon-monitoring-text-secondary: var(--text-color-medium, #cbd5e1);
-    --tachyon-monitoring-route-default-fg: #e2e8f0;
-    --tachyon-monitoring-route-proxy-fg: #60a5fa;
-    --tachyon-monitoring-route-dpi-fg: #fbbf24;
-    --tachyon-monitoring-route-direct-fg: #4ade80;
-    --tachyon-monitoring-route-block-fg: #fb7185;
-    --tachyon-monitoring-net-tcp-fg: #38bdf8;
-    --tachyon-monitoring-net-udp-fg: #34d399;
-    --tachyon-monitoring-net-quic-fg: #60a5fa;
-}
-
+[data-tachyon-theme-scheme="light"] .tachyon_monitoring-page,
 [data-darkmode="false"] .tachyon_monitoring-page {
-    --tachyon-monitoring-divider-color: rgba(148, 163, 184, 0.24);
-    --tachyon-monitoring-soft-bg: rgba(148, 163, 184, 0.10);
-    --tachyon-monitoring-soft-bg-hover: rgba(148, 163, 184, 0.18);
-    --tachyon-monitoring-paused-color: #0a84ff;
-    --tachyon-monitoring-tabs-bg: var(--background-color-low, #f1f5f9);
-    --tachyon-monitoring-tab-active-bg: rgba(10, 132, 255, 0.14);
-    --tachyon-monitoring-tab-active-color: #0a84ff;
-    --tachyon-monitoring-tab-badge-active-bg: rgba(10, 132, 255, 0.20);
-    --tachyon-monitoring-tab-badge-active-color: #0a84ff;
-    --tachyon-monitoring-table-bg: var(--background-color-high, #ffffff);
-    --tachyon-monitoring-th-bg: var(--background-color-low, rgba(148, 163, 184, 0.10));
-    --tachyon-monitoring-th-color: var(--text-color-medium, #475569);
-    --tachyon-monitoring-text-primary: var(--text-color-high, #0f172a);
-    --tachyon-monitoring-text-secondary: var(--text-color-medium, #475569);
-    --tachyon-monitoring-route-default-fg: #334155;
-    --tachyon-monitoring-route-proxy-fg: #0a84ff;
-    --tachyon-monitoring-route-dpi-fg: #b45309;
-    --tachyon-monitoring-route-direct-fg: #15803d;
-    --tachyon-monitoring-route-block-fg: #be123c;
+    --tachyon-monitoring-tab-badge-active-color: var(--tachyon-accent-text);
+    --tachyon-monitoring-route-default-fg: var(--text, #334155);
+    --tachyon-monitoring-route-proxy-fg: var(--tachyon-accent-text, #0058b8);
+    --tachyon-monitoring-route-dpi-fg: #9a4706;
+    --tachyon-monitoring-route-direct-fg: #146c34;
+    --tachyon-monitoring-route-block-fg: #b91c1c;
     --tachyon-monitoring-net-tcp-fg: #0369a1;
     --tachyon-monitoring-net-udp-fg: #047857;
-    --tachyon-monitoring-net-quic-fg: #0284c7;
+    --tachyon-monitoring-net-quic-fg: #1d4ed8;
 }
 
 .tachyon_monitoring-page__panel {
@@ -235,7 +166,7 @@ body.dark .tachyon_monitoring-page {
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px 10px;
     margin-bottom: 0;
     width: 100%;
     min-width: 0;
@@ -247,6 +178,8 @@ body.dark .tachyon_monitoring-page {
     justify-content: flex-end;
     gap: 8px;
     flex: 0 0 auto;
+    margin-left: auto;
+    order: 2;
     min-width: 0;
 }
 
@@ -262,6 +195,10 @@ body.dark .tachyon_monitoring-page {
     border-radius: 10px;
     background: var(--tachyon-monitoring-tabs-bg);
     box-sizing: border-box;
+}
+
+.tachyon_monitoring-page__controls > .tachyon_monitoring-page__tabs {
+    order: 1;
 }
 
 .tachyon_monitoring-page .btn.tachyon_monitoring-page__tab {
@@ -304,8 +241,8 @@ body.dark .tachyon_monitoring-page {
     height: 18px;
     padding: 0 6px;
     border-radius: 5px;
-    background: rgba(148, 163, 184, 0.22);
-    color: var(--tachyon-monitoring-text-secondary);
+    background: var(--elevated, rgba(148, 163, 184, 0.16));
+    color: var(--tachyon-monitoring-text-primary);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -325,8 +262,9 @@ body.dark .tachyon_monitoring-page {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
-    flex: 1 1 auto;
+    gap: 8px;
+    flex: 1 0 100%;
+    order: 3;
     min-width: 0;
 }
 
@@ -608,7 +546,7 @@ body.dark .tachyon_monitoring-page {
 .tachyon_monitoring-page__proto-count {
     font-size: 10px;
     font-weight: 600;
-    opacity: 0.75;
+    color: var(--tachyon-monitoring-text-secondary);
 }
 
 .tachyon_monitoring-page__proto-chip--tcp.tachyon_monitoring-page__proto-chip--checked {
@@ -876,11 +814,11 @@ body.dark .tachyon_monitoring-page {
 }
 
 .tachyon_monitoring-page__table th:nth-child(1) {
-    width: 25%;
+    width: 21%;
 }
 
 .tachyon_monitoring-page__table th:nth-child(2) {
-    width: 6.5%;
+    width: 7%;
 }
 
 .tachyon_monitoring-page__table th:nth-child(3) {
@@ -888,23 +826,23 @@ body.dark .tachyon_monitoring-page {
 }
 
 .tachyon_monitoring-page__table th:nth-child(4) {
-    width: 6.5%;
+    width: 8.5%;
 }
 
 .tachyon_monitoring-page__table th:nth-child(5) {
-    width: 9.5%;
+    width: 11%;
 }
 
 .tachyon_monitoring-page__table th:nth-child(6) {
-    width: 9.5%;
+    width: 10%;
 }
 
 .tachyon_monitoring-page__table th:nth-child(7) {
-    width: 23.5%;
+    width: 21.5%;
 }
 
 .tachyon_monitoring-page__table th:nth-child(8) {
-    width: 6.5%;
+    width: 8%;
 }
 
 .tachyon_monitoring-page__table tbody tr:last-child td {

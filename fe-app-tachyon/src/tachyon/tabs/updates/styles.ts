@@ -711,7 +711,7 @@ export const styles = `
 }
 
 .tachyon_updates-row__status-link {
-    color: var(--link-color, #3498db) !important;
+    color: var(--accent-text, #409cff) !important;
     font-family: var(--mono);
     font-size: 12px;
     font-weight: 600;

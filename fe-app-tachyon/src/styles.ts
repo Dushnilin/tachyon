@@ -44,7 +44,7 @@ ${PartialStyles}
     --warning: #ff9f0a;
     --text: #f5f5f7;
     --text2: #a1a1a6;
-    --text3: #6e6e73;
+    --text3: #7f7f84;
     --muted: #a1a1a6;
     --bg2: #141416;
     --border-hi: rgba(255, 255, 255, 0.15);
@@ -2446,8 +2446,8 @@ body > header .dropdown-menu {
 }
 
 .tachyon-sidebar {
-    width: 220px;
-    min-width: 220px;
+    width: 238px;
+    min-width: 238px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
@@ -2753,7 +2753,7 @@ body > header .dropdown-menu {
     padding: 1px 6px;
     border-radius: 999px;
     background: var(--elevated, #252836);
-    color: var(--text3, #6e6e73);
+    color: var(--text2, #a1a1a6);
 }
 
 .tachyon-sidebar__chevron {
@@ -2916,7 +2916,7 @@ body > header .dropdown-menu {
 
 .tachyon-sidebar__status-meta {
     font-size: 11px;
-    opacity: 0.65;
+    color: var(--text2);
 }
 
 .tachyon-shell-layout[data-sidebar-collapsed="true"] .tachyon-sidebar__status-label,
@@ -2941,17 +2941,16 @@ body > header .dropdown-menu {
     border-radius: 8px;
     border: 1px solid var(--border-color-low, rgba(128, 128, 128, 0.22));
     background: transparent;
-    color: inherit;
+    color: var(--text2);
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
-    opacity: 0.82;
-    transition: opacity 0.12s ease, background-color 0.12s ease;
+    transition: color 0.12s ease, background-color 0.12s ease;
 }
 
 .tachyon-sidebar__tool-btn:hover,
 .tachyon-topbar__icon-btn:hover {
-    opacity: 1;
+    color: var(--text);
     background: var(--background-color-low, rgba(128, 128, 128, 0.1));
 }
 
@@ -4175,7 +4174,7 @@ body > header .dropdown-menu {
 
 .tachyon-routing-row__subtitle {
     font-size: 10.5px;
-    opacity: 0.65;
+    color: var(--text2);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -4198,7 +4197,8 @@ body > header .dropdown-menu {
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    min-width: 0;
+    flex: 1 1 auto;
+    min-width: 52%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -4212,8 +4212,13 @@ body > header .dropdown-menu {
 
 .tachyon-routing-row__mobile-sel {
     font-weight: 500;
-    opacity: 0.72;
-    flex-shrink: 0;
+    color: var(--text2);
+    min-width: 0;
+    flex: 0 1 auto;
+    max-width: 44%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .tachyon-routing-row__status-badge {
@@ -4443,7 +4448,7 @@ body > header .dropdown-menu {
 .tachyon-routing-row__col-label {
     font-size: 9.5px;
     font-weight: 600;
-    opacity: 0.58;
+    color: var(--text2);
     letter-spacing: 0.02em;
     white-space: nowrap;
     overflow: hidden;
@@ -4460,6 +4465,14 @@ body > header .dropdown-menu {
     align-items: center;
     gap: 3px;
     max-width: 100%;
+    font-variant-numeric: tabular-nums;
+}
+
+.tachyon-routing-row__col-value > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
 }
 
 .tachyon-routing-row__selector-pill {
@@ -4497,7 +4510,7 @@ body > header .dropdown-menu {
     border-radius: 7px;
     background: color-mix(in srgb, var(--tachyon-accent) 10%, transparent);
     border: 1px solid color-mix(in srgb, var(--tachyon-accent) 28%, transparent);
-    color: var(--primary-color-high, #0a84ff);
+    color: var(--tachyon-accent-text);
     transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 
@@ -8937,9 +8950,51 @@ body[data-tachyon-ui-mode="simple"] [data-name="_prefix_color_presets"] {
 }
 
 .tachyon-studio-body--pipeline .tachyon-studio-card__head {
-    flex: 1 1 290px;
+    flex: 1 1 320px;
     min-width: 240px;
-    max-width: 380px;
+    max-width: 440px;
+}
+
+.tachyon-studio-body--cards .tachyon-studio-card__head {
+    align-items: flex-start;
+}
+
+.tachyon-studio-body--cards .tachyon-studio-card--balancer .tachyon-studio-card__identity {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    overflow: visible;
+}
+
+.tachyon-studio-body--cards .tachyon-studio-card--balancer .tachyon-studio-card__title-wrap {
+    flex: 1 1 100%;
+    order: 3;
+}
+
+.tachyon-studio-body--cards .tachyon-studio-card__pipeline {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+}
+
+.tachyon-studio-body--cards .tachyon-studio-card__pipe-stage {
+    flex: 0 0 auto;
+}
+
+.tachyon-studio-body--cards .tachyon-studio-card__pipe-arrow {
+    display: none;
+}
+
+.tachyon-ui-quick-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    width: 100%;
+}
+
+@media (max-width: 720px) {
+    .tachyon-ui-quick-controls {
+        grid-template-columns: 1fr;
+    }
 }
 
 .tachyon-studio-body--pipeline .tachyon-studio-card--balancer .tachyon-studio-card__head {
@@ -10925,11 +10980,11 @@ body > footer {
 .tachyon-snapshots-empty {
     padding: 20px 16px;
     text-align: center;
-    color: var(--muted, #8e8e93);
+    color: var(--text2, #a1a1a6);
     font-size: 12.5px;
     border-radius: 10px;
-    border: 1px dashed rgba(255, 255, 255, 0.08);
-    background: rgba(255, 255, 255, 0.015);
+    border: 1px dashed var(--border-strong);
+    background: var(--row-hover);
 }
 
 .tachyon-snapshot-row {
@@ -10939,14 +10994,14 @@ body > footer {
     gap: 14px;
     padding: 12px 14px;
     border-radius: 10px;
-    background: rgba(255, 255, 255, 0.025);
-    border: 1px solid rgba(255, 255, 255, 0.06);
+    background: var(--hover);
+    border: 1px solid var(--border);
     transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .tachyon-snapshot-row:hover {
-    border-color: rgba(255, 255, 255, 0.12);
-    background: rgba(255, 255, 255, 0.038);
+    border-color: var(--border-strong);
+    background: var(--elevated);
 }
 
 .tachyon-snapshot-main {
@@ -11187,8 +11242,9 @@ html body #modal_overlay .cbi-button-positive:hover:not(:disabled) {
     padding: 0 5px;
     margin-left: auto;
     border-radius: 999px;
-    background: var(--accent, #0a84ff);
-    color: var(--accent-fg, #fff);
+    border: 1px solid var(--accent-ring);
+    background: var(--hover);
+    color: var(--accent-text);
     font-size: 10px;
     font-weight: 700;
     line-height: 1;
@@ -11237,12 +11293,19 @@ html body #modal_overlay .cbi-button-positive:hover:not(:disabled) {
 .tachyon-update-banner__action {
     padding: 4px 10px;
     border-radius: 6px;
-    border: 1px solid var(--accent, #0a84ff);
-    background: var(--accent, #0a84ff);
-    color: var(--accent-fg, #fff);
+    border: 1px solid var(--accent-ring);
+    background: var(--hover);
+    color: var(--accent-text);
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
+    transition: background var(--transition), border-color var(--transition), color var(--transition);
+}
+
+.tachyon-update-banner__action:hover {
+    background: var(--elevated);
+    border-color: var(--accent);
+    color: var(--accent-text-hover);
 }
 
 .tachyon-update-banner__dismiss {
@@ -12224,7 +12287,7 @@ html body #modal_overlay .cbi-button-positive:hover:not(:disabled) {
 .tachyon-theme-card__active-tag {
     font-size: 11px;
     font-weight: 600;
-    color: var(--accent);
+    color: var(--accent-text);
     flex-shrink: 0;
 }
 
@@ -12493,7 +12556,25 @@ html body #modal_overlay .cbi-button-positive:hover:not(:disabled) {
     border: 1px solid var(--border-strong);
     font-family: var(--mono);
     font-size: 10.5px;
-    color: var(--text3);
+    color: var(--text2);
+}
+
+@media (max-width: 640px) {
+    .tachyon-cmdk-kbd,
+    .tachyon-studio-body--pipeline .tachyon-studio-card__pipe-arrow {
+        display: none;
+    }
+
+    .tachyon-topbar {
+        padding: 6px 8px;
+        gap: 6px;
+    }
+
+    .tachyon-topbar__left,
+    .tachyon-topbar__right,
+    .tachyon-topbar__controls {
+        gap: 6px;
+    }
 }
 
 .tachyon-cmdk-overlay {

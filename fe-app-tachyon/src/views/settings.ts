@@ -3506,8 +3506,6 @@ function createMenuTabsOrderWidget(option, section_id) {
 function createInterfaceQuickControlsWidget(section_id) {
   const wrap = E('div', {
     class: 'tachyon-ui-quick-controls',
-    style:
-      'display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:10px;width:100%;',
   });
 
   function renderPanel() {

@@ -112,12 +112,12 @@ export const styles = `
     font-size: 10px;
     font-weight: 500;
     letter-spacing: 0.05em;
-    color: var(--text3);
+    color: var(--text2);
 }
 
 .tachyon_diagnostic-sys-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
     gap: 1px;
     background: var(--border);
     width: 100%;
@@ -377,7 +377,7 @@ export const styles = `
 
 .tachyon_diag-telemetry__kpi-grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
 }
 
@@ -574,7 +574,7 @@ export const styles = `
 
 .tachyon_diag-telemetry__card-actions {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr));
     gap: 6px;
     padding-top: 4px;
 }
@@ -584,15 +584,23 @@ export const styles = `
     align-items: center !important;
     justify-content: center !important;
     gap: 6px !important;
-    height: 30px !important;
+    width: 100% !important;
+    min-width: 0;
+    height: auto !important;
     min-height: 30px !important;
-    padding: 0 10px !important;
+    padding: 5px 10px !important;
     font-size: 11.5px !important;
     font-weight: 600 !important;
+    line-height: 1.25;
+    white-space: normal !important;
+    word-break: normal;
+    overflow-wrap: normal;
+    text-align: center;
     border-radius: 6px !important;
     background: var(--hover) !important;
     border: 1px solid var(--border-strong) !important;
     color: var(--text) !important;
+    box-sizing: border-box;
     cursor: pointer;
 }
 
@@ -604,7 +612,10 @@ export const styles = `
 .tachyon_diag-telemetry__btn-icon {
     width: 13px;
     height: 13px;
+    flex-shrink: 0;
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
 }
 
 .tachyon_diag-telemetry__leak-grid {
@@ -881,7 +892,7 @@ export const styles = `
 .tachyon_diagnostic-page__left-bar__subtitle {
     font-family: var(--mono);
     font-size: 10.5px;
-    color: var(--text3);
+    color: var(--text2);
     line-height: 1.25;
 }
 
@@ -960,14 +971,7 @@ export const styles = `
     line-height: 1.25;
 }
 
-.tachyon_diagnostic-summary-banner__title svg,
-.tachyon_diagnostic-summary-banner__title > svg {
-    width: 18px;
-    height: 18px;
-    flex-shrink: 0;
-}
-
-.tachyon_diagnostic-summary-banner__title > svg {
+.tachyon_diagnostic-summary-banner__title svg {
     width: 18px;
     height: 18px;
     flex-shrink: 0;
@@ -1035,10 +1039,18 @@ export const styles = `
 }
 
 .tachyon_diagnostic-action-group__title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-size: 12px;
     font-weight: 600;
     color: var(--text);
     line-height: 1.25;
+}
+
+.tachyon_diagnostic-action-group__title svg {
+    flex-shrink: 0;
+    color: var(--text2);
 }
 
 .tachyon_diagnostic-action-group__subtitle {
@@ -1046,13 +1058,13 @@ export const styles = `
     font-size: 9.5px;
     font-weight: 600;
     letter-spacing: 0.04em;
-    color: var(--text3);
+    color: var(--text2);
     white-space: nowrap;
 }
 
 .tachyon_diagnostic-action-group__grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
     gap: 6px;
     padding: 9px 10px;
 }
@@ -1065,7 +1077,7 @@ export const styles = `
     margin-left: 0;
     display: inline-flex !important;
     align-items: center !important;
-    justify-content: flex-start;
+    justify-content: flex-start !important;
     gap: 6px;
     text-align: left;
     padding: 6px 9px !important;
@@ -1075,6 +1087,8 @@ export const styles = `
     font-weight: 500;
     line-height: 1.25 !important;
     white-space: normal !important;
+    word-break: normal;
+    overflow-wrap: normal;
     border-radius: 4px !important;
     box-sizing: border-box !important;
 }
@@ -1137,7 +1151,7 @@ export const styles = `
     font-size: 9.5px;
     font-weight: 600;
     letter-spacing: 0.04em;
-    color: var(--text3);
+    color: var(--text2);
 }
 
 .tachyon_diagnostic-page__right-bar__wiki > .tachyon-partial-button,
@@ -1478,7 +1492,7 @@ export const styles = `
 
 .tachyon_diagnostic_alert--skipped {
     border-color: var(--border);
-    opacity: 0.72;
+    opacity: 0.86;
 }
 
 /* GPUI-Kit Diagnostics Modal */
