@@ -39,6 +39,18 @@ function getPublicHostItem(
   wanIp: string,
 ): IDiagnosticsChecksItem {
   const key = `${serverPrefix(item)} ${_('Public host')}`;
+  const effectivePort = Number(
+    item.effective_public_port || item.public_port || item.listen_port || 0,
+  );
+  const hostDisplay =
+    item.public_host &&
+    (item.behind_reverse_proxy === 1 ||
+      (item.public_port &&
+        item.public_port > 0 &&
+        item.public_port !== item.listen_port)) &&
+    effectivePort > 0
+      ? `${item.public_host}:${effectivePort}`
+      : item.public_host;
 
   if (!item.public_host) {
     return {
@@ -52,7 +64,7 @@ function getPublicHostItem(
     return {
       state: 'warning',
       key,
-      value: `${item.public_host} (${_('Does not resolve')})`,
+      value: `${hostDisplay} (${_('Does not resolve')})`,
     };
   }
 
@@ -60,7 +72,7 @@ function getPublicHostItem(
     return {
       state: 'warning',
       key,
-      value: `${item.public_host} (${_('Not public')})`,
+      value: `${hostDisplay} (${_('Not public')})`,
     };
   }
 
@@ -68,14 +80,14 @@ function getPublicHostItem(
     return {
       state: 'warning',
       key,
-      value: `${item.public_host_ips || item.public_host} / ${_('WAN')}: ${wanIp || _('Not detected')}`,
+      value: `${item.public_host_ips || hostDisplay} / ${_('WAN')}: ${wanIp || _('Not detected')}`,
     };
   }
 
   return {
     state: 'success',
     key,
-    value: item.public_host,
+    value: hostDisplay,
   };
 }
 
@@ -119,6 +131,9 @@ function getServerItems(
     return items;
   }
 
+  const proxyPort = Number(item.effective_public_port || item.public_port || 0);
+  const isReverseProxy = item.firewall_skip_reason === 'reverse_proxy';
+
   items.push(
     {
       state:
@@ -137,8 +152,16 @@ function getServerItems(
               ? 'warning'
               : 'error',
       key: `${prefix} ${_('Firewall WAN port')}`,
-      value:
-        item.firewall_open === 1
+      value: isReverseProxy
+        ? item.firewall_open === 1
+          ? item.firewall_dnat ||
+            (proxyPort > 0
+              ? `${_('Reverse proxy mode')}: ${item.required_proto}/${proxyPort}`
+              : _('Reverse proxy mode'))
+          : proxyPort > 0
+            ? `${_('Reverse proxy mode')} (${_('external port')}: ${proxyPort}, ${_('internal port closed on WAN')})`
+            : `${_('Reverse proxy mode')} (${_('internal port closed on WAN')})`
+        : item.firewall_open === 1
           ? item.firewall_dnat ||
             `${item.required_proto}/${Number(item.listen_port || 0)}`
           : item.firewall_required === 0

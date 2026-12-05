@@ -1393,6 +1393,21 @@ function getServerPort(sectionId) {
   return '443';
 }
 
+function getClientPort(sectionId) {
+  const rawPublicPort =
+    `${uci.get(UCI_PACKAGE, sectionId, 'public_port') || ''}`.trim();
+  if (/^[0-9]+$/.test(rawPublicPort)) {
+    const parsed = parseInt(rawPublicPort, 10);
+    if (parsed >= 1 && parsed <= 65535) {
+      return `${parsed}`;
+    }
+  }
+  return (
+    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
+    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443')
+  );
+}
+
 function getTransportParams(sectionId, params) {
   const transport = uci.get(UCI_PACKAGE, sectionId, 'transport') || 'tcp';
   params.type = transport === 'raw' ? 'tcp' : transport;
@@ -1422,9 +1437,7 @@ function buildVlessTrojanLink(sectionId, identity, options = {}) {
   const protocol = getProtocol(sectionId);
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443');
+  const port = getClientPort(sectionId);
   const security = getEffectiveSecurity(sectionId);
   const tlsServerName =
     uci.get(UCI_PACKAGE, sectionId, 'tls_server_name') ||
@@ -1474,9 +1487,7 @@ function buildVlessTrojanLink(sectionId, identity, options = {}) {
 
 function buildVmessLink(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443');
+  const port = getClientPort(sectionId);
   const security = getEffectiveSecurity(sectionId);
   const transportParams = {};
   const transport = getTransportParams(sectionId, transportParams);
@@ -1523,9 +1534,7 @@ function buildShadowsocksLink(sectionId, identity, options = {}) {
     uci.get(UCI_PACKAGE, sectionId, 'shadowsocks_method') || 'aes-128-gcm';
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '8388');
+  const port = getClientPort(sectionId);
   const userInfo = base64UrlEncode(`${method}:${identity.password}`);
 
   return `ss://${userInfo}@${uriHost}:${port}#${encodeURIComponent(identity.name || sectionId)}`;
@@ -1534,9 +1543,7 @@ function buildShadowsocksLink(sectionId, identity, options = {}) {
 function buildSocksLink(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '1080');
+  const port = getClientPort(sectionId);
   const username = identity.username || identity.name || sectionId;
   const userInfo = isSocksAuthenticationEnabled(sectionId)
     ? `${encodeURIComponent(username)}:${encodeURIComponent(identity.password)}@`
@@ -1604,9 +1611,7 @@ function loadGeneratedTlsCertificatePin(sectionId) {
 function buildHysteria2Link(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443');
+  const port = getClientPort(sectionId);
   const certificatePin = normalizeSha256(options.tlsCertificateSha256);
   const obfsType = uci.get(UCI_PACKAGE, sectionId, 'hysteria2_obfs_type') || '';
   const params = {
@@ -1633,9 +1638,7 @@ function buildHysteria2Link(sectionId, identity, options = {}) {
 
 function buildMtprotoLink(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443');
+  const port = getClientPort(sectionId);
   const secret = buildMtprotoFullSecret(
     identity.mtprotoSecret,
     identity.mtprotoFaketls,
@@ -1653,9 +1656,7 @@ function buildMtprotoLink(sectionId, identity, options = {}) {
 function buildTuicLink(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '8443');
+  const port = getClientPort(sectionId);
   const certificatePin = normalizeSha256(options.tlsCertificateSha256);
   const cc =
     uci.get(UCI_PACKAGE, sectionId, 'tuic_congestion_control') || 'bbr';
@@ -1677,9 +1678,7 @@ function buildTuicLink(sectionId, identity, options = {}) {
 function buildAnytlsLink(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443');
+  const port = getClientPort(sectionId);
   const certificatePin = normalizeSha256(options.tlsCertificateSha256);
   const params = {
     sni: uci.get(UCI_PACKAGE, sectionId, 'tls_server_name') || host,
@@ -1697,9 +1696,7 @@ function buildAnytlsLink(sectionId, identity, options = {}) {
 function buildNaiveLink(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443');
+  const port = getClientPort(sectionId);
   const username = identity.username || identity.name || sectionId;
   const certificatePin = normalizeSha256(options.tlsCertificateSha256);
   const params = {
@@ -1715,9 +1712,7 @@ function buildNaiveLink(sectionId, identity, options = {}) {
 function buildShadowtlsLink(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443');
+  const port = getClientPort(sectionId);
   const handshakeServer =
     uci.get(UCI_PACKAGE, sectionId, 'shadowtls_handshake_server') ||
     'www.microsoft.com';
@@ -1731,11 +1726,7 @@ function buildShadowtlsLink(sectionId, identity, options = {}) {
 
 function buildFptnPayload(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
-  const port = parseInt(
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-      (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443'),
-    10,
-  );
+  const port = parseInt(getClientPort(sectionId), 10);
   const username = identity.username || identity.name || sectionId;
   const serverName = identity.name || getServerName(sectionId) || sectionId;
   return {
@@ -1771,9 +1762,7 @@ function buildFptnLink(sectionId, identity, options = {}) {
 function buildHttpLink(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '8080');
+  const port = getClientPort(sectionId);
   const username = identity.username || identity.name || sectionId;
   const userInfo = identity.password
     ? `${encodeURIComponent(username)}:${encodeURIComponent(identity.password)}@`
@@ -1788,11 +1777,7 @@ function buildMixedLink(sectionId, identity, options = {}) {
 function buildMieruLink(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const rawPort =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function'
-      ? getServerPort(sectionId)
-      : '2012-2022');
+  const rawPort = getClientPort(sectionId);
   const port = `${rawPort}`
     .trim()
     .split(/[\s,]+/)
@@ -1812,9 +1797,7 @@ function buildMieruLink(sectionId, identity, options = {}) {
 function buildTrusttunnelLink(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443');
+  const port = getClientPort(sectionId);
   const username = identity.username || identity.name || sectionId;
   const certificatePin = normalizeSha256(options.tlsCertificateSha256);
   const params = {
@@ -1837,9 +1820,7 @@ function buildTrusttunnelLink(sectionId, identity, options = {}) {
 function buildTewfaiLink(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443');
+  const port = getClientPort(sectionId);
   const uuid =
     uci.get(UCI_PACKAGE, sectionId, 'tewfai_uuid') || identity.uuid || '';
   if (!uuid) return '';
@@ -1916,9 +1897,7 @@ function buildTewfaiLink(sectionId, identity, options = {}) {
 function buildMasqueLink(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443');
+  const port = getClientPort(sectionId);
   const certificatePin = normalizeSha256(options.tlsCertificateSha256);
   const params = {
     sni: uci.get(UCI_PACKAGE, sectionId, 'tls_server_name') || host,
@@ -1945,9 +1924,7 @@ function buildMasqueLink(sectionId, identity, options = {}) {
 function buildOpenconnectLink(sectionId, identity, options = {}) {
   const host = getPublicHost(sectionId, options);
   const uriHost = formatHostForUri(host);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443');
+  const port = getClientPort(sectionId);
   const cookie = uci.get(UCI_PACKAGE, sectionId, 'openconnect_cookie') || '';
   const username = identity.username || identity.name || sectionId;
   const auth = identity.password
@@ -1993,13 +1970,7 @@ function buildWdttLink(sectionId, identity, options = {}) {
   const pwd = identity.password || '';
   if (!pwd) return '';
   const host = getPublicHost(sectionId, options);
-  const port = parseInt(
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-      (typeof getServerPort === 'function'
-        ? getServerPort(sectionId)
-        : '46000'),
-    10,
-  );
+  const port = parseInt(getClientPort(sectionId), 10);
   const mode = String(uci.get(UCI_PACKAGE, sectionId, 'wdtt_mode') || 'csqtt')
     .trim()
     .toLowerCase();
@@ -2048,9 +2019,7 @@ function buildWdttLink(sectionId, identity, options = {}) {
 
 function buildAwgClientConfig(sectionId, targetVersion, options = {}) {
   const host = getPublicHost(sectionId, options);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '51820');
+  const port = getClientPort(sectionId);
   const clientPrivateKey =
     uci.get(UCI_PACKAGE, sectionId, 'awg_client_private_key') || '';
   const serverPublicKey =
@@ -2354,9 +2323,7 @@ function buildAwgAmneziaVpnUri(sectionId, targetVersion, options = {}) {
   }
 
   const host = getPublicHost(sectionId, options);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '51820');
+  const port = getClientPort(sectionId);
   const clientPrivateKey =
     uci.get(UCI_PACKAGE, sectionId, 'awg_client_private_key') || '';
   const serverPublicKey =
@@ -2769,9 +2736,7 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
   const protocol = getProtocol(sectionId);
   const security = getEffectiveSecurity(sectionId);
   let activeHost = getPublicHost(sectionId);
-  const port =
-    uci.get(UCI_PACKAGE, sectionId, 'listen_port') ||
-    (typeof getServerPort === 'function' ? getServerPort(sectionId) : '443');
+  const port = getClientPort(sectionId);
   const name = getServerName(sectionId);
   const identity = getServerIdentity(sectionId);
   const hostChoices = getServerHostChoices(sectionId);
@@ -4502,8 +4467,16 @@ function autoConfigureServer(sectionId) {
     'rules',
   );
   setWidgetValue(sectionId, 'routing_mode', existingRoutingMode || 'rules');
-  setWidgetValue(sectionId, 'open_firewall_port', '1');
-  setWidgetValue(sectionId, 'listen', '0.0.0.0');
+  const reverseProxyEnabled =
+    getCurrentOptionValue(sectionId, 'behind_reverse_proxy', '0') === '1';
+  setWidgetValue(
+    sectionId,
+    'open_firewall_port',
+    reverseProxyEnabled ? '0' : '1',
+  );
+  if (!reverseProxyEnabled) {
+    setWidgetValue(sectionId, 'listen', '0.0.0.0');
+  }
 
   fetchRouterNetworkEnv().then((env) => {
     env = env || {};
@@ -5587,6 +5560,35 @@ function createServerContent(section, options = {}) {
 
   o = section.option(
     form.Flag,
+    'behind_reverse_proxy',
+    _('Reverse proxy mode'),
+    _(
+      'Enable when an external reverse proxy (Nginx, HAProxy, etc. with SNI routing) forwards external traffic to this server on a local address. Keeps the internal port closed on WAN and avoids false firewall warnings.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+  o.modalonly = true;
+  addPortProtocolDepends(o, true);
+  o.onchange = function (_ev, sectionId, value) {
+    if (value === '1') {
+      if (getCurrentOptionValue(sectionId, 'open_firewall_port', '1') === '1') {
+        setWidgetValue(sectionId, 'open_firewall_port', '0');
+      }
+      const curListen = normalizeHost(
+        getCurrentOptionValue(sectionId, 'listen', '0.0.0.0'),
+      );
+      if (!curListen || curListen === '0.0.0.0' || curListen === '::') {
+        setWidgetValue(sectionId, 'listen', '127.0.0.1');
+      }
+      if (!`${getCurrentOptionValue(sectionId, 'public_port', '')}`.trim()) {
+        setWidgetValue(sectionId, 'public_port', '443');
+      }
+    }
+  };
+
+  o = section.option(
+    form.Flag,
     'open_firewall_port',
     _('Open firewall port'),
     _(
@@ -5603,7 +5605,7 @@ function createServerContent(section, options = {}) {
     'listen',
     _('Listen address'),
     _(
-      'Choose whether this server listens on all interfaces, only Local (LAN), or a specific External (WAN) interface IP.',
+      'Choose whether this server listens on all interfaces, only Local (LAN), loopback (127.0.0.1 / ::1 for reverse proxy), or a specific External (WAN) interface IP.',
     ),
   );
   o.default = '0.0.0.0';
@@ -5648,6 +5650,25 @@ function createServerContent(section, options = {}) {
         return uci.get(UCI_PACKAGE, sectionId, 'public_host') || host || '';
       },
     );
+  };
+
+  o = section.option(
+    form.Value,
+    'public_port',
+    _('External port'),
+    _(
+      'External port advertised in client links, subscriptions, and QR codes (e.g. 443 behind Nginx/HAProxy). Leave empty to use the listen port.',
+    ),
+  );
+  o.modalonly = true;
+  o.rmempty = true;
+  o.placeholder = '443';
+  o.validate = validateOptionalPort;
+  addPortProtocolDepends(o, true);
+  o.cfgvalue = function (sectionId) {
+    const val =
+      `${uci.get(UCI_PACKAGE, sectionId, 'public_port') ?? ''}`.trim();
+    return val === '0' ? '' : val;
   };
 
   o = section.option(form.ListValue, 'routing_mode', _('Routing mode'));
@@ -7539,9 +7560,11 @@ export default baseclass.extend({
   applyServerCapabilities,
   buildAwgAmneziaVpnUri,
   buildAwgClientConfig,
+  buildClientLink,
   configureServerSection,
   configureServerSubscription,
   createServerContent,
+  getClientPort,
   preloadServerModalData,
   qrMakeMatrix,
   qrPenaltyScore,

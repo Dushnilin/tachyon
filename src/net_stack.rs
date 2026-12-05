@@ -7215,7 +7215,11 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
 
     #[cfg(feature = "server-inbounds")]
     for srv in store.servers.iter().filter(|s| s.enabled) {
-        if srv.is_tailscale() || !srv.open_firewall_port || srv.listen_port == 0 {
+        if srv.is_tailscale()
+            || !srv.open_firewall_port
+            || srv.listen_port == 0
+            || srv.is_loopback_listen()
+        {
             continue;
         }
         let sec_name = format!("tachyon_srv_{}", sanitize_firewall_section_id(&srv.id));
@@ -9993,6 +9997,57 @@ table inet fw4 {
                 cmds.iter()
                     .any(|c| c.iter().any(|a| a.contains("dest_port=46000 46001"))),
                 "wdtt raw port must be opened alongside listen_port: {cmds:?}"
+            );
+
+            // Reverse-proxy / loopback / disabled open_firewall_port servers must not open WAN ports.
+            let mut rp_store = RouterStoreData::default();
+            rp_store.servers.push(crate::store::InboundServer {
+                id: "rp_loopback".to_string(),
+                enabled: true,
+                protocol: "vless".to_string(),
+                listen: "127.0.0.1".to_string(),
+                listen_port: 9443,
+                public_port: 443,
+                open_firewall_port: true,
+                behind_reverse_proxy: true,
+                ..Default::default()
+            });
+            rp_store.servers.push(crate::store::InboundServer {
+                id: "fw_disabled".to_string(),
+                enabled: true,
+                protocol: "trojan".to_string(),
+                listen: "0.0.0.0".to_string(),
+                listen_port: 8443,
+                open_firewall_port: false,
+                ..Default::default()
+            });
+            rp_store.servers.push(crate::store::InboundServer {
+                id: "direct_wan".to_string(),
+                enabled: true,
+                protocol: "vless".to_string(),
+                listen: "0.0.0.0".to_string(),
+                listen_port: 10443,
+                open_firewall_port: true,
+                ..Default::default()
+            });
+            let rp_cmds = build_firewall_sync_commands(&rp_store, "");
+            assert!(
+                !rp_cmds.iter().any(|c| c
+                    .iter()
+                    .any(|a| a.contains("rp_loopback") || a.contains("9443"))),
+                "loopback reverse proxy must never open WAN firewall port: {rp_cmds:?}"
+            );
+            assert!(
+                !rp_cmds.iter().any(|c| c
+                    .iter()
+                    .any(|a| a.contains("fw_disabled") || a.contains("8443"))),
+                "open_firewall_port=false must never open WAN firewall port: {rp_cmds:?}"
+            );
+            assert!(
+                rp_cmds
+                    .iter()
+                    .any(|c| c.iter().any(|a| a.contains("dest_port=10443"))),
+                "direct server with open_firewall_port=true must still open WAN port: {rp_cmds:?}"
             );
         }
     }

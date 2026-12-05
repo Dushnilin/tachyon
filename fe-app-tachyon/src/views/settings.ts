@@ -5711,6 +5711,51 @@ function createSettingsContent(section, capabilities) {
 
   o = section.taboption(
     'services',
+    form.Value,
+    'luci_launcher_url',
+    _('LuCI Launcher URL'),
+    _(
+      'Custom HTTP or HTTPS URL used when opening Tachyon from LuCI (Services -> Tachyon). Leave empty to use http://<router-host>:1680 automatically.',
+    ),
+  );
+  o.placeholder = 'https://tachyon.example.com';
+  o.rmempty = true;
+  o.validate = function (_section_id, value) {
+    const trimmed = `${value ?? ''}`.trim();
+    if (!trimmed) return true;
+    if (/[\s\u0000-\u001F\u007F]/.test(trimmed)) {
+      return _('URL must not contain spaces or control characters');
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        Boolean(parsed.hostname)
+      ) {
+        return true;
+      }
+    } catch {
+      // Fall through to validation message below
+    }
+    return _(
+      'Use a valid HTTP or HTTPS URL (e.g. https://tachyon.example.com)',
+    );
+  };
+
+  o = section.taboption(
+    'services',
+    form.Flag,
+    'luci_launcher_auto_open',
+    _('Auto-open panel from LuCI'),
+    _(
+      'Automatically open the Tachyon web panel in a new tab when visiting Services -> Tachyon in LuCI. Disable to show manual launch buttons only.',
+    ),
+  );
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'services',
     form.Flag,
     'enable_yacd',
     _('Enable YACD'),

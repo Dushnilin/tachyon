@@ -24,6 +24,7 @@ function loadServerHelpers(values) {
     'formatHostForUri',
     'getServerName',
     'getServerPort',
+    'getClientPort',
     'getPublicHost',
     'qrGetBit',
     'qrAppendBits',

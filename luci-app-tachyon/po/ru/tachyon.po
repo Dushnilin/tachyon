@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 12:13+0300\n"
-"PO-Revision-Date: 2026-12-05 12:13+0300\n"
+"POT-Creation-Date: 2026-12-05 13:55+0300\n"
+"PO-Revision-Date: 2026-12-05 13:55+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -1226,6 +1226,9 @@ msgstr "Авто-генерация HWID"
 msgid "Auto-heal network stack"
 msgstr "Автовосстановление сетевого стека"
 
+msgid "Auto-open panel from LuCI"
+msgstr "Автооткрытие панели из LuCI"
+
 msgid "Auto-repair config & IPv6 rules (doctor --fix)"
 msgstr "Автоисправление конфига и IPv6-правил (doctor --fix)"
 
@@ -1312,6 +1315,9 @@ msgstr "Автоматически увеличивать интервалы п�
 
 msgid "Automatically open port in router firewall (nftables)"
 msgstr "Автоматически открыть порт в межсетевом экране (nftables)"
+
+msgid "Automatically open the Tachyon web panel in a new tab when visiting Services -> Tachyon in LuCI. Disable to show manual launch buttons only."
+msgstr "Автоматически открывать веб-панель Tachyon в новой вкладке при переходе в Службы -> Tachyon в LuCI. Отключите, чтобы отображать только кнопки ручного открытия."
 
 msgid "Automatically probe the primary WAN interface and switch the default route to the backup WAN interface (e.g. 4G modem or secondary router) when the primary provider loses connectivity, without breaking routing or firewall rules."
 msgstr "Автоматически проверять доступность интернета через основной WAN-порт и переключать маршрут по умолчанию на резервный WAN (например, 4G-модем или второй роутер) при пропадании связи у основного провайдера, не нарушая работу правил маршрутизации и межсетевого экрана."
@@ -1982,8 +1988,8 @@ msgstr "Выбрать из списка серверов"
 msgid "Choose whether this schedule rule is permanently active (24/7) or restricted to specific hours."
 msgstr "Выберите, действует ли расписание круглосуточно (24/7) или только в заданные часы."
 
-msgid "Choose whether this server listens on all interfaces, only Local (LAN), or a specific External (WAN) interface IP."
-msgstr "Выберите, слушает ли сервер на всех интерфейсах, только в локальной сети (LAN) или на конкретном внешнем адресе (WAN)."
+msgid "Choose whether this server listens on all interfaces, only Local (LAN), loopback (127.0.0.1 / ::1 for reverse proxy), or a specific External (WAN) interface IP."
+msgstr "Выберите, слушает ли сервер на всех интерфейсах, только в локальной сети (LAN), на loopback (127.0.0.1 / ::1 для обратного прокси) или на конкретном внешнем адресе (WAN)."
 
 msgid "Choose whether to install updates immediately when detected or at a scheduled time (e.g. maintenance window)"
 msgstr "Выберите, устанавливать ли обновления сразу при обнаружении или по расписанию (например, в ночное окно обслуживания)"
@@ -2803,6 +2809,9 @@ msgstr "Свои домены"
 
 msgid "Custom Domains, Subnets & Devices"
 msgstr "Свои домены, подсети и устройства"
+
+msgid "Custom HTTP or HTTPS URL used when opening Tachyon from LuCI (Services -> Tachyon). Leave empty to use http://<router-host>:1680 automatically."
+msgstr "Пользовательский HTTP- или HTTPS-адрес для открытия Tachyon из LuCI (Службы -> Tachyon). Оставьте пустым, чтобы использовать http://<хост-роутера>:1680 автоматически."
 
 msgid "Custom HWID (x-hwid)"
 msgstr "Свой HWID (x-hwid)"
@@ -3902,6 +3911,9 @@ msgstr "Включить автозапуск службы"
 msgid "Enable subscription"
 msgstr "Включить подписку"
 
+msgid "Enable when an external reverse proxy (Nginx, HAProxy, etc. with SNI routing) forwards external traffic to this server on a local address. Keeps the internal port closed on WAN and avoids false firewall warnings."
+msgstr "Включите, если внешний обратный прокси (Nginx, HAProxy и др. с SNI-маршрутизацией) перенаправляет внешний трафик на этот сервер по локальному адресу. Внутренний порт остаётся закрытым на WAN и не вызывает ложных предупреждений межсетевого экрана."
+
 msgid "Enabled"
 msgstr "Включено"
 
@@ -4255,6 +4267,12 @@ msgstr "Внешний (WAN)"
 
 msgid "External fwmark"
 msgstr "Внешний fwmark"
+
+msgid "External port"
+msgstr "Внешний порт"
+
+msgid "External port advertised in client links, subscriptions, and QR codes (e.g. 443 behind Nginx/HAProxy). Leave empty to use the listen port."
+msgstr "Внешний порт для клиентских ссылок, подписок и QR-кодов (например, 443 за Nginx/HAProxy). Оставьте пустым, чтобы использовать порт прослушивания."
 
 msgid "Extra CLI Strategy String (optional)"
 msgstr "Дополнительная CLI-строка (необязательно)"
@@ -6908,6 +6926,9 @@ msgstr "Нижняя граница должна быть <= верхней"
 msgid "Lower bound must be >= 1 and <= upper bound"
 msgstr "Нижняя граница должна быть >= 1 и <= верхней"
 
+msgid "LuCI Launcher URL"
+msgstr "URL запуска из LuCI"
+
 msgid "LuCI Web UI"
 msgstr "Веб-интерфейс LuCI"
 
@@ -9541,6 +9562,9 @@ msgstr "Переиспользуемые атомарные условия и с
 
 msgid "Reusable service lists, domain/IP sets, and boolean rules (AND / OR / NOT) attached to routing sections."
 msgstr "Списки сервисов, домены, подсети и составные логические условия (AND / OR / NOT) для секций."
+
+msgid "Reverse proxy mode"
+msgstr "Режим обратного прокси"
 
 msgid "Revert before"
 msgstr "Откатить до"
@@ -12275,6 +12299,9 @@ msgstr "НЕ ПОДТВЕРЖДЕНО"
 msgid "UPLINK (TX)"
 msgstr "ОТДАЧА (TX)"
 
+msgid "URL must not contain spaces or control characters"
+msgstr "URL не должен содержать пробелы или управляющие символы"
+
 msgid "URL must start with vless://, vmess://, ss://, trojan://, socks4://, socks4a://, socks5://, http://, https://, hysteria2://, hy2://, tuic://, fptn://, or fptn:"
 msgstr "URL должен начинаться с vless://, vmess://, ss://, trojan://, socks4://, socks4a://, socks5://, http://, https://, hysteria2://, hy2://, tuic://, fptn:// или fptn:"
 
@@ -12643,6 +12670,9 @@ msgstr "Используйте неотрицательное целое чис�
 
 msgid "Use a non-zero secret"
 msgstr "Используйте ненулевой секрет"
+
+msgid "Use a valid HTTP or HTTPS URL (e.g. https://tachyon.example.com)"
+msgstr "Укажите корректный HTTP или HTTPS URL (например, https://tachyon.example.com)"
 
 msgid "Use an HTTP or HTTPS URL"
 msgstr "Используйте HTTP или HTTPS URL"
@@ -13319,6 +13349,9 @@ msgstr "эндпоинтов доступно"
 msgid "entries"
 msgstr "записей"
 
+msgid "external port"
+msgstr "внешний порт"
+
 msgid "extlen (TLS extensions length field)"
 msgstr "extlen (поле длины расширений TLS)"
 
@@ -13354,6 +13387,9 @@ msgstr "host+1 (1-й байт имени хоста)"
 
 msgid "hosts lists"
 msgstr "списки hosts"
+
+msgid "internal port closed on WAN"
+msgstr "внутренний порт закрыт на WAN"
 
 msgid "iptables chains"
 msgstr "Цепочки iptables"
@@ -13783,6 +13819,9 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Choose whether this server listens on all interfaces, only Local (LAN), or a specific External (WAN) interface IP."
+msgstr "Выберите, слушает ли сервер на всех интерфейсах, только в локальной сети (LAN) или на конкретном внешнем адресе (WAN)."
 
 msgid "Expires"
 msgstr "Истекает"

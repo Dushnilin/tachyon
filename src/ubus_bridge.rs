@@ -9102,6 +9102,8 @@ fn proc_net_listen_ports(proto: &str) -> Vec<(String, u16)> {
             } else if is_v6 && hex_ip.len() == 32 {
                 if hex_ip == "00000000000000000000000000000000" {
                     "::".to_string()
+                } else if hex_ip == "00000000000000000000000001000000" {
+                    "::1".to_string()
                 } else {
                     hex_ip.to_string()
                 }
@@ -9121,15 +9123,20 @@ fn check_proc_port_listening(listen: &str, port: u16, required_proto: &str) -> i
     if port == 0 {
         return -1;
     }
+    let listen_norm = match listen.trim() {
+        "[::1]" => "::1",
+        other => other,
+    };
     for proto in required_proto.split_whitespace() {
         let listeners = proc_net_listen_ports(proto);
         let found = listeners.iter().any(|(addr, p)| {
             *p == port
                 && (addr == "0.0.0.0"
                     || addr == "::"
-                    || listen == "0.0.0.0"
-                    || listen == "::"
-                    || addr == listen)
+                    || listen_norm == "0.0.0.0"
+                    || listen_norm == "::"
+                    || (listen_norm == "localhost" && (addr == "127.0.0.1" || addr == "::1"))
+                    || addr == listen_norm)
         });
         if !found {
             return 0;
@@ -9696,17 +9703,45 @@ fn assess_inbound_firewall(
     listen: &str,
     listen_port: u16,
     open_firewall_port: bool,
+    behind_reverse_proxy: bool,
+    public_port: u16,
     required_proto: &str,
     fw4_in: &str,
     fw4_dstnat: &str,
     uci_fw: &str,
     local_ips: &[String],
 ) -> (i32, i32, String, &'static str) {
+    if is_ts || protocol == "json_inbound" || listen_port == 0 {
+        return (0, -1, String::new(), "");
+    }
+    if behind_reverse_proxy {
+        if public_port > 0 {
+            let fw_open = check_fw4_port_open_with_redirects(
+                fw4_in,
+                fw4_dstnat,
+                uci_fw,
+                public_port,
+                required_proto,
+                local_ips,
+            );
+            let dnat_summary = detect_firewall_dnat_summary(
+                fw4_dstnat,
+                uci_fw,
+                public_port,
+                required_proto,
+                local_ips,
+            )
+            .unwrap_or_default();
+            if fw_open == 1 {
+                return (0, 1, dnat_summary, "reverse_proxy");
+            }
+        }
+        return (0, -1, String::new(), "reverse_proxy");
+    }
     let listen_t = listen.trim();
     let is_loopback = matches!(listen_t, "127.0.0.1" | "::1" | "[::1]" | "localhost");
-    if is_ts || protocol == "json_inbound" || listen_port == 0 || is_loopback {
-        let reason = if is_loopback { "local_listen" } else { "" };
-        return (0, -1, String::new(), reason);
+    if is_loopback {
+        return (0, -1, String::new(), "local_listen");
     }
     let fw_open = check_fw4_port_open_with_redirects(
         fw4_in,
@@ -10262,20 +10297,29 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
         let firewall_skip_precheck = is_ts
             || srv.protocol == "json_inbound"
             || listen_port == 0
-            || matches!(listen.trim(), "127.0.0.1" | "::1" | "[::1]" | "localhost");
+            || (!srv.behind_reverse_proxy && srv.is_loopback_listen());
         #[cfg(target_os = "linux")]
         let (firewall_required, firewall_open, firewall_dnat, firewall_skip_reason) =
             if !firewall_skip_precheck {
                 let local_ips = collect_local_router_ips(&wan_ip, &wan_ipv6, &listen, &ip_addr_out);
-                let quick = check_fw4_port_open_with_redirects(
-                    &fw4_in,
-                    &fw4_dstnat,
-                    "",
-                    listen_port,
-                    &required_proto,
-                    &local_ips,
-                );
-                let uci_fw = if quick == 1 {
+                let check_port = if srv.behind_reverse_proxy {
+                    srv.public_port
+                } else {
+                    listen_port
+                };
+                let quick = if check_port > 0 {
+                    check_fw4_port_open_with_redirects(
+                        &fw4_in,
+                        &fw4_dstnat,
+                        "",
+                        check_port,
+                        &required_proto,
+                        &local_ips,
+                    )
+                } else {
+                    -1
+                };
+                let uci_fw = if quick == 1 || (srv.behind_reverse_proxy && srv.public_port == 0) {
                     ""
                 } else {
                     uci_fw_cache
@@ -10296,6 +10340,8 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
                     &listen,
                     listen_port,
                     srv.open_firewall_port,
+                    srv.behind_reverse_proxy,
+                    srv.public_port,
                     &required_proto,
                     &fw4_in,
                     &fw4_dstnat,
@@ -10303,8 +10349,9 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
                     &local_ips,
                 )
             } else {
-                let reason = if matches!(listen.trim(), "127.0.0.1" | "::1" | "[::1]" | "localhost")
-                {
+                let reason = if srv.behind_reverse_proxy {
+                    "reverse_proxy"
+                } else if srv.is_loopback_listen() {
                     "local_listen"
                 } else {
                     ""
@@ -10314,13 +10361,16 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
         #[cfg(not(target_os = "linux"))]
         let (firewall_required, firewall_open, firewall_dnat, firewall_skip_reason) =
             if firewall_skip_precheck {
-                let reason = if matches!(listen.trim(), "127.0.0.1" | "::1" | "[::1]" | "localhost")
-                {
+                let reason = if srv.behind_reverse_proxy {
+                    "reverse_proxy"
+                } else if srv.is_loopback_listen() {
                     "local_listen"
                 } else {
                     ""
                 };
                 (0, -1, String::new(), reason)
+            } else if srv.behind_reverse_proxy {
+                (0, -1, String::new(), "reverse_proxy")
             } else if !srv.open_firewall_port {
                 (0, -1, String::new(), "auto_open_disabled")
             } else {
@@ -10398,6 +10448,9 @@ fn build_check_inbounds_result(d: &crate::store::RouterStoreData) -> Value {
             "listen": listen,
             "listen_port": listen_port,
             "public_host": public_host,
+            "public_port": srv.public_port,
+            "effective_public_port": srv.effective_public_port(),
+            "behind_reverse_proxy": i32::from(srv.behind_reverse_proxy),
             "public_host_ips": public_host_ips_vec.join(" "),
             "expected_type": expected_type,
             "required_proto": required_proto,
@@ -15942,6 +15995,12 @@ async fn sync_uci_to_rust_store_inner(
             .collect();
         #[cfg(feature = "tg-bot")]
         let old_telegram = candidate.telegram.clone();
+        let prev_launcher = (
+            candidate.settings.listen_port,
+            candidate.settings.web_base_path.clone(),
+            candidate.settings.luci_launcher_url.clone(),
+            candidate.settings.luci_launcher_auto_open,
+        );
         let imported = candidate.import_from_json_sections(&snapshot);
         apply_entware_dns_from_json_sections(&snapshot, &mut candidate);
         drop(snapshot);
@@ -16038,6 +16097,21 @@ async fn sync_uci_to_rust_store_inner(
                 }
             }
             sync_section_cache(&candidate);
+            let next_launcher = (
+                candidate.settings.listen_port,
+                candidate.settings.web_base_path.clone(),
+                candidate.settings.luci_launcher_url.clone(),
+                candidate.settings.luci_launcher_auto_open,
+            );
+            if next_launcher != prev_launcher && !crate::platform::is_entware() {
+                sync_router_luci_launcher(
+                    next_launcher.0,
+                    &next_launcher.1,
+                    &next_launcher.2,
+                    next_launcher.3,
+                )
+                .await;
+            }
             #[cfg(feature = "tg-bot")]
             if tg_changed {
                 crate::tg_bot::set_runtime_override(None);
@@ -17729,7 +17803,12 @@ fn write_file_if_changed(path: &Path, content: &str) -> std::io::Result<bool> {
     Ok(true)
 }
 
-fn render_luci_launcher_js(port: u16, web_base_path: &str) -> String {
+fn render_luci_launcher_js(
+    port: u16,
+    web_base_path: &str,
+    custom_url: &str,
+    auto_open: bool,
+) -> String {
     let norm_path = {
         let trimmed = web_base_path.trim();
         if trimmed.is_empty() || trimmed == "/" {
@@ -17742,9 +17821,14 @@ fn render_luci_launcher_js(port: u16, web_base_path: &str) -> String {
     };
     let port_json = port.to_string();
     let path_json = serde_json::to_string(&norm_path).unwrap_or_else(|_| "\"/\"".to_string());
+    let norm_custom_url = crate::store::normalize_luci_launcher_url(custom_url);
+    let custom_url_json =
+        serde_json::to_string(&norm_custom_url).unwrap_or_else(|_| "\"\"".to_string());
+    let auto_open_json = if auto_open { "true" } else { "false" };
 
     format!(
-        r#"'use strict';
+        r#"// Managed by Tachyon (settings: luci_launcher_url, luci_launcher_auto_open)
+'use strict';
 'require view';
 
 return view.extend({{
@@ -17755,22 +17839,26 @@ return view.extend({{
 	render: function() {{
 		var port = {port_json};
 		var basePath = {path_json};
+		var customUrl = {custom_url_json};
+		var autoOpen = {auto_open_json};
 		var rawHost = window.location.hostname || '192.168.1.1';
 		var host = rawHost.indexOf(':') !== -1 && rawHost.charAt(0) !== '['
 			? '[' + rawHost + ']'
 			: rawHost;
-		var targetUrl = 'http://' + host + ':' + port + basePath;
+		var targetUrl = customUrl ? customUrl : ('http://' + host + ':' + port + basePath);
 		var isRu = (document.documentElement.lang || navigator.language || '')
 			.toLowerCase()
 			.indexOf('ru') === 0;
 
 		var popupOpened = false;
-		try {{
-			var win = window.open(targetUrl, '_blank', 'noopener,noreferrer');
-			if (win) {{
-				popupOpened = true;
-			}}
-		}} catch (e) {{}}
+		if (autoOpen) {{
+			try {{
+				var win = window.open(targetUrl, '_blank', 'noopener,noreferrer');
+				if (win) {{
+					popupOpened = true;
+				}}
+			}} catch (e) {{}}
+		}}
 
 		var titleText = 'Tachyon';
 		var descText = popupOpened
@@ -17828,6 +17916,8 @@ pub async fn ensure_luci_launcher_installed_in(
     root: &Path,
     port: u16,
     web_base_path: &str,
+    custom_url: &str,
+    auto_open: bool,
 ) -> bool {
     let menu_dir = root.join("usr/share/luci/menu.d");
     let acl_dir = root.join("usr/share/rpcd/acl.d");
@@ -17862,7 +17952,7 @@ pub async fn ensure_luci_launcher_installed_in(
 }
 "#;
 
-    let launcher_js = render_luci_launcher_js(port, web_base_path);
+    let launcher_js = render_luci_launcher_js(port, web_base_path, custom_url, auto_open);
 
     let menu_path = menu_dir.join("tachyon-launcher.json");
     let acl_path = acl_dir.join("tachyon-launcher.json");
@@ -17875,17 +17965,32 @@ pub async fn ensure_luci_launcher_installed_in(
     if let Ok(true) = write_file_if_changed(&acl_path, acl_json) {
         changed = true;
     }
-    if let Ok(true) = write_file_if_changed(&view_path, &launcher_js) {
+    let preserve_custom_js = std::fs::read_to_string(&view_path)
+        .map(|raw| raw.contains("// tachyon:no-overwrite"))
+        .unwrap_or(false);
+    if !preserve_custom_js && let Ok(true) = write_file_if_changed(&view_path, &launcher_js) {
         changed = true;
     }
     changed
 }
 
-pub async fn sync_router_luci_launcher(port: u16, web_base_path: &str) {
+pub async fn sync_router_luci_launcher(
+    port: u16,
+    web_base_path: &str,
+    custom_url: &str,
+    auto_open: bool,
+) {
     if !cfg!(target_os = "linux") || crate::platform::is_entware() {
         return;
     }
-    let changed = ensure_luci_launcher_installed_in(Path::new("/"), port, web_base_path).await;
+    let changed = ensure_luci_launcher_installed_in(
+        Path::new("/"),
+        port,
+        web_base_path,
+        custom_url,
+        auto_open,
+    )
+    .await;
     if changed {
         if let Ok(entries) = std::fs::read_dir("/tmp") {
             for entry in entries.flatten() {
@@ -18873,27 +18978,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
 
         // Without LuCI dirs present, nothing should be created
-        assert!(!ensure_luci_launcher_installed_in(&tmp, 1680, "/").await);
+        assert!(!ensure_luci_launcher_installed_in(&tmp, 1680, "/", "", true).await);
         assert!(!tmp.exists());
 
         // With LuCI menu.d and rpcd acl.d present, first sync creates files
         std::fs::create_dir_all(tmp.join("usr/share/luci/menu.d")).unwrap();
         std::fs::create_dir_all(tmp.join("usr/share/rpcd/acl.d")).unwrap();
-        assert!(ensure_luci_launcher_installed_in(&tmp, 1680, "/").await);
+        assert!(ensure_luci_launcher_installed_in(&tmp, 1680, "/", "", true).await);
 
         let js_path = tmp.join("www/luci-static/resources/view/tachyon/launcher.js");
         let js_raw = std::fs::read_to_string(&js_path).unwrap();
         assert!(js_raw.contains("var port = 1680;"));
+        assert!(js_raw.contains("var autoOpen = true;"));
         assert!(js_raw.contains("window.open(targetUrl, '_blank'"));
 
         // Second sync with identical port & path must be a no-op (zero flash wear)
-        assert!(!ensure_luci_launcher_installed_in(&tmp, 1680, "/").await);
+        assert!(!ensure_luci_launcher_installed_in(&tmp, 1680, "/", "", true).await);
 
         // Changing port updates launcher.js
-        assert!(ensure_luci_launcher_installed_in(&tmp, 1880, "/panel").await);
+        assert!(ensure_luci_launcher_installed_in(&tmp, 1880, "/panel", "", true).await);
         let js_updated = std::fs::read_to_string(&js_path).unwrap();
         assert!(js_updated.contains("var port = 1880;"));
         assert!(js_updated.contains("\"/panel\""));
+
+        // Custom HTTPS URL + disabled auto-open are persisted into launcher.js
+        assert!(
+            ensure_luci_launcher_installed_in(&tmp, 1680, "/", "HTTPS://panel.example.com/", false)
+                .await
+        );
+        let js_custom = std::fs::read_to_string(&js_path).unwrap();
+        assert!(js_custom.contains("var customUrl = \"https://panel.example.com/\";"));
+        assert!(js_custom.contains("var autoOpen = false;"));
+        assert!(js_custom.contains("if (autoOpen)"));
+
+        // User override marker prevents overwriting manual launcher.js
+        let manual_js = "// tachyon:no-overwrite\n'use strict';\n";
+        std::fs::write(&js_path, manual_js).unwrap();
+        assert!(!ensure_luci_launcher_installed_in(&tmp, 1680, "/", "", true).await);
+        assert_eq!(std::fs::read_to_string(&js_path).unwrap(), manual_js);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -19233,6 +19355,8 @@ mod tests {
                     "::",
                     10443,
                     false,
+                    false,
+                    0,
                     "tcp",
                     "",
                     "\t\ttcp dport 443 dnat ip to 192.168.1.1:10443",
@@ -19243,7 +19367,7 @@ mod tests {
             );
             assert_eq!(
                 assess_inbound_firewall(
-                    false, "vless", "::", 10443, false, "tcp", "", "", "", &local_ips
+                    false, "vless", "::", 10443, false, false, 0, "tcp", "", "", "", &local_ips
                 ),
                 (0, -1, String::new(), "auto_open_disabled")
             );
@@ -19254,6 +19378,8 @@ mod tests {
                     "127.0.0.1",
                     10443,
                     false,
+                    false,
+                    0,
                     "tcp",
                     "",
                     "",
@@ -19261,6 +19387,40 @@ mod tests {
                     &local_ips
                 ),
                 (0, -1, String::new(), "local_listen")
+            );
+            assert_eq!(
+                assess_inbound_firewall(
+                    false,
+                    "vless",
+                    "127.0.0.1",
+                    9443,
+                    false,
+                    true,
+                    443,
+                    "tcp",
+                    "\t\ttcp dport 443 accept",
+                    "",
+                    "",
+                    &local_ips
+                ),
+                (0, 1, String::new(), "reverse_proxy")
+            );
+            assert_eq!(
+                assess_inbound_firewall(
+                    false,
+                    "vless",
+                    "127.0.0.1",
+                    9443,
+                    false,
+                    true,
+                    443,
+                    "tcp",
+                    "",
+                    "",
+                    "",
+                    &local_ips
+                ),
+                (0, -1, String::new(), "reverse_proxy")
             );
         }
     }

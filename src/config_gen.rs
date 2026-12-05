@@ -26118,7 +26118,7 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
     };
     let uri_host_owned = format_uri_host_only(bare_host);
     let host = uri_host_owned.as_str();
-    let port = srv.listen_port;
+    let port = srv.effective_public_port();
     let label = &srv.label;
     let sni = if srv.tls_server_name.is_empty() {
         bare_host
@@ -26258,7 +26258,7 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
                 "TCP"
             };
             let mut port_specs: Vec<String> = Vec::new();
-            if !srv.listen_port_range.trim().is_empty() {
+            if srv.public_port == 0 && !srv.listen_port_range.trim().is_empty() {
                 for tok in srv
                     .listen_port_range
                     .split(|c: char| c == ',' || c.is_whitespace())
@@ -26663,7 +26663,10 @@ pub fn build_server_wg_conf(srv: &InboundServer, host_override: Option<&str>) ->
     if !srv.awg_preshared_key.is_empty() {
         lines.push(format!("PresharedKey = {}", srv.awg_preshared_key));
     }
-    lines.push(format!("Endpoint = {endpoint_host}:{}", srv.listen_port));
+    lines.push(format!(
+        "Endpoint = {endpoint_host}:{}",
+        srv.effective_public_port()
+    ));
     lines.push("AllowedIPs = 0.0.0.0/0, ::/0".to_string());
     lines.push(format!(
         "PersistentKeepalive = {}",
@@ -39414,6 +39417,124 @@ mod reserved_outbound_tag_tests {
                 .iter()
                 .any(|sr| sr["domain_suffix"] == json!(["example.net"])),
             "sibling domain condition must compile into sub-rule: {sub_rules:?}"
+        );
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_server_share_uri_and_wg_conf_use_public_port_when_configured() {
+        let mut srv_vless = InboundServer {
+            id: "rp_vless".to_string(),
+            enabled: true,
+            label: "RP-VLESS".to_string(),
+            protocol: "vless".to_string(),
+            security: "reality".to_string(),
+            listen: "127.0.0.1".to_string(),
+            listen_port: 9443,
+            public_host: "vpn.example.com".to_string(),
+            public_port: 443,
+            open_firewall_port: false,
+            behind_reverse_proxy: true,
+            server_uuid: "11111111-2222-3333-4444-555555555555".to_string(),
+            reality_public_key: "PUBKEY".to_string(),
+            reality_short_id: "01020304".to_string(),
+            ..Default::default()
+        };
+        let uri_rp = build_server_share_uri(&srv_vless, None);
+        assert!(
+            uri_rp.starts_with("vless://11111111-2222-3333-4444-555555555555@vpn.example.com:443?"),
+            "VLESS share URI must use public_port 443: {uri_rp}"
+        );
+
+        srv_vless.public_port = 0;
+        let uri_direct = build_server_share_uri(&srv_vless, None);
+        assert!(
+            uri_direct
+                .starts_with("vless://11111111-2222-3333-4444-555555555555@vpn.example.com:9443?"),
+            "without public_port, VLESS share URI must fall back to listen_port 9443: {uri_direct}"
+        );
+
+        let srv_trojan = InboundServer {
+            id: "rp_trojan".to_string(),
+            label: "RP-Trojan".to_string(),
+            protocol: "trojan".to_string(),
+            listen: "127.0.0.1".to_string(),
+            listen_port: 9444,
+            public_host: "vpn.example.com".to_string(),
+            public_port: 443,
+            password: "secret".to_string(),
+            ..Default::default()
+        };
+        assert!(
+            build_server_share_uri(&srv_trojan, None)
+                .starts_with("trojan://secret@vpn.example.com:443?")
+        );
+
+        let srv_vmess = InboundServer {
+            id: "rp_vmess".to_string(),
+            label: "RP-VMess".to_string(),
+            protocol: "vmess".to_string(),
+            listen: "127.0.0.1".to_string(),
+            listen_port: 9445,
+            public_host: "vpn.example.com".to_string(),
+            public_port: 443,
+            server_uuid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string(),
+            ..Default::default()
+        };
+        let vmess_uri = build_server_share_uri(&srv_vmess, None);
+        let vmess_b64 = vmess_uri.strip_prefix("vmess://").expect("vmess prefix");
+        let vmess_json: Value =
+            serde_json::from_slice(&B64_STD.decode(vmess_b64).expect("base64")).expect("json");
+        assert_eq!(vmess_json["port"], "443");
+        assert_eq!(vmess_json["add"], "vpn.example.com");
+
+        let srv_ss = InboundServer {
+            id: "rp_ss".to_string(),
+            label: "RP-SS".to_string(),
+            protocol: "shadowsocks".to_string(),
+            listen: "127.0.0.1".to_string(),
+            listen_port: 9388,
+            public_host: "vpn.example.com".to_string(),
+            public_port: 443,
+            password: "pw".to_string(),
+            ..Default::default()
+        };
+        assert!(build_server_share_uri(&srv_ss, None).contains("@vpn.example.com:443#"));
+
+        let srv_mieru = InboundServer {
+            id: "rp_mieru".to_string(),
+            label: "RP-Mieru".to_string(),
+            protocol: "mieru".to_string(),
+            listen: "127.0.0.1".to_string(),
+            listen_port: 9446,
+            listen_port_range: "2012-2022".to_string(),
+            public_host: "vpn.example.com".to_string(),
+            public_port: 443,
+            server_username: "user1".to_string(),
+            password: "pw".to_string(),
+            ..Default::default()
+        };
+        let mieru_uri = build_server_share_uri(&srv_mieru, None);
+        assert!(
+            mieru_uri.contains("port=443"),
+            "Mieru URI with public_port must advertise 443 instead of listen_port_range: {mieru_uri}"
+        );
+
+        let srv_awg = InboundServer {
+            id: "rp_awg".to_string(),
+            protocol: "awg".to_string(),
+            listen: "127.0.0.1".to_string(),
+            listen_port: 59999,
+            public_host: "vpn.example.com".to_string(),
+            public_port: 51820,
+            awg_client_private_key: "CPRIV".to_string(),
+            awg_server_public_key: "SPUB".to_string(),
+            ..Default::default()
+        };
+        let wg_conf = build_server_wg_conf(&srv_awg, None);
+        assert!(
+            wg_conf.contains("Endpoint = vpn.example.com:51820"),
+            "WG conf must use public_port for Endpoint: {wg_conf}"
         );
     }
 }

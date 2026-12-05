@@ -252,6 +252,46 @@ pub fn normalize_tcp_profile(raw: &str) -> String {
     }
 }
 
+pub fn validate_luci_launcher_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(
+            "LuCI launcher URL must not contain whitespace or control characters".to_string(),
+        );
+    }
+    let Some((scheme_raw, rest)) = trimmed.split_once("://") else {
+        return Err("LuCI launcher URL must start with http:// or https://".to_string());
+    };
+    let scheme = scheme_raw.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return Err("LuCI launcher URL must use http:// or https://".to_string());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(after_open) = host_port.strip_prefix('[') {
+        let Some((v6_host, tail)) = after_open.split_once(']') else {
+            return Err("LuCI launcher URL has malformed IPv6 host".to_string());
+        };
+        if !tail.is_empty() && !tail.starts_with(':') {
+            return Err("LuCI launcher URL has malformed host".to_string());
+        }
+        v6_host
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() || host.starts_with('.') {
+        return Err("LuCI launcher URL must contain a valid host".to_string());
+    }
+    Ok(format!("{scheme}://{rest}"))
+}
+
+pub fn normalize_luci_launcher_url(raw: &str) -> String {
+    validate_luci_launcher_url(raw).unwrap_or_default()
+}
+
 pub fn sanitize_cache_path(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.starts_with("/tmp/") || trimmed.starts_with("/var/run/") {
@@ -1058,6 +1098,10 @@ pub struct GlobalSettings {
     pub listen_addr: String,
     pub listen_port: u16,
     pub web_base_path: String,
+    #[serde(default)]
+    pub luci_launcher_url: String,
+    #[serde(default = "default_true")]
+    pub luci_launcher_auto_open: bool,
     pub admin_user: String,
     pub admin_pass_hash: String,
     pub admin_pass_salt: String,
@@ -1540,6 +1584,8 @@ impl Default for GlobalSettings {
             listen_addr: "0.0.0.0".to_string(),
             listen_port: 1680,
             web_base_path: "/".to_string(),
+            luci_launcher_url: String::new(),
+            luci_launcher_auto_open: true,
             admin_user: "admin".to_string(),
             admin_pass_hash: pass_hash,
             admin_pass_salt: salt,
@@ -3399,8 +3445,12 @@ pub struct InboundServer {
     pub listen_port_range: String,
     #[serde(default)]
     pub public_host: String,
+    #[serde(default, alias = "external_port")]
+    pub public_port: u16,
     #[serde(default = "default_true")]
     pub open_firewall_port: bool,
+    #[serde(default, alias = "reverse_proxy")]
+    pub behind_reverse_proxy: bool,
     /// `rules`, `direct`, or `section`
     #[serde(default)]
     pub routing_mode: String,
@@ -4513,6 +4563,21 @@ impl InboundServer {
 
     pub fn is_embedded_tailscale(&self) -> bool {
         self.is_tailscale() && !self.is_native_tailscale()
+    }
+
+    pub fn is_loopback_listen(&self) -> bool {
+        matches!(
+            self.listen.trim(),
+            "127.0.0.1" | "::1" | "[::1]" | "localhost"
+        )
+    }
+
+    pub fn effective_public_port(&self) -> u16 {
+        if self.public_port > 0 {
+            self.public_port
+        } else {
+            self.listen_port
+        }
     }
 }
 
@@ -5848,6 +5913,12 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("tailscale_web_access") {
                         self.settings.tailscale_web_access = normalize_auto_mode(v);
+                    }
+                    if let Some(v) = b.opt("luci_launcher_url") {
+                        self.settings.luci_launcher_url = normalize_luci_launcher_url(v);
+                    }
+                    if let Some(v) = b.opt("luci_launcher_auto_open") {
+                        self.settings.luci_launcher_auto_open = parse_bool(v);
                     }
                     if let Some(v) = b.opt("route_router_traffic") {
                         self.settings.route_router_traffic = parse_bool(v);
@@ -7953,11 +8024,20 @@ impl RouterStoreData {
                         listen_port,
                         listen_port_range,
                         public_host: b.opt("public_host").unwrap_or("").to_string(),
+                        public_port: b
+                            .opt("public_port")
+                            .or_else(|| b.opt("external_port"))
+                            .and_then(|s| s.trim().parse::<u16>().ok())
+                            .unwrap_or(0),
                         open_firewall_port: if is_tailscale_proto {
                             b.opt("open_firewall_port").is_some_and(parse_bool)
                         } else {
                             b.opt("open_firewall_port").is_none_or(parse_bool)
                         },
+                        behind_reverse_proxy: b
+                            .opt("behind_reverse_proxy")
+                            .or_else(|| b.opt("reverse_proxy"))
+                            .is_some_and(parse_bool),
                         routing_mode: b.opt("routing_mode").unwrap_or("rules").to_string(),
                         routing_section: b.opt("routing_section").unwrap_or("").to_string(),
                         security: b.opt("security").unwrap_or("none").to_string(),
@@ -9861,6 +9941,11 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         if srv.id.trim().is_empty() {
             continue;
         }
+        let srv_skip: &[&str] = if srv.public_port == 0 {
+            &["public_port"]
+        } else {
+            &[]
+        };
         out.insert(
             srv.id.clone(),
             struct_to_json_section(
@@ -9869,7 +9954,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 idx,
                 srv,
                 &[],
-                &[],
+                srv_skip,
                 &[],
                 existing_obj(&srv.id),
                 &[],
@@ -11789,6 +11874,8 @@ pub fn sanitize_duplicate_alias_keys(val: &mut Value) -> usize {
     const SERVER_ALIASES: &[(&str, &[&str])] = &[
         ("label", &["name"]),
         ("country", &["server_country"]),
+        ("public_port", &["external_port"]),
+        ("behind_reverse_proxy", &["reverse_proxy"]),
         ("server_uuid", &["client_uuid"]),
         ("password", &["server_password"]),
         ("method", &["ss_method", "shadowsocks_method"]),
@@ -17037,5 +17124,120 @@ config outbound_source 'warp_wizard'
             .expect("cond_comp after edit");
         assert_eq!(comp2.children, vec!["cond_inb".to_string()]);
         assert_eq!(comp2.condition_type, "any");
+    }
+
+    #[test]
+    fn test_luci_launcher_settings_validation_and_roundtrip() {
+        assert_eq!(validate_luci_launcher_url("").unwrap(), "");
+        assert_eq!(validate_luci_launcher_url("   ").unwrap(), "");
+        assert_eq!(
+            validate_luci_launcher_url("HTTPS://panel.example.com:8443/ui").unwrap(),
+            "https://panel.example.com:8443/ui"
+        );
+        assert_eq!(
+            validate_luci_launcher_url("http://192.168.1.1:1680/").unwrap(),
+            "http://192.168.1.1:1680/"
+        );
+        assert!(validate_luci_launcher_url("javascript:alert(1)").is_err());
+        assert!(validate_luci_launcher_url("ftp://example.com").is_err());
+        assert!(validate_luci_launcher_url("https://bad host.example").is_err());
+        assert!(validate_luci_launcher_url("https://").is_err());
+
+        let initial = serde_json::json!({
+            "settings": {
+                ".type": "settings",
+                ".name": "settings",
+                ".index": 0,
+                "luci_launcher_url": "HTTPS://tachyon.example.com/panel",
+                "luci_launcher_auto_open": "0"
+            }
+        });
+        let mut store = RouterStoreData::default();
+        store.import_from_json_sections(initial.as_object().unwrap());
+        assert_eq!(
+            store.settings.luci_launcher_url,
+            "https://tachyon.example.com/panel"
+        );
+        assert!(!store.settings.luci_launcher_auto_open);
+
+        let exported = sync_store_to_json_sections(&store, Some(&initial));
+        assert_eq!(
+            exported["settings"]["luci_launcher_url"],
+            "https://tachyon.example.com/panel"
+        );
+        assert_eq!(exported["settings"]["luci_launcher_auto_open"], "0");
+
+        // Clearing `luci_launcher_url` and re-enabling auto-open in config_sections.json resets them cleanly.
+        let mut cleared = exported.clone();
+        cleared["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("luci_launcher_url");
+        cleared["settings"]["luci_launcher_auto_open"] = serde_json::json!("1");
+        let mut store_cleared = RouterStoreData::default();
+        store_cleared.import_from_json_sections(cleared.as_object().unwrap());
+        assert_eq!(store_cleared.settings.luci_launcher_url, "");
+        assert!(store_cleared.settings.luci_launcher_auto_open);
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_inbound_reverse_proxy_fields_aliases_and_roundtrip() {
+        let mut srv_rp: InboundServer = serde_json::from_value(serde_json::json!({
+            "id": "srv_rp",
+            "protocol": "vless",
+            "listen": "127.0.0.1",
+            "listen_port": 9443,
+            "public_host": "vpn.example.com",
+            "external_port": 443,
+            "open_firewall_port": false,
+            "reverse_proxy": true
+        }))
+        .expect("deserialize InboundServer aliases");
+        assert_eq!(srv_rp.public_port, 443);
+        assert!(srv_rp.behind_reverse_proxy);
+        assert!(!srv_rp.open_firewall_port);
+        assert!(srv_rp.is_loopback_listen());
+        assert_eq!(srv_rp.effective_public_port(), 443);
+
+        srv_rp.listen = "::1".to_string();
+        assert!(srv_rp.is_loopback_listen());
+        srv_rp.listen = "0.0.0.0".to_string();
+        assert!(!srv_rp.is_loopback_listen());
+
+        let mut store = RouterStoreData::default();
+        store.servers.push(srv_rp);
+        store.servers.push(InboundServer {
+            id: "srv_direct".to_string(),
+            enabled: true,
+            protocol: "vless".to_string(),
+            listen: "0.0.0.0".to_string(),
+            listen_port: 8443,
+            public_port: 0,
+            open_firewall_port: true,
+            behind_reverse_proxy: false,
+            ..Default::default()
+        });
+        assert_eq!(store.servers[1].effective_public_port(), 8443);
+
+        let exported = sync_store_to_json_sections(&store, None);
+        assert_eq!(exported["srv_rp"]["public_port"], "443");
+        assert_eq!(exported["srv_rp"]["behind_reverse_proxy"], "1");
+        assert_eq!(exported["srv_rp"]["open_firewall_port"], "0");
+        assert!(
+            exported["srv_direct"].get("public_port").is_none(),
+            "public_port=0 must not be serialized as \"0\" into config_sections.json"
+        );
+
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(exported.as_object().unwrap());
+        let re_rp = reimported
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_rp")
+            .expect("srv_rp reimported");
+        assert_eq!(re_rp.public_port, 443);
+        assert!(re_rp.behind_reverse_proxy);
+        assert!(!re_rp.open_firewall_port);
     }
 }

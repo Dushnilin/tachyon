@@ -19,6 +19,8 @@ function loadBuildHysteria2Link(values) {
     'isIpv6',
     'formatHostForUri',
     'getPublicHost',
+    'getServerPort',
+    'getClientPort',
     'normalizeSha256',
     'serverSafeName',
     'defaultTlsCertificatePath',

@@ -45,6 +45,7 @@ function loadServerFunctions(values) {
     'encodeQuery',
     'getPublicHost',
     'getServerPort',
+    'getClientPort',
     'getTransportParams',
     'serverSafeName',
     'defaultTlsCertificatePath',

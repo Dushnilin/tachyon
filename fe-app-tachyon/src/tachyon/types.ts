@@ -930,6 +930,9 @@ export namespace Tachyon {
     listen: string;
     listen_port: number;
     public_host: string;
+    public_port?: number;
+    effective_public_port?: number;
+    behind_reverse_proxy?: 0 | 1;
     public_host_ips: string;
     expected_type: string;
     required_proto: string;

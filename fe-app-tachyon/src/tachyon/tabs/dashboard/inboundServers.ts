@@ -40,6 +40,8 @@ export interface IServerInboundConfig {
   transport: string;
   listen: string;
   port: string;
+  publicPort: string;
+  behindReverseProxy: boolean;
   routingMode: string;
   routingSection: string;
   routingLabel: string;
@@ -389,6 +391,14 @@ export function getConfiguredServerInbounds(
         protocol === 'tailscale'
           ? 'Mesh'
           : `${raw.listen_port || jsonPort || DEFAULT_PORTS_BY_PROTOCOL[protocol] || '443'}`.trim();
+      const rawPublicPort = `${raw.public_port ?? ''}`.trim();
+      const publicPort =
+        protocol === 'tailscale' || !rawPublicPort || rawPublicPort === '0'
+          ? ''
+          : rawPublicPort;
+      const behindReverseProxy = ['1', 'true', 'yes', 'on'].includes(
+        `${raw.behind_reverse_proxy ?? '0'}`.trim().toLowerCase(),
+      );
 
       const routingMode = `${raw.routing_mode || 'rules'}`.trim();
       const routingSection = `${raw.routing_section || ''}`.trim();
@@ -426,6 +436,8 @@ export function getConfiguredServerInbounds(
         transport,
         listen,
         port,
+        publicPort,
+        behindReverseProxy,
         routingMode,
         routingSection,
         routingLabel,
@@ -979,6 +991,31 @@ function getUi(): any {
   return null;
 }
 
+function formatInboundPortBadge(server: IServerInboundConfig): {
+  label: string;
+  detail: string;
+} {
+  if (server.port === 'Mesh') {
+    return { label: 'Mesh', detail: 'Mesh' };
+  }
+  if (server.publicPort && server.publicPort !== server.port) {
+    return {
+      label: `:${server.port} → :${server.publicPort}`,
+      detail: `${server.listen}:${server.port} → :${server.publicPort}`,
+    };
+  }
+  if (server.behindReverseProxy) {
+    return {
+      label: `:${server.port} (RP)`,
+      detail: `${server.listen}:${server.port}`,
+    };
+  }
+  return {
+    label: `:${server.port}`,
+    detail: `:${server.port}`,
+  };
+}
+
 export function showInboundClientsModal(
   server: IServerInboundConfig,
   summary: IAllInboundsSummary,
@@ -995,7 +1032,8 @@ export function showInboundClientsModal(
   const totalDown = st?.download || 0;
   const totalUp = st?.upload || 0;
   const isPortListening = server.enabled && isTachyonRunning;
-  const portDisplay = server.port === 'Mesh' ? 'Mesh' : `:${server.port}`;
+  const portBadge = formatInboundPortBadge(server);
+  const portDisplay = portBadge.label;
 
   const summaryEl = E(
     'div',
@@ -1308,7 +1346,7 @@ export function renderCollapsibleInboundsBlock(params: {
     servers
       .map((s) => {
         const st = summary.bySection.get(s.sectionId);
-        return `${s.sectionId}:${s.enabled}:${sectionErrors[s.sectionId] || ''}:${st?.activeConns || 0}:${st?.download || 0}:${st?.upload || 0}`;
+        return `${s.sectionId}:${s.enabled}:${s.port}:${s.publicPort}:${s.behindReverseProxy}:${sectionErrors[s.sectionId] || ''}:${st?.activeConns || 0}:${st?.download || 0}:${st?.upload || 0}`;
       })
       .join(';'),
   ].join('|');
@@ -1356,19 +1394,20 @@ export function renderCollapsibleInboundsBlock(params: {
           : 'tachyon-service-dot tachyon-service-dot--online';
 
     const canShowQr = !['tailscale', 'json_inbound'].includes(s.protocol);
-    const portDisplay = s.port === 'Mesh' ? 'Mesh' : `:${s.port}`;
+    const portBadge = formatInboundPortBadge(s);
+    const portDisplay = portBadge.label;
     const isPortListening = s.enabled && isTachyonRunning;
     const portClass = isPortListening
       ? 'tachyon-service-pill tachyon-port-pill--online'
       : 'tachyon-service-pill tachyon-port-pill--offline';
     const portTitle = isPortListening
       ? tr(
-          `Порт ${portDisplay} доступен (прослушивается)`,
-          `Port ${portDisplay} is active and listening`,
+          `Порт ${portBadge.detail} доступен (прослушивается)`,
+          `Port ${portBadge.detail} is active and listening`,
         )
       : tr(
-          `Порт ${portDisplay} недоступен`,
-          `Port ${portDisplay} is unavailable`,
+          `Порт ${portBadge.detail} недоступен`,
+          `Port ${portBadge.detail} is unavailable`,
         );
 
     const displayName = renderFlagEmojis(

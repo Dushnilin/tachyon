@@ -222,7 +222,15 @@ pub async fn run_server_on_listener(
 ) -> anyhow::Result<()> {
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(1680);
     if !crate::platform::is_entware() {
-        ubus_bridge::sync_router_luci_launcher(port, &base_path).await;
+        let (launcher_url, launcher_auto_open) = {
+            let d = state.data.read().await;
+            (
+                d.settings.luci_launcher_url.clone(),
+                d.settings.luci_launcher_auto_open,
+            )
+        };
+        ubus_bridge::sync_router_luci_launcher(port, &base_path, &launcher_url, launcher_auto_open)
+            .await;
     }
     eprintln!("[tachyon] Router Panel listening on http://{bound_addr}{base_path}");
     let conn_sem = Arc::new(tokio::sync::Semaphore::new(256));
@@ -1134,10 +1142,18 @@ async fn dispatch_api(
             }
             let new_port = candidate.settings.listen_port;
             let new_base = candidate.settings.web_base_path.clone();
+            let new_launcher_url = candidate.settings.luci_launcher_url.clone();
+            let new_launcher_auto_open = candidate.settings.luci_launcher_auto_open;
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
                     if !crate::platform::is_entware() {
-                        ubus_bridge::sync_router_luci_launcher(new_port, &new_base).await;
+                        ubus_bridge::sync_router_luci_launcher(
+                            new_port,
+                            &new_base,
+                            &new_launcher_url,
+                            new_launcher_auto_open,
+                        )
+                        .await;
                     }
                     let _ = core.apply_or_reload().await;
                     send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
@@ -4489,6 +4505,15 @@ fn apply_settings_save_payload(
         }
     }
 
+    let validated_launcher_url = if let Some(url_val) = src.get("luci_launcher_url") {
+        let raw_url = url_val.as_str().ok_or_else(|| {
+            "Invalid luci_launcher_url: expected an http:// or https:// URL string.".to_string()
+        })?;
+        Some(crate::store::validate_luci_launcher_url(raw_url)?)
+    } else {
+        None
+    };
+
     if let Some(raw_ent_mode) = src.get("entware_dns_mode").and_then(Value::as_str) {
         let lower = raw_ent_mode.trim().to_ascii_lowercase();
         if !lower.is_empty() && !matches!(lower.as_str(), "redirect" | "override") {
@@ -4573,6 +4598,10 @@ fn apply_settings_save_payload(
                     dst.insert("admin_pass_salt".to_string(), json!(salt));
                     dst.insert("admin_pass_hash".to_string(), json!(hash));
                 }
+            } else if k == "luci_launcher_url" {
+                if let Some(url) = &validated_launcher_url {
+                    dst.insert("luci_launcher_url".to_string(), json!(url));
+                }
             } else if k == "entware_dns_port" {
                 if let Some(p) = parsed_entware_dns_port {
                     dst.insert("entware_dns_port".to_string(), json!(p));
@@ -4603,6 +4632,7 @@ fn apply_settings_save_payload(
                     | "wan_failover_enabled"
                     | "tailscale_enabled"
                     | "download_all_presets"
+                    | "luci_launcher_auto_open"
             ) && v.is_string()
             {
                 let parsed = matches!(
@@ -6282,5 +6312,46 @@ mod tests {
         assert!(res.ok);
         assert_eq!(res.fix_id, "fix_dnsmasq");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_settings_save_luci_launcher_url_and_auto_open_validation() {
+        let base = crate::store::GlobalSettings::default();
+        let saved = apply_settings_save_payload(
+            &base,
+            &json!({
+                "luci_launcher_url": "HTTPS://panel.example.com/tachyon",
+                "luci_launcher_auto_open": false
+            }),
+        )
+        .expect("valid HTTPS LuCI launcher settings must be accepted");
+        assert_eq!(saved.luci_launcher_url, "https://panel.example.com/tachyon");
+        assert!(!saved.luci_launcher_auto_open);
+
+        let saved_str_flag = apply_settings_save_payload(
+            &saved,
+            &json!({
+                "luci_launcher_url": "",
+                "luci_launcher_auto_open": "1"
+            }),
+        )
+        .expect("empty launcher URL and string boolean flag must be accepted");
+        assert_eq!(saved_str_flag.luci_launcher_url, "");
+        assert!(saved_str_flag.luci_launcher_auto_open);
+
+        assert!(
+            apply_settings_save_payload(
+                &base,
+                &json!({ "luci_launcher_url": "javascript:alert(1)" })
+            )
+            .is_err()
+        );
+        assert!(
+            apply_settings_save_payload(
+                &base,
+                &json!({ "luci_launcher_url": "https://bad host.com" })
+            )
+            .is_err()
+        );
     }
 }

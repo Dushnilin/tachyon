@@ -103,4 +103,13 @@ describe('Built-in theme WCAG 2.1 AA contrast invariants', () => {
       ).toBeGreaterThanOrEqual(4.5);
     }
   });
+
+  it('keeps Material Light visually distinct from Apple Light (different bg and accent)', () => {
+    const materialLight = BUILTIN_THEMES.find((t) => t.id === 'material-light');
+    const appleLight = BUILTIN_THEMES.find((t) => t.id === 'apple-light');
+    expect(materialLight).toBeDefined();
+    expect(appleLight).toBeDefined();
+    expect(materialLight?.colors.bg).not.toBe(appleLight?.colors.bg);
+    expect(materialLight?.colors.accent).not.toBe(appleLight?.colors.accent);
+  });
 });
