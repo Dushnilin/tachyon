@@ -4107,6 +4107,56 @@ fn read_firewall_flow_offloading() -> (bool, bool) {
         .unwrap_or((false, false))
 }
 
+#[cfg(feature = "ai-doctor")]
+#[derive(Debug, Clone)]
+struct AiDoctorSnapshot {
+    proxy_mode: String,
+    ai_doctor_provider: String,
+    ai_doctor_model: String,
+    active_sections: Vec<String>,
+    core_rss_bytes: u64,
+    nft_table_active: bool,
+    core_running: bool,
+    core_pid: Option<u32>,
+    core_uptime_secs: u64,
+    active_connections: usize,
+    total_up_bytes: u64,
+    total_down_bytes: u64,
+}
+
+#[cfg(feature = "ai-doctor")]
+async fn build_ai_doctor_snapshot(state: &AppState) -> AiDoctorSnapshot {
+    let (proxy_mode, ai_doctor_provider, ai_doctor_model, active_sections) = {
+        let store = state.data.read().await;
+        (
+            store.settings.proxy_mode.clone(),
+            store.settings.ai_doctor_provider.clone(),
+            store.settings.ai_doctor_model.clone(),
+            store
+                .sections
+                .iter()
+                .filter(|section| section.enabled)
+                .map(|section| format!("{} ({})", section.label, section.connection_type))
+                .collect(),
+        )
+    };
+    let live = state.live.read().await;
+    AiDoctorSnapshot {
+        proxy_mode,
+        ai_doctor_provider,
+        ai_doctor_model,
+        active_sections,
+        core_rss_bytes: live.core_rss_bytes,
+        nft_table_active: live.nft_table_active,
+        core_running: live.core_running,
+        core_pid: live.core_pid,
+        core_uptime_secs: live.core_uptime_secs,
+        active_connections: live.active_connections,
+        total_up_bytes: live.total_up_bytes,
+        total_down_bytes: live.total_down_bytes,
+    }
+}
+
 /// AI Doctor v3.0 with optional live `tachyon-core` health and anomaly probing.
 #[cfg(feature = "ai-doctor")]
 pub async fn run_ai_doctor_with_core(
@@ -4118,8 +4168,7 @@ pub async fn run_ai_doctor_with_core(
         Some(c) => Box::pin(run_local_doctor_with_core(state, c)).await,
         None => run_local_doctor(state).await,
     };
-    let d = Box::new(state.data.read().await.clone());
-    let live = state.live.read().await.clone();
+    let snapshot = build_ai_doctor_snapshot(state).await;
     let sys = sys_info::collect_host_info();
 
     let query_str = user_query.unwrap_or("Проведи полную диагностику маршрутизации и сети роутера");
@@ -4149,19 +4198,14 @@ pub async fn run_ai_doctor_with_core(
         }));
     }
 
-    let mem_mb = live.core_rss_bytes as f64 / (1024.0 * 1024.0);
-    let active_secs: Vec<String> = d
-        .sections
-        .iter()
-        .filter(|s| s.enabled)
-        .map(|s| format!("{} ({})", s.label, s.connection_type))
-        .collect();
+    let mem_mb = snapshot.core_rss_bytes as f64 / (1024.0 * 1024.0);
+    let active_secs = &snapshot.active_sections;
 
     let is_iptables = crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables;
     let fw_diag = if is_iptables {
         format!(
             "iptables `TACHYON_*`: {}",
-            if live.nft_table_active {
+            if snapshot.nft_table_active {
                 "активны"
             } else {
                 "не активны"
@@ -4170,7 +4214,7 @@ pub async fn run_ai_doctor_with_core(
     } else {
         format!(
             "nftables `inet TachyonTable`: {}",
-            if live.nft_table_active {
+            if snapshot.nft_table_active {
                 "активна"
             } else {
                 "не активна"
@@ -4186,17 +4230,18 @@ pub async fn run_ai_doctor_with_core(
          - **Запрос**: _{}_\n\n\
          #### Анализ и рекомендации\n\
          {}\n",
-        if live.core_running {
+        if snapshot.core_running {
             "РАБОТАЕТ"
         } else {
             "ОСТАНОВЛЕНО"
         },
-        live.core_pid
+        snapshot
+            .core_pid
             .map(|p| p.to_string())
             .unwrap_or_else(|| "—".to_string()),
-        live.core_uptime_secs,
+        snapshot.core_uptime_secs,
         mem_mb,
-        d.settings.proxy_mode,
+        snapshot.proxy_mode,
         fw_diag,
         active_secs.len(),
         if active_secs.is_empty() {
@@ -4204,9 +4249,9 @@ pub async fn run_ai_doctor_with_core(
         } else {
             active_secs.join(", ")
         },
-        live.active_connections,
-        live.total_up_bytes,
-        live.total_down_bytes,
+        snapshot.active_connections,
+        snapshot.total_up_bytes,
+        snapshot.total_down_bytes,
         crypto_gen::redact_string(query_str),
         if report.findings.is_empty() {
             "Критических сбоев не обнаружено. Конфигурация секций, DNS FakeIP (`198.18.0.0/15`) и балансировщиков согласована.".to_string()
@@ -4230,8 +4275,8 @@ pub async fn run_ai_doctor_with_core(
 
     json!({
         "ok": true,
-        "provider": d.settings.ai_doctor_provider,
-        "model": d.settings.ai_doctor_model,
+        "provider": snapshot.ai_doctor_provider,
+        "model": snapshot.ai_doctor_model,
         "healthy": report.healthy,
         "analysis": analysis_text,
         "recommendations": recommendations,
@@ -10720,6 +10765,68 @@ pub async fn build_desync_scoreboard(core: &Arc<CoreManager>) -> Value {
 mod tests {
     use super::*;
     use crate::store::{RoutingSection, TrafficCondition};
+
+    #[cfg(feature = "ai-doctor")]
+    #[tokio::test]
+    async fn ai_doctor_snapshot_copies_only_report_inputs() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-ai-doctor-snapshot-{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        let state = crate::store::AppState::load_or_create(dir.join("store.json"))
+            .expect("load AI Doctor test state");
+        {
+            let mut store = state.data.write().await;
+            store.settings.proxy_mode = "tproxy".to_string();
+            store.settings.ai_doctor_provider = "openai".to_string();
+            store.settings.ai_doctor_model = "test-model".to_string();
+            store.sections = vec![
+                crate::store::RoutingSection {
+                    id: "media".to_string(),
+                    enabled: true,
+                    label: "Media".to_string(),
+                    connection_type: "proxy".to_string(),
+                    ..Default::default()
+                },
+                crate::store::RoutingSection {
+                    id: "disabled".to_string(),
+                    enabled: false,
+                    label: "Disabled".to_string(),
+                    connection_type: "direct".to_string(),
+                    ..Default::default()
+                },
+            ];
+        }
+        {
+            let mut live = state.live.write().await;
+            live.core_rss_bytes = 12 * 1024 * 1024;
+            live.nft_table_active = true;
+            live.core_running = true;
+            live.core_pid = Some(4321);
+            live.core_uptime_secs = 60;
+            live.active_connections = 7;
+            live.total_up_bytes = 8;
+            live.total_down_bytes = 9;
+            live.recent_logs.push("unrelated log".to_string());
+            live.throughput_history.push((1, 2, 3));
+        }
+
+        let snapshot = build_ai_doctor_snapshot(&state).await;
+        assert_eq!(snapshot.proxy_mode, "tproxy");
+        assert_eq!(snapshot.ai_doctor_provider, "openai");
+        assert_eq!(snapshot.ai_doctor_model, "test-model");
+        assert_eq!(snapshot.active_sections, vec!["Media (proxy)"]);
+        assert_eq!(snapshot.core_rss_bytes, 12 * 1024 * 1024);
+        assert!(snapshot.nft_table_active);
+        assert!(snapshot.core_running);
+        assert_eq!(snapshot.core_pid, Some(4321));
+        assert_eq!(snapshot.core_uptime_secs, 60);
+        assert_eq!(snapshot.active_connections, 7);
+        assert_eq!(snapshot.total_up_bytes, 8);
+        assert_eq!(snapshot.total_down_bytes, 9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn inbound_only_wireguard_endpoint_is_not_classified_as_outbound() {
