@@ -1229,33 +1229,112 @@ pub async fn get_status(state: &Arc<AppState>) -> Value {
     })
 }
 
+/// Build the read-only store subset used by the 30-second Smart Detect worker.
+/// Omit cached nodes and all unrelated config collections.
+fn snapshot_smart_detect_tick_store(data: &RouterStoreData) -> RouterStoreData {
+    let settings = crate::store::GlobalSettings {
+        rulesets_dir: data.settings.rulesets_dir.clone(),
+        smart_detect_section: data.settings.smart_detect_section.clone(),
+        smart_detect_sections: data.settings.smart_detect_sections.clone(),
+        smart_detect_exclude: data.settings.smart_detect_exclude.clone(),
+        smart_detect_exclude_lists: data.settings.smart_detect_exclude_lists.clone(),
+        ..Default::default()
+    };
+    let sections = data
+        .sections
+        .iter()
+        .map(|sec| RoutingSection {
+            id: sec.id.clone(),
+            enabled: sec.enabled,
+            action: sec.action.clone(),
+            connection_type: sec.connection_type.clone(),
+            condition_refs: sec.condition_refs.clone(),
+            outbound_source_refs: sec.outbound_source_refs.clone(),
+            section_refs: sec.section_refs.clone(),
+            balancer_refs: sec.balancer_refs.clone(),
+            outbound_group_ref: sec.outbound_group_ref.clone(),
+            outbound_group_refs: sec.outbound_group_refs.clone(),
+            interfaces: sec.interfaces.clone(),
+            output_interface: sec.output_interface.clone(),
+            community_lists: sec.community_lists.clone(),
+            domains: sec.domains.clone(),
+            user_domains: sec.user_domains.clone(),
+            exclude_domains: sec.exclude_domains.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let conditions = data
+        .conditions
+        .iter()
+        .map(|cond| crate::store::TrafficCondition {
+            id: cond.id.clone(),
+            community_lists: cond.community_lists.clone(),
+            domains: cond.domains.clone(),
+            user_domains: cond.user_domains.clone(),
+            exclude_domains: cond.exclude_domains.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let outbound_sources = data
+        .outbound_sources
+        .iter()
+        .map(|src| OutboundSource {
+            id: src.id.clone(),
+            enabled: src.enabled,
+            source_type: src.source_type.clone(),
+            ..Default::default()
+        })
+        .collect();
+
+    RouterStoreData {
+        settings,
+        sections,
+        conditions,
+        outbound_sources,
+        ..Default::default()
+    }
+}
+
 /// Execute one bounded Smart Detect poll cycle (called by the background loop).
 pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager>) {
     let now = unix_now_secs();
-    let (settings, live_snap, data_snap) = {
-        let d = state.data.read().await.clone();
-        let l = state.live.read().await.clone();
-        (d.settings.clone(), l, d)
+    let (smart_detect_enabled, smart_detect_mode, ai_persistent_smart_detect, data_snap) = {
+        let data = state.data.read().await;
+        (
+            data.settings.smart_detect,
+            data.settings.smart_detect_mode.clone(),
+            data.settings.ai_persistent_smart_detect,
+            snapshot_smart_detect_tick_store(&data),
+        )
+    };
+    let (core_running, wan_healthy, dns_healthy, config_drift) = {
+        let live = state.live.read().await;
+        (
+            live.core_running,
+            live.wan_healthy,
+            live.dns_healthy,
+            live.config_drift,
+        )
     };
 
-    if !settings.smart_detect {
+    if !smart_detect_enabled {
         let mut rt = runtime_state().write().await;
         rt.paused_reason = "disabled".to_string();
         return;
     }
-    if !live_snap.core_running {
+    if !core_running {
         let mut rt = runtime_state().write().await;
         rt.last_tick_unix = now;
         rt.paused_reason = "core_stopped".to_string();
         return;
     }
-    if !live_snap.wan_healthy || !live_snap.dns_healthy {
+    if !wan_healthy || !dns_healthy {
         let mut rt = runtime_state().write().await;
         rt.last_tick_unix = now;
         rt.paused_reason = "wan_or_dns_unhealthy".to_string();
         return;
     }
-    if live_snap.config_drift {
+    if config_drift {
         let mut rt = runtime_state().write().await;
         rt.last_tick_unix = now;
         rt.paused_reason = "config_drift".to_string();
@@ -1277,10 +1356,10 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
     let candidates = extract_direct_failure_candidates(
         anomalies_res.ok().as_ref(),
         flight_res.ok().as_ref(),
-        &settings.smart_detect_mode,
+        &smart_detect_mode,
     );
 
-    let is_plus = settings.smart_detect_mode.eq_ignore_ascii_case("plus");
+    let is_plus = smart_detect_mode.eq_ignore_ascii_case("plus");
     let mut ready_to_probe: Vec<String> = Vec::new();
     {
         let mut rt = runtime_state().write().await;
@@ -1322,7 +1401,7 @@ pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager
         }
     }
 
-    let should_apply = settings.ai_persistent_smart_detect;
+    let should_apply = ai_persistent_smart_detect;
     struct PendingDetect {
         domain: String,
         saved_rule: String,
@@ -1463,6 +1542,87 @@ mod tests {
             outbound_source_refs: source_refs.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn smart_detect_tick_snapshot_preserves_target_and_exclusion_inputs() {
+        let data = RouterStoreData {
+            settings: crate::store::GlobalSettings {
+                smart_detect_section: "main".to_string(),
+                smart_detect_sections: vec!["main".to_string()],
+                smart_detect_exclude: vec!["skip.example".to_string()],
+                smart_detect_exclude_lists: vec!["hagezi_pro".to_string()],
+                rulesets_dir: "/tmp/tachyon-rulesets".to_string(),
+                ..Default::default()
+            },
+            sections: vec![
+                RoutingSection {
+                    id: "main".to_string(),
+                    enabled: true,
+                    action: "connection".to_string(),
+                    connection_type: "proxy".to_string(),
+                    outbound_source_refs: vec!["source-a".to_string()],
+                    condition_refs: vec!["condition-a".to_string()],
+                    domains: vec!["section.example".to_string()],
+                    user_domains: vec!["learned.example".to_string()],
+                    exclude_domains: vec!["section-excluded.example".to_string()],
+                    ..Default::default()
+                },
+                RoutingSection {
+                    id: "direct".to_string(),
+                    enabled: true,
+                    action: "direct".to_string(),
+                    connection_type: "direct".to_string(),
+                    community_lists: vec!["direct-list".to_string()],
+                    condition_refs: vec!["condition-a".to_string()],
+                    ..Default::default()
+                },
+            ],
+            conditions: vec![crate::store::TrafficCondition {
+                id: "condition-a".to_string(),
+                community_lists: vec!["condition-list".to_string()],
+                domains: vec!["condition.example".to_string()],
+                user_domains: vec!["condition-user.example".to_string()],
+                exclude_domains: vec!["condition-excluded.example".to_string()],
+                ..Default::default()
+            }],
+            outbound_sources: vec![OutboundSource {
+                id: "source-a".to_string(),
+                enabled: true,
+                source_type: "vless".to_string(),
+                cached_nodes: vec![crate::store::ParsedProxyNode::default()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let snapshot = snapshot_smart_detect_tick_store(&data);
+        assert_eq!(
+            resolve_target_sections(&snapshot),
+            resolve_target_sections(&data)
+        );
+        for host in [
+            "skip.example",
+            "section.example",
+            "learned.example",
+            "section-excluded.example",
+            "condition.example",
+            "condition-user.example",
+            "condition-excluded.example",
+        ] {
+            assert_eq!(
+                explain_domain_exclusion(host, &snapshot),
+                explain_domain_exclusion(host, &data),
+                "domain exclusion mismatch for {host}"
+            );
+        }
+        assert_eq!(
+            collect_exclusion_trs_tokens(&snapshot),
+            collect_exclusion_trs_tokens(&data)
+        );
+        assert_eq!(snapshot.settings.rulesets_dir, data.settings.rulesets_dir);
+        assert_eq!(snapshot.outbound_sources.len(), 1);
+        assert!(snapshot.outbound_sources[0].cached_nodes.is_empty());
     }
 
     #[test]
