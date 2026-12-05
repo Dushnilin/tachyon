@@ -2433,13 +2433,25 @@ pub struct ParsedProxyNode {
     pub outbound_json: Value,
 }
 
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_false_bool(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OutboundSource {
     pub id: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
     pub name: String,
-    /// `subscription`, `proxy_links`, `amnezia_config`, `awg`, `wireguard`, `warp`, `fptn`,
+    /// `subscription`, `proxy_links`, `amnezia_config`, `awg`, `wireguard`, `warp`, `warp_auto`, `fptn`,
     /// `openvpn`, `anytls`, `naive`, `mieru`, `snell`, `sudoku`, `masque`, `openconnect`,
     /// `shadowtls`, `trusttunnel`, `tewfai`, `desync`, `zapret2`, `zapret`, `byedpi`,
     /// `tor`, `tailscale`, `interface`, `custom_json`, `mtproto`
@@ -2695,6 +2707,56 @@ pub struct OutboundSource {
     pub warp_fake_packets_delay: String,
     #[serde(default)]
     pub warp_fake_packets_mode: String,
+
+    /// Managed WARP Auto pool & verification parameters.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_protocol: String,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub warp_auto_count: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warp_auto_interval_mins: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub warp_auto_replace_degraded: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_scanner: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_sni: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_awg_i1: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_custom_targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warp_auto_conservative: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_pinned_slots: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_include_colos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_exclude_colos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_include_colo_countries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_exclude_colo_countries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_include_exit_countries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_exclude_exit_countries: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub warp_auto_min_data_kb: u32,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub warp_auto_check_youtube: bool,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub warp_auto_check_discord: bool,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub warp_auto_check_telegram: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_check_custom_url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_services: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_match_mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_resource_tier: String,
 
     /// FPTN
     #[serde(default)]
@@ -6953,6 +7015,63 @@ impl RouterStoreData {
                             .opt("warp_fake_packets_mode")
                             .unwrap_or("")
                             .to_string(),
+                        warp_auto_protocol: b.opt("warp_auto_protocol").unwrap_or("").to_string(),
+                        warp_auto_count: b
+                            .opt("warp_auto_count")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        warp_auto_interval_mins: b
+                            .opt("warp_auto_interval_mins")
+                            .and_then(|s| s.trim().parse::<u32>().ok()),
+                        warp_auto_replace_degraded: b
+                            .opt("warp_auto_replace_degraded")
+                            .is_some_and(parse_bool),
+                        warp_auto_scanner: b.opt("warp_auto_scanner").unwrap_or("").to_string(),
+                        warp_auto_sni: b.opt("warp_auto_sni").unwrap_or("").to_string(),
+                        warp_auto_awg_i1: b.opt("warp_auto_awg_i1").unwrap_or("").to_string(),
+                        warp_auto_custom_targets: b.csv_list("warp_auto_custom_targets"),
+                        warp_auto_conservative: b.opt("warp_auto_conservative").map(parse_bool),
+                        warp_auto_pinned_slots: b
+                            .csv_list("warp_auto_pinned_slots")
+                            .into_iter()
+                            .filter_map(|v| v.parse::<u8>().ok())
+                            .collect(),
+                        warp_auto_include_colos: b.csv_list("warp_auto_include_colos"),
+                        warp_auto_exclude_colos: b.csv_list("warp_auto_exclude_colos"),
+                        warp_auto_include_colo_countries: b
+                            .csv_list("warp_auto_include_colo_countries"),
+                        warp_auto_exclude_colo_countries: b
+                            .csv_list("warp_auto_exclude_colo_countries"),
+                        warp_auto_include_exit_countries: b
+                            .csv_list("warp_auto_include_exit_countries"),
+                        warp_auto_exclude_exit_countries: b
+                            .csv_list("warp_auto_exclude_exit_countries"),
+                        warp_auto_min_data_kb: b
+                            .opt("warp_auto_min_data_kb")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        warp_auto_check_youtube: b
+                            .opt("warp_auto_check_youtube")
+                            .is_some_and(parse_bool),
+                        warp_auto_check_discord: b
+                            .opt("warp_auto_check_discord")
+                            .is_some_and(parse_bool),
+                        warp_auto_check_telegram: b
+                            .opt("warp_auto_check_telegram")
+                            .is_some_and(parse_bool),
+                        warp_auto_check_custom_url: b
+                            .opt("warp_auto_check_custom_url")
+                            .unwrap_or("")
+                            .to_string(),
+                        warp_auto_services: b.csv_list("warp_auto_services"),
+                        warp_auto_match_mode: b
+                            .opt("warp_auto_match_mode")
+                            .unwrap_or("")
+                            .to_string(),
+                        warp_auto_resource_tier: b
+                            .opt("warp_auto_resource_tier")
+                            .unwrap_or("")
+                            .to_string(),
                         fptn_access_token: b
                             .opt("fptn_access_token")
                             .or_else(|| b.opt("access_token"))
@@ -7323,6 +7442,17 @@ impl RouterStoreData {
                         }
                         if src.cached_nodes.is_empty() {
                             load_cached_subscription_nodes_from(&mut src, sub_cache_dir);
+                        }
+                    } else if stype == "warp_auto" {
+                        if let Some(prev) = prev_sources.get(&src.id)
+                            && prev.source_type == "warp_auto"
+                        {
+                            src.cached_nodes = prev.cached_nodes.clone();
+                            src.last_updated_unix = prev.last_updated_unix;
+                            src.sub_last_error = prev.sub_last_error.clone();
+                        }
+                        if src.cached_nodes.is_empty() {
+                            crate::warp_auto::hydrate_source_cached_nodes(&mut src, sub_cache_dir);
                         }
                     }
                     self.outbound_sources.push(src);
@@ -9826,7 +9956,36 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 "warp_local_address",
             ]
         } else {
-            &["url", "nfqws2_opt", "nfqws_opt", "byedpi_cmd_opts"]
+            &[
+                "url",
+                "nfqws2_opt",
+                "nfqws_opt",
+                "byedpi_cmd_opts",
+                "warp_auto_protocol",
+                "warp_auto_count",
+                "warp_auto_interval_mins",
+                "warp_auto_replace_degraded",
+                "warp_auto_scanner",
+                "warp_auto_sni",
+                "warp_auto_awg_i1",
+                "warp_auto_custom_targets",
+                "warp_auto_conservative",
+                "warp_auto_pinned_slots",
+                "warp_auto_include_colos",
+                "warp_auto_exclude_colos",
+                "warp_auto_include_colo_countries",
+                "warp_auto_exclude_colo_countries",
+                "warp_auto_include_exit_countries",
+                "warp_auto_exclude_exit_countries",
+                "warp_auto_min_data_kb",
+                "warp_auto_check_youtube",
+                "warp_auto_check_discord",
+                "warp_auto_check_telegram",
+                "warp_auto_check_custom_url",
+                "warp_auto_services",
+                "warp_auto_match_mode",
+                "warp_auto_resource_tier",
+            ]
         };
         out.insert(
             src.id.clone(),

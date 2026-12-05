@@ -159,4 +159,37 @@ describe('reinstallConfirm', () => {
     expect(mockUi.hideModal).toHaveBeenCalledTimes(2);
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
+
+  it('confirms warp-scanner removal before running onConfirm', async () => {
+    const { confirmReinstallAction, shouldConfirmComponentAction } =
+      await import('../reinstallConfirm');
+    const { getComponentActionKey } = await import(
+      '../../../helpers/getComponentActionKey'
+    );
+    const onConfirm = vi.fn();
+
+    expect(shouldConfirmComponentAction({ action: 'remove' })).toBe(true);
+    expect(getComponentActionKey('warp-scanner', 'remove')).toBe(
+      'warpScannerRemove',
+    );
+
+    const removeAction = {
+      key: 'warpScannerRemove' as const,
+      text: 'Remove',
+      icon: () => document.createElement('span') as any,
+      component: 'warp-scanner' as const,
+      action: 'remove' as const,
+    };
+
+    confirmReinstallAction(removeAction, onConfirm);
+    expect(mockUi.showModal).toHaveBeenCalledTimes(1);
+    const [title, body] = mockUi.showModal.mock.calls[0];
+    expect(title).toBe('Remove WARP Scanner');
+
+    const buttons = collectButtons(body);
+    expect(buttons).toHaveLength(2);
+    buttons[1].click();
+    expect(mockUi.hideModal).toHaveBeenCalledTimes(1);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
 });

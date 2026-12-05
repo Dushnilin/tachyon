@@ -34,12 +34,16 @@ describe('updates cardDefinitions helpers', () => {
   it('resolves component card titles correctly', () => {
     expect(getComponentCardTitle('tachyon')).toBe('Tachyon');
     expect(getComponentCardTitle('tachyon-core')).toBe('Tachyon Core');
+    expect(getComponentCardTitle('warp-scanner')).toBe('WARP Scanner');
   });
 
   it('reads current versions from system info', () => {
     expect(getComponentCurrentVersion('tachyon', mockSystemInfo)).toBe('2.5.0');
     expect(getComponentCurrentVersion('tachyon-core', mockSystemInfo)).toBe(
       '0.2.4',
+    );
+    expect(getComponentCurrentVersion('warp-scanner', mockSystemInfo)).toBe(
+      'not installed',
     );
   });
 
@@ -53,6 +57,7 @@ describe('updates cardDefinitions helpers', () => {
   it('maps install keys for components', () => {
     expect(getComponentInstallKey('tachyon')).toBe('tachyonInstall');
     expect(getComponentInstallKey('tachyon-core')).toBe('tachyonCoreInstall');
+    expect(getComponentInstallKey('warp-scanner')).toBe('warpScannerInstall');
   });
 
   it('creates check and install actions', () => {

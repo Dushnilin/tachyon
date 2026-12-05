@@ -6400,19 +6400,37 @@ body[data-tachyon-ui-mode="simple"] .cbi-modal .cbi-tabmenu > li[data-tab="advan
     transition: border-color var(--transition, 0.14s cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--transition, 0.14s cubic-bezier(0.22, 1, 0.36, 1));
 }
 
-.tachyon-workspace-body .cbi-value-field select,
-#modal_overlay > .modal select,
-.cbi-modal select {
-    height: auto !important;
+.tachyon-workspace-body .cbi-value-field select:not(.tachyon-wa-select__native),
+#modal_overlay > .modal select:not(.tachyon-wa-select__native),
+.cbi-modal select:not(.tachyon-wa-select__native) {
+    height: 36px !important;
     min-height: 36px !important;
-    line-height: 1.4 !important;
+    max-height: 36px !important;
+    line-height: 1.35 !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
     -webkit-appearance: none !important;
+    -moz-appearance: none !important;
     appearance: none !important;
-    padding-right: 32px !important;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238e8e93' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") !important;
+    padding: 6px 32px 6px 10px !important;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23a1a1a6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") !important;
     background-repeat: no-repeat !important;
     background-position: right 10px center !important;
-    background-size: 12px 12px !important;
+    background-size: 14px 14px !important;
+}
+
+.tachyon-workspace-body .cbi-value-field select::picker-icon,
+#modal_overlay > .modal select::picker-icon,
+.cbi-modal select::picker-icon {
+    display: none !important;
+    content: none !important;
+}
+
+.tachyon-workspace-body .cbi-value-field select::-ms-expand,
+#modal_overlay > .modal select::-ms-expand,
+.cbi-modal select::-ms-expand {
+    display: none !important;
 }
 
 .tachyon-workspace-body input[type="text"]:focus,

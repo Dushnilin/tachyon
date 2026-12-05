@@ -88,6 +88,16 @@ export {
   validateMasqueEntry,
 } from './helpers/masqueConfigList';
 export { parseValueList } from './helpers/parseValueList';
+export {
+  FALLBACK_SERVICE_CATALOG,
+  buildDeployPayload,
+  classifyServiceBadge,
+  filterServiceCatalog,
+  formatServiceCsv,
+  formatWarpAutoErrorBanner,
+  parseServiceCsv,
+  summarizePoolServiceMatches,
+} from './helpers/warpAutoServiceUi';
 export { getProxyUrlName } from './helpers/getProxyUrlName';
 export { formatOutboundType } from './helpers/formatOutboundType';
 export { getProxyUrlTransport } from './helpers/getProxyUrlTransport';

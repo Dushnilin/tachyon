@@ -7238,6 +7238,23 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             }
             out.push((tag, Value::Object(obj)));
         }
+        "warp_auto" => {
+            let max_slots = usize::from(if src.warp_auto_count == 0 {
+                3
+            } else {
+                src.warp_auto_count.clamp(1, 16)
+            });
+            for node in src.cached_nodes.iter().take(max_slots) {
+                if node.tag.trim().is_empty() || !node.outbound_json.is_object() {
+                    continue;
+                }
+                let mut val = node.outbound_json.clone();
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("tag".into(), json!(node.tag));
+                }
+                out.push((node.tag.clone(), val));
+            }
+        }
         "wdtt" | "csqtt" => {
             if !src.proxy_links.is_empty() {
                 for (idx, link) in src.proxy_links.iter().enumerate() {

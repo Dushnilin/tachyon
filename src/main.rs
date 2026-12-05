@@ -38,6 +38,7 @@ mod tg_bot;
 mod transaction;
 mod ubus_bridge;
 mod updater;
+mod warp_auto;
 mod watchdog;
 mod yaml_codec;
 
@@ -714,6 +715,7 @@ fn main() -> anyhow::Result<()> {
                 #[cfg(unix)]
                 detach_daemon_session();
                 ubus_bridge::mark_daemon_mode();
+                crate::warp_auto::reconcile_pending_state_files(&state).await;
                 #[cfg(feature = "switch-history")]
                 core.enable_switch_history();
                 eprintln!("[tachyon] store path: {}", store_path.display());

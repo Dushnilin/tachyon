@@ -413,6 +413,7 @@ export function showUpdateProgressModal(
         verifying: _('Verifying checksum'),
         backup: _('Creating backup'),
         installing: _('Installing update'),
+        removing: _('Removing'),
         restarting: _('Restarting service'),
         rollback: _('Rolling back'),
         completed: _('Completed'),
