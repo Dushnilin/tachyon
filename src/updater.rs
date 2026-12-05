@@ -700,6 +700,7 @@ pub fn detect_arch_keywords() -> Vec<&'static str> {
     map_arch_str_to_keywords_with_cpuinfo(&raw, cpuinfo.as_deref())
 }
 
+#[cfg(test)]
 pub fn map_arch_str_to_keywords(raw: &str) -> Vec<&'static str> {
     map_arch_str_to_keywords_with_cpuinfo(raw, None)
 }
