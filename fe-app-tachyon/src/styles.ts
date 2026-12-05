@@ -8984,6 +8984,19 @@ body[data-tachyon-ui-mode="simple"] [data-name="_prefix_color_presets"] {
     display: none;
 }
 
+.tachyon-ui-quick-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    width: 100%;
+}
+
+@media (max-width: 720px) {
+    .tachyon-ui-quick-controls {
+        grid-template-columns: 1fr;
+    }
+}
+
 .tachyon-studio-body--pipeline .tachyon-studio-card--balancer .tachyon-studio-card__head {
     max-width: none;
 }

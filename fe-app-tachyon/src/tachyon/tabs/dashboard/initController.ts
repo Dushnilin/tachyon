@@ -3061,7 +3061,7 @@ function renderCommonDetailsModal(
                             {
                               type: 'button',
                               class:
-                                'btn cbi-button cbi-button-action tachyon_dashboard-page__urltest-details__select-btn',
+                                'btn cbi-button tachyon_dashboard-page__urltest-details__select-btn',
                               click: async (event: MouseEvent) => {
                                 event.preventDefault();
                                 const btn =
@@ -6614,7 +6614,7 @@ export async function renderSystemServicesWidget() {
           type: 'button',
           class: isLiteMode
             ? 'tachyon-mode-pill tachyon-mode-pill--active'
-            : 'tachyon-stat-pill tachyon-stat-pill--conns',
+            : 'tachyon-mode-pill',
           style: isLiteMode
             ? 'cursor: pointer; border: 1px solid var(--success-border); background: var(--success-soft); color: var(--success); font-weight: 600;'
             : 'cursor: pointer;',
@@ -6694,7 +6694,7 @@ export async function renderSystemServicesWidget() {
       key: tr('Всего соединений', 'Active Connections'),
       value: E(
         'span',
-        { class: 'tachyon-stat-pill tachyon-stat-pill--conns' },
+        { class: 'tachyon-stat-value' },
         String(connectionsCount),
       ),
     },
@@ -6702,7 +6702,7 @@ export async function renderSystemServicesWidget() {
       key: tr('Секции правил', 'Routing Sections'),
       value: E(
         'span',
-        { class: 'tachyon-stat-pill tachyon-stat-pill--conns' },
+        { class: 'tachyon-stat-value' },
         String(activeSectionsCount),
       ),
     },
@@ -6710,7 +6710,7 @@ export async function renderSystemServicesWidget() {
       key: tr('Активные клиенты', 'Active Clients'),
       value: E(
         'span',
-        { class: 'tachyon-stat-pill tachyon-stat-pill--conns' },
+        { class: 'tachyon-stat-value' },
         String(activeClientsCount),
       ),
     },
@@ -6760,7 +6760,7 @@ export async function renderSystemServicesWidget() {
       value: E(
         'span',
         {
-          class: 'tachyon-stat-pill tachyon-stat-pill--conns',
+          class: isHot || isWarm ? 'tachyon-stat-pill' : 'tachyon-stat-value',
           style: pillStyle,
           'data-cpu-telemetry': '1',
         } as any,

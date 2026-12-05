@@ -1845,6 +1845,13 @@ body.dark-theme .tachyon_proto-popover__desc {
     flex: 0 0 auto;
 }
 
+.tachyon-dashboard-nodes-table__th--latency,
+.tachyon-dashboard-nodes-table__cell--latency {
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
 .tachyon-dashboard-nodes-table__th--actions,
 .tachyon-dashboard-nodes-table__cell--actions {
     white-space: nowrap;
@@ -1858,7 +1865,28 @@ body.dark-theme .tachyon_proto-popover__desc {
     flex-wrap: nowrap;
     align-items: center;
     justify-content: flex-end;
-    gap: 6px;
+    gap: 4px;
+}
+
+html[data-tachyon-theme-scheme="light"] body #maincontent .tachyon-dashboard-nodes-table__actions-wrap .btn,
+[id^="cbi-${TACHYON_CBI_PREFIX}"] .tachyon-dashboard-nodes-table__actions-wrap .btn,
+[id^="cbi-${TACHYON_CBI_PREFIX}"] .tachyon-dashboard-nodes-table__actions-wrap button {
+    background: transparent !important;
+    background-color: transparent !important;
+    border-color: transparent !important;
+    color: var(--text2) !important;
+    width: 26px !important;
+    min-height: 26px !important;
+    padding: 0 !important;
+}
+
+html[data-tachyon-theme-scheme="light"] body #maincontent .tachyon-dashboard-nodes-table__actions-wrap .btn:hover:not(:disabled),
+[id^="cbi-${TACHYON_CBI_PREFIX}"] .tachyon-dashboard-nodes-table__actions-wrap .btn:hover:not(:disabled),
+[id^="cbi-${TACHYON_CBI_PREFIX}"] .tachyon-dashboard-nodes-table__actions-wrap button:hover:not(:disabled) {
+    background: var(--hover) !important;
+    background-color: var(--hover) !important;
+    border-color: var(--border) !important;
+    color: var(--text) !important;
 }
 
 .tachyon_dashboard-page__urltest-details__copy-placeholder {
@@ -2354,6 +2382,17 @@ body.dark-theme .tachyon_proto-popover__desc {
     border: 1px solid color-mix(in srgb, var(--tachyon-accent) 28%, transparent);
 }
 
+.tachyon-stat-value {
+    display: inline-flex;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--text);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
 .tachyon-stat-pill {
     display: inline-flex;
     align-items: center;
@@ -2724,6 +2763,30 @@ body.dark-theme .tachyon_proto-popover__desc {
     user-select: none;
     flex-wrap: wrap;
     row-gap: 6px;
+}
+
+.tachyon-inbounds-collapsible__header .tachyon-inbound-card__header-actions > .tachyon-stat-pill,
+.tachyon-inbounds-collapsible__header .tachyon-inbound-card__header-actions > .tachyon-traffic-pill {
+    background: transparent;
+    border: none;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    flex: 0 0 auto;
+    height: auto;
+    padding: 0 4px;
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.tachyon-inbounds-collapsible__header .tachyon-inbound-card__header-actions > .tachyon-stat-pill--conns {
+    color: var(--text);
+}
+
+.tachyon-inbounds-collapsible__header .tachyon-inbound-card__header-actions > .tachyon-traffic-pill--down {
+    padding-left: 8px;
+    border-left: 1px solid var(--border);
+    border-radius: 0;
 }
 
 .tachyon-inbounds-collapsible__header--collapsed {
