@@ -1069,6 +1069,7 @@ pub async fn run_ai_doctor_v4_with_endpoint(
         .filter_map(|i| serde_json::to_value(i).ok())
         .collect();
 
+    let warp_auto_status = crate::warp_auto::get_public_status(state, None).await;
     let redacted_context = crypto_gen::redact_json_value(&json!({
         "platform_info": {
             "platform": sys.platform,
@@ -1085,6 +1086,7 @@ pub async fn run_ai_doctor_v4_with_endpoint(
         "root_causes": report.root_causes,
         "pipeline_nodes": report.pipeline_nodes,
         "findings": report.findings,
+        "warp_auto": warp_auto_status,
         "telemetry": {
             "core_running": live.core_running,
             "core_rss_bytes": live.core_rss_bytes,

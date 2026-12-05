@@ -4,7 +4,13 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
+use p256::elliptic_curve::pkcs8::AssociatedOid as _;
+use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+use p256::pkcs8::{DecodePrivateKey, EncodePublicKey, LineEnding};
+use p256::{NistP256, SecretKey};
 use rand::RngCore;
+use sec1::der::Encode as _;
+use sec1::{EcParameters, EcPrivateKey};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -1099,6 +1105,60 @@ pub async fn generate_tls_keypair_files(
     anyhow::bail!("TLS keypair generation failed: {}", errors.join("; "))
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct EcdsaP256Keypair {
+    pub private_key_der_b64: String,
+    pub public_key_spki_b64: String,
+    pub public_key_pem: String,
+}
+
+fn p256_keypair_from_secret(secret: &SecretKey) -> anyhow::Result<EcdsaP256Keypair> {
+    let raw_bytes = secret.to_bytes();
+    let public = secret.public_key();
+    let uncompressed = public.to_encoded_point(false);
+    let ec_priv = EcPrivateKey {
+        private_key: raw_bytes.as_slice(),
+        parameters: Some(EcParameters::NamedCurve(NistP256::OID)),
+        public_key: Some(uncompressed.as_bytes()),
+    };
+    let sec1_der = ec_priv
+        .to_der()
+        .map_err(|e| anyhow::anyhow!("p256 SEC1 DER encode failed: {e}"))?;
+    let spki = public
+        .to_public_key_der()
+        .map_err(|e| anyhow::anyhow!("p256 SPKI DER encode failed: {e}"))?;
+    let pem = public
+        .to_public_key_pem(LineEnding::LF)
+        .map_err(|e| anyhow::anyhow!("p256 SPKI PEM encode failed: {e}"))?;
+    Ok(EcdsaP256Keypair {
+        private_key_der_b64: B64_STD.encode(&sec1_der),
+        public_key_spki_b64: B64_STD.encode(spki.as_bytes()),
+        public_key_pem: pem,
+    })
+}
+
+/// Validate and normalize an existing P-256 private key (SEC1 DER or PKCS#8 DER).
+#[allow(dead_code)]
+pub fn parse_ecdsa_p256_der(der: &[u8]) -> anyhow::Result<EcdsaP256Keypair> {
+    let secret = SecretKey::from_sec1_der(der)
+        .or_else(|_| SecretKey::from_pkcs8_der(der))
+        .map_err(|e| anyhow::anyhow!("invalid P-256 DER private key: {e}"))?;
+    p256_keypair_from_secret(&secret)
+}
+
+/// Generate a fresh NIST P-256 (`secp256r1`) keypair via audited `p256` crate for Cloudflare WARP MASQUE.
+pub fn generate_ecdsa_p256_der() -> EcdsaP256Keypair {
+    loop {
+        let mut raw = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut raw);
+        if let Ok(secret) = SecretKey::from_slice(&raw)
+            && let Ok(kp) = p256_keypair_from_secret(&secret)
+        {
+            return kp;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1461,5 +1521,107 @@ mod tests {
             rj["outbound_sources"][0]["masque_configs"],
             serde_json::json!(["[REDACTED]"])
         );
+    }
+
+    #[test]
+    fn ecdsa_p256_known_vectors_and_der_encoding() {
+        // FIPS 186-4 known vectors: d = 1 -> G, d = 2 -> 2*G
+        let mut d1 = [0u8; 32];
+        d1[31] = 1;
+        let sk1 = SecretKey::from_slice(&d1).expect("d=1 scalar");
+        let kp1 = p256_keypair_from_secret(&sk1).expect("1*G keypair");
+        let spki1 = B64_STD.decode(&kp1.public_key_spki_b64).unwrap();
+        assert_eq!(spki1.len(), 91);
+        assert_eq!(
+            &spki1[27..59],
+            &hex_literal_32("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")
+        );
+        assert_eq!(
+            &spki1[59..91],
+            &hex_literal_32("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+        );
+
+        let mut d2 = [0u8; 32];
+        d2[31] = 2;
+        let sk2 = SecretKey::from_slice(&d2).expect("d=2 scalar");
+        let kp2 = p256_keypair_from_secret(&sk2).expect("2*G keypair");
+        let spki2 = B64_STD.decode(&kp2.public_key_spki_b64).unwrap();
+        assert_eq!(
+            &spki2[27..59],
+            &hex_literal_32("7cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc47669978")
+        );
+        assert_eq!(
+            &spki2[59..91],
+            &hex_literal_32("07775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1")
+        );
+
+        // Zero and out-of-range scalars + corrupt DER must be rejected
+        assert!(SecretKey::from_slice(&[0u8; 32]).is_err());
+        assert!(SecretKey::from_slice(&[0xffu8; 32]).is_err());
+        assert!(parse_ecdsa_p256_der(b"not-a-key").is_err());
+
+        // Random generated keypair -> valid SEC1 (121 bytes) + SPKI (91 bytes)
+        let kp = generate_ecdsa_p256_der();
+        let priv_bytes = B64_STD.decode(&kp.private_key_der_b64).unwrap();
+        let pub_bytes = B64_STD.decode(&kp.public_key_spki_b64).unwrap();
+        assert_eq!(priv_bytes.len(), 121);
+        assert_eq!(pub_bytes.len(), 91);
+        assert!(
+            kp.public_key_spki_b64
+                .starts_with("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE")
+        );
+        assert!(kp.public_key_pem.contains("-----BEGIN PUBLIC KEY-----"));
+        assert!(parse_ecdsa_p256_der(&priv_bytes).is_ok());
+
+        // Cross-check with system OpenSSL if installed on host
+        if let Ok(openssl_check) = std::process::Command::new("openssl")
+            .args(["version"])
+            .output()
+            && openssl_check.status.success()
+        {
+            let tmp_dir = std::env::temp_dir().join(format!("tachyon_p256_{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let priv_path = tmp_dir.join("priv.der");
+            std::fs::write(&priv_path, &priv_bytes).unwrap();
+            let is_libressl = String::from_utf8_lossy(&openssl_check.stdout).contains("LibreSSL");
+            let mut args = vec![
+                "ec".to_string(),
+                "-inform".to_string(),
+                "DER".to_string(),
+                "-in".to_string(),
+                priv_path.to_string_lossy().into_owned(),
+            ];
+            if !is_libressl {
+                args.push("-check".to_string());
+            }
+            args.extend([
+                "-pubout".to_string(),
+                "-outform".to_string(),
+                "DER".to_string(),
+            ]);
+            let out = std::process::Command::new("openssl")
+                .args(&args)
+                .output()
+                .expect("openssl ec invocation");
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            assert!(
+                out.status.success(),
+                "openssl ec check failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                out.stdout, pub_bytes,
+                "openssl derived SPKI must match p256 SPKI"
+            );
+        }
+    }
+
+    fn hex_literal_32(hex: &str) -> [u8; 32] {
+        assert_eq!(hex.len(), 64);
+        let mut out = [0u8; 32];
+        for i in 0..32 {
+            out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap();
+        }
+        out
     }
 }

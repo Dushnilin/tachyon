@@ -3314,10 +3314,14 @@ impl CoreManager {
         };
         let next_desired_digest = crate::watchdog::compute_config_digest(&prepared_cfg);
         let body = json!({ "path": cfg_path }).to_string();
-        if boxed_fut(|| self.clash_request("PUT", "/configs?force=true", Some(&body)))
-            .await
-            .is_err()
+        if let Err(e) =
+            boxed_fut(|| self.clash_request("PUT", "/configs?force=true", Some(&body))).await
         {
+            self.state.live.write().await.push_event(
+                "warn",
+                "core_mgr",
+                &format!("Hot-reload rejected by core ({e}); falling back to cold restart"),
+            );
             // Release reload_lock before falling back to start() to avoid self-deadlock.
             drop(reload_guard);
             return self.start_boxed().await;
@@ -3338,6 +3342,11 @@ impl CoreManager {
             &prev_desired_digest,
             &next_desired_digest,
         ) {
+            self.state.live.write().await.push_event(
+                "warn",
+                "core_mgr",
+                "Core config digest unchanged after hot-reload; falling back to cold restart",
+            );
             drop(reload_guard);
             return self.start_boxed().await;
         }
@@ -6400,6 +6409,185 @@ fn build_warp_curl_args(
     args
 }
 
+fn is_valid_ecdsa_masque_outbound(val: &Value) -> bool {
+    let priv_b64 = val
+        .get("private_key")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let pub_b64 = val
+        .get("public_key")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let Ok(priv_raw) = B64_STD.decode(priv_b64) else {
+        return false;
+    };
+    let pub_clean = if pub_b64.contains("-----BEGIN") {
+        pub_b64
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with("-----"))
+            .collect::<String>()
+    } else {
+        pub_b64.to_string()
+    };
+    let Ok(pub_raw) = B64_STD.decode(pub_clean.trim()) else {
+        return false;
+    };
+    // Valid SEC1/PKCS#8 EC P-256 private DER is ~118-138 bytes and SPKI DER is 91 bytes.
+    priv_raw.len() >= 100 && pub_raw.len() >= 88
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct WarpAccountBundle {
+    pub wg_device_id: String,
+    pub wg_access_token: String,
+    pub wg_private_key: String,
+    pub wg_peer_public_key: String,
+    pub wg_ipv4: String,
+    pub wg_ipv6: String,
+    pub wg_reserved: Vec<u8>,
+    pub masque_device_id: String,
+    pub masque_access_token: String,
+    pub masque_private_key: String,
+    pub masque_peer_public_key: String,
+    pub masque_ipv4: String,
+    pub masque_ipv6: String,
+}
+
+fn format_utc_rfc3339_millis_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(1_767_225_600);
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let hour = tod / 3_600;
+    let minute = (tod % 3_600) / 60;
+    let second = tod % 60;
+    // Civil calendar conversion from Unix day count (Howard Hinnant algorithm)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if month <= 2 { 1 } else { 0 };
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.000Z")
+}
+
+fn generate_warp_serial_b64() -> String {
+    use base64::Engine as _;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(&crypto_gen::generate_wg_keypair().public_key)
+        .unwrap_or_else(|_| vec![0u8; 8]);
+    base64::engine::general_purpose::STANDARD.encode(&raw[..8.min(raw.len())])
+}
+
+async fn warp_api_json_request(
+    method: &str,
+    url: &str,
+    bearer_token: Option<&str>,
+    user_agent: &str,
+    cf_client_version: Option<&str>,
+    body: &Value,
+    transport: &WarpRegTransport,
+) -> Result<Value, String> {
+    let body_json = serde_json::to_string(body).map_err(|e| format!("encode error: {e}"))?;
+    let mut cmd = Command::new("curl");
+    let mut real_args = vec![
+        "--silent".to_string(),
+        "--show-error".to_string(),
+        "--connect-timeout".to_string(),
+        "10".to_string(),
+        "--max-time".to_string(),
+        "18".to_string(),
+        "-X".to_string(),
+        method.to_string(),
+        "-H".to_string(),
+        "Content-Type: application/json".to_string(),
+        "-H".to_string(),
+        format!("User-Agent: {user_agent}"),
+        "-w".to_string(),
+        "\n__HTTP_CODE__:%{http_code}".to_string(),
+    ];
+    if bearer_token.is_some() {
+        real_args.push("-K".to_string());
+        real_args.push("-".to_string());
+    }
+    if let Some(ver) = cf_client_version {
+        real_args.push("-H".to_string());
+        real_args.push(format!("CF-Client-Version: {ver}"));
+    }
+    match transport {
+        WarpRegTransport::Proxy(px) => {
+            real_args.push("--proxy".to_string());
+            real_args.push(px.clone());
+        }
+        WarpRegTransport::Interface(iface) => {
+            real_args.push("--interface".to_string());
+            real_args.push(iface.clone());
+        }
+        WarpRegTransport::Direct => {}
+    }
+    real_args.push("--data".to_string());
+    real_args.push(body_json);
+    real_args.push(url.to_string());
+
+    cmd.args(&real_args)
+        .stdin(if bearer_token.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn curl: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt;
+        if let Some(tok) = bearer_token {
+            let safe_tok = tok.replace(['\r', '\n', '"'], "");
+            let line = format!("header = \"Authorization: Bearer {safe_tok}\"\n");
+            let _ = stdin.write_all(line.as_bytes()).await;
+        }
+        let _ = stdin.shutdown().await;
+    }
+    let out = tokio::time::timeout(Duration::from_secs(22), child.wait_with_output())
+        .await
+        .map_err(|_| "Timeout calling Cloudflare WARP API".to_string())?
+        .map_err(|e| format!("curl wait error: {e}"))?;
+    let stdout_str = String::from_utf8_lossy(&out.stdout);
+    let (resp_body, http_code) =
+        if let Some((b, marker)) = stdout_str.rsplit_once("\n__HTTP_CODE__:") {
+            let code = marker.trim().parse::<u16>().unwrap_or(0);
+            (b, code)
+        } else {
+            (stdout_str.as_ref(), 0)
+        };
+    if !out.status.success() {
+        let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err_txt.is_empty() {
+            format!("curl exited with status {:?}", out.status.code())
+        } else {
+            err_txt
+        });
+    }
+    if !(200..300).contains(&http_code) {
+        let redacted = crypto_gen::redact_string(resp_body.trim());
+        let snippet: String = redacted.chars().take(180).collect();
+        return Err(format!("HTTP {http_code}: {snippet}"));
+    }
+    serde_json::from_str::<Value>(resp_body)
+        .map_err(|e| format!("Invalid Cloudflare WARP API JSON response: {e}"))
+}
+
 impl CoreManager {
     async fn provision_warp_internal(&self) -> anyhow::Result<WarpProvisioned> {
         let mut kp = crypto_gen::generate_wg_keypair();
@@ -6437,20 +6625,34 @@ impl CoreManager {
                 if let Some(pk) = wg.get("private_key").and_then(Value::as_str) {
                     kp.private_key = pk.trim().to_string();
                 }
-                if let Some(ppk) = wg.get("peer_public_key").and_then(Value::as_str) {
+                if let Some(ppk) = wg
+                    .get("peer_public_key")
+                    .or_else(|| wg.pointer("/peers/0/public_key"))
+                    .and_then(Value::as_str)
+                {
                     peer_pub = ppk.trim().to_string();
                 }
-                if let Some(srv) = wg.get("server").and_then(Value::as_str)
+                if let Some(srv) = wg
+                    .get("server")
+                    .or_else(|| wg.pointer("/peers/0/address"))
+                    .and_then(Value::as_str)
                     && !srv.trim().is_empty()
                 {
                     server = srv.trim().to_string();
                 }
-                if let Some(port) = wg.get("server_port").and_then(Value::as_u64)
+                if let Some(port) = wg
+                    .get("server_port")
+                    .or_else(|| wg.pointer("/peers/0/port"))
+                    .and_then(Value::as_u64)
                     && let Ok(p16) = u16::try_from(port)
                 {
                     server_port = p16;
                 }
-                if let Some(addrs) = wg.get("local_address").and_then(Value::as_array) {
+                if let Some(addrs) = wg
+                    .get("local_address")
+                    .or_else(|| wg.get("address"))
+                    .and_then(Value::as_array)
+                {
                     for a in addrs.iter().filter_map(Value::as_str) {
                         if a.contains(':') {
                             ipv6 = a.to_string();
@@ -6459,7 +6661,11 @@ impl CoreManager {
                         }
                     }
                 }
-                if let Some(res) = wg.get("reserved").and_then(Value::as_array) {
+                if let Some(res) = wg
+                    .get("reserved")
+                    .or_else(|| wg.pointer("/peers/0/reserved"))
+                    .and_then(Value::as_array)
+                {
                     reserved_vec = res
                         .iter()
                         .filter_map(Value::as_u64)
@@ -6476,7 +6682,9 @@ impl CoreManager {
                     .filter_map(|v| u8::try_from(v).ok())
                     .collect();
             }
-            if let Some(m) = core_warp.get("masque_outbound") {
+            if let Some(m) = core_warp.get("masque_outbound")
+                && is_valid_ecdsa_masque_outbound(m)
+            {
                 masque_outbound = m.clone();
             }
         }
@@ -6487,9 +6695,9 @@ impl CoreManager {
                 "key": fallback_kp.public_key,
                 "install_id": "",
                 "fcm_token": "",
-                "tos": "2026-01-01T00:00:00.000Z",
+                "tos": format_utc_rfc3339_millis_now(),
                 "model": "tachyon-router",
-                "serial_number": crypto_gen::generate_hex(8),
+                "serial_number": generate_warp_serial_b64(),
                 "locale": "en_US",
             });
             let reg_json = serde_json::to_string(&reg_body)?;
@@ -6686,6 +6894,262 @@ impl CoreManager {
     /// Provision Cloudflare WARP account credentials without mutating persistent router config.
     pub async fn provision_warp_credentials(&self) -> anyhow::Result<Value> {
         Ok(self.provision_warp_internal().await?.payload)
+    }
+
+    /// Register fresh WireGuard (and optionally 2-step SEC1 P-256 MASQUE) Cloudflare WARP credentials
+    /// over configured WARP registration transports (`warp_proxy_section` + direct fallback).
+    pub async fn register_warp_account_bundle(
+        &self,
+        include_wg: bool,
+        include_masque: bool,
+    ) -> anyhow::Result<WarpAccountBundle> {
+        let snapshot = self.state.data.read().await.clone();
+        let eff_core_cfg = Self::effective_core_config_path_for(&self.state, &snapshot.settings);
+        let (_, transports) = resolve_warp_registration_transports(&snapshot, &eff_core_cfg);
+        let mut bundle = WarpAccountBundle::default();
+
+        if include_wg {
+            let kp = crypto_gen::generate_wg_keypair();
+            let reg_body = json!({
+                "key": kp.public_key,
+                "install_id": "",
+                "fcm_token": "",
+                "tos": format_utc_rfc3339_millis_now(),
+                "model": "PC",
+                "serial_number": generate_warp_serial_b64(),
+                "locale": "en_US",
+            });
+            let mut last_err = "WARP WireGuard registration failed".to_string();
+            let mut registered = None;
+            'wg_tx: for tx in &transports {
+                for url in [
+                    "https://api.devices.cloudflare.com/v0a4005/reg",
+                    "https://api.cloudflareclient.com/v0a5641/reg",
+                ] {
+                    match warp_api_json_request(
+                        "POST",
+                        url,
+                        None,
+                        "okhttp/3.12.1",
+                        Some("a-6.11-2223"),
+                        &reg_body,
+                        tx,
+                    )
+                    .await
+                    {
+                        Ok(cf)
+                            if cf
+                                .pointer("/config/peers/0/public_key")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.trim().is_empty()) =>
+                        {
+                            let id = cf
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let tok = cf
+                                .get("token")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if id.is_empty() || tok.is_empty() {
+                                last_err = "Missing id/token in WARP response".to_string();
+                                continue;
+                            }
+                            let mut patch_res = warp_api_json_request(
+                                "PATCH",
+                                &format!("{url}/{id}"),
+                                Some(&tok),
+                                "okhttp/3.12.1",
+                                Some("a-6.11-2223"),
+                                &json!({"warp_enabled": true}),
+                                tx,
+                            )
+                            .await;
+                            if patch_res.is_err() {
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                                patch_res = warp_api_json_request(
+                                    "PATCH",
+                                    &format!("{url}/{id}"),
+                                    Some(&tok),
+                                    "okhttp/3.12.1",
+                                    Some("a-6.11-2223"),
+                                    &json!({"warp_enabled": true}),
+                                    tx,
+                                )
+                                .await;
+                            }
+                            if let Err(patch_err) = patch_res {
+                                last_err = format!("WARP device enable PATCH failed: {patch_err}");
+                                continue;
+                            }
+                            registered = Some(cf);
+                            break 'wg_tx;
+                        }
+                        Ok(_) => last_err = "Missing peer public key in WARP response".to_string(),
+                        Err(e) => last_err = e,
+                    }
+                }
+            }
+            let Some(cf) = registered else {
+                anyhow::bail!("{last_err}");
+            };
+            bundle.wg_device_id = cf
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            bundle.wg_access_token = cf
+                .get("token")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            bundle.wg_private_key = kp.private_key;
+            bundle.wg_peer_public_key = cf
+                .pointer("/config/peers/0/public_key")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            bundle.wg_ipv4 = cf
+                .pointer("/config/interface/addresses/v4")
+                .and_then(Value::as_str)
+                .unwrap_or("172.16.0.2")
+                .trim()
+                .to_string();
+            bundle.wg_ipv6 = cf
+                .pointer("/config/interface/addresses/v6")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if let Some(cid) = cf.pointer("/config/client_id").and_then(Value::as_str)
+                && let Ok(raw_b) = B64_STD.decode(cid.trim())
+                && raw_b.len() >= 3
+            {
+                bundle.wg_reserved = raw_b[..3].to_vec();
+            }
+        }
+
+        if include_masque {
+            let placeholder_b64 = crypto_gen::generate_wg_keypair().public_key;
+            let serial = generate_warp_serial_b64();
+            let step1_body = json!({
+                "key": placeholder_b64,
+                "install_id": "",
+                "fcm_token": "",
+                "tos": format_utc_rfc3339_millis_now(),
+                "model": "PC",
+                "serial_number": serial,
+                "os_version": "10",
+                "key_type": "curve25519",
+                "tunnel_type": "wireguard",
+                "locale": "en_US",
+            });
+            let ec_kp = crypto_gen::generate_ecdsa_p256_der();
+            let base_url = "https://api.devices.cloudflare.com/v0a4471/reg";
+            let mut last_err = "WARP MASQUE registration failed".to_string();
+            let mut enrolled_res: Option<(String, String, Value)> = None;
+
+            for tx in &transports {
+                match warp_api_json_request(
+                    "POST",
+                    base_url,
+                    None,
+                    "WARP for Android",
+                    Some("a-6.35-4471"),
+                    &step1_body,
+                    tx,
+                )
+                .await
+                {
+                    Ok(first) => {
+                        let id = first
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let tok = first
+                            .get("token")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if id.is_empty() || tok.is_empty() {
+                            last_err = "MASQUE step 1 response missing id/token".to_string();
+                            continue;
+                        }
+                        let step2_body = json!({
+                            "key": ec_kp.public_key_spki_b64,
+                            "key_type": "secp256r1",
+                            "tunnel_type": "masque",
+                            "name": "tachyon",
+                        });
+                        match warp_api_json_request(
+                            "PATCH",
+                            &format!("{base_url}/{id}"),
+                            Some(&tok),
+                            "WARP for Android",
+                            Some("a-6.35-4471"),
+                            &step2_body,
+                            tx,
+                        )
+                        .await
+                        {
+                            Ok(second)
+                                if second
+                                    .pointer("/config/peers/0/public_key")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| !s.trim().is_empty()) =>
+                            {
+                                enrolled_res = Some((id, tok, second));
+                                break;
+                            }
+                            Ok(_) => {
+                                last_err = "MASQUE step 2 missing peer public key".to_string();
+                            }
+                            Err(e) => last_err = e,
+                        }
+                    }
+                    Err(e) => last_err = e,
+                }
+            }
+            let Some((id, tok, enrolled)) = enrolled_res else {
+                anyhow::bail!("{last_err}");
+            };
+            let peer_raw = enrolled
+                .pointer("/config/peers/0/public_key")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let peer_clean = if peer_raw.contains("-----BEGIN") {
+                peer_raw
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.starts_with("-----"))
+                    .collect::<String>()
+            } else {
+                peer_raw.to_string()
+            };
+            bundle.masque_device_id = id;
+            bundle.masque_access_token = tok;
+            bundle.masque_private_key = ec_kp.private_key_der_b64;
+            bundle.masque_peer_public_key = peer_clean;
+            bundle.masque_ipv4 = enrolled
+                .pointer("/config/interface/addresses/v4")
+                .and_then(Value::as_str)
+                .unwrap_or("172.16.0.2")
+                .trim()
+                .to_string();
+            bundle.masque_ipv6 = enrolled
+                .pointer("/config/interface/addresses/v6")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+        }
+
+        Ok(bundle)
     }
 
     /// Register or provision a 1-click Cloudflare WARP / MASQUE `OutboundSource`,
@@ -7386,6 +7850,20 @@ impl CoreManager {
                     json!({ "ok": false, "component": component, "error": "Резервная копия или снимок Last Known Good не найдены" })
                 }
             }
+            (
+                "warp_scanner" | "warp-scanner" | "tachyon-warp-scanner" | "warpscout",
+                "remove" | "uninstall",
+            ) => {
+                crate::warp_auto::cancel_all_active_scans();
+                let removed = crate::updater::remove_warp_scanner_sync();
+                json!({
+                    "ok": true,
+                    "component": component,
+                    "action": action,
+                    "changed": removed,
+                    "message": "WARP Scanner удалён"
+                })
+            }
             (_, "check") => {
                 let info = self.check_updates().await;
                 let disp = crate::updater::component_display_name(component);
@@ -7620,6 +8098,12 @@ impl CoreManager {
                     let upd_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
                         crate::updater::maybe_run_auto_update_tick(&upd_mgr).await;
+                    });
+                }
+                if tick_count == 12 || tick_count.is_multiple_of(120) {
+                    let warp_mgr = Arc::clone(&mgr);
+                    tokio::spawn(async move {
+                        crate::warp_auto::tick_due_warp_auto_sources(&warp_mgr).await;
                     });
                 }
             }

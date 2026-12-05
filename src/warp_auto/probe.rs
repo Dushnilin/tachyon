@@ -1,0 +1,1257 @@
+//! Candidate endpoint generation and isolated tachyon-core SOCKS5 verification probes.
+
+use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rand::seq::SliceRandom;
+use serde_json::{Map, Value, json};
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+
+use crate::core_mgr::{CoreManager, WarpAccountBundle};
+use crate::crypto_gen::write_bytes_with_mode_if_changed;
+use crate::store::{OutboundSource, unix_now_secs};
+
+use super::policy::{
+    candidate_matches_all_checks, matches_geo_filters, slot_matches_current_policy,
+    strip_pem_armour, validate_custom_probe_url,
+};
+use super::types::*;
+
+pub fn expand_custom_target_entries(raw_targets: &[String]) -> Vec<(String, Option<u16>)> {
+    let mut out = Vec::new();
+    for raw in raw_targets {
+        for tok in raw.split([',', ';', ' ', '\t', '\n', '\r']) {
+            let t = tok.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if let Ok(ip) = t.parse::<IpAddr>() {
+                out.push((ip.to_string(), None));
+                continue;
+            }
+            if let Some((ip_part, port_part)) = t.rsplit_once(':')
+                && let Ok(port) = port_part.parse::<u16>()
+                && !ip_part.contains('/')
+            {
+                let host = ip_part.trim_matches(['[', ']']);
+                if host.parse::<IpAddr>().is_ok() {
+                    out.push((host.to_string(), Some(port)));
+                    continue;
+                }
+            }
+            if let Some((net_s, prefix_s)) = t.split_once('/')
+                && let (Ok(IpAddr::V4(v4)), Ok(prefix)) =
+                    (net_s.parse::<IpAddr>(), prefix_s.parse::<u8>())
+                && (20..=32).contains(&prefix)
+            {
+                let host_bits = 32 - u32::from(prefix);
+                let total = 1u32 << host_bits;
+                let base = u32::from(v4) & (!0u32).checked_shl(host_bits).unwrap_or(0);
+                let step = (total / 4).max(1);
+                let mut offset = if prefix < 31 { 1 } else { 0 };
+                let mut count = 0usize;
+                while offset < total && count < 6 {
+                    let ip = Ipv4Addr::from(base + offset);
+                    out.push((ip.to_string(), None));
+                    offset += step;
+                    count += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn generate_candidate_endpoints(
+    src: &OutboundSource,
+    limit_per_proto: usize,
+) -> Vec<CandidateEndpoint> {
+    let proto = WarpAutoProtocol::parse(&src.warp_auto_protocol);
+    let sni = if src.warp_auto_sni.trim().is_empty() {
+        DEFAULT_MASQUE_SNI.to_string()
+    } else {
+        src.warp_auto_sni.trim().to_string()
+    };
+    let protos: Vec<&str> = match proto {
+        WarpAutoProtocol::Auto => vec!["awg31", "masque", "masque-h2"],
+        WarpAutoProtocol::Awg31 => vec!["awg31"],
+        WarpAutoProtocol::Masque => vec!["masque"],
+        WarpAutoProtocol::MasqueH2 => vec!["masque-h2"],
+        WarpAutoProtocol::Wg => vec!["wg"],
+    };
+
+    let custom = expand_custom_target_entries(&src.warp_auto_custom_targets);
+    let mut rng = rand::thread_rng();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for p in protos {
+        let mut batch = Vec::new();
+        for (host, opt_port) in &custom {
+            let port = opt_port.unwrap_or(if p.starts_with("masque") { 443 } else { 2408 });
+            let ep = format_endpoint(host, port);
+            if seen.insert(format!("{p}:{ep}")) {
+                batch.push(CandidateEndpoint {
+                    protocol: p.to_string(),
+                    endpoint: ep,
+                    host: host.clone(),
+                    port,
+                    sni: sni.clone(),
+                });
+            }
+        }
+        match p {
+            "masque" => {
+                for &ip in BUILTIN_MASQUE_H3_IPS {
+                    for &port in BUILTIN_MASQUE_PORTS {
+                        let ep = format_endpoint(ip, port);
+                        if seen.insert(format!("{p}:{ep}")) {
+                            batch.push(CandidateEndpoint {
+                                protocol: p.to_string(),
+                                endpoint: ep,
+                                host: ip.to_string(),
+                                port,
+                                sni: sni.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            "masque-h2" => {
+                let mut h2_ips = Vec::new();
+                for cidr in BUILTIN_MASQUE_H2_CIDRS {
+                    let expanded = expand_custom_target_entries(&[cidr.to_string()]);
+                    for (ip, _) in expanded {
+                        h2_ips.push(ip);
+                    }
+                }
+                h2_ips.shuffle(&mut rng);
+                for ip in h2_ips.into_iter().take(4) {
+                    for &port in &[443u16, 4443, 1701, 8095] {
+                        let ep = format_endpoint(&ip, port);
+                        if seen.insert(format!("{p}:{ep}")) {
+                            batch.push(CandidateEndpoint {
+                                protocol: p.to_string(),
+                                endpoint: ep,
+                                host: ip.clone(),
+                                port,
+                                sni: sni.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {
+                let mut cidrs: Vec<&str> = BUILTIN_WG_CIDRS.to_vec();
+                cidrs.shuffle(&mut rng);
+                for cidr in cidrs {
+                    if let Some((net_s, _)) = cidr.split_once('/')
+                        && let Ok(IpAddr::V4(v4)) = net_s.parse::<IpAddr>()
+                    {
+                        let o = v4.octets();
+                        let host_octet: u8 = (rand::random::<u8>() % 200).saturating_add(1);
+                        let ip = format!("{}.{}.{}.{}", o[0], o[1], o[2], host_octet);
+                        let port = *BUILTIN_WG_PORTS.choose(&mut rng).unwrap_or(&2408);
+                        let ep = format_endpoint(&ip, port);
+                        if seen.insert(format!("{p}:{ep}")) {
+                            batch.push(CandidateEndpoint {
+                                protocol: p.to_string(),
+                                endpoint: ep,
+                                host: ip,
+                                port,
+                                sni: sni.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        batch.truncate(limit_per_proto);
+        out.extend(batch);
+    }
+    out
+}
+
+pub(super) fn format_endpoint(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+pub(super) fn pick_ephemeral_port() -> anyhow::Result<u16> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    Ok(listener.local_addr()?.port())
+}
+
+pub(super) struct TempDirGuard {
+    pub(super) path: PathBuf,
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+pub(super) async fn wait_cancelled_or_deadline(
+    ctrl: Option<&Arc<ScanControl>>,
+    deadline: Instant,
+) -> &'static str {
+    let now = Instant::now();
+    let rem = deadline.saturating_duration_since(now);
+    let sleep_fut = tokio::time::sleep(rem);
+    if let Some(c) = ctrl {
+        if c.is_cancelled() {
+            return "cancelled_by_user";
+        }
+        tokio::select! {
+            _ = c.cancel_notify.notified() => "cancelled_by_user",
+            _ = sleep_fut => "scan_timeout",
+        }
+    } else {
+        sleep_fut.await;
+        "scan_timeout"
+    }
+}
+
+pub(super) async fn run_cancellable_cmd(
+    mut cmd: Command,
+    timeout: Duration,
+    ctrl: Option<&Arc<ScanControl>>,
+    deadline: Instant,
+) -> Result<std::process::Output, &'static str> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().map_err(|_| "spawn_failed")?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let read_out = async move {
+        const MAX_CMD_STDOUT: u64 = 4 * 1024 * 1024;
+        const MAX_CMD_STDERR: u64 = 64 * 1024;
+        let mut out_buf = Vec::new();
+        let mut err_buf = Vec::new();
+        if let Some(s) = stdout {
+            let _ = s.take(MAX_CMD_STDOUT).read_to_end(&mut out_buf).await;
+        }
+        if let Some(s) = stderr {
+            let _ = s.take(MAX_CMD_STDERR).read_to_end(&mut err_buf).await;
+        }
+        (out_buf, err_buf)
+    };
+    let rem = deadline.saturating_duration_since(Instant::now());
+    let wait_budget = timeout.min(rem.max(Duration::from_millis(50)));
+    if let Some(c) = ctrl
+        && c.is_cancelled()
+    {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        return Err("cancelled_by_user");
+    }
+    let res = tokio::select! {
+        r = tokio::time::timeout(wait_budget, async {
+            let (out_buf, err_buf) = read_out.await;
+            let status = child.wait().await;
+            (status, out_buf, err_buf)
+        }) => match r {
+            Ok((Ok(status), stdout, stderr)) => Ok(std::process::Output { status, stdout, stderr }),
+            _ => Err("timeout"),
+        },
+        reason = wait_cancelled_or_deadline(ctrl, deadline) => Err(reason),
+    };
+    if res.is_err() {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+    res
+}
+
+pub(super) async fn curl_via_proxy(
+    proxy_port: u16,
+    url: &str,
+    referer: Option<&str>,
+    max_filesize: Option<u64>,
+    timeout_secs: u64,
+    ctrl: Option<&Arc<ScanControl>>,
+    deadline: Instant,
+) -> (bool, u16, usize, u32, String) {
+    let px = format!("http://127.0.0.1:{proxy_port}");
+    let mut args = vec![
+        "-sS".to_string(),
+        "--proto".to_string(),
+        "=http,https".to_string(),
+        "--max-redirs".to_string(),
+        "0".to_string(),
+        "--proxy".to_string(),
+        px,
+        "--connect-timeout".to_string(),
+        "4".to_string(),
+        "--max-time".to_string(),
+        timeout_secs.to_string(),
+        "-w".to_string(),
+        "\n__HTTP:%{http_code}\n__SIZE:%{size_download}".to_string(),
+    ];
+    if let Some(ref_val) = referer {
+        args.push("-H".to_string());
+        args.push(format!("Referer: {ref_val}"));
+    }
+    if let Some(max_b) = max_filesize {
+        args.push("--max-filesize".to_string());
+        args.push(max_b.to_string());
+    }
+    args.push("--".to_string());
+    args.push(url.to_string());
+
+    let started = Instant::now();
+    let mut cmd = Command::new("curl");
+    cmd.args(&args);
+    let out = match run_cancellable_cmd(cmd, Duration::from_secs(timeout_secs + 2), ctrl, deadline)
+        .await
+    {
+        Ok(o) => o,
+        Err(reason) => {
+            return (
+                false,
+                0,
+                0,
+                started.elapsed().as_millis().max(1) as u32,
+                reason.to_string(),
+            );
+        }
+    };
+    let elapsed_ms = started.elapsed().as_millis().max(1) as u32;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut code = 0u16;
+    let mut size = 0usize;
+    let mut body_lines = Vec::new();
+    for line in stdout.lines() {
+        if let Some(v) = line.strip_prefix("__HTTP:") {
+            code = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("__SIZE:") {
+            size = v.trim().parse().unwrap_or(0);
+        } else {
+            body_lines.push(line);
+        }
+    }
+    let body = body_lines.join("\n");
+    if !out.status.success() && code == 0 {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return (false, 0, 0, elapsed_ms, err);
+    }
+    (out.status.success(), code, size, elapsed_ms, body)
+}
+
+pub(super) fn find_header_end(buf: &[u8]) -> Option<(usize, usize)> {
+    let crlf = buf.windows(4).position(|w| w == b"\r\n\r\n");
+    let lf = buf.windows(2).position(|w| w == b"\n\n");
+    match (crlf, lf) {
+        (Some(a), Some(b)) => {
+            if a <= b {
+                Some((a, 4))
+            } else {
+                Some((b, 2))
+            }
+        }
+        (Some(a), None) => Some((a, 4)),
+        (None, Some(b)) => Some((b, 2)),
+        (None, None) => None,
+    }
+}
+
+/// Parses `curl -sS -i --no-buffer` output when routed via an HTTP proxy
+/// (which emits `HTTP/1.1 200 Connection established` before origin headers).
+pub(crate) fn parse_proxied_curl_include_response(raw: &[u8]) -> Option<(u16, String)> {
+    let mut pos = 0usize;
+    for _ in 0..4 {
+        let slice = raw.get(pos..)?;
+        let (hdr_end, sep_len) = find_header_end(slice)?;
+        let hdr_text = String::from_utf8_lossy(&slice[..hdr_end]);
+        let first_line = hdr_text.lines().next().unwrap_or("").trim();
+        if !first_line.starts_with("HTTP/") {
+            return None;
+        }
+        let code = first_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        let lower_line = first_line.to_ascii_lowercase();
+        let next_pos = pos + hdr_end + sep_len;
+        if lower_line.contains("connection established") || (100..200).contains(&code) {
+            pos = next_pos;
+            continue;
+        }
+        let body = String::from_utf8_lossy(raw.get(next_pos..).unwrap_or(&[])).into_owned();
+        return Some((code, body));
+    }
+    None
+}
+
+pub(crate) fn is_valid_googlevideo_report_mapping(code: u16, body: &str) -> bool {
+    if code != 200 || body.len() < 32 {
+        return false;
+    }
+    body.lines().any(|line| {
+        if let Some((_, rhs)) = line.split_once("=>") {
+            let cluster = rhs.trim().split([' ', '(', '\t']).next().unwrap_or("");
+            cluster.len() >= 4
+                && cluster
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        } else {
+            false
+        }
+    })
+}
+
+/// Streams a response through the HTTP proxy up to `max_body_bytes` and kills curl early.
+/// Enforces `--proto =http,https --max-redirs 0` and stops promptly on cancel/deadline.
+pub(super) async fn curl_via_proxy_capped(
+    proxy_port: u16,
+    url: &str,
+    max_body_bytes: usize,
+    timeout_secs: u64,
+    ctrl: Option<&Arc<ScanControl>>,
+    deadline: Instant,
+) -> (bool, u16, usize, u32, String) {
+    let px = format!("http://127.0.0.1:{proxy_port}");
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-sS",
+        "-i",
+        "--no-buffer",
+        "--proto",
+        "=http,https",
+        "--max-redirs",
+        "0",
+        "--proxy",
+        &px,
+        "--connect-timeout",
+        "4",
+        "--max-time",
+        &timeout_secs.to_string(),
+        "--",
+        url,
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
+
+    let started = Instant::now();
+    if let Some(c) = ctrl
+        && c.is_cancelled()
+    {
+        return (false, 0, 0, 1, "cancelled_by_user".to_string());
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return (false, 0, 0, 0, format!("curl spawn error: {e}")),
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill().await;
+        return (false, 0, 0, 0, "missing curl stdout".to_string());
+    };
+
+    let max_raw = max_body_bytes.saturating_add(12_288);
+    let mut raw_buf: Vec<u8> = Vec::with_capacity(max_raw.min(65_536));
+    let mut chunk = [0u8; 4096];
+    let read_fut = async {
+        while raw_buf.len() < max_raw {
+            match stdout.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    raw_buf.extend_from_slice(&chunk[..n]);
+                    if let Some((code, body)) = parse_proxied_curl_include_response(&raw_buf)
+                        && (body.len() >= max_body_bytes || code != 200)
+                    {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    };
+
+    let mut aborted_reason: Option<&'static str> = None;
+    let rem = deadline.saturating_duration_since(Instant::now());
+    let wait_budget = Duration::from_secs(timeout_secs + 1).min(rem.max(Duration::from_millis(50)));
+    tokio::select! {
+        r = tokio::time::timeout(wait_budget, read_fut) => {
+            if r.is_err() {
+                aborted_reason = Some("probe timeout");
+            }
+        }
+        reason = wait_cancelled_or_deadline(ctrl, deadline) => {
+            aborted_reason = Some(reason);
+        }
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    let elapsed_ms = started.elapsed().as_millis().max(1) as u32;
+
+    if let Some((code, mut body)) = parse_proxied_curl_include_response(&raw_buf)
+        && aborted_reason != Some("cancelled_by_user")
+    {
+        if body.len() > max_body_bytes {
+            let mut end = max_body_bytes;
+            while end > 0 && !body.is_char_boundary(end) {
+                end -= 1;
+            }
+            body.truncate(end);
+        }
+        let body_len = body.len();
+        return (true, code, body_len, elapsed_ms, body);
+    }
+    if let Some(reason) = aborted_reason {
+        (false, 0, 0, elapsed_ms, reason.to_string())
+    } else {
+        (
+            false,
+            0,
+            0,
+            elapsed_ms,
+            "incomplete HTTP response".to_string(),
+        )
+    }
+}
+
+pub(super) async fn check_direct_wan_reachable() -> bool {
+    for url in [
+        "https://speed.cloudflare.com/__down?bytes=16",
+        "https://www.gstatic.com/generate_204",
+    ] {
+        let mut cmd = Command::new("curl");
+        cmd.args([
+            "-sS",
+            "--proto",
+            "=http,https",
+            "--max-redirs",
+            "0",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "--connect-timeout",
+            "3",
+            "--max-time",
+            "5",
+            url,
+        ])
+        .kill_on_drop(true);
+        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(6), cmd.output()).await
+            && out.status.success()
+        {
+            let code: u16 = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .parse()
+                .unwrap_or(0);
+            if (200..400).contains(&code) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn build_probe_node_json(
+    cand: &CandidateEndpoint,
+    tag: &str,
+    bundle: &WarpAccountBundle,
+    i1: &str,
+) -> (bool, Value) {
+    if cand.protocol == "masque" || cand.protocol == "masque-h2" {
+        let vhttp = if cand.protocol == "masque-h2" {
+            "h2"
+        } else {
+            "h3"
+        };
+        let ip4 = if bundle.masque_ipv4.contains('/') {
+            bundle.masque_ipv4.clone()
+        } else if !bundle.masque_ipv4.is_empty() {
+            format!("{}/32", bundle.masque_ipv4)
+        } else {
+            "172.16.0.2/32".to_string()
+        };
+        let mut obj = Map::new();
+        obj.insert("type".into(), json!("masque"));
+        obj.insert("tag".into(), json!(tag));
+        obj.insert("server".into(), json!(cand.host));
+        obj.insert("server_port".into(), json!(cand.port));
+        obj.insert("profile".into(), json!("cloudflare"));
+        obj.insert("vhttp".into(), json!(vhttp));
+        obj.insert(
+            "private_key".into(),
+            json!(strip_pem_armour(&bundle.masque_private_key)),
+        );
+        obj.insert(
+            "public_key".into(),
+            json!(strip_pem_armour(&bundle.masque_peer_public_key)),
+        );
+        obj.insert("ip".into(), json!(ip4));
+        if !bundle.masque_ipv6.is_empty() {
+            let ip6 = if bundle.masque_ipv6.contains('/') {
+                bundle.masque_ipv6.clone()
+            } else {
+                format!("{}/128", bundle.masque_ipv6)
+            };
+            obj.insert("ipv6".into(), json!(ip6));
+        }
+        obj.insert("mtu".into(), json!(WARP_AUTO_FIXED_MTU));
+        obj.insert(
+            "tls".into(),
+            json!({ "enabled": true, "server_name": cand.sni }),
+        );
+        (false, Value::Object(obj))
+    } else {
+        let ip4 = if bundle.wg_ipv4.contains('/') {
+            bundle.wg_ipv4.clone()
+        } else if !bundle.wg_ipv4.is_empty() {
+            format!("{}/32", bundle.wg_ipv4)
+        } else {
+            "172.16.0.2/32".to_string()
+        };
+        let mut addrs = vec![ip4];
+        if !bundle.wg_ipv6.is_empty() {
+            let ip6 = if bundle.wg_ipv6.contains('/') {
+                bundle.wg_ipv6.clone()
+            } else {
+                format!("{}/128", bundle.wg_ipv6)
+            };
+            addrs.push(ip6);
+        }
+        let mut peer = Map::new();
+        peer.insert("address".into(), json!(cand.host));
+        peer.insert("port".into(), json!(cand.port));
+        peer.insert("public_key".into(), json!(bundle.wg_peer_public_key));
+        peer.insert("allowed_ips".into(), json!(["0.0.0.0/0", "::/0"]));
+        if bundle.wg_reserved.len() == 3 {
+            peer.insert("reserved".into(), json!(bundle.wg_reserved));
+        }
+        let mut obj = Map::new();
+        obj.insert("type".into(), json!("wireguard"));
+        obj.insert("tag".into(), json!(tag));
+        obj.insert("address".into(), json!(addrs));
+        obj.insert("private_key".into(), json!(bundle.wg_private_key));
+        obj.insert("mtu".into(), json!(WARP_AUTO_FIXED_MTU));
+        obj.insert("peers".into(), json!([Value::Object(peer)]));
+        if cand.protocol == "awg31" {
+            obj.insert("jc".into(), json!(6));
+            obj.insert("jmin".into(), json!(10));
+            obj.insert("jmax".into(), json!(50));
+            obj.insert("s1".into(), json!(0));
+            obj.insert("s2".into(), json!(0));
+            obj.insert("s3".into(), json!(0));
+            obj.insert("s4".into(), json!(0));
+            obj.insert("h1".into(), json!(1));
+            obj.insert("h2".into(), json!(2));
+            obj.insert("h3".into(), json!(3));
+            obj.insert("h4".into(), json!(4));
+            obj.insert("i1".into(), json!(i1));
+            obj.insert("content_padding_addition".into(), json!("16-128"));
+            obj.insert("random_trailers".into(), json!(true));
+        }
+        (true, Value::Object(obj))
+    }
+}
+
+pub(super) struct BatchProbeStats {
+    pub(super) verified: Vec<VerifiedCandidate>,
+    pub(super) filtered_geo: usize,
+    pub(super) filtered_data: usize,
+    pub(super) filtered_apps: usize,
+    pub(super) probes_sent: usize,
+    pub(super) bytes_downloaded: usize,
+    pub(super) probed_count: usize,
+    pub(super) meta_ok_count: usize,
+    pub(super) aborted_reason: Option<String>,
+}
+
+pub(super) fn is_low_ram_host() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|raw| {
+                raw.lines()
+                    .find_map(|l| l.strip_prefix("MemTotal:"))
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .and_then(|s| s.parse::<u64>().ok())
+            })
+            .is_some_and(|kb| kb < 393_216)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+pub(crate) fn build_temp_probe_core_config(
+    inbounds: Vec<Value>,
+    endpoints: Vec<Value>,
+    outbounds: Vec<Value>,
+    inbound_rules: Vec<Value>,
+    clash_port: u16,
+) -> Value {
+    let mut rules = vec![
+        json!({ "action": "sniff" }),
+        json!({ "action": "resolve" }),
+        json!({ "ip_is_private": true, "action": "reject" }),
+        json!({
+            "ip_cidr": [
+                "0.0.0.0/8",
+                "127.0.0.0/8",
+                "10.0.0.0/8",
+                "172.16.0.0/12",
+                "192.168.0.0/16",
+                "100.64.0.0/10",
+                "169.254.0.0/16",
+                "192.0.0.0/24",
+                "192.0.2.0/24",
+                "198.18.0.0/15",
+                "198.51.100.0/24",
+                "203.0.113.0/24",
+                "224.0.0.0/4",
+                "240.0.0.0/4",
+                "::/128",
+                "::1/128",
+                "100::/64",
+                "2001:db8::/32",
+                "fc00::/7",
+                "fe80::/10",
+                "ff00::/8",
+                "64:ff9b::/96",
+                "64:ff9b:1::/48",
+                "::ffff:0.0.0.0/104",
+                "::ffff:127.0.0.0/104",
+                "::ffff:10.0.0.0/104",
+                "::ffff:100.64.0.0/106",
+                "::ffff:169.254.0.0/112",
+                "::ffff:172.16.0.0/108",
+                "::ffff:192.168.0.0/112",
+                "::ffff:198.18.0.0/111"
+            ],
+            "action": "reject"
+        }),
+    ];
+    rules.extend(inbound_rules);
+    json!({
+        "log": { "level": "warn", "timestamp": false },
+        "dns": {
+            "servers": [{ "tag": "dns-local", "type": "udp", "server": "1.1.1.1", "detour": "direct" }],
+            "final": "dns-local",
+            "strategy": "ipv4_only"
+        },
+        "endpoints": endpoints,
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "route": { "rules": rules, "final": "direct", "default_domain_resolver": "dns-local" },
+        "experimental": { "clash_api": { "external_controller": format!("127.0.0.1:{clash_port}") } }
+    })
+}
+
+pub(super) struct BatchProbeParams<'a> {
+    pub(super) core_bin: &'a str,
+    pub(super) src: &'a OutboundSource,
+    pub(super) batch: &'a [CandidateEndpoint],
+    pub(super) bundle: &'a WarpAccountBundle,
+    pub(super) early_stop_at: usize,
+    pub(super) base_checked: usize,
+    pub(super) total_candidates: usize,
+    pub(super) base_found: usize,
+    pub(super) ctrl: Option<&'a Arc<ScanControl>>,
+    pub(super) deadline: Instant,
+}
+
+pub(super) async fn verify_candidates_batch_isolated(
+    params: BatchProbeParams<'_>,
+) -> BatchProbeStats {
+    let BatchProbeParams {
+        core_bin,
+        src,
+        batch,
+        bundle,
+        early_stop_at,
+        base_checked,
+        total_candidates,
+        base_found,
+        ctrl,
+        deadline,
+    } = params;
+    let mut stats = BatchProbeStats {
+        verified: Vec::new(),
+        filtered_geo: 0,
+        filtered_data: 0,
+        filtered_apps: 0,
+        probes_sent: 0,
+        bytes_downloaded: 0,
+        probed_count: 0,
+        meta_ok_count: 0,
+        aborted_reason: None,
+    };
+    if batch.is_empty() || core_bin.trim().is_empty() {
+        return stats;
+    }
+    if let Some(c) = ctrl
+        && c.is_cancelled()
+    {
+        stats.aborted_reason = Some("cancelled_by_user".to_string());
+        return stats;
+    }
+    if Instant::now() >= deadline {
+        stats.aborted_reason = Some("scan_timeout".to_string());
+        return stats;
+    }
+
+    let clash_port = match pick_ephemeral_port() {
+        Ok(p) => p,
+        Err(_) => return stats,
+    };
+    let i1_val = if src.warp_auto_awg_i1.trim().is_empty() {
+        DEFAULT_AWG_I1.to_string()
+    } else {
+        src.warp_auto_awg_i1.trim().to_string()
+    };
+
+    let mut inbounds = Vec::new();
+    let mut endpoints = Vec::new();
+    let mut outbounds = Vec::new();
+    let mut rules = Vec::new();
+    let mut items = Vec::new();
+
+    for (idx, cand) in batch.iter().enumerate() {
+        let Ok(mixed_port) = pick_ephemeral_port() else {
+            continue;
+        };
+        let tag = format!("wprobe-{idx}");
+        let in_tag = format!("in-wprobe-{idx}");
+        inbounds.push(json!({
+            "type": "mixed",
+            "tag": in_tag,
+            "listen": "127.0.0.1",
+            "listen_port": mixed_port,
+        }));
+        rules.push(json!({ "inbound": [in_tag], "outbound": tag }));
+        let (is_ep, node_val) = build_probe_node_json(cand, &tag, bundle, &i1_val);
+        if is_ep {
+            endpoints.push(node_val);
+        } else {
+            outbounds.push(node_val);
+        }
+        items.push((cand.clone(), mixed_port));
+    }
+    outbounds.push(json!({ "type": "direct", "tag": "direct" }));
+
+    let cfg = build_temp_probe_core_config(inbounds, endpoints, outbounds, rules, clash_port);
+
+    let Ok(td) = create_private_temp_dir("tachyon_warp_probe") else {
+        return stats;
+    };
+    let _guard = TempDirGuard { path: td.clone() };
+    let cfg_path = td.join("probe.json");
+    if write_bytes_with_mode_if_changed(&cfg_path, cfg.to_string().as_bytes(), 0o600).is_err() {
+        return stats;
+    }
+
+    let mut cmd = Command::new(core_bin);
+    cmd.args(["run", "-c", &cfg_path.to_string_lossy()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let Ok(mut child) = cmd.spawn() else {
+        return stats;
+    };
+
+    let health_url = format!("http://127.0.0.1:{clash_port}/tachyon/health");
+    let mut ready = false;
+    for _ in 0..40 {
+        if let Some(c) = ctrl
+            && c.is_cancelled()
+        {
+            stats.aborted_reason = Some("cancelled_by_user".to_string());
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return stats;
+        }
+        if Instant::now() >= deadline {
+            stats.aborted_reason = Some("scan_timeout".to_string());
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return stats;
+        }
+        let mut hc = Command::new("curl");
+        hc.args(["-sf", "--max-time", "1", &health_url])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(2), hc.output()).await
+            && out.status.success()
+        {
+            ready = true;
+            break;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(120)) => {}
+            reason = wait_cancelled_or_deadline(ctrl, deadline) => {
+                stats.aborted_reason = Some(reason.to_string());
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return stats;
+            }
+        }
+    }
+    if !ready {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        return stats;
+    }
+
+    let min_bytes = usize::try_from(effective_min_data_kb(src)).unwrap_or(64) * 1024;
+    let dl_url = format!("https://speed.cloudflare.com/__down?bytes={min_bytes}");
+    let custom_url_valid = validate_custom_probe_url(&src.warp_auto_check_custom_url)
+        .ok()
+        .unwrap_or_default();
+
+    for (cand, port) in items {
+        if stats.verified.len() >= early_stop_at {
+            break;
+        }
+        if let Some(c) = ctrl
+            && c.is_cancelled()
+        {
+            stats.aborted_reason = Some("cancelled_by_user".to_string());
+            break;
+        }
+        if Instant::now() >= deadline {
+            stats.aborted_reason = Some("scan_timeout".to_string());
+            break;
+        }
+        stats.probed_count += 1;
+        if let Some(c) = ctrl {
+            c.set_counts(
+                base_checked + stats.probed_count,
+                total_candidates,
+                base_found + stats.verified.len(),
+            );
+        }
+
+        // Stage 1: Tunnel /meta (Colo + ColoCountry + ExitCountry)
+        stats.probes_sent += 1;
+        let (meta_ok, meta_code, meta_sz, meta_ms, meta_body) = curl_via_proxy(
+            port,
+            "https://speed.cloudflare.com/meta",
+            Some("https://speed.cloudflare.com"),
+            Some(8192),
+            5,
+            ctrl,
+            deadline,
+        )
+        .await;
+        stats.bytes_downloaded += meta_sz;
+        if !meta_ok || meta_code != 200 {
+            continue;
+        }
+        let Ok(mj) = serde_json::from_str::<Value>(&meta_body) else {
+            continue;
+        };
+        stats.meta_ok_count += 1;
+        let colo = mj
+            .pointer("/colo/iata")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+        let colo_cc = mj
+            .pointer("/colo/cca2")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+        let exit_cc = mj
+            .get("country")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+
+        // Stage 2: Geo Filter Gate
+        if !matches_geo_filters(src, &colo, &colo_cc, &exit_cc) {
+            stats.filtered_geo += 1;
+            continue;
+        }
+
+        // Stage 3: Real Data Transfer + 3x generate_204 durability burst
+        stats.probes_sent += 1;
+        let (dl_ok, dl_code, dl_size, dl_ms, _) = curl_via_proxy(
+            port,
+            &dl_url,
+            Some("https://speed.cloudflare.com"),
+            Some((min_bytes + 4096) as u64),
+            7,
+            ctrl,
+            deadline,
+        )
+        .await;
+        stats.bytes_downloaded += dl_size;
+        if !dl_ok || dl_code != 200 || dl_size < min_bytes {
+            stats.filtered_data += 1;
+            continue;
+        }
+
+        let mut burst_lat = Vec::new();
+        for b_idx in 0..3 {
+            if b_idx > 0 {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            stats.probes_sent += 1;
+            let (bok, bcode, bsz, bms, _) = curl_via_proxy(
+                port,
+                "https://www.gstatic.com/generate_204",
+                None,
+                Some(1024),
+                4,
+                ctrl,
+                deadline,
+            )
+            .await;
+            stats.bytes_downloaded += bsz;
+            if bok && (200..400).contains(&bcode) {
+                burst_lat.push(bms);
+            }
+        }
+        let burst_ok = burst_lat.len();
+        let torn = burst_ok == 0;
+        let loss_pct = ((3 - burst_ok) as f32 / 3.0) * 100.0;
+        let jitter_ms = if burst_lat.len() >= 2 {
+            let min_v = *burst_lat.iter().min().unwrap_or(&meta_ms);
+            let max_v = *burst_lat.iter().max().unwrap_or(&meta_ms);
+            max_v.saturating_sub(min_v)
+        } else {
+            0
+        };
+        let avg_latency = if !burst_lat.is_empty() {
+            (burst_lat.iter().sum::<u32>() + meta_ms) / (burst_lat.len() as u32 + 1)
+        } else {
+            meta_ms
+        };
+        if torn {
+            stats.filtered_data += 1;
+            continue;
+        }
+
+        // Stage 4: Optional Application Checks (lightweight, exact body/code check, strict no-redirect on custom URL)
+        let youtube_ok = if src.warp_auto_check_youtube {
+            stats.probes_sent += 1;
+            let (ok, code, size, _, body) = curl_via_proxy(
+                port,
+                "https://www.youtube.com/robots.txt",
+                None,
+                Some(32_768),
+                5,
+                ctrl,
+                deadline,
+            )
+            .await;
+            stats.bytes_downloaded += size;
+            let ctrl_ok = ok && code == 200 && size > 50 && body.contains("User-agent");
+            if ctrl_ok {
+                stats.probes_sent += 1;
+                let (cdn_ok, cdn_code, cdn_sz, _, cdn_body) = curl_via_proxy_capped(
+                    port,
+                    "https://redirector.googlevideo.com/report_mapping",
+                    24_576,
+                    6,
+                    ctrl,
+                    deadline,
+                )
+                .await;
+                stats.bytes_downloaded += cdn_sz;
+                Some(cdn_ok && is_valid_googlevideo_report_mapping(cdn_code, &cdn_body))
+            } else {
+                Some(false)
+            }
+        } else {
+            None
+        };
+        let discord_ok = if src.warp_auto_check_discord {
+            stats.probes_sent += 1;
+            let (ok, code, sz, _, body) = curl_via_proxy(
+                port,
+                "https://discord.com/api/v10/gateway",
+                None,
+                Some(16_384),
+                5,
+                ctrl,
+                deadline,
+            )
+            .await;
+            stats.bytes_downloaded += sz;
+            Some(ok && code == 200 && body.contains("gateway.discord.gg"))
+        } else {
+            None
+        };
+        let telegram_ok = if src.warp_auto_check_telegram {
+            stats.probes_sent += 1;
+            let (ok, code, size, _, _) = curl_via_proxy(
+                port,
+                "https://web.telegram.org/",
+                None,
+                Some(65_536),
+                5,
+                ctrl,
+                deadline,
+            )
+            .await;
+            stats.bytes_downloaded += size;
+            Some(ok && (200..400).contains(&code) && size >= 512)
+        } else {
+            None
+        };
+        let custom_url_ok = if !custom_url_valid.is_empty() {
+            stats.probes_sent += 1;
+            let (ok, code, sz, _, _) = curl_via_proxy(
+                port,
+                &custom_url_valid,
+                None,
+                Some(262_144),
+                6,
+                ctrl,
+                deadline,
+            )
+            .await;
+            stats.bytes_downloaded += sz;
+            Some(ok && (200..300).contains(&code))
+        } else {
+            None
+        };
+
+        let cand_res = VerifiedCandidate {
+            protocol: cand.protocol,
+            endpoint: cand.endpoint,
+            host: cand.host,
+            port: cand.port,
+            sni: cand.sni,
+            i1: i1_val.clone(),
+            colo,
+            colo_country: colo_cc,
+            exit_country: exit_cc,
+            latency_ms: avg_latency.max(dl_ms / 4),
+            jitter_ms,
+            loss_pct,
+            torn,
+            data_ok: true,
+            data_bytes: dl_size,
+            youtube_ok,
+            discord_ok,
+            telegram_ok,
+            custom_url_ok,
+            verified_unix: unix_now_secs(),
+        };
+        if !candidate_matches_all_checks(src, &cand_res) {
+            stats.filtered_apps += 1;
+            continue;
+        }
+        stats.verified.push(cand_res);
+    }
+
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    stats
+}
+
+pub(super) async fn check_primary_core_slot_delay(
+    core: &CoreManager,
+    tag: &str,
+) -> Result<u32, String> {
+    let encoded_tag = crate::store::url_encode_component(tag);
+    let backoff_ms: [u64; 4] = [0, 1000, 2000, 3000];
+    let mut last_err = "delay probe did not run".to_string();
+    for (attempt, delay_ms) in backoff_ms.iter().enumerate() {
+        if *delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(*delay_ms)).await;
+        }
+        let probe_url = if attempt % 2 == 0 {
+            "https%3A%2F%2Fwww.cloudflare.com%2Fcdn-cgi%2Ftrace"
+        } else {
+            "https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
+        };
+        let path = format!("/proxies/{encoded_tag}/delay?url={probe_url}&timeout=5000");
+        match core.clash_request("GET", &path, None).await {
+            Ok(resp) => {
+                if let Some(delay) = resp.get("delay").and_then(Value::as_u64)
+                    && delay > 0
+                {
+                    return Ok(delay.min(u64::from(u32::MAX)) as u32);
+                }
+                last_err = "zero/missing delay".to_string();
+            }
+            Err(e) => {
+                last_err = crate::crypto_gen::redact_string(&e.to_string());
+            }
+        }
+    }
+    Err(last_err)
+}
+
+pub(super) fn core_proxies_contains_tag(proxies_opt: Option<&Value>, tag: &str) -> bool {
+    proxies_opt
+        .and_then(|v| v.get("proxies"))
+        .and_then(Value::as_object)
+        .is_some_and(|m| m.contains_key(tag))
+}
+
+pub(super) fn count_slots_needing_replacement(
+    src: &OutboundSource,
+    slots: &[WarpSlotState],
+    now_unix: i64,
+    force_bypass_cooldown: bool,
+    manually_selected_tags: &HashSet<String>,
+    failover_bound_tags: &HashSet<String>,
+) -> usize {
+    let target_count = effective_pool_count(src);
+    let expected_proto = WarpAutoProtocol::parse(&src.warp_auto_protocol);
+    let mut needed = 0usize;
+    for slot_idx in 1..=target_count {
+        let Some(slot) = slots.iter().find(|s| s.slot == slot_idx) else {
+            needed += 1;
+            continue;
+        };
+        if slot.health == SlotHealthState::Empty || slot.endpoint.trim().is_empty() {
+            needed += 1;
+            continue;
+        }
+        let is_pinned = slot.pinned || src.warp_auto_pinned_slots.contains(&slot_idx);
+        if is_pinned {
+            continue;
+        }
+        let proto_ok = match expected_proto {
+            WarpAutoProtocol::Auto => true,
+            other => slot.protocol == other.as_str(),
+        };
+        let policy_ok = proto_ok && slot_matches_current_policy(src, slot);
+        let is_unreachable = slot.health == SlotHealthState::Unreachable || slot.fail_streak >= 2;
+        let is_degraded_replaceable = src.warp_auto_replace_degraded
+            && slot.health == SlotHealthState::Degraded
+            && slot.degraded_streak >= 2;
+        let is_protected_working = !is_unreachable
+            && (manually_selected_tags.contains(&slot.tag)
+                || failover_bound_tags.contains(&slot.tag));
+        let cooldown_ok = force_bypass_cooldown
+            || slot.last_replaced_unix == 0
+            || now_unix.saturating_sub(slot.last_replaced_unix) >= DEFAULT_COOLDOWN_SECS;
+        if !is_protected_working
+            && (!policy_ok || is_unreachable || is_degraded_replaceable)
+            && cooldown_ok
+        {
+            needed += 1;
+        }
+    }
+    needed
+}

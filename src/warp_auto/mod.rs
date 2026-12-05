@@ -1,0 +1,1238 @@
+//! WARP Auto: automatic discovery, verification, geo/app filtering, generation,
+//! and conservative pool maintenance for Cloudflare WARP (AWG 3.1 / MASQUE / WG).
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::core_mgr::CoreManager;
+use crate::snapshots::data_dir_for_state;
+use crate::store::{AppState, unix_now_secs};
+use crate::transaction;
+
+mod policy;
+mod probe;
+mod scanner;
+mod types;
+
+pub use policy::{
+    collect_all_public_statuses, hydrate_source_cached_nodes, validate_custom_probe_url,
+    validate_masque_sni,
+};
+pub use scanner::{detect_scanner_binary, detect_scanner_version};
+pub use types::{
+    cancel_all_active_scans, cancel_warp_auto_scan, delete_warp_auto_state,
+    prune_orphan_state_files, reconcile_pending_state_files,
+};
+
+use policy::{
+    fetch_protected_tags, materialize_cached_nodes, plan_pool_reconciliation_with_protection,
+    rank_verified_candidates, snapshot_protection_parts, source_config_hash,
+    to_public_status_with_protection,
+};
+use probe::*;
+use scanner::{is_compatible_scanner_version, run_warpscout_accelerator};
+use types::*;
+
+pub async fn get_public_status(state: &AppState, source_id: Option<&str>) -> Value {
+    let all = {
+        let d = state.data.read().await;
+        collect_all_public_statuses(state, &d)
+    };
+    let scanner_path = detect_scanner_binary().unwrap_or_default();
+    let scanner_version = detect_scanner_version();
+    let scanner_compatible =
+        !scanner_version.is_empty() && is_compatible_scanner_version(&scanner_version);
+    let filter_id = source_id.map(str::trim).filter(|s| !s.is_empty());
+    let filtered: Vec<WarpAutoPublicStatus> = match filter_id {
+        Some(id) => all.into_iter().filter(|s| s.source_id == id).collect(),
+        None => all,
+    };
+    let single = filter_id.and_then(|_| filtered.first().cloned());
+    json!({
+        "ok": true,
+        "success": true,
+        "scanner_installed": !scanner_path.is_empty(),
+        "scanner_path": scanner_path,
+        "scanner_version": scanner_version,
+        "scanner_compatible": scanner_compatible,
+        "sources": filtered,
+        "source": single,
+    })
+}
+
+pub async fn start_warp_auto_scan_async(
+    core: &Arc<CoreManager>,
+    source_id: &str,
+    force: bool,
+) -> Value {
+    let target = source_id.trim().to_string();
+    if target.is_empty() {
+        return json!({ "ok": false, "success": false, "error": "source id required for async scan" });
+    }
+    let exists = {
+        let d = core.state.data.read().await;
+        d.outbound_sources
+            .iter()
+            .any(|s| s.id == target && s.source_type == "warp_auto")
+    };
+    if !exists {
+        return json!({
+            "ok": false,
+            "success": false,
+            "error": format!("Источник WARP Auto '{target}' не найден")
+        });
+    }
+    let Some(reg) = ActiveScanRegistration::try_register(&target) else {
+        return json!({
+            "ok": true,
+            "success": true,
+            "already_running": true,
+            "source_id": target,
+        });
+    };
+    let core_c = Arc::clone(core);
+    let target_c = target.clone();
+    tokio::spawn(async move {
+        let _ = Box::pin(scan_and_reconcile_source_with_reg(
+            &core_c, &target_c, force, reg,
+        ))
+        .await;
+    });
+    json!({
+        "ok": true,
+        "success": true,
+        "started": true,
+        "source_id": target,
+    })
+}
+
+pub async fn run_warp_auto_scan_target(
+    core: &Arc<CoreManager>,
+    source_id: &str,
+    force: bool,
+) -> anyhow::Result<Value> {
+    let target = source_id.trim();
+    if target.is_empty() {
+        let ids: Vec<String> = {
+            let d = core.state.data.read().await;
+            d.outbound_sources
+                .iter()
+                .filter(|s| s.enabled && s.source_type == "warp_auto")
+                .map(|s| s.id.clone())
+                .collect()
+        };
+        if ids.is_empty() {
+            anyhow::bail!("Включённые источники WARP Auto не найдены");
+        }
+        let mut results = Vec::with_capacity(ids.len());
+        for id in ids {
+            let st = Box::pin(scan_and_reconcile_source(core, &id, force)).await?;
+            results.push(st);
+        }
+        return Ok(json!({
+            "ok": true,
+            "success": true,
+            "updated_sources": results.len(),
+            "sources": results,
+        }));
+    }
+    let st = Box::pin(scan_and_reconcile_source(core, target, force)).await?;
+    Ok(json!({
+        "ok": true,
+        "success": true,
+        "updated_sources": 1,
+        "source": st,
+    }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ApplyHookOutcome {
+    Ok,
+    CoreRejected(String),
+    SafeMinimalDowngrade,
+    PostApplySlotFailed(u8, String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TwoPhaseCommitResult {
+    Applied,
+    DiscardedStale,
+}
+
+struct ApplyPoolParams<'a> {
+    state: &'a Arc<AppState>,
+    source_id: &'a str,
+    scan_hash: &'a str,
+    st_path: &'a Path,
+    prev_st: &'a WarpAutoStateFile,
+    next_st: &'a WarpAutoStateFile,
+    validate_core_bin: Option<&'a str>,
+}
+
+/// Two-phase atomic commit + Core apply + post-apply check + rollback on failure.
+/// Factored so both production scans and fault-injection tests share one state machine.
+async fn apply_reconciled_pool_with_hooks<F, Fut>(
+    params: ApplyPoolParams<'_>,
+    apply_hook: F,
+) -> anyhow::Result<TwoPhaseCommitResult>
+where
+    F: FnOnce(Vec<(u8, String)>) -> Fut,
+    Fut: std::future::Future<Output = ApplyHookOutcome>,
+{
+    // Heap-allocate the state-machine future so multi-stage commits stay well within 512 KiB stacks.
+    Box::pin(apply_reconciled_pool_with_hooks_inner(params, apply_hook)).await
+}
+
+async fn apply_reconciled_pool_with_hooks_inner<F, Fut>(
+    params: ApplyPoolParams<'_>,
+    apply_hook: F,
+) -> anyhow::Result<TwoPhaseCommitResult>
+where
+    F: FnOnce(Vec<(u8, String)>) -> Fut,
+    Fut: std::future::Future<Output = ApplyHookOutcome>,
+{
+    let ApplyPoolParams {
+        state,
+        source_id,
+        scan_hash,
+        st_path,
+        prev_st,
+        next_st,
+        validate_core_bin,
+    } = params;
+    let new_nodes = materialize_cached_nodes(&next_st.slots);
+    let mut candidate = state.data.read().await.clone();
+    let prev_store = candidate.clone();
+
+    let Some(target_src) = candidate
+        .outbound_sources
+        .iter_mut()
+        .find(|s| s.id == source_id && s.source_type == "warp_auto")
+    else {
+        return Ok(TwoPhaseCommitResult::DiscardedStale);
+    };
+    if source_config_hash(target_src) != scan_hash {
+        return Ok(TwoPhaseCommitResult::DiscardedStale);
+    }
+
+    let mut changed_slot_tags: Vec<(u8, String)> = Vec::new();
+    for slot in &next_st.slots {
+        if slot.health == SlotHealthState::Empty || slot.endpoint.is_empty() {
+            continue;
+        }
+        let changed = prev_st
+            .slots
+            .iter()
+            .find(|p| p.slot == slot.slot)
+            .is_none_or(|p| p.endpoint != slot.endpoint || p.protocol != slot.protocol);
+        if changed {
+            changed_slot_tags.push((slot.slot, slot.tag.clone()));
+        }
+    }
+
+    target_src.cached_nodes = new_nodes;
+    target_src.last_updated_unix = next_st.last_scan_unix;
+    target_src.sub_last_error = next_st.last_error.clone();
+
+    let record_error_on_prev = |err_msg: &str| {
+        let mut rolled_st = prev_st.clone();
+        rolled_st.last_scan_unix = unix_now_secs();
+        rolled_st.consecutive_scan_errors = rolled_st.consecutive_scan_errors.saturating_add(1);
+        let backoff = [60i64, 120, 300, 900, 1800]
+            .get(usize::try_from(rolled_st.consecutive_scan_errors.saturating_sub(1)).unwrap_or(4))
+            .copied()
+            .unwrap_or(1800);
+        rolled_st.next_allowed_scan_unix = rolled_st.last_scan_unix + backoff;
+        rolled_st.last_error = err_msg.to_string();
+        let _ = save_state_file(st_path, &rolled_st);
+    };
+
+    let compiled_cfg = match crate::config_gen::compile_core_config(&candidate) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            let msg = format!("compile_core_config rejected candidate: {e}");
+            record_error_on_prev(&msg);
+            anyhow::bail!("{msg}");
+        }
+    };
+    if let Some(bin) = validate_core_bin
+        && !bin.trim().is_empty()
+        && Path::new(bin).is_file()
+        && let Err(e) = Box::pin(CoreManager::run_core_check_on_value(bin, &compiled_cfg)).await
+    {
+        let msg = format!("tachyon-core check failed before commit: {e}");
+        record_error_on_prev(&msg);
+        anyhow::bail!("{msg}");
+    }
+
+    let pending_path = pending_state_file_path(st_path);
+    save_state_file(&pending_path, next_st)?;
+
+    if let Err(e) = Box::pin(transaction::commit_transaction(state, candidate)).await {
+        let _ = std::fs::remove_file(&pending_path);
+        let msg = e.to_string();
+        record_error_on_prev(&msg);
+        return Err(e);
+    }
+    {
+        let d_now = state.data.read().await;
+        crate::ubus_bridge::sync_from_store_to_json_and_cache(&d_now);
+    }
+
+    match Box::pin(apply_hook(changed_slot_tags)).await {
+        ApplyHookOutcome::Ok => {
+            if let Some(parent) = st_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::rename(&pending_path, st_path)?;
+            Ok(TwoPhaseCommitResult::Applied)
+        }
+        err_outcome => {
+            let err_msg = match err_outcome {
+                ApplyHookOutcome::CoreRejected(e) => format!("Core apply_or_reload failed: {e}"),
+                ApplyHookOutcome::SafeMinimalDowngrade => {
+                    "Core downgraded to safe_minimal after candidate apply".to_string()
+                }
+                ApplyHookOutcome::PostApplySlotFailed(slot, tag) => {
+                    format!("Post-apply verification failed for slot #{slot} ({tag})")
+                }
+                ApplyHookOutcome::Ok => unreachable!(),
+            };
+            let _ = Box::pin(transaction::commit_transaction(state, prev_store)).await;
+            {
+                let d_now = state.data.read().await;
+                crate::ubus_bridge::sync_from_store_to_json_and_cache(&d_now);
+            }
+            let _ = std::fs::remove_file(&pending_path);
+            record_error_on_prev(&err_msg);
+            anyhow::bail!("{err_msg}");
+        }
+    }
+}
+
+pub async fn scan_and_reconcile_source(
+    core: &Arc<CoreManager>,
+    source_id: &str,
+    force: bool,
+) -> anyhow::Result<WarpAutoPublicStatus> {
+    let reg = ActiveScanRegistration::try_register(source_id)
+        .ok_or_else(|| anyhow::anyhow!("WARP Auto scan already in progress"))?;
+    Box::pin(scan_and_reconcile_source_with_reg(
+        core, source_id, force, reg,
+    ))
+    .await
+}
+
+async fn scan_and_reconcile_source_with_reg(
+    core: &Arc<CoreManager>,
+    source_id: &str,
+    force: bool,
+    reg: ActiveScanRegistration,
+) -> anyhow::Result<WarpAutoPublicStatus> {
+    let ctrl = Arc::clone(&reg.control);
+    let _guard = scan_lock().lock().await;
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(DEFAULT_SCAN_DEADLINE_SECS);
+
+    let data_dir = data_dir_for_state(&core.state);
+    let (src_snapshot, scan_hash, section_selected, failover_tags_raw) = {
+        let d = core.state.data.read().await;
+        reconcile_pending_state_in_dir(&data_dir, &d);
+        let Some(src) = d
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == source_id && s.source_type == "warp_auto")
+            .cloned()
+        else {
+            anyhow::bail!("Источник WARP Auto '{source_id}' не найден");
+        };
+        let h = source_config_hash(&src);
+        let (sec_sel, ft) = snapshot_protection_parts(&d, &src.id);
+        (src, h, sec_sel, ft)
+    };
+    let (live_proxies, manual_tags, failover_tags) =
+        fetch_protected_tags(core, &section_selected, failover_tags_raw).await;
+
+    let st_path = state_file_path(&data_dir, &src_snapshot.id);
+    let prev_st = load_state_file(&st_path).unwrap_or_else(|| WarpAutoStateFile {
+        source_id: src_snapshot.id.clone(),
+        ..Default::default()
+    });
+    let mut st = prev_st.clone();
+    let now = unix_now_secs();
+    if !force && now < st.next_allowed_scan_unix {
+        anyhow::bail!(
+            "WARP Auto находится на cooldown после ошибки до {}",
+            st.next_allowed_scan_unix
+        );
+    }
+
+    // 1. Verify direct WAN reachability before mutating healthy/existing pools.
+    ctrl.set_phase("wan_check");
+    let wan_ok = check_direct_wan_reachable().await;
+    if !wan_ok {
+        st.last_scan_unix = now;
+        st.last_error = "WAN unreachable — conservative pool preserved".to_string();
+        st.last_duration_ms = started.elapsed().as_millis() as u64;
+        let _ = save_state_file(&st_path, &st);
+        return Ok(to_public_status_with_protection(
+            &src_snapshot,
+            &st,
+            &manual_tags,
+            &failover_tags,
+        ));
+    }
+    if ctrl.is_cancelled() {
+        anyhow::bail!("Сканирование WARP Auto отменено пользователем");
+    }
+
+    // 2. Actively verify existing slots before launching temp discovery.
+    ctrl.set_phase("verify_existing");
+    let target_count = effective_pool_count(&src_snapshot);
+    let core_running_with_slots = st.slots.iter().any(|s| {
+        s.health != SlotHealthState::Empty
+            && core_proxies_contains_tag(live_proxies.as_ref(), &s.tag)
+    });
+    if core_running_with_slots {
+        for slot in &mut st.slots {
+            if ctrl.is_cancelled() || Instant::now() >= deadline {
+                break;
+            }
+            if slot.slot > target_count
+                || slot.health == SlotHealthState::Empty
+                || slot.endpoint.trim().is_empty()
+            {
+                continue;
+            }
+            if core_proxies_contains_tag(live_proxies.as_ref(), &slot.tag) {
+                match check_primary_core_slot_delay(core, &slot.tag).await {
+                    Ok(delay_ms) => {
+                        slot.latency_ms = delay_ms;
+                        slot.fail_streak = 0;
+                        slot.last_verified_unix = unix_now_secs();
+                        slot.last_error.clear();
+                        if delay_ms > 1500 {
+                            slot.degraded_streak = slot.degraded_streak.saturating_add(1);
+                            slot.health = SlotHealthState::Degraded;
+                        } else {
+                            slot.degraded_streak = 0;
+                            slot.health = SlotHealthState::Healthy;
+                        }
+                    }
+                    Err(err_reason) => {
+                        slot.fail_streak = slot.fail_streak.saturating_add(1);
+                        slot.health = if slot.fail_streak >= 2 {
+                            SlotHealthState::Unreachable
+                        } else {
+                            SlotHealthState::Suspect
+                        };
+                        slot.last_error = format!("Active delay probe failed: {err_reason}");
+                    }
+                }
+            }
+        }
+    }
+
+    let needed_slots = count_slots_needing_replacement(
+        &src_snapshot,
+        &st.slots,
+        now,
+        force,
+        &manual_tags,
+        &failover_tags,
+    );
+    let store_nodes_synced = !src_snapshot.cached_nodes.is_empty()
+        && materialize_cached_nodes(&st.slots).len() == src_snapshot.cached_nodes.len();
+    if needed_slots == 0 && store_nodes_synced && st.slots.len() == usize::from(target_count) {
+        st.last_scan_unix = unix_now_secs();
+        st.next_allowed_scan_unix = 0;
+        st.consecutive_scan_errors = 0;
+        st.last_error.clear();
+        st.last_duration_ms = started.elapsed().as_millis() as u64;
+        st.last_probes_sent = st
+            .slots
+            .iter()
+            .filter(|s| s.health != SlotHealthState::Empty)
+            .count();
+        st.last_bytes_downloaded = 0;
+        let _ = save_state_file(&st_path, &st);
+        return Ok(to_public_status_with_protection(
+            &src_snapshot,
+            &st,
+            &manual_tags,
+            &failover_tags,
+        ));
+    }
+
+    let core_bin = core.resolve_bin_path().await;
+    let need_masque = matches!(
+        WarpAutoProtocol::parse(&src_snapshot.warp_auto_protocol),
+        WarpAutoProtocol::Auto | WarpAutoProtocol::Masque | WarpAutoProtocol::MasqueH2
+    );
+    let need_wg = matches!(
+        WarpAutoProtocol::parse(&src_snapshot.warp_auto_protocol),
+        WarpAutoProtocol::Auto | WarpAutoProtocol::Awg31 | WarpAutoProtocol::Wg
+    );
+
+    // 3. Ensure dedicated probe credentials (NEVER reuse active slot WG keys to prevent WG session eviction!)
+    ctrl.set_phase("ensure_account");
+    let mut probe_bundle = st.masque_shared.clone().unwrap_or_default();
+    if let Some(ref pw) = st.probe_wg_account
+        && !pw.wg_private_key.is_empty()
+    {
+        probe_bundle.wg_device_id = pw.wg_device_id.clone();
+        probe_bundle.wg_access_token = pw.wg_access_token.clone();
+        probe_bundle.wg_private_key = pw.wg_private_key.clone();
+        probe_bundle.wg_peer_public_key = pw.wg_peer_public_key.clone();
+        probe_bundle.wg_ipv4 = pw.wg_ipv4.clone();
+        probe_bundle.wg_ipv6 = pw.wg_ipv6.clone();
+        probe_bundle.wg_reserved = pw.wg_reserved.clone();
+    }
+
+    let reg_wg = need_wg && probe_bundle.wg_private_key.is_empty();
+    let reg_mq = need_masque && probe_bundle.masque_private_key.is_empty();
+    if reg_wg || reg_mq {
+        match core.register_warp_account_bundle(reg_wg, reg_mq).await {
+            Ok(fresh) => {
+                if reg_wg {
+                    probe_bundle.wg_device_id = fresh.wg_device_id.clone();
+                    probe_bundle.wg_access_token = fresh.wg_access_token.clone();
+                    probe_bundle.wg_private_key = fresh.wg_private_key.clone();
+                    probe_bundle.wg_peer_public_key = fresh.wg_peer_public_key.clone();
+                    probe_bundle.wg_ipv4 = fresh.wg_ipv4.clone();
+                    probe_bundle.wg_ipv6 = fresh.wg_ipv6.clone();
+                    probe_bundle.wg_reserved = fresh.wg_reserved.clone();
+                    st.probe_wg_account = Some(fresh.clone());
+                }
+                if reg_mq {
+                    probe_bundle.masque_device_id = fresh.masque_device_id;
+                    probe_bundle.masque_access_token = fresh.masque_access_token;
+                    probe_bundle.masque_private_key = fresh.masque_private_key;
+                    probe_bundle.masque_peer_public_key = fresh.masque_peer_public_key;
+                    probe_bundle.masque_ipv4 = fresh.masque_ipv4;
+                    probe_bundle.masque_ipv6 = fresh.masque_ipv6;
+                    st.masque_shared = Some(probe_bundle.clone());
+                }
+            }
+            Err(e) => {
+                st.last_scan_unix = now;
+                st.consecutive_scan_errors = st.consecutive_scan_errors.saturating_add(1);
+                let backoff = [60i64, 120, 300, 900, 1800]
+                    .get(usize::try_from(st.consecutive_scan_errors.saturating_sub(1)).unwrap_or(4))
+                    .copied()
+                    .unwrap_or(1800);
+                st.next_allowed_scan_unix = now + backoff;
+                st.last_error = format!("WARP registration error: {e}");
+                st.last_duration_ms = started.elapsed().as_millis() as u64;
+                let _ = save_state_file(&st_path, &st);
+                anyhow::bail!("{}", st.last_error);
+            }
+        }
+    }
+
+    // 4. Candidate discovery (optional compatible tachyon-warp-scanner or built-in pool)
+    ctrl.set_phase("discovery");
+    let scanner_mode = ScannerBackend::parse(&src_snapshot.warp_auto_scanner);
+    let scanner_bin = detect_scanner_binary();
+    let scanner_ver = if scanner_bin.is_some() {
+        detect_scanner_version()
+    } else {
+        String::new()
+    };
+    let scanner_compat = scanner_bin.is_some() && is_compatible_scanner_version(&scanner_ver);
+
+    let mut candidates = Vec::new();
+    let mut scanner_used = "built_in".to_string();
+    let mut non_fatal_scanner_note = String::new();
+    if matches!(
+        scanner_mode,
+        ScannerBackend::Auto | ScannerBackend::Warpscout
+    ) && let Some(ref sbin) = scanner_bin
+    {
+        if !scanner_compat {
+            non_fatal_scanner_note = format!(
+                "Внешний сканер v'{scanner_ver}' несовместим (требуется >= 0.15.0) — использован встроенный движок"
+            );
+            if scanner_mode == ScannerBackend::Warpscout {
+                anyhow::bail!("{non_fatal_scanner_note}");
+            }
+        } else {
+            match run_warpscout_accelerator(
+                sbin,
+                &src_snapshot,
+                &probe_bundle,
+                Some(&ctrl),
+                deadline,
+            )
+            .await
+            {
+                Ok(ws_cands) if !ws_cands.is_empty() => {
+                    scanner_used = "warpscout".to_string();
+                    candidates = ws_cands;
+                }
+                Ok(_) => {
+                    if scanner_mode == ScannerBackend::Warpscout {
+                        anyhow::bail!("Внешний сканер не нашёл рабочих кандидатов");
+                    }
+                    non_fatal_scanner_note =
+                        "Внешний сканер вернул 0 кандидатов — откат на встроенный движок"
+                            .to_string();
+                }
+                Err(e) => {
+                    if ctrl.is_cancelled() {
+                        anyhow::bail!("Сканирование WARP Auto отменено пользователем");
+                    }
+                    if scanner_mode == ScannerBackend::Warpscout {
+                        anyhow::bail!("Ошибка внешнего сканера: {e}");
+                    }
+                    non_fatal_scanner_note =
+                        format!("Ошибка внешнего сканера ({e}) — откат на встроенный движок");
+                }
+            }
+        }
+    } else if scanner_mode == ScannerBackend::Warpscout && scanner_bin.is_none() {
+        anyhow::bail!("Выбран внешний сканер, но пакет tachyon-warp-scanner не установлен");
+    }
+
+    if candidates.is_empty() {
+        candidates = generate_candidate_endpoints(&src_snapshot, 10);
+    }
+
+    // 5. Probe only enough candidates to satisfy needed replacements (+1 headroom), low-RAM capped.
+    ctrl.set_phase("probing");
+    let cap_verified = needed_slots.saturating_add(1).max(3);
+    let low_ram = is_low_ram_host();
+    let mq_batch_size = if low_ram {
+        cap_verified.clamp(2, 4)
+    } else {
+        cap_verified.clamp(3, 6)
+    };
+    let total_candidates = candidates.len();
+    ctrl.set_counts(0, total_candidates, 0);
+
+    let mut all_verified = Vec::new();
+    let mut filtered_geo = 0usize;
+    let mut filtered_data = 0usize;
+    let mut filtered_apps = 0usize;
+    let mut probes_sent = 0usize;
+    let mut bytes_downloaded = 0usize;
+    let mut probed_total = 0usize;
+    let mut meta_ok_total = 0usize;
+    let mut aborted_msg: Option<String> = None;
+
+    let (mq_cands, wg_cands): (Vec<_>, Vec<_>) = candidates
+        .iter()
+        .cloned()
+        .partition(|c| c.protocol == "masque" || c.protocol == "masque-h2");
+
+    for chunk in mq_cands.chunks(mq_batch_size) {
+        if all_verified.len() >= cap_verified || ctrl.is_cancelled() || Instant::now() >= deadline {
+            break;
+        }
+        let rem_need = cap_verified.saturating_sub(all_verified.len());
+        let res = verify_candidates_batch_isolated(BatchProbeParams {
+            core_bin: &core_bin,
+            src: &src_snapshot,
+            batch: chunk,
+            bundle: &probe_bundle,
+            early_stop_at: rem_need,
+            base_checked: probed_total,
+            total_candidates,
+            base_found: all_verified.len(),
+            ctrl: Some(&ctrl),
+            deadline,
+        })
+        .await;
+        filtered_geo += res.filtered_geo;
+        filtered_data += res.filtered_data;
+        filtered_apps += res.filtered_apps;
+        probes_sent += res.probes_sent;
+        bytes_downloaded += res.bytes_downloaded;
+        probed_total += res.probed_count;
+        meta_ok_total += res.meta_ok_count;
+        all_verified.extend(res.verified);
+        if let Some(reason) = res.aborted_reason {
+            aborted_msg = Some(reason);
+            break;
+        }
+    }
+
+    if aborted_msg.is_none() {
+        for cand in wg_cands {
+            if all_verified.len() >= cap_verified
+                || ctrl.is_cancelled()
+                || Instant::now() >= deadline
+            {
+                break;
+            }
+            let res = verify_candidates_batch_isolated(BatchProbeParams {
+                core_bin: &core_bin,
+                src: &src_snapshot,
+                batch: std::slice::from_ref(&cand),
+                bundle: &probe_bundle,
+                early_stop_at: 1,
+                base_checked: probed_total,
+                total_candidates,
+                base_found: all_verified.len(),
+                ctrl: Some(&ctrl),
+                deadline,
+            })
+            .await;
+            filtered_geo += res.filtered_geo;
+            filtered_data += res.filtered_data;
+            filtered_apps += res.filtered_apps;
+            probes_sent += res.probes_sent;
+            bytes_downloaded += res.bytes_downloaded;
+            probed_total += res.probed_count;
+            meta_ok_total += res.meta_ok_count;
+            all_verified.extend(res.verified);
+            if let Some(reason) = res.aborted_reason {
+                aborted_msg = Some(reason);
+                break;
+            }
+        }
+    }
+
+    // Invalid WARP profile recovery: if WAN is up yet >=3 probes yielded 0 handshakes/meta,
+    // re-register probe credentials AT MOST ONCE per scan and retry a small batch.
+    if aborted_msg.is_none()
+        && probed_total >= 3
+        && meta_ok_total == 0
+        && !ctrl.is_cancelled()
+        && Instant::now() + Duration::from_secs(10) < deadline
+        && let Ok(fresh) = core
+            .register_warp_account_bundle(need_wg, need_masque)
+            .await
+    {
+        if need_wg {
+            probe_bundle.wg_device_id = fresh.wg_device_id.clone();
+            probe_bundle.wg_access_token = fresh.wg_access_token.clone();
+            probe_bundle.wg_private_key = fresh.wg_private_key.clone();
+            probe_bundle.wg_peer_public_key = fresh.wg_peer_public_key.clone();
+            probe_bundle.wg_ipv4 = fresh.wg_ipv4.clone();
+            probe_bundle.wg_ipv6 = fresh.wg_ipv6.clone();
+            probe_bundle.wg_reserved = fresh.wg_reserved.clone();
+            st.probe_wg_account = Some(fresh.clone());
+        }
+        if need_masque {
+            probe_bundle.masque_device_id = fresh.masque_device_id;
+            probe_bundle.masque_access_token = fresh.masque_access_token;
+            probe_bundle.masque_private_key = fresh.masque_private_key;
+            probe_bundle.masque_peer_public_key = fresh.masque_peer_public_key;
+            probe_bundle.masque_ipv4 = fresh.masque_ipv4;
+            probe_bundle.masque_ipv6 = fresh.masque_ipv6;
+            st.masque_shared = Some(probe_bundle.clone());
+        }
+        let retry_cands: Vec<CandidateEndpoint> = candidates.into_iter().take(4).collect();
+        let res = verify_candidates_batch_isolated(BatchProbeParams {
+            core_bin: &core_bin,
+            src: &src_snapshot,
+            batch: &retry_cands,
+            bundle: &probe_bundle,
+            early_stop_at: cap_verified,
+            base_checked: probed_total,
+            total_candidates,
+            base_found: all_verified.len(),
+            ctrl: Some(&ctrl),
+            deadline,
+        })
+        .await;
+        filtered_geo += res.filtered_geo;
+        filtered_data += res.filtered_data;
+        filtered_apps += res.filtered_apps;
+        probes_sent += res.probes_sent;
+        bytes_downloaded += res.bytes_downloaded;
+        all_verified.extend(res.verified);
+    }
+
+    if let Some(reason) = aborted_msg {
+        let msg = if reason == "cancelled_by_user" {
+            "Сканирование WARP Auto отменено пользователем".to_string()
+        } else {
+            "Сканирование WARP Auto прервано по таймауту (90s)".to_string()
+        };
+        st.last_scan_unix = unix_now_secs();
+        st.last_error = msg.clone();
+        st.last_duration_ms = started.elapsed().as_millis() as u64;
+        st.last_probes_sent = probes_sent;
+        st.last_bytes_downloaded = bytes_downloaded;
+        let _ = save_state_file(&st_path, &st);
+        anyhow::bail!("{msg}");
+    }
+
+    ctrl.set_phase("reconciling");
+    let ranked = rank_verified_candidates(&src_snapshot, &all_verified);
+    let (mut next_slots, plan) = plan_pool_reconciliation_with_protection(
+        &src_snapshot,
+        wan_ok,
+        &st.slots,
+        &ranked,
+        unix_now_secs(),
+        DEFAULT_COOLDOWN_SECS,
+        force,
+        &manual_tags,
+        &failover_tags,
+    );
+
+    // Ensure every active AWG/WG slot owns an independent WG registration key distinct from probe_bundle
+    // and every other active slot so primary tachyon-core never contends on shared WG keys.
+    let mut used_wg_keys: HashSet<String> = HashSet::new();
+    if !probe_bundle.wg_private_key.is_empty() {
+        used_wg_keys.insert(probe_bundle.wg_private_key.clone());
+    }
+    let mut registered_fresh_wg_count: usize = 0;
+    for slot in &mut next_slots {
+        let is_wg_proto = slot.protocol == "awg31" || slot.protocol == "wg";
+        if slot.health == SlotHealthState::Empty || slot.endpoint.is_empty() {
+            continue;
+        }
+        if is_wg_proto {
+            let clash = !slot.account.wg_private_key.is_empty()
+                && used_wg_keys.contains(&slot.account.wg_private_key);
+            if slot.account.wg_private_key.is_empty() || clash {
+                if registered_fresh_wg_count > 0 {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                }
+                match core.register_warp_account_bundle(true, false).await {
+                    Ok(slot_wg) => {
+                        slot.account = slot_wg;
+                        registered_fresh_wg_count += 1;
+                    }
+                    Err(e) => {
+                        let redacted = crate::crypto_gen::redact_string(&e.to_string());
+                        core.state.live.write().await.push_event(
+                            "warn",
+                            "warp_auto",
+                            &format!(
+                                "WARP Auto '{}' slot #{} fresh WG key registration failed ({redacted}); reusing probe bundle",
+                                src_snapshot.id, slot.slot
+                            ),
+                        );
+                        if slot.account.wg_private_key.is_empty() {
+                            slot.account = probe_bundle.clone();
+                        }
+                    }
+                }
+            }
+            if !slot.account.wg_private_key.is_empty() {
+                used_wg_keys.insert(slot.account.wg_private_key.clone());
+            }
+        } else if slot.account.masque_private_key.is_empty() {
+            slot.account = probe_bundle.clone();
+        }
+    }
+
+    st.config_hash = scan_hash.clone();
+    st.last_scan_unix = unix_now_secs();
+    st.next_allowed_scan_unix = 0;
+    st.consecutive_scan_errors = 0;
+    st.last_error = plan
+        .aborted_reason
+        .clone()
+        .unwrap_or_else(|| non_fatal_scanner_note.clone());
+    st.scanner_used = scanner_used;
+    st.last_candidates_count = all_verified.len() + filtered_geo + filtered_data + filtered_apps;
+    st.filtered_out_geo = filtered_geo;
+    st.filtered_out_data = filtered_data;
+    st.filtered_out_apps = filtered_apps;
+    st.last_duration_ms = started.elapsed().as_millis() as u64;
+    st.last_probes_sent = probes_sent;
+    st.last_bytes_downloaded = bytes_downloaded;
+    st.slots = next_slots;
+
+    // Abort BEFORE any state/store write if user modified or deleted source mid-scan
+    {
+        let d_check = core.state.data.read().await;
+        let still_same = d_check
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == src_snapshot.id && s.source_type == "warp_auto")
+            .is_some_and(|s| source_config_hash(s) == scan_hash);
+        if !still_same {
+            anyhow::bail!(
+                "Настройки WARP Auto '{}' изменены или удалены во время сканирования — результаты отброшены",
+                src_snapshot.id
+            );
+        }
+    }
+
+    if plan.config_changed {
+        ctrl.set_phase("applying");
+        let fresh_wg_registered = registered_fresh_wg_count > 0;
+        let mut failed_endpoints: HashSet<String> = HashSet::new();
+        for apply_attempt in 0..2usize {
+            let core_clone = Arc::clone(core);
+            let src_id_for_log = src_snapshot.id.clone();
+            let slot_meta: HashMap<u8, (String, String)> = st
+                .slots
+                .iter()
+                .map(|s| (s.slot, (s.protocol.clone(), s.endpoint.clone())))
+                .collect();
+            let failed_slot_info = Arc::new(std::sync::Mutex::new(None::<(u8, String, String)>));
+            let failed_slot_info_hook = Arc::clone(&failed_slot_info);
+            let commit_res = apply_reconciled_pool_with_hooks(
+                ApplyPoolParams {
+                    state: &core.state,
+                    source_id: &src_snapshot.id,
+                    scan_hash: &scan_hash,
+                    st_path: &st_path,
+                    prev_st: &prev_st,
+                    next_st: &st,
+                    validate_core_bin: Some(&core_bin),
+                },
+                move |changed_slot_tags| async move {
+                    if let Err(e) = core_clone.apply_or_reload().await {
+                        return ApplyHookOutcome::CoreRejected(e.to_string());
+                    }
+                    if core_clone.state.live.read().await.safe_minimal_active {
+                        return ApplyHookOutcome::SafeMinimalDowngrade;
+                    }
+                    let post_live = core_clone.state.live.read().await.core_running;
+                    if post_live && !changed_slot_tags.is_empty() {
+                        tokio::time::sleep(Duration::from_millis(if fresh_wg_registered {
+                            2000
+                        } else {
+                            350
+                        }))
+                        .await;
+                        let post_proxies = tokio::time::timeout(
+                            Duration::from_millis(1500),
+                            core_clone.clash_request("GET", "/proxies", None),
+                        )
+                        .await
+                        .ok()
+                        .and_then(Result::ok);
+                        for (slot_num, tag) in changed_slot_tags {
+                            if core_proxies_contains_tag(post_proxies.as_ref(), &tag)
+                                && let Err(reason) =
+                                    check_primary_core_slot_delay(&core_clone, &tag).await
+                            {
+                                let (proto, ep) = slot_meta
+                                    .get(&slot_num)
+                                    .cloned()
+                                    .unwrap_or_else(|| (String::new(), String::new()));
+                                core_clone.state.live.write().await.push_event(
+                                    "warn",
+                                    "warp_auto",
+                                    &format!(
+                                        "WARP Auto '{src_id_for_log}' post-apply check failed for slot #{slot_num} ({tag}, {proto} {ep}): {reason}"
+                                    ),
+                                );
+                                if let Ok(mut g) = failed_slot_info_hook.lock() {
+                                    *g = Some((slot_num, ep.clone(), reason.clone()));
+                                }
+                                return ApplyHookOutcome::PostApplySlotFailed(
+                                    slot_num,
+                                    format!("{tag} [{proto} {ep}]: {reason}"),
+                                );
+                            }
+                        }
+                    }
+                    ApplyHookOutcome::Ok
+                },
+            )
+            .await;
+
+            match commit_res {
+                Ok(TwoPhaseCommitResult::DiscardedStale) => {
+                    anyhow::bail!(
+                        "Настройки WARP Auto '{}' изменены во время сканирования",
+                        src_snapshot.id
+                    );
+                }
+                Ok(TwoPhaseCommitResult::Applied) => {
+                    let mut live = core.state.live.write().await;
+                    live.push_event(
+                        "info",
+                        "warp_auto",
+                        &format!(
+                            "WARP Auto '{}': добавлено {}, заменено {}, сохранено {}",
+                            src_snapshot.id,
+                            plan.added_slots.len(),
+                            plan.replaced_slots.len(),
+                            plan.kept_healthy_slots.len()
+                        ),
+                    );
+                    break;
+                }
+                Err(e) => {
+                    if apply_attempt == 0
+                        && let Some((bad_slot, bad_ep, _)) =
+                            failed_slot_info.lock().ok().and_then(|g| g.clone())
+                    {
+                        if !bad_ep.is_empty() {
+                            failed_endpoints.insert(bad_ep.clone());
+                        }
+                        let spare_opt = ranked
+                            .iter()
+                            .find(|cand| {
+                                !failed_endpoints.contains(&cand.endpoint)
+                                    && !st.slots.iter().any(|s| {
+                                        s.health != SlotHealthState::Empty
+                                            && s.endpoint == cand.endpoint
+                                    })
+                            })
+                            .cloned();
+                        if let Some(spare) = spare_opt
+                            && let Some(slot) = st.slots.iter_mut().find(|s| s.slot == bad_slot)
+                        {
+                            let now_s = unix_now_secs();
+                            slot.protocol = spare.protocol.clone();
+                            slot.endpoint = spare.endpoint.clone();
+                            slot.host = spare.host.clone();
+                            slot.port = spare.port;
+                            slot.sni = spare.sni.clone();
+                            slot.i1 = spare.i1.clone();
+                            slot.colo = spare.colo.clone();
+                            slot.colo_country = spare.colo_country.clone();
+                            slot.exit_country = spare.exit_country.clone();
+                            slot.latency_ms = spare.latency_ms;
+                            slot.jitter_ms = spare.jitter_ms;
+                            slot.loss_pct = spare.loss_pct;
+                            slot.data_ok = spare.data_ok;
+                            slot.data_bytes = spare.data_bytes;
+                            slot.youtube_ok = spare.youtube_ok;
+                            slot.discord_ok = spare.discord_ok;
+                            slot.telegram_ok = spare.telegram_ok;
+                            slot.custom_url_ok = spare.custom_url_ok;
+                            slot.health = SlotHealthState::Healthy;
+                            slot.fail_streak = 0;
+                            slot.degraded_streak = 0;
+                            slot.last_dial_ok = 0;
+                            slot.last_dial_fail = 0;
+                            slot.last_verified_unix = spare.verified_unix.max(now_s);
+                            slot.last_replaced_unix = now_s;
+                            slot.last_error.clear();
+                            let is_wg_proto = slot.protocol == "awg31" || slot.protocol == "wg";
+                            if is_wg_proto {
+                                if slot.account.wg_private_key.is_empty() {
+                                    slot.account = core
+                                        .register_warp_account_bundle(true, false)
+                                        .await
+                                        .unwrap_or_else(|_| probe_bundle.clone());
+                                }
+                            } else if slot.account.masque_private_key.is_empty() {
+                                slot.account = probe_bundle.clone();
+                            }
+                            continue;
+                        }
+                    }
+                    let _ = core.apply_or_reload().await;
+                    return Err(e);
+                }
+            }
+        }
+    } else {
+        save_state_file(&st_path, &st)?;
+    }
+
+    Ok(to_public_status_with_protection(
+        &src_snapshot,
+        &st,
+        &manual_tags,
+        &failover_tags,
+    ))
+}
+
+pub async fn set_slot_pinned(
+    core: &Arc<CoreManager>,
+    source_id: &str,
+    slot_num: u8,
+    pinned: bool,
+) -> anyhow::Result<WarpAutoPublicStatus> {
+    let mut candidate = core.state.data.read().await.clone();
+    let Some(src) = candidate
+        .outbound_sources
+        .iter_mut()
+        .find(|s| s.id == source_id && s.source_type == "warp_auto")
+    else {
+        anyhow::bail!("Источник WARP Auto '{source_id}' не найден");
+    };
+    if pinned {
+        if !src.warp_auto_pinned_slots.contains(&slot_num) {
+            src.warp_auto_pinned_slots.push(slot_num);
+            src.warp_auto_pinned_slots.sort_unstable();
+        }
+    } else {
+        src.warp_auto_pinned_slots.retain(|&s| s != slot_num);
+    }
+    let src_clone = src.clone();
+    transaction::commit_transaction(&core.state, candidate).await?;
+
+    let (section_selected, failover_bound) = {
+        let d_now = core.state.data.read().await;
+        snapshot_protection_parts(&d_now, source_id)
+    };
+    let (_, manual_tags, failover_tags) =
+        fetch_protected_tags(core, &section_selected, failover_bound).await;
+    let data_dir = data_dir_for_state(&core.state);
+    let st_path = state_file_path(&data_dir, source_id);
+    let mut st = load_state_file(&st_path).unwrap_or_else(|| WarpAutoStateFile {
+        source_id: source_id.to_string(),
+        ..Default::default()
+    });
+    if let Some(s) = st.slots.iter_mut().find(|x| x.slot == slot_num) {
+        s.pinned = pinned;
+        let _ = save_state_file(&st_path, &st);
+    }
+    Ok(to_public_status_with_protection(
+        &src_clone,
+        &st,
+        &manual_tags,
+        &failover_tags,
+    ))
+}
+
+/// Evaluates delta `dial_ok`/`dial_fail` since the previous sample (resetting baselines when `core_pid`
+/// changes or cumulative counters wrap/reset) so long-running nodes are never penalized by historical totals.
+/// Returns `(mutated, needs_scan)`.
+pub fn update_slot_health_from_runtime_metrics(
+    st: &mut WarpAutoStateFile,
+    hm: &HashMap<String, Value>,
+    core_pid: u32,
+) -> (bool, bool) {
+    let mut mutated = false;
+    let mut should_scan = false;
+    for slot in &mut st.slots {
+        let Some(h) = hm.get(&slot.tag) else {
+            continue;
+        };
+        let dial_ok = h.get("dial_ok").and_then(Value::as_u64).unwrap_or(0);
+        let dial_fail = h.get("dial_fail").and_then(Value::as_u64).unwrap_or(0);
+        let wg_up = h.get("wg_up").and_then(Value::as_bool);
+
+        let pid_changed =
+            core_pid != 0 && slot.last_core_pid != 0 && slot.last_core_pid != core_pid;
+        let counters_reset = dial_ok < slot.last_dial_ok || dial_fail < slot.last_dial_fail;
+        let has_baseline = slot.last_core_pid != 0 && !pid_changed && !counters_reset;
+
+        if core_pid != 0 && slot.last_core_pid != core_pid {
+            slot.last_core_pid = core_pid;
+            mutated = true;
+        }
+
+        if !has_baseline {
+            if slot.last_dial_ok != dial_ok || slot.last_dial_fail != dial_fail {
+                slot.last_dial_ok = dial_ok;
+                slot.last_dial_fail = dial_fail;
+                mutated = true;
+            }
+            if slot.last_core_pid == 0 {
+                slot.last_core_pid = if core_pid == 0 { 1 } else { core_pid };
+            }
+            continue;
+        }
+
+        let delta_ok = dial_ok.saturating_sub(slot.last_dial_ok);
+        let delta_fail = dial_fail.saturating_sub(slot.last_dial_fail);
+        slot.last_dial_ok = dial_ok;
+        slot.last_dial_fail = dial_fail;
+        if delta_ok > 0 || delta_fail > 0 {
+            mutated = true;
+        }
+
+        let looks_bad = (wg_up == Some(false) && delta_fail > delta_ok && delta_fail >= 2)
+            || (delta_fail >= 3 && delta_ok == 0);
+        if looks_bad {
+            slot.fail_streak = slot.fail_streak.saturating_add(1);
+            slot.health = if slot.fail_streak >= 2 {
+                should_scan = true;
+                SlotHealthState::Unreachable
+            } else {
+                SlotHealthState::Suspect
+            };
+            mutated = true;
+        } else if delta_ok > 0 && slot.fail_streak > 0 {
+            slot.fail_streak = 0;
+            slot.health = SlotHealthState::Healthy;
+            mutated = true;
+        }
+    }
+    (mutated, should_scan)
+}
+
+/// Periodic conservative maintenance tick called from `CoreManager::spawn_background_loop`.
+pub async fn tick_due_warp_auto_sources(core: &Arc<CoreManager>) {
+    let due_ids: Vec<(String, i64, bool)> = {
+        let data = core.state.data.read().await;
+        let now = unix_now_secs();
+        let data_dir = data_dir_for_state(&core.state);
+        data.outbound_sources
+            .iter()
+            .filter(|s| s.enabled && s.source_type == "warp_auto")
+            .filter_map(|s| {
+                let interval_mins = effective_interval_mins(s);
+                let st_path = state_file_path(&data_dir, &s.id);
+                let st = load_state_file(&st_path);
+                let last_scan = st.as_ref().map(|x| x.last_scan_unix).unwrap_or(0);
+                let next_ok = st.as_ref().map(|x| x.next_allowed_scan_unix).unwrap_or(0);
+                if now < next_ok || get_scan_progress(&s.id).running {
+                    return None;
+                }
+                if interval_mins == 0 {
+                    // Manual-only interval (`0`): skip periodic background scans!
+                    return None;
+                }
+                let interval_secs = i64::from(interval_mins) * 60;
+                let needs_initial = s.cached_nodes.is_empty();
+                if needs_initial || now.saturating_sub(last_scan) >= interval_secs {
+                    Some((s.id.clone(), last_scan, needs_initial))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+
+    if due_ids.is_empty() {
+        return;
+    }
+
+    let core_pid = {
+        let live = core.state.live.read().await;
+        live.core_pid.unwrap_or(0)
+    };
+    let health_map = core
+        .clash_request("GET", "/tachyon/health", None)
+        .await
+        .ok()
+        .and_then(|v| {
+            let mut m = HashMap::new();
+            for item in v.get("outbounds")?.as_array()? {
+                if let Some(tag) = item.get("tag").and_then(Value::as_str) {
+                    m.insert(tag.to_string(), item.clone());
+                }
+            }
+            Some(m)
+        });
+
+    let data_dir = data_dir_for_state(&core.state);
+    for (id, _last_scan, needs_initial) in due_ids {
+        let mut should_scan = needs_initial;
+        if let Some(ref hm) = health_map {
+            let st_path = state_file_path(&data_dir, &id);
+            if let Some(mut st) = load_state_file(&st_path) {
+                let (mutated, needs_repair) =
+                    update_slot_health_from_runtime_metrics(&mut st, hm, core_pid);
+                if needs_repair {
+                    should_scan = true;
+                }
+                if mutated {
+                    let _ = save_state_file(&st_path, &st);
+                }
+            } else {
+                should_scan = true;
+            }
+        }
+        if should_scan {
+            let _ = Box::pin(scan_and_reconcile_source(core, &id, false)).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -37,6 +37,7 @@ mod tg_bot;
 mod transaction;
 mod ubus_bridge;
 mod updater;
+mod warp_auto;
 mod watchdog;
 
 use std::io::{Read, Write};
@@ -605,6 +606,7 @@ fn main() -> anyhow::Result<()> {
             }
             "daemon" | "serve" | "--daemon" => {
                 ubus_bridge::mark_daemon_mode();
+                crate::warp_auto::reconcile_pending_state_files(&state).await;
                 #[cfg(feature = "switch-history")]
                 core.enable_switch_history();
                 eprintln!("[tachyon] store path: {}", store_path.display());
