@@ -1934,26 +1934,44 @@ async fn run_stdin_command(bin: &str, args: &[&str], stdin_data: &str) -> anyhow
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = cmd.spawn()?;
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(write_err) = stdin.write_all(stdin_data.as_bytes()).await
-    {
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("failed to spawn `{bin} {}`: {e}", args.join(" ")))?;
+    let mut write_err_opt = None;
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(write_err) = stdin.write_all(stdin_data.as_bytes()).await {
+            write_err_opt = Some(write_err);
+        }
+        // Close stdin so the child finishes and flushes stderr instead of getting killed early.
         drop(stdin);
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        return Err(write_err.into());
     }
     let out = match tokio::time::timeout(CMD_TIMEOUT, child.wait_with_output()).await {
-        Ok(res) => res?,
+        Ok(res) => {
+            res.map_err(|e| anyhow::anyhow!("`{bin} {}` wait failed: {e}", args.join(" ")))?
+        }
         Err(_) => anyhow::bail!(
-            "{bin} {} timed out after {}ms",
+            "`{bin} {}` timed out after {}ms",
             args.join(" "),
             CMD_TIMEOUT.as_millis()
         ),
     };
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        anyhow::bail!("{bin} {} failed: {}", args.join(" "), err.trim());
+        let detail = err.trim();
+        if detail.is_empty() {
+            if let Some(we) = write_err_opt {
+                anyhow::bail!("`{bin} {}` failed ({we})", args.join(" "));
+            }
+            anyhow::bail!(
+                "`{bin} {}` failed with status {}",
+                args.join(" "),
+                out.status
+            );
+        }
+        anyhow::bail!("`{bin} {}` failed: {detail}", args.join(" "));
+    }
+    if let Some(we) = write_err_opt {
+        anyhow::bail!("`{bin} {}` stdin write failed: {we}", args.join(" "));
     }
     Ok(())
 }
@@ -2213,11 +2231,71 @@ async fn apply_tproxy_policy_routes(
     Ok(())
 }
 
+fn resolve_required_ipset_bin(
+    caps: &EntwareNetCaps,
+    finder: impl FnOnce() -> Option<String>,
+) -> anyhow::Result<Option<String>> {
+    if !caps.has_set {
+        return Ok(None);
+    }
+    match finder() {
+        Some(bin) => Ok(Some(bin)),
+        None => anyhow::bail!(
+            "ipset binary not found (checked /usr/sbin, /sbin, /opt/sbin, /opt/bin; install via: opkg install ipset)"
+        ),
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn acquire_iptables_apply_lock() -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd as _;
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+    unsafe extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    let lock_path = crate::store::runtime_state_dir().join("net_stack.lock");
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+    else {
+        return None;
+    };
+    for _ in 0..400u16 {
+        let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+        if rc == 0 {
+            return Some(file);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    None
+}
+
+async fn ensure_required_iptables_jump(
+    bin: &str,
+    table: &str,
+    chain: &str,
+    rule_args: &[&str],
+) -> anyhow::Result<()> {
+    if ensure_iptables_jump(bin, table, chain, rule_args).await {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "`{bin} -t {table} -I {chain} 1 {}` failed to install required jump rule",
+        rule_args.join(" ")
+    );
+}
+
 /// Apply `ipset`, `iptables-restore --noflush`, idempotent jump hooks, and policy routing.
 pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Result<()> {
     if cfg!(not(target_os = "linux")) {
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    let _net_stack_lock = acquire_iptables_apply_lock().await;
     if store.settings.proxy_mode == "socks" {
         teardown_iptables_network_stack().await;
         return Ok(());
@@ -2276,12 +2354,12 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
     let forward_guard = (ipv6_state.is_leak_guard() || ipv6_mode_off) && caps.has_ip6tables;
     let dns_port = effective_entware_dns_port(store);
 
-    // 1. Atomic ipset restore (if kernel xt_set + ipset binary are present)
+    // 1. Atomic ipset restore (if kernel xt_set is active; fail clearly if ipset binary is absent)
     LAST_CAPS_SOCKET_MATCH.store(caps.has_socket_match, std::sync::atomic::Ordering::Relaxed);
     LAST_CAPS_REDIRECT.store(caps.has_redirect, std::sync::atomic::Ordering::Relaxed);
-    if caps.has_set
-        && let Some(ipset_bin) = find_bin_with_path_fallback(IPSET_BIN_CANDIDATES, "ipset")
-    {
+    if let Some(ipset_bin) = resolve_required_ipset_bin(&caps, || {
+        find_bin_with_path_fallback(IPSET_BIN_CANDIDATES, "ipset")
+    })? {
         let ipset_script = compile_ipset_restore_script(store, ipv6_active);
         run_stdin_command(&ipset_bin, &["restore", "-!"], &ipset_script).await?;
     }
@@ -2312,17 +2390,19 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
         )
         .await;
         remove_iptables_jump_all(ipt_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"]).await;
-        ensure_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await;
-        ensure_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"]).await;
-        ensure_iptables_jump(
+        ensure_required_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await?;
+        ensure_required_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
+            .await?;
+        ensure_required_iptables_jump(
             ipt_bin,
             "nat",
             "POSTROUTING",
             &["-j", "TACHYON_POSTROUTING"],
         )
-        .await;
+        .await?;
         if caps.has_redirect {
-            ensure_iptables_jump(ipt_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"]).await;
+            ensure_required_iptables_jump(ipt_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"])
+                .await?;
         }
         cleanup_policy_rules().await;
         crate::net_stack::tun_guard_sync(store).await;
@@ -2334,28 +2414,31 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
             &["-j", "TACHYON_POSTROUTING"],
         )
         .await;
-        ensure_iptables_jump(
+        ensure_required_iptables_jump(
             ipt_bin,
             "mangle",
             "PREROUTING",
             &["-j", "TACHYON_PREROUTING"],
         )
-        .await;
+        .await?;
         if caps.has_socket_match {
-            ensure_iptables_jump(
+            ensure_required_iptables_jump(
                 ipt_bin,
                 "mangle",
                 "PREROUTING",
                 &["-p", "tcp", "-m", "socket", "-j", "TACHYON_DIVERT"],
             )
-            .await;
+            .await?;
         }
-        ensure_iptables_jump(ipt_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"]).await;
+        ensure_required_iptables_jump(ipt_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"])
+            .await?;
         if caps.has_redirect {
-            ensure_iptables_jump(ipt_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"]).await;
+            ensure_required_iptables_jump(ipt_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"])
+                .await?;
         }
-        ensure_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await;
-        ensure_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"]).await;
+        ensure_required_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await?;
+        ensure_required_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
+            .await?;
         apply_tproxy_policy_routes(store, ipv6_active).await?;
     }
 
@@ -3289,5 +3372,53 @@ Chain TACHYON_OUTPUT (1 references)
         assert!(!parse_iptables_s_active(
             "tun", "", "", nat_tun_ok, true, true
         ));
+    }
+
+    #[test]
+    fn test_resolve_required_ipset_bin_errors_clearly_when_missing() {
+        let mut caps = EntwareNetCaps::full_for_preview();
+        caps.has_set = true;
+        caps.has_ipset = false;
+        let err = resolve_required_ipset_bin(&caps, || None)
+            .expect_err("missing ipset binary must error when has_set=true");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("ipset"), "error must mention ipset: {msg}");
+        assert!(
+            msg.contains("opkg install ipset"),
+            "error must include install hint: {msg}"
+        );
+
+        let ok = resolve_required_ipset_bin(&caps, || Some("/opt/sbin/ipset".to_string()))
+            .expect("present ipset binary must succeed");
+        assert_eq!(ok.as_deref(), Some("/opt/sbin/ipset"));
+
+        caps.has_set = false;
+        let skipped = resolve_required_ipset_bin(&caps, || None)
+            .expect("disabled has_set must not require ipset binary");
+        assert_eq!(skipped, None);
+    }
+
+    #[tokio::test]
+    async fn test_run_stdin_command_reports_command_and_stderr_on_broken_pipe() {
+        #[cfg(windows)]
+        let (bin, args): (&str, &[&str]) =
+            ("cmd", &["/C", "echo ipset_err_marker 1>&2 & exit /B 1"]);
+        #[cfg(not(windows))]
+        let (bin, args): (&str, &[&str]) = ("sh", &["-c", "echo ipset_err_marker >&2; exit 1"]);
+
+        // Large stdin payload triggers BrokenPipe if child exits immediately without reading.
+        let large_input = "create tachyon_test hash:net\n".repeat(4096);
+        let err = run_stdin_command(bin, args, &large_input)
+            .await
+            .expect_err("non-zero exiting command must return error");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(bin),
+            "error must include failed command name '{bin}': {msg}"
+        );
+        assert!(
+            msg.contains("ipset_err_marker"),
+            "error must preserve child stderr even on broken pipe: {msg}"
+        );
     }
 }
