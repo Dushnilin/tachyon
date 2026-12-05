@@ -1376,8 +1376,7 @@ function createSnapshotsWidget() {
       const obj = JSON.parse(trimmed);
       const prof = obj && obj.profile ? obj.profile : obj;
       return Boolean(
-        prof &&
-          (prof.template === true || prof.scope === 'template'),
+        prof && (prof.template === true || prof.scope === 'template'),
       );
     } catch (_e) {
       return false;
@@ -2767,7 +2766,11 @@ function createSnapshotsWidget() {
                       : 'no-preserve:';
                     return execSnapshotJson([
                       'snapshot_import',
-                      'code-apply:' + applyMode + ':' + preserveFlag + argTarget,
+                      'code-apply:' +
+                        applyMode +
+                        ':' +
+                        preserveFlag +
+                        argTarget,
                     ]);
                   })
                   .then(function (res: any) {

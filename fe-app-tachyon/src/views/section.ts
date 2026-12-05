@@ -17778,9 +17778,7 @@ function createSectionContent(section) {
         return raw.some((v) => String(v ?? '').trim().length > 0);
       }
       if (typeof raw === 'string') {
-        return raw
-          .split(/[\s,;]+/)
-          .some((v) => v.trim().length > 0);
+        return raw.split(/[\s,;]+/).some((v) => v.trim().length > 0);
       }
       return false;
     };
@@ -17949,7 +17947,9 @@ function createSectionContent(section) {
         }
         summaryBox.style.display = '';
         summaryBox.innerHTML = '';
-        summaryBox.appendChild(E('div', { style: 'font-weight:600;' }, modeLine));
+        summaryBox.appendChild(
+          E('div', { style: 'font-weight:600;' }, modeLine),
+        );
         summaryBox.appendChild(
           E(
             'div',

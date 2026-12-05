@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 19:54+0300\n"
-"PO-Revision-Date: 2026-12-05 19:54+0300\n"
+"POT-Creation-Date: 2026-12-05 21:54+0300\n"
+"PO-Revision-Date: 2026-12-05 21:54+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -2345,6 +2345,9 @@ msgstr "Списки сервисов сообщества"
 msgid "Compact Pipeline View"
 msgstr "Компактный конвейер"
 
+msgid "Compiled Condition Logic"
+msgstr ""
+
 msgid "Completed"
 msgstr "Завершено"
 
@@ -2492,11 +2495,17 @@ msgstr "Подтверждение пароля"
 msgid "Confirm rollback?"
 msgstr "Подтвердить откат?"
 
+msgid "Confirm update"
+msgstr "Подтвердить обновление"
+
 msgid "Confirm working"
 msgstr "Подтвердить рабочий"
 
 msgid "Confirm?"
 msgstr "Подтвердить?"
+
+msgid "Confirmation window"
+msgstr "Окно подтверждения"
 
 msgid "Conflict"
 msgstr "Конфликт"
@@ -3268,6 +3277,9 @@ msgstr "Удалить тему"
 
 msgid "Dest IP"
 msgstr "IP назначения"
+
+msgid "Dest IP / port..."
+msgstr "Dest IP / порт..."
 
 msgid "Destination IP (dest_ip)"
 msgstr "IP назначения (dest_ip)"
@@ -4436,6 +4448,9 @@ msgstr "Не удалось связаться с провайдером ИИ"
 msgid "Failed to compare snapshot"
 msgstr "Не удалось сравнить снапшот"
 
+msgid "Failed to confirm update"
+msgstr "Не удалось подтвердить обновление"
+
 msgid "Failed to confirm working config"
 msgstr "Не удалось подтвердить конфиг"
 
@@ -4474,6 +4489,9 @@ msgstr "Не удалось экспортировать пакет перено
 
 msgid "Failed to fetch releases"
 msgstr "Не удалось получить список релизов"
+
+msgid "Failed to fetch safe update status"
+msgstr ""
 
 msgid "Failed to fetch stability report"
 msgstr "Не удалось получить отчёт о стабильности"
@@ -4589,6 +4607,9 @@ msgstr "Не удалось восстановить снапшот"
 msgid "Failed to rollback config"
 msgstr "Не удалось выполнить откат настроек"
 
+msgid "Failed to rollback update"
+msgstr "Не удалось выполнить откат"
+
 msgid "Failed to run diagnostics — is the tachyon binary installed?"
 msgstr "Не удалось запустить диагностику — установлен ли бинарник tachyon?"
 
@@ -4609,6 +4630,9 @@ msgstr "Не удалось сохранить паттерны фаззера"
 
 msgid "Failed to save patterns"
 msgstr "Не удалось сохранить паттерны"
+
+msgid "Failed to save safe update settings"
+msgstr "Не удалось сохранить настройки безопасного обновления"
 
 msgid "Failed to save section appearance"
 msgstr "Не удалось сохранить оформление секции"
@@ -4858,6 +4882,12 @@ msgstr "Фильтр"
 
 msgid "Filter Mode"
 msgstr "Режим фильтрации"
+
+msgid "Filter by Destination IP / port"
+msgstr "Фильтр по Destination IP / порту"
+
+msgid "Filter by Source IP"
+msgstr "Фильтр по Source IP"
 
 msgid "Filter by service:"
 msgstr "Фильтр по сервису:"
@@ -5992,6 +6022,9 @@ msgstr "Мгновенный перевод по СБП без комиссии"
 
 msgid "Intercept All LAN DNS"
 msgstr "Перехватывать весь DNS из LAN"
+
+msgid "Interception mode"
+msgstr "Способ перехвата"
 
 msgid "Interface"
 msgstr "Интерфейс"
@@ -8063,6 +8096,9 @@ msgstr "Необязательный адрес SOCKS5-прокси (host:port, 
 msgid "Optional UDP port to expose this endpoint as a Tailscale peer relay server. Not yet supported by tachyon-core (leave empty)."
 msgstr "Дополнительный UDP-порт для работы этого узла в роли ретранслятора Tailscale. Пока не поддерживается tachyon-core (оставьте пустым)."
 
+msgid "Optional WARP endpoint scanner accelerator"
+msgstr "Опциональный сканер конечных точек WARP"
+
 msgid "Optional additional URLs to probe simultaneously with Health Check URL. If no server passes 100% of URLs, Fallback mode selects the server with the highest number of reachable URLs (> 0)."
 msgstr "Дополнительные URL для одновременной проверки вместе с основным URL. Если ни один сервер не проходит 100% URL, резервный режим (Fallback) выберет сервер с наибольшим числом доступных URL (> 0)."
 
@@ -9347,6 +9383,9 @@ msgstr "Удалить серверы, чьи имена соответству�
 msgid "Remove the specified servers from this level."
 msgstr "Удалить указанные серверы с этого уровня."
 
+msgid "Remove this optional component package? Built-in functionality continues to work."
+msgstr ""
+
 msgid "Removed"
 msgstr "Удалено"
 
@@ -9596,11 +9635,20 @@ msgstr "Откатить"
 msgid "Rollback Tachyon Core binary"
 msgstr "Откатить бинарный файл Tachyon Core"
 
+msgid "Rollback now"
+msgstr "Откатить сейчас"
+
+msgid "Rollback prerequisites are not met"
+msgstr "Откат не готов к безопасному обновлению"
+
 msgid "Rollback to Last Known Good snapshot"
 msgstr "Откатить к снимку Last Known Good"
 
 msgid "Rollback to working (LKG)"
 msgstr "Откатить к рабочему (LKG)"
+
+msgid "Rolled back to previous version"
+msgstr "Выполнен откат к предыдущей версии"
 
 msgid "Rolling back"
 msgstr "Выполняется откат"
@@ -9970,6 +10018,12 @@ msgstr "STUN (P2P-звонки)"
 
 msgid "SUBSCRIPTION"
 msgstr "ПОДПИСКА"
+
+msgid "Safe update (commit-confirm)"
+msgstr "Безопасное обновление (commit-confirm)"
+
+msgid "Safe update disabled"
+msgstr "Безопасное обновление отключено"
 
 msgid "SafeSearch"
 msgstr "SafeSearch"
@@ -10873,6 +10927,9 @@ msgstr "Устройства-источники"
 
 msgid "Source IP (e.g. 192.168.1.50)"
 msgstr "IP источника (например, 192.168.1.50)"
+
+msgid "Source IP..."
+msgstr "Source IP..."
 
 msgid "Source MAC (e.g. AA:BB:CC:11:22:33)"
 msgstr "MAC источника (например, AA:BB:CC:11:22:33)"
@@ -12533,6 +12590,12 @@ msgstr "Доступно обновление:"
 msgid "Update channel"
 msgstr "Канал обновлений"
 
+msgid "Update confirmation pending"
+msgstr "Ожидается подтверждение обновления"
+
+msgid "Update confirmed, rollback cancelled"
+msgstr "Обновление подтверждено, откат отменён"
+
 msgid "Update failed"
 msgstr "Ошибка обновления"
 
@@ -13441,6 +13504,9 @@ msgstr "midsld, sni, sniext+1, host+1, endhost-1, extlen, смещение в б
 
 msgid "midsld-2 (2 bytes before MidSLD)"
 msgstr "midsld-2 (за 2 байта до середины домена MidSLD)"
+
+msgid "min"
+msgstr "мин"
 
 msgid "min/day"
 msgstr "мин/день"

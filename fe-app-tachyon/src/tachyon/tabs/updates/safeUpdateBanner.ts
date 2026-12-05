@@ -78,7 +78,8 @@ export function setSafeUpdateSnapshotForTest(
     ...DEFAULT_SNAPSHOT,
     ...next,
     safe_update_confirm_mins: normalizeSafeUpdateConfirmMins(
-      next.safe_update_confirm_mins ?? DEFAULT_SNAPSHOT.safe_update_confirm_mins,
+      next.safe_update_confirm_mins ??
+        DEFAULT_SNAPSHOT.safe_update_confirm_mins,
     ),
   };
 }
@@ -160,7 +161,12 @@ export async function saveSafeUpdateSettings(
   const normMins = normalizeSafeUpdateConfirmMins(confirmMins);
   try {
     if (typeof uci !== 'undefined' && typeof uci.set === 'function') {
-      uci.set('tachyon', 'settings', 'safe_update_enabled', enabled ? '1' : '0');
+      uci.set(
+        'tachyon',
+        'settings',
+        'safe_update_enabled',
+        enabled ? '1' : '0',
+      );
       uci.set(
         'tachyon',
         'settings',
