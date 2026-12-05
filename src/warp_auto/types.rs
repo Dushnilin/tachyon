@@ -26,6 +26,9 @@ pub const DEFAULT_AWG_I1: &str = "<b 0x1703030020><r 16>";
 pub const DEFAULT_MASQUE_SNI: &str = "consumer-masque.cloudflareclient.com";
 /// Fixed tunnel MTU used across WARP Auto WG/AWG31/MASQUE probe & runtime nodes.
 pub(crate) const WARP_AUTO_FIXED_MTU: u16 = 1280;
+/// Fixed AmneziaWG 3.1 obfuscation parameters applied on top of `i1`.
+pub(crate) const WARP_AUTO_AWG31_FIXED_PARAMS: &str =
+    "jc=6;jmin=10;jmax=50;s=0,0,0,0;h=1,2,3,4;pad=16-128;rt=1";
 
 /// Create an isolated `0o700` temporary directory with random suffix (fails on pre-existing/symlink).
 pub(super) fn create_private_temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
@@ -285,6 +288,55 @@ pub struct CandidateEndpoint {
     pub sni: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServiceCheckRecord {
+    pub check_id: String,
+    pub ok: bool,
+    pub required: bool,
+    #[serde(default)]
+    pub status_code: u16,
+    #[serde(default)]
+    pub elapsed_ms: u32,
+    #[serde(default)]
+    pub bytes_transferred: usize,
+    #[serde(default)]
+    pub confidence: String,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ServiceEvalRecord {
+    pub service_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub profile_version: String,
+    #[serde(default)]
+    pub profile_tier: String,
+    #[serde(default)]
+    pub confidence: String,
+    #[serde(default)]
+    pub checked_unix: i64,
+    #[serde(default)]
+    pub latency_ms: u32,
+    #[serde(default)]
+    pub jitter_ms: u32,
+    #[serde(default)]
+    pub loss_pct: f32,
+    #[serde(default)]
+    pub failure_reason: String,
+    #[serde(default)]
+    pub confidence_note: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verified_aspects: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified_aspects: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verification_scope: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<ServiceCheckRecord>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VerifiedCandidate {
     pub protocol: String,
@@ -306,6 +358,14 @@ pub struct VerifiedCandidate {
     pub discord_ok: Option<bool>,
     pub telegram_ok: Option<bool>,
     pub custom_url_ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub service_evaluations: HashMap<String, ServiceEvalRecord>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub service_match_mode: String,
+    #[serde(default)]
+    pub service_and_matched: bool,
+    #[serde(default)]
+    pub service_any_matched: bool,
     pub verified_unix: i64,
 }
 
@@ -349,6 +409,14 @@ pub struct WarpSlotState {
     pub telegram_ok: Option<bool>,
     #[serde(default)]
     pub custom_url_ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub service_evaluations: HashMap<String, ServiceEvalRecord>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub service_match_mode: String,
+    #[serde(default)]
+    pub service_and_matched: bool,
+    #[serde(default)]
+    pub service_any_matched: bool,
     #[serde(default)]
     pub health: SlotHealthState,
     #[serde(default)]
@@ -430,6 +498,12 @@ pub struct WarpSlotPublicStatus {
     pub discord_ok: Option<bool>,
     pub telegram_ok: Option<bool>,
     pub custom_url_ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub service_evaluations: HashMap<String, ServiceEvalRecord>,
+    #[serde(default)]
+    pub service_and_matched: bool,
+    #[serde(default)]
+    pub service_any_matched: bool,
     pub health: SlotHealthState,
     pub fail_streak: u8,
     pub pinned: bool,
@@ -481,6 +555,20 @@ pub struct WarpAutoPublicStatus {
     pub unreachable_slots: usize,
     #[serde(default)]
     pub scan_progress: WarpAutoScanProgress,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub match_mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub resource_tier: String,
+    #[serde(default)]
+    pub qualified_slots: usize,
+    #[serde(default)]
+    pub partial_slots: usize,
+    #[serde(default)]
+    pub stale_slots: usize,
+    #[serde(default)]
+    pub untested_slots: usize,
     pub slots: Vec<WarpSlotPublicStatus>,
 }
 

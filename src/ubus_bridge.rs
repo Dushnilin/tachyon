@@ -4594,6 +4594,57 @@ async fn try_fast_core_and_crypto(
                 }
             }
         }
+        "warp_auto_services" => {
+            let refresh = rest.first().is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "refresh"
+                )
+            });
+            let payload =
+                Box::pin(crate::warp_auto::get_services_catalog_json(state, refresh)).await;
+            let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "warp_auto_deploy" => {
+            let raw_json = rest.first().map(|s| s.trim()).unwrap_or("{}");
+            let val = serde_json::from_str::<Value>(raw_json).unwrap_or_else(|_| json!({}));
+            match Box::pin(crate::warp_auto::deploy_warp_auto_slots(core, &val)).await {
+                Ok(payload) => {
+                    let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                    Some((0, format!("{s}\n"), String::new()))
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let s = serde_json::to_string(&json!({
+                        "success": false,
+                        "ok": false,
+                        "error": msg,
+                    }))
+                    .unwrap_or_else(|_| "{\"success\":false}".to_string());
+                    Some((1, format!("{s}\n"), format!("{msg}\n")))
+                }
+            }
+        }
+        "warp_auto_export" => {
+            let id = rest.first().map(|s| s.trim()).unwrap_or("");
+            match Box::pin(crate::warp_auto::export_warp_auto_source(state, id)).await {
+                Ok(payload) => {
+                    let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                    Some((0, format!("{s}\n"), String::new()))
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let s = serde_json::to_string(&json!({
+                        "success": false,
+                        "ok": false,
+                        "error": msg,
+                    }))
+                    .unwrap_or_else(|_| "{\"success\":false}".to_string());
+                    Some((1, format!("{s}\n"), format!("{msg}\n")))
+                }
+            }
+        }
         _ => None,
     }
 }

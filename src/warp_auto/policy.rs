@@ -15,6 +15,9 @@ use crate::store::{AppState, OutboundSource, ParsedProxyNode, RouterStoreData};
 use super::scanner::{
     detect_scanner_binary, detect_scanner_version, is_compatible_scanner_version,
 };
+use super::service_discovery::{
+    STATUS_VERIFIED, normalize_match_mode, normalize_service_ids, recompute_service_compatibility,
+};
 use super::types::*;
 
 pub fn normalize_code_list(items: &[String]) -> Vec<String> {
@@ -312,6 +315,9 @@ pub fn source_config_hash(src: &OutboundSource) -> String {
         "dc": src.warp_auto_check_discord,
         "tg": src.warp_auto_check_telegram,
         "custom_url": src.warp_auto_check_custom_url.trim(),
+        "services": super::service_discovery::normalize_service_ids(&src.warp_auto_services),
+        "match_mode": super::service_discovery::normalize_match_mode(&src.warp_auto_match_mode),
+        "resource_tier": src.warp_auto_resource_tier.trim().to_ascii_lowercase(),
     });
     let s = canonical.to_string();
     sha256_bytes_hex(s.as_bytes())
@@ -322,6 +328,7 @@ pub fn has_any_app_check(src: &OutboundSource) -> bool {
         || src.warp_auto_check_discord
         || src.warp_auto_check_telegram
         || !src.warp_auto_check_custom_url.trim().is_empty()
+        || !super::service_discovery::normalize_service_ids(&src.warp_auto_services).is_empty()
 }
 
 pub fn slot_matches_current_policy(src: &OutboundSource, slot: &WarpSlotState) -> bool {
@@ -344,6 +351,16 @@ pub fn slot_matches_current_policy(src: &OutboundSource, slot: &WarpSlotState) -
         }
         if !src.warp_auto_check_custom_url.trim().is_empty() && slot.custom_url_ok != Some(true) {
             return false;
+        }
+        let svcs = normalize_service_ids(&src.warp_auto_services);
+        if !svcs.is_empty() {
+            let mode = normalize_match_mode(&src.warp_auto_match_mode);
+            let now_unix = crate::store::unix_now_secs();
+            let compat =
+                recompute_service_compatibility(&svcs, &mode, &slot.service_evaluations, now_unix);
+            if !compat.matched {
+                return false;
+            }
         }
     }
     true
@@ -372,27 +389,96 @@ pub(super) fn candidate_matches_all_checks(src: &OutboundSource, cand: &Verified
     if !src.warp_auto_check_custom_url.trim().is_empty() && cand.custom_url_ok != Some(true) {
         return false;
     }
+    let svcs = normalize_service_ids(&src.warp_auto_services);
+    if !svcs.is_empty() {
+        let mode = normalize_match_mode(&src.warp_auto_match_mode);
+        let compat = recompute_service_compatibility(&svcs, &mode, &cand.service_evaluations, 0);
+        if !compat.matched {
+            return false;
+        }
+    }
     true
 }
 
-/// Rank verified candidates by loss, latency, and jitter ONLY AFTER confirming all filters and checks passed.
+fn candidate_rank_key(
+    svcs: &[String],
+    mode: &str,
+    c: &VerifiedCandidate,
+) -> (u8, u8, u32, u32, u32, u32, String) {
+    let loss_tenths = (c.loss_pct * 10.0).round() as u32;
+    if svcs.is_empty() {
+        return (
+            0,
+            0,
+            loss_tenths,
+            c.latency_ms,
+            c.latency_ms,
+            c.jitter_ms,
+            c.endpoint.clone(),
+        );
+    }
+
+    let compat = recompute_service_compatibility(svcs, mode, &c.service_evaluations, 0);
+    let all_full_verified = svcs.iter().all(|sid| {
+        c.service_evaluations
+            .get(sid)
+            .is_some_and(|ev| ev.status == STATUS_VERIFIED)
+    });
+    let match_tier = if all_full_verified {
+        0u8
+    } else if compat.and_matched {
+        1u8
+    } else if compat.any_matched || compat.partial {
+        2u8
+    } else {
+        3u8
+    };
+
+    let clean_high_conf = svcs.iter().all(|sid| {
+        c.service_evaluations
+            .get(sid)
+            .is_some_and(|ev| ev.status == STATUS_VERIFIED && ev.checks.iter().all(|ch| ch.ok))
+    });
+    let stab_tier = if clean_high_conf { 0u8 } else { 1u8 };
+
+    let svc_lats: Vec<u32> = svcs
+        .iter()
+        .filter_map(|sid| c.service_evaluations.get(sid))
+        .filter(|ev| ev.latency_ms > 0)
+        .map(|ev| ev.latency_ms)
+        .collect();
+    let eff_lat = if svc_lats.is_empty() {
+        c.latency_ms
+    } else {
+        let svc_avg = svc_lats.iter().sum::<u32>() / (svc_lats.len() as u32);
+        (c.latency_ms + svc_avg) / 2
+    };
+
+    (
+        match_tier,
+        stab_tier,
+        loss_tenths,
+        eff_lat,
+        c.latency_ms,
+        c.jitter_ms,
+        c.endpoint.clone(),
+    )
+}
+
+/// Rank verified candidates by 6-tier service match quality, stability/confidence, loss,
+/// app+tunnel latency, jitter, and deterministic endpoint tie-break after filtering.
 pub fn rank_verified_candidates(
     src: &OutboundSource,
     candidates: &[VerifiedCandidate],
 ) -> Vec<VerifiedCandidate> {
+    let svcs = normalize_service_ids(&src.warp_auto_services);
+    let mode = normalize_match_mode(&src.warp_auto_match_mode);
     let mut eligible: Vec<VerifiedCandidate> = candidates
         .iter()
         .filter(|c| candidate_matches_all_checks(src, c))
         .cloned()
         .collect();
-    eligible.sort_by(|a, b| {
-        let la = (a.loss_pct * 10.0).round() as u32;
-        let lb = (b.loss_pct * 10.0).round() as u32;
-        la.cmp(&lb)
-            .then_with(|| a.latency_ms.cmp(&b.latency_ms))
-            .then_with(|| a.jitter_ms.cmp(&b.jitter_ms))
-            .then_with(|| a.endpoint.cmp(&b.endpoint))
-    });
+    eligible.sort_by_key(|c| candidate_rank_key(&svcs, &mode, c));
     eligible
 }
 
@@ -698,6 +784,10 @@ pub fn plan_pool_reconciliation_with_protection(
             slot.discord_ok = cand.discord_ok;
             slot.telegram_ok = cand.telegram_ok;
             slot.custom_url_ok = cand.custom_url_ok;
+            slot.service_evaluations = cand.service_evaluations.clone();
+            slot.service_match_mode = cand.service_match_mode.clone();
+            slot.service_and_matched = cand.service_and_matched;
+            slot.service_any_matched = cand.service_any_matched;
             slot.health = SlotHealthState::Healthy;
             slot.fail_streak = 0;
             slot.degraded_streak = 0;
@@ -917,36 +1007,51 @@ pub fn to_public_status_with_protection(
     let scanner_compatible =
         !scanner_version.is_empty() && is_compatible_scanner_version(&scanner_version);
     let scan_progress = get_scan_progress(&src.id);
-    let slots: Vec<WarpSlotPublicStatus> = st
+    let services = normalize_service_ids(&src.warp_auto_services);
+    let match_mode = normalize_match_mode(&src.warp_auto_match_mode);
+    let now_unix = crate::store::unix_now_secs();
+    let mut slots: Vec<WarpSlotPublicStatus> = st
         .slots
         .iter()
-        .map(|s| WarpSlotPublicStatus {
-            slot: s.slot,
-            tag: s.tag.clone(),
-            protocol: s.protocol.clone(),
-            endpoint: s.endpoint.clone(),
-            colo: s.colo.clone(),
-            colo_country: s.colo_country.clone(),
-            exit_country: s.exit_country.clone(),
-            latency_ms: s.latency_ms,
-            jitter_ms: s.jitter_ms,
-            loss_pct: s.loss_pct,
-            data_ok: s.data_ok,
-            data_bytes: s.data_bytes,
-            youtube_ok: s.youtube_ok,
-            discord_ok: s.discord_ok,
-            telegram_ok: s.telegram_ok,
-            custom_url_ok: s.custom_url_ok,
-            health: s.health,
-            fail_streak: s.fail_streak,
-            pinned: s.pinned || src.warp_auto_pinned_slots.contains(&s.slot),
-            manually_selected: manually_selected_tags.contains(&s.tag),
-            failover_bound: failover_bound_tags.contains(&s.tag),
-            last_verified_unix: s.last_verified_unix,
-            last_replaced_unix: s.last_replaced_unix,
-            last_error: s.last_error.clone(),
+        .map(|s| {
+            let compat = recompute_service_compatibility(
+                &services,
+                &match_mode,
+                &s.service_evaluations,
+                now_unix,
+            );
+            WarpSlotPublicStatus {
+                slot: s.slot,
+                tag: s.tag.clone(),
+                protocol: s.protocol.clone(),
+                endpoint: s.endpoint.clone(),
+                colo: s.colo.clone(),
+                colo_country: s.colo_country.clone(),
+                exit_country: s.exit_country.clone(),
+                latency_ms: s.latency_ms,
+                jitter_ms: s.jitter_ms,
+                loss_pct: s.loss_pct,
+                data_ok: s.data_ok,
+                data_bytes: s.data_bytes,
+                youtube_ok: s.youtube_ok,
+                discord_ok: s.discord_ok,
+                telegram_ok: s.telegram_ok,
+                custom_url_ok: s.custom_url_ok,
+                service_evaluations: s.service_evaluations.clone(),
+                service_and_matched: compat.and_matched,
+                service_any_matched: compat.any_matched,
+                health: s.health,
+                fail_streak: s.fail_streak,
+                pinned: s.pinned || src.warp_auto_pinned_slots.contains(&s.slot),
+                manually_selected: manually_selected_tags.contains(&s.tag),
+                failover_bound: failover_bound_tags.contains(&s.tag),
+                last_verified_unix: s.last_verified_unix,
+                last_replaced_unix: s.last_replaced_unix,
+                last_error: s.last_error.clone(),
+            }
         })
         .collect();
+    slots.sort_by_key(|s| s.slot);
     let healthy_slots = slots
         .iter()
         .filter(|s| s.health == SlotHealthState::Healthy)
@@ -959,6 +1064,43 @@ pub fn to_public_status_with_protection(
         .iter()
         .filter(|s| s.health == SlotHealthState::Unreachable)
         .count();
+
+    let resource_tier =
+        super::service_discovery::ResourceTier::parse_or_auto(&src.warp_auto_resource_tier)
+            .as_str()
+            .to_string();
+    let mut qualified_slots = 0usize;
+    let mut partial_slots = 0usize;
+    let mut stale_slots = 0usize;
+    let mut untested_slots = 0usize;
+    for s in &slots {
+        if s.health == SlotHealthState::Empty || s.endpoint.trim().is_empty() {
+            continue;
+        }
+        if services.is_empty() {
+            if s.health == SlotHealthState::Healthy {
+                qualified_slots += 1;
+            }
+            continue;
+        }
+        let compat = recompute_service_compatibility(
+            &services,
+            &match_mode,
+            &s.service_evaluations,
+            now_unix,
+        );
+        if s.health == SlotHealthState::Healthy && compat.matched {
+            qualified_slots += 1;
+        } else if compat.partial {
+            partial_slots += 1;
+        }
+        if compat.has_stale {
+            stale_slots += 1;
+        }
+        if compat.has_untested {
+            untested_slots += 1;
+        }
+    }
 
     WarpAutoPublicStatus {
         source_id: src.id.clone(),
@@ -1000,6 +1142,13 @@ pub fn to_public_status_with_protection(
         degraded_slots,
         unreachable_slots,
         scan_progress,
+        services,
+        match_mode,
+        resource_tier,
+        qualified_slots,
+        partial_slots,
+        stale_slots,
+        untested_slots,
         slots,
     }
 }

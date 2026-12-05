@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -368,31 +368,11 @@ pub(super) fn find_header_end(buf: &[u8]) -> Option<(usize, usize)> {
 
 /// Parses `curl -sS -i --no-buffer` output when routed via an HTTP proxy
 /// (which emits `HTTP/1.1 200 Connection established` before origin headers).
+#[cfg(test)]
 pub(crate) fn parse_proxied_curl_include_response(raw: &[u8]) -> Option<(u16, String)> {
-    let mut pos = 0usize;
-    for _ in 0..4 {
-        let slice = raw.get(pos..)?;
-        let (hdr_end, sep_len) = find_header_end(slice)?;
-        let hdr_text = String::from_utf8_lossy(&slice[..hdr_end]);
-        let first_line = hdr_text.lines().next().unwrap_or("").trim();
-        if !first_line.starts_with("HTTP/") {
-            return None;
-        }
-        let code = first_line
-            .split_whitespace()
-            .nth(1)
-            .and_then(|s| s.parse::<u16>().ok())
-            .unwrap_or(0);
-        let lower_line = first_line.to_ascii_lowercase();
-        let next_pos = pos + hdr_end + sep_len;
-        if lower_line.contains("connection established") || (100..200).contains(&code) {
-            pos = next_pos;
-            continue;
-        }
-        let body = String::from_utf8_lossy(raw.get(next_pos..).unwrap_or(&[])).into_owned();
-        return Some((code, body));
-    }
-    None
+    let (code, next_pos) = parse_proxied_curl_include_offset(raw)?;
+    let body = String::from_utf8_lossy(raw.get(next_pos..).unwrap_or(&[])).into_owned();
+    Some((code, body))
 }
 
 pub(crate) fn is_valid_googlevideo_report_mapping(code: u16, body: &str) -> bool {
@@ -412,6 +392,46 @@ pub(crate) fn is_valid_googlevideo_report_mapping(code: u16, body: &str) -> bool
     })
 }
 
+/// Parses HTTP status code and payload byte offset from `curl -i` output over a proxy CONNECT tunnel.
+/// Skips leading `200 Connection established` and either all `1xx` (`skip_all_1xx = true`) or `100 Continue` only.
+pub(super) fn parse_proxied_http_status_and_offset(
+    raw: &[u8],
+    skip_all_1xx: bool,
+) -> Option<(u16, usize)> {
+    let mut pos = 0usize;
+    for _ in 0..4 {
+        let slice = raw.get(pos..)?;
+        let (hdr_end, sep_len) = find_header_end(slice)?;
+        let hdr_text = String::from_utf8_lossy(&slice[..hdr_end]);
+        let first_line = hdr_text.lines().next().unwrap_or("").trim();
+        if !first_line.starts_with("HTTP/") {
+            return None;
+        }
+        let code = first_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        let lower_line = first_line.to_ascii_lowercase();
+        let next_pos = pos + hdr_end + sep_len;
+        let skip_1xx = if skip_all_1xx {
+            (100..200).contains(&code)
+        } else {
+            code == 100
+        };
+        if lower_line.contains("connection established") || skip_1xx {
+            pos = next_pos;
+            continue;
+        }
+        return Some((code, next_pos));
+    }
+    None
+}
+
+fn parse_proxied_curl_include_offset(raw: &[u8]) -> Option<(u16, usize)> {
+    parse_proxied_http_status_and_offset(raw, true)
+}
+
 /// Streams a response through the HTTP proxy up to `max_body_bytes` and kills curl early.
 /// Enforces `--proto =http,https --max-redirs 0` and stops promptly on cancel/deadline.
 pub(super) async fn curl_via_proxy_capped(
@@ -422,7 +442,36 @@ pub(super) async fn curl_via_proxy_capped(
     ctrl: Option<&Arc<ScanControl>>,
     deadline: Instant,
 ) -> (bool, u16, usize, u32, String) {
+    curl_via_proxy_custom_capped(
+        proxy_port,
+        "GET",
+        url,
+        &[],
+        None,
+        max_body_bytes,
+        timeout_secs,
+        ctrl,
+        deadline,
+    )
+    .await
+}
+
+/// Streams a custom HTTP request (method, extra headers, optional public body) through the proxy
+/// while enforcing a hard streaming byte ceiling on `stdout`.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn curl_via_proxy_custom_capped(
+    proxy_port: u16,
+    method: &str,
+    url: &str,
+    extra_headers: &[&str],
+    body_payload: Option<&str>,
+    max_body_bytes: usize,
+    timeout_secs: u64,
+    ctrl: Option<&Arc<ScanControl>>,
+    deadline: Instant,
+) -> (bool, u16, usize, u32, String) {
     let px = format!("http://127.0.0.1:{proxy_port}");
+    let t_str = timeout_secs.to_string();
     let mut cmd = Command::new("curl");
     cmd.args([
         "-sS",
@@ -437,13 +486,22 @@ pub(super) async fn curl_via_proxy_capped(
         "--connect-timeout",
         "4",
         "--max-time",
-        &timeout_secs.to_string(),
-        "--",
-        url,
-    ])
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
+        &t_str,
+    ]);
+    if !method.eq_ignore_ascii_case("GET") {
+        cmd.args(["-X", method]);
+    }
+    for h in extra_headers {
+        cmd.args(["-H", *h]);
+    }
+    if let Some(payload) = body_payload {
+        cmd.args(["-d", payload]);
+    }
+    cmd.arg("--")
+        .arg(url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
     let started = Instant::now();
     if let Some(c) = ctrl
@@ -460,7 +518,8 @@ pub(super) async fn curl_via_proxy_capped(
         return (false, 0, 0, 0, "missing curl stdout".to_string());
     };
 
-    let max_raw = max_body_bytes.saturating_add(12_288);
+    let cap_bytes = max_body_bytes.max(1);
+    let max_raw = cap_bytes.saturating_add(12_288);
     let mut raw_buf: Vec<u8> = Vec::with_capacity(max_raw.min(65_536));
     let mut chunk = [0u8; 4096];
     let read_fut = async {
@@ -469,10 +528,13 @@ pub(super) async fn curl_via_proxy_capped(
                 Ok(0) => break,
                 Ok(n) => {
                     raw_buf.extend_from_slice(&chunk[..n]);
-                    if let Some((code, body)) = parse_proxied_curl_include_response(&raw_buf)
-                        && (body.len() >= max_body_bytes || code != 200)
-                    {
-                        break;
+                    if let Some((code, body_off)) = parse_proxied_curl_include_offset(&raw_buf) {
+                        let body_len = raw_buf.len().saturating_sub(body_off);
+                        // Stop once we hit the hard app-layer read ceiling or receive a non-2xx error body.
+                        if body_len >= cap_bytes || (!(200..300).contains(&code) && body_len >= 512)
+                        {
+                            break;
+                        }
                     }
                 }
                 Err(_) => break,
@@ -497,17 +559,12 @@ pub(super) async fn curl_via_proxy_capped(
     let _ = child.wait().await;
     let elapsed_ms = started.elapsed().as_millis().max(1) as u32;
 
-    if let Some((code, mut body)) = parse_proxied_curl_include_response(&raw_buf)
+    if let Some((code, body_off)) = parse_proxied_curl_include_offset(&raw_buf)
         && aborted_reason != Some("cancelled_by_user")
     {
-        if body.len() > max_body_bytes {
-            let mut end = max_body_bytes;
-            while end > 0 && !body.is_char_boundary(end) {
-                end -= 1;
-            }
-            body.truncate(end);
-        }
-        let body_len = body.len();
+        let raw_body = raw_buf.get(body_off..).unwrap_or(&[]);
+        let body_len = raw_body.len().min(cap_bytes);
+        let body = String::from_utf8_lossy(&raw_body[..body_len]).into_owned();
         return (true, code, body_len, elapsed_ms, body);
     }
     if let Some(reason) = aborted_reason {
@@ -768,6 +825,10 @@ pub(super) struct BatchProbeParams<'a> {
     pub(super) base_found: usize,
     pub(super) ctrl: Option<&'a Arc<ScanControl>>,
     pub(super) deadline: Instant,
+    pub(super) data_dir: &'a Path,
+    pub(super) core_version: &'a str,
+    pub(super) net_ctx: &'a super::service_discovery::ScanNetworkContext,
+    pub(super) scan_budget: &'a super::service_discovery::ScanBudgetTracker,
 }
 
 pub(super) async fn verify_candidates_batch_isolated(
@@ -784,6 +845,10 @@ pub(super) async fn verify_candidates_batch_isolated(
         base_found,
         ctrl,
         deadline,
+        data_dir,
+        core_version,
+        net_ctx,
+        scan_budget,
     } = params;
     let mut stats = BatchProbeStats {
         verified: Vec::new(),
@@ -980,6 +1045,16 @@ pub(super) async fn verify_candidates_batch_isolated(
             .unwrap_or("")
             .trim()
             .to_ascii_uppercase();
+        let client_ip = mj
+            .get("clientIp")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let egress_ip_hash = if client_ip.is_empty() {
+            String::new()
+        } else {
+            crate::crypto_gen::sha256_bytes_hex(client_ip.as_bytes())[..12].to_string()
+        };
 
         // Stage 2: Geo Filter Gate
         if !matches_geo_filters(src, &colo, &colo_cc, &exit_cc) {
@@ -1046,6 +1121,37 @@ pub(super) async fn verify_candidates_batch_isolated(
             continue;
         }
 
+        let req_services = super::service_discovery::normalize_service_ids(&src.warp_auto_services);
+        let svc_outcome = if !req_services.is_empty() {
+            let base_used = meta_sz + dl_size + (burst_ok * 512);
+            scan_budget.record_app(0, base_used);
+            let out = super::service_discovery::evaluate_candidate_services_native(
+                port,
+                src,
+                &cand,
+                &i1_val,
+                &colo,
+                &colo_cc,
+                &exit_cc,
+                &egress_ip_hash,
+                base_used,
+                jitter_ms,
+                loss_pct,
+                core_version,
+                net_ctx,
+                data_dir,
+                scan_budget,
+                ctrl,
+                deadline,
+            )
+            .await;
+            stats.probes_sent += out.probes_sent;
+            stats.bytes_downloaded += out.bytes_downloaded;
+            Some(out)
+        } else {
+            None
+        };
+
         // Stage 4: Optional Application Checks (lightweight, exact body/code check, strict no-redirect on custom URL)
         let youtube_ok = if src.warp_auto_check_youtube {
             stats.probes_sent += 1;
@@ -1078,7 +1184,10 @@ pub(super) async fn verify_candidates_batch_isolated(
                 Some(false)
             }
         } else {
-            None
+            svc_outcome
+                .as_ref()
+                .and_then(|o| o.evaluations.get("youtube"))
+                .map(|e| super::service_discovery::is_service_eval_passing(e, 0))
         };
         let discord_ok = if src.warp_auto_check_discord {
             stats.probes_sent += 1;
@@ -1095,7 +1204,10 @@ pub(super) async fn verify_candidates_batch_isolated(
             stats.bytes_downloaded += sz;
             Some(ok && code == 200 && body.contains("gateway.discord.gg"))
         } else {
-            None
+            svc_outcome
+                .as_ref()
+                .and_then(|o| o.evaluations.get("discord"))
+                .map(|e| super::service_discovery::is_service_eval_passing(e, 0))
         };
         let telegram_ok = if src.warp_auto_check_telegram {
             stats.probes_sent += 1;
@@ -1112,7 +1224,10 @@ pub(super) async fn verify_candidates_batch_isolated(
             stats.bytes_downloaded += size;
             Some(ok && (200..400).contains(&code) && size >= 512)
         } else {
-            None
+            svc_outcome
+                .as_ref()
+                .and_then(|o| o.evaluations.get("telegram"))
+                .map(|e| super::service_discovery::is_service_eval_passing(e, 0))
         };
         let custom_url_ok = if !custom_url_valid.is_empty() {
             stats.probes_sent += 1;
@@ -1152,6 +1267,16 @@ pub(super) async fn verify_candidates_batch_isolated(
             discord_ok,
             telegram_ok,
             custom_url_ok,
+            service_evaluations: svc_outcome
+                .as_ref()
+                .map(|o| o.evaluations.clone())
+                .unwrap_or_default(),
+            service_match_mode: svc_outcome
+                .as_ref()
+                .map(|o| o.match_mode.clone())
+                .unwrap_or_default(),
+            service_and_matched: svc_outcome.as_ref().is_some_and(|o| o.and_matched),
+            service_any_matched: svc_outcome.as_ref().is_some_and(|o| o.any_matched),
             verified_unix: unix_now_secs(),
         };
         if !candidate_matches_all_checks(src, &cand_res) {

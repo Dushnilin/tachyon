@@ -1522,6 +1522,41 @@ async fn dispatch_api(
                 }
             }
         }
+        ("GET", "/api/warp-auto/services") => {
+            let refresh = query.split('&').any(|pair| {
+                let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                k == "refresh" && matches!(v.trim(), "1" | "true" | "yes")
+            });
+            let res = Box::pin(crate::warp_auto::get_services_catalog_json(state, refresh)).await;
+            send_json(stream, 200, &res).await
+        }
+        ("POST", "/api/warp-auto/deploy") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                    .await;
+            };
+            match Box::pin(crate::warp_auto::deploy_warp_auto_slots(core, &val)).await {
+                Ok(res) => send_json(stream, 200, &res).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("GET", "/api/warp-auto/export") => {
+            let source_id = query
+                .split('&')
+                .find_map(|pair| {
+                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                    (k == "id").then(|| percent_decode_query_val(v))
+                })
+                .unwrap_or_default();
+            match Box::pin(crate::warp_auto::export_warp_auto_source(state, &source_id)).await {
+                Ok(res) => send_json(stream, 200, &res).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
         ("POST", "/api/balancers/save") => {
             let Ok(bal) = serde_json::from_slice::<BalancerConfig>(body) else {
                 return send_json(stream, 400, &json!({"error": "invalid balancer"})).await;

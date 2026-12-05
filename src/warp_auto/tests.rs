@@ -58,6 +58,7 @@ fn make_cand(
         telegram_ok: Some(tg),
         custom_url_ok: None,
         verified_unix: 1_700_000_000,
+        ..Default::default()
     }
 }
 

@@ -16,6 +16,7 @@ use crate::transaction;
 mod policy;
 mod probe;
 mod scanner;
+mod service_discovery;
 mod types;
 
 pub use policy::{
@@ -23,6 +24,9 @@ pub use policy::{
     validate_masque_sni,
 };
 pub use scanner::{detect_scanner_binary, detect_scanner_version};
+pub use service_discovery::{
+    deploy_warp_auto_slots, export_warp_auto_source, get_services_catalog_json,
+};
 pub use types::{
     cancel_all_active_scans, cancel_warp_auto_scan, delete_warp_auto_state,
     prune_orphan_state_files, reconcile_pending_state_files,
@@ -339,7 +343,7 @@ async fn scan_and_reconcile_source_with_reg(
     let deadline = started + Duration::from_secs(DEFAULT_SCAN_DEADLINE_SECS);
 
     let data_dir = data_dir_for_state(&core.state);
-    let (src_snapshot, scan_hash, section_selected, failover_tags_raw) = {
+    let (src_snapshot, settings_snapshot, scan_hash, section_selected, failover_tags_raw) = {
         let d = core.state.data.read().await;
         reconcile_pending_state_in_dir(&data_dir, &d);
         let Some(src) = d
@@ -352,10 +356,14 @@ async fn scan_and_reconcile_source_with_reg(
         };
         let h = source_config_hash(&src);
         let (sec_sel, ft) = snapshot_protection_parts(&d, &src.id);
-        (src, h, sec_sel, ft)
+        (src, d.settings.clone(), h, sec_sel, ft)
     };
     let (live_proxies, manual_tags, failover_tags) =
         fetch_protected_tags(core, &section_selected, failover_tags_raw).await;
+    let core_version = {
+        let live = core.state.live.read().await;
+        live.core_version.clone()
+    };
 
     let st_path = state_file_path(&data_dir, &src_snapshot.id);
     let prev_st = load_state_file(&st_path).unwrap_or_else(|| WarpAutoStateFile {
@@ -628,6 +636,22 @@ async fn scan_and_reconcile_source_with_reg(
         .iter()
         .cloned()
         .partition(|c| c.protocol == "masque" || c.protocol == "masque-h2");
+    let tier =
+        service_discovery::ResourceTier::parse_or_auto(&src_snapshot.warp_auto_resource_tier);
+    let scan_budget = service_discovery::ScanBudgetTracker::for_tier(tier);
+    let wan_route_fp = tokio::task::spawn_blocking(service_discovery::detect_wan_route_fingerprint)
+        .await
+        .unwrap_or_else(|_| "wan:unknown".to_string());
+    let wan6_avail = tokio::task::spawn_blocking(crate::store::detect_wan6_runtime_available)
+        .await
+        .unwrap_or(false);
+    let net_ctx = service_discovery::compute_network_context_hash(
+        &settings_snapshot,
+        &src_snapshot,
+        wan6_avail,
+        &wan_route_fp,
+        &probe_bundle,
+    );
 
     for chunk in mq_cands.chunks(mq_batch_size) {
         if all_verified.len() >= cap_verified || ctrl.is_cancelled() || Instant::now() >= deadline {
@@ -645,6 +669,10 @@ async fn scan_and_reconcile_source_with_reg(
             base_found: all_verified.len(),
             ctrl: Some(&ctrl),
             deadline,
+            data_dir: &data_dir,
+            core_version: &core_version,
+            net_ctx: &net_ctx,
+            scan_budget: &scan_budget,
         })
         .await;
         filtered_geo += res.filtered_geo;
@@ -680,6 +708,10 @@ async fn scan_and_reconcile_source_with_reg(
                 base_found: all_verified.len(),
                 ctrl: Some(&ctrl),
                 deadline,
+                data_dir: &data_dir,
+                core_version: &core_version,
+                net_ctx: &net_ctx,
+                scan_budget: &scan_budget,
             })
             .await;
             filtered_geo += res.filtered_geo;
@@ -727,6 +759,13 @@ async fn scan_and_reconcile_source_with_reg(
             probe_bundle.masque_ipv6 = fresh.masque_ipv6;
             st.masque_shared = Some(probe_bundle.clone());
         }
+        let retry_net_ctx = service_discovery::compute_network_context_hash(
+            &settings_snapshot,
+            &src_snapshot,
+            wan6_avail,
+            &wan_route_fp,
+            &probe_bundle,
+        );
         let retry_cands: Vec<CandidateEndpoint> = candidates.into_iter().take(4).collect();
         let res = verify_candidates_batch_isolated(BatchProbeParams {
             core_bin: &core_bin,
@@ -739,6 +778,10 @@ async fn scan_and_reconcile_source_with_reg(
             base_found: all_verified.len(),
             ctrl: Some(&ctrl),
             deadline,
+            data_dir: &data_dir,
+            core_version: &core_version,
+            net_ctx: &retry_net_ctx,
+            scan_budget: &scan_budget,
         })
         .await;
         filtered_geo += res.filtered_geo;

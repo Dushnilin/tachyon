@@ -2704,6 +2704,12 @@ pub struct OutboundSource {
     pub warp_auto_check_telegram: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub warp_auto_check_custom_url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_auto_services: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_match_mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warp_auto_resource_tier: String,
 
     /// FPTN
     #[serde(default)]
@@ -6953,6 +6959,15 @@ impl RouterStoreData {
                             .opt("warp_auto_check_custom_url")
                             .unwrap_or("")
                             .to_string(),
+                        warp_auto_services: b.csv_list("warp_auto_services"),
+                        warp_auto_match_mode: b
+                            .opt("warp_auto_match_mode")
+                            .unwrap_or("")
+                            .to_string(),
+                        warp_auto_resource_tier: b
+                            .opt("warp_auto_resource_tier")
+                            .unwrap_or("")
+                            .to_string(),
                         fptn_access_token: b
                             .opt("fptn_access_token")
                             .or_else(|| b.opt("access_token"))
@@ -9778,6 +9793,9 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 "warp_auto_check_discord",
                 "warp_auto_check_telegram",
                 "warp_auto_check_custom_url",
+                "warp_auto_services",
+                "warp_auto_match_mode",
+                "warp_auto_resource_tier",
             ]
         };
         out.insert(
