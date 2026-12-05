@@ -1381,6 +1381,31 @@ fn invalidate_releases_cache_for_component(comp: &str) {
     invalidate_releases_cache_in_dir(&releases_cache_dir(), comp);
 }
 
+fn remove_json_files_in_dir(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn invalidate_all_update_caches_in(check_dir: &Path, releases_dir: &Path) {
+    remove_json_files_in_dir(check_dir);
+    remove_json_files_in_dir(releases_dir);
+}
+
+pub fn invalidate_all_update_caches() {
+    invalidate_all_update_caches_in(&check_cache_dir(), &releases_cache_dir());
+}
+
 fn format_check_update_msg(
     disp: &str,
     status: &str,
@@ -1503,12 +1528,41 @@ fn reconcile_cached_check_entry(
     (val, true)
 }
 
+pub(crate) fn cached_check_matches_channel(
+    val: &Value,
+    update_channel: &str,
+    actual_version: &str,
+    tachyon_version: &str,
+) -> bool {
+    let expected_channel = normalize_update_channel(update_channel);
+    let expected_inc =
+        resolve_component_include_prerelease(expected_channel, actual_version, tachyon_version);
+
+    if let Some(cached_inc) = val.get("include_prerelease").and_then(Value::as_bool) {
+        let channel_ok = val
+            .get("update_channel")
+            .and_then(Value::as_str)
+            .is_none_or(|c| normalize_update_channel(c) == expected_channel);
+        return cached_inc == expected_inc && channel_ok;
+    }
+
+    let latest_ver = val
+        .get("latest_version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let latest_is_pre = split_version_parts(latest_ver).1.is_some();
+    !(expected_inc && !latest_is_pre || !expected_inc && latest_is_pre)
+}
+
 fn read_component_check_cache_from_dir(
     dir: &Path,
     tachyon_ver: &str,
     tachyon_sha: &str,
     core_ver: Option<&str>,
+    update_channel: &str,
 ) -> Value {
+    let channel_norm = normalize_update_channel(update_channel);
     let mut results = Vec::new();
     for name in ["tachyon", "sing_box"] {
         let path = dir.join(format!("{name}.json"));
@@ -1520,6 +1574,9 @@ fn read_component_check_cache_from_dir(
             } else {
                 (core_ver.unwrap_or(""), "")
             };
+            if !cached_check_matches_channel(&val, channel_norm, actual_ver, tachyon_ver) {
+                continue;
+            }
             let (reconciled, _) = reconcile_cached_check_entry(name, val, actual_ver, actual_sha);
             val = reconciled;
             if name == "sing_box"
@@ -1532,6 +1589,7 @@ fn read_component_check_cache_from_dir(
     }
     json!({
         "enabled": true,
+        "update_channel": channel_norm,
         "results": results,
     })
 }
@@ -1540,8 +1598,15 @@ pub fn read_component_check_cache_for(
     tachyon_ver: &str,
     tachyon_sha: &str,
     core_ver: Option<&str>,
+    update_channel: &str,
 ) -> Value {
-    read_component_check_cache_from_dir(&check_cache_dir(), tachyon_ver, tachyon_sha, core_ver)
+    read_component_check_cache_from_dir(
+        &check_cache_dir(),
+        tachyon_ver,
+        tachyon_sha,
+        core_ver,
+        update_channel,
+    )
 }
 
 fn reconcile_dead_self_update_status(
@@ -2341,7 +2406,7 @@ pub async fn list_releases(
             "name": format!("{disp} v{}", cur.trim_start_matches(['v', 'V'])),
             "published": "",
             "published_at": "",
-            "prerelease": false,
+            "prerelease": split_version_parts(&cur).1.is_some(),
             "release_url": format!("https://github.com/{repo}/releases"),
             "body": if canon == "tachyon" {
                 "Локальная pure-Rust сборка Tachyon (репозиторий релизов недоступен или не опубликован)."
@@ -2478,25 +2543,50 @@ async fn fetch_component_release_json(
         .await);
     }
 
-    let atom_best = match fetch_github_no_cache(core, &atom_url, 10, proxy, false).await {
-        Ok(atom_bytes) => {
-            let atom_xml = String::from_utf8_lossy(&atom_bytes);
-            let entries = parse_releases_atom(&atom_xml, repo);
-            pick_best_release(&entries, include_prerelease, is_tachyon_self)
-        }
-        Err(_) => None,
-    };
-
-    let mut rest_best: Option<Value> = None;
-    if !include_prerelease {
+    let (atom_best, mut rest_best) = if include_prerelease {
+        let list_url = format!("https://api.github.com/repos/{repo}/releases?per_page=15");
+        let (atom_res, list_res) = tokio::join!(
+            fetch_github_no_cache(core, &atom_url, 10, proxy, false),
+            fetch_github_no_cache(core, &list_url, 15, proxy, true),
+        );
+        let atom_best = match atom_res {
+            Ok(atom_bytes) => {
+                let atom_xml = String::from_utf8_lossy(&atom_bytes);
+                let entries = parse_releases_atom(&atom_xml, repo);
+                pick_best_release(&entries, true, is_tachyon_self)
+            }
+            Err(_) => None,
+        };
+        let rest_best = match list_res {
+            Ok(bytes) => serde_json::from_slice::<Vec<Value>>(&bytes)
+                .ok()
+                .and_then(|list| pick_best_release(&list, true, is_tachyon_self)),
+            Err(_) => None,
+        };
+        (atom_best, rest_best)
+    } else {
         let latest_url = format!("https://api.github.com/repos/{repo}/releases/latest");
-        if let Ok(bytes) = fetch_github_no_cache(core, &latest_url, 10, proxy, true).await
+        let (atom_res, latest_res) = tokio::join!(
+            fetch_github_no_cache(core, &atom_url, 10, proxy, false),
+            fetch_github_no_cache(core, &latest_url, 10, proxy, true),
+        );
+        let atom_best = match atom_res {
+            Ok(atom_bytes) => {
+                let atom_xml = String::from_utf8_lossy(&atom_bytes);
+                let entries = parse_releases_atom(&atom_xml, repo);
+                pick_best_release(&entries, false, is_tachyon_self)
+            }
+            Err(_) => None,
+        };
+        let mut rest_best = None;
+        if let Ok(bytes) = latest_res
             && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
             && release_matches_policy(&val, false, is_tachyon_self)
         {
             rest_best = Some(val);
         }
-    }
+        (atom_best, rest_best)
+    };
 
     if let Some(atom_tag) = atom_best
         .as_ref()
@@ -2563,6 +2653,18 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
     invalidate_releases_cache_for_component(canon);
     let disp = component_display_name(canon);
     let current = current_component_version(core, canon).await;
+    let channel_norm = {
+        let ch = &core
+            .state
+            .data
+            .read()
+            .await
+            .settings
+            .component_update_channel;
+        normalize_update_channel(ch)
+    };
+    let include_prerelease =
+        resolve_component_include_prerelease(channel_norm, &current, store::TACHYON_VERSION);
     let target_edition = resolve_target_edition_for_component(core, canon).await;
     let installed_edition = resolve_installed_edition_for_component(core, canon).await;
     let repo = component_repo(canon);
@@ -2584,6 +2686,10 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
                 .unwrap_or("")
                 .trim();
             let latest = tag.trim_start_matches(['v', 'V']).to_string();
+            let is_latest_prerelease = rel
+                .get("prerelease")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| split_version_parts(&latest).1.is_some());
             let release_url = rel
                 .get("html_url")
                 .and_then(Value::as_str)
@@ -2626,6 +2732,9 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
                 "action": "check_update",
                 "edition": installed_edition,
                 "target_edition": target_edition,
+                "update_channel": channel_norm,
+                "include_prerelease": include_prerelease,
+                "prerelease": is_latest_prerelease,
                 "message": msg,
                 "current_version": current,
                 "latest_version": latest,
@@ -5524,6 +5633,7 @@ pub(crate) fn should_notify_update_available(_d: &store::RouterStoreData, _comp:
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn is_check_cache_stale_for(
     cache_path: &Path,
     now: i64,
@@ -5531,6 +5641,8 @@ fn is_check_cache_stale_for(
     canon: &str,
     actual_version: &str,
     actual_sha: &str,
+    update_channel: &str,
+    tachyon_version: &str,
 ) -> bool {
     let Ok(raw) = std::fs::read_to_string(cache_path) else {
         return true;
@@ -5538,6 +5650,9 @@ fn is_check_cache_stale_for(
     let Ok(val) = serde_json::from_str::<Value>(&raw) else {
         return true;
     };
+    if !cached_check_matches_channel(&val, update_channel, actual_version, tachyon_version) {
+        return true;
+    }
     let expired = val
         .get("updated_at")
         .and_then(Value::as_i64)
@@ -5583,6 +5698,7 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
     let _guard = ResetBoolOnDrop(&AUTO_UPDATE_IN_FLIGHT);
 
     let (
+        update_channel,
         check_enabled,
         check_interval,
         auto_enabled,
@@ -5595,6 +5711,7 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
     ) = {
         let d = core.state.data.read().await;
         (
+            d.settings.component_update_channel.clone(),
             d.settings.component_update_check_enabled,
             d.settings.component_update_check_interval.clone(),
             d.settings.component_auto_update_enabled,
@@ -5617,8 +5734,16 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
     let core_cache = cdir.join("sing_box.json");
     let tachyon_cache = cdir.join("tachyon.json");
     let core_ver = current_component_version(core, "sing_box").await;
-    let core_stale =
-        is_check_cache_stale_for(&core_cache, now, check_ttl, "sing_box", &core_ver, "");
+    let core_stale = is_check_cache_stale_for(
+        &core_cache,
+        now,
+        check_ttl,
+        "sing_box",
+        &core_ver,
+        "",
+        &update_channel,
+        store::TACHYON_VERSION,
+    );
     let tachyon_stale = is_check_cache_stale_for(
         &tachyon_cache,
         now,
@@ -5626,6 +5751,8 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
         "tachyon",
         store::TACHYON_VERSION,
         store::TACHYON_COMMIT_SHA,
+        &update_channel,
+        store::TACHYON_VERSION,
     );
 
     if core_stale || tachyon_stale {
@@ -6989,6 +7116,7 @@ arch mipsel-3.4_kn 20
             "2.0.0-rc.6",
             "ff063e49f2541111222233334444555566667777",
             None,
+            "auto",
         );
         let entry = &res_fwd["results"][0];
         assert_eq!(entry["status"], "latest");
@@ -7004,6 +7132,8 @@ arch mipsel-3.4_kn 20
             "tachyon",
             "2.0.0-rc.6",
             "ff063e49f2541111222233334444555566667777",
+            "auto",
+            "2.0.0-rc.6",
         ));
         assert!(!is_check_cache_stale_for(
             &tachyon_cache,
@@ -7012,6 +7142,8 @@ arch mipsel-3.4_kn 20
             "tachyon",
             "2.0.0-rc.6",
             "b83ac7ccc13e1111222233334444555566667777",
+            "auto",
+            "2.0.0-rc.6",
         ));
 
         // Reverse case (#627): cache recorded latest at b83ac7cc, then older 5cca7960 was installed.
@@ -7035,6 +7167,7 @@ arch mipsel-3.4_kn 20
             "2.0.0-rc.6",
             "5cca7960abcd1111222233334444555566667777",
             None,
+            "auto",
         );
         let entry_rev = &res_rev["results"][0];
         assert_eq!(entry_rev["status"], "outdated_same_release");
@@ -7411,5 +7544,104 @@ arch mipsel-3.4_kn 20
             assert_eq!(d_disk.settings.preferred_core_edition, "light");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_check_cache_invalidates_and_filters_on_update_channel_change() {
+        let base = std::env::temp_dir().join(format!(
+            "tachyon_channel_cache_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let check_dir = base.join("checks");
+        let rel_dir = base.join("releases");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&check_dir).unwrap();
+        std::fs::create_dir_all(&rel_dir).unwrap();
+
+        let tachyon_cache = check_dir.join("tachyon.json");
+        std::fs::write(
+            &tachyon_cache,
+            serde_json::to_string(&json!({
+                "component": "tachyon",
+                "status": "latest",
+                "changed": false,
+                "current_version": "2.0.0",
+                "latest_version": "2.0.0",
+                "update_channel": "auto",
+                "include_prerelease": false,
+                "updated_at": 1_700_000_000i64
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let same_channel =
+            read_component_check_cache_from_dir(&check_dir, "2.0.0", "", None, "auto");
+        assert_eq!(same_channel["update_channel"], "auto");
+        assert_eq!(same_channel["results"].as_array().unwrap().len(), 1);
+        assert!(!is_check_cache_stale_for(
+            &tachyon_cache,
+            1_700_000_010,
+            3600,
+            "tachyon",
+            "2.0.0",
+            "",
+            "auto",
+            "2.0.0",
+        ));
+
+        // Switching channel to beta must ignore and mark stale the previous auto/stable cache.
+        let beta_channel =
+            read_component_check_cache_from_dir(&check_dir, "2.0.0", "", None, "beta");
+        assert_eq!(beta_channel["update_channel"], "beta");
+        assert!(beta_channel["results"].as_array().unwrap().is_empty());
+        assert!(is_check_cache_stale_for(
+            &tachyon_cache,
+            1_700_000_010,
+            3600,
+            "tachyon",
+            "2.0.0",
+            "",
+            "beta",
+            "2.0.0",
+        ));
+
+        // Legacy cache entry without explicit include_prerelease must also be rejected under beta.
+        std::fs::write(
+            &tachyon_cache,
+            serde_json::to_string(&json!({
+                "component": "tachyon",
+                "status": "latest",
+                "changed": false,
+                "current_version": "2.0.0",
+                "latest_version": "2.0.0",
+                "updated_at": 1_700_000_000i64
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let legacy_under_beta =
+            read_component_check_cache_from_dir(&check_dir, "2.0.0", "", None, "beta");
+        assert!(legacy_under_beta["results"].as_array().unwrap().is_empty());
+        assert!(is_check_cache_stale_for(
+            &tachyon_cache,
+            1_700_000_010,
+            3600,
+            "tachyon",
+            "2.0.0",
+            "",
+            "beta",
+            "2.0.0",
+        ));
+
+        // Invalidate helper wipes both check and release catalog caches cleanly.
+        let rel_file = rel_dir.join("v3_tachyon_abc_auto_false_5_1.json");
+        std::fs::write(&rel_file, "[]").unwrap();
+        invalidate_all_update_caches_in(&check_dir, &rel_dir);
+        assert!(!tachyon_cache.exists());
+        assert!(!rel_file.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

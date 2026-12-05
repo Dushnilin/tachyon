@@ -1341,7 +1341,8 @@ export namespace Tachyon {
     | 'rollback'
     | 'enable'
     | 'disable'
-    | 'set_language';
+    | 'set_language'
+    | 'set_update_channel';
 
   export interface ComponentActionResult {
     success: boolean;
@@ -1357,6 +1358,9 @@ export namespace Tachyon {
     release_notes?: string;
     changed: boolean;
     status?: 'latest' | 'outdated' | 'dev' | 'outdated_same_release' | '';
+    update_channel?: 'auto' | 'stable' | 'beta';
+    include_prerelease?: boolean;
+    prerelease?: boolean;
     /** Short commit SHA of the currently installed build (tachyon only) */
     current_sha?: string;
     /** Short commit SHA of the latest available build (tachyon only) */
@@ -1375,6 +1379,7 @@ export namespace Tachyon {
 
   export interface ComponentUpdateCheckCache {
     enabled: boolean;
+    update_channel?: 'auto' | 'stable' | 'beta';
     results: ComponentActionResult[];
   }
 

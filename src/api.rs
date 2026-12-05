@@ -1134,6 +1134,9 @@ async fn dispatch_api(
                 return send_json(stream, 400, &json!({"error": "invalid json"})).await;
             };
             let mut candidate = state.data.read().await.clone();
+            let prev_update_channel = crate::updater::normalize_update_channel(
+                &candidate.settings.component_update_channel,
+            );
             match apply_settings_save_payload(&candidate.settings, &val) {
                 Ok(updated) => candidate.settings = updated,
                 Err(err) => {
@@ -1144,8 +1147,14 @@ async fn dispatch_api(
             let new_base = candidate.settings.web_base_path.clone();
             let new_launcher_url = candidate.settings.luci_launcher_url.clone();
             let new_launcher_auto_open = candidate.settings.luci_launcher_auto_open;
+            let next_update_channel = crate::updater::normalize_update_channel(
+                &candidate.settings.component_update_channel,
+            );
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
+                    if next_update_channel != prev_update_channel {
+                        crate::updater::invalidate_all_update_caches();
+                    }
                     if !crate::platform::is_entware() {
                         ubus_bridge::sync_router_luci_launcher(
                             new_port,
@@ -4667,6 +4676,8 @@ fn apply_settings_save_payload(
         serde_json::from_value(cur_json).map_err(|_| "invalid settings schema".to_string())?;
     updated.ui_mode = crate::store::normalize_ui_mode(&updated.ui_mode);
     updated.log_level = crate::store::normalize_core_log_level(&updated.log_level).to_string();
+    updated.component_update_channel =
+        crate::updater::normalize_update_channel(&updated.component_update_channel).to_string();
     updated.ipv6_mode = crate::store::normalize_ipv6_mode(&updated.ipv6_mode);
     if sent_enable_ipv6 && !sent_ipv6_mode {
         updated.ipv6_mode = if updated.enable_ipv6 {

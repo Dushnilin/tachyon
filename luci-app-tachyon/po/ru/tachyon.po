@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 13:55+0300\n"
-"PO-Revision-Date: 2026-12-05 13:55+0300\n"
+"POT-Creation-Date: 2026-12-05 15:36+0300\n"
+"PO-Revision-Date: 2026-12-05 15:36+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -1852,6 +1852,18 @@ msgstr "Канал"
 
 msgid "Channel Profile"
 msgstr "Профиль канала"
+
+msgid "Channel:"
+msgstr "Канал:"
+
+msgid "Channel: Auto"
+msgstr "Канал: Авто"
+
+msgid "Channel: Beta & RC"
+msgstr "Канал: Beta и RC"
+
+msgid "Channel: Stable"
+msgstr "Канал: Стабильные"
 
 msgid "ChatGPT / OpenAI Suite"
 msgstr "ChatGPT / OpenAI (полный пакет)"
@@ -4643,8 +4655,14 @@ msgstr "Не удалось остановить фаззер"
 msgid "Failed to stop watchdog"
 msgstr "Не удалось остановить watchdog"
 
+msgid "Failed to switch channel"
+msgstr "Не удалось сменить канал"
+
 msgid "Failed to switch proxy"
 msgstr "Не удалось переключить прокси"
+
+msgid "Failed to switch update channel"
+msgstr "Не удалось сменить канал обновлений"
 
 msgid "Failed to synthesize AI strategies"
 msgstr "Не удалось сгенерировать стратегии через ИИ"

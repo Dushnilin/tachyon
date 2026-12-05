@@ -4162,7 +4162,14 @@ async fn try_fast_ui_and_settings(
         }
         "component_update_check_cache" => {
             let core_ver = state.live.read().await.core_version.clone();
-            let val = read_pure_rust_component_update_cache(Some(&core_ver));
+            let update_channel = state
+                .data
+                .read()
+                .await
+                .settings
+                .component_update_channel
+                .clone();
+            let val = read_pure_rust_component_update_cache(Some(&core_ver), &update_channel);
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
@@ -5358,10 +5365,15 @@ async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
     let data_dir = crate::snapshots::data_dir_for_state(state);
     let tachyon_bak = crate::snapshots::read_backup_meta(&data_dir, "tachyon");
     let core_bak = crate::snapshots::read_backup_meta(&data_dir, "tachyon-core");
+    let update_channel = {
+        let ch = &state.data.read().await.settings.component_update_channel;
+        crate::updater::normalize_update_channel(ch)
+    };
     let check_cache = crate::updater::read_component_check_cache_for(
         crate::store::TACHYON_VERSION,
         crate::store::TACHYON_COMMIT_SHA,
         Some(&core_version),
+        update_channel,
     );
     let cached_for = |comp: &str| -> Option<&Value> {
         check_cache
@@ -5499,6 +5511,10 @@ async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
             obj.insert(
                 "tachyon_edition".to_string(),
                 json!(crate::store::TACHYON_EDITION),
+            );
+            obj.insert(
+                "component_update_channel".to_string(),
+                json!(update_channel),
             );
             obj.insert("core_edition".to_string(), json!(core_edition));
             obj.insert(
@@ -6724,11 +6740,12 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
     }
 }
 
-fn read_pure_rust_component_update_cache(core_ver: Option<&str>) -> Value {
+fn read_pure_rust_component_update_cache(core_ver: Option<&str>, update_channel: &str) -> Value {
     crate::updater::read_component_check_cache_for(
         crate::store::TACHYON_VERSION,
         crate::store::TACHYON_COMMIT_SHA,
         core_ver,
+        update_channel,
     )
 }
 
@@ -12618,6 +12635,49 @@ async fn execute_cli_part_components(
                     .await;
                 }
                 job_payload
+            } else if act == "set_update_channel"
+                && let Some(raw_ch) = variant
+            {
+                let channel = crate::updater::normalize_update_channel(raw_ch);
+                {
+                    let mut d = state.data.write().await;
+                    d.settings.component_update_channel = channel.to_string();
+                }
+                let _ = state.save().await;
+                if let Ok(mut store) = json_sections_store().write() {
+                    if let Some(sec) = store.get_mut("settings").and_then(Value::as_object_mut) {
+                        sec.insert("component_update_channel".to_string(), json!(channel));
+                    }
+                    persist_json_sections(&store);
+                }
+                crate::updater::invalidate_all_update_caches();
+                let job_id = format!("rust-channel-{channel}");
+                let job_payload = json!({
+                    "success": true,
+                    "job_id": job_id,
+                    "status": "completed",
+                    "phase": "completed",
+                    "running": false,
+                    "completed": true,
+                    "component": comp,
+                    "action": act,
+                    "update_channel": channel,
+                    "changed": true,
+                    "exit_code": 0,
+                    "message": match channel {
+                        "beta" => "Канал обновлений: Beta и RC",
+                        "stable" => "Канал обновлений: только стабильные",
+                        _ => "Канал обновлений: Авто",
+                    }
+                });
+                let action_dir = crate::store::runtime_state_dir().join("component-actions");
+                if std::fs::create_dir_all(&action_dir).is_ok() {
+                    let _ = crypto_gen::write_json_if_changed(
+                        action_dir.join(format!("{job_id}.json")),
+                        &job_payload,
+                    );
+                }
+                job_payload
             } else if method != "component_action"
                 || matches!(
                     act,
@@ -12679,6 +12739,26 @@ async fn execute_cli_part_components(
                     "changed": true,
                     "exit_code": 0,
                     "message": if lang == "en" { "Interface language updated" } else { "Язык интерфейса обновлён" }
+                })
+            } else if let Some(raw_ch) = raw_job.strip_prefix("rust-channel-") {
+                let channel = crate::updater::normalize_update_channel(raw_ch);
+                json!({
+                    "success": true,
+                    "job_id": raw_job,
+                    "component": "tachyon",
+                    "action": "set_update_channel",
+                    "update_channel": channel,
+                    "status": "completed",
+                    "phase": "completed",
+                    "running": false,
+                    "completed": true,
+                    "changed": true,
+                    "exit_code": 0,
+                    "message": match channel {
+                        "beta" => "Канал обновлений: Beta и RC",
+                        "stable" => "Канал обновлений: только стабильные",
+                        _ => "Канал обновлений: Авто",
+                    }
                 })
             } else {
                 crate::updater::read_job_status(raw_job)
@@ -16001,6 +16081,8 @@ async fn sync_uci_to_rust_store_inner(
             candidate.settings.luci_launcher_url.clone(),
             candidate.settings.luci_launcher_auto_open,
         );
+        let prev_update_channel =
+            crate::updater::normalize_update_channel(&candidate.settings.component_update_channel);
         let imported = candidate.import_from_json_sections(&snapshot);
         apply_entware_dns_from_json_sections(&snapshot, &mut candidate);
         drop(snapshot);
@@ -16097,6 +16179,12 @@ async fn sync_uci_to_rust_store_inner(
                 }
             }
             sync_section_cache(&candidate);
+            let next_update_channel = crate::updater::normalize_update_channel(
+                &candidate.settings.component_update_channel,
+            );
+            if next_update_channel != prev_update_channel {
+                crate::updater::invalidate_all_update_caches();
+            }
             let next_launcher = (
                 candidate.settings.listen_port,
                 candidate.settings.web_base_path.clone(),

@@ -244,6 +244,7 @@ export interface StoreType {
     tachyon_commit_sha: string;
     tachyon_latest_version: string;
     tachyon_edition?: Tachyon.EditionName;
+    component_update_channel?: string;
     core_edition?: string;
     core_edition_mismatch?: boolean;
     preserved_full_config?: Tachyon.PreservedFullConfig;
@@ -335,6 +336,7 @@ export interface StoreType {
       current_version?: string;
       release_url: string;
       release_notes?: string;
+      prerelease?: boolean;
       current_sha?: string;
       latest_sha?: string;
     }
