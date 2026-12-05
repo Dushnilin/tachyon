@@ -39,6 +39,10 @@ import {
   shouldConfirmComponentAction,
 } from './reinstallConfirm';
 import { renderEditionCard } from './editionCard';
+import {
+  refreshSafeUpdateStatus,
+  renderSafeUpdateBanner,
+} from './safeUpdateBanner';
 import { TachyonShellMethods } from '../../methods';
 import {
   logger,
@@ -2771,7 +2775,11 @@ function renderUpdatesComponents() {
     disabled: anyActionLoading,
     onRerender: () => renderUpdatesComponents(),
   });
-  const allBlocks = [componentsPanel, editionCard];
+  const safeUpdatePanel = renderSafeUpdateBanner({
+    disabled: anyActionLoading,
+    onRerender: () => renderUpdatesComponents(),
+  });
+  const allBlocks = [safeUpdatePanel, componentsPanel, editionCard];
 
   return preserveScrollForPage(() => {
     const activeEl =
@@ -2921,6 +2929,7 @@ async function onPageMount() {
   store.subscribe(onStoreUpdate);
   startComponentActionStateWatcher();
   void ensureSystemInfo();
+  void refreshSafeUpdateStatus(() => renderUpdatesComponents());
   renderUpdatesComponents();
 
   const componentUpdateCheckCache = await loadComponentUpdateCheckCache({

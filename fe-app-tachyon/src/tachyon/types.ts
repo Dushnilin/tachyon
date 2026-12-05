@@ -129,6 +129,10 @@ export namespace Tachyon {
     // edition
     EDITION_PREFLIGHT = 'edition_preflight',
     SWITCH_EDITION = 'switch_edition',
+    // safe update
+    SAFE_UPDATE_STATUS = 'safe_update_status',
+    SAFE_UPDATE_CONFIRM = 'safe_update_confirm',
+    SAFE_UPDATE_ROLLBACK = 'safe_update_rollback',
     // doctor
     DOCTOR = 'doctor',
     // emergency

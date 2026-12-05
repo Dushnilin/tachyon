@@ -1258,6 +1258,10 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
     ))
     .await;
 
+    if core_alive && !manual_stop {
+        Box::pin(core.tick_priority_desync_failover()).await;
+    }
+
     if !core_alive && !manual_stop {
         let store_snapshot = core.state.data.read().await.clone();
         let _ = net_stack::hold_kill_switch(&store_snapshot).await;

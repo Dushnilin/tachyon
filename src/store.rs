@@ -1092,6 +1092,19 @@ fn default_desync_addr_quarantine_secs() -> u64 {
     600
 }
 
+fn default_safe_update_confirm_mins() -> u16 {
+    10
+}
+
+pub fn normalize_safe_update_confirm_mins(mins: u16) -> u16 {
+    match mins {
+        0 => 10,
+        1..=7 => 5,
+        8..=12 => 10,
+        _ => 15,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalSettings {
     pub config_version: String,
@@ -1430,6 +1443,10 @@ pub struct GlobalSettings {
     pub component_auto_update_targets: Vec<String>,
     #[serde(default)]
     pub component_backup_enabled: bool,
+    #[serde(default)]
+    pub safe_update_enabled: bool,
+    #[serde(default = "default_safe_update_confirm_mins")]
+    pub safe_update_confirm_mins: u16,
     #[serde(default = "default_latency_url")]
     pub latency_test_url: String,
     #[serde(default = "default_latency_mode")]
@@ -1540,6 +1557,8 @@ pub struct GlobalSettings {
     pub desync_addr_quarantine_secs: u64,
     #[serde(default = "default_true")]
     pub desync_addr_probe_attribution: bool,
+    #[serde(default)]
+    pub priority_desync_degradation_failover: bool,
     #[serde(default)]
     pub desync_extra: String,
     #[serde(default = "default_entware_dns_mode")]
@@ -1766,6 +1785,8 @@ impl Default for GlobalSettings {
             component_auto_update_max_clients: 0,
             component_auto_update_targets: Vec::new(),
             component_backup_enabled: false,
+            safe_update_enabled: false,
+            safe_update_confirm_mins: 10,
             latency_test_url: "https://www.gstatic.com/generate_204".to_string(),
             latency_test_mode: "standard".to_string(),
             engine_variant: "tachyon-core".to_string(),
@@ -1819,6 +1840,7 @@ impl Default for GlobalSettings {
             desync_addr_fail_threshold: 3,
             desync_addr_quarantine_secs: 600,
             desync_addr_probe_attribution: true,
+            priority_desync_degradation_failover: false,
             desync_extra: String::new(),
             entware_dns_mode: default_entware_dns_mode(),
             entware_dns_port: default_entware_dns_port(),
@@ -6176,6 +6198,16 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("component_backup_enabled") {
                         self.settings.component_backup_enabled = parse_bool(v);
                     }
+                    if let Some(v) = b.opt("safe_update_enabled") {
+                        self.settings.safe_update_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("safe_update_confirm_mins")
+                        .and_then(|s| s.trim().parse::<u16>().ok())
+                    {
+                        self.settings.safe_update_confirm_mins =
+                            normalize_safe_update_confirm_mins(v);
+                    }
                     if let Some(v) = b.opt("latency_test_url") {
                         self.settings.latency_test_url = v.to_string();
                     }
@@ -6250,6 +6282,9 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("desync_addr_probe_attribution") {
                         self.settings.desync_addr_probe_attribution = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("priority_desync_degradation_failover") {
+                        self.settings.priority_desync_degradation_failover = parse_bool(v);
                     }
                     if let Some(v) = b.opt("desync_extra") {
                         self.settings.desync_extra = v.to_string();
@@ -12607,6 +12642,12 @@ pub(crate) fn normalize_loaded_store_data(
         parsed.settings.ipv6_mode = norm_v6;
         migrated = true;
     }
+    let norm_safe_mins =
+        normalize_safe_update_confirm_mins(parsed.settings.safe_update_confirm_mins);
+    if norm_safe_mins != parsed.settings.safe_update_confirm_mins {
+        parsed.settings.safe_update_confirm_mins = norm_safe_mins;
+        migrated = true;
+    }
     if parsed.settings.ipv6_mode == "dual_stack" && !parsed.settings.enable_ipv6 {
         parsed.settings.enable_ipv6 = true;
         migrated = true;
@@ -17855,6 +17896,58 @@ config outbound_source 'warp_wizard'
         );
         assert!(!legacy_json_path.exists());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_safe_update_and_desync_failover_settings_roundtrip() {
+        let def = GlobalSettings::default();
+        assert!(!def.safe_update_enabled);
+        assert_eq!(def.safe_update_confirm_mins, 10);
+        assert!(!def.priority_desync_degradation_failover);
+
+        assert_eq!(normalize_safe_update_confirm_mins(0), 10);
+        assert_eq!(normalize_safe_update_confirm_mins(3), 5);
+        assert_eq!(normalize_safe_update_confirm_mins(5), 5);
+        assert_eq!(normalize_safe_update_confirm_mins(9), 10);
+        assert_eq!(normalize_safe_update_confirm_mins(10), 10);
+        assert_eq!(normalize_safe_update_confirm_mins(15), 15);
+        assert_eq!(normalize_safe_update_confirm_mins(99), 15);
+
+        let mut store = RouterStoreData::factory_defaults();
+        let sections = serde_json::json!({
+            "settings": {
+                ".type": "settings",
+                ".name": "settings",
+                "safe_update_enabled": "1",
+                "safe_update_confirm_mins": "15",
+                "priority_desync_degradation_failover": "1"
+            }
+        });
+        assert!(store.import_from_json_sections(sections.as_object().unwrap()) > 0);
+        assert!(store.settings.safe_update_enabled);
+        assert_eq!(store.settings.safe_update_confirm_mins, 15);
+        assert!(store.settings.priority_desync_degradation_failover);
+
+        let dir =
+            std::env::temp_dir().join(format!("tachyon-safe-upd-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let yaml_path = dir.join("tachyon.yaml");
+        let app = AppState::load_or_create(&yaml_path).unwrap();
+        {
+            let mut d = app.data.blocking_write();
+            d.settings.safe_update_enabled = true;
+            d.settings.safe_update_confirm_mins = 5;
+            d.settings.priority_desync_degradation_failover = true;
+            app.save_locked(&d).unwrap();
+        }
+        let reloaded = AppState::load_or_create(&yaml_path).unwrap();
+        let d2 = reloaded.data.blocking_read();
+        assert!(d2.settings.safe_update_enabled);
+        assert_eq!(d2.settings.safe_update_confirm_mins, 5);
+        assert!(d2.settings.priority_desync_degradation_failover);
+        drop(d2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -13014,6 +13014,9 @@ async fn execute_cli_part_components(
             Box::pin(crate::updater::start_list_update_if_due_async(core)).await
         }
         "list_update_status" => crate::updater::read_list_update_status(),
+        "safe_update_status" => crate::updater::safe_update_status(state).await,
+        "safe_update_confirm" => crate::updater::safe_update_confirm(state).await,
+        "safe_update_rollback" => Box::pin(crate::updater::safe_update_rollback(state, core)).await,
         "subscription_update" => {
             let target = rest.first().map(String::as_str).unwrap_or("");
             let selector = rest.get(1).map(String::as_str).unwrap_or("");

@@ -2720,6 +2720,18 @@ async fn dispatch_api(
             let st = crate::updater::read_list_update_status();
             send_json(stream, 200, &st).await
         }
+        ("GET", "/api/updates/safe-update/status") => {
+            let st = crate::updater::safe_update_status(state).await;
+            send_json(stream, 200, &st).await
+        }
+        ("POST", "/api/updates/safe-update/confirm") => {
+            let st = crate::updater::safe_update_confirm(state).await;
+            send_json(stream, 200, &st).await
+        }
+        ("POST", "/api/updates/safe-update/rollback") => {
+            let st = Box::pin(crate::updater::safe_update_rollback(state, core)).await;
+            send_json(stream, 200, &st).await
+        }
         ("POST", "/api/updates/lists") => {
             let res = core.run_update_job("lists").await;
             send_json(stream, 200, &res).await
@@ -4972,6 +4984,8 @@ fn apply_settings_save_payload(
     updated.log_level = crate::store::normalize_core_log_level(&updated.log_level).to_string();
     updated.component_update_channel =
         crate::updater::normalize_update_channel(&updated.component_update_channel).to_string();
+    updated.safe_update_confirm_mins =
+        crate::store::normalize_safe_update_confirm_mins(updated.safe_update_confirm_mins);
     updated.ipv6_mode = crate::store::normalize_ipv6_mode(&updated.ipv6_mode);
     if sent_enable_ipv6 && !sent_ipv6_mode {
         updated.ipv6_mode = if updated.enable_ipv6 {

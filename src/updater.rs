@@ -3385,7 +3385,7 @@ async fn stage_release_binary(
     let (backup_enabled, mirror) = {
         let d = core.state.data.read().await;
         (
-            d.settings.component_backup_enabled,
+            d.settings.component_backup_enabled || d.settings.safe_update_enabled,
             d.settings.github_mirror.clone(),
         )
     };
@@ -3784,6 +3784,23 @@ async fn install_core_binary_release(
         p_layout.core_config_dir.join("config.json")
     };
 
+    if matches!(
+        action,
+        "install"
+            | "reinstall"
+            | "install_version"
+            | "install_tachyon_core"
+            | "install_stable"
+            | "install_extended"
+            | "install_extended_compressed"
+            | "install_tiny"
+            | "install_lx"
+    ) && let Some(err_payload) =
+        check_safe_update_gate(core, job_id, canon, action, &core_bin_path).await
+    {
+        return err_payload;
+    }
+
     let staged = match stage_release_binary(
         core,
         job_id,
@@ -3977,6 +3994,20 @@ async fn install_core_binary_release(
     );
     write_component_check_cache(canon, &ok);
     invalidate_releases_cache_for_component(canon);
+    if let Some(pending) = maybe_arm_safe_update_after_install(
+        core,
+        job_id,
+        canon,
+        &display_ver,
+        &current,
+        &core_bin_path,
+    )
+    .await
+    {
+        ok["safe_update_pending"] = json!(true);
+        ok["safe_update_deadline_at"] = json!(pending.deadline_at);
+        ok["safe_update_confirm_mins"] = json!(pending.confirm_mins);
+    }
     ok
 }
 
@@ -4310,6 +4341,13 @@ async fn install_tachyon_release(
     let repo = tachyon_release_repo();
     let self_bin_path = resolve_tachyon_self_bin_path();
 
+    if matches!(action, "install" | "reinstall" | "install_version")
+        && let Some(err_payload) =
+            check_safe_update_gate(core, job_id, canon, action, &self_bin_path).await
+    {
+        return err_payload;
+    }
+
     let staged = match stage_release_binary(
         core,
         job_id,
@@ -4472,6 +4510,20 @@ async fn install_tachyon_release(
     );
     write_component_check_cache(canon, &ok);
     invalidate_releases_cache_for_component(canon);
+    if let Some(pending) = maybe_arm_safe_update_after_install(
+        core,
+        job_id,
+        canon,
+        &target_ver,
+        &current,
+        &self_bin_path,
+    )
+    .await
+    {
+        ok["safe_update_pending"] = json!(true);
+        ok["safe_update_deadline_at"] = json!(pending.deadline_at);
+        ok["safe_update_confirm_mins"] = json!(pending.confirm_mins);
+    }
     write_job_status(job_id, &ok);
     if restart_scheduled {
         schedule_tachyon_service_restart();
@@ -6144,6 +6196,700 @@ impl Drop for ResetBoolOnDrop<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
+}
+
+pub const SAFE_UPDATE_PENDING_FILE: &str = "safe_update_pending.json";
+pub const SAFE_UPDATE_GUARD_FILE: &str = "safe_update_guard.sh";
+pub const SAFE_UPDATE_CONFIG_BACKUP_FILE: &str = "safe_update_config.yaml";
+pub const SAFE_UPDATE_GUARD_PID_FILE: &str = "safe_update_guard.pid";
+pub const SAFE_UPDATE_MIN_FREE_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SafeUpdatePendingState {
+    pub component: String,
+    pub target_version: String,
+    pub previous_version: String,
+    pub target_bin_path: String,
+    pub backup_bin_path: String,
+    pub config_path: String,
+    pub config_backup_path: String,
+    pub started_at: i64,
+    pub deadline_at: i64,
+    pub confirm_mins: u16,
+    pub rollback_attempts: u32,
+    pub max_rollback_attempts: u32,
+    pub status: String,
+    #[serde(default)]
+    pub last_error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SafeUpdatePreflightReport {
+    pub ready: bool,
+    pub component: String,
+    pub has_existing_backup: bool,
+    pub can_create_backup: bool,
+    pub has_saved_config: bool,
+    pub free_bytes: Option<u64>,
+    pub required_bytes: u64,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl SafeUpdatePreflightReport {
+    pub fn summary_error(&self) -> String {
+        if self.errors.is_empty() {
+            "Предварительная проверка безопасного обновления не пройдена".to_string()
+        } else {
+            format!(
+                "Безопасное обновление заблокировано: {}",
+                self.errors.join("; ")
+            )
+        }
+    }
+}
+
+pub fn safe_update_pending_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(SAFE_UPDATE_PENDING_FILE)
+}
+
+pub fn safe_update_guard_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(SAFE_UPDATE_GUARD_FILE)
+}
+
+pub fn safe_update_config_backup_path(data_dir: &Path) -> PathBuf {
+    data_dir
+        .join("backups")
+        .join(SAFE_UPDATE_CONFIG_BACKUP_FILE)
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn parse_df_avail_bytes(df_output: &str) -> Option<u64> {
+    for line in df_output.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 4
+            && let Ok(avail_kb) = cols[3].parse::<u64>()
+        {
+            return Some(avail_kb.saturating_mul(1024));
+        }
+    }
+    None
+}
+
+pub fn query_available_space_bytes(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let probe_path = if path.exists() {
+            path
+        } else {
+            path.parent().unwrap_or_else(|| Path::new("/"))
+        };
+        let out = std::process::Command::new("df")
+            .args(["-kP"])
+            .arg(probe_path)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let txt = String::from_utf8_lossy(&out.stdout);
+        parse_df_avail_bytes(&txt)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+pub fn evaluate_safe_update_preflight(
+    data_dir: &Path,
+    config_path: &Path,
+    component: &str,
+    target_bin_path: Option<&Path>,
+    avail_bytes: Option<u64>,
+    min_free_bytes: u64,
+) -> SafeUpdatePreflightReport {
+    let norm_comp = snapshots::normalize_backup_component(component)
+        .unwrap_or(component)
+        .to_string();
+    let has_existing_backup = snapshots::read_backup_meta(data_dir, &norm_comp).is_some();
+    let can_create_backup = target_bin_path.is_some_and(|p| p.is_file());
+    let has_saved_config = config_path.is_file();
+
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+
+    if !has_existing_backup && !can_create_backup {
+        errors.push(format!(
+            "отсутствует резервный комплект для '{norm_comp}' и исходный бинарный файл"
+        ));
+    } else if !has_existing_backup && can_create_backup {
+        warnings.push(format!(
+            "предыдущий резервный комплект '{norm_comp}' отсутствует и будет создан перед установкой"
+        ));
+    }
+
+    if !has_saved_config {
+        errors.push(format!(
+            "отсутствует сохранённая конфигурация '{}'",
+            config_path.display()
+        ));
+    }
+
+    if let Some(avail) = avail_bytes {
+        if avail < min_free_bytes {
+            errors.push(format!(
+                "недостаточно свободного места: доступно {} КБ, требуется {} КБ",
+                avail / 1024,
+                min_free_bytes / 1024
+            ));
+        }
+    } else {
+        warnings.push("не удалось проверить свободное место на разделе".to_string());
+    }
+
+    SafeUpdatePreflightReport {
+        ready: errors.is_empty(),
+        component: norm_comp,
+        has_existing_backup,
+        can_create_backup,
+        has_saved_config,
+        free_bytes: avail_bytes,
+        required_bytes: min_free_bytes,
+        errors,
+        warnings,
+    }
+}
+
+fn write_atomic_with_mode(path: &Path, bytes: &[u8], mode: u32) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    if std::fs::rename(&tmp, path).is_err() {
+        std::fs::copy(&tmp, path)?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
+pub fn write_safe_update_pending(
+    data_dir: &Path,
+    pending: &SafeUpdatePendingState,
+) -> anyhow::Result<PathBuf> {
+    let path = safe_update_pending_path(data_dir);
+    let body = serde_json::to_vec_pretty(pending)?;
+    write_atomic_with_mode(&path, &body, 0o600)?;
+    Ok(path)
+}
+
+pub fn read_safe_update_pending(data_dir: &Path) -> Option<SafeUpdatePendingState> {
+    let path = safe_update_pending_path(data_dir);
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn clear_safe_update_pending(data_dir: &Path) {
+    let _ = std::fs::remove_file(safe_update_pending_path(data_dir));
+    let _ = std::fs::remove_file(safe_update_config_backup_path(data_dir));
+    let _ = std::fs::remove_file(data_dir.join(SAFE_UPDATE_GUARD_PID_FILE));
+    remove_safe_update_cron_entry(data_dir);
+}
+
+pub fn render_safe_update_guard_script(
+    data_dir: &Path,
+    init_tachyon: &Path,
+    init_core: &Path,
+) -> String {
+    let data_dir_s = data_dir.display();
+    let init_t_s = init_tachyon.display();
+    let init_c_s = init_core.display();
+    format!(
+        r#"#!/bin/sh
+set -eu
+
+DATA_DIR="${{TACHYON_SAFE_UPDATE_DIR:-{data_dir_s}}}"
+PENDING_FILE="$DATA_DIR/safe_update_pending.json"
+PID_FILE="$DATA_DIR/safe_update_guard.pid"
+INIT_TACHYON="{init_t_s}"
+INIT_CORE="{init_c_s}"
+MODE="${{1:-daemon}}"
+
+extract_json_str() {{
+    key="$1"
+    sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$PENDING_FILE" | head -n 1
+}}
+
+extract_json_num() {{
+    key="$1"
+    sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$PENDING_FILE" | head -n 1
+}}
+
+perform_rollback() {{
+    status="$(extract_json_str status || true)"
+    [ "$status" = "pending" ] || exit 0
+
+    attempts="$(extract_json_num rollback_attempts || echo 0)"
+    max_attempts="$(extract_json_num max_rollback_attempts || echo 1)"
+    [ -n "$attempts" ] || attempts=0
+    [ -n "$max_attempts" ] || max_attempts=1
+    if [ "$attempts" -ge "$max_attempts" ]; then
+        exit 0
+    fi
+
+    target_bin="$(extract_json_str target_bin_path || true)"
+    backup_bin="$(extract_json_str backup_bin_path || true)"
+    config_path="$(extract_json_str config_path || true)"
+    config_backup="$(extract_json_str config_backup_path || true)"
+    component="$(extract_json_str component || true)"
+
+    next_attempts=$((attempts + 1))
+    tmp_pending="$PENDING_FILE.tmp.$$"
+    sed -e "s/\"status\"[[:space:]]*:[[:space:]]*\"pending\"/\"status\": \"rolled_back\"/" \
+        -e "s/\"rollback_attempts\"[[:space:]]*:[[:space:]]*$attempts/\"rollback_attempts\": $next_attempts/" \
+        "$PENDING_FILE" > "$tmp_pending"
+    chmod 600 "$tmp_pending" 2>/dev/null || true
+    mv -f "$tmp_pending" "$PENDING_FILE"
+
+    if [ -n "$backup_bin" ] && [ -f "$backup_bin" ] && [ -n "$target_bin" ]; then
+        cp "$backup_bin" "$target_bin.rollback.tmp"
+        chmod 755 "$target_bin.rollback.tmp" 2>/dev/null || true
+        mv -f "$target_bin.rollback.tmp" "$target_bin"
+    fi
+
+    if [ -n "$config_backup" ] && [ -f "$config_backup" ] && [ -n "$config_path" ]; then
+        cp "$config_backup" "$config_path.rollback.tmp"
+        chmod 600 "$config_path.rollback.tmp" 2>/dev/null || true
+        mv -f "$config_path.rollback.tmp" "$config_path"
+    fi
+
+    if [ -f /etc/crontabs/root ]; then
+        grep -v "safe_update_guard.sh" /etc/crontabs/root > /etc/crontabs/root.tmp.$$ 2>/dev/null || true
+        mv -f /etc/crontabs/root.tmp.$$ /etc/crontabs/root 2>/dev/null || true
+    fi
+
+    if [ "$component" = "tachyon-core" ] && [ -x "$INIT_CORE" ]; then
+        "$INIT_CORE" restart >/dev/null 2>&1 || true
+    elif [ -x "$INIT_TACHYON" ]; then
+        "$INIT_TACHYON" restart >/dev/null 2>&1 || true
+    elif [ -x "$INIT_CORE" ]; then
+        "$INIT_CORE" restart >/dev/null 2>&1 || true
+    fi
+    exit 0
+}}
+
+check_once() {{
+    [ -f "$PENDING_FILE" ] || exit 0
+    status="$(extract_json_str status || true)"
+    [ "$status" = "pending" ] || exit 0
+    deadline="$(extract_json_num deadline_at || echo 0)"
+    [ -n "$deadline" ] || deadline=0
+    now="$(date +%s)"
+    if [ "$now" -ge "$deadline" ]; then
+        perform_rollback
+    fi
+}}
+
+if [ "$MODE" = "--once" ]; then
+    check_once
+    exit 0
+fi
+
+echo "$$" > "$PID_FILE" 2>/dev/null || true
+while [ -f "$PENDING_FILE" ]; do
+    check_once
+    sleep 15
+done
+rm -f "$PID_FILE" 2>/dev/null || true
+"#
+    )
+}
+
+pub fn write_safe_update_guard_script(
+    data_dir: &Path,
+    init_tachyon: &Path,
+    init_core: &Path,
+) -> anyhow::Result<PathBuf> {
+    let path = safe_update_guard_path(data_dir);
+    let script = render_safe_update_guard_script(data_dir, init_tachyon, init_core);
+    write_atomic_with_mode(&path, script.as_bytes(), 0o755)?;
+    Ok(path)
+}
+
+fn ensure_safe_update_cron_entry(guard_path: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        let crontab = Path::new("/etc/crontabs/root");
+        if !crontab.parent().is_some_and(|p| p.is_dir()) {
+            return;
+        }
+        let existing = std::fs::read_to_string(crontab).unwrap_or_default();
+        let line = format!(
+            "* * * * * /bin/sh \"{}\" --once >/dev/null 2>&1",
+            guard_path.display()
+        );
+        if existing.lines().any(|l| l.contains(SAFE_UPDATE_GUARD_FILE)) {
+            return;
+        }
+        let mut next = existing;
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str(&line);
+        next.push('\n');
+        let _ = write_atomic_with_mode(crontab, next.as_bytes(), 0o600);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = guard_path;
+}
+
+fn remove_safe_update_cron_entry(data_dir: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = data_dir;
+        let crontab = Path::new("/etc/crontabs/root");
+        if let Ok(existing) = std::fs::read_to_string(crontab)
+            && existing.lines().any(|l| l.contains(SAFE_UPDATE_GUARD_FILE))
+        {
+            let filtered: Vec<&str> = existing
+                .lines()
+                .filter(|l| !l.contains(SAFE_UPDATE_GUARD_FILE))
+                .collect();
+            let mut next = filtered.join("\n");
+            if !next.is_empty() {
+                next.push('\n');
+            }
+            let _ = write_atomic_with_mode(crontab, next.as_bytes(), 0o600);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = data_dir;
+}
+
+fn kill_safe_update_guard_process(data_dir: &Path) {
+    #[cfg(unix)]
+    {
+        let pid_file = data_dir.join(SAFE_UPDATE_GUARD_PID_FILE);
+        if let Ok(raw) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+            && pid > 1
+        {
+            let _ = std::process::Command::new("kill")
+                .arg(pid.to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        let _ = std::fs::remove_file(pid_file);
+    }
+    #[cfg(not(unix))]
+    let _ = data_dir;
+}
+
+fn spawn_safe_update_guard(guard_path: &Path) {
+    #[cfg(unix)]
+    {
+        let guard_str = guard_path.display().to_string();
+        let detached = std::process::Command::new("setsid")
+            .args(["/bin/sh", &guard_str, "daemon"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if detached.is_err() {
+            let _ = std::process::Command::new("nohup")
+                .args(["/bin/sh", &guard_str, "daemon"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = guard_path;
+}
+
+async fn check_safe_update_gate(
+    core: &Arc<CoreManager>,
+    job_id: &str,
+    canon: &str,
+    action: &str,
+    target_bin_path: &Path,
+) -> Option<Value> {
+    let safe_enabled = core.state.data.read().await.settings.safe_update_enabled;
+    if !safe_enabled {
+        return None;
+    }
+    let data_dir = snapshots::data_dir_for_state(&core.state);
+    let config_path = core.state.path.clone();
+    let avail = query_available_space_bytes(&data_dir);
+    let report = evaluate_safe_update_preflight(
+        &data_dir,
+        &config_path,
+        canon,
+        Some(target_bin_path),
+        avail,
+        SAFE_UPDATE_MIN_FREE_BYTES,
+    );
+    if !report.ready {
+        let current = current_component_version(core, canon).await;
+        let msg = report.summary_error();
+        append_job_log(job_id, Some("preflight"), &format!("[ERR] {msg}"));
+        return Some(component_error_payload(
+            canon, action, job_id, &current, msg,
+        ));
+    }
+    for warn in &report.warnings {
+        append_job_log(job_id, Some("preflight"), &format!("[WARN] {warn}"));
+    }
+    None
+}
+
+async fn maybe_arm_safe_update_after_install(
+    core: &Arc<CoreManager>,
+    job_id: &str,
+    canon: &str,
+    target_ver: &str,
+    previous_ver: &str,
+    target_bin_path: &Path,
+) -> Option<SafeUpdatePendingState> {
+    let (safe_enabled, raw_confirm_mins) = {
+        let d = core.state.data.read().await;
+        (
+            d.settings.safe_update_enabled,
+            d.settings.safe_update_confirm_mins,
+        )
+    };
+    if !safe_enabled {
+        return None;
+    }
+    let confirm_mins = store::normalize_safe_update_confirm_mins(raw_confirm_mins);
+    let data_dir = snapshots::data_dir_for_state(&core.state);
+    let norm_comp = snapshots::normalize_backup_component(canon).unwrap_or(canon);
+    let backup_bin_path = snapshots::backups_dir(&data_dir)
+        .join(norm_comp)
+        .join("binary");
+    let config_path = core.state.path.clone();
+    let config_backup_path = safe_update_config_backup_path(&data_dir);
+    if let Ok(cfg_bytes) = std::fs::read(&config_path) {
+        let _ = write_atomic_with_mode(&config_backup_path, &cfg_bytes, 0o600);
+    }
+
+    let now = store::unix_now_secs();
+    let deadline_at = now + i64::from(confirm_mins) * 60;
+    let pending = SafeUpdatePendingState {
+        component: norm_comp.to_string(),
+        target_version: target_ver.to_string(),
+        previous_version: previous_ver.to_string(),
+        target_bin_path: target_bin_path.display().to_string(),
+        backup_bin_path: backup_bin_path.display().to_string(),
+        config_path: config_path.display().to_string(),
+        config_backup_path: config_backup_path.display().to_string(),
+        started_at: now,
+        deadline_at,
+        confirm_mins,
+        rollback_attempts: 0,
+        max_rollback_attempts: 1,
+        status: "pending".to_string(),
+        last_error: String::new(),
+    };
+    if let Err(e) = write_safe_update_pending(&data_dir, &pending) {
+        append_job_log(
+            job_id,
+            Some("safe_update"),
+            &format!("[WARN] Не удалось записать safe_update_pending.json: {e}"),
+        );
+        return None;
+    }
+    let p_layout = crate::platform::paths();
+    let init_core = p_layout.init_script.with_file_name("tachyon-core");
+    if let Ok(guard_path) =
+        write_safe_update_guard_script(&data_dir, &p_layout.init_script, &init_core)
+    {
+        ensure_safe_update_cron_entry(&guard_path);
+        spawn_safe_update_guard(&guard_path);
+    }
+    append_job_log(
+        job_id,
+        Some("safe_update"),
+        &format!(
+            "[INFO] Активировано окно подтверждения безопасного обновления: {confirm_mins} мин"
+        ),
+    );
+    Some(pending)
+}
+
+pub async fn safe_update_status(state: &Arc<store::AppState>) -> Value {
+    let data_dir = snapshots::data_dir_for_state(state);
+    let (enabled, confirm_mins, core_bin_cfg) = {
+        let d = state.data.read().await;
+        (
+            d.settings.safe_update_enabled,
+            store::normalize_safe_update_confirm_mins(d.settings.safe_update_confirm_mins),
+            d.settings.core_bin_path.clone(),
+        )
+    };
+    let pending = read_safe_update_pending(&data_dir);
+    let now = store::unix_now_secs();
+    let is_active = pending.as_ref().is_some_and(|p| p.status == "pending");
+    let remaining_secs = pending
+        .as_ref()
+        .filter(|p| p.status == "pending")
+        .map(|p| (p.deadline_at - now).max(0))
+        .unwrap_or(0);
+
+    let p_layout = crate::platform::paths();
+    let core_bin_path = if !core_bin_cfg.trim().is_empty() {
+        PathBuf::from(core_bin_cfg.trim())
+    } else {
+        p_layout.bin_dir.join("tachyon-core")
+    };
+    let avail = query_available_space_bytes(&data_dir);
+    let preflight_core = evaluate_safe_update_preflight(
+        &data_dir,
+        &state.path,
+        "tachyon-core",
+        Some(&core_bin_path),
+        avail,
+        SAFE_UPDATE_MIN_FREE_BYTES,
+    );
+
+    json!({
+        "success": true,
+        "ok": true,
+        "safe_update_enabled": enabled,
+        "safe_update_confirm_mins": confirm_mins,
+        "pending": is_active,
+        "remaining_secs": remaining_secs,
+        "state": pending,
+        "preflight": preflight_core,
+    })
+}
+
+pub async fn safe_update_confirm(state: &Arc<store::AppState>) -> Value {
+    let data_dir = snapshots::data_dir_for_state(state);
+    let prev = read_safe_update_pending(&data_dir);
+    kill_safe_update_guard_process(&data_dir);
+    clear_safe_update_pending(&data_dir);
+    let msg = match prev {
+        Some(p) if p.status == "pending" => format!(
+            "Обновление {} ({}) подтверждено, автоматический откат отменён",
+            p.component, p.target_version
+        ),
+        _ => "Активного ожидания подтверждения безопасного обновления нет".to_string(),
+    };
+    state
+        .live
+        .write()
+        .await
+        .push_event("info", "safe_update", &msg);
+    json!({
+        "success": true,
+        "ok": true,
+        "confirmed": true,
+        "pending": false,
+        "message": msg,
+    })
+}
+
+pub async fn safe_update_rollback(state: &Arc<store::AppState>, core: &Arc<CoreManager>) -> Value {
+    let data_dir = snapshots::data_dir_for_state(state);
+    let Some(pending) = read_safe_update_pending(&data_dir) else {
+        return json!({
+            "success": false,
+            "ok": false,
+            "error": "Нет активного обновления для отката",
+            "message": "Нет активного обновления для отката",
+        });
+    };
+
+    kill_safe_update_guard_process(&data_dir);
+
+    let target_bin = PathBuf::from(&pending.target_bin_path);
+    if pending.component == "tachyon-core" {
+        let _ = core.stop().await;
+    }
+    let rb_res = tokio::task::spawn_blocking({
+        let dd = data_dir.clone();
+        let comp = pending.component.clone();
+        let dst = target_bin.clone();
+        move || snapshots::rollback_binary(&dd, &comp, &dst)
+    })
+    .await
+    .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+
+    if let Err(e) = rb_res {
+        if pending.component == "tachyon-core" {
+            let _ = core.start().await;
+        }
+        let msg = format!("Ошибка отката бинарного файла: {e}");
+        return json!({
+            "success": false,
+            "ok": false,
+            "error": msg,
+            "message": msg,
+        });
+    }
+
+    let cfg_backup = PathBuf::from(&pending.config_backup_path);
+    if cfg_backup.is_file()
+        && let Ok(cfg_bytes) = std::fs::read(&cfg_backup)
+    {
+        let cfg_dst = PathBuf::from(&pending.config_path);
+        let _ = write_atomic_with_mode(&cfg_dst, &cfg_bytes, 0o600);
+        if let Ok(reloaded) = store::AppState::load_or_create(&cfg_dst) {
+            let restored_data = reloaded.data.read().await.clone();
+            let mut cur = state.data.write().await;
+            *cur = restored_data;
+        }
+    }
+
+    clear_safe_update_pending(&data_dir);
+
+    let restart_scheduled = if pending.component == "tachyon-core" {
+        let _ = core.start().await;
+        core.refresh_core_version().await;
+        false
+    } else {
+        let init_script = &crate::platform::paths().init_script;
+        if init_script.exists() {
+            schedule_tachyon_service_restart();
+            true
+        } else {
+            false
+        }
+    };
+
+    let msg = format!(
+        "Выполнен откат {} к версии {}",
+        pending.component, pending.previous_version
+    );
+    state
+        .live
+        .write()
+        .await
+        .push_event("warn", "safe_update", &msg);
+
+    json!({
+        "success": true,
+        "ok": true,
+        "rolled_back": true,
+        "pending": false,
+        "component": pending.component,
+        "restored_version": pending.previous_version,
+        "restart_scheduled": restart_scheduled,
+        "message": msg,
+    })
 }
 
 #[cfg(test)]
@@ -8011,6 +8757,138 @@ arch mipsel-3.4_kn 20
         invalidate_all_update_caches_in(&check_dir, &rel_dir);
         assert!(!tachyon_cache.exists());
         assert!(!rel_file.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_safe_update_preflight_checks_backup_config_and_space() {
+        let base =
+            std::env::temp_dir().join(format!("tachyon-safe-upd-preflight-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let cfg_path = base.join("tachyon.yaml");
+        let bin_path = base.join("tachyon-core");
+
+        // 1. Missing everything -> not ready
+        let rep1 = evaluate_safe_update_preflight(
+            &data_dir,
+            &cfg_path,
+            "tachyon-core",
+            Some(&bin_path),
+            Some(1024 * 1024),
+            SAFE_UPDATE_MIN_FREE_BYTES,
+        );
+        assert!(!rep1.ready);
+        assert!(!rep1.has_existing_backup);
+        assert!(!rep1.has_saved_config);
+        assert!(rep1.errors.len() >= 3);
+
+        // 2. Create config + binary + backup -> ready when space is sufficient
+        std::fs::write(&cfg_path, "settings: {}\n").unwrap();
+        std::fs::write(&bin_path, b"elf-core-binary").unwrap();
+        snapshots::backup_binary(&data_dir, "tachyon-core", &bin_path, "0.4.8").unwrap();
+
+        let rep2 = evaluate_safe_update_preflight(
+            &data_dir,
+            &cfg_path,
+            "tachyon-core",
+            Some(&bin_path),
+            Some(32 * 1024 * 1024),
+            SAFE_UPDATE_MIN_FREE_BYTES,
+        );
+        assert!(
+            rep2.ready,
+            "expected preflight ready, got: {:?}",
+            rep2.errors
+        );
+        assert!(rep2.has_existing_backup);
+        assert!(rep2.has_saved_config);
+
+        // 3. Insufficient space -> blocked
+        let rep3 = evaluate_safe_update_preflight(
+            &data_dir,
+            &cfg_path,
+            "tachyon-core",
+            Some(&bin_path),
+            Some(1024),
+            SAFE_UPDATE_MIN_FREE_BYTES,
+        );
+        assert!(!rep3.ready);
+
+        // 4. df -kP parser works
+        let df_sample = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 32768 12000 20768 37% /\n";
+        assert_eq!(parse_df_avail_bytes(df_sample), Some(20768 * 1024));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_safe_update_pending_state_and_guard_script_generation() {
+        let base =
+            std::env::temp_dir().join(format!("tachyon-safe-upd-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let pending = SafeUpdatePendingState {
+            component: "tachyon-core".to_string(),
+            target_version: "0.4.9".to_string(),
+            previous_version: "0.4.8".to_string(),
+            target_bin_path: "/usr/bin/tachyon-core".to_string(),
+            backup_bin_path: data_dir
+                .join("backups/tachyon-core/binary")
+                .display()
+                .to_string(),
+            config_path: "/etc/tachyon/tachyon.yaml".to_string(),
+            config_backup_path: safe_update_config_backup_path(&data_dir)
+                .display()
+                .to_string(),
+            started_at: 1_700_000_000,
+            deadline_at: 1_700_000_600,
+            confirm_mins: 10,
+            rollback_attempts: 0,
+            max_rollback_attempts: 1,
+            status: "pending".to_string(),
+            last_error: String::new(),
+        };
+
+        let pending_path = write_safe_update_pending(&data_dir, &pending).unwrap();
+        assert!(pending_path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&pending_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let loaded = read_safe_update_pending(&data_dir).unwrap();
+        assert_eq!(loaded.component, "tachyon-core");
+        assert_eq!(loaded.deadline_at, 1_700_000_600);
+        assert_eq!(loaded.status, "pending");
+
+        let guard_path = write_safe_update_guard_script(
+            &data_dir,
+            Path::new("/etc/init.d/tachyon"),
+            Path::new("/etc/init.d/tachyon-core"),
+        )
+        .unwrap();
+        assert!(guard_path.is_file());
+        let script = std::fs::read_to_string(&guard_path).unwrap();
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(script.contains("safe_update_pending.json"));
+        assert!(script.contains("rollback_attempts"));
+        assert!(script.contains("max_rollback_attempts"));
+        assert!(script.contains("rolled_back"));
+        assert!(!script.contains("[[ "));
+
+        clear_safe_update_pending(&data_dir);
+        assert!(read_safe_update_pending(&data_dir).is_none());
 
         let _ = std::fs::remove_dir_all(&base);
     }

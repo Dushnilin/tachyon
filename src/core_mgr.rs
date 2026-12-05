@@ -9826,6 +9826,397 @@ fn parse_subscription_interval_secs(raw: &str) -> u64 {
     n.saturating_mul(mult).max(300)
 }
 
+pub const DESYNC_DEGRADATION_FAIL_THRESHOLD: u32 = 2;
+pub const DESYNC_DEGRADATION_RECOVERY_THRESHOLD: u32 = 2;
+pub const DESYNC_DEGRADATION_MIN_BPS: u64 = 16_384;
+
+#[derive(Debug, Clone, Default)]
+pub struct NodeDesyncTelemetry {
+    pub stall_count: u32,
+    pub truncated_responses: u32,
+    pub avg_throughput_bps: Option<u64>,
+    pub handshake_ok: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PriorityDesyncFailoverState {
+    pub consecutive_degraded: HashMap<String, u32>,
+    pub consecutive_healthy: HashMap<String, u32>,
+    pub on_backup: bool,
+    pub last_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorityFailoverDecision {
+    pub from: String,
+    pub to: String,
+    pub old_level: u32,
+    pub new_level: u32,
+    pub on_backup: bool,
+    pub reason: String,
+}
+
+pub fn is_node_desync_degraded(t: &NodeDesyncTelemetry) -> bool {
+    if t.stall_count > 0 || t.truncated_responses > 0 {
+        return true;
+    }
+    t.handshake_ok
+        && t.avg_throughput_bps
+            .is_some_and(|bps| bps < DESYNC_DEGRADATION_MIN_BPS)
+}
+
+pub fn parse_desync_telemetry_from_anomalies_and_connections(
+    anomalies: Option<&Value>,
+    connections: Option<&Value>,
+) -> HashMap<String, NodeDesyncTelemetry> {
+    let mut map: HashMap<String, NodeDesyncTelemetry> = HashMap::new();
+
+    if let Some(hosts) = anomalies
+        .and_then(|v| v.get("hosts"))
+        .and_then(Value::as_array)
+    {
+        for item in hosts {
+            let outbound = item
+                .get("last_outbound")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if outbound.is_empty() || outbound == "direct" || outbound == "direct-out" {
+                continue;
+            }
+            let err_class = item
+                .get("last_err_class")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let fails = item.get("fail_count").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let explicit_stalls =
+                item.get("stall_count").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let explicit_trunc = item
+                .get("truncated_responses")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+
+            let entry = map.entry(outbound.to_string()).or_default();
+            entry.handshake_ok = true;
+            entry.stall_count = entry.stall_count.saturating_add(explicit_stalls);
+            entry.truncated_responses = entry.truncated_responses.saturating_add(explicit_trunc);
+            if explicit_stalls == 0
+                && explicit_trunc == 0
+                && fails > 0
+                && (err_class.contains("stall")
+                    || err_class.contains("timeout")
+                    || err_class.contains("reset"))
+            {
+                entry.stall_count = entry.stall_count.saturating_add(1);
+            }
+            if explicit_trunc == 0
+                && fails > 0
+                && (err_class.contains("truncat") || err_class.contains("eof"))
+            {
+                entry.truncated_responses = entry.truncated_responses.saturating_add(1);
+            }
+        }
+    }
+
+    if let Some(conns) = connections
+        .and_then(|v| v.get("connections"))
+        .and_then(Value::as_array)
+    {
+        for conn in conns {
+            let Some(outbound) = conn
+                .get("chains")
+                .and_then(Value::as_array)
+                .and_then(|c| c.first())
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let entry = map.entry(outbound.to_string()).or_default();
+            entry.handshake_ok = true;
+            if let Some(bps) = conn
+                .get("speed_bps")
+                .or_else(|| conn.get("downloadSpeed"))
+                .and_then(Value::as_u64)
+            {
+                entry.avg_throughput_bps = Some(match entry.avg_throughput_bps {
+                    Some(prev) => prev.min(bps),
+                    None => bps,
+                });
+            }
+        }
+    }
+
+    map
+}
+
+pub fn evaluate_priority_with_desync_degradation(
+    enabled: bool,
+    tiers: &[Vec<String>],
+    current_active: &str,
+    manual_selected: Option<&str>,
+    urltest_healthy: &HashMap<String, bool>,
+    telemetry: &HashMap<String, NodeDesyncTelemetry>,
+    state: &mut PriorityDesyncFailoverState,
+) -> Option<PriorityFailoverDecision> {
+    if manual_selected.is_some_and(|m| !m.trim().is_empty()) {
+        return None;
+    }
+    if tiers.is_empty() || current_active.trim().is_empty() {
+        return None;
+    }
+
+    for tier in tiers {
+        for node in tier {
+            let ut_ok = urltest_healthy.get(node).copied().unwrap_or(true);
+            let desync_bad = enabled && telemetry.get(node).is_some_and(is_node_desync_degraded);
+            if desync_bad {
+                let c = state.consecutive_degraded.entry(node.clone()).or_insert(0);
+                *c = c.saturating_add(1);
+                state.consecutive_healthy.insert(node.clone(), 0);
+            } else {
+                state.consecutive_degraded.insert(node.clone(), 0);
+                if ut_ok {
+                    let h = state.consecutive_healthy.entry(node.clone()).or_insert(0);
+                    *h = h.saturating_add(1);
+                } else {
+                    state.consecutive_healthy.insert(node.clone(), 0);
+                }
+            }
+        }
+    }
+
+    let is_eligible = |node: &str| -> bool {
+        let ut_ok = urltest_healthy.get(node).copied().unwrap_or(true);
+        let confirmed_desync_bad = enabled
+            && state.consecutive_degraded.get(node).copied().unwrap_or(0)
+                >= DESYNC_DEGRADATION_FAIL_THRESHOLD;
+        ut_ok && !confirmed_desync_bad
+    };
+
+    let cur_tier = tiers
+        .iter()
+        .position(|tier| tier.iter().any(|n| n == current_active));
+
+    let mut chosen: Option<(usize, String)> = None;
+    for (t_idx, tier) in tiers.iter().enumerate() {
+        if cur_tier == Some(t_idx) && is_eligible(current_active) {
+            chosen = Some((t_idx, current_active.to_string()));
+            break;
+        }
+        if let Some(first_ok) = tier.iter().find(|n| is_eligible(n)) {
+            chosen = Some((t_idx, first_ok.clone()));
+            break;
+        }
+    }
+
+    let (best_tier, best_node) = chosen?;
+    if best_node == current_active {
+        state.on_backup = cur_tier.is_some_and(|t| t > 0);
+        return None;
+    }
+
+    let cur_eligible = is_eligible(current_active);
+    if let Some(ct) = cur_tier
+        && best_tier < ct
+        && cur_eligible
+    {
+        let healthy_streak = state
+            .consecutive_healthy
+            .get(&best_node)
+            .copied()
+            .unwrap_or(0);
+        if healthy_streak < DESYNC_DEGRADATION_RECOVERY_THRESHOLD {
+            return None;
+        }
+    }
+
+    let cur_ut_ok = urltest_healthy.get(current_active).copied().unwrap_or(true);
+    let cur_desync_bad = enabled
+        && state
+            .consecutive_degraded
+            .get(current_active)
+            .copied()
+            .unwrap_or(0)
+            >= DESYNC_DEGRADATION_FAIL_THRESHOLD;
+
+    let reason = if cur_tier.is_some_and(|ct| best_tier > ct) {
+        if cur_ut_ok && cur_desync_bad {
+            "desync_degradation".to_string()
+        } else {
+            "failover".to_string()
+        }
+    } else if cur_tier.is_some_and(|ct| best_tier < ct) {
+        "higher_priority_eligible".to_string()
+    } else {
+        "failover".to_string()
+    };
+
+    let on_backup = best_tier > 0;
+    state.on_backup = on_backup;
+    state.last_reason = Some(reason.clone());
+    let old_level = cur_tier.map_or(1, |t| (t + 1) as u32);
+    let new_level = (best_tier + 1) as u32;
+
+    Some(PriorityFailoverDecision {
+        from: current_active.to_string(),
+        to: best_node,
+        old_level,
+        new_level,
+        on_backup,
+        reason,
+    })
+}
+
+fn priority_desync_states()
+-> &'static tokio::sync::Mutex<HashMap<String, PriorityDesyncFailoverState>> {
+    static STATES: std::sync::OnceLock<
+        tokio::sync::Mutex<HashMap<String, PriorityDesyncFailoverState>>,
+    > = std::sync::OnceLock::new();
+    STATES.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+}
+
+impl CoreManager {
+    pub async fn tick_priority_desync_failover(&self) {
+        let (enabled, sections) = {
+            let d = self.state.data.read().await;
+            (
+                d.settings.priority_desync_degradation_failover,
+                d.sections.clone(),
+            )
+        };
+        if !enabled {
+            return;
+        }
+
+        let (anomalies_res, conns_res, proxies_res, failover_res) = tokio::join!(
+            self.get_core_anomalies(),
+            self.clash_request("GET", "/connections", None),
+            self.clash_request("GET", "/proxies", None),
+            self.get_core_failover(),
+        );
+
+        let telemetry = parse_desync_telemetry_from_anomalies_and_connections(
+            anomalies_res.ok().as_ref(),
+            conns_res.ok().as_ref(),
+        );
+        let proxies_map = proxies_res
+            .as_ref()
+            .ok()
+            .and_then(|v| v.get("proxies"))
+            .and_then(Value::as_object);
+        let Some(groups) = failover_res.get("groups").and_then(Value::as_array) else {
+            return;
+        };
+
+        let mut states_guard = priority_desync_states().lock().await;
+        for group in groups {
+            let mode = group.get("mode").and_then(Value::as_str).unwrap_or("");
+            if !matches!(mode, "priority" | "failover" | "fallback") {
+                continue;
+            }
+            let Some(group_tag) = group.get("tag").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(current_active) = group
+                .get("current")
+                .or_else(|| group.get("now"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+
+            let mut tiers: Vec<Vec<String>> = Vec::new();
+            if let Some(raw_tiers) = group.get("tiers").and_then(Value::as_array) {
+                for tier in raw_tiers {
+                    if let Some(arr) = tier.as_array() {
+                        let items: Vec<String> = arr
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect();
+                        if !items.is_empty() {
+                            tiers.push(items);
+                        }
+                    }
+                }
+            }
+            if tiers.is_empty() {
+                continue;
+            }
+
+            let manual_selected = sections
+                .iter()
+                .find(|s| {
+                    s.id == group_tag
+                        || format!("sel-{}", s.id) == group_tag
+                        || s.balancer_refs.iter().any(|b| b == group_tag)
+                })
+                .map(|s| s.active_selected_tag.trim().to_string())
+                .filter(|t| !t.is_empty());
+
+            let mut urltest_healthy = HashMap::new();
+            if let Some(pmap) = proxies_map {
+                for tier in &tiers {
+                    for node in tier {
+                        if let Some(alive) = pmap
+                            .get(node)
+                            .and_then(|v| v.get("alive"))
+                            .and_then(Value::as_bool)
+                        {
+                            urltest_healthy.insert(node.clone(), alive);
+                        }
+                    }
+                }
+            }
+
+            let st = states_guard.entry(group_tag.to_string()).or_default();
+            if let Some(decision) = evaluate_priority_with_desync_degradation(
+                true,
+                &tiers,
+                current_active,
+                manual_selected.as_deref(),
+                &urltest_healthy,
+                &telemetry,
+                st,
+            ) {
+                let encoded = crate::store::url_encode_component(group_tag);
+                let payload = json!({ "name": decision.to }).to_string();
+                let _ = self
+                    .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
+                    .await;
+                let primary = tiers.first().and_then(|t| t.first()).map(String::as_str);
+                #[cfg(feature = "switch-history")]
+                if let Some(rec) = self.switch_history.get() {
+                    rec.record_desync_degradation_switch(
+                        crate::store::unix_now_secs().max(0) as u64,
+                        group_tag,
+                        &decision.from,
+                        &decision.to,
+                        decision.old_level,
+                        decision.new_level,
+                        decision.on_backup,
+                        primary,
+                    );
+                }
+                #[cfg(not(feature = "switch-history"))]
+                let _ = primary;
+
+                self.state.live.write().await.push_event(
+                    if decision.on_backup { "warn" } else { "info" },
+                    "priority_failover",
+                    &format!(
+                        "{group_tag}: {} -> {} ({})",
+                        decision.from, decision.to, decision.reason
+                    ),
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod core_mgr_tests {
     use super::*;
@@ -13420,5 +13811,155 @@ mod core_mgr_tests {
         let mut nodes_b = nodes_a.clone();
         nodes_b.reverse();
         assert!(nodes_materially_equal(&nodes_a, &nodes_b));
+    }
+
+    #[test]
+    fn test_priority_desync_degradation_stall_and_hysteresis() {
+        let tiers = vec![
+            vec!["primary-desync".to_string()],
+            vec!["backup-vless".to_string()],
+        ];
+        let mut urltest_healthy = HashMap::new();
+        urltest_healthy.insert("primary-desync".to_string(), true);
+        urltest_healthy.insert("backup-vless".to_string(), true);
+
+        let mut st = PriorityDesyncFailoverState::default();
+
+        // Single brief stall glitch -> must NOT switch (hysteresis = 2)
+        let mut tel_glitch = HashMap::new();
+        tel_glitch.insert(
+            "primary-desync".to_string(),
+            NodeDesyncTelemetry {
+                stall_count: 1,
+                truncated_responses: 0,
+                avg_throughput_bps: Some(100_000),
+                handshake_ok: true,
+            },
+        );
+        assert!(
+            evaluate_priority_with_desync_degradation(
+                true,
+                &tiers,
+                "primary-desync",
+                None,
+                &urltest_healthy,
+                &tel_glitch,
+                &mut st,
+            )
+            .is_none()
+        );
+
+        // Recovery on next tick resets glitch streak -> still no switch
+        let tel_ok = HashMap::new();
+        assert!(
+            evaluate_priority_with_desync_degradation(
+                true,
+                &tiers,
+                "primary-desync",
+                None,
+                &urltest_healthy,
+                &tel_ok,
+                &mut st,
+            )
+            .is_none()
+        );
+
+        // Two consecutive ticks with stall -> confirmed degradation -> switch to backup
+        assert!(
+            evaluate_priority_with_desync_degradation(
+                true,
+                &tiers,
+                "primary-desync",
+                None,
+                &urltest_healthy,
+                &tel_glitch,
+                &mut st,
+            )
+            .is_none()
+        );
+        let dec = evaluate_priority_with_desync_degradation(
+            true,
+            &tiers,
+            "primary-desync",
+            None,
+            &urltest_healthy,
+            &tel_glitch,
+            &mut st,
+        )
+        .expect("second consecutive stall tick must trigger failover");
+        assert_eq!(dec.from, "primary-desync");
+        assert_eq!(dec.to, "backup-vless");
+        assert_eq!(dec.old_level, 1);
+        assert_eq!(dec.new_level, 2);
+        assert!(dec.on_backup);
+        assert_eq!(dec.reason, "desync_degradation");
+        assert!(st.on_backup);
+    }
+
+    #[test]
+    fn test_priority_desync_rate_degradation_and_manual_selection_guard() {
+        let tiers = vec![
+            vec!["primary-desync".to_string()],
+            vec!["backup-vless".to_string()],
+        ];
+        let mut urltest_healthy = HashMap::new();
+        urltest_healthy.insert("primary-desync".to_string(), true);
+        urltest_healthy.insert("backup-vless".to_string(), true);
+
+        let mut tel_slow = HashMap::new();
+        tel_slow.insert(
+            "primary-desync".to_string(),
+            NodeDesyncTelemetry {
+                stall_count: 0,
+                truncated_responses: 0,
+                avg_throughput_bps: Some(2048),
+                handshake_ok: true,
+            },
+        );
+
+        // 1. Manual selection must NEVER be overridden even on confirmed degradation
+        let mut st_manual = PriorityDesyncFailoverState::default();
+        for _ in 0..3 {
+            assert!(
+                evaluate_priority_with_desync_degradation(
+                    true,
+                    &tiers,
+                    "primary-desync",
+                    Some("primary-desync"),
+                    &urltest_healthy,
+                    &tel_slow,
+                    &mut st_manual,
+                )
+                .is_none()
+            );
+        }
+
+        // 2. When automatic, persistent low throughput with live handshake triggers failover
+        let mut st_auto = PriorityDesyncFailoverState::default();
+        assert!(
+            evaluate_priority_with_desync_degradation(
+                true,
+                &tiers,
+                "primary-desync",
+                None,
+                &urltest_healthy,
+                &tel_slow,
+                &mut st_auto,
+            )
+            .is_none()
+        );
+        let dec = evaluate_priority_with_desync_degradation(
+            true,
+            &tiers,
+            "primary-desync",
+            None,
+            &urltest_healthy,
+            &tel_slow,
+            &mut st_auto,
+        )
+        .expect("persistent rate degradation must trigger failover");
+        assert_eq!(dec.to, "backup-vless");
+        assert_eq!(dec.reason, "desync_degradation");
+        assert!(dec.on_backup);
     }
 }

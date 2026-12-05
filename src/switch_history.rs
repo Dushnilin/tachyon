@@ -33,6 +33,8 @@ enum Reason {
     ActiveIneligible,
     HigherPriorityEligible,
     ManualRestore,
+    #[serde(alias = "native_desync_degradation")]
+    DesyncDegradation,
     #[default]
     #[serde(other)]
     Unknown,
@@ -141,6 +143,7 @@ fn parse_known_reason(raw: &str) -> Option<Reason> {
         "higher_priority_eligible" => Some(Reason::HigherPriorityEligible),
         "faster_same_tier" | "better_candidate_selected" => Some(Reason::FasterSameTier),
         "manual_restore" => Some(Reason::ManualRestore),
+        "desync_degradation" | "native_desync_degradation" => Some(Reason::DesyncDegradation),
         _ => None,
     }
 }
@@ -750,6 +753,42 @@ impl Recorder {
             && !events.is_empty()
             && let Err(err) = self.tx.try_send(events)
         {
+            self.counters
+                .dropped
+                .fetch_add(err.into_inner().len() as u64, Relaxed);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_desync_degradation_switch(
+        &self,
+        timestamp: u64,
+        group: &str,
+        from: &str,
+        to: &str,
+        old_level: u32,
+        new_level: u32,
+        on_backup: bool,
+        primary: Option<&str>,
+    ) {
+        let ev = Event {
+            timestamp,
+            group: group.to_string(),
+            from: from.to_string(),
+            to: to.to_string(),
+            reason: Reason::DesyncDegradation,
+            decided_at: Some(timestamp),
+            source: Source::LegacyPriority,
+            observed: false,
+            priority: Some(true),
+            old_level: Some(old_level),
+            new_level: Some(new_level),
+            on_backup: Some(on_backup),
+            primary: primary.map(str::to_string),
+            primary_healthy: Some(!on_backup),
+            ..Event::default()
+        };
+        if let Err(err) = self.tx.try_send(vec![ev]) {
             self.counters
                 .dropped
                 .fetch_add(err.into_inner().len() as u64, Relaxed);

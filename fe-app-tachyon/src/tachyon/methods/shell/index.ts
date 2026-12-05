@@ -2365,4 +2365,76 @@ export const TachyonShellMethods = {
     }
     return { success: true, data: parsed };
   },
+
+  safeUpdateStatus: async (): Promise<
+    | Tachyon.MethodSuccessResponse<Record<string, unknown>>
+    | Tachyon.MethodFailureResponse
+  > => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.SAFE_UPDATE_STATUS],
+      timeout: UI_ACTION_RPC_TIMEOUT_MS,
+    });
+    const parsed = parseJsonObjectOutput<Record<string, unknown>>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed?.success) {
+      return {
+        success: false,
+        error:
+          (parsed as { error?: string } | null)?.error ||
+          response.stderr ||
+          _('Failed to fetch safe update status'),
+      };
+    }
+    return { success: true, data: parsed };
+  },
+
+  safeUpdateConfirm: async (): Promise<
+    | Tachyon.MethodSuccessResponse<Record<string, unknown>>
+    | Tachyon.MethodFailureResponse
+  > => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.SAFE_UPDATE_CONFIRM],
+      timeout: UI_ACTION_RPC_TIMEOUT_MS,
+    });
+    const parsed = parseJsonObjectOutput<Record<string, unknown>>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed?.success) {
+      return {
+        success: false,
+        error:
+          (parsed as { error?: string } | null)?.error ||
+          response.stderr ||
+          _('Failed to confirm update'),
+      };
+    }
+    return { success: true, data: parsed };
+  },
+
+  safeUpdateRollback: async (): Promise<
+    | Tachyon.MethodSuccessResponse<Record<string, unknown>>
+    | Tachyon.MethodFailureResponse
+  > => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.SAFE_UPDATE_ROLLBACK],
+      timeout: COMPONENT_ACTION_RPC_TIMEOUT_MS,
+    });
+    const parsed = parseJsonObjectOutput<Record<string, unknown>>(
+      response.stdout,
+    );
+    if ((response.code ?? 0) !== 0 || !parsed?.success) {
+      return {
+        success: false,
+        error:
+          (parsed as { error?: string } | null)?.error ||
+          response.stderr ||
+          _('Failed to rollback update'),
+      };
+    }
+    return { success: true, data: parsed };
+  },
 };
