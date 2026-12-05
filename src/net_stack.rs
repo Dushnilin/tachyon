@@ -256,6 +256,68 @@ fn format_ipv6_interval_or_cidr(start: u128, end: u128) -> String {
     format!("{ip_s}-{}", std::net::Ipv6Addr::from(hi))
 }
 
+/// Decompose an inclusive IPv4 range `start..=end` into the minimal list of exact CIDR prefixes
+/// accepted by `iptables-restore` (e.g. `57.141.2.0-57.141.6.255` -> `/23`, `/23`, `/24`).
+/// Returns an empty vector for inverted ranges (`start > end`).
+pub(crate) fn expand_ipv4_range_to_cidrs(
+    start: std::net::Ipv4Addr,
+    end: std::net::Ipv4Addr,
+) -> Vec<String> {
+    let mut cur = u64::from(u32::from(start));
+    let hi = u64::from(u32::from(end));
+    if cur > hi {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    while cur <= hi {
+        let max_align_bits = if cur == 0 {
+            32
+        } else {
+            cur.trailing_zeros().min(32)
+        };
+        let remaining = hi - cur + 1;
+        let max_rem_bits = 63 - remaining.leading_zeros();
+        let host_bits = max_align_bits.min(max_rem_bits);
+        let prefix = 32 - host_bits;
+        let ip = std::net::Ipv4Addr::from(cur as u32);
+        out.push(format!("{ip}/{prefix}"));
+        cur += 1u64 << host_bits;
+    }
+    out
+}
+
+/// Decompose an inclusive IPv6 range `start..=end` into the minimal list of exact CIDR prefixes
+/// accepted by `ip6tables-restore`. Returns an empty vector for inverted ranges (`start > end`).
+pub(crate) fn expand_ipv6_range_to_cidrs(
+    start: std::net::Ipv6Addr,
+    end: std::net::Ipv6Addr,
+) -> Vec<String> {
+    let mut cur = u128::from(start);
+    let hi = u128::from(end);
+    if cur > hi {
+        return Vec::new();
+    }
+    if cur == 0 && hi == u128::MAX {
+        return vec!["::/0".to_string()];
+    }
+    let mut out = Vec::new();
+    loop {
+        let max_align_bits = if cur == 0 { 128 } else { cur.trailing_zeros() };
+        let remaining = (hi - cur) + 1;
+        let max_rem_bits = 127 - remaining.leading_zeros();
+        let host_bits = max_align_bits.min(max_rem_bits);
+        let prefix = 128 - host_bits;
+        let ip = std::net::Ipv6Addr::from(cur);
+        out.push(format!("{ip}/{prefix}"));
+        let step = 1u128 << host_bits;
+        match cur.checked_add(step) {
+            Some(next) if next <= hi => cur = next,
+            _ => break,
+        }
+    }
+    out
+}
+
 /// Extract IPv4 and optional IPv6 CIDR/interval literals from a compiled `TSRS v2` (`.trs`) file.
 pub(crate) fn extract_trs_cidrs(
     bytes: &[u8],
@@ -399,17 +461,21 @@ fn push_selective_ip_unique(
     } else if t.parse::<std::net::Ipv6Addr>().is_ok() && seen_v6.insert(t.to_string()) {
         v6.push(t.to_string());
     } else if let Some((s, e)) = t.split_once('-') {
-        if s.trim().parse::<std::net::Ipv4Addr>().is_ok()
-            && e.trim().parse::<std::net::Ipv4Addr>().is_ok()
+        if let (Ok(s_ip), Ok(e_ip)) = (
+            s.trim().parse::<std::net::Ipv4Addr>(),
+            e.trim().parse::<std::net::Ipv4Addr>(),
+        ) && s_ip <= e_ip
         {
-            let interval = format!("{}-{}", s.trim(), e.trim());
+            let interval = format!("{s_ip}-{e_ip}");
             if seen_v4.insert(interval.clone()) {
                 v4.push(interval);
             }
-        } else if s.trim().parse::<std::net::Ipv6Addr>().is_ok()
-            && e.trim().parse::<std::net::Ipv6Addr>().is_ok()
+        } else if let (Ok(s_ip), Ok(e_ip)) = (
+            s.trim().parse::<std::net::Ipv6Addr>(),
+            e.trim().parse::<std::net::Ipv6Addr>(),
+        ) && s_ip <= e_ip
         {
-            let interval = format!("{}-{}", s.trim(), e.trim());
+            let interval = format!("{s_ip}-{e_ip}");
             if seen_v6.insert(interval.clone()) {
                 v6.push(interval);
             }
@@ -4378,7 +4444,7 @@ async fn release_dnsmasq_settings(names: &[String], servers_file: &str) -> bool 
     changed
 }
 
-async fn run_dnsmasq_init(action: &str) {
+pub(crate) async fn run_dnsmasq_init(action: &str) {
     let lock = DNSMASQ_INIT_LOCK.get_or_init(|| tokio::sync::Mutex::new(()));
     let _guard = lock.lock().await;
     let mut cmd = Command::new("/etc/init.d/dnsmasq");
@@ -4393,9 +4459,11 @@ async fn run_dnsmasq_init(action: &str) {
 pub struct DnsmasqSnapshot {
     pub exists: bool,
     pub port: Option<String>,
+    pub noresolv: Option<String>,
     pub rebind_protection: Option<String>,
     pub cachesize: Option<String>,
     pub servers: Vec<String>,
+    pub backup_noresolv: Option<String>,
     pub backup_rebind_protection: Option<String>,
     pub backup_cachesize: Option<String>,
     pub backup_prev_servers: Option<String>,
@@ -4436,9 +4504,11 @@ pub fn parse_uci_dnsmasq_snapshot(uci_show_out: &str) -> DnsmasqSnapshot {
         }
         match lhs.rsplit_once('.').map(|(_, k)| k) {
             Some("port") => snap.port = Some(val),
+            Some("noresolv") => snap.noresolv = Some(val),
             Some("rebind_protection") => snap.rebind_protection = Some(val),
             Some("cachesize") => snap.cachesize = Some(val),
             Some("server") => snap.servers = parse_uci_quoted_tokens(rhs),
+            Some("tachyon_noresolv") => snap.backup_noresolv = Some(val),
             Some("tachyon_rebind_protection") => snap.backup_rebind_protection = Some(val),
             Some("tachyon_cachesize") => snap.backup_cachesize = Some(val),
             Some("tachyon_prev_server") => snap.backup_prev_servers = Some(val),
@@ -4609,23 +4679,43 @@ pub fn compute_dnsmasq_restore_plan(cur: &DnsmasqSnapshot) -> DnsmasqRestorePlan
         &mut set_opts,
         &mut del_opts,
     );
+    let mut restored_servers: Vec<String> = cur
+        .servers
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "127.0.0.42#53" && *s != "127.0.0.42")
+        .map(String::from)
+        .collect();
     if let Some(prev) = cur.backup_prev_servers.as_deref() {
-        let mut restored: Vec<String> = cur
-            .servers
-            .iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty() && *s != "127.0.0.42#53" && *s != "127.0.0.42")
-            .map(String::from)
-            .collect();
         for tok in prev.split_whitespace().filter(|s| !s.is_empty()) {
-            if !restored.iter().any(|existing| existing == tok) {
-                restored.push(tok.to_string());
+            if !restored_servers.iter().any(|existing| existing == tok) {
+                restored_servers.push(tok.to_string());
             }
         }
-        if !restored.is_empty() {
-            add_list_opts.push(("server", restored));
+        if !restored_servers.is_empty() {
+            add_list_opts.push(("server", restored_servers.clone()));
         }
         del_opts.push("tachyon_prev_server");
+    }
+    let has_plain_upstream = restored_servers
+        .iter()
+        .any(|s| !s.is_empty() && !s.starts_with('/'));
+    if cur.backup_noresolv.is_some() {
+        plan_restore_backup_option(
+            cur.noresolv.as_ref(),
+            cur.backup_noresolv.as_ref(),
+            "noresolv",
+            "tachyon_noresolv",
+            &mut set_opts,
+            &mut del_opts,
+        );
+    } else if !is_dnsmasq_adguard_mode(cur)
+        && cur.noresolv.as_deref() == Some("1")
+        && !has_plain_upstream
+    {
+        // Removing tachyon.conf while UCI still has `noresolv='1'` and no plain upstream
+        // leaves dnsmasq answering REFUSED for every external domain.
+        del_opts.push("noresolv");
     }
     DnsmasqRestorePlan {
         changed: !set_opts.is_empty() || !del_opts.is_empty() || !add_list_opts.is_empty(),
@@ -4655,7 +4745,9 @@ async fn apply_uci_dnsmasq_mutations(
     uci_run(&["commit", "dhcp"]).await;
 }
 
-async fn sync_dnsmasq_uci_for_settings(settings: &GlobalSettings) -> Option<(bool, bool)> {
+pub(crate) async fn sync_dnsmasq_uci_for_settings(
+    settings: &GlobalSettings,
+) -> Option<(bool, bool)> {
     if cfg!(not(target_os = "linux")) {
         return Some((false, false));
     }
@@ -6355,6 +6447,162 @@ pub(crate) async fn wait_local_dns_ready(store: &RouterStoreData, max_wait: Dura
     wait_local_dns_ready_at(&addr, max_wait).await
 }
 
+/// DNS RCODE for REFUSED (RFC 1035 §4.1.1).
+pub(crate) const DNS_RCODE_REFUSED: u8 = 5;
+
+/// Send a single standard UDP DNS A query for `domain` to `addr` and return the DNS RCODE
+/// (`0` = NOERROR, `2` = SERVFAIL, `3` = NXDOMAIN, `5` = REFUSED), or `None` on timeout/I/O error.
+pub(crate) async fn probe_dns_udp_rcode(addr: &str, domain: &str, timeout: Duration) -> Option<u8> {
+    let clean = domain.trim().trim_end_matches('.');
+    if clean.is_empty() || clean.len() > 253 {
+        return None;
+    }
+    let mut pkt = Vec::with_capacity(clean.len() + 18);
+    pkt.extend_from_slice(&[
+        0x54, 0x43, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    for label in clean.split('.') {
+        let bytes = label.as_bytes();
+        if bytes.is_empty() || bytes.len() > 63 {
+            return None;
+        }
+        pkt.push(bytes.len() as u8);
+        pkt.extend_from_slice(bytes);
+    }
+    pkt.push(0x00);
+    pkt.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]);
+
+    let bind_addr = if addr.starts_with('[') {
+        "[::1]:0"
+    } else {
+        "127.0.0.1:0"
+    };
+    let sock = tokio::net::UdpSocket::bind(bind_addr).await.ok()?;
+    sock.connect(addr).await.ok()?;
+    tokio::time::timeout(timeout, sock.send(&pkt))
+        .await
+        .ok()?
+        .ok()?;
+    let mut resp = [0u8; 512];
+    let n = tokio::time::timeout(timeout, sock.recv(&mut resp))
+        .await
+        .ok()?
+        .ok()?;
+    if n < 12 || resp[0] != 0x54 || resp[1] != 0x43 || (resp[2] & 0x80) == 0 {
+        return None;
+    }
+    Some(resp[3] & 0x0f)
+}
+
+/// Returns true when the running `dnsmasq` process started before `tachyon.conf` was last written
+/// (allowing a 1-second rounding margin between `/proc/uptime` and filesystem mtime).
+pub(crate) fn dnsmasq_conf_newer_than_process(
+    conf_age_secs: Option<u64>,
+    proc_uptime_secs: Option<u64>,
+) -> bool {
+    match (conf_age_secs, proc_uptime_secs) {
+        (Some(conf_age), Some(proc_uptime)) => proc_uptime > conf_age.saturating_add(1),
+        _ => false,
+    }
+}
+
+/// Inspect `/tmp/dnsmasq*.d/tachyon.conf` presence and the newest drop-in age in seconds.
+pub(crate) fn inspect_dnsmasq_dropins_in(tmp_root: &Path) -> (bool, Option<u64>) {
+    let mut present = false;
+    let mut newest_age: Option<u64> = None;
+    let now = std::time::SystemTime::now();
+    for dir in collect_dnsmasq_conf_dirs_in(tmp_root) {
+        let p = dir.join("tachyon.conf");
+        if let Ok(meta) = std::fs::metadata(&p) {
+            present = true;
+            if let Ok(mtime) = meta.modified()
+                && let Ok(age) = now.duration_since(mtime)
+            {
+                let secs = age.as_secs();
+                newest_age = Some(match newest_age {
+                    Some(prev) => prev.min(secs),
+                    None => secs,
+                });
+            }
+        }
+    }
+    (present, newest_age)
+}
+
+/// Live health snapshot of the OpenWrt `dnsmasq -> 127.0.0.42#53` cascade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DnsmasqCascadeStatus {
+    pub dropin_present: bool,
+    pub dnsmasq_running: bool,
+    pub stale_process: bool,
+    pub probe_executed: bool,
+    pub probe_rcode: Option<u8>,
+}
+
+impl DnsmasqCascadeStatus {
+    /// Evaluate whether the `dnsmasq` cascade is healthy and return an optional reason code:
+    /// `"dropin_missing"`, `"dnsmasq_stopped"`, `"dns_refused"`, `"dns_timeout"`, `"dnsmasq_stale"`.
+    pub(crate) fn evaluate(&self) -> (bool, Option<&'static str>) {
+        if !self.dropin_present {
+            return (false, Some("dropin_missing"));
+        }
+        if !self.dnsmasq_running {
+            return (false, Some("dnsmasq_stopped"));
+        }
+        if self.probe_executed {
+            match self.probe_rcode {
+                Some(DNS_RCODE_REFUSED) => return (false, Some("dns_refused")),
+                None => return (false, Some("dns_timeout")),
+                Some(_) => {}
+            }
+        }
+        if self.stale_process {
+            return (false, Some("dnsmasq_stale"));
+        }
+        (true, None)
+    }
+}
+
+/// Synchronous local-only check (filesystem drop-in + process uptime vs mtime, without UDP probe).
+pub(crate) fn collect_dnsmasq_cascade_local_status(tmp_root: &Path) -> DnsmasqCascadeStatus {
+    let (dropin_present, conf_age_secs) = inspect_dnsmasq_dropins_in(tmp_root);
+    let proc_info = crate::sys_info::find_running_process_by_name("dnsmasq");
+    let dnsmasq_running = proc_info.is_some();
+    let stale_process = dnsmasq_conf_newer_than_process(conf_age_secs, proc_info.map(|(_, up)| up));
+    DnsmasqCascadeStatus {
+        dropin_present,
+        dnsmasq_running,
+        stale_process,
+        probe_executed: false,
+        probe_rcode: None,
+    }
+}
+
+/// Full live cascade check: verifies drop-in file, `dnsmasq` process start time vs `tachyon.conf`
+/// mtime, and sends a real UDP DNS query to `127.0.0.1:53` to catch `REFUSED` or silent timeouts.
+pub(crate) async fn check_dnsmasq_cascade_live() -> DnsmasqCascadeStatus {
+    if cfg!(not(target_os = "linux")) {
+        return DnsmasqCascadeStatus {
+            dropin_present: true,
+            dnsmasq_running: true,
+            stale_process: false,
+            probe_executed: false,
+            probe_rcode: Some(0),
+        };
+    }
+    let mut status = collect_dnsmasq_cascade_local_status(Path::new("/tmp"));
+    if status.dnsmasq_running {
+        status.probe_executed = true;
+        status.probe_rcode = probe_dns_udp_rcode(
+            "127.0.0.1:53",
+            "probe.example.com",
+            Duration::from_millis(600),
+        )
+        .await;
+    }
+    status
+}
+
 pub(crate) fn should_flush_route_tables_in_tun_guard(proxy_mode: &str) -> bool {
     proxy_mode == "tun"
 }
@@ -6833,6 +7081,13 @@ async fn apply_network_stack_inner(
                 }
                 if dnsmasq_changed || dnsmasq_uci_changed {
                     need_dnsmasq_restart = true;
+                } else {
+                    // Even when tachyon.conf and UCI are unchanged on disk (e.g. self-update restart race),
+                    // verify live dnsmasq is running, newer than tachyon.conf, and not answering REFUSED/timeout.
+                    let cascade = check_dnsmasq_cascade_live().await;
+                    if !cascade.evaluate().0 {
+                        need_dnsmasq_restart = true;
+                    }
                 }
             } else {
                 for dir in collect_dnsmasq_conf_dirs_in(Path::new("/tmp")) {
@@ -6851,6 +7106,18 @@ async fn apply_network_stack_inner(
                     let _ = wait_local_dns_ready(store, Duration::from_millis(1200)).await;
                 }
                 run_dnsmasq_init("restart").await;
+                if !is_adguard_mode && cfg!(target_os = "linux") {
+                    let post_rcode = probe_dns_udp_rcode(
+                        "127.0.0.1:53",
+                        "probe.example.com",
+                        Duration::from_millis(500),
+                    )
+                    .await;
+                    if post_rcode.is_none() || post_rcode == Some(DNS_RCODE_REFUSED) {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        run_dnsmasq_init("restart").await;
+                    }
+                }
             } else if ts_dns_action == Some("reload") && !is_adguard_mode {
                 run_dnsmasq_init("reload").await;
             }
@@ -7814,8 +8081,13 @@ pub(crate) async fn run_status_with_timeout(
 
 /// Check if `table inet TachyonTable` (or iptables `TACHYON_*` hooks on Entware) is currently loaded in the kernel.
 pub async fn check_nft_table_active() -> bool {
+    check_nft_table_active_for_mode("").await
+}
+
+/// Mode-aware variant of `check_nft_table_active` used by watchdog/reconciler on iptables platforms.
+pub async fn check_nft_table_active_for_mode(proxy_mode: &str) -> bool {
     if crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables {
-        return crate::net_stack_iptables::check_iptables_active("").await;
+        return crate::net_stack_iptables::check_iptables_active(proxy_mode).await;
     }
     if cfg!(not(target_os = "linux")) {
         return true;
@@ -10765,5 +11037,150 @@ table inet TachyonTable {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_expand_ipv4_and_ipv6_range_to_cidrs() {
+        let v4 = |s: &str| s.parse::<std::net::Ipv4Addr>().expect("valid ipv4");
+        let v6 = |s: &str| s.parse::<std::net::Ipv6Addr>().expect("valid ipv6");
+
+        assert_eq!(
+            expand_ipv4_range_to_cidrs(v4("57.141.2.0"), v4("57.141.6.255")),
+            vec!["57.141.2.0/23", "57.141.4.0/23", "57.141.6.0/24"]
+        );
+        assert_eq!(
+            expand_ipv4_range_to_cidrs(v4("10.20.30.40"), v4("10.20.30.40")),
+            vec!["10.20.30.40/32"]
+        );
+        assert_eq!(
+            expand_ipv4_range_to_cidrs(v4("255.255.255.255"), v4("255.255.255.255")),
+            vec!["255.255.255.255/32"]
+        );
+        assert_eq!(
+            expand_ipv4_range_to_cidrs(v4("0.0.0.0"), v4("255.255.255.255")),
+            vec!["0.0.0.0/0"]
+        );
+        assert!(expand_ipv4_range_to_cidrs(v4("57.141.6.255"), v4("57.141.2.0")).is_empty());
+
+        assert_eq!(
+            expand_ipv6_range_to_cidrs(v6("2001:db8::"), v6("2001:db8::3")),
+            vec!["2001:db8::/126"]
+        );
+        assert_eq!(
+            expand_ipv6_range_to_cidrs(v6("2001:db8::1"), v6("2001:db8::1")),
+            vec!["2001:db8::1/128"]
+        );
+        assert_eq!(
+            expand_ipv6_range_to_cidrs(v6("::"), v6("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")),
+            vec!["::/0"]
+        );
+        assert!(expand_ipv6_range_to_cidrs(v6("2001:db8::5"), v6("2001:db8::1")).is_empty());
+    }
+
+    #[test]
+    fn test_dnsmasq_restore_clears_orphan_noresolv_without_plain_upstream() {
+        // Case 1: noresolv='1' with only a domain-scoped forward rule (no plain upstream)
+        // must clear `noresolv` on teardown so dnsmasq does not reply REFUSED.
+        let orphan = parse_uci_dnsmasq_snapshot(
+            "\
+dhcp.cfg01411c=dnsmasq
+dhcp.cfg01411c.noresolv='1'
+dhcp.cfg01411c.cachesize='10000'
+dhcp.cfg01411c.tachyon_cachesize='150'
+dhcp.cfg01411c.server='/onion/127.0.0.1#9053'
+",
+        );
+        let plan = compute_dnsmasq_restore_plan(&orphan);
+        assert!(plan.changed);
+        assert!(
+            plan.del_opts.contains(&"noresolv"),
+            "expected noresolv to be cleared when no plain upstream remains: {:?}",
+            plan
+        );
+
+        // Case 2: user had a plain upstream backed up -> keep user's noresolv='1'.
+        let with_upstream = parse_uci_dnsmasq_snapshot(
+            "\
+dhcp.cfg01411c=dnsmasq
+dhcp.cfg01411c.noresolv='1'
+dhcp.cfg01411c.server='/onion/127.0.0.1#9053'
+dhcp.cfg01411c.tachyon_prev_server='1.1.1.1'
+",
+        );
+        let keep_plan = compute_dnsmasq_restore_plan(&with_upstream);
+        assert!(
+            !keep_plan.del_opts.contains(&"noresolv"),
+            "noresolv should stay set when a plain upstream is restored: {:?}",
+            keep_plan
+        );
+    }
+
+    #[tokio::test]
+    async fn test_dnsmasq_cascade_probe_detects_refused_and_stale_process() {
+        async fn spawn_mock_dns_rcode(rcode: u8) -> (String, tokio::task::JoinHandle<()>) {
+            let sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock dns");
+            let addr = sock.local_addr().expect("mock dns addr").to_string();
+            let handle = tokio::spawn(async move {
+                let mut buf = [0u8; 512];
+                if let Ok((n, peer)) = sock.recv_from(&mut buf).await
+                    && n >= 12
+                {
+                    let mut resp = buf[..n].to_vec();
+                    resp[2] = 0x81; // QR=1, RD=1
+                    resp[3] = 0x80 | (rcode & 0x0f);
+                    let _ = sock.send_to(&resp, peer).await;
+                }
+            });
+            (addr, handle)
+        }
+
+        let (refused_addr, h1) = spawn_mock_dns_rcode(DNS_RCODE_REFUSED).await;
+        let rc_refused = probe_dns_udp_rcode(
+            &refused_addr,
+            "probe.example.com",
+            Duration::from_millis(500),
+        )
+        .await;
+        let _ = h1.await;
+        assert_eq!(rc_refused, Some(DNS_RCODE_REFUSED));
+
+        let (ok_addr, h2) = spawn_mock_dns_rcode(0).await;
+        let rc_ok =
+            probe_dns_udp_rcode(&ok_addr, "probe.example.com", Duration::from_millis(500)).await;
+        let _ = h2.await;
+        assert_eq!(rc_ok, Some(0));
+
+        assert!(dnsmasq_conf_newer_than_process(Some(2), Some(5)));
+        assert!(!dnsmasq_conf_newer_than_process(Some(5), Some(5)));
+        assert!(!dnsmasq_conf_newer_than_process(Some(5), Some(6)));
+
+        let refused_status = DnsmasqCascadeStatus {
+            dropin_present: true,
+            dnsmasq_running: true,
+            stale_process: false,
+            probe_executed: true,
+            probe_rcode: rc_refused,
+        };
+        assert_eq!(refused_status.evaluate(), (false, Some("dns_refused")));
+
+        let stale_status = DnsmasqCascadeStatus {
+            dropin_present: true,
+            dnsmasq_running: true,
+            stale_process: true,
+            probe_executed: true,
+            probe_rcode: rc_ok,
+        };
+        assert_eq!(stale_status.evaluate(), (false, Some("dnsmasq_stale")));
+
+        let healthy_status = DnsmasqCascadeStatus {
+            dropin_present: true,
+            dnsmasq_running: true,
+            stale_process: false,
+            probe_executed: true,
+            probe_rcode: rc_ok,
+        };
+        assert_eq!(healthy_status.evaluate(), (true, None));
     }
 }

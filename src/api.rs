@@ -1866,15 +1866,11 @@ async fn dispatch_api(
         | ("POST", "/api/agent/v1/ai-doctor/fix")
         | ("POST", "/api/agent/v1/heal") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
-            let fix_id = val
-                .get("fix_id")
-                .or_else(|| val.get("code"))
-                .and_then(Value::as_str)
-                .unwrap_or("heal_network_stack");
+            let fix_id = extract_quick_fix_id(&val);
             let dry_run = val.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
             let force = val.get("force").and_then(Value::as_bool).unwrap_or(false);
             match Box::pin(diagnostics::apply_quick_fix_verified(
-                state, core, fix_id, dry_run, force,
+                state, core, &fix_id, dry_run, force,
             ))
             .await
             {
@@ -5007,6 +5003,44 @@ fn rollback_config_history_boxed<'a>(
     })
 }
 
+pub(crate) fn extract_quick_fix_id(val: &Value) -> String {
+    fn parse_fix_value(v: &Value) -> Option<String> {
+        match v {
+            Value::String(s) => {
+                let clean = s.trim();
+                if clean.is_empty() {
+                    None
+                } else {
+                    Some(clean.to_string())
+                }
+            }
+            Value::Array(items) => {
+                let joined: Vec<&str> = items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if joined.is_empty() {
+                    None
+                } else {
+                    Some(joined.join(","))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    for key in ["fix_id", "code", "codes"] {
+        if let Some(v) = val.get(key)
+            && let Some(parsed) = parse_fix_value(v)
+        {
+            return parsed;
+        }
+    }
+    "heal_network_stack".to_string()
+}
+
 #[cfg(test)]
 mod p5_api_contract_tests {
     use super::*;
@@ -6200,5 +6234,53 @@ mod tests {
         assert_eq!(extract_token(cookie), "cookie-token");
 
         assert_eq!(extract_token("GET / HTTP/1.1"), "");
+    }
+
+    #[tokio::test]
+    async fn test_quick_fix_extracts_codes_string_and_array_for_fix_dnsmasq() {
+        assert_eq!(
+            extract_quick_fix_id(&json!({"codes": "fix_dnsmasq"})),
+            "fix_dnsmasq"
+        );
+        assert_eq!(
+            extract_quick_fix_id(&json!({"codes": ["fix_dnsmasq"]})),
+            "fix_dnsmasq"
+        );
+        assert_eq!(
+            extract_quick_fix_id(&json!({"codes": ["fix_dnsmasq", "fix_resolv_symlink"]})),
+            "fix_dnsmasq,fix_resolv_symlink"
+        );
+        assert_eq!(
+            extract_quick_fix_id(&json!({"code": "fix_dnsmasq"})),
+            "fix_dnsmasq"
+        );
+        assert_eq!(
+            extract_quick_fix_id(&json!({"fix_id": "fix_dnsmasq"})),
+            "fix_dnsmasq"
+        );
+        assert_eq!(extract_quick_fix_id(&json!({})), "heal_network_stack");
+
+        assert!(diagnostics::is_known_quick_fix("fix_dnsmasq"));
+        assert!(diagnostics::is_known_quick_fix(
+            "fix_dnsmasq,fix_resolv_symlink"
+        ));
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-test-quick-fix-codes-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+        let core = CoreManager::new(Arc::clone(&state));
+        let fix_id = extract_quick_fix_id(&json!({"codes": "fix_dnsmasq"}));
+        let res = diagnostics::apply_quick_fix_verified(&state, &core, &fix_id, true, true)
+            .await
+            .expect("dry_run fix_dnsmasq must succeed");
+        assert!(res.ok);
+        assert_eq!(res.fix_id, "fix_dnsmasq");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

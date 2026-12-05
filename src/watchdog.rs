@@ -1420,7 +1420,8 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
         }
 
         if crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables {
-            let fw_ok = net_stack::check_nft_table_active().await;
+            let proxy_mode = core.state.data.read().await.settings.proxy_mode.clone();
+            let fw_ok = net_stack::check_nft_table_active_for_mode(&proxy_mode).await;
             if !fw_ok {
                 let allow =
                     core.watchdog
@@ -1433,7 +1434,8 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
                         .await
                         .is_ok()
                     {
-                        let restored = net_stack::check_nft_table_active().await;
+                        let restored =
+                            net_stack::check_nft_table_active_for_mode(&proxy_mode).await;
                         core.state.live.write().await.nft_table_active = restored;
                         action_taken = Some("L1_iptables_reconcile");
                     }
@@ -1582,7 +1584,7 @@ pub async fn check_and_repair_nft_drift(
     if should_reconcile_firewall_chains(fw_kind, proxy_mode, nft_ok) {
         let store_snapshot = Box::new(state.data.read().await.clone());
         let _ = Box::pin(net_stack::reconcile_network_stack(&store_snapshot)).await;
-        let restored = net_stack::check_nft_table_active().await;
+        let restored = net_stack::check_nft_table_active_for_mode(proxy_mode).await;
         let mut live = state.live.write().await;
         live.nft_table_active = restored;
         let msg = match fw_kind {

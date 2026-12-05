@@ -1380,7 +1380,7 @@ fn compile_tproxy_family_ruleset(
     // TPROXY interception: selective (FakeIP + explicit subnets/sources) or catch-all
     if !ipv6 && crate::net_stack::selective_tproxy_active(store) {
         let targets = crate::net_stack::collect_selective_tproxy_targets(store);
-        for dst in &targets.dst_v4 {
+        for dst in expand_iptables_ip_spec_list(&targets.dst_v4, false) {
             let _ = writeln!(
                 out,
                 "-A {target_pre_chain} -p tcp -d {dst} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
@@ -1390,7 +1390,7 @@ fn compile_tproxy_family_ruleset(
                 "-A {target_pre_chain} -p udp -d {dst} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
             );
         }
-        for src in &targets.src_v4 {
+        for src in expand_iptables_ip_spec_list(&targets.src_v4, false) {
             let _ = writeln!(
                 out,
                 "-A {target_pre_chain} -p tcp -s {src} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
@@ -1420,7 +1420,7 @@ fn compile_tproxy_family_ruleset(
         }
     } else if ipv6 && crate::net_stack::selective_tproxy_active(store) {
         let targets = crate::net_stack::collect_selective_tproxy_targets(store);
-        for dst in &targets.dst_v6 {
+        for dst in expand_iptables_ip_spec_list(&targets.dst_v6, true) {
             let _ = writeln!(
                 out,
                 "-A {target_pre_chain} -p tcp -d {dst} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
@@ -1430,7 +1430,7 @@ fn compile_tproxy_family_ruleset(
                 "-A {target_pre_chain} -p udp -d {dst} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
             );
         }
-        for src in &targets.src_v6 {
+        for src in expand_iptables_ip_spec_list(&targets.src_v6, true) {
             let _ = writeln!(
                 out,
                 "-A {target_pre_chain} -p tcp -s {src} -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
@@ -1556,9 +1556,9 @@ fn compile_tproxy_family_ruleset(
         if crate::net_stack::selective_tproxy_active(store) {
             let targets = crate::net_stack::collect_selective_tproxy_targets(store);
             let dsts = if ipv6 {
-                &targets.dst_v6
+                expand_iptables_ip_spec_list(&targets.dst_v6, true)
             } else {
-                &targets.dst_v4
+                expand_iptables_ip_spec_list(&targets.dst_v4, false)
             };
             for dst in dsts {
                 let _ = writeln!(
@@ -1958,6 +1958,63 @@ async fn run_stdin_command(bin: &str, args: &[&str], stdin_data: &str) -> anyhow
     Ok(())
 }
 
+fn expand_iptables_ip_spec(spec: &str, ipv6: bool) -> Vec<String> {
+    let clean = spec.trim();
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    if let Some((start_raw, end_raw)) = clean.split_once('-') {
+        if ipv6 {
+            if let (Ok(s), Ok(e)) = (
+                start_raw.trim().parse::<std::net::Ipv6Addr>(),
+                end_raw.trim().parse::<std::net::Ipv6Addr>(),
+            ) {
+                return crate::net_stack::expand_ipv6_range_to_cidrs(s, e);
+            }
+        } else if let (Ok(s), Ok(e)) = (
+            start_raw.trim().parse::<std::net::Ipv4Addr>(),
+            end_raw.trim().parse::<std::net::Ipv4Addr>(),
+        ) {
+            return crate::net_stack::expand_ipv4_range_to_cidrs(s, e);
+        }
+        return Vec::new();
+    }
+    if let Some((ip_part, prefix_part)) = clean.split_once('/') {
+        let Ok(prefix) = prefix_part.trim().parse::<u8>() else {
+            return Vec::new();
+        };
+        if ipv6 {
+            if ip_part.trim().parse::<std::net::Ipv6Addr>().is_ok() && prefix <= 128 {
+                return vec![format!("{}/{prefix}", ip_part.trim())];
+            }
+        } else if ip_part.trim().parse::<std::net::Ipv4Addr>().is_ok() && prefix <= 32 {
+            return vec![format!("{}/{prefix}", ip_part.trim())];
+        }
+        return Vec::new();
+    }
+    if ipv6 {
+        if clean.parse::<std::net::Ipv6Addr>().is_ok() {
+            return vec![clean.to_string()];
+        }
+    } else if clean.parse::<std::net::Ipv4Addr>().is_ok() {
+        return vec![clean.to_string()];
+    }
+    Vec::new()
+}
+
+fn expand_iptables_ip_spec_list(items: &[String], ipv6: bool) -> Vec<String> {
+    let mut out = Vec::with_capacity(items.len());
+    let mut seen = std::collections::HashSet::with_capacity(items.len());
+    for item in items {
+        for cidr in expand_iptables_ip_spec(item, ipv6) {
+            if seen.insert(cidr.clone()) {
+                out.push(cidr);
+            }
+        }
+    }
+    out
+}
+
 async fn run_iptables_status(bin: &str, args: &[&str]) -> bool {
     let mut cmd = Command::new(bin);
     cmd.args(args)
@@ -1968,6 +2025,27 @@ async fn run_iptables_status(bin: &str, args: &[&str]) -> bool {
         .await
         .is_ok_and(|s| s.success())
 }
+
+async fn run_iptables_output(bin: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(CMD_TIMEOUT, cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+static LAST_CAPS_SOCKET_MATCH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+static LAST_CAPS_REDIRECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 async fn ensure_iptables_jump(bin: &str, table: &str, chain: &str, rule_args: &[&str]) -> bool {
     let mut check_args = Vec::with_capacity(rule_args.len() + 4);
@@ -2199,6 +2277,8 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
     let dns_port = effective_entware_dns_port(store);
 
     // 1. Atomic ipset restore (if kernel xt_set + ipset binary are present)
+    LAST_CAPS_SOCKET_MATCH.store(caps.has_socket_match, std::sync::atomic::Ordering::Relaxed);
+    LAST_CAPS_REDIRECT.store(caps.has_redirect, std::sync::atomic::Ordering::Relaxed);
     if caps.has_set
         && let Some(ipset_bin) = find_bin_with_path_fallback(IPSET_BIN_CANDIDATES, "ipset")
     {
@@ -2498,7 +2578,77 @@ pub async fn remove_iptables_kill_switch() {
     }
 }
 
-/// Check whether Tachyon's iptables jump rules are currently active in the kernel.
+fn iptables_s_has_chain(table_s: &str, chain: &str) -> bool {
+    table_s.lines().any(|line| {
+        let mut parts = line.split_whitespace();
+        parts.next() == Some("-N") && parts.next() == Some(chain)
+    })
+}
+
+fn iptables_s_has_jump(table_s: &str, chain: &str, target: &str) -> bool {
+    table_s.lines().any(|line| {
+        let mut parts = line.split_whitespace();
+        if parts.next() != Some("-A") || parts.next() != Some(chain) {
+            return false;
+        }
+        let mut prev = "";
+        for tok in parts {
+            if prev == "-j" && tok == target {
+                return true;
+            }
+            prev = tok;
+        }
+        false
+    })
+}
+
+/// Pure evaluator of `iptables -t mangle|filter|nat -S` listings.
+/// In `tproxy`/`redirect` mode ALL required jumps (`mangle/PREROUTING` -> `TACHYON_PREROUTING`
+/// and `TACHYON_DIVERT` when socket match is supported, `mangle/OUTPUT` -> `TACHYON_OUTPUT`,
+/// `filter/FORWARD` -> `TACHYON_FORWARD`, `nat/PREROUTING` -> `TACHYON_DNS_NAT` when REDIRECT
+/// is supported) must be present simultaneously (`&&`, never `||`).
+pub(crate) fn parse_iptables_s_active(
+    proxy_mode: &str,
+    mangle_s: &str,
+    filter_s: &str,
+    nat_s: &str,
+    require_divert: bool,
+    require_dns_nat: bool,
+) -> bool {
+    let check_tproxy = || {
+        let has_prerouting = iptables_s_has_jump(mangle_s, "PREROUTING", "TACHYON_PREROUTING");
+        let has_divert =
+            !require_divert || iptables_s_has_jump(mangle_s, "PREROUTING", "TACHYON_DIVERT");
+        let has_output = iptables_s_has_jump(mangle_s, "OUTPUT", "TACHYON_OUTPUT");
+        let has_forward = iptables_s_has_jump(filter_s, "FORWARD", "TACHYON_FORWARD");
+        let has_dns =
+            !require_dns_nat || iptables_s_has_jump(nat_s, "PREROUTING", "TACHYON_DNS_NAT");
+        has_prerouting && has_divert && has_output && has_forward && has_dns
+    };
+    let check_tun = || {
+        let has_forward = iptables_s_has_jump(filter_s, "FORWARD", "TACHYON_FORWARD");
+        let has_postrouting = iptables_s_has_jump(nat_s, "POSTROUTING", "TACHYON_POSTROUTING");
+        let has_dns =
+            !require_dns_nat || iptables_s_has_jump(nat_s, "PREROUTING", "TACHYON_DNS_NAT");
+        has_forward && has_postrouting && has_dns
+    };
+
+    match proxy_mode.trim().to_ascii_lowercase().as_str() {
+        "tproxy" | "redirect" => check_tproxy(),
+        "tun" => check_tun(),
+        _ => {
+            if iptables_s_has_jump(nat_s, "POSTROUTING", "TACHYON_POSTROUTING")
+                && !iptables_s_has_chain(mangle_s, "TACHYON_PREROUTING")
+            {
+                check_tun()
+            } else {
+                check_tproxy()
+            }
+        }
+    }
+}
+
+/// Check whether all required Tachyon iptables jump rules are currently active in the kernel.
 pub async fn check_iptables_active(proxy_mode: &str) -> bool {
     if cfg!(not(target_os = "linux")) {
         return true;
@@ -2506,58 +2656,24 @@ pub async fn check_iptables_active(proxy_mode: &str) -> bool {
     let Some(ipt_bin) = select_iptables_pair(false).0 else {
         return false;
     };
-    match proxy_mode.trim().to_ascii_lowercase().as_str() {
-        "tproxy" => {
-            run_iptables_status(
-                &ipt_bin,
-                &[
-                    "-t",
-                    "mangle",
-                    "-C",
-                    "PREROUTING",
-                    "-j",
-                    "TACHYON_PREROUTING",
-                ],
-            )
-            .await
-        }
-        "tun" => {
-            run_iptables_status(
-                &ipt_bin,
-                &["-t", "filter", "-C", "FORWARD", "-j", "TACHYON_FORWARD"],
-            )
-            .await
-                || run_iptables_status(
-                    &ipt_bin,
-                    &["-t", "nat", "-C", "PREROUTING", "-j", "TACHYON_DNS_NAT"],
-                )
-                .await
-        }
-        _ => {
-            run_iptables_status(
-                &ipt_bin,
-                &[
-                    "-t",
-                    "mangle",
-                    "-C",
-                    "PREROUTING",
-                    "-j",
-                    "TACHYON_PREROUTING",
-                ],
-            )
-            .await
-                || run_iptables_status(
-                    &ipt_bin,
-                    &["-t", "filter", "-C", "FORWARD", "-j", "TACHYON_FORWARD"],
-                )
-                .await
-                || run_iptables_status(
-                    &ipt_bin,
-                    &["-t", "nat", "-C", "PREROUTING", "-j", "TACHYON_DNS_NAT"],
-                )
-                .await
-        }
-    }
+    let (mangle_s, filter_s, nat_s) = tokio::join!(
+        run_iptables_output(&ipt_bin, &["-t", "mangle", "-S"]),
+        run_iptables_output(&ipt_bin, &["-t", "filter", "-S"]),
+        run_iptables_output(&ipt_bin, &["-t", "nat", "-S"]),
+    );
+    let (Some(mangle_s), Some(filter_s), Some(nat_s)) = (mangle_s, filter_s, nat_s) else {
+        return false;
+    };
+    let require_divert = LAST_CAPS_SOCKET_MATCH.load(std::sync::atomic::Ordering::Relaxed);
+    let require_dns_nat = LAST_CAPS_REDIRECT.load(std::sync::atomic::Ordering::Relaxed);
+    parse_iptables_s_active(
+        proxy_mode,
+        &mangle_s,
+        &filter_s,
+        &nat_s,
+        require_divert,
+        require_dns_nat,
+    )
 }
 
 /// Runtime summary of active `TACHYON_*` chains in iptables `mangle` and `nat` tables.
@@ -3000,5 +3116,178 @@ Chain TACHYON_OUTPUT (1 references)
         assert!(summary.has_proxy);
         assert_eq!(summary.proxy_rules_count, 3);
         assert_eq!(summary.proxy_packets, 84);
+    }
+
+    #[test]
+    fn test_compile_iptables_selective_tproxy_expands_ip_ranges_to_cidrs() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "tproxy".to_string();
+        store.settings.selective_tproxy = true;
+        store.settings.route_router_traffic = true;
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_range".to_string(),
+            label: "RangeTest".to_string(),
+            enabled: true,
+            action: "connection".to_string(),
+            connection_type: "proxy".to_string(),
+            user_subnets: vec![
+                "57.141.2.0-57.141.6.255".to_string(),
+                "198.51.100.7-198.51.100.7".to_string(),
+                "203.0.113.10-203.0.113.1".to_string(),
+            ],
+            ..Default::default()
+        });
+
+        let caps = EntwareNetCaps::full_for_preview();
+        let (v4, _) = compile_iptables_tproxy_ruleset_with_caps(&store, false, 1053, &caps);
+
+        for expected_cidr in [
+            "57.141.2.0/23",
+            "57.141.4.0/23",
+            "57.141.6.0/24",
+            "198.51.100.7/32",
+        ] {
+            assert!(
+                v4.contains(&format!("-p tcp -d {expected_cidr} -j TPROXY")),
+                "missing expanded TCP TPROXY rule for {expected_cidr} in:\n{v4}"
+            );
+            assert!(
+                v4.contains(&format!("-p udp -d {expected_cidr} -j TPROXY")),
+                "missing expanded UDP TPROXY rule for {expected_cidr} in:\n{v4}"
+            );
+            assert!(
+                v4.contains(&format!(
+                    "-A TACHYON_OUTPUT -p tcp -d {expected_cidr} -j MARK"
+                )),
+                "missing expanded OUTPUT rule for {expected_cidr} in:\n{v4}"
+            );
+        }
+
+        // No raw hyphen IP ranges may ever reach iptables-restore `-d` / `-s`.
+        for line in v4.lines() {
+            let tokens: Vec<&str> = line.split_whitespace().collect();
+            for pair in tokens.windows(2) {
+                if matches!(pair[0], "-d" | "-s") {
+                    assert!(
+                        !pair[1].contains('-'),
+                        "iptables-restore rejects IP range `{}` in line: {line}",
+                        pair[1]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_parse_iptables_s_active_requires_mangle_prerouting_and_divert() {
+        let mangle_ok = "\
+-P PREROUTING ACCEPT
+-P OUTPUT ACCEPT
+-N TACHYON_DIVERT
+-N TACHYON_OUTPUT
+-N TACHYON_PREROUTING
+-N TACHYON_TPROXY
+-A PREROUTING -p tcp -m socket -j TACHYON_DIVERT
+-A PREROUTING -j TACHYON_PREROUTING
+-A OUTPUT -j TACHYON_OUTPUT
+";
+        let mangle_missing_prerouting = "\
+-P PREROUTING ACCEPT
+-P OUTPUT ACCEPT
+-N TACHYON_DIVERT
+-N TACHYON_OUTPUT
+-N TACHYON_PREROUTING
+-N TACHYON_TPROXY
+-A OUTPUT -j TACHYON_OUTPUT
+";
+        let mangle_missing_divert = "\
+-P PREROUTING ACCEPT
+-P OUTPUT ACCEPT
+-N TACHYON_DIVERT
+-N TACHYON_OUTPUT
+-N TACHYON_PREROUTING
+-A PREROUTING -j TACHYON_PREROUTING
+-A OUTPUT -j TACHYON_OUTPUT
+";
+        let filter_ok = "\
+-P FORWARD ACCEPT
+-N TACHYON_FORWARD
+-A FORWARD -j TACHYON_FORWARD
+";
+        let nat_ok = "\
+-P PREROUTING ACCEPT
+-N TACHYON_DNS_NAT
+-A PREROUTING -j TACHYON_DNS_NAT
+";
+
+        assert!(parse_iptables_s_active(
+            "tproxy", mangle_ok, filter_ok, nat_ok, true, true
+        ));
+        assert!(parse_iptables_s_active(
+            "", mangle_ok, filter_ok, nat_ok, true, true
+        ));
+
+        // Keenetic policy change wipes mangle/PREROUTING while filter and nat survive -> MUST be false!
+        assert!(!parse_iptables_s_active(
+            "",
+            mangle_missing_prerouting,
+            filter_ok,
+            nat_ok,
+            true,
+            true
+        ));
+        assert!(!parse_iptables_s_active(
+            "tproxy",
+            mangle_missing_prerouting,
+            filter_ok,
+            nat_ok,
+            true,
+            true
+        ));
+
+        // Missing TACHYON_DIVERT must fail when xt_socket is available, and pass when not required.
+        assert!(!parse_iptables_s_active(
+            "tproxy",
+            mangle_missing_divert,
+            filter_ok,
+            nat_ok,
+            true,
+            true
+        ));
+        assert!(parse_iptables_s_active(
+            "tproxy",
+            mangle_missing_divert,
+            filter_ok,
+            nat_ok,
+            false,
+            true
+        ));
+
+        // Missing filter/FORWARD or nat/PREROUTING must also fail (`&&`, never `||`).
+        assert!(!parse_iptables_s_active(
+            "tproxy", mangle_ok, "", nat_ok, true, true
+        ));
+        assert!(!parse_iptables_s_active(
+            "tproxy", mangle_ok, filter_ok, "", true, true
+        ));
+
+        // TUN mode checks filter/FORWARD && nat/POSTROUTING && nat/PREROUTING.
+        let nat_tun_ok = "\
+-P PREROUTING ACCEPT
+-P POSTROUTING ACCEPT
+-N TACHYON_DNS_NAT
+-N TACHYON_POSTROUTING
+-A PREROUTING -j TACHYON_DNS_NAT
+-A POSTROUTING -j TACHYON_POSTROUTING
+";
+        assert!(parse_iptables_s_active(
+            "tun", "", filter_ok, nat_tun_ok, true, true
+        ));
+        assert!(parse_iptables_s_active(
+            "", "", filter_ok, nat_tun_ok, true, true
+        ));
+        assert!(!parse_iptables_s_active(
+            "tun", "", "", nat_tun_ok, true, true
+        ));
     }
 }

@@ -250,7 +250,7 @@ fn evaluate_odhcpd_ipv6_dns_lang(
     )
 }
 
-pub fn quick_fix_risk_tier(fix_id: &str) -> &'static str {
+fn quick_fix_risk_tier_single(fix_id: &str) -> &'static str {
     let base = fix_id
         .split_once(':')
         .map(|(head, _)| head)
@@ -304,7 +304,22 @@ pub fn quick_fix_risk_tier(fix_id: &str) -> &'static str {
     }
 }
 
-pub fn is_known_quick_fix(fix_id: &str) -> bool {
+pub fn quick_fix_risk_tier(fix_id: &str) -> &'static str {
+    if !fix_id.contains(',') {
+        return quick_fix_risk_tier_single(fix_id.trim());
+    }
+    let mut tier = "safe";
+    for part in fix_id.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        match quick_fix_risk_tier_single(part) {
+            "config_change" => return "config_change",
+            "disruptive" => tier = "disruptive",
+            _ => {}
+        }
+    }
+    tier
+}
+
+fn is_known_quick_fix_single(fix_id: &str) -> bool {
     let base = fix_id
         .split_once(':')
         .map(|(head, _)| head)
@@ -357,6 +372,20 @@ pub fn is_known_quick_fix(fix_id: &str) -> bool {
             | "capture_blackbox"
             | "doctor_fix"
     )
+}
+
+pub fn is_known_quick_fix(fix_id: &str) -> bool {
+    if fix_id.contains(',') {
+        let mut any = false;
+        for part in fix_id.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            any = true;
+            if !is_known_quick_fix_single(part) {
+                return false;
+            }
+        }
+        return any;
+    }
+    is_known_quick_fix_single(fix_id.trim())
 }
 
 /// Pure causal dependency graph: suppress downstream secondary symptoms when an upstream
@@ -1038,6 +1067,15 @@ async fn build_doctor_report(
     };
     let legacy_notrack_active =
         !pctx.platform.is_entware() && net_stack::legacy_bypass_notrack_active().await;
+    let dnsmasq_cascade = if !cfg!(windows)
+        && !pctx.platform.is_entware()
+        && !d.settings.dont_touch_dhcp
+        && !dnsmasq_adguard_mode_from_dhcp_config(&dhcp_raw)
+    {
+        Some(net_stack::check_dnsmasq_cascade_live().await)
+    } else {
+        None
+    };
     assemble_doctor_report_with_platform_snapshot(
         state,
         &d,
@@ -1053,7 +1091,35 @@ async fn build_doctor_report(
         fw4_guard_ok,
         legacy_notrack_active,
         &pctx,
+        dnsmasq_cascade.as_ref(),
     )
+}
+
+fn dnsmasq_adguard_mode_from_dhcp_config(dhcp_raw: &str) -> bool {
+    let mut in_dnsmasq = false;
+    for raw_line in dhcp_raw.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with("config ") {
+            in_dnsmasq = line
+                .strip_prefix("config ")
+                .and_then(|rest| rest.split_whitespace().next())
+                .map(|kind| kind.trim_matches('\'').trim_matches('"'))
+                == Some("dnsmasq");
+            continue;
+        }
+        if in_dnsmasq && let Some(rest) = line.strip_prefix("option ") {
+            let mut parts = rest.split_whitespace();
+            let key = parts.next().map(|s| s.trim_matches('\'').trim_matches('"'));
+            let val = parts.next().map(|s| s.trim_matches('\'').trim_matches('"'));
+            if key == Some("port") && val == Some("0") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// WireGuard endpoints can be inbound listeners. Core health currently exposes their
@@ -1364,6 +1430,7 @@ fn assemble_doctor_report_with_platform(
         fw4_guard_ok,
         legacy_notrack_active,
         pctx,
+        None,
     )
 }
 
@@ -1384,6 +1451,7 @@ fn assemble_doctor_report_with_platform_snapshot(
     fw4_guard_ok: bool,
     legacy_notrack_active: bool,
     pctx: &PlatformDoctorContext,
+    dnsmasq_cascade_override: Option<&net_stack::DnsmasqCascadeStatus>,
 ) -> DoctorReport {
     let inbound_only_wireguard_tags =
         read_inbound_only_wireguard_endpoint_tags(&d.settings.core_config_path);
@@ -2479,19 +2547,63 @@ fn assemble_doctor_report_with_platform_snapshot(
         });
     }
 
-    let dnsmasq_cascade_ok = if cfg!(windows) || is_entware || d.settings.dont_touch_dhcp {
-        true
+    let (dnsmasq_cascade_ok, dnsmasq_cascade_reason) = if is_entware
+        || d.settings.dont_touch_dhcp
+        || dnsmasq_adguard_mode_from_dhcp_config(dhcp_raw)
+    {
+        (true, None)
+    } else if let Some(status) = dnsmasq_cascade_override {
+        status.evaluate()
+    } else if cfg!(windows) {
+        (true, None)
     } else {
-        let dropin_present = net_stack::collect_dnsmasq_conf_dirs_in(std::path::Path::new("/tmp"))
-            .into_iter()
-            .any(|dir| dir.join("tachyon.conf").exists());
-        let dnsmasq_running = sys_info::find_running_process_by_name("dnsmasq").is_some();
-        dropin_present && dnsmasq_running
+        net_stack::collect_dnsmasq_cascade_local_status(std::path::Path::new("/tmp")).evaluate()
     };
-    if !dnsmasq_cascade_ok && !cfg!(windows) && !is_entware {
+    if !dnsmasq_cascade_ok && !is_entware {
+        let is_hard_error = matches!(
+            dnsmasq_cascade_reason,
+            Some("dns_refused" | "dns_timeout" | "dnsmasq_stopped")
+        );
+        let cascade_detail = match dnsmasq_cascade_reason {
+            Some("dns_refused") => {
+                if en {
+                    "dnsmasq on 127.0.0.1:53 replied REFUSED — upstream 127.0.0.42#53 is not active in the running dnsmasq process."
+                } else {
+                    "dnsmasq на 127.0.0.1:53 отвечает REFUSED — запущенный процесс dnsmasq работает без upstream 127.0.0.42#53."
+                }
+            }
+            Some("dns_timeout") => {
+                if en {
+                    "dnsmasq on 127.0.0.1:53 did not answer a live DNS probe."
+                } else {
+                    "dnsmasq на 127.0.0.1:53 не отвечает на DNS-запрос."
+                }
+            }
+            Some("dnsmasq_stale") => {
+                if en {
+                    "Running dnsmasq process started before /tmp/dnsmasq*.d/tachyon.conf was updated and must be restarted."
+                } else {
+                    "Процесс dnsmasq запущен до обновления /tmp/dnsmasq*.d/tachyon.conf и не перечитал конфигурацию."
+                }
+            }
+            Some("dnsmasq_stopped") => {
+                if en {
+                    "dnsmasq process is not running."
+                } else {
+                    "Процесс dnsmasq не запущен."
+                }
+            }
+            _ => {
+                if en {
+                    "Drop-in /tmp/dnsmasq*.d/tachyon.conf is missing or dnsmasq is out of sync."
+                } else {
+                    "Отсутствует drop-in /tmp/dnsmasq*.d/tachyon.conf или dnsmasq рассинхронизирован."
+                }
+            }
+        };
         findings.push(DoctorFinding {
             id: "dnsmasq_cascade_broken".to_string(),
-            severity: "warning".to_string(),
+            severity: if is_hard_error { "critical" } else { "warning" }.to_string(),
             subsystem: "dns".to_string(),
             title: if en {
                 "dnsmasq -> 127.0.0.42#53 cascade is broken"
@@ -2499,12 +2611,7 @@ fn assemble_doctor_report_with_platform_snapshot(
                 "Нарушен каскад dnsmasq -> 127.0.0.42#53"
             }
             .to_string(),
-            detail: if en {
-                "Drop-in /tmp/dnsmasq*.d/tachyon.conf is missing or dnsmasq is stopped."
-            } else {
-                "Отсутствует drop-in /tmp/dnsmasq*.d/tachyon.conf или остановлен dnsmasq."
-            }
-            .to_string(),
+            detail: cascade_detail.to_string(),
             quick_fix_id: "fix_dnsmasq".to_string(),
             quick_fix_label: if en {
                 "Restart dnsmasq"
@@ -3323,20 +3430,65 @@ fn assemble_doctor_report_with_platform_snapshot(
             },
         ));
     } else {
+        let sub13_status = if dnsmasq_cascade_ok {
+            "ok"
+        } else if matches!(
+            dnsmasq_cascade_reason,
+            Some("dns_refused" | "dns_timeout" | "dnsmasq_stopped")
+        ) {
+            "err"
+        } else {
+            "warn"
+        };
+        let sub13_detail = if dnsmasq_cascade_ok {
+            "noresolv=1 · 127.0.0.42#53"
+        } else {
+            match dnsmasq_cascade_reason {
+                Some("dns_refused") => {
+                    if en {
+                        "dnsmasq 127.0.0.1:53 returned REFUSED (no upstream 127.0.0.42#53)"
+                    } else {
+                        "dnsmasq 127.0.0.1:53 отвечает REFUSED (нет upstream 127.0.0.42#53)"
+                    }
+                }
+                Some("dns_timeout") => {
+                    if en {
+                        "dnsmasq 127.0.0.1:53 timed out on DNS probe"
+                    } else {
+                        "dnsmasq 127.0.0.1:53 не отвечает на DNS-запрос"
+                    }
+                }
+                Some("dnsmasq_stale") => {
+                    if en {
+                        "dnsmasq started before tachyon.conf update (restart required)"
+                    } else {
+                        "dnsmasq запущен до обновления tachyon.conf (требуется перезапуск)"
+                    }
+                }
+                Some("dnsmasq_stopped") => {
+                    if en {
+                        "dnsmasq is not running"
+                    } else {
+                        "Служба dnsmasq не запущена"
+                    }
+                }
+                _ => {
+                    if en {
+                        "dnsmasq/127.0.0.42#53 cascade issue"
+                    } else {
+                        "Проблема каскада dnsmasq/127.0.0.42#53"
+                    }
+                }
+            }
+        };
         subsystems.push(make_sub(
             if en {
                 "13. dnsmasq -> FakeIP Cascade"
             } else {
                 "13. Каскад dnsmasq -> FakeIP"
             },
-            if dnsmasq_cascade_ok { "ok" } else { "warn" },
-            if dnsmasq_cascade_ok {
-                "noresolv=1 · 127.0.0.42#53"
-            } else if en {
-                "dnsmasq/127.0.0.42#53 cascade issue"
-            } else {
-                "Проблема каскада dnsmasq/127.0.0.42#53"
-            },
+            sub13_status,
+            sub13_detail,
             "fix_dnsmasq",
             if en {
                 "Restart dnsmasq"
@@ -3768,22 +3920,23 @@ async fn apply_quick_fix_single(
             let snap = Box::new(state.data.read().await.clone());
             if !cfg!(windows) {
                 if !snap.settings.dont_touch_dhcp {
-                    let adguard_mode = Command::new("uci")
-                        .args(["-q", "get", "dhcp.@dnsmasq[0].port"])
-                        .output()
-                        .await
-                        .ok()
-                        .filter(|o| o.status.success())
-                        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0");
+                    let (_, adguard_mode) =
+                        crate::net_stack::sync_dnsmasq_uci_for_settings(&snap.settings)
+                            .await
+                            .unwrap_or((false, false));
                     let dirs = crate::net_stack::collect_dnsmasq_conf_dirs_in(
                         std::path::Path::new("/tmp"),
                     );
                     apply_fix_dnsmasq_dropins(&snap, &dirs, adguard_mode);
+                    if !adguard_mode {
+                        let _ = crate::net_stack::wait_local_dns_ready(
+                            &snap,
+                            Duration::from_millis(1200),
+                        )
+                        .await;
+                    }
                 }
-                let _ = Command::new("/etc/init.d/dnsmasq")
-                    .arg("restart")
-                    .status()
-                    .await;
+                crate::net_stack::run_dnsmasq_init("restart").await;
             }
             Ok("Конфигурация dnsmasq (tachyon.conf) проверена и служба перезапущена".to_string())
         }
@@ -14049,5 +14202,159 @@ IP address       HW type     Flags       HW address            Mask     Device
             "info findings must not be promoted to root cause: {root_causes:?}"
         );
         assert!(!findings[1].root_cause);
+    }
+
+    #[test]
+    fn test_doctor_detects_dnsmasq_cascade_refused_timeout_and_stale() {
+        let mut store = RouterStoreData::default();
+        store.settings.dont_touch_dhcp = false;
+        let tmp = std::env::temp_dir().join(format!(
+            "tachyon-test-dnsmasq-cascade-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&tmp);
+        let state = AppState::load_or_create(tmp.join("tachyon.json")).unwrap();
+        let live = DoctorLiveSnapshot {
+            core_running: true,
+            nft_table_active: true,
+            wan_healthy: true,
+            dns_healthy: true,
+            ..Default::default()
+        };
+        let pctx = PlatformDoctorContext {
+            platform: crate::platform::PlatformKind::OpenWrt,
+            firewall_kind: crate::platform::FirewallKind::Nftables,
+            storage: crate::platform::StorageInfo {
+                kind: crate::platform::StorageKind::InternalFlash,
+                fs_type: "overlay".to_string(),
+                mount_point: "/etc/tachyon".to_string(),
+                device: "/dev/root".to_string(),
+                is_posix: true,
+            },
+            runtime_dir: PathBuf::from("/tmp/tachyon-rs"),
+            runtime_tmpfs_ok: true,
+            has_iptables: false,
+            has_ipset: false,
+            has_dev_tun: true,
+        };
+
+        let refused = net_stack::DnsmasqCascadeStatus {
+            dropin_present: true,
+            dnsmasq_running: true,
+            stale_process: false,
+            probe_executed: true,
+            probe_rcode: Some(net_stack::DNS_RCODE_REFUSED),
+        };
+        let report_refused = assemble_doctor_report_with_platform_snapshot(
+            &state,
+            &store,
+            0,
+            &live,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            "",
+            true,
+            false,
+            &pctx,
+            Some(&refused),
+        );
+        let f_refused = report_refused
+            .findings
+            .iter()
+            .find(|f| f.id == "dnsmasq_cascade_broken")
+            .expect("REFUSED must trigger dnsmasq_cascade_broken finding");
+        assert_eq!(f_refused.severity, "critical");
+        assert_eq!(f_refused.quick_fix_id, "fix_dnsmasq");
+        assert!(f_refused.detail.contains("REFUSED"));
+        let sub13_refused = report_refused
+            .subsystems
+            .iter()
+            .find(|s| s["fix_id"] == "fix_dnsmasq")
+            .expect("subsystem 13 present");
+        assert_eq!(sub13_refused["status"], "err");
+
+        let stale = net_stack::DnsmasqCascadeStatus {
+            dropin_present: true,
+            dnsmasq_running: true,
+            stale_process: true,
+            probe_executed: true,
+            probe_rcode: Some(0),
+        };
+        let report_stale = assemble_doctor_report_with_platform_snapshot(
+            &state,
+            &store,
+            0,
+            &live,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            "",
+            true,
+            false,
+            &pctx,
+            Some(&stale),
+        );
+        let f_stale = report_stale
+            .findings
+            .iter()
+            .find(|f| f.id == "dnsmasq_cascade_broken")
+            .expect("stale dnsmasq must trigger dnsmasq_cascade_broken finding");
+        assert_eq!(f_stale.severity, "warning");
+        assert_eq!(f_stale.quick_fix_id, "fix_dnsmasq");
+        let sub13_stale = report_stale
+            .subsystems
+            .iter()
+            .find(|s| s["fix_id"] == "fix_dnsmasq")
+            .expect("subsystem 13 present");
+        assert_eq!(sub13_stale["status"], "warn");
+
+        let healthy = net_stack::DnsmasqCascadeStatus {
+            dropin_present: true,
+            dnsmasq_running: true,
+            stale_process: false,
+            probe_executed: true,
+            probe_rcode: Some(0),
+        };
+        let report_ok = assemble_doctor_report_with_platform_snapshot(
+            &state,
+            &store,
+            0,
+            &live,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            "",
+            true,
+            false,
+            &pctx,
+            Some(&healthy),
+        );
+        assert!(
+            !report_ok
+                .findings
+                .iter()
+                .any(|f| f.id == "dnsmasq_cascade_broken"),
+            "healthy cascade must not trigger finding"
+        );
+        let sub13_ok = report_ok
+            .subsystems
+            .iter()
+            .find(|s| s["fix_id"] == "fix_dnsmasq")
+            .expect("subsystem 13 present");
+        assert_eq!(sub13_ok["status"], "ok");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

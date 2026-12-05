@@ -10,6 +10,10 @@
 set -u
 
 [ "${type:-}" = "iptables" ] || [ "${type:-}" = "ip6tables" ] || exit 0
+case "${table:-}" in
+    ''|mangle|nat|filter) ;;
+    *) exit 0 ;;
+esac
 
 TACHYON_ROOT="${TACHYON_ROOT:-/opt}"
 TACHYON_DATA_DIR="${TACHYON_DATA_DIR:-${TACHYON_ROOT}/etc/tachyon}"
@@ -35,28 +39,33 @@ _daemon_running() {
         esac
         _cmd="$(tr '\0' ' ' <"/proc/${_p}/cmdline" 2>/dev/null || true)"
         case "$_cmd" in
-            *"${PROG}"*|*"/tachyon daemon"*) return 0 ;;
+            *"${PROG}"*|*"/tachyon daemon"*|*"tachyon daemon"*) return 0 ;;
         esac
     done
     return 1
 }
 
 # Only Tachyon's chains and jumps: firmware rules changing on their own must not
-# trigger a rebuild. Empty output means the ruleset cannot be inspected, and then
-# the hook keeps rebuilding on every event like before.
+# trigger a rebuild. Empty output means no Tachyon rules or inspection failed —
+# return empty string (never md5sum of empty input) so reconcile always runs.
 _rules_fingerprint() {
     if ! command -v iptables >/dev/null 2>&1 && ! command -v ip6tables >/dev/null 2>&1 && ! command -v nft >/dev/null 2>&1; then
         return 0
     fi
-    {
+    _rules="$(
         for _ipt in iptables ip6tables; do
             command -v "$_ipt" >/dev/null 2>&1 || continue
             for _tbl in mangle nat filter; do
-                "$_ipt" -w 2 -t "$_tbl" -S 2>/dev/null | grep -E 'TACHYON_|Tachyon' || true
+                # Omit numeric `-w <sec>`: Keenetic iptables v1.4.21 rejects `-w 2`.
+                "$_ipt" -t "$_tbl" -S 2>/dev/null | grep -E 'TACHYON_|Tachyon' || true
             done
         done
-        command -v nft >/dev/null 2>&1 && nft list table inet TachyonTable 2>/dev/null
-    } | md5sum 2>/dev/null | cut -d' ' -f1
+        if command -v nft >/dev/null 2>&1; then
+            nft list table inet TachyonTable 2>/dev/null || true
+        fi
+    )"
+    [ -n "$_rules" ] || return 0
+    printf '%s\n' "$_rules" | md5sum 2>/dev/null | cut -d' ' -f1
 }
 
 _daemon_running || exit 0
