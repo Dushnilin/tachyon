@@ -7978,7 +7978,7 @@ impl CoreManager {
 
         // Every 5 ticks (15s), run Reconciler checks (`nftables` drift & adaptive LAN devices refresh via `/tachyon/devices`)
         if tick_count.is_multiple_of(5) {
-            let nft_ok = net_stack::check_nft_table_active().await;
+            let nft_ok = net_stack::check_nft_table_active_for_mode(&proxy_mode).await;
 
             let devices_opt = if telemetry_active && !data_plane_busy {
                 let mut devices = sys_info::discover_lan_devices_async().await;
