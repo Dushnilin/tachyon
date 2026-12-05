@@ -8133,7 +8133,10 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
 pub(crate) fn build_all_source_outbounds(
     store: &RouterStoreData,
 ) -> HashMap<String, Vec<(String, Value, bool)>> {
-    let mut global_taken: HashSet<String> = HashSet::new();
+    // Reserve built-in outbound tags so subscription nodes cannot collide
+    // with the system-provided direct and block outbounds.
+    let mut global_taken: HashSet<String> =
+        HashSet::from(["direct".to_string(), "block".to_string()]);
     let mut out: HashMap<String, Vec<(String, Value, bool)>> =
         HashMap::with_capacity(store.outbound_sources.len());
     let src_map: HashMap<&str, &OutboundSource> = store
@@ -38905,5 +38908,111 @@ proxies:
             relay_a.outbound_json.clone(),
         );
         assert_eq!(outbound_dedup_key(&relay_a), outbound_dedup_key(&exact_dup));
+    }
+}
+
+#[cfg(test)]
+mod reserved_outbound_tag_tests {
+    use super::*;
+
+    #[test]
+    fn subscription_tags_do_not_collide_with_builtin_outbounds_and_refs_are_rewritten() {
+        let source = OutboundSource {
+            id: "sub_reserved_tags".into(),
+            enabled: true,
+            source_type: "subscription".into(),
+            cached_nodes: vec![
+                ParsedProxyNode {
+                    tag: "direct".into(),
+                    protocol: "vless".into(),
+                    server: "198.51.100.10".into(),
+                    server_port: 443,
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "direct",
+                        "server": "198.51.100.10",
+                        "server_port": 443,
+                        "uuid": "11111111-1111-4111-8111-111111111111"
+                    }),
+                    ..Default::default()
+                },
+                ParsedProxyNode {
+                    tag: "block".into(),
+                    protocol: "vless".into(),
+                    server: "198.51.100.11".into(),
+                    server_port: 443,
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "block",
+                        "server": "198.51.100.11",
+                        "server_port": 443,
+                        "uuid": "22222222-2222-4222-8222-222222222222"
+                    }),
+                    ..Default::default()
+                },
+                ParsedProxyNode {
+                    tag: "relay-via-direct".into(),
+                    protocol: "vless".into(),
+                    server: "198.51.100.12".into(),
+                    server_port: 443,
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "relay-via-direct",
+                        "server": "198.51.100.12",
+                        "server_port": 443,
+                        "uuid": "33333333-3333-4333-8333-333333333333",
+                        "detour": "direct"
+                    }),
+                    ..Default::default()
+                },
+                ParsedProxyNode {
+                    tag: "relay-via-block".into(),
+                    protocol: "vless".into(),
+                    server: "198.51.100.13".into(),
+                    server_port: 443,
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "relay-via-block",
+                        "server": "198.51.100.13",
+                        "server_port": 443,
+                        "uuid": "44444444-4444-4444-8444-444444444444",
+                        "detour": "block"
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let store = RouterStoreData {
+            outbound_sources: vec![source],
+            ..Default::default()
+        };
+
+        let built = build_all_source_outbounds(&store);
+        let pairs = built
+            .get("sub_reserved_tags")
+            .expect("subscription source must be present");
+
+        for expected in ["direct-1", "block-1"] {
+            assert!(
+                pairs
+                    .iter()
+                    .any(|(tag, obj, _)| { tag == expected && obj["tag"] == expected }),
+                "subscription outbound must be renamed to {expected}"
+            );
+        }
+
+        let direct_relay = pairs
+            .iter()
+            .find(|(tag, _, _)| tag == "relay-via-direct")
+            .expect("direct relay node must remain present");
+        assert_eq!(direct_relay.1["detour"], "direct-1");
+
+        let block_relay = pairs
+            .iter()
+            .find(|(tag, _, _)| tag == "relay-via-block")
+            .expect("block relay node must remain present");
+        assert_eq!(block_relay.1["detour"], "block-1");
     }
 }
