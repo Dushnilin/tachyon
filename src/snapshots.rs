@@ -1635,7 +1635,24 @@ pub fn decode_transfer_payload(raw_input: &str) -> anyhow::Result<TachyonProfile
     anyhow::bail!("Неверный формат кода переноса (ожидается tachyon://rs2/...)")
 }
 
+#[inline(never)]
+fn snapshot_export_boxed_inner<'a>(
+    state: &'a AppState,
+    current_sections: &'a Map<String, Value>,
+    arg: Option<&'a str>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+    Box::pin(snapshot_export_inner(state, current_sections, arg))
+}
+
 pub async fn snapshot_export(
+    state: &AppState,
+    current_sections: &Map<String, Value>,
+    arg: Option<&str>,
+) -> Value {
+    snapshot_export_boxed_inner(state, current_sections, arg).await
+}
+
+async fn snapshot_export_inner(
     state: &AppState,
     current_sections: &Map<String, Value>,
     arg: Option<&str>,
@@ -2342,16 +2359,41 @@ fn parse_preserve_prefix(input: &str) -> (Option<bool>, &str) {
     }
 }
 
+#[inline(never)]
+fn snapshot_import_with_options_boxed_inner<'a>(
+    state: &'a std::sync::Arc<AppState>,
+    current_sections: &'a Map<String, Value>,
+    arg: Option<&'a str>,
+    preserve_subscriptions: Option<bool>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ImportOutcome> + Send + 'a>> {
+    Box::pin(snapshot_import_with_options_inner(
+        state,
+        current_sections,
+        arg,
+        preserve_subscriptions,
+    ))
+}
+
 #[allow(dead_code)]
 pub async fn snapshot_import(
     state: &std::sync::Arc<AppState>,
     current_sections: &Map<String, Value>,
     arg: Option<&str>,
 ) -> ImportOutcome {
-    snapshot_import_with_options(state, current_sections, arg, None).await
+    snapshot_import_with_options_boxed_inner(state, current_sections, arg, None).await
 }
 
 pub async fn snapshot_import_with_options(
+    state: &std::sync::Arc<AppState>,
+    current_sections: &Map<String, Value>,
+    arg: Option<&str>,
+    preserve_subscriptions: Option<bool>,
+) -> ImportOutcome {
+    snapshot_import_with_options_boxed_inner(state, current_sections, arg, preserve_subscriptions)
+        .await
+}
+
+async fn snapshot_import_with_options_inner(
     state: &std::sync::Arc<AppState>,
     current_sections: &Map<String, Value>,
     arg: Option<&str>,
@@ -3520,30 +3562,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp2);
     }
 
-    #[inline(never)]
-    fn snapshot_export_boxed<'a>(
-        state: &'a AppState,
-        cfg_secs: &'a Map<String, Value>,
-        scope_arg: Option<&'a str>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
-        Box::pin(snapshot_export(state, cfg_secs, scope_arg))
-    }
-
-    #[inline(never)]
-    fn snapshot_import_with_options_boxed<'a>(
-        state: &'a std::sync::Arc<AppState>,
-        cfg_secs: &'a Map<String, Value>,
-        arg: Option<&'a str>,
-        preserve_subscriptions: Option<bool>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ImportOutcome> + Send + 'a>> {
-        Box::pin(snapshot_import_with_options(
-            state,
-            cfg_secs,
-            arg,
-            preserve_subscriptions,
-        ))
-    }
-
     #[tokio::test]
     async fn test_template_export_strips_secrets_and_preserves_structure() {
         let tmp = std::env::temp_dir().join(format!("tachyon_tmpl_exp_{}", std::process::id()));
@@ -3637,7 +3655,7 @@ mod tests {
             }),
         );
 
-        let exp = snapshot_export_boxed(&state, &cfg_secs, Some("template")).await;
+        let exp = snapshot_export(&state, &cfg_secs, Some("template")).await;
         assert_eq!(exp.get("success").and_then(Value::as_bool), Some(true));
         let prof = exp.get("profile").expect("profile");
         assert_eq!(prof.get("template").and_then(Value::as_bool), Some(true));
@@ -3687,7 +3705,7 @@ mod tests {
         );
 
         // Also test transfer code export in template mode
-        let code_exp = snapshot_export_boxed(&state, &cfg_secs, Some("code:template")).await;
+        let code_exp = snapshot_export(&state, &cfg_secs, Some("code:template")).await;
         assert_eq!(code_exp.get("success").and_then(Value::as_bool), Some(true));
         assert_eq!(
             code_exp.get("template").and_then(Value::as_bool),
@@ -3737,7 +3755,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        let code_exp = snapshot_export_boxed(&src_state, &Map::new(), Some("code:template")).await;
+        let code_exp = snapshot_export(&src_state, &Map::new(), Some("code:template")).await;
         let code = code_exp["code"].as_str().expect("code").to_string();
 
         let dst_state = make_test_state(&tmp_dst);
@@ -3765,11 +3783,10 @@ mod tests {
             });
         }
 
-        let outcome = snapshot_import_with_options_boxed(
+        let outcome = snapshot_import(
             &dst_state,
             &Map::new(),
             Some(&format!("code-apply:replace:{code}")),
-            None,
         )
         .await;
         match outcome {
