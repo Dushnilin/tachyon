@@ -35,6 +35,7 @@ vi.mock('../../../../helpers', () => ({
 }));
 
 import {
+  applyDashboardServerFilter,
   getDashboardSections,
   resetDirectClashApiState,
 } from '../getDashboardSections';
@@ -4361,5 +4362,47 @@ describe('getDashboardSections', () => {
       displayName: 'Single Masque Source',
       type: 'MASQUE',
     });
+  });
+
+  it('filters outbounds by country via applyDashboardServerFilter even when no source_ids/pool are selected (#668)', () => {
+    const outbounds: Tachyon.Outbound[] = [
+      {
+        code: 'srv-fi-1',
+        displayName: '🇫🇮 Finland Helsinki 1',
+        type: 'VLESS',
+        latency: 32,
+        selected: false,
+      },
+      {
+        code: 'srv-de-1',
+        displayName: '🇩🇪 Germany Frankfurt 1',
+        type: 'VLESS',
+        latency: 45,
+        selected: false,
+      },
+      {
+        code: 'srv-nl-1',
+        displayName: '🇳🇱 Netherlands Amsterdam 1',
+        type: 'VLESS',
+        latency: 50,
+        selected: false,
+      },
+    ];
+
+    const includeSection = proxySection({
+      action: 'connection',
+      dashboard_filter_mode: 'include',
+      dashboard_include_countries: ['FI'],
+    });
+    const included = applyDashboardServerFilter(includeSection, outbounds);
+    expect(included.map((o) => o.code)).toEqual(['srv-fi-1']);
+
+    const excludeSection = proxySection({
+      action: 'connection',
+      dashboard_filter_mode: 'exclude',
+      dashboard_exclude_countries: ['DE'],
+    });
+    const excluded = applyDashboardServerFilter(excludeSection, outbounds);
+    expect(excluded.map((o) => o.code)).toEqual(['srv-fi-1', 'srv-nl-1']);
   });
 });

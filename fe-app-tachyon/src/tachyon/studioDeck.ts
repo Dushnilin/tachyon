@@ -12,6 +12,10 @@ import { tr } from './helpers/i18n';
 import { hasEditionFeature } from './helpers/edition';
 import { getRouterUiPrefs, setRouterUiPrefs } from './helpers/uiPrefs';
 import { ensureOutboundDisplayFlag } from './helpers/country';
+import {
+  formatLocalDateTimeWithTz,
+  formatSubscriptionExpiryState,
+} from './helpers/subscriptionExpiry';
 import { renderFlagEmojis } from './tabs/dashboard/partials/renderFlagEmojis';
 import { TachyonShellMethods } from './methods';
 import { qrSvgDataUri } from '../helpers/qr';
@@ -2367,6 +2371,7 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
       supportUrl?: string;
       announce?: string;
       updatedAt?: number;
+      updateError?: string;
     };
   }
 
@@ -2575,18 +2580,28 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                 (srcTitle && siTitle.toLowerCase() === srcTitle.toLowerCase())
               ) {
                 const siUpd = Number(si.updatedAt || 0);
+                const prevUpd = Number(foundMeta?.updatedAt || 0);
+                const isNewer = siUpd > 0 && siUpd >= prevUpd;
                 if (siUpd > foundUpdatedAt) foundUpdatedAt = siUpd;
                 const decodedAnnounce = si.announce
                   ? decodeSubHeaderValue(String(si.announce))
                   : undefined;
+                const siErr = String(
+                  si.updateError || si.lastError || si.last_error || '',
+                ).trim();
                 foundMeta = {
                   title: siTitle || foundMeta?.title || undefined,
                   traffic: si.traffic ?? foundMeta?.traffic,
-                  expire: si.expire ?? foundMeta?.expire,
+                  expire: isNewer
+                    ? si.expire
+                    : (si.expire ?? foundMeta?.expire),
                   webPageUrl: si.webPageUrl || foundMeta?.webPageUrl,
                   supportUrl: si.supportUrl || foundMeta?.supportUrl,
                   announce: decodedAnnounce || foundMeta?.announce,
                   updatedAt: siUpd > 0 ? siUpd : foundMeta?.updatedAt,
+                  updateError: isNewer
+                    ? siErr || undefined
+                    : siErr || foundMeta?.updateError,
                 };
               }
             });
@@ -2683,21 +2698,27 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
               | NonNullable<SubCacheEntryInfo['metadata']>
               | undefined;
             if (metaFound) {
+              const prevUpd = Number(existingByUrl.metadata?.updatedAt || 0);
+              const nextUpd = Number(metaFound.updatedAt || 0);
+              const isNewerMeta = nextUpd > 0 && nextUpd >= prevUpd;
               existingByUrl.metadata = {
                 ...(existingByUrl.metadata || {}),
                 title: existingByUrl.metadata?.title || metaFound.title,
                 traffic: metaFound.traffic ?? existingByUrl.metadata?.traffic,
-                expire: metaFound.expire ?? existingByUrl.metadata?.expire,
+                expire: isNewerMeta
+                  ? metaFound.expire
+                  : (metaFound.expire ?? existingByUrl.metadata?.expire),
                 webPageUrl:
                   metaFound.webPageUrl || existingByUrl.metadata?.webPageUrl,
                 supportUrl:
                   metaFound.supportUrl || existingByUrl.metadata?.supportUrl,
                 announce:
                   metaFound.announce || existingByUrl.metadata?.announce,
-                updatedAt: Math.max(
-                  Number(existingByUrl.metadata?.updatedAt || 0),
-                  Number(metaFound.updatedAt || 0),
-                ),
+                updatedAt: Math.max(prevUpd, nextUpd),
+                updateError: isNewerMeta
+                  ? metaFound.updateError
+                  : (metaFound.updateError ??
+                    existingByUrl.metadata?.updateError),
               };
             }
             cacheBySid.set(sid, existingByUrl);
@@ -4653,6 +4674,11 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                   announce: si.announce
                     ? decodeSubHeaderValue(String(si.announce))
                     : undefined,
+                  updatedAt: Number(si.updatedAt || 0) || undefined,
+                  updateError:
+                    String(
+                      si.updateError || si.lastError || si.last_error || '',
+                    ).trim() || undefined,
                 };
               }
             }
@@ -5311,18 +5337,21 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                 : formatBytes(md.traffic.used);
             infoParts.push(`${tr('Трафик', 'Traffic')}: ${q}`);
           }
-          if (md.expire && Number(md.expire) > 0) {
-            try {
-              const expDate = new Date(
-                Number(md.expire) * 1000,
-              ).toLocaleDateString();
-              infoParts.push(`${tr('Истекает', 'Expires')}: ${expDate}`);
-            } catch (_e) {
-              // ignore invalid date
-            }
-          }
+          const isRuUi = tr('ru', 'en') === 'ru';
+          const expiryState = formatSubscriptionExpiryState({
+            expire: md.expire,
+            updatedAt: effectiveMtime > 0 ? effectiveMtime : undefined,
+            updateError:
+              (md as any).updateError ||
+              (md as any).lastError ||
+              (md as any).last_error,
+            isRu: isRuUi,
+          });
+          infoParts.push(`${expiryState.label}: ${expiryState.value}`);
           if (effectiveMtime > 0) {
-            const updText = formatUpdatedTime(effectiveMtime);
+            const updText =
+              formatLocalDateTimeWithTz(effectiveMtime) ||
+              formatUpdatedTime(effectiveMtime);
             if (updText) {
               infoParts.push(`${tr('Обновлено', 'Updated')}: ${updText}`);
             }

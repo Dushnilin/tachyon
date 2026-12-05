@@ -74,12 +74,56 @@ function fetchIpv6RuntimeInfo() {
   return ipv6RuntimeInfoPromise;
 }
 
+function isSectionOptionMounted(section, section_id, key) {
+  if (!section) return false;
+  const opt =
+    typeof section.getOption === 'function'
+      ? section.getOption(key)
+      : Array.isArray(section.children)
+        ? section.children.find((c) => c && c.option === key)
+        : null;
+  if (!opt) return false;
+  if (typeof opt.getUIElement === 'function') {
+    try {
+      const uiEl = opt.getUIElement(section_id);
+      if (!uiEl) return false;
+      const node = uiEl.node || uiEl;
+      if (node && typeof node === 'object' && 'isConnected' in node) {
+        return Boolean(node.isConnected);
+      }
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+  if (typeof opt.cbid === 'function' && typeof document !== 'undefined') {
+    const id = opt.cbid(section_id);
+    const el = id ? document.getElementById(id) : null;
+    return Boolean(el && el.isConnected);
+  }
+  return false;
+}
+
 function readSectionSetting(section, section_id, key, fallback) {
-  if (section && typeof section.formvalue === 'function') {
+  if (
+    section &&
+    typeof section.formvalue === 'function' &&
+    isSectionOptionMounted(section, section_id, key)
+  ) {
     const formVal = section.formvalue(section_id, key);
     if (formVal !== undefined && formVal !== null && formVal !== '') {
       return String(formVal);
     }
+  }
+  const mapVal =
+    section &&
+    section.map &&
+    section.map.data &&
+    typeof section.map.data.get === 'function'
+      ? section.map.data.get(UCI_PACKAGE, section_id, key)
+      : undefined;
+  if (mapVal !== undefined && mapVal !== null && mapVal !== '') {
+    return String(mapVal);
   }
   const uciVal = uci.get(UCI_PACKAGE, section_id, key);
   if (uciVal !== undefined && uciVal !== null && uciVal !== '') {
@@ -129,10 +173,24 @@ function renderIpv6SummaryBannerContent(box, section, section_id) {
   const ipv6Mode = normalizeIpv6ModeUi(
     readSectionSetting(section, section_id, 'ipv6_mode', 'auto'),
   );
-  const leakGuard =
-    readSectionSetting(section, section_id, 'ipv6_leak_guard', '1') !== '0';
-  const fakeipEnabled =
-    readSectionSetting(section, section_id, 'fakeip_enabled', '1') !== '0';
+  const leakGuardRaw = readSectionSetting(
+    section,
+    section_id,
+    'ipv6_leak_guard',
+    '1',
+  )
+    .trim()
+    .toLowerCase();
+  const leakGuard = leakGuardRaw !== '0' && leakGuardRaw !== 'false';
+  const fakeipRaw = readSectionSetting(
+    section,
+    section_id,
+    'fakeip_enabled',
+    '1',
+  )
+    .trim()
+    .toLowerCase();
+  const fakeipEnabled = fakeipRaw !== '0' && fakeipRaw !== 'false';
   const fakeip6Range = readSectionSetting(
     section,
     section_id,

@@ -184,7 +184,10 @@ function summarizeCondition(sectionId) {
     uci.get(UCI_PACKAGE, sectionId, 'condition_type') || 'atomic'
   ).toLowerCase();
   const expr = (uci.get(UCI_PACKAGE, sectionId, 'expression') || '').trim();
-  const members = asArray(uci.get(UCI_PACKAGE, sectionId, 'members'));
+  const membersRaw = asArray(uci.get(UCI_PACKAGE, sectionId, 'members'));
+  const members = membersRaw.length
+    ? membersRaw
+    : asArray(uci.get(UCI_PACKAGE, sectionId, 'children'));
   const op = (
     uci.get(UCI_PACKAGE, sectionId, 'operator') || 'and'
   ).toUpperCase();
@@ -1948,7 +1951,20 @@ function createConditionsContent(section) {
         this.value(cid, c.name || c.label || cid);
       }
     });
-    return form.DynamicList.prototype.load.apply(this, arguments);
+    const saved = asArray(uci.get(UCI_PACKAGE, sectionId, 'members'));
+    if (saved.length > 0) return saved;
+    const legacyChildren = asArray(uci.get(UCI_PACKAGE, sectionId, 'children'));
+    if (legacyChildren.length > 0) return legacyChildren;
+    return asArray(form.DynamicList.prototype.load.apply(this, arguments));
+  };
+  o.write = function (sectionId, value) {
+    const arr = Array.from(new Set(asArray(value)));
+    setArrayIfChanged(sectionId, 'members', arr);
+    unsetIfPresent(sectionId, 'children');
+  };
+  o.remove = function (sectionId) {
+    unsetIfPresent(sectionId, 'members');
+    unsetIfPresent(sectionId, 'children');
   };
   o.validate = function (sectionId, value) {
     const members = asArray(value);
@@ -1974,7 +1990,10 @@ function createConditionsContent(section) {
   o.placeholder = 'baned_domains AND my_devices';
   o.depends('condition_type', 'composite');
   o.validate = function (sectionId, value) {
-    const members = asArray(uci.get(UCI_PACKAGE, sectionId, 'members'));
+    const membersRaw = asArray(uci.get(UCI_PACKAGE, sectionId, 'members'));
+    const members = membersRaw.length
+      ? membersRaw
+      : asArray(uci.get(UCI_PACKAGE, sectionId, 'children'));
     const cycleErr = detectConditionCycle(sectionId, members, value);
     if (cycleErr) return cycleErr;
     return true;

@@ -3171,14 +3171,14 @@ body > header .dropdown-menu {
 }
 
 .tachyon-topbar.is-collapsed .tachyon-topbar__left,
-.tachyon-topbar.is-collapsed .tachyon-topbar__wizard-btn,
+.tachyon-topbar.is-collapsed .tachyon-topbar__wizard-btn:not(.tachyon-pane-quickbar__save-btn):not(.tachyon-subnav-save-btn),
 .tachyon-topbar.is-collapsed .tachyon-topbar__sidebar-pos-btn,
-.tachyon-shell-layout[data-topbar-collapsed="true"] .tachyon-topbar__left,
-.tachyon-shell-layout[data-topbar-collapsed="true"] .tachyon-topbar__wizard-btn,
-.tachyon-shell-layout[data-topbar-collapsed="true"] .tachyon-topbar__sidebar-pos-btn,
-#cbi-tachyon[data-topbar-collapsed="true"] .tachyon-topbar__left,
-#cbi-tachyon[data-topbar-collapsed="true"] .tachyon-topbar__wizard-btn,
-#cbi-tachyon[data-topbar-collapsed="true"] .tachyon-topbar__sidebar-pos-btn {
+.tachyon-shell-layout[data-topbar-collapsed="true"] .tachyon-topbar .tachyon-topbar__left,
+.tachyon-shell-layout[data-topbar-collapsed="true"] .tachyon-topbar .tachyon-topbar__wizard-btn:not(.tachyon-pane-quickbar__save-btn):not(.tachyon-subnav-save-btn),
+.tachyon-shell-layout[data-topbar-collapsed="true"] .tachyon-topbar .tachyon-topbar__sidebar-pos-btn,
+#cbi-tachyon[data-topbar-collapsed="true"] .tachyon-topbar .tachyon-topbar__left,
+#cbi-tachyon[data-topbar-collapsed="true"] .tachyon-topbar .tachyon-topbar__wizard-btn:not(.tachyon-pane-quickbar__save-btn):not(.tachyon-subnav-save-btn),
+#cbi-tachyon[data-topbar-collapsed="true"] .tachyon-topbar .tachyon-topbar__sidebar-pos-btn {
     display: none !important;
 }
 
@@ -11323,8 +11323,8 @@ html body #modal_overlay .cbi-button-positive:hover:not(:disabled) {
 }
 
 .tachyon-topbar.is-collapsed .tachyon-topbar__history-btn,
-.tachyon-shell-layout[data-topbar-collapsed="true"] .tachyon-topbar__history-btn,
-#cbi-tachyon[data-topbar-collapsed="true"] .tachyon-topbar__history-btn {
+.tachyon-shell-layout[data-topbar-collapsed="true"] .tachyon-topbar .tachyon-topbar__history-btn,
+#cbi-tachyon[data-topbar-collapsed="true"] .tachyon-topbar .tachyon-topbar__history-btn {
     display: none !important;
 }
 

@@ -358,7 +358,14 @@ export function openPrefixColorPickerModal(prefix: string, event?: MouseEvent) {
 }
 
 export function formatOutboundType(type?: string, transport?: string): string {
-  const cleanType = (type || '').trim();
+  const rawType = (type || '').trim();
+  const lowType = rawType.toLowerCase();
+  const cleanType =
+    lowType === 'amneziawg' || lowType === 'awg'
+      ? 'AmneziaWG'
+      : lowType === 'warp'
+        ? 'WARP'
+        : rawType;
   const cleanTransport = (transport || '').trim().toUpperCase();
 
   if (!cleanType) {
@@ -455,7 +462,13 @@ export function parseNodeProtocolBreakdown(
     (proto === 'HYSTERIA2' || proto === 'HYSTERIA' || proto === 'TUIC')
   ) {
     rows.push({ label: _('Transport'), value: 'UDP / QUIC' });
-  } else if (!hasTransportRow && (proto === 'WIREGUARD' || proto === 'AWG')) {
+  } else if (
+    !hasTransportRow &&
+    (proto === 'WIREGUARD' ||
+      proto === 'AWG' ||
+      proto === 'AMNEZIAWG' ||
+      proto === 'WARP')
+  ) {
     rows.push({ label: _('Transport'), value: 'UDP' });
   }
   return { base, rows };

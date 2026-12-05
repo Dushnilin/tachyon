@@ -34,6 +34,10 @@ import {
 import { formatServiceStatusMessage } from '../../../helpers/formatServiceStatusMessage';
 import { isSubscriptionTargetUpdating } from '../../../helpers/subscriptionUpdating';
 import {
+  formatLocalDateTimeWithTz,
+  formatSubscriptionExpiryState,
+} from '../../../helpers/subscriptionExpiry';
+import {
   groupOutboundsByCountry,
   detectOutboundCountry,
   ensureOutboundDisplayFlag,
@@ -787,13 +791,19 @@ function renderSubscriptionMetadata(
   const total = traffic?.isUnlimited
     ? '∞'
     : formatBytes(traffic?.total) || '0 B';
-  const expire = formatDate(metadata?.expire);
-  const refillDate = formatDate(metadata?.refillDate);
-  const updatedAt = formatDateTime(metadata?.updatedAt);
-
   const isRu =
     typeof document !== 'undefined' &&
     (document.documentElement?.lang || '').toLowerCase().startsWith('ru');
+  const expiryState = formatSubscriptionExpiryState({
+    expire: metadata?.expire,
+    updatedAt: metadata?.updatedAt,
+    updateError: metadata?.updateError || metadata?.lastError,
+    isRu,
+  });
+  const refillDate = formatDate(metadata?.refillDate);
+  const updatedAt =
+    formatLocalDateTimeWithTz(metadata?.updatedAt) ||
+    formatDateTime(metadata?.updatedAt);
 
   const rows = [
     traffic
@@ -810,8 +820,12 @@ function renderSubscriptionMetadata(
               : undefined,
         }
       : undefined,
-    expire
-      ? { kind: 'expire' as const, label: _('Expires'), value: expire }
+    metadata
+      ? {
+          kind: 'expire' as const,
+          label: expiryState.label,
+          value: expiryState.value,
+        }
       : undefined,
     refillDate
       ? { kind: 'refill' as const, label: _('Refill'), value: refillDate }

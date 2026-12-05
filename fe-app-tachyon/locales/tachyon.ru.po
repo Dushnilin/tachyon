@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-04 13:48+0300\n"
-"PO-Revision-Date: 2026-12-04 13:48+0300\n"
+"POT-Creation-Date: 2026-12-05 12:13+0300\n"
+"PO-Revision-Date: 2026-12-05 12:13+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -163,6 +163,9 @@ msgstr "3 (Байт 3)"
 
 msgid "3 comma-separated integers or Base64 client_id."
 msgstr "3 целых числа через запятую или client_id в формате Base64."
+
+msgid "3-byte client identifier for Cloudflare WARP over AmneziaWG (e.g. 12,34,56 or base64)."
+msgstr ""
 
 msgid "3. Displayed Routing Section Types"
 msgstr "3. Отображаемые типы секций маршрутизации"
@@ -4214,9 +4217,6 @@ msgstr "Ожидался IPv6 CIDR (например, fc00::/18)"
 msgid "Expecting: %s"
 msgstr "Ожидалось: %s"
 
-msgid "Expires"
-msgstr "Истекает"
-
 msgid "Export"
 msgstr "Экспорт"
 
@@ -5966,8 +5966,8 @@ msgstr "Интерфейс"
 msgid "Interface Color Theme"
 msgstr "Цветовая тема интерфейса"
 
-msgid "Interface IPv4/IPv6 addresses (e.g. 10.8.1.2/32)."
-msgstr "IPv4/IPv6-адреса интерфейса (например, 10.8.1.2/32)."
+msgid "Interface IPv4/IPv6 addresses (e.g. 10.8.1.2/32 and 2606:4700:110::1/128)."
+msgstr ""
 
 msgid "Interface Mode"
 msgstr "Режим интерфейса"
@@ -9343,6 +9343,9 @@ msgstr "Требовать вход по логину и паролю"
 
 msgid "Requires other AND operands"
 msgstr "Требуются остальные операнды И (AND)"
+
+msgid "Reserved Bytes (Optional)"
+msgstr ""
 
 msgid "Reset"
 msgstr "Сбросить"
@@ -13780,6 +13783,12 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Expires"
+msgstr "Истекает"
+
+msgid "Interface IPv4/IPv6 addresses (e.g. 10.8.1.2/32)."
+msgstr "IPv4/IPv6-адреса интерфейса (например, 10.8.1.2/32)."
 
 msgid "Pre-configured packet desynchronization profile for tachyon-core native desync."
 msgstr "Преднастроенный профиль десинхронизации пакетов для нативного движка tachyon-core."

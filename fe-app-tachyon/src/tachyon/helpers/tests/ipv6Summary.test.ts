@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   getIPv6ModeLabel,
   getIPv6RuntimeSnapshot,
+  isSectionOptionMounted,
   normalizeIpv6Mode,
+  readSectionSettingSafe,
 } from '../ipv6Summary';
 import type { StoreType } from '../../services/store.service';
 
@@ -151,5 +153,96 @@ describe('getIPv6RuntimeSnapshot', () => {
     expect(getIPv6ModeLabel('tunnel_over_v4')).toBe(
       'IPv4 + IPv6: Over IPv4 Tunnel',
     );
+  });
+
+  it('ignores legacy enable_ipv6=0 when ipv6_leak_guard and fakeip_enabled are enabled in UCI (#683)', () => {
+    const values: Record<string, unknown> = {
+      enable_ipv6: '0',
+      ipv6_mode: 'auto',
+      ipv6_leak_guard: 1,
+      fakeip_enabled: true,
+      fakeip_inet6_range: 'fc00::/18',
+    };
+    (globalThis as GlobalWithUci).uci = {
+      get: (_pkg, _sec, opt) => values[opt] ?? '',
+    };
+
+    const snap = getIPv6RuntimeSnapshot(makeSysInfo({}));
+    expect(snap.leakGuardActive).toBe(true);
+    expect(snap.fakeIpEnabled).toBe(true);
+    expect(snap.ipv6Mode).toBe('auto');
+    expect(snap.effectiveState).toBe('leak_guard');
+  });
+
+  it('ignores formvalue=0 from unmounted LuCI Flag option and falls back to UCI=1 (#683)', () => {
+    const uciValues: Record<string, string> = {
+      ipv6_leak_guard: '1',
+      fakeip_enabled: '1',
+      ipv6_mode: 'auto',
+    };
+    (globalThis as GlobalWithUci).uci = {
+      get: (_pkg, _sec, opt) => uciValues[opt] ?? '',
+    };
+
+    const unmountedSection = {
+      children: [
+        {
+          option: 'ipv6_leak_guard',
+          getUIElement: () => null,
+        },
+        {
+          option: 'fakeip_enabled',
+          getUIElement: () => ({ node: { isConnected: false } }),
+        },
+      ],
+      formvalue: (_sectionId: string, key: string) =>
+        key === 'ipv6_leak_guard' || key === 'fakeip_enabled' ? '0' : 'auto',
+    };
+
+    expect(
+      isSectionOptionMounted(unmountedSection, 'settings', 'ipv6_leak_guard'),
+    ).toBe(false);
+    expect(
+      isSectionOptionMounted(unmountedSection, 'settings', 'fakeip_enabled'),
+    ).toBe(false);
+    expect(
+      readSectionSettingSafe(
+        unmountedSection,
+        'settings',
+        'ipv6_leak_guard',
+        '1',
+      ),
+    ).toBe('1');
+    expect(
+      readSectionSettingSafe(
+        unmountedSection,
+        'settings',
+        'fakeip_enabled',
+        '1',
+      ),
+    ).toBe('1');
+
+    const mountedSection = {
+      children: [
+        {
+          option: 'ipv6_leak_guard',
+          getUIElement: () => ({ node: { isConnected: true } }),
+        },
+      ],
+      formvalue: (_sectionId: string, key: string) =>
+        key === 'ipv6_leak_guard' ? '0' : '',
+    };
+
+    expect(
+      isSectionOptionMounted(mountedSection, 'settings', 'ipv6_leak_guard'),
+    ).toBe(true);
+    expect(
+      readSectionSettingSafe(
+        mountedSection,
+        'settings',
+        'ipv6_leak_guard',
+        '1',
+      ),
+    ).toBe('0');
   });
 });

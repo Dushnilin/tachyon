@@ -5250,6 +5250,23 @@ function createOutboundsContent(section) {
         if (data.mtu) {
           setModalFieldValue(section, sectionId, 'awg_mtu', String(data.mtu));
         }
+        const rawReserved =
+          data.awg_reserved !== undefined
+            ? data.awg_reserved
+            : data.wg_reserved !== undefined
+              ? data.wg_reserved
+              : data.reserved;
+        if (rawReserved !== undefined && rawReserved !== null) {
+          const reservedStr = Array.isArray(rawReserved)
+            ? rawReserved
+                .map((v) => String(v ?? '').trim())
+                .filter(Boolean)
+                .join(',')
+            : String(rawReserved).trim();
+          if (reservedStr) {
+            setModalFieldValue(section, sectionId, 'awg_reserved', reservedStr);
+          }
+        }
         [
           ['awg_jc', 'jc'],
           ['awg_jmin', 'jmin'],
@@ -5356,6 +5373,22 @@ function createOutboundsContent(section) {
             'awg_keepalive',
             kv.persistentkeepalive,
           );
+        if (kv.reserved) {
+          const cleanedReserved = String(kv.reserved)
+            .replace(/^\[|\]$/g, '')
+            .split(/[\s,]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .join(',');
+          if (cleanedReserved) {
+            setModalFieldValue(
+              section,
+              sectionId,
+              'awg_reserved',
+              cleanedReserved,
+            );
+          }
+        }
         if (kv.endpoint) {
           const parsedEndpoint = main.splitHostPort(kv.endpoint);
           if (parsedEndpoint) {
@@ -5517,11 +5550,56 @@ function createOutboundsContent(section) {
     form.DynamicList,
     'awg_local_address',
     _('Client Tunnel IP / CIDR'),
-    _('Interface IPv4/IPv6 addresses (e.g. 10.8.1.2/32).'),
+    _(
+      'Interface IPv4/IPv6 addresses (e.g. 10.8.1.2/32 and 2606:4700:110::1/128).',
+    ),
   );
   o.modalonly = true;
   o.placeholder = '10.8.1.2/32';
   o.depends('source_type', 'awg');
+  o.load = function (section_id) {
+    const raw =
+      uci.get('tachyon', section_id, 'awg_local_address') ??
+      uci.get('tachyon', section_id, 'wg_local_address');
+    const items = Array.isArray(raw) ? raw : raw != null ? [raw] : [];
+    const out = [];
+    items.forEach((entry) => {
+      String(entry || '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((addr) => {
+          if (!out.includes(addr)) out.push(addr);
+        });
+    });
+    return out;
+  };
+  o.write = function (section_id, formvalue) {
+    const items = Array.isArray(formvalue)
+      ? formvalue
+      : formvalue != null
+        ? [formvalue]
+        : [];
+    const out = [];
+    items.forEach((entry) => {
+      String(entry || '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((addr) => {
+          if (!out.includes(addr)) out.push(addr);
+        });
+    });
+    uci.unset('tachyon', section_id, 'wg_local_address');
+    if (out.length > 0) {
+      return uci.set('tachyon', section_id, 'awg_local_address', out);
+    }
+    return uci.unset('tachyon', section_id, 'awg_local_address');
+  };
+  o.remove = function (section_id) {
+    uci.unset('tachyon', section_id, 'awg_local_address');
+    uci.unset('tachyon', section_id, 'wg_local_address');
+  };
 
   o = section.taboption(
     'general',
@@ -5588,6 +5666,43 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = '25';
   o.depends('source_type', 'awg');
+
+  o = section.taboption(
+    'general',
+    form.Value,
+    'awg_reserved',
+    _('Reserved Bytes (Optional)'),
+    _(
+      '3-byte client identifier for Cloudflare WARP over AmneziaWG (e.g. 12,34,56 or base64).',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = '12,34,56';
+  o.depends('source_type', 'awg');
+  o.load = function (section_id) {
+    const raw =
+      uci.get('tachyon', section_id, 'awg_reserved') ??
+      uci.get('tachyon', section_id, 'wg_reserved');
+    if (Array.isArray(raw)) {
+      return raw
+        .map((v) => String(v ?? '').trim())
+        .filter(Boolean)
+        .join(',');
+    }
+    return raw != null ? String(raw).trim() : '';
+  };
+  o.write = function (section_id, formvalue) {
+    const trimmed = formvalue != null ? String(formvalue).trim() : '';
+    uci.unset('tachyon', section_id, 'wg_reserved');
+    if (trimmed) {
+      return uci.set('tachyon', section_id, 'awg_reserved', trimmed);
+    }
+    return uci.unset('tachyon', section_id, 'awg_reserved');
+  };
+  o.remove = function (section_id) {
+    uci.unset('tachyon', section_id, 'awg_reserved');
+    uci.unset('tachyon', section_id, 'wg_reserved');
+  };
 
   o = section.taboption(
     'general',
@@ -5805,12 +5920,10 @@ function createOutboundsContent(section) {
           'awg_i5',
         ];
         awgKeys.forEach((k) => {
-          if (
-            data[k] !== undefined &&
-            data[k] !== null &&
-            String(data[k]) !== ''
-          ) {
-            uci.set('tachyon', sectionId, k, String(data[k]));
+          const val =
+            data[k] !== undefined ? data[k] : data[k.replace(/^awg_/, '')];
+          if (val !== undefined && val !== null && String(val) !== '') {
+            uci.set('tachyon', sectionId, k, String(val));
           }
         });
         ui.addNotification(
@@ -5840,6 +5953,65 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = '172.16.0.2/32';
   o.depends('source_type', 'warp');
+  o.load = function (section_id) {
+    const rawPrimary = uci.get('tachyon', section_id, 'warp_local_address');
+    const items = [];
+    if (rawPrimary !== undefined && rawPrimary !== null) {
+      if (Array.isArray(rawPrimary)) items.push(...rawPrimary);
+      else items.push(rawPrimary);
+    } else {
+      const legacyV4 = uci.get('tachyon', section_id, 'warp_ipv4');
+      const legacyV6 = uci.get('tachyon', section_id, 'warp_ipv6');
+      const legacyWg = uci.get('tachyon', section_id, 'wg_local_address');
+      if (legacyV4) items.push(legacyV4);
+      if (legacyV6) items.push(legacyV6);
+      if (items.length === 0 && legacyWg !== undefined && legacyWg !== null) {
+        if (Array.isArray(legacyWg)) items.push(...legacyWg);
+        else items.push(legacyWg);
+      }
+    }
+    const out = [];
+    items.forEach((entry) => {
+      String(entry || '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((addr) => {
+          if (!out.includes(addr)) out.push(addr);
+        });
+    });
+    return out;
+  };
+  o.write = function (section_id, formvalue) {
+    const items = Array.isArray(formvalue)
+      ? formvalue
+      : formvalue != null
+        ? [formvalue]
+        : [];
+    const out = [];
+    items.forEach((entry) => {
+      String(entry || '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((addr) => {
+          if (!out.includes(addr)) out.push(addr);
+        });
+    });
+    uci.unset('tachyon', section_id, 'warp_ipv4');
+    uci.unset('tachyon', section_id, 'warp_ipv6');
+    uci.unset('tachyon', section_id, 'wg_local_address');
+    if (out.length > 0) {
+      return uci.set('tachyon', section_id, 'warp_local_address', out);
+    }
+    return uci.unset('tachyon', section_id, 'warp_local_address');
+  };
+  o.remove = function (section_id) {
+    uci.unset('tachyon', section_id, 'warp_local_address');
+    uci.unset('tachyon', section_id, 'warp_ipv4');
+    uci.unset('tachyon', section_id, 'warp_ipv6');
+    uci.unset('tachyon', section_id, 'wg_local_address');
+  };
 
   o = section.taboption(
     'general',

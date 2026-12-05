@@ -774,14 +774,14 @@ function hydrateConfigSections(configSections: Tachyon.ConfigSection[]) {
                 awgCfgs.length > 1
                   ? `${src['.name']}-${idx + 1}`
                   : src['.name'];
-              pushSourceLink(src, `wireguard://${hostPart}#${cname}`);
+              pushSourceLink(src, `awg://${hostPart}#${cname}`);
             }
           });
         } else if (
           next.action !== 'awg' &&
           (src.awg_private_key || src.awg_server_address || src.awg_endpoint)
         ) {
-          pushSourceLink(src, `wireguard://${src['.name']}#${aname}`);
+          pushSourceLink(src, `awg://${src['.name']}#${aname}`);
         }
       } else if (stype === 'fptn' && next.action !== 'fptn') {
         let ftoken = (src.access_token || '').trim();
@@ -1554,7 +1554,7 @@ function dashboardPortMatches(rawPort: unknown, rules: string[]): boolean {
   return false;
 }
 
-function applyDashboardServerFilter(
+export function applyDashboardServerFilter(
   section: Tachyon.ConfigSection,
   outbounds: Tachyon.Outbound[],
   outboundMetadata?: Tachyon.GetOutboundMetadata,
@@ -1686,11 +1686,20 @@ function applyDashboardServerFilter(
       lookupMetadataField(outboundMetadata?.securities, o.code) || '',
     ).toLowerCase();
     const metaPort = lookupMetadataField(outboundMetadata?.ports, o.code);
-    const country = String(
+    const rawCountry = String(
       o.country ||
         lookupMetadataField(outboundMetadata?.countries, o.code) ||
         '',
-    ).toUpperCase();
+    )
+      .trim()
+      .toUpperCase();
+    const detectedCode =
+      rawCountry && rawCountry !== 'OTHER'
+        ? rawCountry
+        : String(detectOutboundCountry(o)?.code || '')
+            .trim()
+            .toUpperCase();
+    const country = detectedCode !== 'OTHER' ? detectedCode : '';
 
     if (useInclude && hasLeafIncludeRules) {
       const matchedInclude =
@@ -2520,13 +2529,18 @@ function dashboardOutboundType(
   outboundMetadata?: Tachyon.GetOutboundMetadata,
   link?: string,
 ) {
-  const proto = (
-    lookupMetadataField(outboundMetadata?.protocols, code) ||
-    runtimeType ||
-    inferProtocolFromLink(link) ||
-    ''
+  const metaProto = (
+    lookupMetadataField(outboundMetadata?.protocols, code) || ''
   ).toLowerCase();
-  if (proto === 'amneziawg') return 'AmneziaWG';
+  const linkProto = (inferProtocolFromLink(link) || '').toLowerCase();
+  const rtProto = (runtimeType || '').toLowerCase();
+  const proto =
+    metaProto && metaProto !== 'wireguard'
+      ? metaProto
+      : linkProto === 'amneziawg' || linkProto === 'warp'
+        ? linkProto
+        : metaProto || rtProto || linkProto;
+  if (proto === 'amneziawg' || proto === 'awg') return 'AmneziaWG';
   if (proto === 'wireguard') return 'WireGuard';
   if (proto === 'fptn') return 'FPTN';
   if (proto === 'shadowtls') return 'ShadowTLS';

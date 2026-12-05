@@ -510,6 +510,8 @@ export namespace Tachyon {
     expire?: number;
     refillDate?: number;
     updatedAt?: number;
+    updateError?: string;
+    lastError?: string;
     webPageUrl?: string;
     supportUrl?: string;
     announce?: string;

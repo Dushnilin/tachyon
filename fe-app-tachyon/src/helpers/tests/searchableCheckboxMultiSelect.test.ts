@@ -1131,4 +1131,74 @@ describe('searchableCheckboxMultiSelect', () => {
       'findChildItemForInput(section_id, settings, value)',
     );
   });
+
+  it('persists and reloads condition members and source_inbounds via attachSearchableMultiSelectToOption (#691)', () => {
+    const doc = domEnv.documentMock;
+    const dlNode = doc.createElement('div');
+    dlNode.className = 'cbi-dynlist';
+    dlNode.id = 'cbid.tachyon.cond_comp.members';
+    const addItem = doc.createElement('div');
+    addItem.className = 'add-item';
+    dlNode.appendChild(addItem);
+    doc.body.appendChild(dlNode);
+
+    const opt: any = {
+      keylist: ['cond_a', 'cond_b', 'cond_c'],
+      vallist: ['Cond A', 'Cond B', 'Cond C'],
+      cbid: (sid: string) => `cbid.tachyon.${sid}.members`,
+      getUIElement: () => null,
+      formvalue: () => [],
+      renderWidget: () => dlNode,
+    };
+
+    attachSearchableMultiSelectToOption(opt);
+
+    // 1. Initial render with saved cfgvalue when underlying LuCI uiEl is unavailable
+    opt.renderWidget('cond_comp', 0, ['cond_a']);
+    const handle = opt.__tachyonMultiSelectBySection.get('cond_comp');
+    expect(handle).toBeTruthy();
+    expect(handle.getValues()).toEqual(['cond_a']);
+
+    // 2. User selects a second member condition; formvalue must return both
+    handle.open();
+    const rowB = handle.listElement.querySelector(
+      '[data-value="cond_b"]',
+    ) as any;
+    expect(rowB).toBeTruthy();
+    rowB.click();
+    expect(handle.getValues()).toEqual(['cond_a', 'cond_b']);
+    expect(opt.formvalue('cond_comp')).toEqual(['cond_a', 'cond_b']);
+
+    // 3. Verify conditions.ts has explicit write/remove for both members and source_inbounds
+    expect(conditionsSource).toContain(
+      "setArrayIfChanged(sectionId, 'members', arr)",
+    );
+    expect(conditionsSource).toContain(
+      "setArrayIfChanged(sectionId, 'source_inbounds', arr)",
+    );
+    expect(conditionsSource).toContain(
+      "uci.get(UCI_PACKAGE, sectionId, 'children')",
+    );
+  });
+
+  it('clears legacy wg_* / warp_ipv* aliases and reads short AWG keys in outbounds.ts (#689)', () => {
+    expect(outboundsSource).toContain(
+      "uci.unset('tachyon', section_id, 'wg_local_address');",
+    );
+    expect(outboundsSource).toContain(
+      "uci.unset('tachyon', section_id, 'wg_reserved');",
+    );
+    expect(outboundsSource).toContain(
+      "data[k] !== undefined ? data[k] : data[k.replace(/^awg_/, '')]",
+    );
+    expect(outboundsSource).toContain(
+      "uci.unset('tachyon', section_id, 'warp_ipv4');",
+    );
+    expect(outboundsSource).toContain(
+      "uci.unset('tachyon', section_id, 'warp_ipv6');",
+    );
+    expect(outboundsSource).toContain(
+      "uci.set('tachyon', section_id, 'warp_local_address', out);",
+    );
+  });
 });

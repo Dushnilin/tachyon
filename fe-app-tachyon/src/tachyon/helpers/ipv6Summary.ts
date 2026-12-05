@@ -52,12 +52,101 @@ function readUciSetting(option: string): string {
     const reader = uciReader();
     if (reader && typeof reader.get === 'function') {
       const val = reader.get('tachyon', 'settings', option);
-      return typeof val === 'string' ? val.trim() : '';
+      if (val === undefined || val === null) return '';
+      return String(val).trim();
     }
   } catch {
     // ignore outside LuCI runtime
   }
   return '';
+}
+
+export interface LuciOptionLike {
+  option?: string;
+  cbid?: (sectionId: string) => string;
+  getUIElement?: (
+    sectionId: string,
+  ) => { node?: { isConnected?: boolean }; isConnected?: boolean } | null;
+}
+
+export interface LuciSectionLike {
+  formvalue?: (sectionId: string, key: string) => unknown;
+  getOption?: (key: string) => LuciOptionLike | null | undefined;
+  children?: LuciOptionLike[];
+  map?: {
+    data?: {
+      get?: (pkg: string, sectionId: string, key: string) => unknown;
+    };
+  };
+}
+
+export function isSectionOptionMounted(
+  section: LuciSectionLike | null | undefined,
+  sectionId: string,
+  key: string,
+): boolean {
+  if (!section) return false;
+  const opt =
+    typeof section.getOption === 'function'
+      ? section.getOption(key)
+      : Array.isArray(section.children)
+        ? section.children.find((c) => c && c.option === key)
+        : null;
+  if (!opt) return false;
+  if (typeof opt.getUIElement === 'function') {
+    try {
+      const uiEl = opt.getUIElement(sectionId);
+      if (!uiEl) return false;
+      const node = uiEl.node || uiEl;
+      if (node && typeof node === 'object' && 'isConnected' in node) {
+        return Boolean(node.isConnected);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof opt.cbid === 'function' && typeof document !== 'undefined') {
+    const id = opt.cbid(sectionId);
+    const el = id ? document.getElementById(id) : null;
+    return Boolean(el && el.isConnected);
+  }
+  return false;
+}
+
+export function readSectionSettingSafe(
+  section: LuciSectionLike | null | undefined,
+  sectionId: string,
+  key: string,
+  fallback: string,
+  uciPackage = 'tachyon',
+): string {
+  if (
+    section &&
+    typeof section.formvalue === 'function' &&
+    isSectionOptionMounted(section, sectionId, key)
+  ) {
+    const formVal = section.formvalue(sectionId, key);
+    if (formVal !== undefined && formVal !== null && formVal !== '') {
+      return String(formVal);
+    }
+  }
+  const mapVal =
+    section?.map?.data && typeof section.map.data.get === 'function'
+      ? section.map.data.get(uciPackage, sectionId, key)
+      : undefined;
+  if (mapVal !== undefined && mapVal !== null && mapVal !== '') {
+    return String(mapVal);
+  }
+  const reader = uciReader();
+  const uciVal =
+    reader && typeof reader.get === 'function'
+      ? reader.get(uciPackage, sectionId, key)
+      : undefined;
+  if (uciVal !== undefined && uciVal !== null && uciVal !== '') {
+    return String(uciVal);
+  }
+  return fallback;
 }
 
 // An enabled section with fail_policy=block, which turns "auto" protections on.

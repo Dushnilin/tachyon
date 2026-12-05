@@ -1569,4 +1569,55 @@ describe('Tachyon App Shell & SVG Developer Duck Mascot', () => {
     expect(mapEl.getAttribute('data-mobile-menu-open')).toBe('false');
     expect(showModal).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps Save & Apply button visible and clickable when topbar is collapsed (#684)', async () => {
+    setSidebarPos('left');
+    setUiMode('advanced');
+    const E = (globalThis as any).E;
+    const mapEl = E('div', { id: 'cbi-tachyon' }, [
+      E('ul', { class: 'cbi-tabmenu' }, [
+        E('li', { class: 'cbi-tab-disabled', 'data-tab': 'dashboard' }, [
+          E('a', { href: '#' }, 'Dashboard'),
+        ]),
+        E('li', { class: 'cbi-tab-disabled', 'data-tab': 'settings' }, [
+          E('a', { href: '#' }, 'Settings'),
+        ]),
+      ]),
+      E('div', { id: 'cbi-tachyon-dashboard', class: 'cbi-tab-disabled' }),
+      E('div', { id: 'cbi-tachyon-settings', class: 'cbi-tab-disabled' }),
+    ]);
+    (globalThis as any).document.body.appendChild(mapEl);
+
+    mountTachyonAppShell({
+      mapEl,
+      defaultNavKey: 'settings:dns',
+    });
+
+    const topbarCollapseBtn = mapEl.querySelector(
+      '.tachyon-topbar__collapse-btn',
+    );
+    expect(topbarCollapseBtn).toBeTruthy();
+    topbarCollapseBtn.click();
+    expect(mapEl.getAttribute('data-topbar-collapsed')).toBe('true');
+
+    const settingsPane = mapEl.querySelector('#cbi-tachyon-settings');
+    expect(settingsPane).toBeTruthy();
+    const saveBtn = settingsPane.querySelector(
+      '.tachyon-pane-quickbar__save-btn',
+    );
+    expect(saveBtn).toBeTruthy();
+    expect(saveBtn.disabled).toBeFalsy();
+
+    // Ensure CSS collapsed-topbar rules do not match Save & Apply buttons
+    const { GlobalStyles } = await import('../../styles');
+    expect(GlobalStyles).not.toContain(
+      '.tachyon-shell-layout[data-topbar-collapsed="true"] .tachyon-topbar__wizard-btn,',
+    );
+    expect(GlobalStyles).not.toContain(
+      '#cbi-tachyon[data-topbar-collapsed="true"] .tachyon-topbar__wizard-btn,',
+    );
+    expect(GlobalStyles).toContain(
+      '.tachyon-topbar__wizard-btn:not(.tachyon-pane-quickbar__save-btn):not(.tachyon-subnav-save-btn)',
+    );
+  });
 });
