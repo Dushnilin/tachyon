@@ -1635,6 +1635,38 @@ function summarizeOutboundSource(sectionId) {
       '51820';
     return `AmneziaWG: ${srv ? `${srv}:${port}` : _('Configured')}${prefixTag}`;
   }
+  if (stype === 'warp_auto') {
+    const proto = String(
+      uci.get(UCI_PACKAGE, sectionId, 'warp_auto_protocol') || 'auto',
+    );
+    const cnt = String(
+      uci.get(UCI_PACKAGE, sectionId, 'warp_auto_count') || '3',
+    );
+    const rawIntv = uci.get(UCI_PACKAGE, sectionId, 'warp_auto_interval_mins');
+    const intv =
+      rawIntv === null || rawIntv === undefined || String(rawIntv).trim() === ''
+        ? '360'
+        : String(rawIntv).trim();
+    const checks: string[] = [];
+    const svcList =
+      typeof main.parseServiceCsv === 'function'
+        ? main.parseServiceCsv(
+            uci.get(UCI_PACKAGE, sectionId, 'warp_auto_services'),
+          )
+        : [];
+    const matchMode = String(
+      uci.get(UCI_PACKAGE, sectionId, 'warp_auto_match_mode') || 'and',
+    ).toUpperCase();
+    if (svcList.length) checks.push(`${svcList.join('+')}[${matchMode}]`);
+    if (uci.get(UCI_PACKAGE, sectionId, 'warp_auto_check_youtube') === '1')
+      checks.push('YT');
+    if (uci.get(UCI_PACKAGE, sectionId, 'warp_auto_check_discord') === '1')
+      checks.push('DC');
+    if (uci.get(UCI_PACKAGE, sectionId, 'warp_auto_check_telegram') === '1')
+      checks.push('TG');
+    const chkSuffix = checks.length ? ` · ${checks.join('+')}` : '';
+    return `WARP Auto (${proto} · ${cnt} ${cnt === '1' ? 'slot' : 'slots'} · ${intv === '0' ? 'manual' : intv + 'm'}${chkSuffix})${prefixTag}`;
+  }
   if (stype === 'fptn') {
     const tok = uci.get(UCI_PACKAGE, sectionId, 'access_token') || '';
     return `FPTN: ${tok ? tok.slice(0, 22) + '…' : _('Not set')}${prefixTag}`;
@@ -3935,6 +3967,7 @@ function createOutboundsContent(section) {
   );
   o.value('awg', _('AmneziaWG / WireGuard (Tunnel Parameters)'));
   o.value('warp', 'Cloudflare WARP');
+  o.value('warp_auto', 'Cloudflare WARP Auto');
   o.value('fptn', _('FPTN VPN (fptn:// Access Token)'));
   o.value('openvpn', 'OpenVPN (.ovpn)');
   o.value('anytls', 'AnyTLS');
@@ -4041,6 +4074,34 @@ function createOutboundsContent(section) {
       if (st !== 'csqtt') {
         uci.unset(UCI_PACKAGE, sectionId, 'warp_flow_uri');
       }
+    }
+    if (st !== 'warp_auto') {
+      [
+        'warp_auto_protocol',
+        'warp_auto_count',
+        'warp_auto_interval_mins',
+        'warp_auto_scanner',
+        'warp_auto_sni',
+        'warp_auto_awg_i1',
+        'warp_auto_custom_targets',
+        'warp_auto_conservative',
+        'warp_auto_replace_degraded',
+        'warp_auto_pinned_slots',
+        'warp_auto_include_colos',
+        'warp_auto_exclude_colos',
+        'warp_auto_include_colo_countries',
+        'warp_auto_exclude_colo_countries',
+        'warp_auto_include_exit_countries',
+        'warp_auto_exclude_exit_countries',
+        'warp_auto_min_data_kb',
+        'warp_auto_check_youtube',
+        'warp_auto_check_discord',
+        'warp_auto_check_telegram',
+        'warp_auto_check_custom_url',
+        'warp_auto_services',
+        'warp_auto_match_mode',
+        'warp_auto_resource_tier',
+      ].forEach((k) => uci.unset(UCI_PACKAGE, sectionId, k));
     }
   };
 
@@ -5936,6 +5997,1209 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.placeholder = 'm4';
   o.depends('source_type', 'warp');
+
+  // ── 5b. Cloudflare WARP Auto (Managed Pool) ───────────────────────────────
+  const _ensureWarpAutoSaStyles = () => {
+    if (
+      typeof document === 'undefined' ||
+      typeof document.createElement !== 'function' ||
+      !document.head
+    ) {
+      return;
+    }
+    const existing = document.getElementById('tachyon-warp-auto-sa-css');
+    if (existing) existing.remove();
+    const style = document.createElement('style');
+    style.id = 'tachyon-warp-auto-sa-css';
+    style.textContent = `
+.tachyon-wa-select__native{display:none !important}
+.tachyon-wa-select{position:relative;width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+.tachyon-wa-select__trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:36px;padding:6px 10px;border-radius:var(--r-btn,8px);border:1px solid var(--border-strong,rgba(255,255,255,.15));background:var(--surface,#141416);color:var(--text,#f5f5f7);font-size:13px;line-height:1.35;text-align:left;cursor:pointer;box-sizing:border-box;transition:border-color .14s ease,box-shadow .14s ease,background-color .14s ease}
+.tachyon-wa-select__trigger:hover{border-color:var(--border-hi,rgba(255,255,255,.24))}
+.tachyon-wa-select.is-open{z-index:3600}
+.tachyon-wa-select.is-open>.tachyon-wa-select__trigger{border-color:var(--accent,#0a84ff);box-shadow:0 0 0 3px var(--accent-soft,rgba(10,132,255,.16))}
+.tachyon-view .cbi-value:has(.tachyon-wa-select.is-open),#modal_overlay .cbi-value:has(.tachyon-wa-select.is-open),.cbi-modal .cbi-value:has(.tachyon-wa-select.is-open){position:relative !important;z-index:3500 !important}
+.tachyon-wa-select__label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tachyon-wa-select__chev{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;color:var(--text2,#a1a1a6);transition:transform .15s ease}
+.tachyon-wa-select.is-open .tachyon-wa-select__chev{transform:rotate(180deg);color:var(--accent-text,#409cff)}
+.tachyon-wa-select__panel{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:3600;max-height:240px;overflow-y:auto;padding:4px;border-radius:var(--r-btn,8px);border:1px solid var(--border-strong,rgba(255,255,255,.15));background:var(--surface,#141416);box-shadow:var(--shadow-popover,0 18px 44px rgba(0,0,0,.62));box-sizing:border-box;display:flex;flex-direction:column;gap:2px}
+.tachyon-wa-select__panel[hidden]{display:none !important}
+.tachyon-wa-select__opt{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:7px 10px;border:none;border-radius:6px;background:transparent;color:var(--text,#f5f5f7);font-size:13px;line-height:1.35;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease,color .12s ease}
+.tachyon-wa-select__opt:hover{background:var(--hover,#1c1c1f)}
+.tachyon-wa-select__opt.is-selected{background:var(--accent-soft,rgba(10,132,255,.16));color:var(--accent-text,#409cff);font-weight:500}
+.tachyon-wa-select__check{flex:0 0 auto;font-size:12px;opacity:.95}
+.tachyon-warp-auto-widget{border:1px solid var(--border,rgba(255,255,255,.08));border-radius:var(--r-card,12px);padding:12px 14px;background:var(--surface,#141416);color:var(--text,#f5f5f7);font-size:12.5px;box-sizing:border-box}
+.tachyon-wa-topbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px}
+.tachyon-wa-pills{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.tachyon-wa-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:var(--r-xs,6px);font-size:11px;font-weight:500;line-height:1.4;font-variant-numeric:tabular-nums;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--surface2,#1c1c1f);color:var(--text2,#a1a1a6)}
+.tachyon-wa-pill--mono{font-family:var(--mono,monospace);color:var(--text,#f5f5f7);background:var(--bg,#0b0b0c)}
+.tachyon-wa-pill--ok{color:var(--success,#30d158);border-color:var(--success-border,rgba(48,209,88,.34));background:var(--success-soft,rgba(48,209,88,.13))}
+.tachyon-wa-pill--warn{color:var(--warn,#ff9f0a);border-color:var(--warn-border,rgba(255,159,10,.35));background:var(--warn-soft,rgba(255,159,10,.13))}
+.tachyon-wa-pill--accent{color:var(--accent-text,#409cff);border-color:var(--accent-ring,rgba(10,132,255,.36));background:var(--accent-soft,rgba(10,132,255,.16))}
+.tachyon-wa-err-box{margin-bottom:8px;padding:8px 10px;border-radius:var(--r-btn,8px);border:1px solid var(--danger-border,rgba(255,69,58,.36));background:var(--danger-soft,rgba(255,69,58,.13));color:var(--text,#f5f5f7);font-size:12px;line-height:1.4;overflow-wrap:anywhere;word-break:break-word}
+.tachyon-wa-err-title{font-weight:500;color:var(--danger,#ff453a)}
+.tachyon-wa-err-details{margin-top:4px;font-size:11px;color:var(--text2,#a1a1a6)}
+.tachyon-wa-err-details summary{cursor:pointer;user-select:none}
+.tachyon-wa-err-details pre{margin:6px 0 0;padding:8px;border-radius:6px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg,#0b0b0c);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font-family:var(--mono,monospace);font-size:11px;color:var(--text2,#a1a1a6)}
+.tachyon-wa-warn-box{margin-bottom:8px;padding:8px 10px;border-radius:var(--r-btn,8px);border:1px solid var(--warn-border,rgba(255,159,10,.35));background:var(--warn-soft,rgba(255,159,10,.13));color:var(--warn,#ff9f0a);font-size:12px;line-height:1.4}
+.tachyon-wa-scan-meta{margin-bottom:8px;font-size:11.5px;color:var(--text2,#a1a1a6);font-variant-numeric:tabular-nums}
+.tachyon-wa-table-wrap{overflow-x:auto;border:1px solid var(--border,rgba(255,255,255,.08));border-radius:var(--r-btn,8px);background:var(--bg,#0b0b0c)}
+.tachyon-wa-slots-table{width:100%;border-collapse:collapse;font-size:12px}
+.tachyon-wa-slots-table thead th{padding:7px 9px;text-align:left;font-size:11px;font-weight:600;color:var(--text3,#7f7f84);border-bottom:1px solid var(--border,rgba(255,255,255,.08));white-space:nowrap}
+.tachyon-wa-slots-table tbody tr{border-top:1px solid var(--border,rgba(255,255,255,.08))}
+.tachyon-wa-slots-table tbody tr:first-child{border-top:none}
+.tachyon-wa-slots-table tbody tr:hover{background:var(--row-hover,rgba(255,255,255,.03))}
+.tachyon-wa-slots-table tbody td{padding:7px 9px;vertical-align:middle}
+.tachyon-wa-node-tag{font-family:var(--mono,monospace);font-size:12px;font-weight:500;color:var(--text,#f5f5f7);white-space:nowrap}
+.tachyon-wa-node-sub{margin-top:2px;font-family:var(--mono,monospace);font-size:11px;color:var(--text2,#a1a1a6);white-space:nowrap}
+.tachyon-wa-geo{white-space:nowrap;font-size:12px;color:var(--text2,#a1a1a6)}
+.tachyon-wa-rtt{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12px;color:var(--text,#f5f5f7)}
+.tachyon-wa-rtt-muted{color:var(--text3,#7f7f84)}
+.tachyon-wa-badges{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.tachyon-wa-badge{display:inline-flex;align-items:center;padding:2px 7px;border-radius:var(--r-xs,6px);font-size:11px;font-weight:500;line-height:1.35}
+.tachyon-wa-details{margin-top:4px;font-size:11px;color:var(--text2,#a1a1a6)}
+.tachyon-wa-details summary{cursor:pointer;user-select:none}
+.tachyon-wa-slot-tag{margin-left:5px;padding:1px 6px;border-radius:4px;border:1px solid var(--accent-ring,rgba(10,132,255,.36));background:var(--accent-soft,rgba(10,132,255,.16));color:var(--accent-text,#409cff);font-size:10px;font-weight:600}
+.tachyon-wa-ghost-btn{padding:3px 9px !important;font-size:11px !important;background:transparent !important;color:var(--text2,#a1a1a6) !important;border:1px solid var(--border-strong,rgba(255,255,255,.15)) !important}
+.tachyon-wa-ghost-btn:hover{background:var(--hover,#1c1c1f) !important;color:var(--text,#f5f5f7) !important}
+.tachyon-wa-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border,rgba(255,255,255,.08))}
+@media (max-width:768px){
+  .tachyon-warp-auto-widget{padding:10px;font-size:12px}
+  .tachyon-wa-topbar{flex-direction:column;align-items:stretch}
+  .tachyon-wa-slots-table th,.tachyon-wa-slots-table td{padding:5px 6px;font-size:11px}
+  .tachyon-wa-checks-col{min-width:190px}
+}`;
+    document.head.appendChild(style);
+  };
+  _ensureWarpAutoSaStyles();
+
+  const _enhanceWarpAutoSelect = (opt: any) => {
+    const origRender = opt.renderWidget;
+    if (typeof origRender !== 'function') return;
+    opt.renderWidget = function (
+      sectionId: string,
+      optionIndex: number,
+      cfgvalue: string,
+    ) {
+      const frameEl = origRender.call(this, sectionId, optionIndex, cfgvalue);
+      if (
+        !frameEl ||
+        typeof frameEl.querySelector !== 'function' ||
+        typeof document === 'undefined'
+      ) {
+        return frameEl;
+      }
+      const sel = frameEl.querySelector('select') as HTMLSelectElement | null;
+      if (!sel) return frameEl;
+      _ensureWarpAutoSaStyles();
+
+      sel.classList.add('tachyon-wa-select__native');
+      sel.style.setProperty('display', 'none', 'important');
+      sel.tabIndex = -1;
+      sel.setAttribute('aria-hidden', 'true');
+
+      const ns = 'http://www.w3.org/2000/svg';
+      const chevIcon =
+        typeof document.createElementNS === 'function'
+          ? (() => {
+              const svg = document.createElementNS(ns, 'svg');
+              svg.setAttribute('width', '14');
+              svg.setAttribute('height', '14');
+              svg.setAttribute('viewBox', '0 0 24 24');
+              svg.setAttribute('fill', 'none');
+              svg.setAttribute('stroke', 'currentColor');
+              svg.setAttribute('stroke-width', '2');
+              svg.setAttribute('stroke-linecap', 'round');
+              svg.setAttribute('stroke-linejoin', 'round');
+              svg.setAttribute('aria-hidden', 'true');
+              const p = document.createElementNS(ns, 'path');
+              p.setAttribute('d', 'm6 9 6 6 6-6');
+              svg.appendChild(p);
+              return svg;
+            })()
+          : E('span', {}, '▾');
+
+      const labelEl = E('span', { class: 'tachyon-wa-select__label' }, '');
+      const triggerBtn = E(
+        'button',
+        {
+          type: 'button',
+          class: 'tachyon-wa-select__trigger',
+          'aria-haspopup': 'listbox',
+          'aria-expanded': 'false',
+        },
+        [labelEl, E('span', { class: 'tachyon-wa-select__chev' }, [chevIcon])],
+      ) as HTMLButtonElement;
+      const panelEl = E('div', {
+        class: 'tachyon-wa-select__panel',
+        role: 'listbox',
+        hidden: '',
+      }) as HTMLElement;
+      const box = E('div', { class: 'tachyon-wa-select' }, [
+        triggerBtn,
+        panelEl,
+      ]) as HTMLElement;
+
+      const closePanel = () => {
+        box.classList.remove('is-open');
+        panelEl.hidden = true;
+        triggerBtn.setAttribute('aria-expanded', 'false');
+      };
+
+      const renderOptions = () => {
+        const curVal = sel.value;
+        const selectedOpt =
+          (sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null) ||
+          sel.options[0] ||
+          null;
+        labelEl.textContent = selectedOpt ? selectedOpt.text : '';
+        triggerBtn.disabled = Boolean(sel.disabled);
+
+        const optNodes: any[] = [];
+        for (let i = 0; i < sel.options.length; i++) {
+          const op = sel.options[i];
+          const isSel = op.value === curVal;
+          optNodes.push(
+            E(
+              'button',
+              {
+                type: 'button',
+                role: 'option',
+                'aria-selected': isSel ? 'true' : 'false',
+                class: `tachyon-wa-select__opt${isSel ? ' is-selected' : ''}`,
+                click: (ev: Event) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  if (sel.disabled) return;
+                  sel.value = op.value;
+                  sel.dispatchEvent(new Event('change', { bubbles: true }));
+                  renderOptions();
+                  closePanel();
+                  triggerBtn.focus();
+                },
+              },
+              [
+                E('span', { style: 'flex:1 1 auto;min-width:0;' }, op.text),
+                ...(isSel
+                  ? [E('span', { class: 'tachyon-wa-select__check' }, '✓')]
+                  : []),
+              ],
+            ),
+          );
+        }
+        panelEl.replaceChildren(...optNodes);
+      };
+
+      renderOptions();
+      sel.addEventListener('change', renderOptions);
+
+      triggerBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (sel.disabled) return;
+        const willOpen = panelEl.hidden;
+        if (typeof document.querySelectorAll === 'function') {
+          document
+            .querySelectorAll('.tachyon-wa-select.is-open')
+            .forEach((el) => {
+              if (el !== box) {
+                el.classList.remove('is-open');
+                const p = el.querySelector(
+                  '.tachyon-wa-select__panel',
+                ) as HTMLElement | null;
+                const b = el.querySelector('.tachyon-wa-select__trigger');
+                if (p) p.hidden = true;
+                if (b) b.setAttribute('aria-expanded', 'false');
+              }
+            });
+        }
+        if (willOpen) {
+          renderOptions();
+          box.classList.add('is-open');
+          panelEl.hidden = false;
+          triggerBtn.setAttribute('aria-expanded', 'true');
+        } else {
+          closePanel();
+        }
+      });
+
+      triggerBtn.addEventListener('keydown', (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape') closePanel();
+      });
+      panelEl.addEventListener('keydown', (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape') {
+          closePanel();
+          triggerBtn.focus();
+        }
+      });
+
+      if (typeof document.addEventListener === 'function') {
+        const onDocClick = (ev: MouseEvent) => {
+          if (!box.isConnected) {
+            document.removeEventListener('click', onDocClick);
+            return;
+          }
+          if (!box.contains(ev.target as Node)) closePanel();
+        };
+        document.addEventListener('click', onDocClick);
+      }
+
+      frameEl.appendChild(box);
+      return frameEl;
+    };
+  };
+
+  o = section.taboption(
+    'general',
+    form.ListValue,
+    'warp_auto_protocol',
+    _tr('Протокол WARP Auto', 'WARP Auto Protocol'),
+    _tr(
+      'Предпочтительный транспорт для автоматически поддерживаемого пула WARP.',
+      'Preferred transport protocol for the auto-managed WARP pool.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = 'auto';
+  o.value(
+    'auto',
+    _tr('Авто (AWG 3.1 + MASQUE HTTP/3)', 'Auto (AWG 3.1 + MASQUE HTTP/3)'),
+  );
+  o.value('awg31', 'AmneziaWG 3.1');
+  o.value('masque', 'MASQUE (HTTP/3 QUIC)');
+  o.value('masque-h2', 'MASQUE (HTTP/2 TLS)');
+  o.value('wg', _tr('WireGuard (стандартный)', 'WireGuard (Standard)'));
+  o.depends('source_type', 'warp_auto');
+  _enhanceWarpAutoSelect(o);
+
+  o = section.taboption(
+    'general',
+    form.Value,
+    'warp_auto_count',
+    _tr('Количество активных узлов (N)', 'Target Active Slots (N)'),
+    _tr(
+      'Сколько рабочих WARP-подключений (слотов) автоматически поддерживать в источнике (1–16).',
+      'Number of working WARP connections (slots) to maintain automatically (1–16).',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '3';
+  o.datatype = 'range(1,16)';
+  o.placeholder = '3';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'general',
+    form.Value,
+    'warp_auto_interval_mins',
+    _tr('Интервал проверки пула (мин)', 'Pool Maintenance Interval (mins)'),
+    _tr(
+      'Период фоновой проверки деградации (минимум 15 мин; 0 — только вручную). Консервативный режим не меняет исправные слоты.',
+      'Background maintenance check interval (minimum 15 mins; 0 = manual only). Conservative mode preserves healthy slots.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '360';
+  o.datatype = 'uinteger';
+  o.placeholder = '360';
+  o.depends('source_type', 'warp_auto');
+
+  const serviceCatalogFallback = Array.isArray(main.FALLBACK_SERVICE_CATALOG)
+    ? main.FALLBACK_SERVICE_CATALOG
+    : [
+        { id: 'telegram', title: 'Telegram', tier: 'service_specific_app' },
+        { id: 'discord', title: 'Discord', tier: 'service_specific_app' },
+        { id: 'youtube', title: 'YouTube', tier: 'service_specific_app' },
+        {
+          id: 'openai',
+          title: 'OpenAI / ChatGPT',
+          tier: 'service_specific_app',
+        },
+        { id: 'github', title: 'GitHub', tier: 'service_specific_app' },
+        { id: 'whatsapp', title: 'WhatsApp', tier: 'service_specific_app' },
+        { id: 'reddit', title: 'Reddit', tier: 'service_specific_app' },
+      ];
+
+  const servicePickerOption = section.taboption(
+    'general',
+    form.DynamicList,
+    'warp_auto_services',
+    _tr('Целевые сервисы (Service-Aware)', 'Target Services (Service-Aware)'),
+    _tr(
+      'Необязательно: выберите сервисы (Telegram, Discord, YouTube, OpenAI, списки TRS), работоспособность которых проверяется внутри туннеля до отбора.',
+      'Optional: select services (Telegram, Discord, YouTube, OpenAI, or TRS lists) verified inside the tunnel before ranking.',
+    ),
+  );
+  servicePickerOption.modalonly = true;
+  servicePickerOption.depends('source_type', 'warp_auto');
+  servicePickerOption.load = function (sectionId) {
+    return typeof main.parseServiceCsv === 'function'
+      ? main.parseServiceCsv(
+          uci.get(UCI_PACKAGE, sectionId, 'warp_auto_services'),
+        )
+      : asArray(uci.get(UCI_PACKAGE, sectionId, 'warp_auto_services'));
+  };
+  servicePickerOption.write = function (sectionId, vals) {
+    const clean =
+      typeof main.parseServiceCsv === 'function'
+        ? main.parseServiceCsv(vals)
+        : asArray(vals);
+    if (clean.length)
+      uci.set(UCI_PACKAGE, sectionId, 'warp_auto_services', clean);
+    else uci.unset(UCI_PACKAGE, sectionId, 'warp_auto_services');
+  };
+  servicePickerOption.remove = function (sectionId) {
+    uci.unset(UCI_PACKAGE, sectionId, 'warp_auto_services');
+  };
+  const _toMultiSelectChoices = (items: any[]) =>
+    (items || []).map((it) => ({
+      value: String(it.id || ''),
+      label: String(it.title || it.id || ''),
+      badge:
+        it.tier === 'generic_trs_limited' || it.has_deep_probes === false
+          ? 'TRS Generic (limited)'
+          : _tr('Профиль приложения', 'App Profile'),
+      tierName: String(it.group || 'service'),
+    }));
+  _toMultiSelectChoices(serviceCatalogFallback).forEach((c) => {
+    servicePickerOption.value(c.value, `${c.label} [${c.badge}]`);
+  });
+  let _catalogLoadedOnce = false;
+  if (typeof main.attachSearchableMultiSelectToOption === 'function') {
+    const msHandle = main.attachSearchableMultiSelectToOption(
+      servicePickerOption,
+      {
+        allowCustom: true,
+        choices: _toMultiSelectChoices(serviceCatalogFallback),
+        placeholder: _tr('Выберите сервисы...', 'Select target services...'),
+        searchPlaceholder: _tr(
+          'Поиск сервиса или TRS...',
+          'Search service or TRS list...',
+        ),
+        onBeforeOpen: async () => {
+          if (_catalogLoadedOnce) return;
+          try {
+            const res = await fs.exec('/usr/bin/tachyon', [
+              'warp_auto_services',
+            ]);
+            const parsed = JSON.parse((res && res.stdout) || '{}');
+            if (
+              parsed &&
+              Array.isArray(parsed.services) &&
+              parsed.services.length > 0
+            ) {
+              _catalogLoadedOnce = true;
+              if (msHandle && typeof msHandle.updateChoices === 'function') {
+                msHandle.updateChoices(_toMultiSelectChoices(parsed.services));
+              }
+            }
+          } catch {}
+        },
+      },
+    );
+  }
+
+  o = section.taboption(
+    'general',
+    form.ListValue,
+    'warp_auto_match_mode',
+    _tr('Режим совпадения сервисов', 'Service Match Mode'),
+    _tr(
+      'AND (по умолчанию) требует прохождения всех выбранных сервисов с ранней остановкой; ANY допускает совпадение хотя бы одного сервиса.',
+      'AND (default) requires all selected services with early exit; ANY accepts candidates passing at least one service.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = 'and';
+  o.value(
+    'and',
+    _tr('AND — все выбранные сервисы', 'AND — all selected services'),
+  );
+  o.value('any', _tr('ANY — любой из выбранных', 'ANY — any selected service'));
+  o.depends('source_type', 'warp_auto');
+  _enhanceWarpAutoSelect(o);
+
+  o = section.taboption(
+    'general',
+    form.ListValue,
+    'warp_auto_resource_tier',
+    _tr('Профиль проверок', 'Probe Profile'),
+    _tr(
+      'Баланс между скоростью отбора, нагрузкой на роутер и детальностью проверок сервисов.',
+      'Balance between discovery speed, router load, and service probe depth.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '';
+  o.value(
+    '',
+    _tr('Авто (рекомендуется · по ОЗУ)', 'Auto (recommended · by RAM)'),
+  );
+  o.value(
+    'low',
+    _tr(
+      'Экономный (128 MiB · ориентир ~96 KiB)',
+      'Light (128 MiB · ~96 KiB guide)',
+    ),
+  );
+  o.value(
+    'standard',
+    _tr(
+      'Сбалансированный (256 MiB · ориентир ~256 KiB)',
+      'Balanced (256 MiB · ~256 KiB guide)',
+    ),
+  );
+  o.value(
+    'high',
+    _tr(
+      'Подробный (512 MiB+ · ориентир ~1 MiB)',
+      'Detailed (512 MiB+ · ~1 MiB guide)',
+    ),
+  );
+  o.depends('source_type', 'warp_auto');
+  _enhanceWarpAutoSelect(o);
+
+  o = section.taboption(
+    'general',
+    form.DummyValue,
+    '_warp_auto_status',
+    _tr('Статус и слоты WARP Auto', 'WARP Auto Pool Status'),
+  );
+  o.modalonly = true;
+  o.depends('source_type', 'warp_auto');
+  o.cfgvalue = function () {
+    return '';
+  };
+  o.renderWidget = function (sectionId) {
+    const wrap = E('div', {
+      class: 'tachyon-warp-auto-widget',
+    });
+
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastPayload: any = null;
+    let scanPending = false;
+    let canceling = false;
+    let wasRunning = false;
+
+    const clearPoll = () => {
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const schedulePoll = () => {
+      clearPoll();
+      pollTimer = setTimeout(() => {
+        pollTimer = null;
+        if (!wrap.isConnected) return;
+        void loadStatus(true);
+      }, 1500);
+    };
+
+    const renderState = (payload: any, busyText?: string) => {
+      const effectivePayload = payload || lastPayload;
+      if (payload) lastPayload = payload;
+      const children: any[] = [];
+      const src =
+        (effectivePayload && effectivePayload.source) ||
+        (effectivePayload &&
+          Array.isArray(effectivePayload.sources) &&
+          effectivePayload.sources.find(
+            (s: any) => s.source_id === sectionId,
+          )) ||
+        null;
+      const scannerInstalled = Boolean(
+        effectivePayload && effectivePayload.scanner_installed,
+      );
+      const scannerVer = String(
+        (effectivePayload && effectivePayload.scanner_version) || '',
+      );
+      const scannerCompatible =
+        effectivePayload && effectivePayload.scanner_compatible !== false;
+      const prog = src && src.scan_progress ? src.scan_progress : null;
+      const isRunning = Boolean((prog && prog.running) || scanPending);
+
+      const engineLabel = scannerInstalled
+        ? scannerCompatible
+          ? `WARP Scanner ${scannerVer || 'installed'}`
+          : `WARP Scanner ${scannerVer || ''} (${_tr('несовместим → встроенный', 'incompatible → built-in')})`
+        : _tr('Встроенный движок + Ядро', 'Built-in Core Engine');
+
+      const healthyCount = src ? Number(src.healthy_slots || 0) : 0;
+      const targetCount = src ? Number(src.target_count || 0) : 0;
+      const progressLabel =
+        prog && prog.running
+          ? `${_tr('Сканирование', 'Scanning')}: ${prog.phase || 'running'}${prog.total ? ` (${prog.checked || 0}/${prog.total}${prog.found ? `, +${prog.found}` : ''})` : ''}`
+          : busyText || '';
+
+      const buttons: any[] = [
+        E(
+          'button',
+          {
+            type: 'button',
+            class: 'cbi-button cbi-button-action',
+            disabled: Boolean(isRunning || busyText) || undefined,
+            click: () => void triggerScan(),
+          },
+          isRunning
+            ? progressLabel || _tr('Сканирование...', 'Scanning...')
+            : busyText || _tr('Сканировать / Починить', 'Scan / Repair Pool'),
+        ),
+      ];
+
+      if (isRunning) {
+        buttons.push(
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'cbi-button cbi-button-negative',
+              disabled: canceling || undefined,
+              click: () => void cancelScan(),
+            },
+            canceling
+              ? _tr('Отмена...', 'Cancelling...')
+              : _tr('Отменить', 'Cancel'),
+          ),
+        );
+      }
+
+      buttons.push(
+        E(
+          'button',
+          {
+            type: 'button',
+            class: 'cbi-button tachyon-wa-ghost-btn',
+            disabled: Boolean(busyText) || undefined,
+            click: () => void loadStatus(false),
+          },
+          _tr('Обновить', 'Refresh'),
+        ),
+      );
+
+      const topBar = E('div', { class: 'tachyon-wa-topbar' }, [
+        E('div', { class: 'tachyon-wa-pills' }, [
+          E(
+            'span',
+            { class: 'tachyon-wa-pill tachyon-wa-pill--mono' },
+            engineLabel,
+          ),
+          src
+            ? E(
+                'span',
+                {
+                  class: `tachyon-wa-pill ${healthyCount > 0 ? 'tachyon-wa-pill--ok' : 'tachyon-wa-pill--warn'}`,
+                },
+                `${_tr('Здоровых слотов', 'Healthy slots')}: ${healthyCount}/${targetCount}`,
+              )
+            : E(
+                'span',
+                { style: 'color:var(--text3,#7f7f84);font-size:12px;' },
+                _tr(
+                  'Сохраните источник и нажмите «Сканировать»',
+                  'Save source first, then click Scan / Repair',
+                ),
+              ),
+          ...(src && Array.isArray(src.services) && src.services.length > 0
+            ? [
+                E(
+                  'span',
+                  { class: 'tachyon-wa-pill tachyon-wa-pill--accent' },
+                  `${_tr('Сервисы', 'Services')} (${String(src.match_mode || 'and').toUpperCase()}): ${src.qualified_slots || 0} OK · ${src.partial_slots || 0} partial${src.stale_slots ? ` · ${src.stale_slots} stale` : ''}${src.untested_slots ? ` · ${src.untested_slots} untested` : ''}`,
+                ),
+              ]
+            : []),
+        ]),
+        E('div', { class: 'tachyon-wa-pills' }, buttons),
+      ]);
+      children.push(topBar);
+
+      if (
+        src &&
+        Array.isArray(src.services) &&
+        src.services.length > 0 &&
+        Array.isArray(src.slots) &&
+        src.slots.length > 0 &&
+        Number(src.qualified_slots || 0) === 0
+      ) {
+        children.push(
+          E(
+            'div',
+            { class: 'tachyon-wa-warn-box' },
+            _tr(
+              'Ни один активный слот не прошёл полностью выбранную комбинацию сервисов. Нажмите «Сканировать» или откройте детали проверок ниже.',
+              'No active slot currently matches all selected service requirements. Click Scan / Repair or inspect Check details below.',
+            ),
+          ),
+        );
+      }
+
+      if (src && src.last_error) {
+        const formatted =
+          typeof main.formatWarpAutoErrorBanner === 'function'
+            ? main.formatWarpAutoErrorBanner(String(src.last_error))
+            : { summary: String(src.last_error), details: '' };
+        const errChildren: any[] = [
+          E('div', { class: 'tachyon-wa-err-title' }, formatted.summary),
+        ];
+        if (formatted.details) {
+          errChildren.push(
+            E('details', { class: 'tachyon-wa-err-details' }, [
+              E('summary', {}, _tr('Технические детали', 'Technical details')),
+              E('pre', {}, formatted.details),
+            ]),
+          );
+        }
+        children.push(E('div', { class: 'tachyon-wa-err-box' }, errChildren));
+      }
+
+      if (src && (src.last_candidates_count > 0 || src.last_duration_ms > 0)) {
+        const durSuffix = src.last_duration_ms
+          ? ` · ${(Number(src.last_duration_ms) / 1000).toFixed(1)}s`
+          : '';
+        children.push(
+          E(
+            'div',
+            { class: 'tachyon-wa-scan-meta' },
+            `${_tr('Последнее сканирование', 'Last scan')}: ${_tr('кандидатов', 'candidates')} ${src.last_candidates_count} · ${_tr('гео/colo', 'geo')} ${src.filtered_out_geo} · ${_tr('данные', 'data')} ${src.filtered_out_data} · ${_tr('сервисы', 'apps')} ${src.filtered_out_apps}${durSuffix}`,
+          ),
+        );
+      }
+
+      const slots = (src && Array.isArray(src.slots) ? src.slots : []) as any[];
+      if (slots.length > 0) {
+        const rows = slots.map((slot) => {
+          const checks: string[] = [];
+          if (slot.data_ok) {
+            checks.push(`${Math.round(Number(slot.data_bytes || 0) / 1024)}K`);
+          }
+          if (slot.youtube_ok === true) checks.push('YT');
+          else if (slot.youtube_ok === false) checks.push('!YT');
+          if (slot.discord_ok === true) checks.push('DC');
+          else if (slot.discord_ok === false) checks.push('!DC');
+          if (slot.telegram_ok === true) checks.push('TG');
+          else if (slot.telegram_ok === false) checks.push('!TG');
+          if (slot.custom_url_ok === true) checks.push('URL');
+          else if (slot.custom_url_ok === false) checks.push('!URL');
+
+          const health = String(slot.health || 'empty');
+          const healthColor =
+            health === 'healthy'
+              ? 'var(--success,#30d158)'
+              : health === 'degraded' || health === 'suspect'
+                ? 'var(--warn,#ff9f0a)'
+                : health === 'unreachable'
+                  ? 'var(--danger,#ff453a)'
+                  : 'var(--text3,#7f7f84)';
+
+          const stateBadges: any[] = [
+            E(
+              'span',
+              { style: `font-weight:600;color:${healthColor};` },
+              health,
+            ),
+          ];
+          if (slot.manually_selected) {
+            stateBadges.push(
+              E('span', { class: 'tachyon-wa-slot-tag' }, 'active'),
+            );
+          }
+          if (slot.failover_bound) {
+            stateBadges.push(
+              E('span', { class: 'tachyon-wa-slot-tag' }, 'failover'),
+            );
+          }
+
+          const svcEvals =
+            slot.service_evaluations &&
+            typeof slot.service_evaluations === 'object'
+              ? Object.values(slot.service_evaluations as Record<string, any>)
+              : [];
+          const svcCellChildren: any[] = [];
+          if (
+            svcEvals.length > 0 &&
+            typeof main.classifyServiceBadge === 'function'
+          ) {
+            svcCellChildren.push(
+              E(
+                'div',
+                { class: 'tachyon-wa-badges' },
+                svcEvals.map((ev: any) => {
+                  const pres = main.classifyServiceBadge(ev);
+                  return E(
+                    'span',
+                    {
+                      class: 'tachyon-wa-badge',
+                      style: `background:${pres.bg};color:${pres.fg};border:1px solid ${pres.border || 'var(--border,rgba(255,255,255,.08))'};`,
+                      title:
+                        ev.confidence_note || ev.failure_reason || pres.label,
+                    },
+                    `${ev.service_id}: ${pres.label}`,
+                  );
+                }),
+              ),
+            );
+            const detailLines = svcEvals
+              .filter(
+                (ev: any) =>
+                  (Array.isArray(ev.checks) && ev.checks.length > 0) ||
+                  (Array.isArray(ev.verified_aspects) &&
+                    ev.verified_aspects.length > 0) ||
+                  (Array.isArray(ev.unverified_aspects) &&
+                    ev.unverified_aspects.length > 0) ||
+                  ev.confidence_note ||
+                  ev.failure_reason,
+              )
+              .map((ev: any) => {
+                const sub = Array.isArray(ev.checks)
+                  ? ev.checks
+                      .map(
+                        (c: any) =>
+                          `${c.ok ? '✓' : '✗'} ${c.check_id}${c.status_code ? ` (${c.status_code})` : ''} ${c.elapsed_ms || 0}ms`,
+                      )
+                      .join(', ')
+                  : '';
+                const vAsp =
+                  Array.isArray(ev.verified_aspects) &&
+                  ev.verified_aspects.length > 0
+                    ? ` [✓ ${ev.verified_aspects.join(', ')}]`
+                    : '';
+                const uAsp =
+                  Array.isArray(ev.unverified_aspects) &&
+                  ev.unverified_aspects.length > 0
+                    ? ` [? ${ev.unverified_aspects.join(', ')}]`
+                    : '';
+                const note = ev.failure_reason || ev.confidence_note || '';
+                return E(
+                  'div',
+                  {},
+                  `${ev.service_id}: ${sub}${vAsp}${uAsp}${note ? ` — ${note}` : ''}`,
+                );
+              });
+            if (detailLines.length > 0) {
+              svcCellChildren.push(
+                E('details', { class: 'tachyon-wa-details' }, [
+                  E('summary', {}, _tr('Детали проверок', 'Check details')),
+                  ...detailLines,
+                ]),
+              );
+            }
+          } else {
+            svcCellChildren.push(E('span', {}, checks.join(' ') || '—'));
+          }
+
+          return E('tr', {}, [
+            E('td', {}, [
+              E(
+                'div',
+                { class: 'tachyon-wa-node-tag' },
+                String(slot.tag || slot.slot),
+              ),
+              E(
+                'div',
+                { class: 'tachyon-wa-node-sub' },
+                `${slot.protocol || '—'} · ${slot.endpoint || '—'}`,
+              ),
+            ]),
+            E(
+              'td',
+              { class: 'tachyon-wa-geo' },
+              slot.colo
+                ? `${slot.colo} (${slot.colo_country || '?'}) → ${slot.exit_country || '?'}`
+                : '—',
+            ),
+            E(
+              'td',
+              {
+                class: slot.latency_ms
+                  ? 'tachyon-wa-rtt'
+                  : 'tachyon-wa-rtt tachyon-wa-rtt-muted',
+              },
+              slot.latency_ms
+                ? `${slot.latency_ms}ms / ${Number(slot.loss_pct || 0).toFixed(0)}%`
+                : '—',
+            ),
+            E('td', { class: 'tachyon-wa-checks-col' }, svcCellChildren),
+            E('td', { style: 'white-space:nowrap;' }, stateBadges),
+            E('td', {}, [
+              E(
+                'button',
+                {
+                  type: 'button',
+                  class: 'cbi-button tachyon-wa-ghost-btn',
+                  click: () => void togglePin(Number(slot.slot), !slot.pinned),
+                },
+                slot.pinned
+                  ? _tr('Открепить', 'Unpin')
+                  : _tr('Закрепить', 'Pin'),
+              ),
+            ]),
+          ]);
+        });
+        children.push(
+          E('div', { class: 'tachyon-wa-table-wrap' }, [
+            E('table', { class: 'tachyon-wa-slots-table' }, [
+              E('thead', {}, [
+                E('tr', {}, [
+                  E('th', {}, _tr('Узел / Endpoint', 'Node / Endpoint')),
+                  E('th', {}, 'Colo → Exit'),
+                  E('th', {}, 'RTT / Loss'),
+                  E('th', {}, _tr('Проверки', 'Checks')),
+                  E('th', {}, _tr('Статус', 'State')),
+                  E('th', {}, _tr('Пин', 'Pin')),
+                ]),
+              ]),
+              E('tbody', {}, rows),
+            ]),
+          ]),
+        );
+
+        const actionBar = E('div', { class: 'tachyon-wa-actions' }, [
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'cbi-button tachyon-wa-ghost-btn',
+              click: () => void deployAction('balancer', ''),
+            },
+            _tr('В балансировщик (urltest)', 'Deploy to urltest Balancer'),
+          ),
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'cbi-button tachyon-wa-ghost-btn',
+              click: () => void openSectionDeployModal(),
+            },
+            _tr('Добавить в секцию', 'Deploy to Section'),
+          ),
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'cbi-button tachyon-wa-ghost-btn',
+              click: () => void openSafeExportModal(),
+            },
+            _tr('Безопасный экспорт (без ключей)', 'Safe Export (redacted)'),
+          ),
+        ]);
+        children.push(actionBar);
+      }
+
+      wrap.replaceChildren(...children);
+    };
+
+    const loadStatus = (fromPoll = false) => {
+      if (!fromPoll && !scanPending) {
+        renderState(null, _tr('Загрузка...', 'Loading...'));
+      }
+      return fs
+        .exec('/usr/bin/tachyon', ['warp_auto_status', sectionId])
+        .then((res) => {
+          const data = JSON.parse((res && res.stdout) || '{}');
+          const src =
+            (data && data.source) ||
+            (data &&
+              Array.isArray(data.sources) &&
+              data.sources.find((s: any) => s.source_id === sectionId)) ||
+            null;
+          const nowRunning = Boolean(
+            src && src.scan_progress && src.scan_progress.running,
+          );
+          if (nowRunning) {
+            wasRunning = true;
+            scanPending = false;
+            renderState(data);
+            if (wrap.isConnected) schedulePoll();
+          } else {
+            const completedNow = wasRunning || scanPending;
+            wasRunning = false;
+            scanPending = false;
+            canceling = false;
+            clearPoll();
+            renderState(data);
+            if (completedNow && src && !src.last_error) {
+              ui.addNotification(
+                null,
+                E(
+                  'p',
+                  _tr('Пул WARP Auto обновлён.', 'WARP Auto pool updated.'),
+                ),
+                'info',
+              );
+            }
+          }
+        })
+        .catch(() => {
+          scanPending = false;
+          canceling = false;
+          if (!fromPoll) renderState(null);
+          else if (wrap.isConnected && wasRunning) schedulePoll();
+        });
+    };
+
+    const triggerScan = () => {
+      scanPending = true;
+      wasRunning = true;
+      renderState(null, _tr('Запуск сканирования...', 'Starting scan...'));
+      return fs
+        .exec('/usr/bin/tachyon', ['warp_auto_scan', sectionId, '0', 'async'])
+        .then((res) => {
+          const data = JSON.parse((res && res.stdout) || '{}');
+          if (!data || data.ok === false || data.success === false) {
+            throw new Error(
+              (data && data.error) ||
+                _tr(
+                  'Ошибка запуска сканирования WARP Auto',
+                  'Failed to start WARP Auto scan',
+                ),
+            );
+          }
+          if (data.source) {
+            renderState(data);
+          }
+          return loadStatus(true);
+        })
+        .catch((err) => {
+          scanPending = false;
+          wasRunning = false;
+          clearPoll();
+          ui.addNotification(
+            null,
+            E(
+              'p',
+              `${_tr('WARP Auto ошибка', 'WARP Auto error')}: ${err.message || err}`,
+            ),
+            'error',
+          );
+          return loadStatus(false);
+        });
+    };
+
+    const cancelScan = () => {
+      canceling = true;
+      renderState(null);
+      return fs
+        .exec('/usr/bin/tachyon', ['warp_auto_cancel', sectionId])
+        .then(() => loadStatus(true))
+        .catch(() => {
+          canceling = false;
+          return loadStatus(true);
+        });
+    };
+
+    const togglePin = (slot: number, pinned: boolean) => {
+      renderState(null, _tr('Обновление...', 'Updating...'));
+      return fs
+        .exec('/usr/bin/tachyon', [
+          'warp_auto_pin_slot',
+          sectionId,
+          String(slot),
+          pinned ? '1' : '0',
+        ])
+        .then((res) => {
+          const data = JSON.parse((res && res.stdout) || '{}');
+          renderState(data);
+        })
+        .catch(() => loadStatus(false));
+    };
+
+    const deployAction = async (
+      mode: 'section' | 'balancer',
+      targetId: string,
+    ) => {
+      try {
+        const payload =
+          typeof main.buildDeployPayload === 'function'
+            ? main.buildDeployPayload(sectionId, mode, targetId)
+            : { source_id: sectionId, mode, target_id: targetId };
+        const res = await fs.exec('/usr/bin/tachyon', [
+          'warp_auto_deploy',
+          JSON.stringify(payload),
+        ]);
+        const data = JSON.parse((res && res.stdout) || '{}');
+        if (!data || data.ok === false) {
+          throw new Error((data && data.error) || 'Deploy failed');
+        }
+        ui.addNotification(
+          null,
+          E(
+            'p',
+            `${_tr('Развёрнуто в', 'Deployed to')} ${data.mode}: ${data.target_id}`,
+          ),
+          'info',
+        );
+        void loadStatus(false);
+      } catch (err: any) {
+        ui.addNotification(
+          null,
+          E(
+            'p',
+            `${_tr('Ошибка развёртывания', 'Deploy error')}: ${err?.message || err}`,
+          ),
+          'error',
+        );
+      }
+    };
+
+    const openSectionDeployModal = () => {
+      const secs = (uci.sections(UCI_PACKAGE, 'section') || []).filter(
+        (s) => s && s['.name'],
+      );
+      if (secs.length === 0) {
+        ui.addNotification(
+          null,
+          E(
+            'p',
+            _tr(
+              'Секции маршрутизации не найдены.',
+              'No routing sections found.',
+            ),
+          ),
+          'warning',
+        );
+        return;
+      }
+      const sel = E(
+        'select',
+        { class: 'cbi-input-select', style: 'width:100%;margin-top:8px;' },
+        secs.map((s) =>
+          E(
+            'option',
+            { value: s['.name'] },
+            `${s.label || s.name || s['.name']} (${s['.name']})`,
+          ),
+        ),
+      );
+      ui.showModal(
+        _tr(
+          'Добавить слоты WARP Auto в секцию',
+          'Deploy WARP Auto Slots to Section',
+        ),
+        [
+          E(
+            'p',
+            {},
+            _tr(
+              'Выберите целевую секцию маршрутизации:',
+              'Choose target routing section:',
+            ),
+          ),
+          sel,
+          E(
+            'div',
+            {
+              class: 'right',
+              style:
+                'margin-top:12px;display:flex;gap:8px;justify-content:flex-end;',
+            },
+            [
+              E(
+                'button',
+                {
+                  type: 'button',
+                  class: 'cbi-button',
+                  click: () => ui.hideModal(),
+                },
+                _tr('Отмена', 'Cancel'),
+              ),
+              E(
+                'button',
+                {
+                  type: 'button',
+                  class: 'cbi-button cbi-button-action',
+                  click: () => {
+                    const chosen = String(
+                      (sel as HTMLSelectElement).value || '',
+                    );
+                    ui.hideModal();
+                    if (chosen) void deployAction('section', chosen);
+                  },
+                },
+                _tr('Применить', 'Deploy'),
+              ),
+            ],
+          ),
+        ],
+      );
+    };
+
+    const openSafeExportModal = async () => {
+      try {
+        const res = await fs.exec('/usr/bin/tachyon', [
+          'warp_auto_export',
+          sectionId,
+        ]);
+        const text = (res && res.stdout) || '{}';
+        const pre = E(
+          'textarea',
+          {
+            readonly: true,
+            style:
+              'width:100%;min-height:240px;font-family:monospace;font-size:11px;',
+          },
+          text,
+        );
+        ui.showModal(
+          _tr(
+            'Безопасный экспорт (ключевые секреты скрыты)',
+            'Safe Export (Secrets Redacted)',
+          ),
+          [
+            pre,
+            E(
+              'div',
+              {
+                class: 'right',
+                style:
+                  'margin-top:10px;display:flex;gap:8px;justify-content:flex-end;',
+              },
+              [
+                E(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'cbi-button cbi-button-action',
+                    click: () => {
+                      if (
+                        navigator.clipboard &&
+                        navigator.clipboard.writeText
+                      ) {
+                        void navigator.clipboard.writeText(text);
+                      }
+                    },
+                  },
+                  _tr('Копировать', 'Copy JSON'),
+                ),
+                E(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'cbi-button',
+                    click: () => ui.hideModal(),
+                  },
+                  _tr('Закрыть', 'Close'),
+                ),
+              ],
+            ),
+          ],
+        );
+      } catch (err: any) {
+        ui.addNotification(
+          null,
+          E(
+            'p',
+            `${_tr('Ошибка экспорта', 'Export error')}: ${err?.message || err}`,
+          ),
+          'error',
+        );
+      }
+    };
+
+    void loadStatus(false);
+    return wrap;
+  };
 
   // ── 6. FPTN VPN ───────────────────────────────────────────────────────────
   o = section.taboption(
@@ -9196,6 +10460,278 @@ function createOutboundsContent(section) {
   );
   o.modalonly = true;
   o.depends('source_type', 'subscription');
+
+  // ── WARP Auto Advanced Parameters ─────────────────────────────────────────
+  o = section.taboption(
+    'advanced',
+    form.ListValue,
+    'warp_auto_scanner',
+    _tr('Бэкенд сканирования WARP Auto', 'WARP Auto Scanner Backend'),
+    _tr(
+      '«Авто» использует опциональный пакет tachyon-warp-scanner, если он установлен, либо встроенный движок Rust + Ядро.',
+      'Auto uses optional tachyon-warp-scanner when installed, falling back cleanly to the built-in Rust + Core verifier.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = 'auto';
+  o.value('auto', _tr('Авто (рекомендуется)', 'Auto (Recommended)'));
+  o.value('built_in', _tr('Встроенный Rust + Ядро', 'Built-in Rust + Core'));
+  o.value(
+    'warpscout',
+    _tr('Внешний tachyon-warp-scanner', 'External tachyon-warp-scanner'),
+  );
+  o.depends('source_type', 'warp_auto');
+  _enhanceWarpAutoSelect(o);
+
+  o = section.taboption(
+    'advanced',
+    form.Flag,
+    'warp_auto_conservative',
+    _tr('Консервативное обновление слотов', 'Conservative Slot Updates'),
+    _tr(
+      'Не заменять исправные рабочие слоты ради более низкого пинга; заменять только недоступные или устойчиво деградировавшие.',
+      'Keep healthy working slots untouched rather than chasing lower RTT; replace only unreachable or persistently degraded slots.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '1';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Flag,
+    'warp_auto_replace_degraded',
+    _tr('Заменять деградировавшие слоты', 'Replace Degraded Slots'),
+    _tr(
+      'По умолчанию заменяются только полностью недоступные слоты (unreachable). Включите, чтобы также заменять устойчиво деградировавшие слоты.',
+      'By default only unreachable slots are replaced. Enable to also replace persistently degraded slots.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '0';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'warp_auto_include_colos',
+    _tr(
+      'Фильтр Edge Node (Colo) — разрешить',
+      'Include Cloudflare Edge Node (Colo)',
+    ),
+    _tr(
+      'Необязательный список IATA-кодов пограничных узлов Cloudflare через запятую. По умолчанию пусто.',
+      'Optional comma-separated Cloudflare edge Colo IATA codes to require. Empty allows all.',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = 'FRA, AMS, WAW';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'warp_auto_exclude_colos',
+    _tr(
+      'Фильтр Edge Node (Colo) — исключить',
+      'Exclude Cloudflare Edge Node (Colo)',
+    ),
+    _tr(
+      'Необязательный список IATA-кодов пограничных узлов для исключения (например DME). Жёстких исключений по умолчанию нет.',
+      'Optional comma-separated edge Colo IATA codes to exclude (e.g. DME). No exclusions are hardcoded.',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = 'DME, LED';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'warp_auto_include_colo_countries',
+    _tr(
+      'Страна Edge Node (ColoCountry) — разрешить',
+      'Include Edge Node Country (ColoCountry)',
+    ),
+    _tr(
+      'Необязательные ISO2-коды стран пограничного узла через запятую.',
+      'Optional comma-separated ISO2 country codes for the Cloudflare edge node location.',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = 'DE, NL, PL';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'warp_auto_exclude_colo_countries',
+    _tr(
+      'Страна Edge Node (ColoCountry) — исключить',
+      'Exclude Edge Node Country (ColoCountry)',
+    ),
+    _tr(
+      'Необязательные ISO2-коды стран пограничного узла для исключения.',
+      'Optional comma-separated ISO2 country codes of edge node locations to exclude.',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = 'RU';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'warp_auto_include_exit_countries',
+    _tr(
+      'Выходной IP (ExitCountry) — разрешить',
+      'Include Exit Country (ExitCountry)',
+    ),
+    _tr(
+      'Необязательные ISO2-коды страны выходного IP (отличается от Colo: например Colo FRA может иметь ExitCountry RU).',
+      'Optional comma-separated ISO2 exit-IP countries (independent of Colo; e.g. FRA colo may present ExitCountry RU).',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = 'DE, NL, US';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'warp_auto_exclude_exit_countries',
+    _tr(
+      'Выходной IP (ExitCountry) — исключить',
+      'Exclude Exit Country (ExitCountry)',
+    ),
+    _tr(
+      'Необязательные ISO2-коды страны выходного IP для исключения.',
+      'Optional comma-separated ISO2 exit-IP countries to exclude.',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = 'CN';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'warp_auto_min_data_kb',
+    _tr(
+      'Минимум реального трафика (KiB)',
+      'Minimum Verified Tunnel Transfer (KiB)',
+    ),
+    _tr(
+      'Подтверждённый объём данных через туннель помимо handshake/RTT (от 8 до 4096 KiB, по умолчанию 64).',
+      'Real payload bytes verified through the tunnel beyond handshake/RTT (8–4096 KiB, default 64).',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '64';
+  o.datatype = 'uinteger';
+  o.placeholder = '64';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Flag,
+    'warp_auto_check_youtube',
+    _tr(
+      'Прикладная проверка YouTube + googlevideo.com',
+      'Verify YouTube + googlevideo.com',
+    ),
+    _tr(
+      'Опциональная проверка внутри туннеля: доступность youtube.com и загрузка видеодиапазона googlevideo.com (~24 KiB) до ранжирования.',
+      'Optional in-tunnel verification of both youtube.com and googlevideo.com media range transfer (~24 KiB) before ranking.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '0';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Flag,
+    'warp_auto_check_discord',
+    _tr('Прикладная проверка Discord', 'Verify Discord Access'),
+    _tr(
+      'Опциональная лёгкая проверка шлюза Discord (/api/v10/gateway) внутри туннеля.',
+      'Optional lightweight Discord gateway check inside the tunnel before ranking candidates.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '0';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Flag,
+    'warp_auto_check_telegram',
+    _tr('Прикладная проверка Telegram', 'Verify Telegram Access'),
+    _tr(
+      'Опциональная лёгкая проверка доступности Telegram внутри туннеля.',
+      'Optional lightweight Telegram web/handshake check inside the tunnel.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '0';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'warp_auto_check_custom_url',
+    _tr('Пользовательский URL проверки', 'Custom Application Check URL'),
+    _tr(
+      'Необязательный публичный HTTPS/HTTP URL (приватные/локальные адреса запрещены).',
+      'Optional public HTTPS/HTTP probe URL (private/loopback targets are blocked).',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = 'https://example.com/robots.txt';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'warp_auto_sni',
+    _tr('SNI для MASQUE', 'Custom MASQUE SNI'),
+    _tr(
+      'Необязательный Server Name Indication для MASQUE (по умолчанию consumer-masque.cloudflareclient.com).',
+      'Optional TLS Server Name Indication for MASQUE (default consumer-masque.cloudflareclient.com).',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = 'consumer-masque.cloudflareclient.com';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'warp_auto_awg_i1',
+    _tr('Сигнатура I1 для AmneziaWG 3.1', 'AWG 3.1 I1 Signature'),
+    _tr(
+      'Опциональная заголовчная имитация (CPS) для AWG 3.1; по умолчанию используется TLS-подобный префикс.',
+      'Optional CPS signature header for AWG 3.1; defaults to TLS-mimicking ClientHello/AppData prefix.',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = '<b 0x1703030020><r 16>';
+  o.depends('source_type', 'warp_auto');
+
+  o = section.taboption(
+    'advanced',
+    form.DynamicList,
+    'warp_auto_custom_targets',
+    _tr('Свои IP / CIDR / host:port', 'Custom Endpoint IPs / CIDRs'),
+    _tr(
+      'Дополнительные целевые IP, префиксы CIDR или пары IP:порт для проверки кандидатов.',
+      'Additional candidate endpoint IPs, CIDRs, or IP:port pairs to probe.',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = '188.114.96.0/24:2408';
+  o.depends('source_type', 'warp_auto');
 
   // Outbound Detour (Chain via another section)
   o = section.taboption(

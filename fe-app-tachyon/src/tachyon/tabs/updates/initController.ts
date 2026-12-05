@@ -975,7 +975,11 @@ async function runSilentCheckForComponent(
   error?: string;
 }> {
   const key: UpdatesActionKey =
-    component === 'tachyon' ? 'tachyonCheck' : 'tachyonCoreCheck';
+    component === 'tachyon'
+      ? 'tachyonCheck'
+      : component === 'warp-scanner'
+        ? 'warpScannerCheck'
+        : 'tachyonCoreCheck';
   const prevLoading = store.get().updatesActions[key]?.loading;
   if (prevLoading) {
     return {
@@ -1058,6 +1062,9 @@ async function checkAllUpdates() {
     const sys = store.get().diagnosticsSystemInfo;
     if (!isNotInstalled(sys.tachyon_core_version)) {
       targets.push('tachyon-core');
+    }
+    if (!isNotInstalled(getComponentCurrentVersion('warp-scanner'))) {
+      targets.push('warp-scanner');
     }
 
     const updatesFound: string[] = [];
@@ -1213,6 +1220,36 @@ function getComponentCards(): ComponentCard[] {
     return _('Loading...');
   };
 
+  const warpScannerInstalled = !isNotInstalled(
+    systemInfo.warp_scanner_installed === 1
+      ? systemInfo.warp_scanner_version
+      : 'not installed',
+  );
+  const warpScannerActions = getInstalledUpdateActions(
+    'warp-scanner',
+    'warpScannerCheck',
+    'warpScannerInstall',
+    warpScannerInstalled,
+  );
+  if (warpScannerInstalled) {
+    warpScannerActions.push(
+      {
+        key: 'warpScannerReinstall' as const,
+        text: _('Reinstall'),
+        icon: renderRotateCcwIcon24,
+        component: 'warp-scanner' as const,
+        action: 'reinstall' as const,
+      },
+      {
+        key: 'warpScannerRemove' as const,
+        text: _('Remove'),
+        icon: renderXIcon24,
+        component: 'warp-scanner' as const,
+        action: 'remove' as const,
+      },
+    );
+  }
+
   const cards: ComponentCard[] = [
     {
       component: 'tachyon',
@@ -1242,6 +1279,19 @@ function getComponentCards(): ComponentCard[] {
       repoUrl:
         systemInfo.tachyon_core_repo_url || COMPONENT_REPO_URLS['tachyon-core'],
       actions: tachyonCoreActions,
+      supportsVersions: true,
+    },
+    {
+      component: 'warp-scanner',
+      column: 1,
+      title: 'WARP Scanner',
+      version: systemInfoLoading
+        ? cachedVersionOrLoading('warp-scanner')
+        : formatCoreVersion(systemInfo.warp_scanner_version || 'not installed'),
+      latestVersion: getLatestVersion('warp-scanner'),
+      releaseUrl: getGitHubReleaseUrl('warp-scanner'),
+      repoUrl: COMPONENT_REPO_URLS['warp-scanner'],
+      actions: warpScannerActions,
       supportsVersions: true,
     },
   ];
@@ -1846,6 +1896,11 @@ function getComponentSubtitle(component: Tachyon.ComponentName): string {
       );
     case 'tachyon-core':
       return tr('Сетевое ядро маршрутизации', 'Network routing core');
+    case 'warp-scanner':
+      return tr(
+        'Опциональный сканер конечных точек WARP',
+        'Optional WARP endpoint scanner accelerator',
+      );
     default:
       return '';
   }
@@ -1855,6 +1910,9 @@ function getComponentEditionTag(
   component: Tachyon.ComponentName,
   systemInfo: StoreType['diagnosticsSystemInfo'],
 ): 'Full' | 'Light' | null {
+  if (component === 'warp-scanner') {
+    return null;
+  }
   const raw =
     component === 'tachyon'
       ? systemInfo.tachyon_edition || systemInfo.edition_capabilities?.edition
@@ -1872,8 +1930,10 @@ function renderComponentStatusCell(card: ComponentCard): HTMLElement {
   const sys = store.get().diagnosticsSystemInfo;
   const checkResult = getVisibleCheckResult(card.component);
   const notInstalled =
-    card.component === 'tachyon-core' &&
-    isNotInstalled(sys.tachyon_core_version);
+    (card.component === 'tachyon-core' &&
+      isNotInstalled(sys.tachyon_core_version)) ||
+    (card.component === 'warp-scanner' &&
+      isNotInstalled(getComponentCurrentVersion('warp-scanner')));
 
   if (notInstalled) {
     return E('div', { class: 'tachyon_updates-row__status' }, [
@@ -2015,11 +2075,14 @@ function renderComponentActionMenu(
 ): HTMLElement {
   const checkResult = getVisibleCheckResult(card.component);
   const reinstallAction = card.actions.find((a) => a.action === 'reinstall');
+  const removeAction = card.actions.find((a) => a.action === 'remove');
   const rollbackAction = card.actions.find((a) => a.action === 'rollback');
   const sys = store.get().diagnosticsSystemInfo;
   const isInstalled = !(
-    card.component === 'tachyon-core' &&
-    isNotInstalled(sys.tachyon_core_version)
+    (card.component === 'tachyon-core' &&
+      isNotInstalled(sys.tachyon_core_version)) ||
+    (card.component === 'warp-scanner' &&
+      isNotInstalled(getComponentCurrentVersion('warp-scanner')))
   );
 
   const items: Node[] = [
@@ -2114,6 +2177,32 @@ function renderComponentActionMenu(
     );
   }
 
+  if (removeAction) {
+    items.push(
+      E(
+        'button',
+        {
+          type: 'button',
+          class: 'tachyon_updates-menu__item',
+          style: 'color:#dc2626;',
+          disabled: disabled || undefined,
+          click: () => {
+            openMenuComponent = null;
+            renderUpdatesComponents();
+            if (shouldConfirmComponentAction(removeAction)) {
+              confirmReinstallAction(removeAction, () => {
+                void handleComponentAction(removeAction);
+              });
+              return;
+            }
+            void handleComponentAction(removeAction);
+          },
+        },
+        removeAction.text,
+      ),
+    );
+  }
+
   items.push(E('div', { class: 'tachyon_updates-menu__divider' }));
 
   items.push(
@@ -2161,8 +2250,10 @@ function renderComponentRow(card: ComponentCard): HTMLElement {
   const systemInfo = store.get().diagnosticsSystemInfo;
   const checkResult = getVisibleCheckResult(card.component);
   const notInstalled =
-    card.component === 'tachyon-core' &&
-    isNotInstalled(systemInfo.tachyon_core_version);
+    (card.component === 'tachyon-core' &&
+      isNotInstalled(systemInfo.tachyon_core_version)) ||
+    (card.component === 'warp-scanner' &&
+      isNotInstalled(getComponentCurrentVersion('warp-scanner')));
   const hasUpdate =
     checkResult?.status === 'outdated' ||
     checkResult?.status === 'outdated_same_release';
