@@ -2674,19 +2674,21 @@ fn test_event_observer_200_ring_does_not_replay_and_advances_seq() {
         ..Default::default()
     };
 
-    let (first, emitted_first) = collect_observed_event_notifications(&mut obs, &live, 1_000, true);
+    let (first, emitted_first) =
+        collect_observed_event_notifications(&mut obs, &live.events, 1_000, true);
     assert_eq!(first.len(), crate::store::MAX_EVENTS_RING);
     assert!(emitted_first);
     assert_eq!(obs.last_seen_event_seq, 205);
 
     // Repeating poll with a full 200-event ring must emit 0 notifications (no replay bug).
     let (second, emitted_second) =
-        collect_observed_event_notifications(&mut obs, &live, 1_005, true);
+        collect_observed_event_notifications(&mut obs, &live.events, 1_005, true);
     assert!(second.is_empty());
     assert!(!emitted_second);
 
     live.push_event("info", "core_mgr", "tachyon-core started (PID 4242)");
-    let (third, emitted_third) = collect_observed_event_notifications(&mut obs, &live, 1_305, true);
+    let (third, emitted_third) =
+        collect_observed_event_notifications(&mut obs, &live.events, 1_305, true);
     assert_eq!(third.len(), 1);
     assert!(emitted_third);
     assert!(third[0].1.contains("4242"));
@@ -2706,7 +2708,8 @@ fn test_watchdog_config_drift_restart_alert_rate_limited_300s() {
         "watchdog",
         "Watchdog action executed: L2_config_drift_reload",
     );
-    let (first, emitted_first) = collect_observed_event_notifications(&mut obs, &live, 1_000, true);
+    let (first, emitted_first) =
+        collect_observed_event_notifications(&mut obs, &live.events, 1_000, true);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].0, "restart");
     assert!(emitted_first);
@@ -2716,7 +2719,8 @@ fn test_watchdog_config_drift_restart_alert_rate_limited_300s() {
         "watchdog",
         "Watchdog action executed: L2_config_drift_reload",
     );
-    let (within_cooldown, _) = collect_observed_event_notifications(&mut obs, &live, 1_060, true);
+    let (within_cooldown, _) =
+        collect_observed_event_notifications(&mut obs, &live.events, 1_060, true);
     assert!(within_cooldown.is_empty());
 
     live.push_event(
@@ -2725,7 +2729,7 @@ fn test_watchdog_config_drift_restart_alert_rate_limited_300s() {
         "Watchdog action executed: L2_config_drift_reload",
     );
     let (after_cooldown, emitted_after) =
-        collect_observed_event_notifications(&mut obs, &live, 1_301, true);
+        collect_observed_event_notifications(&mut obs, &live.events, 1_301, true);
     assert_eq!(after_cooldown.len(), 1);
     assert_eq!(after_cooldown[0].0, "restart");
     assert!(emitted_after);
@@ -2936,17 +2940,17 @@ fn test_core_mgr_restart_alerts_rate_limited_300s() {
         ..Default::default()
     };
     live.push_event("info", "core_mgr", "Started tachyon-core (PID 101)");
-    let (n1, emitted1) = collect_observed_event_notifications(&mut obs, &live, 2_000, true);
+    let (n1, emitted1) = collect_observed_event_notifications(&mut obs, &live.events, 2_000, true);
     assert_eq!(n1.len(), 1);
     assert_eq!(n1[0].0, "restart");
     assert!(emitted1);
 
     live.push_event("info", "core_mgr", "Started tachyon-core (PID 102)");
-    let (n2, _) = collect_observed_event_notifications(&mut obs, &live, 2_050, true);
+    let (n2, _) = collect_observed_event_notifications(&mut obs, &live.events, 2_050, true);
     assert!(n2.is_empty());
 
     live.push_event("info", "core_mgr", "Started tachyon-core (PID 103)");
-    let (n3, emitted3) = collect_observed_event_notifications(&mut obs, &live, 2_301, true);
+    let (n3, emitted3) = collect_observed_event_notifications(&mut obs, &live.events, 2_301, true);
     assert_eq!(n3.len(), 1);
     assert_eq!(n3[0].0, "restart");
     assert!(emitted3);
