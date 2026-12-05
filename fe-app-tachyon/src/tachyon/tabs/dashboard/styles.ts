@@ -2,15 +2,6 @@
 import { TACHYON_UCI_PACKAGE as TACHYON_CBI_PREFIX } from '../../../constants';
 
 export const styles = `
-@font-face {
-    font-family: "Twemoji Country Flags";
-    src: url("/luci-static/resources/view/tachyon/fonts/TwemojiCountryFlags.woff2") format("woff2");
-    font-display: swap;
-    font-style: normal;
-    font-weight: normal;
-    unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E, U+E0073-E0074, U+E0077, U+E007F;
-}
-
 #cbi-${TACHYON_CBI_PREFIX}-dashboard-_mount_node {
     display: block;
     width: 100%;
@@ -1507,6 +1498,7 @@ body.dark-theme .tachyon_proto-popover__desc {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1515,20 +1507,26 @@ body.dark-theme .tachyon_proto-popover__desc {
 
 .tachyon_dashboard-page__urltest-details__priority-number {
     margin-right: 4px;
-    color: var(--text-color-medium, #aaa);
+    color: var(--text2, #aaa);
     font-family: var(--mono);
     font-size: 12px;
     font-weight: 600;
+    flex-shrink: 0;
 }
 
 .tachyon_dashboard-page__urltest-details__priority-level {
     padding: 1px 6px;
     border-radius: 4px;
-    color: var(--text-color-medium, #aaa);
+    color: var(--text2, #aaa);
     background: rgba(128, 128, 128, 0.15);
     font-size: 11px;
     font-weight: 400;
     white-space: nowrap;
+    max-width: 100%;
+    min-width: 0;
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .tachyon_dashboard-page__urltest-details__country-badge {
@@ -1631,6 +1629,49 @@ body.dark-theme .tachyon_proto-popover__desc {
     height: 15px !important;
     flex-shrink: 0 !important;
     display: block !important;
+}
+
+@media (max-width: 640px) {
+    .tachyon_dashboard-page__urltest-details__selected-value {
+        row-gap: 4px;
+    }
+
+    .tachyon_dashboard-page__urltest-details__row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+        padding: 9px 10px;
+    }
+
+    .tachyon_dashboard-page__urltest-details__row-name {
+        width: 100%;
+        flex-wrap: wrap;
+        row-gap: 4px;
+    }
+
+    .tachyon_dashboard-page__urltest-details__priority-name {
+        flex-wrap: wrap;
+        white-space: normal;
+        overflow: visible;
+    }
+
+    .tachyon_dashboard-page__urltest-details__priority-node {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .tachyon_dashboard-page__urltest-details__row-actions {
+        width: 100%;
+        justify-content: space-between;
+        padding-top: 6px;
+        border-top: 1px solid var(--border);
+    }
+
+    .tachyon_dashboard-page__urltest-details__select-btn {
+        min-height: 32px !important;
+        height: 32px !important;
+        padding: 0 12px !important;
+    }
 }
 
 .tachyon-nodes-view-switch,

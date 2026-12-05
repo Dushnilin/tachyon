@@ -166,7 +166,7 @@ export const styles = `
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px 10px;
     margin-bottom: 0;
     width: 100%;
     min-width: 0;
@@ -178,6 +178,8 @@ export const styles = `
     justify-content: flex-end;
     gap: 8px;
     flex: 0 0 auto;
+    margin-left: auto;
+    order: 2;
     min-width: 0;
 }
 
@@ -193,6 +195,10 @@ export const styles = `
     border-radius: 10px;
     background: var(--tachyon-monitoring-tabs-bg);
     box-sizing: border-box;
+}
+
+.tachyon_monitoring-page__controls > .tachyon_monitoring-page__tabs {
+    order: 1;
 }
 
 .tachyon_monitoring-page .btn.tachyon_monitoring-page__tab {
@@ -256,8 +262,9 @@ export const styles = `
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
-    flex: 1 1 auto;
+    gap: 8px;
+    flex: 1 0 100%;
+    order: 3;
     min-width: 0;
 }
 
@@ -807,11 +814,11 @@ export const styles = `
 }
 
 .tachyon_monitoring-page__table th:nth-child(1) {
-    width: 25%;
+    width: 21%;
 }
 
 .tachyon_monitoring-page__table th:nth-child(2) {
-    width: 6.5%;
+    width: 7%;
 }
 
 .tachyon_monitoring-page__table th:nth-child(3) {
@@ -819,23 +826,23 @@ export const styles = `
 }
 
 .tachyon_monitoring-page__table th:nth-child(4) {
-    width: 6.5%;
+    width: 8.5%;
 }
 
 .tachyon_monitoring-page__table th:nth-child(5) {
-    width: 9.5%;
+    width: 11%;
 }
 
 .tachyon_monitoring-page__table th:nth-child(6) {
-    width: 9.5%;
+    width: 10%;
 }
 
 .tachyon_monitoring-page__table th:nth-child(7) {
-    width: 23.5%;
+    width: 21.5%;
 }
 
 .tachyon_monitoring-page__table th:nth-child(8) {
-    width: 6.5%;
+    width: 8%;
 }
 
 .tachyon_monitoring-page__table tbody tr:last-child td {

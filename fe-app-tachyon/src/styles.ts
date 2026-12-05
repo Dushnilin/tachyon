@@ -2446,8 +2446,8 @@ body > header .dropdown-menu {
 }
 
 .tachyon-sidebar {
-    width: 220px;
-    min-width: 220px;
+    width: 238px;
+    min-width: 238px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
@@ -4197,7 +4197,8 @@ body > header .dropdown-menu {
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    min-width: 0;
+    flex: 1 1 auto;
+    min-width: 52%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -4211,8 +4212,13 @@ body > header .dropdown-menu {
 
 .tachyon-routing-row__mobile-sel {
     font-weight: 500;
-    opacity: 0.72;
-    flex-shrink: 0;
+    color: var(--text2);
+    min-width: 0;
+    flex: 0 1 auto;
+    max-width: 44%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .tachyon-routing-row__status-badge {
@@ -4459,6 +4465,14 @@ body > header .dropdown-menu {
     align-items: center;
     gap: 3px;
     max-width: 100%;
+    font-variant-numeric: tabular-nums;
+}
+
+.tachyon-routing-row__col-value > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
 }
 
 .tachyon-routing-row__selector-pill {
@@ -8936,9 +8950,38 @@ body[data-tachyon-ui-mode="simple"] [data-name="_prefix_color_presets"] {
 }
 
 .tachyon-studio-body--pipeline .tachyon-studio-card__head {
-    flex: 1 1 290px;
+    flex: 1 1 320px;
     min-width: 240px;
-    max-width: 380px;
+    max-width: 440px;
+}
+
+.tachyon-studio-body--cards .tachyon-studio-card__head {
+    align-items: flex-start;
+}
+
+.tachyon-studio-body--cards .tachyon-studio-card--balancer .tachyon-studio-card__identity {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    overflow: visible;
+}
+
+.tachyon-studio-body--cards .tachyon-studio-card--balancer .tachyon-studio-card__title-wrap {
+    flex: 1 1 100%;
+    order: 3;
+}
+
+.tachyon-studio-body--cards .tachyon-studio-card__pipeline {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+}
+
+.tachyon-studio-body--cards .tachyon-studio-card__pipe-stage {
+    flex: 0 0 auto;
+}
+
+.tachyon-studio-body--cards .tachyon-studio-card__pipe-arrow {
+    display: none;
 }
 
 .tachyon-studio-body--pipeline .tachyon-studio-card--balancer .tachyon-studio-card__head {
@@ -12501,6 +12544,24 @@ html body #modal_overlay .cbi-button-positive:hover:not(:disabled) {
     font-family: var(--mono);
     font-size: 10.5px;
     color: var(--text2);
+}
+
+@media (max-width: 640px) {
+    .tachyon-cmdk-kbd,
+    .tachyon-studio-body--pipeline .tachyon-studio-card__pipe-arrow {
+        display: none;
+    }
+
+    .tachyon-topbar {
+        padding: 6px 8px;
+        gap: 6px;
+    }
+
+    .tachyon-topbar__left,
+    .tachyon-topbar__right,
+    .tachyon-topbar__controls {
+        gap: 6px;
+    }
 }
 
 .tachyon-cmdk-overlay {
