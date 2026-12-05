@@ -5964,7 +5964,7 @@ impl CoreManager {
     /// Refresh a single subscription `OutboundSource` (or all sources in a `RoutingSection`, or all if `source_id` is empty).
     /// Syncs both via `tachyon-core` `/providers/proxies` and HTTP headers (`Subscription-Userinfo`).
     pub async fn refresh_subscription_source(&self, source_id: &str) -> anyhow::Result<usize> {
-        self.refresh_subscription_source_with_stats(source_id)
+        boxed_fut(|| self.refresh_subscription_source_with_stats(source_id))
             .await
             .map(|stats| stats.updated_sources)
     }
@@ -13698,6 +13698,24 @@ mod core_mgr_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[inline(never)]
+    fn preview_wizard_input_boxed<'a>(
+        mgr: &'a CoreManager,
+        raw_input: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+        Box::pin(mgr.preview_wizard_input(raw_input))
+    }
+
+    #[inline(never)]
+    fn refresh_subscription_source_with_stats_boxed<'a>(
+        mgr: &'a CoreManager,
+        source_id: &'a str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = anyhow::Result<SubscriptionRefreshStats>> + Send + 'a>,
+    > {
+        Box::pin(mgr.refresh_subscription_source_with_stats(source_id))
+    }
+
     #[tokio::test]
     async fn test_mixed_subscription_preview_and_refresh_stats() {
         let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
@@ -13745,7 +13763,7 @@ mod core_mgr_tests {
         let core = CoreManager::new(Arc::clone(&state));
 
         // 1. preview_wizard_input on mixed URI + AWG INI + invalid line + loopback stub
-        let preview = core.preview_wizard_input(mixed_uri_and_ini).await;
+        let preview = preview_wizard_input_boxed(&core, mixed_uri_and_ini).await;
         assert_eq!(preview["ok"], true);
         assert_eq!(preview["accepted"], 4, "preview: {preview}");
         assert_eq!(preview["skipped"], 2, "preview: {preview}");
@@ -13758,7 +13776,7 @@ mod core_mgr_tests {
         );
         let b64_once = base64_encode_std(plain_mixed.as_bytes());
         let b64_twice = base64_encode_std(b64_once.as_bytes());
-        let preview_b64 = core.preview_wizard_input(&b64_twice).await;
+        let preview_b64 = preview_wizard_input_boxed(&core, &b64_twice).await;
         assert_eq!(preview_b64["ok"], true);
         assert_eq!(preview_b64["accepted"], 3, "double-b64: {preview_b64}");
         assert_eq!(preview_b64["skipped"], 0, "double-b64: {preview_b64}");
@@ -13784,7 +13802,7 @@ mod core_mgr_tests {
             "    private-key: PRIVC\n",
             "    public-key: PUBC\n"
         );
-        let preview_clash = core.preview_wizard_input(clash_yaml).await;
+        let preview_clash = preview_wizard_input_boxed(&core, clash_yaml).await;
         assert_eq!(preview_clash["ok"], true);
         assert_eq!(preview_clash["accepted"], 3, "clash: {preview_clash}");
 
@@ -13804,13 +13822,12 @@ mod core_mgr_tests {
                 }
             ]
         }).to_string();
-        let preview_sb = core.preview_wizard_input(&sb_json).await;
+        let preview_sb = preview_wizard_input_boxed(&core, &sb_json).await;
         assert_eq!(preview_sb["ok"], true);
         assert_eq!(preview_sb["accepted"], 3, "sing-box: {preview_sb}");
 
         // 5. refresh_subscription_source_with_stats on local mixed file
-        let stats = core
-            .refresh_subscription_source_with_stats("sub_mixed")
+        let stats = refresh_subscription_source_with_stats_boxed(&core, "sub_mixed")
             .await
             .unwrap();
         assert_eq!(stats.updated_sources, 1);
