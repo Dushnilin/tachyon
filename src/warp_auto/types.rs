@@ -20,9 +20,9 @@ pub const MAX_POOL_COUNT: u8 = 16;
 pub const DEFAULT_INTERVAL_MINS: u32 = 360;
 pub const DEFAULT_MIN_DATA_KB: u32 = 64;
 pub const DEFAULT_COOLDOWN_SECS: i64 = 900;
-pub const DEFAULT_SCAN_DEADLINE_SECS: u64 = 90;
+pub const DEFAULT_SCAN_DEADLINE_SECS: u64 = 120;
 pub const MIN_COMPATIBLE_SCANNER_VERSION: (u64, u64, u64) = (0, 15, 0);
-pub const DEFAULT_AWG_I1: &str = "<b 0x1703030020><r 16>";
+pub const DEFAULT_AWG_I1: &str = "<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>";
 pub const DEFAULT_MASQUE_SNI: &str = "consumer-masque.cloudflareclient.com";
 /// Fixed tunnel MTU used across WARP Auto WG/AWG31/MASQUE probe & runtime nodes.
 pub(crate) const WARP_AUTO_FIXED_MTU: u16 = 1280;

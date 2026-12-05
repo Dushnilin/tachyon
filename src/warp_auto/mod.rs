@@ -608,6 +608,16 @@ async fn scan_and_reconcile_source_with_reg(
 
     if candidates.is_empty() {
         candidates = generate_candidate_endpoints(&src_snapshot, 10);
+    } else if candidates.len() < 4 {
+        let mut seen: HashSet<String> = candidates
+            .iter()
+            .map(|c| format!("{}:{}", c.protocol, c.endpoint))
+            .collect();
+        for fallback in generate_candidate_endpoints(&src_snapshot, 6) {
+            if seen.insert(format!("{}:{}", fallback.protocol, fallback.endpoint)) {
+                candidates.push(fallback);
+            }
+        }
     }
 
     // 5. Probe only enough candidates to satisfy needed replacements (+1 headroom), low-RAM capped.
@@ -796,7 +806,7 @@ async fn scan_and_reconcile_source_with_reg(
         let msg = if reason == "cancelled_by_user" {
             "Сканирование WARP Auto отменено пользователем".to_string()
         } else {
-            "Сканирование WARP Auto прервано по таймауту (90s)".to_string()
+            format!("Сканирование WARP Auto прервано по таймауту ({DEFAULT_SCAN_DEADLINE_SECS}s)")
         };
         st.last_scan_unix = unix_now_secs();
         st.last_error = msg.clone();

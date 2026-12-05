@@ -1797,3 +1797,77 @@ fn validate_custom_probe_url_handles_utf8_boundaries_schemes_and_malformed_input
     assert!(!sanitized.contains("tachyon_ws_accel_99"));
     assert!(sanitized.contains("<temp_account>"));
 }
+
+#[test]
+fn slot_matches_current_policy_enforces_explicit_protocol_switch() {
+    let mut src = sample_src("wa_mq");
+    src.warp_auto_protocol = "masque".to_string();
+    src.warp_auto_count = 1;
+    src.warp_auto_services = Vec::new();
+    let mut h3_slot = make_slot(
+        1,
+        "wa_mq",
+        "162.159.198.1:8095",
+        "WGKEY1",
+        SlotHealthState::Healthy,
+    );
+    h3_slot.protocol = "masque".to_string();
+    assert!(slot_matches_current_policy(&src, &h3_slot));
+
+    src.warp_auto_protocol = "masque-h2".to_string();
+    assert!(!slot_matches_current_policy(&src, &h3_slot));
+
+    let mut h2_cand_proto = make_cand("162.159.198.2:443", "AMS", "NL", "NL", 85, true, true, true);
+    h2_cand_proto.protocol = "masque-h2".to_string();
+
+    let (reconciled, plan) =
+        plan_pool_reconciliation(&src, true, &[h3_slot], &[h2_cand_proto], 5000, 900, false);
+    assert!(plan.config_changed);
+    assert_eq!(plan.replaced_slots, vec![1]);
+    assert_eq!(reconciled[0].protocol, "masque-h2");
+    assert_eq!(reconciled[0].endpoint, "162.159.198.2:443");
+
+    src.warp_auto_protocol = "auto".to_string();
+    assert!(slot_matches_current_policy(&src, &reconciled[0]));
+}
+
+#[test]
+fn warpscout_account_json_and_args_align_with_schema() {
+    let mq_only = WarpAccountBundle {
+        masque_device_id: "mq-dev-1".to_string(),
+        masque_access_token: "mq-tok-1".to_string(),
+        masque_private_key: "MQPRIVB64".to_string(),
+        masque_peer_public_key: "MQPUBB64".to_string(),
+        masque_ipv4: "172.16.0.2".to_string(),
+        masque_ipv6: "2606:4700:110::2".to_string(),
+        ..Default::default()
+    };
+
+    let j = super::scanner::build_warpscout_account_json(&mq_only, true);
+    assert_eq!(j["id"], "masque-only");
+    assert_eq!(j["access_token"], "masque-only");
+    assert!(!j["private_key"].as_str().unwrap_or("").is_empty());
+    assert!(!j["peer_public_key"].as_str().unwrap_or("").is_empty());
+    assert_eq!(j["masque"]["access_token"], "mq-tok-1");
+    assert_eq!(j["masque"]["private_key"], "MQPRIVB64");
+    assert!(
+        j["masque"]["peer_public_key"]
+            .as_str()
+            .unwrap_or("")
+            .contains("BEGIN PUBLIC KEY")
+    );
+
+    let mut src = sample_src("wa_awg");
+    src.warp_auto_count = 1;
+    let args = super::scanner::build_warpscout_scan_args(
+        std::path::Path::new("/tmp/acct.json"),
+        "awg31",
+        DEFAULT_MASQUE_SNI,
+        DEFAULT_AWG_I1,
+        &src,
+    );
+    assert!(args.contains(&"-i1".to_string()));
+    assert!(args.contains(&DEFAULT_AWG_I1.to_string()));
+    assert!(!args.contains(&"-P".to_string()));
+    assert!(args.windows(2).any(|w| w == ["-jt", "4"]));
+}

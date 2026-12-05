@@ -332,6 +332,10 @@ pub fn has_any_app_check(src: &OutboundSource) -> bool {
 }
 
 pub fn slot_matches_current_policy(src: &OutboundSource, slot: &WarpSlotState) -> bool {
+    let desired_proto = WarpAutoProtocol::parse(&src.warp_auto_protocol);
+    if desired_proto != WarpAutoProtocol::Auto && slot.protocol != desired_proto.as_str() {
+        return false;
+    }
     if !matches_geo_filters(src, &slot.colo, &slot.colo_country, &slot.exit_country) {
         return false;
     }

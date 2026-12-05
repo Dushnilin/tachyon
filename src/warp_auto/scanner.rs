@@ -166,6 +166,108 @@ pub fn parse_warpscout_scan_json(
     Ok(out)
 }
 
+pub(super) fn build_warpscout_account_json(bundle: &WarpAccountBundle, is_mq: bool) -> Value {
+    const MQ_PLACEHOLDER_PRIV: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+    const MQ_PLACEHOLDER_PEER: &str = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=";
+    let use_mq_placeholders = is_mq && bundle.wg_private_key.is_empty();
+    let (top_id, top_tok, top_priv, top_peer, top_v4, top_v6) = if use_mq_placeholders {
+        (
+            "masque-only",
+            "masque-only",
+            MQ_PLACEHOLDER_PRIV,
+            MQ_PLACEHOLDER_PEER,
+            "172.16.0.2",
+            "2606:4700:110::2",
+        )
+    } else {
+        (
+            bundle.wg_device_id.as_str(),
+            bundle.wg_access_token.as_str(),
+            bundle.wg_private_key.as_str(),
+            bundle.wg_peer_public_key.as_str(),
+            bundle.wg_ipv4.split('/').next().unwrap_or("172.16.0.2"),
+            bundle.wg_ipv6.split('/').next().unwrap_or(""),
+        )
+    };
+    let peer_pem = if bundle.masque_peer_public_key.is_empty() {
+        String::new()
+    } else if bundle.masque_peer_public_key.contains("-----BEGIN") {
+        bundle.masque_peer_public_key.clone()
+    } else {
+        format!(
+            "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+            bundle.masque_peer_public_key
+        )
+    };
+    json!({
+        "id": top_id,
+        "access_token": top_tok,
+        "private_key": top_priv,
+        "peer_public_key": top_peer,
+        "ipv4": top_v4,
+        "ipv6": top_v6,
+        "masque": {
+            "id": bundle.masque_device_id,
+            "access_token": bundle.masque_access_token,
+            "private_key": bundle.masque_private_key,
+            "peer_public_key": peer_pem,
+            "ipv4": bundle.masque_ipv4.split('/').next().unwrap_or("172.16.0.2"),
+            "ipv6": bundle.masque_ipv6.split('/').next().unwrap_or(""),
+        }
+    })
+}
+
+pub(super) fn build_warpscout_scan_args(
+    acct_path: &Path,
+    proto: &str,
+    sni: &str,
+    i1: &str,
+    src: &OutboundSource,
+) -> Vec<String> {
+    let is_mq = proto == "masque" || proto == "masque-h2";
+    let mut args = vec![
+        "scan".to_string(),
+        "-a".to_string(),
+        acct_path.to_string_lossy().into_owned(),
+        "-p".to_string(),
+        proto.to_string(),
+        "-n".to_string(),
+        "1".to_string(),
+        "-jt".to_string(),
+        "4".to_string(),
+        "-no-report".to_string(),
+        "-json".to_string(),
+    ];
+    if !is_mq {
+        if proto == "awg31" && !i1.trim().is_empty() {
+            args.push("-i1".to_string());
+            args.push(i1.trim().to_string());
+        }
+    } else {
+        args.push("-masque-sni".to_string());
+        args.push(sni.to_string());
+    }
+    if !src.warp_auto_include_colos.is_empty() {
+        args.push("-node".to_string());
+        args.push(normalize_code_list(&src.warp_auto_include_colos).join(","));
+    }
+    if !src.warp_auto_exclude_colos.is_empty() {
+        args.push("-exclude-node".to_string());
+        args.push(normalize_code_list(&src.warp_auto_exclude_colos).join(","));
+    }
+    let inc_countries = normalize_code_list(&src.warp_auto_include_exit_countries);
+    if !inc_countries.is_empty() {
+        args.push("-country".to_string());
+        args.push(inc_countries.join(","));
+    }
+    let exc_countries = normalize_code_list(&src.warp_auto_exclude_exit_countries);
+    if !exc_countries.is_empty() {
+        args.push("-exclude-country".to_string());
+        args.push(exc_countries.join(","));
+    }
+    args
+}
+
 pub(super) async fn run_warpscout_accelerator(
     scanner_bin: &str,
     src: &OutboundSource,
@@ -187,32 +289,7 @@ pub(super) async fn run_warpscout_accelerator(
     let td = create_private_temp_dir("tachyon_ws_accel")?;
     let _guard = TempDirGuard { path: td.clone() };
     let acct_path = td.join("acct.json");
-    let peer_pem = if bundle.masque_peer_public_key.is_empty() {
-        String::new()
-    } else if bundle.masque_peer_public_key.contains("-----BEGIN") {
-        bundle.masque_peer_public_key.clone()
-    } else {
-        format!(
-            "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
-            bundle.masque_peer_public_key
-        )
-    };
-    let acct_json = json!({
-        "id": bundle.wg_device_id,
-        "token": bundle.wg_access_token,
-        "private_key": bundle.wg_private_key,
-        "peer_public_key": bundle.wg_peer_public_key,
-        "ipv4": bundle.wg_ipv4.split('/').next().unwrap_or("172.16.0.2"),
-        "ipv6": bundle.wg_ipv6.split('/').next().unwrap_or(""),
-        "masque": {
-            "id": bundle.masque_device_id,
-            "token": bundle.masque_access_token,
-            "private_key": bundle.masque_private_key,
-            "peer_public_key": peer_pem,
-            "ipv4": bundle.masque_ipv4.split('/').next().unwrap_or("172.16.0.2"),
-            "ipv6": bundle.masque_ipv6.split('/').next().unwrap_or(""),
-        }
-    });
+    let acct_json = build_warpscout_account_json(bundle, is_mq);
     write_bytes_with_mode_if_changed(&acct_path, acct_json.to_string().as_bytes(), 0o600)?;
 
     let sni = if src.warp_auto_sni.trim().is_empty() {
@@ -221,47 +298,16 @@ pub(super) async fn run_warpscout_accelerator(
         super::policy::validate_masque_sni(&src.warp_auto_sni)
             .map_err(|e| anyhow::anyhow!("{e}"))?
     };
-    let mut args = vec![
-        "scan".to_string(),
-        "-a".to_string(),
-        acct_path.to_string_lossy().into_owned(),
-        "-p".to_string(),
-        proto.to_string(),
-        "-n".to_string(),
-        "1".to_string(),
-        "-jt".to_string(),
-        "2".to_string(),
-        "-no-report".to_string(),
-        "-json".to_string(),
-    ];
-    if !is_mq {
-        args.push("-P".to_string());
+    let i1 = if src.warp_auto_awg_i1.trim().is_empty() {
+        DEFAULT_AWG_I1
     } else {
-        args.push("-masque-sni".to_string());
-        args.push(sni.clone());
-    }
-    if !src.warp_auto_include_colos.is_empty() {
-        args.push("-node".to_string());
-        args.push(normalize_code_list(&src.warp_auto_include_colos).join(","));
-    }
-    if !src.warp_auto_exclude_colos.is_empty() {
-        args.push("-exclude-node".to_string());
-        args.push(normalize_code_list(&src.warp_auto_exclude_colos).join(","));
-    }
-    let inc_countries = normalize_code_list(&src.warp_auto_include_exit_countries);
-    if !inc_countries.is_empty() {
-        args.push("-country".to_string());
-        args.push(inc_countries.join(","));
-    }
-    let exc_countries = normalize_code_list(&src.warp_auto_exclude_exit_countries);
-    if !exc_countries.is_empty() {
-        args.push("-exclude-country".to_string());
-        args.push(exc_countries.join(","));
-    }
+        src.warp_auto_awg_i1.trim()
+    };
+    let args = build_warpscout_scan_args(&acct_path, proto, &sni, i1, src);
 
     let mut cmd = Command::new(scanner_bin);
     cmd.args(&args);
-    let out = run_cancellable_cmd(cmd, Duration::from_secs(45), ctrl, deadline)
+    let out = run_cancellable_cmd(cmd, Duration::from_secs(35), ctrl, deadline)
         .await
         .map_err(|r| anyhow::anyhow!("warpscout terminated: {r}"))?;
     if !out.status.success() {
