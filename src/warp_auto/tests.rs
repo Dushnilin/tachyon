@@ -1395,3 +1395,405 @@ fn test_build_temp_probe_core_config_rejects_extended_private_cidrs() {
         assert!(raw.contains(cidr), "missing cidr {cidr}");
     }
 }
+
+#[test]
+fn test_trs_profile_noise_filter_apex_ranking_and_advisory() {
+    use super::service_discovery::{
+        STATUS_REACHABLE_GENERIC, aggregate_service_eval, extract_bounded_trs_profile,
+    };
+    let rules = serde_json::json!({
+        "rules": [{
+            "domain": [
+                "spotify.map.fastlylb.net",
+                "cdn-spotify-experiments.conductrics.com",
+                "ext-twitch.tv"
+            ],
+            "domain_suffix": [
+                "spotify.com",
+                "twitch.tv"
+            ]
+        }]
+    })
+    .to_string();
+
+    let sp = extract_bounded_trs_profile("spotify", &rules).expect("spotify profile");
+    assert_eq!(sp.targets[0].url_or_host, "https://spotify.com/");
+    assert!(sp.targets[0].required);
+    assert!(!sp.targets[0].advisory);
+
+    let tw = extract_bounded_trs_profile("twitch", &rules).expect("twitch profile");
+    assert_eq!(tw.targets[0].url_or_host, "https://twitch.tv/");
+    assert!(tw.targets[0].required);
+    assert!(tw.targets[1].advisory);
+    assert!(!tw.targets[1].required);
+
+    let ev = aggregate_service_eval(
+        &tw,
+        &[
+            ServiceCheckRecord {
+                check_id: tw.targets[0].check_id.clone(),
+                ok: true,
+                required: true,
+                status_code: 301,
+                elapsed_ms: 42,
+                bytes_transferred: 512,
+                confidence: "limited_generic".to_string(),
+                error: String::new(),
+            },
+            ServiceCheckRecord {
+                check_id: tw.targets[1].check_id.clone(),
+                ok: false,
+                required: false,
+                status_code: 0,
+                elapsed_ms: 100,
+                bytes_transferred: 0,
+                confidence: "limited_generic".to_string(),
+                error: "nxdomain".to_string(),
+            },
+        ],
+        1000,
+        0,
+        0.0,
+        false,
+    );
+    assert_eq!(ev.status, STATUS_REACHABLE_GENERIC);
+    assert_eq!(ev.verification_scope, "generic_trs_reachability");
+}
+
+#[test]
+fn test_6tier_service_aware_candidate_ranking() {
+    use super::service_discovery::{STATUS_REACHABLE_GENERIC, STATUS_VERIFIED};
+
+    let mut src = sample_src("wa_rank");
+    src.warp_auto_services = vec!["telegram".to_string()];
+    src.warp_auto_match_mode = "and".to_string();
+
+    let mk = |ep: &str, lat: u32, loss: f32, jit: u32, st: &str, svc_lat: u32, fail_opt: bool| {
+        let mut c = make_cand(ep, "FRA", "DE", "NL", lat, false, false, false);
+        c.loss_pct = loss;
+        c.jitter_ms = jit;
+        let mut checks = vec![ServiceCheckRecord {
+            check_id: "tg_dc1".to_string(),
+            ok: true,
+            required: true,
+            elapsed_ms: svc_lat,
+            ..Default::default()
+        }];
+        if fail_opt {
+            checks.push(ServiceCheckRecord {
+                check_id: "opt".to_string(),
+                ok: false,
+                required: false,
+                elapsed_ms: svc_lat,
+                ..Default::default()
+            });
+        }
+        c.service_evaluations.insert(
+            "telegram".to_string(),
+            ServiceEvalRecord {
+                service_id: "telegram".to_string(),
+                status: st.to_string(),
+                latency_ms: svc_lat,
+                checks,
+                ..Default::default()
+            },
+        );
+        c
+    };
+
+    // Candidate A: generic status, low tunnel latency
+    let a = mk(
+        "162.159.198.1:443",
+        20,
+        0.0,
+        2,
+        STATUS_REACHABLE_GENERIC,
+        20,
+        false,
+    );
+    // Candidate B: full verified, clean checks, higher latency
+    let b = mk("162.159.198.2:500", 80, 0.0, 5, STATUS_VERIFIED, 90, false);
+    // Candidate C: full verified, optional check failed -> behind clean B
+    let c = mk("162.159.198.3:500", 30, 0.0, 1, STATUS_VERIFIED, 30, true);
+
+    let ranked = rank_verified_candidates(&src, &[a, c, b]);
+    assert_eq!(ranked.len(), 3);
+    assert_eq!(ranked[0].endpoint, "162.159.198.2:500");
+    assert_eq!(ranked[1].endpoint, "162.159.198.3:500");
+    assert_eq!(ranked[2].endpoint, "162.159.198.1:443");
+}
+
+#[test]
+fn test_warp_auto_awg_endpoint_reused_across_multiple_sections_and_balancer() {
+    let mut src = sample_src("wa_awg");
+    src.warp_auto_protocol = "awg31".to_string();
+    src.warp_auto_count = 2;
+
+    let slot1 = WarpSlotState {
+        slot: 1,
+        tag: "warp-auto-wa_awg-1".to_string(),
+        protocol: "awg31".to_string(),
+        endpoint: "188.114.96.106:2408".to_string(),
+        host: "188.114.96.106".to_string(),
+        port: 2408,
+        colo: "FRA".to_string(),
+        colo_country: "DE".to_string(),
+        exit_country: "DE".to_string(),
+        health: SlotHealthState::Healthy,
+        account: WarpAccountBundle {
+            wg_private_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(),
+            wg_peer_public_key: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=".to_string(),
+            wg_ipv4: "172.16.0.2".to_string(),
+            wg_reserved: vec![1, 2, 3],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let slot2 = WarpSlotState {
+        slot: 2,
+        tag: "warp-auto-wa_awg-2".to_string(),
+        protocol: "awg31".to_string(),
+        endpoint: "162.159.192.42:2408".to_string(),
+        host: "162.159.192.42".to_string(),
+        port: 2408,
+        colo: "AMS".to_string(),
+        colo_country: "NL".to_string(),
+        exit_country: "NL".to_string(),
+        health: SlotHealthState::Healthy,
+        account: WarpAccountBundle {
+            wg_private_key: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=".to_string(),
+            wg_peer_public_key: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=".to_string(),
+            wg_ipv4: "172.16.0.3".to_string(),
+            wg_reserved: vec![4, 5, 6],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    src.cached_nodes = materialize_cached_nodes(&[slot1, slot2]);
+
+    let mut store = RouterStoreData::default();
+    store.outbound_sources.push(src);
+    store.outbound_groups.push(OutboundGroup {
+        id: "grp_awg".to_string(),
+        enabled: true,
+        name: "AWG Pool".to_string(),
+        source_refs: vec!["wa_awg".to_string()],
+        ..Default::default()
+    });
+    store.balancers.push(BalancerConfig {
+        id: "bal_awg".to_string(),
+        enabled: true,
+        name: "AWG Urltest".to_string(),
+        balancer_type: "urltest".to_string(),
+        mode: "least_test".to_string(),
+        outbound_group_levels: vec!["grp_awg".to_string()],
+        ..Default::default()
+    });
+    store.sections.push(RoutingSection {
+        id: "sec_a".to_string(),
+        enabled: true,
+        label: "Section A".to_string(),
+        action: "proxy".to_string(),
+        connection_type: "proxy".to_string(),
+        user_domains: vec!["telegram.org".to_string()],
+        outbound_source_refs: vec!["wa_awg".to_string()],
+        outbound_group_refs: vec!["grp_awg".to_string()],
+        ..Default::default()
+    });
+    store.sections.push(RoutingSection {
+        id: "sec_b".to_string(),
+        enabled: true,
+        label: "Section B".to_string(),
+        action: "proxy".to_string(),
+        connection_type: "proxy".to_string(),
+        user_domains: vec!["discord.com".to_string()],
+        outbound_source_refs: vec!["wa_awg".to_string()],
+        balancer_refs: vec!["bal_awg".to_string()],
+        ..Default::default()
+    });
+
+    let compiled = compile_core_config(&store).expect("compile_core_config must succeed");
+
+    // Both AWG slots live in endpoints[] once and are never duplicated per referencing section.
+    let endpoints = compiled["endpoints"].as_array().expect("endpoints array");
+    let wg_endpoints: Vec<&serde_json::Value> = endpoints
+        .iter()
+        .filter(|e| e["type"] == "wireguard")
+        .collect();
+    assert_eq!(
+        wg_endpoints.len(),
+        2,
+        "expected exactly 2 shared wireguard endpoints across sec_a, sec_b and bal_awg, got: {wg_endpoints:?}"
+    );
+    let ep_tags: Vec<&str> = wg_endpoints
+        .iter()
+        .filter_map(|e| e["tag"].as_str())
+        .collect();
+    assert!(ep_tags.contains(&"warp-auto-wa_awg-1"));
+    assert!(ep_tags.contains(&"warp-auto-wa_awg-2"));
+    assert!(
+        wg_endpoints
+            .iter()
+            .all(|e| e["jc"] == 6 && e["i1"].as_str().is_some_and(|s| !s.is_empty())),
+        "all AWG 3.1 endpoints must keep AmneziaWG 3.1 obfuscation parameters: {wg_endpoints:?}"
+    );
+
+    let outbounds = compiled["outbounds"].as_array().expect("outbounds array");
+    assert_eq!(
+        outbounds
+            .iter()
+            .filter(|o| o["type"] == "wireguard")
+            .count(),
+        0,
+        "wireguard outbounds must be hoisted into shared endpoints[]"
+    );
+
+    // Every generated balancer / section selector references those shared endpoint tags cleanly.
+    let referenced_tags: Vec<&str> = outbounds
+        .iter()
+        .filter(|o| {
+            o["tag"].as_str().is_some_and(|t| {
+                t.contains("bal_awg")
+                    || t.contains("grp_awg")
+                    || t.contains("sec_a")
+                    || t.contains("sec_b")
+            })
+        })
+        .filter_map(|o| o["outbounds"].as_array())
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    assert!(
+        referenced_tags.contains(&"warp-auto-wa_awg-1")
+            && referenced_tags.contains(&"warp-auto-wa_awg-2"),
+        "expected sections/balancer to reference shared AWG endpoint tags, got: {referenced_tags:?}"
+    );
+}
+
+#[test]
+fn validate_custom_probe_url_handles_utf8_boundaries_schemes_and_malformed_inputs() {
+    // 1. Valid HTTP and HTTPS URLs
+    assert_eq!(
+        validate_custom_probe_url("http://example.com/healthz").unwrap(),
+        "http://example.com/healthz"
+    );
+    assert_eq!(
+        validate_custom_probe_url("https://example.com/healthz").unwrap(),
+        "https://example.com/healthz"
+    );
+    assert!(validate_custom_probe_url("https://[2606:4700:4700::1111]:8443/ok").is_ok());
+
+    // 2. Mixed-case schemes
+    for u in [
+        "HTTPS://Example.COM/Path",
+        "Http://Example.COM:8080/ok",
+        "hTtPs://example.com/a",
+        "hTtP://example.com/b",
+    ] {
+        assert!(
+            validate_custom_probe_url(u).is_ok(),
+            "expected valid mixed-case scheme URL: {u}"
+        );
+    }
+
+    // 3. Too-short strings (ASCII & multi-byte UTF-8)
+    assert_eq!(validate_custom_probe_url("   ").unwrap(), "");
+    for short in [
+        "h", "ht", "http", "http:", "https:", "https:/", "ä", "éé", "🚀",
+    ] {
+        assert!(
+            validate_custom_probe_url(short).is_err(),
+            "short input must cleanly return Err without panic: {short:?}"
+        );
+    }
+
+    // 4. Malformed strings
+    for bad in [
+        "://",
+        "https://",
+        "http://",
+        "https:///",
+        "https://?q=1",
+        "https://[::1",
+        "https://example.com:99999/",
+        "https://example.com:0/",
+        "https://exa mple.com/",
+        "https://example.com\\path",
+    ] {
+        assert!(
+            validate_custom_probe_url(bad).is_err(),
+            "malformed input must cleanly return Err: {bad:?}"
+        );
+    }
+
+    // 5. Cyrillic URLs and non-URL Cyrillic strings
+    assert!(validate_custom_probe_url("https://пример.рф/тест").is_ok());
+    assert!(validate_custom_probe_url("http://пример.рф/проверка").is_ok());
+    assert!(validate_custom_probe_url("HTTPS://example.com/привет").is_ok());
+    for cyr in [
+        "пример",
+        "приветмир",
+        "пример://example.com",
+        "httpабв://example.com",
+        "httpsаб://example.com",
+    ] {
+        assert!(
+            validate_custom_probe_url(cyr).is_err(),
+            "Cyrillic non-HTTP(S) input must return Err without panic: {cyr:?}"
+        );
+    }
+
+    // 6. Multi-byte Unicode characters crossing slice byte boundaries 7 and 8
+    for edge in [
+        "123456ä",                  // 2-byte 'ä' spans bytes 6..8 (byte 7 inside 'ä')
+        "1234567ä",                 // 2-byte 'ä' spans bytes 7..9 (byte 8 inside 'ä')
+        "1234567🚀",                // 4-byte emoji spans bytes 7..11 (byte 8 inside '🚀')
+        "123456🚀",                 // 4-byte emoji spans bytes 6..10 (bytes 7 & 8 inside '🚀')
+        "абвгhttps://example.com",  // byte 7 falls inside 2-byte 'г'
+        "абвгдhttps://example.com", // byte 8 falls inside 2-byte 'д'
+        "🚀https://example.com",    // 4-byte emoji prefix shifts scheme across boundary
+        "äaaaяя",                   // >= 8 bytes, no ASCII scheme
+        "éééé!",                    // byte 7 and byte 8 mid-sequence
+        "яяяяяяяя",                 // repeated 2-byte Cyrillic
+        "https://0x7f000001ä/",     // obfuscated/Unicode check after valid scheme
+    ] {
+        assert!(
+            validate_custom_probe_url(edge).is_err(),
+            "UTF-8 boundary input must never panic and must return Err: {edge:?}"
+        );
+    }
+
+    // 7. Forbidden schemes & SSRF over uppercase scheme
+    for forbidden in [
+        "ftp://example.com/a",
+        "file:///etc/passwd",
+        "ws://example.com/socket",
+        "wss://example.com/socket",
+        "javascript:alert(1)",
+        "data:text/plain,hello",
+        "gopher://127.0.0.1/",
+        "HTTPS://127.0.0.1/",
+        "HTTP://169.254.169.254/latest/meta-data/",
+    ] {
+        assert!(
+            validate_custom_probe_url(forbidden).is_err(),
+            "forbidden scheme/SSRF target must be rejected: {forbidden:?}"
+        );
+    }
+
+    // Also verify service_discovery::is_allowed_googlevideo_media_url & scanner Unicode whitespace
+    assert!(super::service_discovery::is_allowed_googlevideo_media_url(
+        "HTTPS://rr1---sn.googlevideo.com/videoplayback?expire=1"
+    ));
+    assert!(!super::service_discovery::is_allowed_googlevideo_media_url(
+        "http://rr1---sn.googlevideo.com/videoplayback"
+    ));
+    assert!(!super::service_discovery::is_allowed_googlevideo_media_url(
+        "абвгдhttps://rr1---sn.googlevideo.com/videoplayback"
+    ));
+    let sanitized = super::scanner::sanitize_warpscout_stderr(
+        "warn:\u{00A0}/tmp/tachyon_ws_accel_99\u{2003}ok",
+    );
+    assert!(!sanitized.contains("tachyon_ws_accel_99"));
+    assert!(sanitized.contains("<temp_account>"));
+}

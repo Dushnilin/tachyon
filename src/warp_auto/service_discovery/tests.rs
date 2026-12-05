@@ -1042,7 +1042,12 @@ fn test_security_parsers_and_custom_profile_sanitization() {
     assert!(validate_socks5_target("169.254.169.254", 80).is_err());
     assert!(validate_socks5_target("[::1]", 443).is_err());
     assert!(validate_socks5_target("metadata.goog", 80).is_err());
+    assert!(validate_socks5_target("gateway.home.arpa", 443).is_err());
+    assert!(validate_socks5_target("localhost.", 443).is_err());
+    assert!(validate_socks5_target("intranet.localdomain", 443).is_err());
+    assert!(validate_socks5_target("router", 443).is_err());
     assert!(validate_socks5_target("149.154.167.51", 443).is_ok());
+    assert!(validate_socks5_target("discord.com", 443).is_ok());
 
     // Custom profile loader rejects symlinks and strips control chars / clamps title to 64 chars
     let dir = crate::warp_auto::types::create_private_temp_dir("wa-prof-sec").unwrap();
@@ -1072,4 +1077,79 @@ fn test_security_parsers_and_custom_profile_sanitization() {
     assert!(loaded.title.chars().count() <= 64);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_low_ram_per_target_budget_cap_prevents_starvation() {
+    let tier = ResourceTier::Low;
+    let max_bytes = tier.max_bytes_per_candidate(); // 96 KiB (98_304)
+    let mut total_bytes = 67 * 1024; // Typical Stage 1-3 usage (~67 KiB)
+    let tracker = ScanBudgetTracker::for_tier(tier);
+
+    let tg = curated_service_profile("telegram").unwrap();
+    let tg_web = tg
+        .targets
+        .iter()
+        .find(|t| t.check_id == "tg_web_https")
+        .unwrap();
+    assert!(tg_web.estimated_bytes <= 4_096);
+
+    let services = ["discord", "telegram", "youtube"];
+    for sid in services {
+        let prof = curated_service_profile(sid).unwrap();
+        let required_targets: Vec<&ServiceProbeTarget> =
+            prof.targets.iter().filter(|t| t.required).collect();
+        assert!(!required_targets.is_empty());
+        for tgt in required_targets {
+            let cand_rem = max_bytes.saturating_sub(total_bytes);
+            let min_need = match tgt.kind {
+                ProbeKind::MtprotoReqPq | ProbeKind::TcpConnect => {
+                    tgt.estimated_bytes.clamp(64, 128)
+                }
+                _ => tgt.min_bytes.max(tgt.estimated_bytes.min(1024)),
+            };
+            assert!(
+                cand_rem >= min_need,
+                "candidate budget starved before {sid}/{} (rem={cand_rem}, min_need={min_need})",
+                tgt.check_id
+            );
+            let want_bytes = cand_rem.min(tgt.estimated_bytes.max(min_need));
+            let res = tracker
+                .try_reserve(1, want_bytes, min_need)
+                .expect("scan budget must grant per-target slice");
+            assert!(res.granted_bytes() <= tgt.estimated_bytes.max(min_need));
+            // Simulate full consumption up to granted_bytes
+            let simulated = res.granted_bytes();
+            res.commit(simulated);
+            total_bytes += simulated;
+        }
+    }
+    assert!(total_bytes <= max_bytes);
+}
+
+#[test]
+fn test_parse_ip_addr_global_ipv4_changes_wan_fingerprint() {
+    let sample = "\
+2: eth0    inet 198.51.100.2/24 brd 198.51.100.255 scope global dynamic eth0\\       valid_lft 86390sec
+2: eth0    inet 203.0.113.10/32 scope global eth0\\       valid_lft forever
+2: eth0    inet 198.51.100.2/24 scope global eth0\\       valid_lft 86390sec
+";
+    let ips = parse_ip_addr_global_ipv4(sample);
+    assert_eq!(
+        ips,
+        vec!["198.51.100.2/24".to_string(), "203.0.113.10/32".to_string()]
+    );
+
+    let fp_a = hash_wan_routes_and_addrs(&[(
+        "eth0".to_string(),
+        Some("192.168.1.1".to_string()),
+        vec!["198.51.100.2/24".to_string()],
+    )]);
+    let fp_b = hash_wan_routes_and_addrs(&[(
+        "eth0".to_string(),
+        Some("192.168.1.1".to_string()),
+        vec!["198.51.100.99/24".to_string()],
+    )]);
+    assert_ne!(fp_a, fp_b);
+    assert_eq!(hash_wan_routes_and_addrs(&[]), "wan:unknown");
 }

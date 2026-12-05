@@ -275,7 +275,7 @@ pub struct ScanNetworkContext {
     pub rulesets_dir: Option<PathBuf>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn parse_ip_addr_global_ipv4(txt: &str) -> Vec<String> {
     let mut ips = Vec::new();
     for line in txt.lines() {
@@ -293,7 +293,7 @@ pub(super) fn parse_ip_addr_global_ipv4(txt: &str) -> Vec<String> {
     ips
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn hash_wan_routes_and_addrs(
     entries: &[(String, Option<String>, Vec<String>)],
 ) -> String {
