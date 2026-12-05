@@ -744,6 +744,23 @@ download_file() {
     return 1
 }
 
+_arm_cpuinfo_lacks_vfp() {
+    _ci="${TACHYON_PROC_CPUINFO:-/proc/cpuinfo}"
+    [ -r "$_ci" ] || return 1
+    awk '
+        tolower($0) ~ /^features[[:space:]]*:/ {
+            has_features = 1
+            for (i = 1; i <= NF; i++) {
+                f = tolower($i)
+                if (f == "vfp" || f == "neon" || f == "vfpd32" || f ~ /^vfpv[0-9]/) {
+                    has_vfp = 1
+                }
+            }
+        }
+        END { exit (has_features && !has_vfp) ? 0 : 1 }
+    ' "$_ci" 2>/dev/null
+}
+
 detect_arch() {
     if [ -n "$ARCH_OVERRIDE" ]; then
         case "$ARCH_OVERRIDE" in
@@ -785,7 +802,13 @@ detect_arch() {
             ;;
         *mipsel*|*mips32el*) echo "mipsel" ;;
         *mips*) echo "mips" ;;
-        *arm_cortex*|*armv7*) echo "armv7" ;;
+        *arm_cortex*|*armv7*)
+            if _arm_cpuinfo_lacks_vfp; then
+                echo "armv6"
+            else
+                echo "armv7"
+            fi
+            ;;
         *arm*) echo "armv6" ;;
         *i386_pentium4*|*i686*|*i586*|*i386*) echo "i386_pentium4" ;;
         *)
@@ -1834,7 +1857,13 @@ detect_entware_arch() {
                 echo "mips"
             fi
             ;;
-        *armv7*|*arm_cortex*) echo "armv7" ;;
+        *armv7*|*arm_cortex*)
+            if _arm_cpuinfo_lacks_vfp; then
+                echo "armv6"
+            else
+                echo "armv7"
+            fi
+            ;;
         *armv6*|*armv5*|*arm*) echo "armv6" ;;
         *i386*|*i686*|*i586*|*x86-32*) echo "i386_pentium4" ;;
         *)

@@ -627,7 +627,27 @@ pub fn parse_entware_opkg_arch(raw: &str) -> Option<String> {
     best.map(|(_, a)| a)
 }
 
+pub fn cpuinfo_lacks_arm_vfp(cpuinfo: &str) -> bool {
+    let mut saw_features = false;
+    for line in cpuinfo.lines() {
+        let Some((key, val)) = line.trim().split_once(':') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("features") {
+            saw_features = true;
+            for tok in val.split_whitespace() {
+                let f = tok.to_ascii_lowercase();
+                if f == "vfp" || f == "neon" || f == "vfpd32" || f.starts_with("vfpv") {
+                    return false;
+                }
+            }
+        }
+    }
+    saw_features
+}
+
 pub fn detect_arch_keywords() -> Vec<&'static str> {
+    let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").ok();
     if crate::platform::is_entware() {
         let mut ent_raw = String::new();
         let opkg_path = crate::platform::paths().bin_dir.join("opkg");
@@ -659,7 +679,7 @@ pub fn detect_arch_keywords() -> Vec<&'static str> {
             }
         }
         if !ent_raw.trim().is_empty() {
-            return map_arch_str_to_keywords(&ent_raw);
+            return map_arch_str_to_keywords_with_cpuinfo(&ent_raw, cpuinfo.as_deref());
         }
     }
 
@@ -677,10 +697,17 @@ pub fn detect_arch_keywords() -> Vec<&'static str> {
         raw.push('\n');
     }
     raw.push_str(std::env::consts::ARCH);
-    map_arch_str_to_keywords(&raw)
+    map_arch_str_to_keywords_with_cpuinfo(&raw, cpuinfo.as_deref())
 }
 
 pub fn map_arch_str_to_keywords(raw: &str) -> Vec<&'static str> {
+    map_arch_str_to_keywords_with_cpuinfo(raw, None)
+}
+
+pub fn map_arch_str_to_keywords_with_cpuinfo(
+    raw: &str,
+    cpuinfo: Option<&str>,
+) -> Vec<&'static str> {
     let lower = raw.to_ascii_lowercase();
     let has_entware_x64 = lower.contains("x64-")
         || lower.contains("x64_")
@@ -703,7 +730,11 @@ pub fn map_arch_str_to_keywords(raw: &str) -> Vec<&'static str> {
     } else if lower.contains("mips") {
         vec!["mips"]
     } else if lower.contains("armv7") || lower.contains("arm_cortex") {
-        vec!["armv7", "armv7l", "armv6", "arm"]
+        if cpuinfo.is_some_and(cpuinfo_lacks_arm_vfp) {
+            vec!["armv6", "armel", "arm"]
+        } else {
+            vec!["armv7", "armv7l", "armv6", "arm"]
+        }
     } else if lower.contains("arm") {
         vec!["armv6", "armel", "arm"]
     } else if lower.contains("i386")
@@ -5909,6 +5940,60 @@ mod tests {
         )
         .unwrap();
         assert_eq!(picked_386.0, "tachyon-core-i386-v0.5.2.tar.gz");
+    }
+
+    #[test]
+    fn test_armv7_without_vfp_falls_back_to_armv6_softfloat() {
+        let cpuinfo_no_vfp = "\
+processor\t: 0
+model name\t: ARMv7 Processor rev 5 (v7l)
+Features\t: half thumb fastmult edsp tls idiva idivt lpae evtstrm
+CPU implementer\t: 0x41
+";
+        let cpuinfo_with_vfp = "\
+processor\t: 0
+model name\t: ARMv7 Processor rev 5 (v7l)
+Features\t: half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt vfpd32 lpae evtstrm
+CPU implementer\t: 0x41
+";
+        assert!(cpuinfo_lacks_arm_vfp(cpuinfo_no_vfp));
+        assert!(!cpuinfo_lacks_arm_vfp(cpuinfo_with_vfp));
+        assert!(!cpuinfo_lacks_arm_vfp(""));
+
+        let kws_no_vfp = map_arch_str_to_keywords_with_cpuinfo(
+            "DISTRIB_ARCH='arm_cortex-a7'\narmv7l",
+            Some(cpuinfo_no_vfp),
+        );
+        assert_eq!(kws_no_vfp, vec!["armv6", "armel", "arm"]);
+
+        let kws_with_vfp = map_arch_str_to_keywords_with_cpuinfo(
+            "DISTRIB_ARCH='arm_cortex-a7_neon-vfpv4'\narmv7l",
+            Some(cpuinfo_with_vfp),
+        );
+        assert_eq!(kws_with_vfp, vec!["armv7", "armv7l", "armv6", "arm"]);
+
+        let assets = vec![
+            json!({
+                "name": "tachyon-core-armv7-v0.7.1.apk",
+                "browser_download_url": "https://example/tachyon-core-armv7-v0.7.1.apk",
+            }),
+            json!({
+                "name": "tachyon-core-armv6-v0.7.1.apk",
+                "browser_download_url": "https://example/tachyon-core-armv6-v0.7.1.apk",
+            }),
+        ];
+        assert_eq!(
+            select_openwrt_package_asset(&assets, &kws_no_vfp, ".apk")
+                .unwrap()
+                .0,
+            "tachyon-core-armv6-v0.7.1.apk"
+        );
+        assert_eq!(
+            select_openwrt_package_asset(&assets, &kws_with_vfp, ".apk")
+                .unwrap()
+                .0,
+            "tachyon-core-armv7-v0.7.1.apk"
+        );
     }
 
     #[test]
