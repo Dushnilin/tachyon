@@ -8488,7 +8488,7 @@ impl CoreManager {
             loop {
                 interval.tick().await;
                 tick_count = tick_count.wrapping_add(1);
-                mgr.poll_telemetry_and_reconcile(tick_count).await;
+                mgr.poll_telemetry_and_reconcile_boxed(tick_count).await;
                 if tick_count == 5 || tick_count.is_multiple_of(100) {
                     let sub_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
@@ -8809,7 +8809,7 @@ impl CoreManager {
 
         // Every 5 ticks (15s), run Reconciler checks (`nftables` drift & adaptive LAN devices refresh via `/tachyon/devices`)
         if tick_count.is_multiple_of(5) {
-            let nft_ok = net_stack::check_nft_table_active_for_mode(&proxy_mode).await;
+            let nft_ok = Self::check_nft_table_active_boxed(&proxy_mode).await;
 
             let devices_opt = if telemetry_active && !data_plane_busy {
                 let mut devices = sys_info::discover_lan_devices_async().await;
@@ -8924,8 +8924,7 @@ impl CoreManager {
                 }
             }
             if !core_alive && prev_core_pid.is_some() && !self.is_manually_stopped() {
-                let d_snap = self.state.data.read().await.clone();
-                let _ = net_stack::hold_kill_switch(&d_snap).await;
+                self.hold_kill_switch_boxed().await;
             }
             crate::watchdog::check_and_repair_nft_drift_boxed(
                 &self.state,
@@ -8960,7 +8959,7 @@ impl CoreManager {
                                 attempts + 1
                             ),
                         );
-                        let _ = Box::pin(self.start()).await;
+                        let _ = self.start_boxed().await;
                     }
                 }
             }
@@ -9009,6 +9008,31 @@ impl CoreManager {
         &self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send + '_>> {
         Box::pin(self.apply_or_reload())
+    }
+
+    #[inline(never)]
+    fn hold_kill_switch_boxed(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            let d_snap = self.state.data.read().await.clone();
+            let _ = net_stack::hold_kill_switch(&d_snap).await;
+        })
+    }
+
+    #[inline(never)]
+    fn check_nft_table_active_boxed<'a>(
+        proxy_mode: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(net_stack::check_nft_table_active_for_mode(proxy_mode))
+    }
+
+    #[inline(never)]
+    pub fn poll_telemetry_and_reconcile_boxed(
+        &self,
+        tick_count: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(self.poll_telemetry_and_reconcile(tick_count))
     }
 }
 
@@ -10838,14 +10862,14 @@ mod core_mgr_tests {
         *mgr.proc.lock().await = Some((child, Instant::now()));
 
         // 1. UI idle (last_telemetry_access_ts == 0): must NOT poll `:9090`.
-        Box::pin(mgr.poll_telemetry_and_reconcile(5)).await;
+        mgr.poll_telemetry_and_reconcile_boxed(5).await;
         assert_eq!(mock.conn_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(mock.dev_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(state.live.read().await.core_running);
 
         // 2. UI active: tick 5 establishes baseline without division by hardcoded 3.
         state.touch_telemetry_access();
-        Box::pin(mgr.poll_telemetry_and_reconcile(5)).await;
+        mgr.poll_telemetry_and_reconcile_boxed(5).await;
         assert_eq!(mock.conn_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(mock.dev_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         {
@@ -10868,7 +10892,7 @@ mod core_mgr_tests {
             .store(12_000, std::sync::atomic::Ordering::SeqCst);
         mock.down_total
             .store(26_000, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(mgr.poll_telemetry_and_reconcile(6)).await;
+        mgr.poll_telemetry_and_reconcile_boxed(6).await;
         assert_eq!(mock.conn_hits.load(std::sync::atomic::Ordering::SeqCst), 2);
         {
             let live = state.live.read().await;
@@ -10891,7 +10915,7 @@ mod core_mgr_tests {
             crate::store::unix_now_u64().saturating_sub(30),
             std::sync::atomic::Ordering::Release,
         );
-        Box::pin(mgr.poll_telemetry_and_reconcile(10)).await;
+        mgr.poll_telemetry_and_reconcile_boxed(10).await;
         assert_eq!(mock.conn_hits.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert_eq!(mock.dev_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         {
@@ -10927,7 +10951,7 @@ mod core_mgr_tests {
             .store(2_000, std::sync::atomic::Ordering::SeqCst);
         mock.down_total
             .store(4_000, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(mgr.poll_telemetry_and_reconcile(11)).await;
+        mgr.poll_telemetry_and_reconcile_boxed(11).await;
         {
             let live = state.live.read().await;
             assert_eq!(live.core_pid, Some(pid2));
@@ -10940,7 +10964,7 @@ mod core_mgr_tests {
             let _ = old_child.kill().await;
             let _ = old_child.wait().await;
         }
-        Box::pin(mgr.poll_telemetry_and_reconcile(12)).await;
+        mgr.poll_telemetry_and_reconcile_boxed(12).await;
         {
             let live = state.live.read().await;
             assert!(!live.core_running);
