@@ -293,6 +293,9 @@ export interface StoreType {
     fakeip_inet4_range?: string;
     fakeip_inet6_range?: string;
     inbound_mode?: string;
+    proxy_mode?: string;
+    tun_stack?: string;
+    tun_interface?: string;
     active_sections_count?: number;
     total_sections_count?: number;
     quarantined_sections_count?: number;

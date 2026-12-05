@@ -80,6 +80,37 @@ describe('dashboard initController', () => {
     );
   });
 
+  it('formats active traffic interception mode label for TUN, SOCKS and TProxy', async () => {
+    const { formatDashboardTrafficModeLabel } = await import(
+      '../initController'
+    );
+
+    expect(
+      formatDashboardTrafficModeLabel({
+        inbound_mode: 'tun',
+        tun_stack: 'mixed',
+        fakeip_enabled: 1,
+      }),
+    ).toBe('TUN (mixed) + Fake-IP');
+
+    expect(
+      formatDashboardTrafficModeLabel({
+        proxy_mode: 'tun',
+        tun_stack: 'system',
+        fakeip_enabled: 0,
+      }),
+    ).toBe('TUN (system)');
+
+    expect(
+      formatDashboardTrafficModeLabel({
+        inbound_mode: 'socks',
+        fakeip_enabled: 0,
+      }),
+    ).toBe('SOCKS/HTTP');
+
+    expect(formatDashboardTrafficModeLabel(undefined)).toBe('TProxy + Fake-IP');
+  });
+
   it('formats service row values correctly', async () => {
     const { formatServiceRowValue } = await import('../initController');
 

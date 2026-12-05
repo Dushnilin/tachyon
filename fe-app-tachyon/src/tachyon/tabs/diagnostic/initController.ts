@@ -1850,14 +1850,23 @@ function renderDiagnosticSystemInfoWidget() {
     'tachyon_diagnostic-page-subtitle',
   );
   if (subtitleEl) {
+    const rawMode = String(
+      diagnosticsSystemInfo.inbound_mode ||
+        diagnosticsSystemInfo.proxy_mode ||
+        'tproxy',
+    )
+      .trim()
+      .toLowerCase();
+    const modeTag =
+      rawMode === 'tun' ? 'TUN' : rawMode === 'socks' ? 'SOCKS' : 'TPROXY';
     subtitleEl.textContent = isIptablesFirewall(platformInfo)
       ? tr(
-          'DNS · TPROXY · iptables · FakeIP · Маршруты',
-          'DNS · TPROXY · iptables · FakeIP · Outbounds',
+          `DNS · ${modeTag} · iptables · FakeIP · Маршруты`,
+          `DNS · ${modeTag} · iptables · FakeIP · Outbounds`,
         )
       : tr(
-          'DNS · TPROXY · Nftables · FakeIP · Маршруты',
-          'DNS · TPROXY · Nftables · FakeIP · Outbounds',
+          `DNS · ${modeTag} · Nftables · FakeIP · Маршруты`,
+          `DNS · ${modeTag} · Nftables · FakeIP · Outbounds`,
         );
   }
 
@@ -2022,11 +2031,29 @@ function renderDiagnosticSystemInfoWidget() {
 
   const ipv6 = getIPv6RuntimeSnapshot(diagnosticsSystemInfo);
 
-  if (diagnosticsSystemInfo.dns_type || diagnosticsSystemInfo.inbound_mode) {
+  if (
+    diagnosticsSystemInfo.dns_type ||
+    diagnosticsSystemInfo.inbound_mode ||
+    diagnosticsSystemInfo.proxy_mode
+  ) {
     const dnsMode = (diagnosticsSystemInfo.dns_type || 'udp').toUpperCase();
-    const inboundMode = (
-      diagnosticsSystemInfo.inbound_mode || 'tproxy'
-    ).toUpperCase();
+    const rawInbound = String(
+      diagnosticsSystemInfo.inbound_mode ||
+        diagnosticsSystemInfo.proxy_mode ||
+        'tproxy',
+    )
+      .trim()
+      .toLowerCase();
+    const inboundMode =
+      rawInbound === 'tun' && diagnosticsSystemInfo.tun_stack
+        ? `TUN (${String(diagnosticsSystemInfo.tun_stack).trim().toUpperCase()})`
+        : rawInbound.toUpperCase();
+    const interceptEndpoint =
+      rawInbound === 'tun'
+        ? diagnosticsSystemInfo.tun_interface || 'tun0'
+        : rawInbound === 'socks'
+          ? ':1080'
+          : ':1602';
     const fakeIpOn = ipv6.fakeIpEnabled;
     const dnsStrategyNote =
       ipv6.dnsStrategy === 'ipv6_only' ? ' (ipv6_only)' : '';
@@ -2034,7 +2061,7 @@ function renderDiagnosticSystemInfoWidget() {
       typeof svcData.dnsmasqCacheSize === 'number' &&
       svcData.dnsmasqCacheSize > 0
         ? `dnsmasq: ${svcData.dnsmasqCacheSize} ${tr('записей', 'entries')}`
-        : '127.0.0.42:53 · :1602',
+        : `127.0.0.42:53 · ${interceptEndpoint}`,
     ];
     if (fakeIpOn) {
       dnsSubParts.push(`FakeIPv6: ${ipv6.fakeIp6Range}`);

@@ -5309,6 +5309,17 @@ fn populate_system_info_network_fields(
         "webrtc_leak_protect".to_string(),
         json!(i32::from(crate::store::effective_webrtc_leak_protect(d))),
     );
+    let proxy_mode = d.settings.proxy_mode.trim();
+    let inbound_mode = if proxy_mode.is_empty() {
+        "tproxy"
+    } else {
+        proxy_mode
+    };
+    obj.insert("proxy_mode".to_string(), json!(inbound_mode));
+    obj.insert("inbound_mode".to_string(), json!(inbound_mode));
+    obj.insert("tun_stack".to_string(), json!(d.settings.tun_stack));
+    obj.insert("tun_interface".to_string(), json!(d.settings.tun_interface));
+    obj.insert("dns_type".to_string(), json!(d.settings.dns_type));
 }
 
 async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
@@ -13246,6 +13257,137 @@ pub(crate) fn normalize_fuzzer_start_args<'a>(arg0: &'a str, arg1: &'a str) -> (
     }
 }
 
+fn extract_non_empty_string_list(val: Option<&Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    let push_unique = |out: &mut Vec<String>, s: &str| {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    };
+    match val {
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    push_unique(&mut out, s);
+                }
+            }
+        }
+        Some(Value::String(s)) => {
+            for part in s.split([',', ';', '\n']) {
+                push_unique(&mut out, part);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn resolve_dns_benchmark_apply_recommendation(
+    cache_path: &Path,
+    dtype_arg: Option<&str>,
+    daddr_arg: Option<&str>,
+) -> Value {
+    let cached_rec = std::fs::read_to_string(cache_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("recommendation").cloned());
+
+    let rec_str = |key: &str| -> Option<String> {
+        cached_rec
+            .as_ref()
+            .and_then(|r| r.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    let dtype = dtype_arg
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| rec_str("dns_type"))
+        .unwrap_or_else(|| "doh".to_string());
+
+    let upstream_mode = rec_str("dns_upstream_mode").unwrap_or_else(|| "parallel".to_string());
+
+    let dns_servers = if let Some(addr) = daddr_arg.map(str::trim).filter(|s| !s.is_empty()) {
+        vec![addr.to_string()]
+    } else {
+        let from_cache =
+            extract_non_empty_string_list(cached_rec.as_ref().and_then(|r| r.get("dns_server")));
+        if from_cache.is_empty() {
+            vec![
+                "common.dot.dns.yandex.net/dns-query".to_string(),
+                "dns.quad9.net/dns-query".to_string(),
+            ]
+        } else {
+            from_cache
+        }
+    };
+
+    let bootstrap_servers = {
+        let from_cache = extract_non_empty_string_list(
+            cached_rec
+                .as_ref()
+                .and_then(|r| r.get("bootstrap_dns_server")),
+        );
+        if from_cache.is_empty() {
+            vec!["77.88.8.8".to_string(), "9.9.9.9".to_string()]
+        } else {
+            from_cache
+        }
+    };
+
+    let fallback_servers = {
+        let from_cache = extract_non_empty_string_list(
+            cached_rec
+                .as_ref()
+                .and_then(|r| r.get("dns_fallback_server")),
+        );
+        if from_cache.is_empty() {
+            bootstrap_servers.clone()
+        } else {
+            from_cache
+        }
+    };
+
+    let reason = rec_str("reason").unwrap_or_else(|| {
+        "Отобраны резолверы с наименьшей измеренной задержкой отклика".to_string()
+    });
+
+    json!({
+        "dns_type": dtype,
+        "dns_upstream_mode": upstream_mode,
+        "dns_server": dns_servers,
+        "bootstrap_dns_server": bootstrap_servers,
+        "dns_fallback_server": fallback_servers,
+        "reason": reason
+    })
+}
+
+fn apply_dns_benchmark_recommendation_to_section(sec: &mut Map<String, Value>, rec: &Value) {
+    if let Some(dtype) = rec.get("dns_type").and_then(Value::as_str) {
+        sec.insert("dns_type".to_string(), json!(dtype));
+    }
+    if let Some(mode) = rec.get("dns_upstream_mode").and_then(Value::as_str) {
+        sec.insert("dns_upstream_mode".to_string(), json!(mode));
+    }
+    if let Some(servers) = rec.get("dns_server").filter(|v| v.is_array()) {
+        sec.insert("dns_server".to_string(), servers.clone());
+    }
+    if let Some(boot) = rec.get("bootstrap_dns_server").filter(|v| v.is_array()) {
+        sec.insert("bootstrap_dns_server".to_string(), boot.clone());
+    }
+    if let Some(fb) = rec.get("dns_fallback_server").filter(|v| v.is_array()) {
+        sec.insert("dns_fallback_server".to_string(), fb.clone());
+    }
+    // Clear legacy single-value fallback so GlobalSettings::default() ("1.0.0.1")
+    // does not leak into compiled dns-fallback servers.
+    sec.insert("fallback_dns_server".to_string(), json!(""));
+}
+
 async fn execute_cli_part_dns_fuzzer(
     method: &str,
     rest: &[String],
@@ -13661,17 +13803,18 @@ async fn execute_cli_part_dns_fuzzer(
                 }
                 let rec_doh = if fastest_doh.is_empty() {
                     vec![
-                        "cloudflare-dns.com/dns-query".to_string(),
-                        "dns.google/dns-query".to_string(),
+                        "common.dot.dns.yandex.net/dns-query".to_string(),
+                        "dns.quad9.net/dns-query".to_string(),
                     ]
                 } else {
                     fastest_doh
                 };
                 let rec_udp = if fastest_udp.is_empty() {
-                    vec!["1.1.1.1".to_string(), "8.8.8.8".to_string()]
+                    vec!["77.88.8.8".to_string(), "9.9.9.9".to_string()]
                 } else {
                     fastest_udp
                 };
+                let rec_fallback = rec_udp.clone();
                 let resp = json!({
                     "success": true,
                     "message": "Бенчмарк DNS выполнен",
@@ -13690,7 +13833,7 @@ async fn execute_cli_part_dns_fuzzer(
                         "dns_upstream_mode": "parallel",
                         "dns_server": rec_doh,
                         "bootstrap_dns_server": rec_udp,
-                        "dns_fallback_server": ["77.88.8.8", "9.9.9.9"],
+                        "dns_fallback_server": rec_fallback,
                         "reason": "Отобраны резолверы с наименьшей измеренной задержкой отклика"
                     }
                 });
@@ -13906,31 +14049,25 @@ async fn execute_cli_part_dns_fuzzer(
             "stopped": true
         }),
         "dns_benchmark_apply" => {
-            let dtype = rest.first().map(String::as_str).unwrap_or("doh");
-            let daddr = rest
-                .get(1)
-                .map(String::as_str)
-                .unwrap_or("cloudflare-dns.com/dns-query");
-            let rec = json!({
-                "dns_type": dtype,
-                "dns_upstream_mode": "parallel",
-                "dns_server": [daddr, "dns.google/dns-query"],
-                "bootstrap_dns_server": ["1.1.1.1", "8.8.8.8"],
-                "dns_fallback_server": ["77.88.8.8", "9.9.9.9"],
-                "reason": "Минимальная задержка отклика и 0% потерь пакетов при прямой проверке с роутера"
-            });
+            let cache_path = crate::store::runtime_state_dir().join("dns-benchmark-cache.json");
+            let dtype_arg = rest.first().map(|s| s.trim()).filter(|s| !s.is_empty());
+            let daddr_arg = rest.get(1).map(|s| s.trim()).filter(|s| !s.is_empty());
+            let rec = resolve_dns_benchmark_apply_recommendation(&cache_path, dtype_arg, daddr_arg);
+            let dtype = rec
+                .get("dns_type")
+                .and_then(Value::as_str)
+                .unwrap_or("doh")
+                .to_string();
+            let primary_addr = rec
+                .get("dns_server")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             if let Ok(mut store) = json_sections_store().write() {
                 if let Some(sec) = store.get_mut("settings").and_then(Value::as_object_mut) {
-                    sec.insert("dns_type".to_string(), json!(dtype));
-                    sec.insert("dns_upstream_mode".to_string(), json!("parallel"));
-                    sec.insert(
-                        "dns_server".to_string(),
-                        json!([daddr, "dns.google/dns-query"]),
-                    );
-                    sec.insert(
-                        "bootstrap_dns_server".to_string(),
-                        json!(["1.1.1.1", "8.8.8.8"]),
-                    );
+                    apply_dns_benchmark_recommendation_to_section(sec, &rec);
                 }
                 persist_json_sections(&store);
             }
@@ -13944,7 +14081,7 @@ async fn execute_cli_part_dns_fuzzer(
                     "success": true,
                     "message": "Рекомендованная конфигурация DNS применена",
                     "dns_type": dtype,
-                    "dns_server": daddr,
+                    "dns_server": primary_addr,
                     "recommendation": rec
                 })
             }
@@ -23949,5 +24086,94 @@ tls=TLSv1.3
         let (meta, _, _) = build_outbound_metadata_and_links(&store, "FINAL", false);
         assert_eq!(meta["protocols"]["wg-src_awg"], json!("amneziawg"));
         assert_eq!(meta["protocols"]["warp-src_warp"], json!("warp"));
+    }
+
+    #[test]
+    fn test_dns_benchmark_apply_uses_cached_recommendation_without_blocked_defaults() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_dns_bench_apply_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let cache_path = dir.join("dns-benchmark-cache.json");
+        let cached = json!({
+            "recommendation": {
+                "dns_type": "doh",
+                "dns_upstream_mode": "parallel",
+                "dns_server": [
+                    "common.dot.dns.yandex.net/dns-query",
+                    "dns.adguard-dns.com/dns-query"
+                ],
+                "bootstrap_dns_server": ["77.88.8.8", "94.140.14.14"],
+                "dns_fallback_server": ["77.88.8.8", "9.9.9.9"],
+                "reason": "test"
+            }
+        });
+        std::fs::write(&cache_path, serde_json::to_string(&cached).unwrap()).unwrap();
+
+        let rec = resolve_dns_benchmark_apply_recommendation(&cache_path, None, None);
+        let mut sec = Map::new();
+        sec.insert("fallback_dns_server".to_string(), json!("1.0.0.1"));
+        apply_dns_benchmark_recommendation_to_section(&mut sec, &rec);
+
+        assert_eq!(sec["dns_type"], json!("doh"));
+        assert_eq!(sec["dns_upstream_mode"], json!("parallel"));
+        assert_eq!(
+            sec["dns_server"],
+            json!([
+                "common.dot.dns.yandex.net/dns-query",
+                "dns.adguard-dns.com/dns-query"
+            ])
+        );
+        assert_eq!(
+            sec["bootstrap_dns_server"],
+            json!(["77.88.8.8", "94.140.14.14"])
+        );
+        assert_eq!(sec["dns_fallback_server"], json!(["77.88.8.8", "9.9.9.9"]));
+        assert_eq!(sec["fallback_dns_server"], json!(""));
+
+        // Explicit target address must not append hardcoded dns.google or 1.1.1.1/8.8.8.8.
+        let rec_explicit = resolve_dns_benchmark_apply_recommendation(
+            &dir.join("missing.json"),
+            Some("doh"),
+            Some("dns.quad9.net/dns-query"),
+        );
+        assert_eq!(
+            rec_explicit["dns_server"],
+            json!(["dns.quad9.net/dns-query"])
+        );
+        assert_eq!(
+            rec_explicit["bootstrap_dns_server"],
+            json!(["77.88.8.8", "9.9.9.9"])
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_populate_system_info_exposes_tun_mode_and_stack() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.settings.proxy_mode = "tun".to_string();
+        store.settings.tun_stack = "mixed".to_string();
+        store.settings.tun_interface = "tun0".to_string();
+        store.settings.dns_type = "doh".to_string();
+
+        let cache = crate::store::RuntimeIpv6Cache::default();
+        let mut obj = Map::new();
+        populate_system_info_network_fields(
+            &mut obj,
+            &store,
+            "203.0.113.10",
+            "192.168.1.1",
+            &cache,
+            "",
+        );
+
+        assert_eq!(obj["proxy_mode"], json!("tun"));
+        assert_eq!(obj["inbound_mode"], json!("tun"));
+        assert_eq!(obj["tun_stack"], json!("mixed"));
+        assert_eq!(obj["tun_interface"], json!("tun0"));
+        assert_eq!(obj["dns_type"], json!("doh"));
     }
 }

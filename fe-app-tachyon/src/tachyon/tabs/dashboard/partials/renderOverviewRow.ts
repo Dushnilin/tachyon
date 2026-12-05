@@ -38,6 +38,7 @@ export interface KpiRowMetrics {
   upSpeed: number;
   avgLatencyMs: number;
   isLiteMode: boolean;
+  proxyMode?: string;
   clientsHistory: number[];
   sectionsHistory: number[];
   trafficHistory: number[];
@@ -148,7 +149,14 @@ export function renderKpiRow(
       value: String(metrics.activeSections),
       sub: metrics.isLiteMode
         ? tr('Эко-режим Lite', 'Lite Eco Mode')
-        : tr('— стабильно (TProxy)', '— stable (TProxy)'),
+        : (() => {
+            const mode = String(metrics.proxyMode || 'tproxy')
+              .trim()
+              .toLowerCase();
+            const label =
+              mode === 'tun' ? 'TUN' : mode === 'socks' ? 'SOCKS' : 'TProxy';
+            return tr(`— стабильно (${label})`, `— stable (${label})`);
+          })(),
       color: '#0a84ff',
       history: metrics.sectionsHistory,
       icon: [

@@ -6100,6 +6100,9 @@ export async function renderSectionDashboardWidgets() {
 
   if (kpiContainer) {
     const isLiteMode = Boolean(store.get().servicesInfoWidget.data?.liteMode);
+    const diagSysInfo = store.get().diagnosticsSystemInfo;
+    const activeProxyMode =
+      diagSysInfo?.inbound_mode || diagSysInfo?.proxy_mode || 'tproxy';
     preserveScrollForPage(() => {
       kpiContainer.replaceChildren(
         ...renderKpiRow({
@@ -6115,6 +6118,7 @@ export async function renderSectionDashboardWidgets() {
           upSpeed,
           avgLatencyMs,
           isLiteMode,
+          proxyMode: activeProxyMode,
           clientsHistory: kpiClientsHistory,
           sectionsHistory: kpiSectionsHistory,
           trafficHistory: kpiTrafficHistory,
@@ -6547,6 +6551,28 @@ export async function renderSectionDashboardWidgets() {
   }, container);
 }
 
+export function formatDashboardTrafficModeLabel(sysData?: {
+  inbound_mode?: string;
+  proxy_mode?: string;
+  tun_stack?: string;
+  fakeip_enabled?: number;
+}): string {
+  const mode = String(sysData?.inbound_mode || sysData?.proxy_mode || 'tproxy')
+    .trim()
+    .toLowerCase();
+  const baseLabel =
+    mode === 'tun'
+      ? sysData?.tun_stack
+        ? `TUN (${String(sysData.tun_stack).trim().toLowerCase()})`
+        : 'TUN'
+      : mode === 'socks'
+        ? 'SOCKS/HTTP'
+        : 'TProxy';
+  const fakeIpEnabled =
+    sysData?.fakeip_enabled == null ? true : Boolean(sysData.fakeip_enabled);
+  return fakeIpEnabled ? `${baseLabel} + Fake-IP` : baseLabel;
+}
+
 export async function renderSystemServicesWidget() {
   const container = document.getElementById('dashboard-widget-system-services');
   if (!container) return;
@@ -6603,7 +6629,7 @@ export async function renderSystemServicesWidget() {
       value: E(
         'span',
         { class: 'tachyon-mode-pill tachyon-mode-pill--active' },
-        'TProxy + Fake-IP',
+        formatDashboardTrafficModeLabel(store.get().diagnosticsSystemInfo),
       ),
     },
     {
