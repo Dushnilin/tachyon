@@ -1196,11 +1196,20 @@ fn inbound_only_wireguard_endpoint_tags(config: &Value) -> Vec<String> {
         .collect()
 }
 
+fn parse_core_config_doc(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim_start_matches('\u{FEFF}').trim_start();
+    if trimmed.starts_with('{') {
+        serde_json::from_str::<Value>(trimmed).ok()
+    } else {
+        crate::yaml_codec::parse_yaml(raw).ok()
+    }
+}
+
 fn read_inbound_only_wireguard_endpoint_tags(config_path: &str) -> Vec<String> {
     let Ok(raw) = std::fs::read_to_string(config_path) else {
         return Vec::new();
     };
-    let Ok(config) = serde_json::from_str::<Value>(&raw) else {
+    let Some(config) = parse_core_config_doc(&raw) else {
         return Vec::new();
     };
     inbound_only_wireguard_endpoint_tags(&config)
@@ -1213,22 +1222,41 @@ fn read_selector_group_membership(config_path: &str) -> BTreeMap<String, Vec<Str
     let Ok(raw) = std::fs::read_to_string(config_path) else {
         return BTreeMap::new();
     };
-    let Ok(config) = serde_json::from_str::<Value>(&raw) else {
+    let Some(config) = parse_core_config_doc(&raw) else {
         return BTreeMap::new();
     };
-    let Some(outbounds) = config.get("outbounds").and_then(Value::as_array) else {
+    let Some(outbounds) = config
+        .get("outbounds")
+        .or_else(|| config.get("upstreams"))
+        .and_then(Value::as_array)
+    else {
         return BTreeMap::new();
     };
     let mut groups = BTreeMap::new();
     for ob in outbounds {
         let kind = ob.get("type").and_then(Value::as_str).unwrap_or("");
-        if !kind.eq_ignore_ascii_case("selector") && !kind.eq_ignore_ascii_case("urltest") {
+        if !kind.eq_ignore_ascii_case("selector")
+            && !kind.eq_ignore_ascii_case("select")
+            && !kind.eq_ignore_ascii_case("urltest")
+            && !kind.eq_ignore_ascii_case("auto")
+            && !kind.eq_ignore_ascii_case("fallback")
+            && !kind.eq_ignore_ascii_case("balance")
+            && !kind.eq_ignore_ascii_case("priority")
+        {
             continue;
         }
-        let Some(tag) = ob.get("tag").and_then(Value::as_str) else {
+        let Some(tag) = ob
+            .get("tag")
+            .or_else(|| ob.get("id"))
+            .and_then(Value::as_str)
+        else {
             continue;
         };
-        let Some(members) = ob.get("outbounds").and_then(Value::as_array) else {
+        let Some(members) = ob
+            .get("outbounds")
+            .or_else(|| ob.get("members"))
+            .and_then(Value::as_array)
+        else {
             continue;
         };
         let list: Vec<String> = members
@@ -10133,19 +10161,35 @@ fn read_service_mixed_in_port() -> u16 {
 }
 
 fn read_fakeip_probe_proxy_port_from_str(raw: &str) -> u16 {
-    let Some(v) = serde_json::from_str::<Value>(raw).ok() else {
+    let Some(v) = parse_core_config_doc(raw) else {
         return 4534;
     };
-    let Some(arr) = v.get("inbounds").and_then(Value::as_array) else {
+    let Some(arr) = v
+        .get("inbounds")
+        .or_else(|| v.get("listeners"))
+        .and_then(Value::as_array)
+    else {
         return 4534;
     };
     let port_for_tag = |tag: &str| {
         arr.iter().find_map(|ib| {
-            if ib.get("tag").and_then(Value::as_str) == Some(tag) {
+            let ib_tag = ib
+                .get("tag")
+                .or_else(|| ib.get("id"))
+                .and_then(Value::as_str);
+            if ib_tag == Some(tag) {
                 ib.get("listen_port")
+                    .or_else(|| ib.get("port"))
                     .and_then(Value::as_u64)
                     .and_then(|p| u16::try_from(p).ok())
                     .filter(|&p| p > 0)
+                    .or_else(|| {
+                        ib.get("listen")
+                            .and_then(Value::as_str)
+                            .and_then(|s| s.rsplit_once(':'))
+                            .and_then(|(_, ps)| ps.parse::<u16>().ok())
+                            .filter(|&p| p > 0)
+                    })
             } else {
                 None
             }

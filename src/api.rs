@@ -1082,6 +1082,98 @@ async fn dispatch_api(
                 }
             }
         }
+        ("GET", "/api/config/yaml") => {
+            let yaml = if crate::store::is_yaml_store_path(&state.path)
+                && let Ok(raw) = std::fs::read_to_string(&state.path)
+            {
+                raw
+            } else {
+                let d = state.data.read().await;
+                let map = crate::store::build_unified_tachyon_yaml_map(&d);
+                crate::yaml_codec::to_yaml_string(&Value::Object(map))
+            };
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "path": state.path.to_string_lossy(),
+                    "yaml": yaml,
+                }),
+            )
+            .await
+        }
+        ("POST", "/api/config/yaml/validate") => {
+            let raw_yaml = match serde_json::from_slice::<Value>(body) {
+                Ok(v) => v
+                    .get("yaml")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                Err(_) => String::from_utf8_lossy(body).into_owned(),
+            };
+            match crate::store::parse_store_from_str_tolerant(&raw_yaml) {
+                Ok((parsed, _)) => {
+                    let bin = core.resolve_bin_path().await;
+                    if std::path::Path::new(&bin).exists()
+                        && let Ok(ir) = crate::config_gen::compile_core_config(&parsed)
+                        && let Err(err) =
+                            crate::core_mgr::CoreManager::run_core_check_on_yaml_value(&bin, &ir)
+                                .await
+                    {
+                        return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                    }
+                    send_json(stream, 200, &json!({"ok": true})).await
+                }
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("PUT", "/api/config/yaml") => {
+            let raw_yaml = match serde_json::from_slice::<Value>(body) {
+                Ok(v) => v
+                    .get("yaml")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                Err(_) => String::from_utf8_lossy(body).into_owned(),
+            };
+            let (mut candidate, _) = match crate::store::parse_store_from_str_tolerant(&raw_yaml) {
+                Ok(res) => res,
+                Err(e) => {
+                    return send_json(stream, 400, &json!({"ok": false, "error": e.to_string()}))
+                        .await;
+                }
+            };
+            let _ =
+                crate::store::normalize_loaded_store_data(&mut candidate, &raw_yaml, &state.path);
+            let bin = core.resolve_bin_path().await;
+            if std::path::Path::new(&bin).exists()
+                && let Ok(ir) = crate::config_gen::compile_core_config(&candidate)
+                && let Err(err) =
+                    crate::core_mgr::CoreManager::run_core_check_on_yaml_value(&bin, &ir).await
+            {
+                return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+            }
+            if crate::store::is_yaml_store_path(&state.path) {
+                // Preserve comments written directly into the submitted YAML
+                let _ = crate::crypto_gen::write_bytes_with_mode_if_changed(
+                    &state.path,
+                    raw_yaml.as_bytes(),
+                    0o600,
+                );
+            }
+            match commit_and_sync(state, candidate).await {
+                Ok(plan) => {
+                    let _ = core.apply_or_reload().await;
+                    send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                }
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
         ("PUT", "/api/store") | ("POST", "/api/wizard/apply") => {
             let Ok(mut candidate) = serde_json::from_slice::<RouterStoreData>(body) else {
                 return send_json(stream, 400, &json!({"error": "invalid store schema"})).await;
@@ -1134,6 +1226,9 @@ async fn dispatch_api(
                 return send_json(stream, 400, &json!({"error": "invalid json"})).await;
             };
             let mut candidate = state.data.read().await.clone();
+            let prev_update_channel = crate::updater::normalize_update_channel(
+                &candidate.settings.component_update_channel,
+            );
             match apply_settings_save_payload(&candidate.settings, &val) {
                 Ok(updated) => candidate.settings = updated,
                 Err(err) => {
@@ -1144,8 +1239,14 @@ async fn dispatch_api(
             let new_base = candidate.settings.web_base_path.clone();
             let new_launcher_url = candidate.settings.luci_launcher_url.clone();
             let new_launcher_auto_open = candidate.settings.luci_launcher_auto_open;
+            let next_update_channel = crate::updater::normalize_update_channel(
+                &candidate.settings.component_update_channel,
+            );
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
+                    if next_update_channel != prev_update_channel {
+                        crate::updater::invalidate_all_update_caches();
+                    }
                     if !crate::platform::is_entware() {
                         ubus_bridge::sync_router_luci_launcher(
                             new_port,
@@ -4667,6 +4768,8 @@ fn apply_settings_save_payload(
         serde_json::from_value(cur_json).map_err(|_| "invalid settings schema".to_string())?;
     updated.ui_mode = crate::store::normalize_ui_mode(&updated.ui_mode);
     updated.log_level = crate::store::normalize_core_log_level(&updated.log_level).to_string();
+    updated.component_update_channel =
+        crate::updater::normalize_update_channel(&updated.component_update_channel).to_string();
     updated.ipv6_mode = crate::store::normalize_ipv6_mode(&updated.ipv6_mode);
     if sent_enable_ipv6 && !sent_ipv6_mode {
         updated.ipv6_mode = if updated.enable_ipv6 {

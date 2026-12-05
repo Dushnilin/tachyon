@@ -15629,6 +15629,23 @@ pub fn compile_core_config_with_wan6(
     compile_core_config_inner(store, wan6_available, None)
 }
 
+pub fn compile_core_config_v1_yaml(store: &RouterStoreData) -> anyhow::Result<Value> {
+    let legacy = compile_core_config(store)?;
+    Ok(crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(
+        &legacy,
+    ))
+}
+
+pub fn compile_core_config_v1_yaml_with_wan6(
+    store: &RouterStoreData,
+    wan6_available: bool,
+) -> anyhow::Result<Value> {
+    let legacy = compile_core_config_with_wan6(store, wan6_available)?;
+    Ok(crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(
+        &legacy,
+    ))
+}
+
 fn compile_core_config_inner(
     store: &RouterStoreData,
     wan6_available: bool,

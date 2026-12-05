@@ -762,7 +762,7 @@ pub fn enforce_section_server_cascade(data: &mut RouterStoreData) {
 
 /// Capture current working `RouterStoreData` into the Last Known Good (`tachyon.known_good.json`) snapshot.
 pub fn promote_to_known_good(lkg_path: &Path, data: &RouterStoreData) -> anyhow::Result<bool> {
-    crypto_gen::write_json_if_changed(lkg_path, data)
+    crate::store::write_store_json_if_changed(lkg_path, data)
 }
 
 /// Clone `RouterStoreData` onto the heap without keeping temporary stack copies in async futures.
@@ -772,11 +772,22 @@ fn clone_store_boxed(src: &RouterStoreData) -> Box<RouterStoreData> {
     Box::new(src.clone())
 }
 
-/// Restore heap-allocated `Box<RouterStoreData>` from Last Known Good (`tachyon.known_good.json`).
+/// Restore heap-allocated `Box<RouterStoreData>` from Last Known Good (`tachyon.known_good.yaml` / `.json`).
 #[inline(never)]
 pub fn load_known_good_boxed(lkg_path: &Path) -> anyhow::Result<Box<RouterStoreData>> {
-    let raw = std::fs::read_to_string(lkg_path)?;
-    Ok(serde_json::from_str::<Box<RouterStoreData>>(&raw)?)
+    let raw = match std::fs::read_to_string(lkg_path) {
+        Ok(r) => r,
+        Err(e) => {
+            let legacy = lkg_path.with_file_name("tachyon.known_good.json");
+            if legacy != lkg_path && legacy.exists() {
+                std::fs::read_to_string(&legacy)?
+            } else {
+                return Err(e.into());
+            }
+        }
+    };
+    let (parsed, _) = crate::store::parse_store_from_str_tolerant(&raw)?;
+    Ok(Box::new(parsed))
 }
 
 /// Restore `RouterStoreData` from Last Known Good (`tachyon.known_good.json`) if available.

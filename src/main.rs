@@ -39,6 +39,7 @@ mod transaction;
 mod ubus_bridge;
 mod updater;
 mod watchdog;
+mod yaml_codec;
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -263,6 +264,8 @@ fn is_local_cli_subcommand(subcommand: &str) -> bool {
             | "route_explain"
             | "config_plan"
             | "compile_config"
+            | "compile_yaml"
+            | "config"
             | "compile_nft"
             | "compile_iptables"
             | "reconcile-net"
@@ -345,7 +348,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     let data_dir = resolve_effective_data_dir();
-    let store_path = data_dir.join("tachyon.json");
+    let store_path = data_dir.join("tachyon.yaml");
 
     let state = AppState::load_or_create(&store_path)?;
     let core = CoreManager::new(Arc::clone(&state));
@@ -488,6 +491,83 @@ fn main() -> anyhow::Result<()> {
                 let cfg = config_gen::compile_core_config(&d)?;
                 println!("{}", serde_json::to_string_pretty(&cfg)?);
                 Ok(())
+            }
+            "compile_yaml" => {
+                let d = state.data.read().await;
+                let v1 = config_gen::compile_core_config_v1_yaml(&d)?;
+                print!("{}", yaml_codec::to_yaml_string(&v1));
+                Ok(())
+            }
+            "config" => {
+                let sub = args.get(1).map(String::as_str).unwrap_or("yaml");
+                match sub {
+                    "yaml" | "effective" => {
+                        let d = state.data.read().await;
+                        let map = store::build_unified_tachyon_yaml_map(&d);
+                        print!("{}", yaml_codec::to_yaml_string(&serde_json::Value::Object(map)));
+                        Ok(())
+                    }
+                    "check" => {
+                        let raw = std::fs::read_to_string(&state.path)?;
+                        let (parsed, _) = store::parse_store_from_str_tolerant(&raw)?;
+                        let v1 = config_gen::compile_core_config_v1_yaml(&parsed)?;
+                        let bin = core.resolve_bin_path().await;
+                        if std::path::Path::new(&bin).exists() {
+                            let ir = config_gen::compile_core_config(&parsed)?;
+                            core_mgr::CoreManager::run_core_check_on_yaml_value(&bin, &ir)
+                                .await
+                                .map_err(|e| anyhow::anyhow!("tachyon-core check failed: {e}"))?;
+                        } else {
+                            let _ = yaml_codec::to_yaml_string(&v1);
+                        }
+                        println!("OK: {} valid", state.path.display());
+                        Ok(())
+                    }
+                    "fmt" => {
+                        let raw = std::fs::read_to_string(&state.path)?;
+                        let map = {
+                            let d = state.data.read().await;
+                            store::build_unified_tachyon_yaml_map(&d)
+                        };
+                        let formatted = yaml_codec::patch_yaml_document(&raw, &map, true)
+                            .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        if args.iter().any(|a| a == "-w" || a == "--write") {
+                            crypto_gen::write_bytes_with_mode_if_changed(
+                                &state.path,
+                                formatted.as_bytes(),
+                                0o600,
+                            )?;
+                        } else {
+                            print!("{formatted}");
+                        }
+                        Ok(())
+                    }
+                    "migrate" => {
+                        let in_path = args
+                            .get(2)
+                            .map(std::path::PathBuf::from)
+                            .unwrap_or_else(|| data_dir.join("tachyon.json"));
+                        let raw = std::fs::read_to_string(&in_path)?;
+                        let (parsed, _) = store::parse_store_from_str_tolerant(&raw)?;
+                        let map = store::build_unified_tachyon_yaml_map(&parsed);
+                        let yaml = yaml_codec::to_yaml_string(&serde_json::Value::Object(map));
+                        if let Some(pos) = args.iter().position(|a| a == "-o" || a == "--output")
+                            && let Some(out_p) = args.get(pos + 1)
+                        {
+                            crypto_gen::write_bytes_with_mode_if_changed(
+                                std::path::Path::new(out_p),
+                                yaml.as_bytes(),
+                                0o600,
+                            )?;
+                        } else {
+                            print!("{yaml}");
+                        }
+                        Ok(())
+                    }
+                    other => Err(anyhow::anyhow!(
+                        "unknown config subcommand '{other}' (expected yaml|effective|check|fmt|migrate)"
+                    )),
+                }
             }
             "compile_nft" => {
                 let d = state.data.read().await;

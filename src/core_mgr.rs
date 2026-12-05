@@ -1346,13 +1346,44 @@ impl CoreManager {
         let is_tmp_staging = state_dir.to_string_lossy().starts_with("/tmp/tachyon-rs")
             && (p.init_script.exists() || Path::new("/etc/init.d/tachyon").exists());
         if is_tmp_staging {
-            return state_dir.join("tachyon-core-config.json");
+            return if crate::store::is_yaml_store_path(&state.path) {
+                state_dir.join("core-runtime.yaml")
+            } else {
+                state_dir.join("tachyon-core-config.json")
+            };
         }
         let configured = settings.core_config_path.trim();
-        if configured.is_empty() {
-            p.core_config_dir.join("config.json")
+        let default_legacy_path = p.core_config_dir.join("config.json");
+        let is_default_legacy = configured.is_empty()
+            || configured == "/etc/tachyon-core/config.json"
+            || Path::new(configured) == default_legacy_path;
+        if crate::store::is_yaml_store_path(&state.path) && is_default_legacy {
+            // Keep runtime compiled core config strictly in tmpfs (0 flash writes in /etc/tachyon-core)
+            #[cfg(test)]
+            {
+                state_dir.join("core-runtime.yaml")
+            }
+            #[cfg(not(test))]
+            {
+                crate::store::runtime_state_dir().join("core-runtime.yaml")
+            }
+        } else if configured.is_empty() {
+            default_legacy_path
         } else {
             PathBuf::from(configured)
+        }
+    }
+
+    pub(crate) fn write_core_runtime_config_if_changed(
+        path: &Path,
+        ir_cfg: &Value,
+    ) -> anyhow::Result<bool> {
+        if crate::store::is_yaml_store_path(path) {
+            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(ir_cfg);
+            let yaml = crate::yaml_codec::to_yaml_string(&v1);
+            crypto_gen::write_file_if_changed(path, yaml.as_bytes())
+        } else {
+            crypto_gen::write_json_if_changed(path, ir_cfg)
         }
     }
 
@@ -1364,13 +1395,31 @@ impl CoreManager {
         let Ok(raw) = std::fs::read_to_string(cfg_path) else {
             return true;
         };
-        let Ok(runtime) = serde_json::from_str::<Value>(&raw) else {
-            return true;
+        let runtime: Value = if raw.trim_start().starts_with('{') {
+            let Ok(v) = serde_json::from_str(&raw) else {
+                return true;
+            };
+            v
+        } else {
+            let Ok(v) = crate::yaml_codec::parse_yaml(&raw) else {
+                return true;
+            };
+            v
         };
+        let want_fakeip6 = ipv6_state.is_active() && store_snapshot.settings.fakeip_enabled;
+        if let Some(fakeip) = runtime.pointer("/dns/fakeip")
+            && fakeip.is_object()
+        {
+            let has_fakeip6 = fakeip
+                .get("cidr6")
+                .or_else(|| fakeip.get("inet6_range"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            return has_fakeip6 == want_fakeip6;
+        }
         let Some(dns_servers) = runtime.pointer("/dns/servers").and_then(Value::as_array) else {
             return true;
         };
-        let want_fakeip6 = ipv6_state.is_active() && store_snapshot.settings.fakeip_enabled;
         for srv in dns_servers {
             if srv.get("type").and_then(Value::as_str) == Some("fakeip") {
                 let has_fakeip6 = srv
@@ -2127,9 +2176,10 @@ impl CoreManager {
         (safe_cfg, quarantined)
     }
 
-    pub(crate) async fn run_core_check_on_value(
+    async fn run_core_check_with_ext(
         bin_path: &str,
         candidate_cfg: &Value,
+        use_yaml: bool,
     ) -> Result<(), String> {
         static CHECK_CANDIDATE_SEQ: PortableAtomicU64 = PortableAtomicU64::new(0);
         struct CandidateFileGuard(PathBuf);
@@ -2140,11 +2190,12 @@ impl CoreManager {
         }
 
         let seq = CHECK_CANDIDATE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let ext = if use_yaml { "yaml" } else { "json" };
         let guard = CandidateFileGuard(std::env::temp_dir().join(format!(
-            "tachyon-core-candidate-{}-{seq}.json",
+            "tachyon-core-candidate-{}-{seq}.{ext}",
             std::process::id()
         )));
-        crypto_gen::write_json_if_changed(&guard.0, candidate_cfg)
+        Self::write_core_runtime_config_if_changed(&guard.0, candidate_cfg)
             .map_err(|e| format!("failed to write check candidate: {e}"))?;
         let mut cmd = Command::new(bin_path);
         cmd.args(["check", "-c", &guard.0.to_string_lossy()]);
@@ -2160,6 +2211,20 @@ impl CoreManager {
             }
             Err(e) => Err(format!("failed to invoke tachyon-core check: {e}")),
         }
+    }
+
+    pub(crate) async fn run_core_check_on_value(
+        bin_path: &str,
+        candidate_cfg: &Value,
+    ) -> Result<(), String> {
+        Self::run_core_check_with_ext(bin_path, candidate_cfg, false).await
+    }
+
+    pub(crate) async fn run_core_check_on_yaml_value(
+        bin_path: &str,
+        candidate_cfg: &Value,
+    ) -> Result<(), String> {
+        Self::run_core_check_with_ext(bin_path, candidate_cfg, true).await
     }
 
     #[inline(never)]
@@ -2320,6 +2385,9 @@ impl CoreManager {
         let is_tmp_staging = state_dir.to_string_lossy().starts_with("/tmp/tachyon-rs")
             && (p_layout.init_script.exists() || Path::new("/etc/init.d/tachyon").exists());
 
+        let target_cfg_path =
+            Self::effective_core_config_path_for(&self.state, &store_snapshot.settings);
+        let use_yaml_candidate = crate::store::is_yaml_store_path(&target_cfg_path);
         let bin_path = self.resolve_bin_path().await;
         let run_binary_check = cfg!(target_os = "linux") && Path::new(&bin_path).exists();
 
@@ -2337,7 +2405,12 @@ impl CoreManager {
                 if attempt > 0 && check_started.elapsed() >= QUARANTINE_CHECK_BUDGET {
                     break;
                 }
-                match Self::run_core_check_on_value(&bin_path, &cfg).await {
+                let check_res = if use_yaml_candidate {
+                    Self::run_core_check_on_yaml_value(&bin_path, &cfg).await
+                } else {
+                    Self::run_core_check_on_value(&bin_path, &cfg).await
+                };
+                match check_res {
                     Ok(()) => {
                         passed = true;
                         break;
@@ -2391,17 +2464,29 @@ impl CoreManager {
         }
 
         if is_tmp_staging {
-            let staging_cfg = state_dir.join("tachyon-core-config.json");
-            crypto_gen::write_json_if_changed(&staging_cfg, &prepared_cfg)?;
+            let staging_cfg = if crate::store::is_yaml_store_path(&self.state.path) {
+                state_dir.join("core-runtime.yaml")
+            } else {
+                state_dir.join("tachyon-core-config.json")
+            };
+            Self::write_core_runtime_config_if_changed(&staging_cfg, &prepared_cfg)?;
             return Ok((staging_cfg, prepared_cfg, quarantined));
         }
 
-        let p = Path::new(&store_snapshot.settings.core_config_path);
-        let written_path = if crypto_gen::write_json_if_changed(p, &prepared_cfg).is_ok() {
-            p.to_path_buf()
+        let written_path = if Self::write_core_runtime_config_if_changed(
+            &target_cfg_path,
+            &prepared_cfg,
+        )
+        .is_ok()
+        {
+            target_cfg_path
         } else {
-            let fallback = state_dir.join("tachyon-core-config.json");
-            crypto_gen::write_json_if_changed(&fallback, &prepared_cfg)?;
+            let fallback = if crate::store::is_yaml_store_path(&self.state.path) {
+                state_dir.join("core-runtime.yaml")
+            } else {
+                state_dir.join("tachyon-core-config.json")
+            };
+            Self::write_core_runtime_config_if_changed(&fallback, &prepared_cfg)?;
             fallback
         };
         Ok((written_path, prepared_cfg, quarantined))
@@ -2731,7 +2816,7 @@ impl CoreManager {
                     &store_snapshot,
                     startup_wan6.wan6_available,
                 );
-                if let Err(e) = crypto_gen::write_json_if_changed(&cfg_path, &safe_cfg) {
+                if let Err(e) = Self::write_core_runtime_config_if_changed(&cfg_path, &safe_cfg) {
                     cleanup_failed_start(
                         veto.is_some(),
                         format!("failed to write safe fallback config: {e:#}"),
@@ -3313,7 +3398,13 @@ impl CoreManager {
             )
         };
         let next_desired_digest = crate::watchdog::compute_config_digest(&prepared_cfg);
-        let body = json!({ "path": cfg_path }).to_string();
+        let body = if crate::store::is_yaml_store_path(&cfg_path_buf) {
+            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&prepared_cfg);
+            let yaml_payload = crate::yaml_codec::to_yaml_string(&v1);
+            json!({ "path": cfg_path, "payload": yaml_payload }).to_string()
+        } else {
+            json!({ "path": cfg_path }).to_string()
+        };
         if boxed_fut(|| self.clash_request("PUT", "/configs?force=true", Some(&body)))
             .await
             .is_err()
