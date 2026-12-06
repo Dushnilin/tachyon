@@ -625,7 +625,7 @@ fn load_community_list_cidrs_for_selective(
 fn collect_community_subnet_tokens_for_selective(
     store: &RouterStoreData,
     community_lists: &[String],
-    rule_set: &[String],
+    _rule_set: &[String],
     rule_set_with_subnets: &[String],
     community_subnets: bool,
     sink: &mut SelectiveCidrSink<'_>,
@@ -638,17 +638,6 @@ fn collect_community_subnet_tokens_for_selective(
             lists_with_subnets.push(t.to_string());
         }
     };
-    let low_ram = crate::config_gen::is_low_ram_device();
-    for l in community_lists.iter().chain(rule_set.iter()) {
-        let low = l.trim().to_ascii_lowercase();
-        let canonical = crate::config_gen::resolve_tachyon_list_canonical_name(
-            low.trim_start_matches("trs-"),
-            low_ram,
-        );
-        if canonical == "telegram" {
-            push_list("telegram");
-        }
-    }
     if community_subnets {
         for l in community_lists {
             push_list(l);
@@ -10604,7 +10593,7 @@ dhcp.cfg01411c.tachyon_prev_server='1.1.1.1 8.8.8.8'
     }
 
     #[test]
-    fn test_selective_tproxy_telegram_emits_dc_subnets_without_community_subnets() {
+    fn test_selective_tproxy_telegram_respects_community_subnets() {
         let mut store = RouterStoreData::default();
         store.settings.proxy_mode = "tproxy".to_string();
         store.settings.routing_strategy = "split".to_string();
@@ -10620,17 +10609,39 @@ dhcp.cfg01411c.tachyon_prev_server='1.1.1.1 8.8.8.8'
             ..Default::default()
         }];
 
-        let nft = compile_nftables_ruleset(&store);
-        assert!(nft.contains("set selective_dst_v4"));
-        for cidr in [
+        let dc_cidrs = [
             "91.108.4.0/22",
             "91.108.8.0/21",
             "91.108.16.0/21",
             "91.108.56.0/22",
             "149.154.160.0/20",
             "185.76.151.0/24",
-        ] {
-            assert!(nft.contains(cidr), "missing {cidr} in selective_dst_v4");
+        ];
+
+        let nft_off = compile_nftables_ruleset(&store);
+        for cidr in dc_cidrs {
+            assert!(
+                !nft_off.contains(cidr),
+                "{cidr} must NOT be emitted when community_subnets is false"
+            );
+        }
+
+        store.sections[0].community_subnets = true;
+        let nft_on = compile_nftables_ruleset(&store);
+        assert!(nft_on.contains("set selective_dst_v4"));
+        for cidr in dc_cidrs {
+            assert!(nft_on.contains(cidr), "missing {cidr} in selective_dst_v4");
+        }
+
+        store.sections[0].community_lists.clear();
+        store.sections[0].community_subnets = false;
+        store.sections[0].rule_set_with_subnets = vec!["telegram".to_string()];
+        let nft_rset_sub = compile_nftables_ruleset(&store);
+        for cidr in dc_cidrs {
+            assert!(
+                nft_rset_sub.contains(cidr),
+                "missing {cidr} when telegram is in rule_set_with_subnets"
+            );
         }
     }
 

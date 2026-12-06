@@ -25092,7 +25092,7 @@ fn collect_atomic_condition_parts_with_tables(
             push_unique_str(&mut ip_cidrs, &cidr);
         }
     }
-    if has_telegram || has_telegram_with_subnets {
+    if (cond.community_subnets && has_telegram) || has_telegram_with_subnets {
         for sub in DEFAULT_TELEGRAM_SUBNETS {
             if enable_ipv6 || !sub.contains(':') {
                 push_unique_str(&mut ip_cidrs, sub);
@@ -39038,9 +39038,32 @@ proxies:
     }
 
     #[test]
-    fn test_telegram_community_list_always_emits_dc_subnets_even_without_community_subnets() {
+    fn test_telegram_community_list_respects_community_subnets() {
+        let dc_cidrs = [
+            "91.108.4.0/22",
+            "91.108.8.0/21",
+            "91.108.16.0/21",
+            "91.108.56.0/22",
+            "149.154.160.0/20",
+            "185.76.151.0/24",
+        ];
+        let rules_contain_all_dc = |cfg: &Value| -> bool {
+            cfg["route"]["rules"]
+                .as_array()
+                .is_some_and(|rules| {
+                    rules.iter().any(|r| {
+                        r.get("ip_cidr").and_then(Value::as_array).is_some_and(|arr| {
+                            dc_cidrs
+                                .iter()
+                                .all(|cidr| arr.iter().any(|v| v.as_str() == Some(*cidr)))
+                        })
+                    })
+                })
+        };
+
         let mut store = RouterStoreData::default();
         store.sections.clear();
+        store.conditions.clear();
         store.conditions.push(TrafficCondition {
             id: "cond_tg".to_string(),
             enabled: true,
@@ -39059,27 +39082,29 @@ proxies:
             ..Default::default()
         });
 
-        let cfg = compile_core_config(&store).expect("compile telegram section");
-        let rules = cfg["route"]["rules"].as_array().expect("route rules");
-        let has_dc_cidrs = rules.iter().any(|r| {
-            r.get("ip_cidr")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| {
-                    [
-                        "91.108.4.0/22",
-                        "91.108.8.0/21",
-                        "91.108.16.0/21",
-                        "91.108.56.0/22",
-                        "149.154.160.0/20",
-                        "185.76.151.0/24",
-                    ]
-                    .iter()
-                    .all(|cidr| arr.iter().any(|v| v.as_str() == Some(*cidr)))
-                })
-        });
+        let cfg_off = compile_core_config(&store).expect("compile telegram section (subnets off)");
         assert!(
-            has_dc_cidrs,
-            "Telegram DC IP CIDRs must be emitted even when community_subnets is false"
+            !rules_contain_all_dc(&cfg_off),
+            "Telegram DC IP CIDRs must NOT be emitted when community_subnets is false"
+        );
+
+        store.conditions[0].community_subnets = true;
+        store.sections[0].community_subnets = true;
+        let cfg_on = compile_core_config(&store).expect("compile telegram section (subnets on)");
+        assert!(
+            rules_contain_all_dc(&cfg_on),
+            "Telegram DC IP CIDRs must be emitted when community_subnets is true"
+        );
+
+        store.conditions[0].community_lists.clear();
+        store.conditions[0].community_subnets = false;
+        store.conditions[0].rule_set_with_subnets = vec!["telegram".to_string()];
+        store.sections[0].community_subnets = false;
+        let cfg_rset_sub =
+            compile_core_config(&store).expect("compile telegram section (rule_set_with_subnets)");
+        assert!(
+            rules_contain_all_dc(&cfg_rset_sub),
+            "Telegram DC IP CIDRs must be emitted when telegram is in rule_set_with_subnets"
         );
     }
 
