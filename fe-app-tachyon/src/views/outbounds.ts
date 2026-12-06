@@ -10827,8 +10827,8 @@ function createOutboundsContent(section) {
       'warp_auto_scanner',
       _tr('Бэкенд сканирования WARP Auto', 'WARP Auto Scanner Backend'),
       _tr(
-        '«Авто» использует локально установленный внешний сканер warpscout / tachyon-warp-scanner (>= 0.18.0), если он найден в /usr/bin, либо встроенный движок Rust + Ядро.',
-        'Auto uses a locally installed external warpscout / tachyon-warp-scanner (>= 0.18.0) binary in /usr/bin when present, falling back to the built-in Rust + Core engine.',
+        '«Авто» использует локально установленный внешний сканер (/usr/bin/tachyon-warp-scanner, >= 0.18.0), если он найден, либо встроенный движок Rust + Ядро.',
+        'Auto uses a locally installed external scanner (/usr/bin/tachyon-warp-scanner, >= 0.18.0) when present, falling back to the built-in Rust + Core engine.',
       ),
     );
     o.modalonly = true;
@@ -10838,8 +10838,8 @@ function createOutboundsContent(section) {
     o.value(
       'warpscout',
       _tr(
-        'Внешний warpscout (устанавливается вручную, >= 0.18.0)',
-        'External warpscout (manual install, >= 0.18.0)',
+        'Внешний сканер (устанавливается вручную, >= 0.18.0)',
+        'External scanner (manual install, >= 0.18.0)',
       ),
     );
     o.depends('source_type', 'warp_auto');

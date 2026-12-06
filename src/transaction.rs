@@ -1643,9 +1643,11 @@ pub async fn commit_transaction(
 }
 
 /// Bounded retry budget for generation-checked targeted store patches.
+#[cfg_attr(not(feature = "warp-auto"), allow(dead_code))]
 pub(crate) const MAX_PATCH_GENERATION_RETRIES: usize = 4;
 
 /// Error returned when bounded generation retries exhaust due to concurrent store writes.
+#[cfg_attr(not(feature = "warp-auto"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GenerationConflictError {
     pub expected_generation: u64,
@@ -1665,12 +1667,14 @@ impl std::fmt::Display for GenerationConflictError {
 impl std::error::Error for GenerationConflictError {}
 
 /// Decision returned by a targeted patch callback after inspecting live store state.
+#[cfg_attr(not(feature = "warp-auto"), allow(dead_code))]
 pub(crate) enum StorePatchOutcome<T> {
     Commit(T),
     Abort(T),
 }
 
 /// Apply a targeted mutation over the latest live store state with generation verification and retry.
+#[cfg_attr(not(feature = "warp-auto"), allow(dead_code))]
 pub(crate) async fn commit_patched_transaction_boxed<T, F>(
     state: &Arc<AppState>,
     source: &str,
@@ -1691,6 +1695,7 @@ where
 }
 
 /// Apply a targeted store patch with an async pre-commit hook invoked before write-lock acquisition.
+#[cfg_attr(not(feature = "warp-auto"), allow(dead_code))]
 #[inline(never)]
 pub(crate) async fn commit_patched_transaction_boxed_core<T, F, H, HFut>(
     state: &Arc<AppState>,

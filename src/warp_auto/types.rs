@@ -120,6 +120,7 @@ pub(super) fn create_private_temp_dir(prefix: &str) -> std::io::Result<PathBuf> 
             std::process::id(),
             crate::crypto_gen::generate_hex(8)
         ));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {

@@ -1640,6 +1640,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let target = tmp_dir.join("real_secret.txt");
+        #[cfg_attr(not(unix), allow(unused_variables))]
         let link = tmp_dir.join("link_secret.txt");
         std::fs::write(&target, b"original").unwrap();
         #[cfg(unix)]
