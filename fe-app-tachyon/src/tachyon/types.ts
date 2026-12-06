@@ -891,6 +891,10 @@ export namespace Tachyon {
     dont_touch_dhcp: 0 | 1;
     dns_router_label?: string;
     dhcp_config_label?: string;
+    dns_path_classification?: string;
+    dns_path_verdict?: string;
+    fakeip_collision?: boolean;
+    dns_path_tcp_fallback_ok?: boolean;
   }
 
   export interface NftRulesCheckResult {

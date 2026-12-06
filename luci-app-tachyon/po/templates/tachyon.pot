@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 20:14+0300\n"
-"PO-Revision-Date: 2026-12-05 20:14+0300\n"
+"POT-Creation-Date: 2026-12-06 02:17+0300\n"
+"PO-Revision-Date: 2026-12-06 02:17+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -543,7 +543,7 @@ msgstr ""
 msgid "Active (TProxy :1602)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:57
+#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:58
 msgid "Active Bootstrap DNS"
 msgstr ""
 
@@ -570,7 +570,7 @@ msgstr ""
 msgid "Active Hours Mode"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:68
+#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:69
 msgid "Active Main DNS"
 msgstr ""
 
@@ -2329,7 +2329,7 @@ msgstr ""
 msgid "Boolean Operator"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:58
+#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:59
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:251
 msgid "Bootstrap DNS"
 msgstr ""
@@ -2578,7 +2578,7 @@ msgstr ""
 msgid "Cannot read the loaded rule-set: %s"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:28
+#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:29
 #: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:205
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:32
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:46
@@ -2809,7 +2809,7 @@ msgstr ""
 msgid "Checking transfer code..."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:16
+#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:17
 #: src/tachyon/tabs/diagnostic/checks/runFakeIPCheck.ts:36
 #: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:193
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:17
@@ -2851,7 +2851,7 @@ msgstr ""
 msgid "Checks passed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/getDnsCheckPresentation.ts:27
+#: src/tachyon/tabs/diagnostic/checks/getDnsCheckPresentation.ts:28
 msgid "Checks passed with manual DHCP"
 msgstr ""
 
@@ -4261,11 +4261,11 @@ msgstr ""
 msgid "Cycles new connections evenly across healthy nodes in the active latency pool"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/getDnsCheckPresentation.ts:37
+#: src/tachyon/tabs/diagnostic/checks/getDnsCheckPresentation.ts:38
 msgid "DHCP has DNS server"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/getDnsCheckPresentation.ts:36
+#: src/tachyon/tabs/diagnostic/checks/getDnsCheckPresentation.ts:37
 msgid "DHCP is managed manually"
 msgstr ""
 
@@ -4331,6 +4331,10 @@ msgstr ""
 
 #: src/tachyon/helpers/platformInfo.ts:120
 msgid "DNS Mode"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/checks/dnsPathDoctorPresentation.ts:63
+msgid "DNS Path Doctor"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:5867
@@ -4407,7 +4411,7 @@ msgstr ""
 msgid "DNS for Games & RU"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:76
+#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:77
 msgid "DNS on router"
 msgstr ""
 
@@ -10225,7 +10229,7 @@ msgstr ""
 msgid "MTU scan failed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:68
+#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:69
 msgid "Main DNS"
 msgstr ""
 
@@ -10527,7 +10531,7 @@ msgstr ""
 msgid "Mirror"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:88
+#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:89
 msgid "Misconfigured"
 msgstr ""
 
@@ -11352,7 +11356,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2755
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:3673
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:3682
-#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:79
+#: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:80
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:213
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:214
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:246

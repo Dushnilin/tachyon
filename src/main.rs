@@ -16,6 +16,8 @@ mod config_history;
 mod core_mgr;
 mod crypto_gen;
 mod diagnostics;
+#[cfg(feature = "monitoring-full")]
+mod dns_doctor;
 #[cfg(feature = "fuzzer")]
 mod fuzzer;
 mod geo;

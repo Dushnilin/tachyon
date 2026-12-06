@@ -59,6 +59,10 @@ export function renderAiDoctorModal() {}
     'src/tachyon/tabs/diagnostic/partials/renderAiChatModal': `
 export function renderAiChatModal() {}
 `,
+    'src/tachyon/tabs/diagnostic/checks/dnsPathDoctorPresentation': `
+export function applyDnsPathPresentation(_data, state, description) { return { state, description }; }
+export function getDnsPathDoctorItems() { return []; }
+`,
     'src/tachyon/tabs/monitoring/dnsBlockStatsPanel': `
 export function renderDnsBlockStatsBody() {
   return typeof E === 'function' ? E('div', {}) : null;

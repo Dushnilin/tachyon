@@ -62,6 +62,9 @@ pub struct DoctorReport {
     pub pipeline_nodes: Vec<Value>,
     #[serde(default)]
     pub root_causes: Vec<String>,
+    #[cfg(feature = "monitoring-full")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_path: Option<crate::dns_doctor::DnsPathReport>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -408,6 +411,19 @@ pub fn apply_causal_suppression(
 
     let has_wan_down = findings.iter().any(|f| f.id == "wan_down");
     let has_clock_skew = findings.iter().any(|f| f.id == "clock_skew");
+    #[cfg(feature = "monitoring-full")]
+    let has_dns_root = !has_wan_down
+        && findings.iter().any(|f| {
+            matches!(
+                f.id.as_str(),
+                "dns_bootstrap_fakeip_loop"
+                    | "dns_bootstrap_unreachable"
+                    | "dns_path_servfail"
+                    | "dns_path_refused"
+                    | "dns_path_timeout"
+                    | "dns_path_truncated"
+            )
+        });
     let core_blocker = findings
         .iter()
         .find(|f| f.id == "core_binary_corrupt" || f.id == "core_stopped")
@@ -423,10 +439,44 @@ pub fn apply_causal_suppression(
             f.suppressed_by = Some(blocker.clone());
             continue;
         }
+        #[cfg(feature = "monitoring-full")]
+        if let Some(ref blocker) = core_blocker
+            && matches!(
+                f.id.as_str(),
+                "dns_bootstrap_fakeip_loop"
+                    | "dns_bootstrap_unreachable"
+                    | "dns_path_servfail"
+                    | "dns_path_refused"
+                    | "dns_path_timeout"
+                    | "dns_path_truncated"
+                    | "dns_path_nxdomain"
+                    | "dns_path_malformed"
+            )
+        {
+            f.suppressed_by = Some(blocker.clone());
+            continue;
+        }
         if let Some(ref blocker) = core_blocker
             && (f.id.starts_with("outbound_") || f.id.starts_with("anomalies_"))
         {
             f.suppressed_by = Some(blocker.clone());
+            continue;
+        }
+        #[cfg(feature = "monitoring-full")]
+        if has_wan_down
+            && matches!(
+                f.id.as_str(),
+                "dns_bootstrap_fakeip_loop"
+                    | "dns_bootstrap_unreachable"
+                    | "dns_path_servfail"
+                    | "dns_path_refused"
+                    | "dns_path_timeout"
+                    | "dns_path_truncated"
+                    | "dns_path_nxdomain"
+                    | "dns_path_malformed"
+            )
+        {
+            f.suppressed_by = Some("wan_down".to_string());
             continue;
         }
         if has_wan_down
@@ -438,6 +488,11 @@ pub fn apply_causal_suppression(
                 || f.id.starts_with("sub_empty_"))
         {
             f.suppressed_by = Some("wan_down".to_string());
+            continue;
+        }
+        #[cfg(feature = "monitoring-full")]
+        if core_blocker.is_none() && has_dns_root && f.id.starts_with("outbound_err_dns_fail_") {
+            f.suppressed_by = Some("dns_path_root_cause".to_string());
             continue;
         }
         if has_clock_skew
@@ -457,7 +512,20 @@ pub fn apply_causal_suppression(
         if f.suppressed_by.is_some() {
             continue;
         }
+        #[cfg(feature = "monitoring-full")]
+        let is_dns_root_finding = matches!(
+            f.id.as_str(),
+            "dns_bootstrap_fakeip_loop"
+                | "dns_bootstrap_unreachable"
+                | "dns_path_servfail"
+                | "dns_path_refused"
+                | "dns_path_timeout"
+                | "dns_path_truncated"
+        );
+        #[cfg(not(feature = "monitoring-full"))]
+        let is_dns_root_finding = false;
         let is_primary = f.severity == "critical"
+            || is_dns_root_finding
             || matches!(
                 f.id.as_str(),
                 "wan_down"
@@ -977,6 +1045,8 @@ struct DoctorLiveSnapshot {
     blackboxes_count: usize,
     incidents_count: usize,
     honeypot_hits_count: usize,
+    #[cfg(feature = "monitoring-full")]
+    proxy_fault_present: bool,
 }
 
 impl From<&crate::store::LiveTelemetry> for DoctorLiveSnapshot {
@@ -1016,6 +1086,10 @@ impl From<&crate::store::LiveTelemetry> for DoctorLiveSnapshot {
             blackboxes_count: live.blackboxes.len(),
             incidents_count: live.incidents.len(),
             honeypot_hits_count: live.honeypot_hits.len(),
+            #[cfg(feature = "monitoring-full")]
+            proxy_fault_present: live.outbound_health.iter().any(|o| {
+                o.dial_fail >= 3 && o.dial_fail > o.dial_ok && o.last_err_class != "dns_fail"
+            }),
         }
     }
 }
@@ -1028,6 +1102,20 @@ async fn build_doctor_report(
     flight_val: Option<Value>,
     failover_val: Option<Value>,
 ) -> DoctorReport {
+    #[cfg(feature = "monitoring-full")]
+    let (d, balancers_count, bootstrap_servers) = {
+        let store = state.data.read().await;
+        let (snap, bal_cnt) = build_doctor_store_snapshot(&store);
+        let bootstrap: Vec<String> = store
+            .settings
+            .bootstrap_dns_servers
+            .iter()
+            .take(crate::dns_doctor::MAX_BOOTSTRAP_PROBES)
+            .cloned()
+            .collect();
+        (snap, bal_cnt, bootstrap)
+    };
+    #[cfg(not(feature = "monitoring-full"))]
     let (d, balancers_count) = {
         let store = state.data.read().await;
         build_doctor_store_snapshot(&store)
@@ -1090,6 +1178,46 @@ async fn build_doctor_report(
     } else {
         None
     };
+    #[cfg(feature = "monitoring-full")]
+    {
+        let dns_up_err = health_val
+            .as_ref()
+            .and_then(|h| h.pointer("/dns/servers"))
+            .and_then(Value::as_array)
+            .map(|arr| dns_upstream_error_total(arr, unix_now_secs()))
+            .unwrap_or(live.dns_upstream_errors);
+        let local_dns_addr = local_dns_probe_addr_for(pctx.platform, &d.settings);
+        let dns_path_report = crate::dns_doctor::run_dns_path_audit_with_bootstrap(
+            local_dns_addr,
+            &d.settings,
+            &bootstrap_servers,
+            live.core_running,
+            live.wan_healthy,
+            dns_up_err,
+            live.proxy_fault_present,
+        )
+        .await;
+        assemble_doctor_report_with_dns_path(
+            state,
+            &d,
+            balancers_count,
+            &live,
+            resolved_bin_path,
+            health_val,
+            anomalies_val,
+            flight_val,
+            failover_val,
+            odhcpd_present,
+            &dhcp_raw,
+            fw4_guard_ok,
+            legacy_notrack_active,
+            &pctx,
+            dnsmasq_cascade.as_ref(),
+            iptables_check.as_ref(),
+            Some(&dns_path_report),
+        )
+    }
+    #[cfg(not(feature = "monitoring-full"))]
     assemble_doctor_report_with_platform_snapshot(
         state,
         &d,
@@ -1540,6 +1668,113 @@ fn assemble_doctor_report_with_platform_snapshot(
     pctx: &PlatformDoctorContext,
     dnsmasq_cascade_override: Option<&net_stack::DnsmasqCascadeStatus>,
     iptables_check: Option<&crate::net_stack_iptables::IptablesActiveCheck>,
+) -> DoctorReport {
+    #[cfg(feature = "monitoring-full")]
+    {
+        assemble_doctor_report_with_dns_path(
+            state,
+            d,
+            balancers_count,
+            live,
+            resolved_bin_path,
+            health_val,
+            anomalies_val,
+            flight_val,
+            failover_val,
+            odhcpd_present,
+            dhcp_raw,
+            fw4_guard_ok,
+            legacy_notrack_active,
+            pctx,
+            dnsmasq_cascade_override,
+            iptables_check,
+            None,
+        )
+    }
+    #[cfg(not(feature = "monitoring-full"))]
+    assemble_doctor_report_core(
+        state,
+        d,
+        balancers_count,
+        live,
+        resolved_bin_path,
+        health_val,
+        anomalies_val,
+        flight_val,
+        failover_val,
+        odhcpd_present,
+        dhcp_raw,
+        fw4_guard_ok,
+        legacy_notrack_active,
+        pctx,
+        dnsmasq_cascade_override,
+        iptables_check,
+    )
+}
+
+#[cfg(feature = "monitoring-full")]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn assemble_doctor_report_with_dns_path(
+    state: &Arc<AppState>,
+    d: &RouterStoreData,
+    balancers_count: usize,
+    live: &DoctorLiveSnapshot,
+    resolved_bin_path: Option<&str>,
+    health_val: Option<Value>,
+    anomalies_val: Option<Value>,
+    flight_val: Option<Value>,
+    failover_val: Option<Value>,
+    odhcpd_present: bool,
+    dhcp_raw: &str,
+    fw4_guard_ok: bool,
+    legacy_notrack_active: bool,
+    pctx: &PlatformDoctorContext,
+    dnsmasq_cascade_override: Option<&net_stack::DnsmasqCascadeStatus>,
+    iptables_check: Option<&crate::net_stack_iptables::IptablesActiveCheck>,
+    dns_path_opt: Option<&crate::dns_doctor::DnsPathReport>,
+) -> DoctorReport {
+    assemble_doctor_report_core(
+        state,
+        d,
+        balancers_count,
+        live,
+        resolved_bin_path,
+        health_val,
+        anomalies_val,
+        flight_val,
+        failover_val,
+        odhcpd_present,
+        dhcp_raw,
+        fw4_guard_ok,
+        legacy_notrack_active,
+        pctx,
+        dnsmasq_cascade_override,
+        iptables_check,
+        dns_path_opt,
+    )
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn assemble_doctor_report_core(
+    state: &Arc<AppState>,
+    d: &RouterStoreData,
+    balancers_count: usize,
+    live: &DoctorLiveSnapshot,
+    resolved_bin_path: Option<&str>,
+    health_val: Option<Value>,
+    anomalies_val: Option<Value>,
+    flight_val: Option<Value>,
+    failover_val: Option<Value>,
+    odhcpd_present: bool,
+    dhcp_raw: &str,
+    fw4_guard_ok: bool,
+    legacy_notrack_active: bool,
+    pctx: &PlatformDoctorContext,
+    dnsmasq_cascade_override: Option<&net_stack::DnsmasqCascadeStatus>,
+    iptables_check: Option<&crate::net_stack_iptables::IptablesActiveCheck>,
+    #[cfg(feature = "monitoring-full")] dns_path_opt: Option<&crate::dns_doctor::DnsPathReport>,
 ) -> DoctorReport {
     let inbound_only_wireguard_tags =
         read_inbound_only_wireguard_endpoint_tags(&d.settings.core_config_path);
@@ -2097,6 +2332,33 @@ fn assemble_doctor_report_with_platform_snapshot(
                 )
             },
             evidence: json!({ "sections": fakeip_disabled_domain_sections }),
+            ..Default::default()
+        });
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    if let Some(dp) = dns_path_opt {
+        crate::dns_doctor::append_dns_path_findings(&mut findings, dp, en);
+    } else if fakeip_enabled
+        && let Some(detail) =
+            crate::dns_doctor::check_fakeip_cidr_collision(&d.settings.fakeip_inet4_range)
+    {
+        findings.push(DoctorFinding {
+            id: "dns_fakeip_subnet_collision".to_string(),
+            severity: "warning".to_string(),
+            subsystem: "dns".to_string(),
+            title: if en {
+                "FakeIP CIDR overlaps local/private network range".to_string()
+            } else {
+                "Подсеть FakeIP пересекается с локальным диапазоном".to_string()
+            },
+            detail,
+            quick_fix_id: "doctor_fix".to_string(),
+            quick_fix_label: if en {
+                "Check FakeIP CIDR".to_string()
+            } else {
+                "Проверить диапазон FakeIP".to_string()
+            },
             ..Default::default()
         });
     }
@@ -3868,6 +4130,8 @@ fn assemble_doctor_report_with_platform_snapshot(
         summary,
         pipeline_nodes,
         root_causes,
+        #[cfg(feature = "monitoring-full")]
+        dns_path: dns_path_opt.cloned(),
     }
 }
 

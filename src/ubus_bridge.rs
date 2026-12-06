@@ -4780,6 +4780,18 @@ async fn handle_fast_diag_doctor(
         let tag = if status == "ok" { "[OK]" } else { "[WARN]" };
         report_lines.push(format!("{tag} {name} — {detail}"));
     }
+    #[cfg(feature = "monitoring-full")]
+    if let Some(ref dp) = doc.dns_path {
+        let local_cls = dp
+            .local_probe
+            .as_ref()
+            .map(|p| p.classification.as_str())
+            .unwrap_or("skipped");
+        report_lines.push(format!(
+            "[DNS] {} (verdict={}, probe={})",
+            dp.verdict_summary_ru, dp.verdict, local_cls
+        ));
+    }
     if !doc.findings.is_empty() {
         report_lines.push("\nОбнаруженные замечания:".to_string());
         for f in &doc.findings {
@@ -11887,6 +11899,42 @@ async fn execute_cli_part_early(
                 "dont_touch_dhcp": i32::from(d.settings.dont_touch_dhcp || (is_entware && normalize_entware_dns_mode(&d.settings.entware_dns_mode) == "manual")),
                 "probe": dns_probe,
             });
+            #[cfg(feature = "monitoring-full")]
+            {
+                let local_dns_addr = diagnostics::local_dns_probe_addr_for(
+                    crate::platform::detect_platform(),
+                    &d.settings,
+                );
+                let dns_path_report = crate::dns_doctor::run_dns_path_audit(
+                    local_dns_addr,
+                    &d.settings,
+                    live.core_running,
+                    live.wan_healthy,
+                    live.dns_upstream_errors,
+                    false,
+                )
+                .await;
+                let local_cls = dns_path_report
+                    .local_probe
+                    .as_ref()
+                    .map(|p| p.classification.clone())
+                    .unwrap_or_else(|| "unknown".to_string());
+                let tcp_fb_ok = dns_path_report
+                    .local_probe
+                    .as_ref()
+                    .and_then(|p| p.tcp_fallback_ok);
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("dns_path_classification".into(), json!(local_cls));
+                    obj.insert("dns_path_verdict".into(), json!(dns_path_report.verdict));
+                    obj.insert(
+                        "fakeip_collision".into(),
+                        json!(dns_path_report.fakeip_cidr_collision),
+                    );
+                    if let Some(fb) = tcp_fb_ok {
+                        obj.insert("dns_path_tcp_fallback_ok".into(), json!(fb));
+                    }
+                }
+            }
             if let Some(obj) = payload.as_object_mut() {
                 if let Some(lbl) = dns_router_label {
                     obj.insert("dns_router_label".into(), json!(lbl));
