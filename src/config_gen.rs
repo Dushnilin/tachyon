@@ -13906,6 +13906,44 @@ fn server_effective_inbound_tag(srv: &InboundServer) -> String {
     }
 }
 
+#[cfg(feature = "server-inbounds")]
+fn server_effective_inbound_tags(srv: &InboundServer) -> Vec<String> {
+    if srv.protocol == "json_inbound" && !srv.inbound_json.trim().is_empty() {
+        let mut tags = Vec::new();
+        if let Ok(parsed) = serde_json::from_str::<Value>(&srv.inbound_json) {
+            match parsed {
+                Value::Object(obj) => {
+                    if let Some(tag) = obj
+                        .get("tag")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        tags.push(tag.to_string());
+                    }
+                }
+                Value::Array(arr) => {
+                    for item in arr {
+                        if let Some(tag) = item
+                            .get("tag")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            push_unique_str(&mut tags, tag);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !tags.is_empty() {
+            return tags;
+        }
+    }
+    vec![server_effective_inbound_tag(srv)]
+}
+
 fn normalize_anycast_domain_token(raw: &str) -> Option<String> {
     let clean = raw
         .trim()
@@ -17763,46 +17801,93 @@ fn compile_core_config_with_rt_dir(
     let mut server_isolate_rules: Vec<Value> = Vec::new();
     #[cfg(feature = "server-inbounds")]
     for srv in store.servers.iter().filter(|s| s.enabled) {
-        let inb_tag = server_effective_inbound_tag(srv);
-        if !emitted_server_tags.contains(&inb_tag) {
+        let inb_tags = server_effective_inbound_tags(srv);
+        let active_tags: Vec<String> = inb_tags
+            .into_iter()
+            .filter(|t| emitted_server_tags.contains(t))
+            .collect();
+        if active_tags.is_empty() {
             continue;
         }
-        push_unique_str(&mut all_server_inbounds, &inb_tag);
-        if srv.isolate_lan_for_users {
-            let mut sub_cidrs: Vec<String> = Vec::new();
-            let mut has_explicit_subnets = false;
-            for raw_sub in &srv.isolated_subnets {
-                if !raw_sub.trim().is_empty() {
-                    has_explicit_subnets = true;
-                    if let Some(cidr) = parse_valid_cidr_token(raw_sub)
-                        && (ipv6_active || !cidr.contains(':'))
-                    {
-                        push_unique_str(&mut sub_cidrs, &cidr);
+        for inb_tag in active_tags {
+            push_unique_str(&mut all_server_inbounds, &inb_tag);
+            if srv.isolate_lan_for_users {
+                let mut sub_cidrs: Vec<String> = Vec::new();
+                let mut has_explicit_subnets = false;
+                for raw_sub in &srv.isolated_subnets {
+                    if !raw_sub.trim().is_empty() {
+                        has_explicit_subnets = true;
+                        if let Some(cidr) = parse_valid_cidr_token(raw_sub)
+                            && (ipv6_active || !cidr.contains(':'))
+                        {
+                            push_unique_str(&mut sub_cidrs, &cidr);
+                        }
                     }
                 }
-            }
-            if !has_explicit_subnets || !sub_cidrs.is_empty() {
-                let mut rule = json!({
-                    "action": "reject",
-                    "inbound": [inb_tag],
-                    "ip_is_private": true
-                });
                 let auth_users: Vec<String> = srv
                     .isolated_users
                     .iter()
                     .map(|u| u.trim().to_string())
                     .filter(|u| !u.is_empty())
                     .collect();
-                if !auth_users.is_empty() {
-                    rule["auth_user"] = json!(auth_users);
+
+                if !has_explicit_subnets || !sub_cidrs.is_empty() {
+                    // Resolve hostnames first so DNS-rebound/internal hostnames are caught by CIDR rules.
+                    let mut resolve_rule = json!({
+                        "action": "resolve",
+                        "inbound": [inb_tag],
+                    });
+                    if !auth_users.is_empty() {
+                        resolve_rule["auth_user"] = json!(auth_users);
+                    }
+                    server_isolate_rules.push(resolve_rule);
+
+                    let mut domain_rule = json!({
+                        "action": "reject",
+                        "inbound": [inb_tag],
+                        "domain": ["localhost"],
+                        "domain_suffix": [".local", ".lan", ".home.arpa", ".internal"],
+                    });
+                    if !auth_users.is_empty() {
+                        domain_rule["auth_user"] = json!(auth_users);
+                    }
+                    server_isolate_rules.push(domain_rule);
+
+                    let effective_cidrs = if !sub_cidrs.is_empty() {
+                        sub_cidrs
+                    } else {
+                        let mut defaults = vec![
+                            "127.0.0.0/8".to_string(),
+                            "10.0.0.0/8".to_string(),
+                            "172.16.0.0/12".to_string(),
+                            "192.168.0.0/16".to_string(),
+                            "169.254.0.0/16".to_string(),
+                            "100.64.0.0/10".to_string(),
+                        ];
+                        if ipv6_active {
+                            defaults.extend([
+                                "::1/128".to_string(),
+                                "fc00::/7".to_string(),
+                                "fe80::/10".to_string(),
+                                "::ffff:0:0/96".to_string(),
+                            ]);
+                        }
+                        defaults
+                    };
+                    let mut rule = json!({
+                        "action": "reject",
+                        "inbound": [inb_tag],
+                        "ip_is_private": true,
+                        "ip_cidr": effective_cidrs,
+                    });
+                    if !auth_users.is_empty() {
+                        rule["auth_user"] = json!(auth_users);
+                    }
+                    server_isolate_rules.push(rule);
                 }
-                if !sub_cidrs.is_empty() {
-                    rule["ip_cidr"] = json!(sub_cidrs);
-                }
-                server_isolate_rules.push(rule);
+            } else {
+                push_unique_str(&mut lan_accessible_inbounds, &inb_tag);
             }
-        } else {
-            push_unique_str(&mut lan_accessible_inbounds, &inb_tag);
         }
     }
 
@@ -25624,7 +25709,7 @@ fn build_condition_rules(
 }
 
 #[cfg(feature = "server-inbounds")]
-fn active_inbound_clients(srv: &InboundServer) -> Vec<&InboundClient> {
+pub(crate) fn active_inbound_clients(srv: &InboundServer) -> Vec<&InboundClient> {
     let now_secs = unix_now_secs();
     let now_ms = now_secs.saturating_mul(1000);
     srv.clients
@@ -25901,11 +25986,16 @@ pub fn server_tls_cert_key_paths(srv: &InboundServer) -> (String, String) {
 
 #[cfg(feature = "server-inbounds")]
 fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
+    let active_clients = active_inbound_clients(srv);
+    if (srv.clients_managed || !srv.clients.is_empty()) && active_clients.is_empty() {
+        return Vec::new();
+    }
     if srv.protocol == "json_inbound" && !srv.inbound_json.trim().is_empty() {
-        return serde_json::from_str::<Value>(&srv.inbound_json)
-            .ok()
-            .into_iter()
-            .collect();
+        return match serde_json::from_str::<Value>(&srv.inbound_json) {
+            Ok(Value::Array(arr)) => arr.into_iter().filter(|v| v.is_object()).collect(),
+            Ok(obj) if obj.is_object() => vec![obj],
+            _ => Vec::new(),
+        };
     }
     let tag = format!("srv-{}", srv.id);
     let (cert_path, key_path) = server_tls_cert_key_paths(srv);
@@ -25925,7 +26015,7 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             }
         }))
     } else if server_requires_tls(srv) {
-        Some(json!({
+        let mut t = json!({
             "enabled": true,
             "server_name": if !srv.tls_server_name.is_empty() {
                 &srv.tls_server_name
@@ -25936,16 +26026,17 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             },
             "certificate_path": cert_path,
             "key_path": key_path,
-            "alpn": if srv.tls_alpn.is_empty() { vec!["h3".to_string()] } else { srv.tls_alpn.clone() }
-        }))
+        });
+        if !srv.tls_alpn.is_empty() {
+            t["alpn"] = json!(srv.tls_alpn);
+        } else if !matches!(srv.protocol.as_str(), "http" | "mixed") {
+            t["alpn"] = json!(["h3"]);
+        }
+        Some(t)
     } else {
         None
     };
 
-    let active_clients = active_inbound_clients(srv);
-    if !srv.clients.is_empty() && active_clients.is_empty() {
-        return Vec::new();
-    }
     let transport_obj = build_inbound_transport(srv);
 
     match srv.protocol.as_str() {
@@ -26220,15 +26311,28 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             ]
         }
         "naive" => {
+            let users: Vec<Value> = if !active_clients.is_empty() {
+                active_clients
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "username": if c.name.is_empty() { &c.id } else { &c.name },
+                            "password": if c.password.is_empty() { &srv.password } else { &c.password },
+                        })
+                    })
+                    .collect()
+            } else {
+                vec![json!({
+                    "username": if srv.server_username.is_empty() { &srv.label } else { &srv.server_username },
+                    "password": srv.password
+                })]
+            };
             let mut obj = json!({
                 "type": "naive",
                 "tag": tag,
                 "listen": srv.listen,
                 "listen_port": srv.listen_port,
-                "users": [{
-                    "username": if srv.server_username.is_empty() { &srv.label } else { &srv.server_username },
-                    "password": srv.password
-                }],
+                "users": users,
             });
             if let Some(tls) = tls_obj {
                 obj["tls"] = tls;
@@ -26436,13 +26540,32 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                 "listen": srv.listen,
                 "listen_port": srv.listen_port
             });
-            if srv.socks_auth_enabled
+            if !active_clients.is_empty() {
+                let users: Vec<Value> = active_clients
+                    .iter()
+                    .filter(|c| !c.name.is_empty() || !c.password.is_empty())
+                    .map(|c| {
+                        json!({
+                            "username": if c.name.is_empty() { &c.id } else { &c.name },
+                            "password": if c.password.is_empty() { &srv.password } else { &c.password },
+                        })
+                    })
+                    .collect();
+                if !users.is_empty() {
+                    obj["users"] = Value::Array(users);
+                }
+            } else if srv.socks_auth_enabled
                 && (!srv.server_username.is_empty() || !srv.password.is_empty())
             {
                 obj["users"] = json!([{
                     "username": srv.server_username,
                     "password": srv.password
                 }]);
+            }
+            if srv.protocol != "socks"
+                && let Some(tls) = tls_obj
+            {
+                obj["tls"] = tls;
             }
             vec![obj]
         }
@@ -26475,6 +26598,168 @@ mod bug002_config_gen_tests {
             .find(|i| i["type"] == "mtproto")
             .expect("mtproto inbound");
         assert_eq!(mtp["users"][0]["secret"], bad_secret);
+    }
+
+    #[test]
+    fn test_http_and_mixed_tls_forward_proxy_and_lan_isolation_hardening() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.servers.push(crate::store::InboundServer {
+            id: "srv_https_proxy".to_string(),
+            enabled: true,
+            label: "HTTPS Proxy".to_string(),
+            protocol: "http".to_string(),
+            listen: "0.0.0.0".to_string(),
+            listen_port: 8443,
+            security: "tls".to_string(),
+            tls_server_name: "proxy.example.com".to_string(),
+            socks_auth_enabled: true,
+            server_username: "alice".to_string(),
+            password: "secret".to_string(),
+            isolate_lan_for_users: true,
+            ..Default::default()
+        });
+        store.servers.push(crate::store::InboundServer {
+            id: "srv_json_inb".to_string(),
+            enabled: true,
+            label: "Custom JSON".to_string(),
+            protocol: "json_inbound".to_string(),
+            isolate_lan_for_users: true,
+            inbound_json: r#"{"type":"mixed","tag":"custom-mixed-in","listen":"0.0.0.0","listen_port":1080}"#.to_string(),
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config(&store).expect("compile https proxy + json_inbound");
+        let inbounds = cfg["inbounds"].as_array().expect("inbounds");
+        let https_in = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-srv_https_proxy")
+            .expect("http tls inbound");
+        assert_eq!(https_in["tls"]["enabled"], json!(true));
+        assert_eq!(https_in["tls"]["server_name"], json!("proxy.example.com"));
+        assert!(https_in["tls"].get("alpn").is_none());
+        assert_eq!(https_in["users"][0]["username"], json!("alice"));
+
+        let rules = cfg["route"]["rules"].as_array().expect("route rules");
+        for expected_tag in ["srv-srv_https_proxy", "custom-mixed-in"] {
+            let resolve_pos = rules
+                .iter()
+                .position(|r| r["inbound"] == json!([expected_tag]) && r["action"] == "resolve")
+                .expect("resolve rule before LAN reject");
+            let domain_pos = rules
+                .iter()
+                .position(|r| {
+                    r["inbound"] == json!([expected_tag])
+                        && r["action"] == "reject"
+                        && r["domain"] == json!(["localhost"])
+                })
+                .expect("localhost/lan domain reject");
+            let cidr_pos = rules
+                .iter()
+                .position(|r| {
+                    r["inbound"] == json!([expected_tag])
+                        && r["action"] == "reject"
+                        && r["ip_is_private"] == json!(true)
+                })
+                .expect("private CIDR reject");
+            assert!(resolve_pos < domain_pos && domain_pos < cidr_pos);
+            let cidrs = rules[cidr_pos]["ip_cidr"].as_array().expect("ip_cidr");
+            assert!(cidrs.contains(&json!("100.64.0.0/10")));
+            assert!(cidrs.contains(&json!("169.254.0.0/16")));
+        }
+
+        let uri = build_server_share_uri(&store.servers[0], None);
+        assert!(uri.starts_with("https://alice:secret@"));
+    }
+
+    #[test]
+    fn test_clients_managed_empty_locks_inbound_and_personal_sub_isolates_user() {
+        let mut store = RouterStoreData::factory_defaults();
+        let now = unix_now_secs();
+        store.servers.push(crate::store::InboundServer {
+            id: "srv_locked".to_string(),
+            enabled: true,
+            label: "Locked".to_string(),
+            protocol: "vless".to_string(),
+            listen: "0.0.0.0".to_string(),
+            listen_port: 8443,
+            security: "reality".to_string(),
+            server_uuid: "00000000-0000-0000-0000-000000000000".to_string(),
+            clients_managed: true,
+            clients: Vec::new(),
+            ..Default::default()
+        });
+        store.servers.push(crate::store::InboundServer {
+            id: "srv_multi".to_string(),
+            enabled: true,
+            label: "Multi".to_string(),
+            protocol: "vless".to_string(),
+            listen: "0.0.0.0".to_string(),
+            listen_port: 9443,
+            security: "reality".to_string(),
+            public_host: "example.com".to_string(),
+            server_uuid: "fallback-uuid-never-used".to_string(),
+            clients_managed: true,
+            clients: vec![
+                crate::store::InboundClient {
+                    id: "c1".to_string(),
+                    name: "Alice".to_string(),
+                    enabled: true,
+                    uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                    sub_id: "sub_alice".to_string(),
+                    total_limit_bytes: 1000,
+                    up: 100,
+                    down: 200,
+                    expiry_time: now + 3600,
+                    ..Default::default()
+                },
+                crate::store::InboundClient {
+                    id: "c2".to_string(),
+                    name: "BobExpired".to_string(),
+                    enabled: true,
+                    uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+                    sub_id: "sub_bob".to_string(),
+                    expiry_time: now - 10,
+                    ..Default::default()
+                },
+                crate::store::InboundClient {
+                    id: "c3".to_string(),
+                    name: "CarolQuota".to_string(),
+                    enabled: true,
+                    uuid: "33333333-3333-3333-3333-333333333333".to_string(),
+                    sub_id: "sub_carol".to_string(),
+                    total_limit_bytes: 500,
+                    up: 300,
+                    down: 250,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config(&store).expect("compile managed clients");
+        let inbounds = cfg["inbounds"].as_array().expect("inbounds");
+        assert!(
+            !inbounds.iter().any(|i| i["tag"] == "srv-srv_locked"),
+            "clients_managed with 0 active clients must lock inbound rather than fall back to server_uuid"
+        );
+        let multi = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-srv_multi")
+            .expect("srv_multi emitted");
+        let users = multi["users"].as_array().expect("users");
+        assert_eq!(users.len(), 1);
+        assert_eq!(
+            users[0]["uuid"],
+            json!("11111111-1111-1111-1111-111111111111")
+        );
+
+        let sub_alice =
+            build_client_subscription_payload(&store, "sub_alice", Some("example.com"), "plain")
+                .expect("alice sub");
+        assert!(sub_alice.contains("11111111-1111-1111-1111-111111111111"));
+        assert!(!sub_alice.contains("22222222"));
+        assert!(build_client_subscription_payload(&store, "sub_bob", Some("example.com"), "plain").is_none());
+        assert!(build_client_subscription_payload(&store, "sub_carol", Some("example.com"), "plain").is_none());
     }
 }
 
@@ -26915,11 +27200,16 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
             }
         }
         "http" | "mixed" => {
+            let scheme = if srv.security == "tls" {
+                "https"
+            } else {
+                "http"
+            };
             if srv.server_username.is_empty() {
-                format!("http://{host}:{port}#{label}")
+                format!("{scheme}://{host}:{port}#{label}")
             } else {
                 format!(
-                    "http://{}:{}@{host}:{port}#{label}",
+                    "{scheme}://{}:{}@{host}:{port}#{label}",
                     srv.server_username, srv.password
                 )
             }
@@ -27148,6 +27438,141 @@ pub fn build_router_subscription_payload(
     } else {
         B64_STD.encode(plain.as_bytes())
     }
+}
+
+#[cfg(feature = "server-inbounds")]
+pub fn build_client_share_uri(
+    srv: &InboundServer,
+    client: &InboundClient,
+    host_override: Option<&str>,
+) -> String {
+    let mut scoped = srv.clone();
+    let cname = if client.name.trim().is_empty() {
+        client.id.trim()
+    } else {
+        client.name.trim()
+    };
+    if !cname.is_empty() {
+        scoped.label = format!("{} ({cname})", srv.label);
+        scoped.server_username = cname.to_string();
+    }
+    if !client.uuid.trim().is_empty() {
+        scoped.server_uuid = client.uuid.trim().to_string();
+        scoped.tewfai_uuid = client.uuid.trim().to_string();
+    }
+    if !client.password.is_empty() {
+        scoped.password = client.password.clone();
+        scoped.tewfai_password = client.password.clone();
+    }
+    if !client.flow.trim().is_empty() {
+        scoped.vless_flow = client.flow.trim().to_string();
+    }
+    if !client.wg_private_key.trim().is_empty() {
+        scoped.awg_client_private_key = client.wg_private_key.trim().to_string();
+    }
+    if !client.wg_client_ip.trim().is_empty() {
+        scoped.awg_client_address = client.wg_client_ip.trim().to_string();
+    }
+    build_server_share_uri(&scoped, host_override)
+}
+
+#[cfg(feature = "server-inbounds")]
+pub fn build_client_subscription_payload(
+    store: &RouterStoreData,
+    client_sub_id: &str,
+    host_override: Option<&str>,
+    format: &str,
+) -> Option<String> {
+    let sub_target = client_sub_id.trim();
+    if sub_target.is_empty() {
+        return None;
+    }
+    let effective_host = host_override
+        .map(str::trim)
+        .filter(|h| is_usable_external_sub_host(h))
+        .or_else(|| {
+            let sub_host = store.settings.server_subscription_host.trim();
+            is_usable_external_sub_host(sub_host).then_some(sub_host)
+        })
+        .or_else(|| host_override.map(str::trim).filter(|h| !h.is_empty()));
+
+    let mut matches: Vec<(&InboundServer, &InboundClient)> = Vec::new();
+    for srv in store.servers.iter().filter(|s| s.enabled) {
+        for client in active_inbound_clients(srv) {
+            if !client.sub_id.trim().is_empty()
+                && constant_time_eq_ascii(client.sub_id.trim(), sub_target)
+            {
+                matches.push((srv, client));
+            }
+        }
+    }
+    if matches.is_empty() {
+        return None;
+    }
+
+    let fmt = format.trim().to_ascii_lowercase();
+    if matches!(fmt.as_str(), "wireguard" | "amnezia" | "conf" | "wg")
+        && let Some((wg_srv, wg_cli)) = matches
+            .iter()
+            .find(|(s, _)| s.protocol == "awg" || s.protocol == "wireguard")
+    {
+        let mut scoped = (*wg_srv).clone();
+        if !wg_cli.wg_private_key.trim().is_empty() {
+            scoped.awg_client_private_key = wg_cli.wg_private_key.trim().to_string();
+        }
+        if !wg_cli.wg_client_ip.trim().is_empty() {
+            scoped.awg_client_address = wg_cli.wg_client_ip.trim().to_string();
+        }
+        return Some(build_server_wg_conf(&scoped, effective_host));
+    }
+
+    let uris: Vec<String> = matches
+        .iter()
+        .map(|(srv, cli)| build_client_share_uri(srv, cli, effective_host))
+        .collect();
+    let plain = uris.join("\n");
+    if fmt == "plain" || fmt == "raw" {
+        Some(plain)
+    } else if fmt == "json" || fmt == "tachyon" || fmt == "hiddify" {
+        let mut outs = Vec::new();
+        let mut tags = Vec::new();
+        for (i, u) in uris.iter().enumerate() {
+            if let Some(node) = parse_proxy_uri(u, i) {
+                tags.push(node.tag);
+                outs.push(node.outbound_json);
+            }
+        }
+        outs.insert(
+            0,
+            json!({
+                "type": "selector",
+                "tag": "proxy",
+                "outbounds": tags
+            }),
+        );
+        outs.push(json!({"type": "direct", "tag": "direct"}));
+        Some(
+            serde_json::to_string_pretty(&json!({
+                "outbounds": outs,
+                "route": { "final": "proxy" }
+            }))
+            .unwrap_or_default(),
+        )
+    } else {
+        Some(B64_STD.encode(plain.as_bytes()))
+    }
+}
+
+#[cfg(feature = "server-inbounds")]
+fn constant_time_eq_ascii(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.as_bytes().iter().zip(b.as_bytes().iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 #[cfg(feature = "parental")]

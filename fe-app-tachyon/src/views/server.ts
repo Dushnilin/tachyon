@@ -192,8 +192,8 @@ const SECURITY_BY_PROTOCOL = {
   naive: ['tls'],
   shadowtls: ['none'],
   fptn: ['tls'],
-  http: ['none'],
-  mixed: ['none'],
+  http: ['none', 'tls'],
+  mixed: ['none', 'tls'],
   mieru: ['none'],
   trusttunnel: ['tls'],
   tewfai: ['tls'],
@@ -1771,10 +1771,14 @@ function buildHttpLink(sectionId, identity, options = {}) {
   const userInfo = identity.password
     ? `${encodeURIComponent(username)}:${encodeURIComponent(identity.password)}@`
     : '';
-  return `http://${userInfo}${uriHost}:${port}#${encodeURIComponent(identity.name || sectionId)}`;
+  const scheme = getEffectiveSecurity(sectionId) === 'tls' ? 'https' : 'http';
+  return `${scheme}://${userInfo}${uriHost}:${port}#${encodeURIComponent(identity.name || sectionId)}`;
 }
 
 function buildMixedLink(sectionId, identity, options = {}) {
+  if (getEffectiveSecurity(sectionId) === 'tls') {
+    return buildHttpLink(sectionId, identity, options);
+  }
   return buildSocksLink(sectionId, identity, options);
 }
 
@@ -3380,6 +3384,29 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
     linkSection.appendChild(btnRow);
   }
 
+  if ((protocol === 'http' || protocol === 'mixed') && security === 'tls') {
+    const pacCode = `function FindProxyForURL(url, host) {\n  return "HTTPS ${activeHost}:${port}";\n}`;
+    linkSection.appendChild(
+      E('div', { style: 'margin-top:10px;padding:8px 10px;border:1px solid rgba(128,128,128,0.22);border-radius:8px;font-size:12px;' }, [
+        E('div', { style: 'font-weight:600;margin-bottom:4px;' }, _('HTTPS Forward Proxy (PAC)')),
+        E('pre', { style: 'margin:0 0 6px 0;white-space:pre-wrap;font-size:11px;' }, pacCode),
+        E(
+          'button',
+          {
+            class: 'btn cbi-button cbi-button-neutral',
+            type: 'button',
+            style: 'padding:2px 8px;font-size:11px;',
+            click: (ev) => {
+              ev.preventDefault();
+              copyText(pacCode);
+            },
+          },
+          _('Copy PAC snippet'),
+        ),
+      ]),
+    );
+  }
+
   const detailsCol = E('div', { class: 'fkp-server-info-modal__details-col' }, [
     detailsGrid,
     linkSection,
@@ -3390,6 +3417,419 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
     detailsCol,
   ]);
 }
+
+/* @tachyon-full-only:start */
+const MULTI_USER_SERVER_PROTOCOLS = new Set([
+  'vless',
+  'vmess',
+  'trojan',
+  'hysteria2',
+  'tuic',
+  'anytls',
+  'shadowsocks',
+  'http',
+  'socks',
+  'mixed',
+  'naive',
+  'tewfai',
+  'wdtt',
+]);
+
+function formatClientTrafficBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
+}
+
+function formatClientExpiryDate(ts) {
+  const num = Number(ts || 0);
+  if (!Number.isFinite(num) || num <= 0) return _('No expiry');
+  const ms = num > 100_000_000_000 ? num : num * 1000;
+  try {
+    return new Date(ms).toLocaleDateString();
+  } catch (_e) {
+    return String(num);
+  }
+}
+
+function generateClientUuidV4() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function showServerClientsModal(sectionId) {
+  if (typeof main.isLightEdition === 'function' && main.isLightEdition()) {
+    return;
+  }
+  const serverName = getServerName(sectionId) || sectionId;
+  const protocol = getProtocol(sectionId);
+  const wrap = E('div', { style: 'display:flex;flex-direction:column;gap:12px;' });
+  const bodyBox = E('div', {}, E('em', {}, _('Loading users...')));
+  wrap.appendChild(bodyBox);
+
+  const callJsonApi = async (url, method = 'GET', payload = null) => {
+    const res = await fetch(url, {
+      method,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: payload ? { 'Content-Type': 'application/json' } : undefined,
+      body: payload ? JSON.stringify(payload) : undefined,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || data.ok === false) {
+      throw new Error((data && data.error) || `HTTP ${res.status}`);
+    }
+    return data;
+  };
+
+  const renderClientsView = (data) => {
+    bodyBox.textContent = '';
+    const clients = Array.isArray(data.clients) ? data.clients : [];
+    const activeCount = Number(data.active_count || 0);
+
+    if (data.clients_managed && activeCount === 0) {
+      bodyBox.appendChild(
+        E(
+          'div',
+          {
+            style:
+              'padding:8px 12px;margin-bottom:10px;border-radius:8px;border:1px solid #d97706;background:rgba(217,119,6,0.12);font-size:12px;',
+          },
+          _(
+            'Multi-user access is enabled, and there are currently 0 active users. This inbound is locked and will not accept connections until an active user is added.',
+          ),
+        ),
+      );
+    }
+
+    const listEl = E('div', { style: 'display:flex;flex-direction:column;gap:8px;margin-bottom:12px;' });
+    if (clients.length === 0) {
+      listEl.appendChild(
+        E('div', { style: 'font-size:12px;opacity:0.75;padding:8px 0;' }, _('No users configured yet.')),
+      );
+    } else {
+      clients.forEach((cli) => {
+        const statusLabel =
+          cli.status === 'active'
+            ? _('Active')
+            : cli.status === 'expired'
+              ? _('Expired')
+              : cli.status === 'quota_exceeded'
+                ? _('Quota exceeded')
+                : _('Disabled');
+        const usedBytes = Number(cli.up || 0) + Number(cli.down || 0);
+        const quotaText =
+          Number(cli.total_limit_bytes || 0) > 0
+            ? `${formatClientTrafficBytes(usedBytes)} / ${formatClientTrafficBytes(cli.total_limit_bytes)}`
+            : formatClientTrafficBytes(usedBytes);
+        const fullSubUrl = cli.sub_url
+          ? `${typeof window !== 'undefined' && window.location ? window.location.origin : ''}${cli.sub_url}`
+          : '';
+
+        const qrPreviewBox = E('div', { style: 'display:none;margin-top:8px;text-align:center;' });
+
+        const rowCard = E(
+          'div',
+          {
+            style:
+              'padding:10px 12px;border:1px solid rgba(128,128,128,0.22);border-radius:8px;display:flex;flex-direction:column;gap:6px;',
+          },
+          [
+            E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+              E('div', { style: 'display:flex;align-items:center;gap:8px;' }, [
+                E('strong', { style: 'font-size:13px;' }, cli.name || cli.id),
+                E(
+                  'span',
+                  {
+                    style: `font-size:11px;padding:2px 6px;border-radius:4px;border:1px solid rgba(128,128,128,0.3);${
+                      cli.status === 'active' ? 'color:#16a34a;border-color:#16a34a;' : 'color:#dc2626;border-color:#dc2626;'
+                    }`,
+                  },
+                  statusLabel,
+                ),
+              ]),
+              E(
+                'div',
+                { style: 'font-size:12px;font-variant-numeric:tabular-nums;opacity:0.85;' },
+                `${_('Traffic')}: ${quotaText} · ${_('Expires')}: ${formatClientExpiryDate(cli.expiry_time)}`,
+              ),
+            ]),
+            E('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [
+              cli.uri
+                ? E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn cbi-button cbi-button-neutral',
+                      style: 'padding:2px 8px;font-size:11px;',
+                      click: (ev) => {
+                        ev.preventDefault();
+                        copyText(cli.uri);
+                      },
+                    },
+                    _('Copy URI'),
+                  )
+                : '',
+              cli.uri
+                ? E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn cbi-button cbi-button-neutral',
+                      style: 'padding:2px 8px;font-size:11px;',
+                      click: (ev) => {
+                        ev.preventDefault();
+                        if (qrPreviewBox.style.display === 'none') {
+                          const svgUri = qrSvgDataUri(cli.uri);
+                          qrPreviewBox.textContent = '';
+                          if (svgUri) {
+                            qrPreviewBox.appendChild(
+                              E('img', {
+                                src: svgUri,
+                                alt: 'QR',
+                                style: 'width:160px;height:160px;background:#fff;padding:8px;border-radius:8px;',
+                              }),
+                            );
+                          }
+                          qrPreviewBox.style.display = 'block';
+                        } else {
+                          qrPreviewBox.style.display = 'none';
+                        }
+                      },
+                    },
+                    _('QR'),
+                  )
+                : '',
+              fullSubUrl
+                ? E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn cbi-button cbi-button-neutral',
+                      style: 'padding:2px 8px;font-size:11px;',
+                      click: (ev) => {
+                        ev.preventDefault();
+                        copyText(fullSubUrl);
+                      },
+                    },
+                    _('Copy Subscription URL'),
+                  )
+                : '',
+              E(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn cbi-button cbi-button-neutral',
+                  style: 'padding:2px 8px;font-size:11px;',
+                  click: async (ev) => {
+                    ev.preventDefault();
+                    await callJsonApi('/api/servers/clients/toggle', 'POST', {
+                      server_id: sectionId,
+                      client_id: cli.id,
+                      enabled: !cli.enabled,
+                    });
+                    await reloadClients();
+                  },
+                },
+                cli.enabled ? _('Disable') : _('Enable'),
+              ),
+              E(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn cbi-button cbi-button-neutral',
+                  style: 'padding:2px 8px;font-size:11px;',
+                  click: async (ev) => {
+                    ev.preventDefault();
+                    await callJsonApi('/api/servers/clients/reset-traffic', 'POST', {
+                      server_id: sectionId,
+                      client_id: cli.id,
+                    });
+                    await reloadClients();
+                  },
+                },
+                _('Reset Traffic'),
+              ),
+              E(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn cbi-button cbi-button-remove',
+                  style: 'padding:2px 8px;font-size:11px;',
+                  click: async (ev) => {
+                    ev.preventDefault();
+                    await callJsonApi('/api/servers/clients/delete', 'POST', {
+                      server_id: sectionId,
+                      client_id: cli.id,
+                    });
+                    await reloadClients();
+                  },
+                },
+                _('Delete'),
+              ),
+            ]),
+            qrPreviewBox,
+          ],
+        );
+        listEl.appendChild(rowCard);
+      });
+    }
+    bodyBox.appendChild(listEl);
+
+    const nameInput = E('input', {
+      type: 'text',
+      class: 'cbi-input-text',
+      placeholder: _('User name (e.g. Alice)'),
+      style: 'flex:1;min-width:140px;',
+    });
+    const secretInput = E('input', {
+      type: 'text',
+      class: 'cbi-input-text',
+      value: ['vless', 'vmess', 'tuic', 'tewfai'].includes(protocol)
+        ? generateClientUuidV4()
+        : '',
+      placeholder: ['vless', 'vmess', 'tuic', 'tewfai'].includes(protocol)
+        ? _('UUID (auto if empty)')
+        : _('Password (auto if empty)'),
+      style: 'flex:1;min-width:180px;',
+    });
+    const quotaGbInput = E('input', {
+      type: 'number',
+      min: '0',
+      step: '1',
+      value: '0',
+      class: 'cbi-input-text',
+      title: _('Traffic limit in GiB (0 = unlimited)'),
+      style: 'width:96px;font-variant-numeric:tabular-nums;',
+    });
+    const expiryPreset = E(
+      'select',
+      { class: 'cbi-input-select', style: 'width:140px;' },
+      [
+        E('option', { value: '0' }, _('No expiry')),
+        E('option', { value: '7' }, _('+7 days')),
+        E('option', { value: '30' }, _('+30 days')),
+        E('option', { value: '90' }, _('+90 days')),
+      ],
+    );
+    const errLine = E('div', { style: 'color:#dc2626;font-size:12px;display:none;' });
+    const addBtn = E(
+      'button',
+      {
+        type: 'button',
+        class: 'btn cbi-button cbi-button-positive',
+        click: async (ev) => {
+          ev.preventDefault();
+          errLine.style.display = 'none';
+          const name = String(nameInput.value || '').trim();
+          if (!name) {
+            errLine.textContent = _('Enter user name');
+            errLine.style.display = 'block';
+            return;
+          }
+          const secret = String(secretInput.value || '').trim();
+          const gb = Math.max(0, Number(quotaGbInput.value || 0));
+          const days = Math.max(0, Number(expiryPreset.value || 0));
+          const nowSec = Math.floor(Date.now() / 1000);
+          const expiryTime = days > 0 ? nowSec + days * 86400 : 0;
+          const isUuidProto = ['vless', 'vmess', 'tuic', 'tewfai'].includes(protocol);
+          addBtn.disabled = true;
+          try {
+            await callJsonApi('/api/servers/clients', 'POST', {
+              server_id: sectionId,
+              client: {
+                name,
+                enabled: true,
+                ...(isUuidProto ? { uuid: secret } : { password: secret }),
+                total_limit_bytes: gb > 0 ? Math.round(gb * 1024 * 1024 * 1024) : 0,
+                expiry_time: expiryTime,
+              },
+            });
+            await reloadClients();
+          } catch (e) {
+            errLine.textContent = String((e && e.message) || e || '');
+            errLine.style.display = 'block';
+          } finally {
+            addBtn.disabled = false;
+          }
+        },
+      },
+      _('Add user'),
+    );
+
+    const formBox = E(
+      'div',
+      {
+        style:
+          'padding:10px 12px;border:1px solid rgba(128,128,128,0.22);border-radius:8px;display:flex;flex-direction:column;gap:8px;',
+      },
+      [
+        E('div', { style: 'font-weight:600;font-size:12px;' }, _('Add User')),
+        E('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' }, [
+          nameInput,
+          secretInput,
+        ]),
+        E('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' }, [
+          E('span', { style: 'font-size:12px;' }, `${_('Limit (GiB, 0=unlim)')}:`),
+          quotaGbInput,
+          E('span', { style: 'font-size:12px;' }, `${_('Expiry')}:`),
+          expiryPreset,
+          addBtn,
+        ]),
+        errLine,
+      ],
+    );
+    bodyBox.appendChild(formBox);
+  };
+
+  const reloadClients = async () => {
+    try {
+      const data = await callJsonApi(
+        `/api/servers/clients?server_id=${encodeURIComponent(sectionId)}`,
+      );
+      renderClientsView(data);
+    } catch (e) {
+      bodyBox.textContent = '';
+      bodyBox.appendChild(
+        E(
+          'div',
+          { style: 'color:#dc2626;font-size:12px;' },
+          String((e && e.message) || e || _('Failed to load users')),
+        ),
+      );
+    }
+  };
+
+  ui.showModal(
+    `${_('Users')}: ${serverName}`,
+    [
+      wrap,
+      E('div', { class: 'button-row' }, [
+        E(
+          'button',
+          {
+            class: 'btn cbi-button cbi-button-neutral',
+            type: 'button',
+            click: () => ui.hideModal(),
+          },
+          _('Close'),
+        ),
+      ]),
+    ],
+    'fkp-server-info-dialog',
+  );
+  void reloadClients();
+}
+/* @tachyon-full-only:end */
 
 function showServerInfoModal(sectionId) {
   const modalContent = E('div', { class: 'fkp-server-info-modal' }, [
@@ -3464,6 +3904,32 @@ function renderServerRowActions(sectionRef, sectionId) {
       ),
     );
   }
+
+  /* @tachyon-full-only:start */
+  if (
+    (typeof main.isLightEdition !== 'function' || !main.isLightEdition()) &&
+    MULTI_USER_SERVER_PROTOCOLS.has(getProtocol(sectionId))
+  ) {
+    const usersLabel = _('Users');
+    actionButtons.push(
+      E(
+        'button',
+        {
+          type: 'button',
+          title: usersLabel,
+          'aria-label': usersLabel,
+          class: 'btn cbi-button cbi-button-neutral',
+          click: (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            showServerClientsModal(sectionId);
+          },
+        },
+        usersLabel,
+      ),
+    );
+  }
+  /* @tachyon-full-only:end */
 
   dom.append(actionsEl, [
     ...actionButtons,
@@ -5221,6 +5687,8 @@ function addTlsDepends(option) {
   option.depends('protocol', 'tewfai');
   option.depends('protocol', 'masque');
   option.depends('protocol', 'openconnect');
+  option.depends({ protocol: 'http', security: 'tls' });
+  option.depends({ protocol: 'mixed', security: 'tls' });
 }
 
 function addRealityDepends(option) {

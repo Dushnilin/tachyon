@@ -3892,6 +3892,8 @@ pub struct InboundServer {
     #[serde(default)]
     pub isolated_subnets: Vec<String>,
     #[serde(default)]
+    pub clients_managed: bool,
+    #[serde(default)]
     pub clients: Vec<InboundClient>,
     #[serde(default)]
     pub inbound_json: String,
@@ -8258,13 +8260,15 @@ impl RouterStoreData {
                         .unwrap_or("")
                         .to_string();
                     let flow = b.opt("vless_flow").unwrap_or("none").to_string();
+                    let clients_managed = b.opt("clients_managed").is_some_and(parse_bool);
 
-                    let parsed_clients: Vec<InboundClient> = b
+                    let parsed_from_json = b
                         .opt("clients_json")
-                        .and_then(|raw_c| serde_json::from_str::<Vec<InboundClient>>(raw_c).ok())
-                        .filter(|v| !v.is_empty())
-                        .unwrap_or_else(|| {
-                            vec![InboundClient {
+                        .and_then(|raw_c| serde_json::from_str::<Vec<InboundClient>>(raw_c).ok());
+                    let parsed_clients: Vec<InboundClient> = match parsed_from_json {
+                        Some(v) if clients_managed || !v.is_empty() => v,
+                        _ if clients_managed => Vec::new(),
+                        _ => vec![InboundClient {
                                 id: format!("cli-{}", b.name),
                                 name: b.opt("server_username").unwrap_or(&label).to_string(),
                                 enabled: true,
@@ -8306,8 +8310,8 @@ impl RouterStoreData {
                                     .opt("awg_client_address")
                                     .unwrap_or("10.8.0.2/32")
                                     .to_string(),
-                            }]
-                        });
+                            }],
+                    };
 
                     let is_tailscale_proto = proto.eq_ignore_ascii_case("tailscale");
                     let is_json_inbound_proto = proto.eq_ignore_ascii_case("json_inbound");
@@ -8692,6 +8696,7 @@ impl RouterStoreData {
                         wdtt_raw_ipv4_pool: b.opt("wdtt_raw_ipv4_pool").unwrap_or("").to_string(),
                         wdtt_client_dns: b.opt("wdtt_client_dns").unwrap_or("").to_string(),
                         wdtt_mtu: b.opt("wdtt_mtu").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        clients_managed,
                         clients: parsed_clients,
                         inbound_json: b.opt("inbound_json").unwrap_or("").to_string(),
                     });
@@ -10279,9 +10284,21 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             continue;
         }
         let srv_skip: &[&str] = if srv.public_port == 0 {
-            &["public_port"]
+            &["public_port", "clients"]
         } else {
-            &[]
+            &["clients"]
+        };
+        let clients_json = serde_json::to_string(&srv.clients).unwrap_or_else(|_| "[]".to_string());
+        let srv_extra: Vec<(&str, Value)> = if srv.clients_managed || !srv.clients.is_empty() {
+            vec![
+                ("clients_json", Value::String(clients_json)),
+                (
+                    "clients_managed",
+                    Value::String(if srv.clients_managed { "1" } else { "0" }.to_string()),
+                ),
+            ]
+        } else {
+            Vec::new()
         };
         out.insert(
             srv.id.clone(),
@@ -10294,7 +10311,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 srv_skip,
                 &[],
                 existing_obj(&srv.id),
-                &[],
+                &srv_extra,
             ),
         );
         idx += 1;

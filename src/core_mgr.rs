@@ -8871,8 +8871,60 @@ impl CoreManager {
                         crate::warp_auto::tick_due_warp_auto_sources(&warp_mgr).await;
                     });
                 }
+                #[cfg(feature = "server-inbounds")]
+                if tick_count.is_multiple_of(12) {
+                    let cli_mgr = Arc::clone(&mgr);
+                    tokio::spawn(async move {
+                        cli_mgr.reconcile_active_inbound_clients_tick().await;
+                    });
+                }
             }
         });
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    async fn reconcile_active_inbound_clients_tick(&self) {
+        use std::sync::Mutex;
+        use std::sync::OnceLock;
+        static LAST_CLIENTS_FP: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+        if self.is_manually_stopped() || !self.state.live.read().await.core_running {
+            return;
+        }
+        let fp = {
+            let d = self.state.data.read().await;
+            let mut parts: Vec<String> = Vec::new();
+            for srv in d.servers.iter().filter(|s| s.enabled) {
+                let mut ids: Vec<String> = crate::config_gen::active_inbound_clients(srv)
+                    .into_iter()
+                    .map(|c| c.id.clone())
+                    .collect();
+                ids.sort();
+                parts.push(format!("{}:{}:{}", srv.id, srv.clients_managed, ids.join(",")));
+            }
+            parts.sort();
+            parts.join("|")
+        };
+        let lock = LAST_CLIENTS_FP.get_or_init(|| Mutex::new(None));
+        let changed = {
+            let Ok(mut guard) = lock.lock() else {
+                return;
+            };
+            match guard.as_ref() {
+                None => {
+                    *guard = Some(fp);
+                    false
+                }
+                Some(prev) if prev == &fp => false,
+                Some(_) => {
+                    *guard = Some(fp);
+                    true
+                }
+            }
+        };
+        if changed {
+            let _ = self.apply_or_reload().await;
+        }
     }
 
     fn build_connections_sample_from_raw(

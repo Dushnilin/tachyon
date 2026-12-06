@@ -602,13 +602,13 @@ async fn handle_conn(
         }
     }
 
-    // Public Router Subscription Endpoint (`/sub/:token`, `/cgi-bin/tachyon-sub/:token`, or `/cgi-bin/tachyon-sub?token=:token`)
+    // Public Router Subscription Endpoint (`/sub/:token`, `/sub/:token/:client_sub_id`, `/cgi-bin/tachyon-sub/:token`, or `/cgi-bin/tachyon-sub?token=:token`)
     if method == "GET"
-        && let Some(sub_tok) = extract_router_sub_token(path, query)
+        && let Some((sub_tok, client_sub_opt)) = extract_router_sub_parts(path, query)
     {
         #[cfg(not(feature = "server-inbounds"))]
         {
-            let _ = sub_tok;
+            let _ = (sub_tok, client_sub_opt);
             return send_requires_full(&mut stream).await;
         }
         #[cfg(feature = "server-inbounds")]
@@ -636,6 +636,22 @@ async fn handle_conn(
             });
             let fmt = app_param.unwrap_or(&d.settings.server_subscription_format);
             let eff_host = resolve_effective_sub_host(&d, host_hdr);
+            if let Some(client_sub_id) = client_sub_opt {
+                if let Some(payload) = config_gen::build_client_subscription_payload(
+                    &d,
+                    client_sub_id,
+                    eff_host.as_deref(),
+                    fmt,
+                ) {
+                    return send_plain(&mut stream, &payload).await;
+                }
+                return send_json(
+                    &mut stream,
+                    404,
+                    &json!({"error": "client subscription not found or inactive"}),
+                )
+                .await;
+            }
             let payload =
                 config_gen::build_router_subscription_payload(&d, eff_host.as_deref(), fmt);
             return send_plain(&mut stream, &payload).await;
@@ -2060,12 +2076,19 @@ async fn dispatch_api(
             }
             #[cfg(feature = "server-inbounds")]
             {
-                let Ok(srv) = serde_json::from_slice::<InboundServer>(body) else {
+                let Ok(mut srv) = serde_json::from_slice::<InboundServer>(body) else {
                     return send_json(stream, 400, &json!({"error": "invalid inbound server"}))
                         .await;
                 };
                 let mut candidate = state.data.read().await.clone();
                 if let Some(existing) = candidate.servers.iter_mut().find(|s| s.id == srv.id) {
+                    if !srv.clients_managed
+                        && srv.clients.is_empty()
+                        && (existing.clients_managed || !existing.clients.is_empty())
+                    {
+                        srv.clients_managed = existing.clients_managed;
+                        srv.clients = existing.clients.clone();
+                    }
                     *existing = srv;
                 } else {
                     candidate.servers.push(srv);
@@ -2160,6 +2183,302 @@ async fn dispatch_api(
                     .unwrap_or("vless");
                 let res = crypto_gen::auto_configure_server(proto);
                 send_json(stream, 200, &res).await
+            }
+        }
+        ("GET", "/api/servers/clients") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (query, state, host_hdr);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let srv_id = query
+                    .split('&')
+                    .find_map(|p| p.strip_prefix("server_id=").or_else(|| p.strip_prefix("id=")))
+                    .unwrap_or("");
+                let d = state.data.read().await;
+                let Some(srv) = d.servers.iter().find(|s| s.id == srv_id) else {
+                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                };
+                let eff_host = resolve_effective_sub_host(&d, host_hdr);
+                let sub_tok = d.settings.server_subscription_token.trim();
+                let now_secs = crate::store::unix_now_secs();
+                let now_ms = now_secs.saturating_mul(1000);
+                let mut active_count = 0usize;
+                let clients: Vec<Value> = srv
+                    .clients
+                    .iter()
+                    .map(|c| {
+                        let expired = c.expiry_time > 0
+                            && if c.expiry_time > 100_000_000_000 {
+                                now_ms >= c.expiry_time
+                            } else {
+                                now_secs >= c.expiry_time
+                            };
+                        let quota_exceeded = c.total_limit_bytes > 0
+                            && c.up.saturating_add(c.down) >= c.total_limit_bytes;
+                        let status = if !c.enabled {
+                            "disabled"
+                        } else if expired {
+                            "expired"
+                        } else if quota_exceeded {
+                            "quota_exceeded"
+                        } else {
+                            active_count += 1;
+                            "active"
+                        };
+                        let uri = config_gen::build_client_share_uri(srv, c, eff_host.as_deref());
+                        let sub_url = if !sub_tok.is_empty() && !c.sub_id.trim().is_empty() {
+                            format!("/sub/{}/{}", sub_tok, c.sub_id.trim())
+                        } else {
+                            String::new()
+                        };
+                        json!({
+                            "id": c.id,
+                            "name": c.name,
+                            "enabled": c.enabled,
+                            "status": status,
+                            "uuid": c.uuid,
+                            "password": c.password,
+                            "flow": c.flow,
+                            "sub_id": c.sub_id,
+                            "up": c.up,
+                            "down": c.down,
+                            "total_limit_bytes": c.total_limit_bytes,
+                            "expiry_time": c.expiry_time,
+                            "ip_limit": c.ip_limit,
+                            "uri": uri,
+                            "sub_url": sub_url,
+                        })
+                    })
+                    .collect();
+                send_json(
+                    stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "server_id": srv.id,
+                        "label": srv.label,
+                        "protocol": srv.protocol,
+                        "clients_managed": srv.clients_managed,
+                        "active_count": active_count,
+                        "clients": clients,
+                    }),
+                )
+                .await
+            }
+        }
+        ("POST", "/api/servers/clients") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let srv_id = val
+                    .get("server_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let mut candidate = state.data.read().await.clone();
+                let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
+                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                };
+                let client_val = val.get("client").cloned().unwrap_or_else(|| val.clone());
+                let raw_id = client_val
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let client_id = if raw_id.is_empty() {
+                    format!("cli_{}", crate::store::unix_now_secs())
+                } else {
+                    raw_id
+                };
+                let existing = srv.clients.iter().find(|c| c.id == client_id).cloned();
+                let mut next = existing.unwrap_or_else(|| crate::store::InboundClient {
+                    id: client_id.clone(),
+                    enabled: true,
+                    ..Default::default()
+                });
+                next.id = client_id;
+                if let Some(n) = client_val.get("name").and_then(Value::as_str) {
+                    next.name = n.trim().to_string();
+                }
+                if let Some(en) = client_val.get("enabled").and_then(Value::as_bool) {
+                    next.enabled = en;
+                }
+                if let Some(u) = client_val.get("uuid").and_then(Value::as_str) {
+                    next.uuid = u.trim().to_string();
+                } else if next.uuid.is_empty()
+                    && matches!(srv.protocol.as_str(), "vless" | "vmess" | "tuic" | "tewfai")
+                {
+                    next.uuid = crypto_gen::generate_uuid_v4();
+                }
+                if let Some(p) = client_val.get("password").and_then(Value::as_str) {
+                    next.password = p.to_string();
+                } else if next.password.is_empty()
+                    && !matches!(srv.protocol.as_str(), "vless" | "vmess")
+                {
+                    next.password = crypto_gen::generate_hex(12);
+                }
+                if let Some(fl) = client_val.get("flow").and_then(Value::as_str) {
+                    next.flow = fl.trim().to_string();
+                }
+                if let Some(sid) = client_val.get("sub_id").and_then(Value::as_str) {
+                    let clean_sid: String = sid
+                        .trim()
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                        .collect();
+                    next.sub_id = clean_sid;
+                }
+                if next.sub_id.trim().is_empty() {
+                    next.sub_id = crypto_gen::generate_hex(8);
+                }
+                if let Some(lim) = client_val.get("total_limit_bytes").and_then(Value::as_u64) {
+                    next.total_limit_bytes = lim;
+                }
+                if let Some(exp) = client_val.get("expiry_time").and_then(Value::as_i64) {
+                    next.expiry_time = exp;
+                }
+                if let Some(ipl) = client_val.get("ip_limit").and_then(Value::as_u64) {
+                    next.ip_limit = ipl as u32;
+                }
+                srv.clients_managed = true;
+                if let Some(slot) = srv.clients.iter_mut().find(|c| c.id == next.id) {
+                    *slot = next.clone();
+                } else {
+                    srv.clients.push(next.clone());
+                }
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(stream, 200, &json!({"ok": true, "client": next, "plan": plan}))
+                            .await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            }
+        }
+        ("POST", "/api/servers/clients/delete") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let srv_id = val.get("server_id").and_then(Value::as_str).unwrap_or("");
+                let cli_id = val.get("client_id").and_then(Value::as_str).unwrap_or("");
+                let mut candidate = state.data.read().await.clone();
+                let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
+                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                };
+                srv.clients_managed = true;
+                srv.clients.retain(|c| c.id != cli_id);
+                let remaining = srv.clients.len();
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(
+                            stream,
+                            200,
+                            &json!({"ok": true, "remaining": remaining, "clients_managed": true, "plan": plan}),
+                        )
+                        .await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            }
+        }
+        ("POST", "/api/servers/clients/toggle") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let srv_id = val.get("server_id").and_then(Value::as_str).unwrap_or("");
+                let cli_id = val.get("client_id").and_then(Value::as_str).unwrap_or("");
+                let mut candidate = state.data.read().await.clone();
+                let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
+                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                };
+                srv.clients_managed = true;
+                let Some(cli) = srv.clients.iter_mut().find(|c| c.id == cli_id) else {
+                    return send_json(stream, 404, &json!({"error": "client not found"})).await;
+                };
+                cli.enabled = val
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(!cli.enabled);
+                let next_enabled = cli.enabled;
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(
+                            stream,
+                            200,
+                            &json!({"ok": true, "enabled": next_enabled, "plan": plan}),
+                        )
+                        .await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            }
+        }
+        ("POST", "/api/servers/clients/reset-traffic") => {
+            #[cfg(not(feature = "server-inbounds"))]
+            {
+                let _ = (body, state, core);
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "server-inbounds")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let srv_id = val.get("server_id").and_then(Value::as_str).unwrap_or("");
+                let cli_id = val.get("client_id").and_then(Value::as_str).unwrap_or("");
+                let mut candidate = state.data.read().await.clone();
+                let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
+                    return send_json(stream, 404, &json!({"error": "server not found"})).await;
+                };
+                let Some(cli) = srv.clients.iter_mut().find(|c| c.id == cli_id) else {
+                    return send_json(stream, 404, &json!({"error": "client not found"})).await;
+                };
+                cli.up = 0;
+                cli.down = 0;
+                match commit_and_sync(state, candidate).await {
+                    Ok(plan) => {
+                        let _ = core.apply_or_reload().await;
+                        send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
             }
         }
         ("POST", "/api/profiles/save") => {
@@ -5034,21 +5353,37 @@ fn is_usable_external_host(raw: &str) -> bool {
         )
 }
 
-fn extract_router_sub_token<'a>(path: &'a str, query: &'a str) -> Option<&'a str> {
+fn extract_router_sub_parts<'a>(path: &'a str, query: &'a str) -> Option<(&'a str, Option<&'a str>)> {
     if let Some(sub_rest) = path.strip_prefix("/sub/") {
-        return Some(sub_rest.split('/').next().unwrap_or(sub_rest));
+        let mut it = sub_rest.split('/');
+        let tok = it.next().unwrap_or(sub_rest);
+        let cli = it.next().map(str::trim).filter(|s| !s.is_empty());
+        return Some((tok, cli));
     }
     if let Some(cgi_rest) = path.strip_prefix("/cgi-bin/tachyon-sub/") {
-        return Some(cgi_rest.split('/').next().unwrap_or(cgi_rest));
+        let mut it = cgi_rest.split('/');
+        let tok = it.next().unwrap_or(cgi_rest);
+        let cli = it.next().map(str::trim).filter(|s| !s.is_empty());
+        return Some((tok, cli));
     }
     if path == "/cgi-bin/tachyon-sub" {
         let tok = query
             .split('&')
             .find_map(|kv| kv.strip_prefix("token="))
             .unwrap_or("");
-        return Some(tok);
+        let cli = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("client="))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        return Some((tok, cli));
     }
     None
+}
+
+#[cfg(test)]
+fn extract_router_sub_token<'a>(path: &'a str, query: &'a str) -> Option<&'a str> {
+    extract_router_sub_parts(path, query).map(|(tok, _)| tok)
 }
 
 #[cfg(feature = "server-inbounds")]
@@ -6004,6 +6339,14 @@ mod tests {
 
     #[test]
     fn test_cgi_tachyon_sub_route_and_host_resolution() {
+        assert_eq!(
+            extract_router_sub_parts("/sub/tok123/client1", ""),
+            Some(("tok123", Some("client1")))
+        );
+        assert_eq!(
+            extract_router_sub_parts("/sub/tok123", ""),
+            Some(("tok123", None))
+        );
         assert_eq!(
             extract_router_sub_token("/sub/tok123/client1", ""),
             Some("tok123")
