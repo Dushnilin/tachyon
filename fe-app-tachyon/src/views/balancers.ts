@@ -516,36 +516,37 @@ function summarizeBalancer(sectionId) {
     );
   };
   if (btype === 'priority') {
-    let levelList = [];
+    const balLevels = parsePriorityLevelsList(
+      uci.get(UCI_PACKAGE, sectionId, 'outbound_group_levels'),
+    );
+    let fallbackSectionLevels = [];
+    let overrideCount = 0;
     for (const sid of sectionsUsingRef('balancer_refs', sectionId)) {
       const rawSettings = uci.get(UCI_PACKAGE, sid, 'balancer_settings');
+      let secConfigured = [];
       if (typeof rawSettings === 'string' && rawSettings.trim()) {
         try {
           const parsed = JSON.parse(rawSettings);
           const perBal =
             parsed && typeof parsed === 'object' ? parsed[sectionId] : null;
-          const configuredLevels = parsePriorityLevelsList(
+          secConfigured = parsePriorityLevelsList(
             perBal && perBal.outbound_group_levels,
           );
-          if (configuredLevels.length) {
-            levelList = configuredLevels;
-            break;
-          }
         } catch (_e) {}
       }
-      const secLevels = parsePriorityLevelsList(
-        uci.get(UCI_PACKAGE, sid, 'outbound_group_levels'),
-      );
-      if (secLevels.length) {
-        levelList = secLevels;
-        break;
+      if (!secConfigured.length) {
+        secConfigured = parsePriorityLevelsList(
+          uci.get(UCI_PACKAGE, sid, 'outbound_group_levels'),
+        );
+      }
+      if (secConfigured.length) {
+        overrideCount += 1;
+        if (!fallbackSectionLevels.length) {
+          fallbackSectionLevels = secConfigured;
+        }
       }
     }
-    if (!levelList.length) {
-      levelList = parsePriorityLevelsList(
-        uci.get(UCI_PACKAGE, sectionId, 'outbound_group_levels'),
-      );
-    }
+    const levelList = balLevels.length ? balLevels : fallbackSectionLevels;
     const levels = levelList.map(resolveEntityName);
     const interval =
       uci.get(UCI_PACKAGE, sectionId, 'active_check_interval') || '15s';
@@ -553,7 +554,13 @@ function summarizeBalancer(sectionId) {
     const multiPart = extraUrls.length
       ? `, +${extraUrls.length} URL (${uci.get(UCI_PACKAGE, sectionId, 'multi_url_strategy') || 'worst_case'})`
       : '';
-    return `${_('Priority Failover')} (${_('Tiers')}: ${levels.length ? levels.join(' → ') : _('Section Pool')}, ${_('Check')}: ${interval}${multiPart})`;
+    const overrideSuffix =
+      balLevels.length > 0 && overrideCount > 0
+        ? `, +${overrideCount} ${_('section overrides')}`
+        : balLevels.length === 0 && fallbackSectionLevels.length > 0
+          ? ` (${_('section override')})`
+          : '';
+    return `${_('Priority Failover')} (${_('Tiers')}: ${levels.length ? levels.join(' → ') : _('Section Pool')}${overrideSuffix}, ${_('Check')}: ${interval}${multiPart})`;
   }
   const url =
     uci.get(UCI_PACKAGE, sectionId, 'testing_url') ||
@@ -654,6 +661,115 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function currentBalancerPriorityTierChoices(
+  currentBalancerId,
+  selectedValues = [],
+) {
+  const seen = new Set();
+  const result = [];
+  const pushChoice = (value, label, extra = {}) => {
+    const v = `${value || ''}`.trim();
+    if (!v || seen.has(v)) return;
+    seen.add(v);
+    result.push({ value: v, label: `${label || v}`.trim(), ...extra });
+  };
+
+  (uci.sections(UCI_PACKAGE, 'outbound_group') || []).forEach((g) => {
+    const gid = g && g['.name'];
+    if (!gid || g.enabled === '0') return;
+    const tierName = `${g.name || g.label || gid}`.trim();
+    pushChoice(gid, `${_('Group')}: ${tierName}`, {
+      tierKind: 'group',
+      tierName,
+    });
+  });
+
+  (uci.sections(UCI_PACKAGE, 'balancer') || []).forEach((b) => {
+    const bid = b && b['.name'];
+    if (!bid || bid === currentBalancerId || b.enabled === '0') return;
+    const btype = String(b.balancer_type || 'urltest').toLowerCase();
+    if (btype === 'priority') return;
+    const tierName = `${b.name || b.label || bid}`.trim();
+    pushChoice(bid, `${_('Balancer')}: ${tierName} [URLTEST]`, {
+      tierKind: 'balancer',
+      tierName: `${tierName} [URLTEST]`,
+    });
+  });
+
+  (uci.sections(UCI_PACKAGE, 'outbound_source') || []).forEach((src) => {
+    const sid = src && src['.name'];
+    if (!sid || src.enabled === '0') return;
+    const stypeLower = String(src.source_type || 'subscription').toLowerCase();
+    if (DPI_SOURCE_TYPES.has(stypeLower)) return;
+    const pfx = src.node_prefix
+      ? ` [${src.node_prefix}]`
+      : ` [${stypeLower.toUpperCase()}]`;
+    const tierName = `${src.name || src.label || sid}`.trim();
+    pushChoice(sid, `${_('Source')}: ${tierName}${pfx}`, {
+      tierKind: 'source',
+      tierName: `${tierName}${pfx}`,
+    });
+  });
+
+  if (cachedPoolChoices && Array.isArray(cachedPoolChoices.servers)) {
+    cachedPoolChoices.servers.forEach(([srvName, srvLabel]) => {
+      if (!srvName) return;
+      const tierName = String(srvLabel || srvName).trim();
+      pushChoice(`srv:${srvName}`, `${_('Server')}: ${tierName}`, {
+        tierKind: 'server',
+        tierName,
+      });
+    });
+  }
+
+  pushChoice('direct', _('Direct Connection (Fallback)'), {
+    tierKind: 'direct',
+    tierName: _('Direct Connection (Fallback)'),
+  });
+
+  parsePriorityLevelsList(selectedValues).forEach((val) => {
+    if (seen.has(val)) return;
+    if (val === 'direct') {
+      pushChoice('direct', _('Direct Connection (Fallback)'), {
+        tierKind: 'direct',
+        tierName: _('Direct Connection (Fallback)'),
+      });
+    } else if (val.startsWith('srv:')) {
+      const rawName = val.slice(4);
+      pushChoice(val, `${_('Server')}: ${rawName}`, {
+        tierKind: 'server',
+        tierName: rawName,
+      });
+    } else {
+      const secType = uci.get(UCI_PACKAGE, val, '.type');
+      const name =
+        uci.get(UCI_PACKAGE, val, 'name') ||
+        uci.get(UCI_PACKAGE, val, 'label') ||
+        val;
+      if (secType === 'outbound_group') {
+        pushChoice(val, `${_('Group')}: ${name}`, {
+          tierKind: 'group',
+          tierName: name,
+        });
+      } else if (secType === 'balancer') {
+        pushChoice(val, `${_('Balancer')}: ${name} [URLTEST]`, {
+          tierKind: 'balancer',
+          tierName: `${name} [URLTEST]`,
+        });
+      } else if (secType === 'outbound_source') {
+        pushChoice(val, `${_('Source')}: ${name}`, {
+          tierKind: 'source',
+          tierName: name,
+        });
+      } else {
+        pushChoice(val, name, { tierKind: 'other', tierName: name });
+      }
+    }
+  });
+
+  return result;
+}
+
 function createBalancersContent(section) {
   let o = section.option(form.Flag, 'enabled', _('Enable'));
   o.default = '1';
@@ -681,8 +797,8 @@ function createBalancersContent(section) {
     'balancer_type',
     _('Balancer Type'),
     _tr(
-      'Балансировщик задаёт только политику выбора. Состав серверов и стран настраивается в Секции (через подписки или Группы серверов в разделе «Узлы и подписки»). Один URLTest-балансировщик можно переиспользовать в разных секциях; Priority переключает упорядоченные уровни групп.',
-      'A balancer defines only the selection policy. Server and country sets are configured in each Section (via subscriptions or Outbound Groups in Nodes & Subscriptions). One URLTest balancer can be reused across sections; Priority fails over across ordered Outbound Group tiers.',
+      'Балансировщик задаёт политику выбора узлов. Один URLTest-балансировщик можно переиспользовать в разных секциях; в Priority-балансировщике общие уровни переключения можно задать прямо здесь (они применяются ко всем секциям с этим балансировщиком, если в секции не включено переопределение).',
+      'A balancer defines the selection policy. One URLTest balancer can be reused across sections; in a Priority balancer you can configure shared failover tiers right here (inherited by all sections using this balancer unless overridden per section).',
     ),
   );
   o.modalonly = true;
@@ -857,6 +973,89 @@ function createBalancersContent(section) {
   if (typeof main.attachSearchableMultiSelectToOption === 'function') {
     main.attachSearchableMultiSelectToOption(o, { allowCustom: true });
   }
+
+  o = section.option(
+    form.DynamicList,
+    'outbound_group_levels',
+    _('Shared Priority Tiers (Groups / Sources / Servers)'),
+    _tr(
+      'Упорядоченный список Групп, Источников, отдельных серверов или «direct». Уровень 1 используется первым, при недоступности — переход к Уровню 2 и т.д. Эти уровни автоматически наследуются всеми секциями, использующими балансировщик (если в секции не включено собственное переопределение).',
+      'Ordered list of Outbound Groups, Sources, individual Servers, or "direct". Tier 1 is tried first, then Tier 2, etc. Inherited automatically by all sections using this balancer unless overridden in a specific section.',
+    ),
+  );
+  o.modalonly = true;
+  o.rmempty = true;
+  o.placeholder = _('-- Add tier --');
+  o.depends('balancer_type', 'priority');
+  o.cfgvalue = function (sectionId) {
+    return parsePriorityLevelsList(
+      uci.get(UCI_PACKAGE, sectionId, 'outbound_group_levels'),
+    );
+  };
+  o.write = function (sectionId, value) {
+    const vals = parsePriorityLevelsList(value);
+    if (vals.length) {
+      uci.set(UCI_PACKAGE, sectionId, 'outbound_group_levels', vals);
+    } else {
+      uci.unset(UCI_PACKAGE, sectionId, 'outbound_group_levels');
+    }
+  };
+  o.remove = function (sectionId) {
+    uci.unset(UCI_PACKAGE, sectionId, 'outbound_group_levels');
+  };
+  o.renderWidget = function (section_id, _option_index, cfgvalue) {
+    const values = parsePriorityLevelsList(
+      cfgvalue != null ? cfgvalue : this.cfgvalue(section_id),
+    );
+    const choices = currentBalancerPriorityTierChoices(section_id, values);
+    const labels = {};
+    choices.forEach((choice) => {
+      labels[choice.value] = choice.label;
+    });
+    const widget = new ui.DynamicList(values, labels, {
+      id: this.cbid(section_id),
+      sort: this.keylist,
+      allowduplicates: this.allowduplicates,
+      optional: true,
+      datatype: this.datatype,
+      placeholder: this.placeholder,
+      disabled: this.readonly != null ? this.readonly : this.map.readonly,
+    });
+    const node = widget.render();
+    let msHandle = null;
+    const refreshChoices = () => {
+      if (!node.isConnected) return;
+      const curVals = parsePriorityLevelsList(widget.getValue());
+      const nextChoices = currentBalancerPriorityTierChoices(
+        section_id,
+        curVals,
+      );
+      const nextLabels = {};
+      nextChoices.forEach((choice) => {
+        nextLabels[choice.value] = choice.label;
+      });
+      widget.choices = nextLabels;
+      if (msHandle && typeof msHandle.refreshChoices === 'function') {
+        msHandle.refreshChoices(nextChoices);
+      }
+    };
+    if (typeof main.attachPriorityTiersEditor === 'function') {
+      msHandle = main.attachPriorityTiersEditor(widget, node, {
+        choices,
+        allowCustom: true,
+        placeholder: this.placeholder,
+        disabled: this.readonly != null ? this.readonly : this.map.readonly,
+        option: this,
+        sectionId: section_id,
+        onBeforeOpen: () => {
+          loadGlobalPoolChoices().then(refreshChoices);
+          refreshChoices();
+        },
+      });
+    }
+    loadGlobalPoolChoices().then(refreshChoices);
+    return node;
+  };
 
   o = section.option(form.Value, 'health_url', _('Health Check URL'));
   o.modalonly = true;

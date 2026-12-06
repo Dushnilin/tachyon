@@ -137,6 +137,7 @@ export {
   attachPriorityTiersEditor,
   reorderPriorityTierValues,
   resolvePriorityTierDescriptor,
+  resolvePriorityTierInheritance,
 } from './helpers/priorityTiersEditor';
 export { TachyonShellMethods } from './tachyon/methods/shell';
 export { coreService } from './tachyon/services/core.service';

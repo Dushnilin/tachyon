@@ -5,8 +5,10 @@ import {
   attachPriorityTiersEditor,
   reorderPriorityTierValues,
   resolvePriorityTierDescriptor,
+  resolvePriorityTierInheritance,
 } from '../priorityTiersEditor';
 import sectionSource from '../../views/section.ts?raw';
+import balancersSource from '../../views/balancers.ts?raw';
 
 function createTestDom() {
   class MockClassList {
@@ -749,5 +751,49 @@ describe('priorityTiersEditor', () => {
     rows = reopenedDl.node.querySelectorAll('.tachyon-prio__item');
     expect(rows).toHaveLength(1);
     expect(rows[0].getAttribute('data-value')).toBe('ps1');
+  });
+
+  it('inherits shared balancer tiers in section until explicitly overridden and resets cleanly (#717)', () => {
+    const shared = ['grp_fast', 'src_backup', 'direct'];
+
+    // 1. Default section with no override inherits shared balancer levels.
+    const inherited = resolvePriorityTierInheritance({
+      perBalancerLevels: [],
+      sectionLegacyLevels: [],
+      balancerLevels: shared,
+    });
+    expect(inherited.mode).toBe('inherited');
+    expect(inherited.sectionOverrideLevels).toEqual([]);
+    expect(inherited.balancerLevels).toEqual(shared);
+    expect(inherited.effectiveLevels).toEqual(shared);
+
+    // 2. Section override takes precedence over shared balancer levels.
+    const overridden = resolvePriorityTierInheritance({
+      perBalancerLevels: ['srv:Custom Node', 'direct'],
+      sectionLegacyLevels: [],
+      balancerLevels: shared,
+    });
+    expect(overridden.mode).toBe('override');
+    expect(overridden.sectionOverrideLevels).toEqual([
+      'srv:Custom Node',
+      'direct',
+    ]);
+    expect(overridden.effectiveLevels).toEqual(['srv:Custom Node', 'direct']);
+
+    // 3. Clearing section override falls back to shared balancer levels without mutating balancer.
+    const afterReset = resolvePriorityTierInheritance({
+      perBalancerLevels: [],
+      sectionLegacyLevels: [],
+      balancerLevels: shared,
+    });
+    expect(afterReset.mode).toBe('inherited');
+    expect(afterReset.effectiveLevels).toEqual(shared);
+
+    // 4. Views wire shared editor on balancers.ts and explicit override/reset on section.ts.
+    expect(balancersSource).toContain("'outbound_group_levels'");
+    expect(balancersSource).toContain('attachPriorityTiersEditor');
+    expect(sectionSource).toContain("'override_priority_levels'");
+    expect(sectionSource).toContain("'_reset_priority_override'");
+    expect(sectionSource).not.toContain('existing.outbound_group_levels = legacySec.length');
   });
 });

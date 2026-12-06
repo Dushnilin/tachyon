@@ -16126,18 +16126,21 @@ function createSectionContent(section) {
     const map = readItemSettingsMap(sectionId, 'balancer_settings');
     const st = (map && map[balId]) || {};
     if (balType === 'priority') {
-      let levels = normalizeDynamicListItems(st.outbound_group_levels || []);
-      if (!levels.length) {
-        const legacySec = parsePriorityLevelsList(
-          uci.get(UCI_PACKAGE, sectionId, 'outbound_group_levels'),
-        );
-        const legacyBal = parsePriorityLevelsList(
-          uci.get(UCI_PACKAGE, balId, 'outbound_group_levels'),
-        );
-        levels = legacySec.length ? legacySec : legacyBal;
+      const balLevels = parsePriorityLevelsList(
+        uci.get(UCI_PACKAGE, balId, 'outbound_group_levels'),
+      );
+      const secOverride = normalizeDynamicListItems(
+        st.outbound_group_levels || [],
+      );
+      const legacySec = parsePriorityLevelsList(
+        uci.get(UCI_PACKAGE, sectionId, 'outbound_group_levels'),
+      );
+      if (secOverride.length > 0 || legacySec.length > 0) {
+        const cnt = secOverride.length > 0 ? secOverride.length : legacySec.length;
+        return `${_('Tiers')}: ${cnt} (${_('section override')})`;
       }
-      if (levels.length > 0) {
-        return `${_('Tiers')}: ${levels.length}`;
+      if (balLevels.length > 0) {
+        return `${_('Tiers')}: ${balLevels.length} (${_('inherited from balancer')})`;
       }
       return _('All section connections');
     }
@@ -16178,25 +16181,70 @@ function createSectionContent(section) {
           (settingsMap && settingsMap[balId]) || {},
         );
 
-        if (
+        const balLevels =
+          balType === 'priority'
+            ? parsePriorityLevelsList(
+                uci.get(UCI_PACKAGE, balId, 'outbound_group_levels'),
+              )
+            : [];
+        const legacySec =
+          balType === 'priority'
+            ? parsePriorityLevelsList(
+                uci.get(UCI_PACKAGE, targetSectionId, 'outbound_group_levels'),
+              )
+            : [];
+        const explicitPerBal =
+          balType === 'priority'
+            ? normalizeDynamicListItems(existing.outbound_group_levels || [])
+            : [];
+        const inheritance =
           balType === 'priority' &&
-          !normalizeDynamicListItems(existing.outbound_group_levels || [])
-            .length
-        ) {
-          const legacySec = parsePriorityLevelsList(
-            uci.get(UCI_PACKAGE, targetSectionId, 'outbound_group_levels'),
-          );
-          const legacyBal = parsePriorityLevelsList(
-            uci.get(UCI_PACKAGE, balId, 'outbound_group_levels'),
-          );
-          existing.outbound_group_levels = legacySec.length
-            ? legacySec
-            : legacyBal;
+          typeof main.resolvePriorityTierInheritance === 'function'
+            ? main.resolvePriorityTierInheritance({
+                perBalancerLevels: explicitPerBal,
+                sectionLegacyLevels: legacySec,
+                balancerLevels: balLevels,
+              })
+            : {
+                mode:
+                  explicitPerBal.length > 0 || legacySec.length > 0
+                    ? 'override'
+                    : balLevels.length > 0
+                      ? 'inherited'
+                      : 'empty',
+                sectionOverrideLevels:
+                  explicitPerBal.length > 0 ? explicitPerBal : legacySec,
+                balancerLevels: balLevels,
+                effectiveLevels:
+                  explicitPerBal.length > 0
+                    ? explicitPerBal
+                    : legacySec.length > 0
+                      ? legacySec
+                      : balLevels,
+              };
+        if (balType === 'priority') {
+          existing.override_priority_levels =
+            inheritance.mode === 'override' ? '1' : '0';
+          existing.outbound_group_levels =
+            inheritance.sectionOverrideLevels.slice();
         }
+
+        const resolveTierChoiceLabel = (val) => {
+          const hit = currentSectionPriorityTierChoices(targetSectionId, [
+            val,
+          ]).find((c) => c.value === val);
+          return hit ? hit.tierName || hit.label || val : val;
+        };
+        const inheritedSummaryText = balLevels.length
+          ? `${balLevels.map(resolveTierChoiceLabel).join(' → ')} (${_('Changes made to the balancer apply automatically')})`
+          : _('No shared tiers configured on this balancer yet. Configure shared tiers on the Balancers page or enable a section override below.');
 
         const defaults =
           balType === 'priority'
-            ? { outbound_group_levels: [] }
+            ? {
+                override_priority_levels: '0',
+                outbound_group_levels: [],
+              }
             : {
                 filter_mode: 'disabled',
                 detect_server_country: 'flag_emoji',
@@ -16229,15 +16277,35 @@ function createSectionContent(section) {
         itemSection.addremove = false;
 
         if (balType === 'priority') {
+          const overrideFlag = itemSection.option(
+            form.Flag,
+            'override_priority_levels',
+            _('Override Tiers for This Section'),
+            _(
+              'By default this section inherits shared Priority Tiers from the balancer. Enable only if this section needs a custom tier order.',
+            ),
+          );
+          overrideFlag.default = '0';
+          overrideFlag.rmempty = false;
+
+          const previewOpt = itemSection.option(
+            form.DummyValue,
+            '_inherited_priority_preview',
+            _('Inherited from Balancer'),
+          );
+          previewOpt.depends('override_priority_levels', '0');
+          previewOpt.cfgvalue = () => inheritedSummaryText;
+
           const tiersOpt = itemSection.option(
             form.DynamicList,
             'outbound_group_levels',
-            _('Priority Tiers (Groups / Sources / Servers)'),
+            _('Section Priority Tiers (Override)'),
             _(
               "Ordered list of Outbound Groups, Sources, individual Servers from subscriptions/pool, or 'direct' for direct fallback. Tier 1 is tried first, then Tier 2, etc.",
             ),
           );
           tiersOpt.rmempty = true;
+          tiersOpt.depends('override_priority_levels', '1');
           tiersOpt.placeholder = _('-- Add tier from this section --');
           tiersOpt.load = function (itemId) {
             const vals = normalizeDynamicListItems(
@@ -16259,6 +16327,37 @@ function createSectionContent(section) {
               orderedPriorityTiers: true,
             },
           );
+
+          const resetBtnOpt = itemSection.option(
+            form.Button,
+            '_reset_priority_override',
+            _('Reset Override'),
+            _(
+              'Clear the section override and return to the shared tiers defined on the balancer (does not modify the balancer itself).',
+            ),
+          );
+          resetBtnOpt.inputtitle = _('Reset to balancer levels');
+          resetBtnOpt.inputstyle = 'remove';
+          resetBtnOpt.depends('override_priority_levels', '1');
+          resetBtnOpt.onclick = function (_ev, section_id) {
+            data.settings.outbound_group_levels = [];
+            data.settings.override_priority_levels = '0';
+            const ovEl = overrideFlag.getUIElement(section_id);
+            if (ovEl && typeof ovEl.setValue === 'function') {
+              ovEl.setValue('0');
+            }
+            const tNode =
+              typeof document !== 'undefined'
+                ? document.getElementById(tiersOpt.cbid(section_id))
+                : null;
+            const handle = tNode && tNode.__tachyonPriorityTiersHandle;
+            if (handle && typeof handle.setValues === 'function') {
+              handle.setValues([]);
+            }
+            if (typeof map.checkDepends === 'function') {
+              map.checkDepends();
+            }
+          };
         } else {
           let fOpt = itemSection.option(
             form.ListValue,
@@ -16500,9 +16599,34 @@ function createSectionContent(section) {
               {},
               readItemSettingsMap(targetSectionId, 'balancer_settings'),
             );
-            nextMap[balId] = nextSettings || {};
+            const cleaned = Object.assign({}, nextSettings || {});
+            if (balType === 'priority') {
+              const overrideEnabled =
+                String(cleaned.override_priority_levels || '0') === '1';
+              const nextLevels = normalizeDynamicListItems(
+                cleaned.outbound_group_levels || [],
+              );
+              delete cleaned.override_priority_levels;
+              delete cleaned._inherited_priority_preview;
+              delete cleaned._reset_priority_override;
+              if (overrideEnabled && nextLevels.length > 0) {
+                cleaned.outbound_group_levels = nextLevels;
+              } else {
+                delete cleaned.outbound_group_levels;
+                uci.unset(
+                  UCI_PACKAGE,
+                  targetSectionId,
+                  'outbound_group_levels',
+                );
+              }
+            }
+            if (Object.keys(cleaned).length > 0) {
+              nextMap[balId] = cleaned;
+            } else {
+              delete nextMap[balId];
+            }
             writeItemSettingsMap(targetSectionId, 'balancer_settings', nextMap);
-            // Do not erase shared section/balancer outbound_group_levels when clearing
+            // Do not erase shared balancer outbound_group_levels when clearing
             // only a section-specific balancer_settings override.
             if (itemNode && typeof itemNode.querySelector === 'function') {
               const summaryNode = itemNode.querySelector(

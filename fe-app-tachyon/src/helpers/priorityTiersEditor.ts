@@ -1049,3 +1049,58 @@ export function attachPriorityTiersEditor(
   (node as any).__tachyonPriorityTiersHandle = wrappedHandle;
   return wrappedHandle;
 }
+
+export interface PriorityTierInheritanceResolution {
+  mode: 'override' | 'inherited' | 'empty';
+  sectionOverrideLevels: string[];
+  balancerLevels: string[];
+  effectiveLevels: string[];
+}
+
+function normalizePriorityLevelsInput(raw?: string[] | string | null): string[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw.map((item) => String(item || '').trim()).filter(Boolean);
+  }
+  const str = String(raw || '').trim();
+  if (!str) return [];
+  if (str.startsWith('srv:')) return [str];
+  return str
+    .split(/[\s,]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+export function resolvePriorityTierInheritance(input: {
+  perBalancerLevels?: string[] | string | null;
+  sectionLegacyLevels?: string[] | string | null;
+  balancerLevels?: string[] | string | null;
+}): PriorityTierInheritanceResolution {
+  const perBal = normalizePriorityLevelsInput(input.perBalancerLevels);
+  const legacySec = normalizePriorityLevelsInput(input.sectionLegacyLevels);
+  const sectionOverrideLevels = perBal.length > 0 ? perBal : legacySec;
+  const balancerLevels = normalizePriorityLevelsInput(input.balancerLevels);
+
+  if (sectionOverrideLevels.length > 0) {
+    return {
+      mode: 'override',
+      sectionOverrideLevels,
+      balancerLevels,
+      effectiveLevels: sectionOverrideLevels.slice(),
+    };
+  }
+  if (balancerLevels.length > 0) {
+    return {
+      mode: 'inherited',
+      sectionOverrideLevels: [],
+      balancerLevels,
+      effectiveLevels: balancerLevels.slice(),
+    };
+  }
+  return {
+    mode: 'empty',
+    sectionOverrideLevels: [],
+    balancerLevels: [],
+    effectiveLevels: [],
+  };
+}

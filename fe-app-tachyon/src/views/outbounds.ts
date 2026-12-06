@@ -2554,9 +2554,26 @@ function createOutboundGroupsAndProberPanel(sectionRef) {
       const isExpanded = expandedGroupIds.has(gid);
       const matchedServers = filterPoolServersForGroup(cachedPoolServers, g);
       const usedSections = (uci.sections(UCI_PACKAGE, 'section') || [])
-        .filter(
-          (s) => s['.name'] && asArray(s.outbound_group_refs).includes(gid),
-        )
+        .filter((s) => {
+          if (!s['.name']) return false;
+          if (
+            asArray(s.outbound_group_refs).includes(gid) ||
+            asArray(s.outbound_group_levels).includes(gid)
+          ) {
+            return true;
+          }
+          if (typeof s.balancer_settings === 'string' && s.balancer_settings.includes(gid)) {
+            try {
+              const bmap = JSON.parse(s.balancer_settings);
+              if (bmap && typeof bmap === 'object') {
+                return Object.values(bmap).some((cfg) =>
+                  asArray(cfg && cfg.outbound_group_levels).includes(gid),
+                );
+              }
+            } catch (_e) {}
+          }
+          return false;
+        })
         .map((s) => ({
           id: s['.name'],
           name: s.label || s.name || s['.name'],
