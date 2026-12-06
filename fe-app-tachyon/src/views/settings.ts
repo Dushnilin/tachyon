@@ -9203,6 +9203,36 @@ function createTelegramContent(section) {
   o.rmempty = false;
 
   o = section.option(
+    form.Flag,
+    'notify_fleet',
+    _tr('Уведомления о роутерах (Fleet)', 'Notify on Fleet Router Alerts'),
+    _tr(
+      'Отправлять алерты о доступности и состоянии удалённых роутеров.',
+      'Send Telegram notifications when managed fleet routers go offline or recover.',
+    ),
+  );
+  o.depends('enabled', '1');
+  o.retain = true;
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.option(
+    form.Value,
+    'alert_cooldown_secs',
+    _tr('Кулдаун уведомлений (сек)', 'Alert Cooldown (seconds)'),
+    _tr(
+      'Минимальный интервал между повторяющимися уведомлениями одного типа (30..86400 сек, по умолчанию 300).',
+      'Minimum interval between repeated alerts of the same kind (30..86400s, default 300).',
+    ),
+  );
+  o.depends('enabled', '1');
+  o.retain = true;
+  o.default = '300';
+  o.placeholder = '300';
+  o.datatype = 'range(30,86400)';
+  o.rmempty = true;
+
+  o = section.option(
     form.ListValue,
     'bot_proxy_section',
     _('Proxy Section for Bot'),
@@ -9216,6 +9246,10 @@ function createTelegramContent(section) {
   o.rmempty = true;
   o.value('', _('Default (auto — service mixed proxy)'));
   o.value('direct', _('Direct WAN (no proxy)'));
+  o.value(
+    'fallback_socks',
+    _tr('Резервный SOCKS5 прокси', 'Fallback SOCKS5 Proxy'),
+  );
   o.cfgvalue = function () {
     return uci.get(UCI_PACKAGE, 'telegram', 'bot_proxy_section') || '';
   };
@@ -9224,6 +9258,10 @@ function createTelegramContent(section) {
     this.vallist = [];
     this.value('', _('Default (auto — service mixed proxy)'));
     this.value('direct', _('Direct WAN (no proxy)'));
+    this.value(
+      'fallback_socks',
+      _tr('Резервный SOCKS5 прокси', 'Fallback SOCKS5 Proxy'),
+    );
 
     const sections = this.map?.data?.state?.values?.[UCI_PACKAGE] ?? {};
     const curVal = (
@@ -9258,6 +9296,9 @@ function createTelegramContent(section) {
 
     if (curVal.toLowerCase() === 'direct') {
       return 'direct';
+    }
+    if (curVal.toLowerCase() === 'fallback_socks') {
+      return 'fallback_socks';
     }
     if (curVal) {
       if (matchedKey) {
@@ -9472,6 +9513,23 @@ function createTelegramContent(section) {
   o.remove = function (section_id) {
     uci.unset(UCI_PACKAGE, section_id, 'quiet_hours_end');
   };
+
+  o = section.option(
+    form.Flag,
+    'quiet_hours_critical_bypass',
+    _tr(
+      'Пропускать критические алерты в тихие часы',
+      'Allow Critical Alerts During Quiet Hours',
+    ),
+    _tr(
+      'Отправлять сообщения о сбоях ядра, утечках DNS и потере WAN даже в тихие часы.',
+      'Deliver critical core crash, DNS leak, and WAN outage alerts during quiet hours.',
+    ),
+  );
+  o.depends({ enabled: '1', quiet_hours_enabled: '1' });
+  o.retain = true;
+  o.default = '1';
+  o.rmempty = false;
 
   // ── Telegram API Connection Test ──────────────────────────────────────────
 

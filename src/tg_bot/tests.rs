@@ -2981,3 +2981,127 @@ fn classify_event_notification_suppresses_russian_memory_trim_maintenance() {
     let crash = classify_event_notification(&mut obs, "watchdog", crash_msg, 1_700_000_001, true);
     assert_eq!(crash.as_ref().map(|(k, _)| *k), Some("crash"));
 }
+
+#[test]
+fn test_resolve_tg_proxy_url_supports_fallback_socks() {
+    let mut d = RouterStoreData::default();
+    d.telegram.fallback_socks = "127.0.0.1:1080".to_string();
+    assert_eq!(
+        resolve_tg_proxy_url(&d, false).as_deref(),
+        Some("socks5h://127.0.0.1:1080")
+    );
+    assert_eq!(
+        resolve_tg_proxy_url(&d, true).as_deref(),
+        Some("http://127.0.0.1:4534")
+    );
+    d.telegram.bot_proxy_section = "fallback_socks".to_string();
+    d.telegram.fallback_socks = "socks5://10.0.0.1:1080".to_string();
+    assert_eq!(
+        resolve_tg_proxy_url(&d, true).as_deref(),
+        Some("socks5://10.0.0.1:1080")
+    );
+    d.telegram.bot_proxy_section = "direct".to_string();
+    assert_eq!(resolve_tg_proxy_url(&d, false), None);
+}
+
+#[test]
+fn test_quiet_hours_critical_bypass_respects_config_flag() {
+    let mut tg = crate::store::TgBotConfig {
+        quiet_hours_enabled: true,
+        quiet_hours_start: "23:00".to_string(),
+        quiet_hours_end: "07:00".to_string(),
+        quiet_hours_critical_bypass: true,
+        ..Default::default()
+    };
+    let midnight = 30 * 60; // 00:30 local
+    assert!(!should_suppress_for_quiet_hours_at(midnight, &tg, true));
+    assert!(should_suppress_for_quiet_hours_at(midnight, &tg, false));
+
+    tg.quiet_hours_critical_bypass = false;
+    assert!(should_suppress_for_quiet_hours_at(midnight, &tg, true));
+}
+
+#[tokio::test]
+async fn test_probe_single_node_rtt_never_falls_back_to_raw_tcp_when_core_down() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local_port = listener.local_addr().unwrap().port();
+    let env = TempTestEnv::new("no_tcp_fallback", 101).await;
+    {
+        let mut d = env.state.data.write().await;
+        d.settings.clash_api_addr = "127.0.0.1:1".to_string();
+        d.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_tcp_trap".to_string(),
+            enabled: true,
+            source_type: "subscription".to_string(),
+            cached_nodes: vec![crate::store::ParsedProxyNode {
+                tag: "node-dead-tunnel".to_string(),
+                server: "127.0.0.1".to_string(),
+                server_port: local_port,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+    env.state
+        .live
+        .write()
+        .await
+        .node_latencies_ms
+        .insert("node-dead-tunnel".to_string(), 1);
+
+    let measured = env.core.probe_single_node_rtt("node-dead-tunnel").await;
+    assert_eq!(measured, 0, "must not fake 1ms RTT via raw TcpStream");
+    assert!(
+        !env.state
+            .live
+            .read()
+            .await
+            .node_latencies_ms
+            .contains_key("node-dead-tunnel"),
+        "stale cached latency must be pruned on unreachable probe"
+    );
+}
+
+#[tokio::test]
+async fn test_bot_v1_commands_and_admin_remove_guards() {
+    let env = TempTestEnv::new("v1_cmds_admins", 1001).await;
+    {
+        let mut d = env.state.data.write().await;
+        d.telegram.admin_ids = vec![1001, 2002];
+    }
+
+    let help_reply = dispatch_command_or_callback("/help", "", 1001, &env.state, &env.core).await;
+    assert!(help_reply.text.contains("/connections"));
+    assert!(help_reply.text.contains("/speed"));
+    assert!(help_reply.text.contains("/report"));
+
+    let report_reply =
+        dispatch_command_or_callback("/report", "", 1001, &env.state, &env.core).await;
+    assert!(report_reply.text.contains("Smart Detect"));
+
+    let wd_reply = dispatch_command_or_callback("/watchdog", "", 1001, &env.state, &env.core).await;
+    assert!(wd_reply.text.contains("Watchdog"));
+    assert!(env.state.data.read().await.settings.enable_watchdog);
+
+    let qos_reply = dispatch_command_or_callback("/qos", "", 1001, &env.state, &env.core).await;
+    assert!(qos_reply.text.contains("QoS / SQM"));
+
+    // Refuse removing requester's own admin ID
+    let self_del = dispatch_callback_query(1001, "bot_admin_del 1001", &env.state, &env.core).await;
+    assert!(self_del.text.contains("1001"));
+    assert_eq!(
+        env.state.data.read().await.telegram.admin_ids,
+        vec![1001, 2002]
+    );
+
+    // Allow removing another admin ID when > 1 admins exist
+    let other_del =
+        dispatch_callback_query(1001, "bot_admin_del 2002", &env.state, &env.core).await;
+    assert!(other_del.text.contains("2002"));
+    assert_eq!(env.state.data.read().await.telegram.admin_ids, vec![1001]);
+
+    // Refuse removing the last remaining admin even from another chat_id
+    let last_del = dispatch_callback_query(9999, "bot_admin_del 1001", &env.state, &env.core).await;
+    assert!(last_del.text.contains("[!]"));
+    assert_eq!(env.state.data.read().await.telegram.admin_ids, vec![1001]);
+}

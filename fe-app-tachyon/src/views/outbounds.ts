@@ -5502,9 +5502,12 @@ function createOutboundsContent(section) {
             }
           });
         }
+        const epSuffix = data.endpoint
+          ? ` (${data.endpoint}${data.rtt_ms != null ? `, ${data.rtt_ms} ms` : ''})`
+          : '';
         ui.addNotification(
           null,
-          E('p', _('WARP configuration generated and filled.')),
+          E('p', _('WARP configuration generated and filled.') + epSuffix),
           'info',
         );
       })
@@ -6157,9 +6160,12 @@ function createOutboundsContent(section) {
             }
           });
         }
+        const epSuffix = data.endpoint
+          ? ` (${data.endpoint}${data.rtt_ms != null ? `, ${data.rtt_ms} ms` : ''})`
+          : '';
         ui.addNotification(
           null,
-          E('p', _('WARP configuration generated and filled.')),
+          E('p', _('WARP configuration generated and filled.') + epSuffix),
           'info',
         );
       })
@@ -6864,14 +6870,6 @@ function createOutboundsContent(section) {
               (s: any) => s.source_id === sectionId,
             )) ||
           null;
-        const scannerInstalled = Boolean(
-          effectivePayload && effectivePayload.scanner_installed,
-        );
-        const scannerVer = String(
-          (effectivePayload && effectivePayload.scanner_version) || '',
-        );
-        const scannerCompatible =
-          effectivePayload && effectivePayload.scanner_compatible !== false;
         const prog = src && src.scan_progress ? src.scan_progress : null;
         const isRunning = Boolean((prog && prog.running) || scanPending);
 
@@ -6879,10 +6877,8 @@ function createOutboundsContent(section) {
           (effectivePayload && effectivePayload.native_scanner_version) || '',
         );
         const engineLabel =
-          scannerInstalled && scannerCompatible
-            ? `WARP Scanner ${scannerVer || 'installed'}`
-            : _tr('Нативный сканер Pure-Rust', 'Native Pure-Rust Scanner') +
-              (nativeVer ? ` v${nativeVer}` : '');
+          _tr('Встроенный WARP Scout', 'Built-in WARP Scout') +
+          (nativeVer ? ` v${nativeVer}` : '');
 
         const healthyCount = src ? Number(src.healthy_slots || 0) : 0;
         const targetCount = src ? Number(src.target_count || 0) : 0;
@@ -10848,28 +10844,21 @@ function createOutboundsContent(section) {
       'advanced',
       form.ListValue,
       'warp_auto_scanner',
-      _tr('Бэкенд сканирования WARP Auto', 'WARP Auto Scanner Backend'),
+      _tr('Движок сканирования WARP Auto', 'WARP Auto Scanner Engine'),
       _tr(
-        '«Авто» использует встроенный нативный Pure-Rust сканер (реальные Noise/QUIC/TLS пробы) с проверкой через ядро и резервным обращением к внешнему сканеру (/usr/bin/tachyon-warp-scanner), если он установлен.',
-        'Auto uses the built-in native Pure-Rust scanner (real Noise/QUIC/TLS probes) with core verification and optional fallback to an external scanner (/usr/bin/tachyon-warp-scanner) if installed.',
+        'Используется встроенный нативный WARP Scout (реальные Noise/QUIC/TLS пробы) с проверкой соединений через ядро.',
+        'Uses the built-in native WARP Scout (real Noise/QUIC/TLS probes) with core connection verification.',
       ),
     );
     o.modalonly = true;
     o.default = 'auto';
-    o.value('auto', _tr('Авто (рекомендуется)', 'Auto (Recommended)'));
     o.value(
-      'built_in',
-      _tr(
-        'Нативный сканер Pure-Rust + Ядро',
-        'Native Pure-Rust Scanner + Core',
-      ),
+      'auto',
+      _tr('Авто — встроенный WARP Scout', 'Auto — Built-in WARP Scout'),
     );
     o.value(
-      'warpscout',
-      _tr(
-        'Внешний сканер (устанавливается вручную, >= 0.18.0)',
-        'External scanner (manual install, >= 0.18.0)',
-      ),
+      'built_in',
+      _tr('Встроенный WARP Scout + Ядро', 'Built-in WARP Scout + Core'),
     );
     o.depends('source_type', 'warp_auto');
     _enhanceWarpAutoSelect(o);

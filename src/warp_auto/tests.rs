@@ -1,5 +1,4 @@
 use super::policy::*;
-use super::scanner::*;
 use super::*;
 use crate::config_gen::compile_core_config;
 use crate::core_mgr::WarpAccountBundle;
@@ -823,24 +822,7 @@ fn delta_counter_tracking_resets_on_core_pid_change_and_recovery() {
 }
 
 #[test]
-fn scanner_compat_schema_and_concurrency_cancel_cleanup() {
-    assert!(!is_compatible_scanner_version("0.14.9"));
-    assert!(!is_compatible_scanner_version("0.15.0"));
-    assert!(!is_compatible_scanner_version("v0.16.2"));
-    assert!(is_compatible_scanner_version("v0.18.0"));
-
-    assert!(
-        parse_warpscout_scan_json(r#"{"schema_version":2,"working":[]}"#, "awg31", "").is_err()
-    );
-    assert!(parse_warpscout_scan_json("not-json", "awg31", "").is_err());
-    let ok = parse_warpscout_scan_json(
-            r#"{"schema_version":1,"working":[{"endpoint":"188.114.96.1:2408","ip":"188.114.96.1","port":2408}]}"#,
-            "awg31",
-            "",
-        )
-        .unwrap();
-    assert_eq!(ok.len(), 1);
-
+fn active_scan_registration_and_cancellation() {
     {
         let reg =
             ActiveScanRegistration::try_register("wa_reg_test").expect("first scan registers");
@@ -1366,15 +1348,6 @@ fn test_load_state_file_rejects_symlink() {
 }
 
 #[test]
-fn test_warpscout_stderr_sanitization() {
-    let raw = "Using cached WARP account from /tmp/tachyon_ws_accel_99_deadbeef/acct.json\nPhase 1: probing reachable WARP ports\nopen /tmp/tachyon_ws_accel_99_deadbeef/acct.json: every endpoint was excluded by node DME";
-    let clean = crate::warp_auto::scanner::sanitize_warpscout_stderr(raw);
-    assert!(!clean.contains("tachyon_ws_accel_99_deadbeef"));
-    assert!(clean.contains("every endpoint was excluded by node DME"));
-    assert!(clean.len() <= 220);
-}
-
-#[test]
 fn test_build_temp_probe_core_config_rejects_extended_private_cidrs() {
     let cfg = crate::warp_auto::probe::build_temp_probe_core_config(
         vec![],
@@ -1792,11 +1765,6 @@ fn validate_custom_probe_url_handles_utf8_boundaries_schemes_and_malformed_input
     assert!(!super::service_discovery::is_allowed_googlevideo_media_url(
         "абвгдhttps://rr1---sn.googlevideo.com/videoplayback"
     ));
-    let sanitized = super::scanner::sanitize_warpscout_stderr(
-        "warn:\u{00A0}/tmp/tachyon_ws_accel_99\u{2003}ok",
-    );
-    assert!(!sanitized.contains("tachyon_ws_accel_99"));
-    assert!(sanitized.contains("<temp_account>"));
 }
 
 #[test]
@@ -1830,117 +1798,6 @@ fn slot_matches_current_policy_enforces_explicit_protocol_switch() {
 
     src.warp_auto_protocol = "auto".to_string();
     assert!(slot_matches_current_policy(&src, &reconciled[0]));
-}
-
-#[test]
-fn warpscout_account_json_and_args_align_with_schema() {
-    let mq_only = WarpAccountBundle {
-        masque_device_id: "mq-dev-1".to_string(),
-        masque_access_token: "mq-tok-1".to_string(),
-        masque_private_key: "MQPRIVB64".to_string(),
-        masque_peer_public_key: "MQPUBB64".to_string(),
-        masque_ipv4: "172.16.0.2".to_string(),
-        masque_ipv6: "2606:4700:110::2".to_string(),
-        ..Default::default()
-    };
-
-    let j = super::scanner::build_warpscout_account_json(&mq_only, true);
-    assert_eq!(j["id"], "masque-only");
-    assert_eq!(j["token"], "masque-only");
-    assert!(!j["private_key"].as_str().unwrap_or("").is_empty());
-    assert!(!j["peer_public_key"].as_str().unwrap_or("").is_empty());
-    assert_eq!(j["masque"]["token"], "mq-tok-1");
-    assert_eq!(j["masque"]["private_key"], "MQPRIVB64");
-    assert!(
-        j["masque"]["peer_public_key"]
-            .as_str()
-            .unwrap_or("")
-            .contains("BEGIN PUBLIC KEY")
-    );
-
-    let mut src = sample_src("wa_awg");
-    src.warp_auto_count = 1;
-    src.warp_auto_include_colos = vec!["AMS".to_string()];
-    src.warp_auto_exclude_colos = vec!["DME".to_string()];
-    src.warp_auto_include_exit_countries = vec!["NL".to_string()];
-    let args = super::scanner::build_warpscout_scan_args(
-        std::path::Path::new("/tmp/acct.json"),
-        "awg31",
-        DEFAULT_MASQUE_SNI,
-        DEFAULT_AWG_I1,
-        &src,
-    );
-    assert!(args.contains(&"-i1".to_string()));
-    assert!(args.contains(&DEFAULT_AWG_I1.to_string()));
-    assert!(!args.contains(&"-P".to_string()));
-    assert!(args.windows(2).any(|w| w == ["-jt", "4"]));
-    assert!(args.windows(2).any(|w| w == ["-node", "AMS"]));
-    assert!(!args.iter().any(|arg| arg == "-country"));
-
-    for proto in ["masque", "masque-h2"] {
-        let args = super::scanner::build_warpscout_scan_args(
-            std::path::Path::new("/tmp/acct.json"),
-            proto,
-            DEFAULT_MASQUE_SNI,
-            DEFAULT_AWG_I1,
-            &src,
-        );
-        assert!(args.windows(2).any(|w| w == ["-p", proto]));
-        assert!(!args.iter().any(|arg| matches!(
-            arg.as_str(),
-            "-node" | "-exclude-node" | "-country" | "-exclude-country"
-        )));
-    }
-}
-
-#[test]
-fn scanner_v018_semver_schema_regular_exec_and_stderr_sanitization() {
-    assert!(!is_compatible_scanner_version("0.14.9"));
-    assert!(!is_compatible_scanner_version("0.15.0"));
-    assert!(!is_compatible_scanner_version("0.17.9"));
-    assert!(is_compatible_scanner_version("0.18.0"));
-    assert!(is_compatible_scanner_version("v0.19.1"));
-
-    assert!(
-        parse_warpscout_scan_json(r#"{"schema_version":2,"working":[]}"#, "awg31", "").is_err()
-    );
-    assert!(parse_warpscout_scan_json("not-json", "awg31", "").is_err());
-    let ok = parse_warpscout_scan_json(
-            r#"{"schema_version":1,"working":[{"endpoint":"188.114.96.1:2408","ip":"188.114.96.1","port":2408}]}"#,
-            "awg31",
-            "",
-        )
-        .unwrap();
-    assert_eq!(ok.len(), 1);
-
-    // Regular executable binary check: reject non-executable file and symlink
-    let td = super::types::create_private_temp_dir("wa-bin-chk").unwrap();
-    let non_exec = td.join("non_exec_scanner");
-    std::fs::write(&non_exec, b"#!/bin/sh\necho 0.18.0\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(!is_regular_executable_file(&non_exec));
-
-        let exec_bin = td.join("warpscout");
-        std::fs::write(&exec_bin, b"#!/bin/sh\necho 0.18.0\n").unwrap();
-        std::fs::set_permissions(&exec_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(is_regular_executable_file(&exec_bin));
-
-        let sym_bin = td.join("warpscout-link");
-        std::os::unix::fs::symlink(&exec_bin, &sym_bin).unwrap();
-        assert!(!is_regular_executable_file(&sym_bin));
-    }
-    let _ = std::fs::remove_dir_all(&td);
-
-    // Stderr sanitization strips temp paths (ASCII + Unicode whitespace) and redacts secrets
-    let raw = "Using cached WARP account from /tmp/tachyon_ws_accel_99_deadbeef/acct.json\nwarn:\u{00A0}/tmp/tachyon_ws_accel_99\u{2003}Authorization: Bearer SECRET_SCANNER_TOKEN_XYZ";
-    let clean = super::scanner::sanitize_warpscout_stderr(raw);
-    assert!(!clean.contains("tachyon_ws_accel_99"));
-    assert!(!clean.contains("SECRET_SCANNER_TOKEN_XYZ"));
-    assert!(clean.contains("<temp_account>"));
-    assert!(clean.chars().count() <= 220);
 }
 
 #[test]

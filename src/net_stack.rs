@@ -4210,6 +4210,90 @@ pub(crate) async fn run_checked_ip(args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn run_ip_stdout(args: &[&str]) -> Option<String> {
+    let out = Command::new("ip").args(args).output().await.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub(crate) fn rule_output_has_suppress_prefixlen(output: &str, pref: u32) -> bool {
+    let pref_prefix = format!("{pref}:");
+    output.lines().any(|line| {
+        let mut tokens = line.split_whitespace();
+        let Some(first) = tokens.next() else {
+            return false;
+        };
+        first == pref_prefix && tokens.any(|t| t.starts_with("suppress_prefix"))
+    })
+}
+
+pub(crate) fn parse_main_non_default_cidrs(output: &str, is_v6: bool) -> Vec<String> {
+    let mut cidrs = Vec::new();
+    for line in output.lines() {
+        let mut tokens = line.split_whitespace();
+        let Some(mut first) = tokens.next() else {
+            continue;
+        };
+        if first == "unicast"
+            && let Some(next_tok) = tokens.next()
+        {
+            first = next_tok;
+        }
+        if matches!(
+            first,
+            "default"
+                | "unreachable"
+                | "blackhole"
+                | "prohibit"
+                | "throw"
+                | "local"
+                | "broadcast"
+                | "multicast"
+                | "anycast"
+                | "nat"
+        ) {
+            continue;
+        }
+        let Some((ip_part, pfx_opt)) = (match first.split_once('/') {
+            Some((addr_s, pfx_s)) => pfx_s.parse::<u8>().ok().map(|p| (addr_s, Some(p))),
+            None => Some((first, None)),
+        }) else {
+            continue;
+        };
+        let Ok(ip) = ip_part.parse::<std::net::IpAddr>() else {
+            continue;
+        };
+        let normalized = match (ip, is_v6) {
+            (std::net::IpAddr::V4(v4), false) => {
+                let pfx = pfx_opt.unwrap_or(32);
+                if pfx == 0
+                    || pfx > 32
+                    || v4.is_loopback()
+                    || v4.is_multicast()
+                    || (v4.octets()[0] == 198 && matches!(v4.octets()[1], 18 | 19))
+                {
+                    continue;
+                }
+                format!("{v4}/{pfx}")
+            }
+            (std::net::IpAddr::V6(v6), true) => {
+                let pfx = pfx_opt.unwrap_or(128);
+                if pfx == 0 || pfx > 128 || v6.is_loopback() || v6.is_multicast() {
+                    continue;
+                }
+                format!("{v6}/{pfx}")
+            }
+            _ => continue,
+        };
+        if !cidrs.contains(&normalized) {
+            cidrs.push(normalized);
+        }
+    }
+    cidrs
+}
+
 async fn del_ip_rule_all(ip6: bool, args: &[&str]) {
     for _ in 0..8 {
         let mut full_args: Vec<&str> = Vec::with_capacity(args.len() + 3);
@@ -6876,6 +6960,37 @@ pub(crate) async fn tun_guard_sync(store: &RouterStoreData) {
             r3.extend(["rule", "add", "iif", &iface, "unreachable", "pref", "9501"]);
             let _ = run_checked_ip(&r1).await;
             let _ = run_checked_ip(&r2).await;
+            let is_v6 = !fam.is_empty();
+            let rule_show_args: &[&str] = if is_v6 {
+                &["-6", "rule", "show"]
+            } else {
+                &["rule", "show"]
+            };
+            if run_ip_stdout(rule_show_args)
+                .await
+                .is_some_and(|out| !rule_output_has_suppress_prefixlen(&out, 9500))
+            {
+                // Linux < 3.12 drops FRA_SUPPRESS_PREFIXLEN and leaves a bare `lookup main` rule.
+                del_ip_rule_all(is_v6, &["pref", "9500"]).await;
+                let route_show_args: &[&str] = if is_v6 {
+                    &["-6", "route", "show", "table", "main"]
+                } else {
+                    &["route", "show", "table", "main"]
+                };
+                if let Some(rt_out) = run_ip_stdout(route_show_args).await {
+                    for cidr in parse_main_non_default_cidrs(&rt_out, is_v6) {
+                        let mut bypass_rule = Vec::new();
+                        if is_v6 {
+                            bypass_rule.push("-6");
+                        }
+                        bypass_rule.extend([
+                            "rule", "add", "iif", &iface, "to", &cidr, "lookup", "main", "pref",
+                            "9500",
+                        ]);
+                        let _ = run_checked_ip(&bypass_rule).await;
+                    }
+                }
+            }
             let _ = run_checked_ip(&r3).await;
         }
     }
@@ -11945,5 +12060,38 @@ firewall.tachyon_lan_tun.dest='tachyon'
             build_device_qos_nft_rules(&store, 2000).expect("non-boost rules remain");
         assert!(!after_expiry.contains("192.168.1.10"));
         assert!(after_expiry.contains("192.168.1.20"));
+    }
+
+    #[test]
+    fn test_tun_guard_suppress_prefixlen_detection_and_main_route_cidrs() {
+        let modern_rules = "0:\tfrom all lookup local\n9500:\tfrom all iif br-lan lookup main suppress_prefixlength 0\n9501:\tfrom all iif br-lan unreachable\n";
+        assert!(rule_output_has_suppress_prefixlen(modern_rules, 9500));
+
+        let legacy_rules = "0:\tfrom all lookup local\n9500:\tfrom all iif br-lan lookup main\n9501:\tfrom all iif br-lan unreachable\n";
+        assert!(!rule_output_has_suppress_prefixlen(legacy_rules, 9500));
+
+        let main_v4 = "\
+default via 100.64.0.1 dev eth2.2 metric 10
+192.168.0.0/24 dev br0 proto kernel scope link src 192.168.0.76
+10.8.0.1 dev wg0 scope link
+198.18.0.0/15 dev tun0 scope link
+127.0.0.0/8 dev lo scope link
+unreachable 172.16.0.0/12
+";
+        assert_eq!(
+            parse_main_non_default_cidrs(main_v4, false),
+            vec!["192.168.0.0/24".to_string(), "10.8.0.1/32".to_string()]
+        );
+
+        let main_v6 = "\
+default via fe80::1 dev eth2.2 metric 1024
+fd12:3456::/64 dev br0 proto kernel metric 256
+fe80::/64 dev br0 proto kernel metric 256
+::1 dev lo proto kernel metric 256
+";
+        assert_eq!(
+            parse_main_non_default_cidrs(main_v6, true),
+            vec!["fd12:3456::/64".to_string(), "fe80::/64".to_string()]
+        );
     }
 }

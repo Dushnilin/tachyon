@@ -94,7 +94,7 @@ pub(crate) async fn try_handle_menu(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> Option<BotReply> {
-    let fut = dispatch_menu_system(cmd, chat_id, state, core)
+    let fut = dispatch_menu_system(cmd, arg, chat_id, state, core)
         .or_else(|| dispatch_menu_fleet(cmd, arg, chat_id, state))
         .or_else(|| dispatch_menu_sections(cmd, arg, chat_id, state, core))
         .or_else(|| dispatch_menu_sources(cmd, arg, chat_id, state, core))
@@ -160,26 +160,47 @@ fn dispatch_menu_fleet<'a>(
 
 fn dispatch_menu_system<'a>(
     cmd: &'a str,
+    arg: &'a str,
     chat_id: i64,
     state: &'a Arc<AppState>,
     core: &'a Arc<CoreManager>,
 ) -> Option<BoxBotFuture<'a>> {
     match cmd {
-        "/start" | "/menu" | "/help" | "menu" => {
+        "/start" | "/menu" | "menu" => {
             clear_chat_prompt(chat_id);
             Some(Box::pin(render_main_menu(state)))
         }
+        "/help" => {
+            clear_chat_prompt(chat_id);
+            Some(Box::pin(render_help(state)))
+        }
         "/status" | "/sysinfo" | "/core" => Some(Box::pin(render_system_status(state, None))),
+        "/connections" | "/conns" | "conns_view" => {
+            let page = parse_usize_or(arg, 0);
+            Some(Box::pin(render_connections_view(state, core, page, None)))
+        }
+        "/speed" | "/speedtest" | "speed_menu" => {
+            Some(Box::pin(render_speedtest_view(state, None)))
+        }
+        "speed_run" => Some(Box::pin(handle_speed_run(arg, state, core))),
+        "speed_stop" => Some(Box::pin(handle_speed_stop(state))),
+        "/test" | "quick_test" => Some(Box::pin(render_quick_test(state, core))),
+        "/watchdog" | "wd_view" => Some(Box::pin(render_watchdog_view(state, None))),
+        "/qos" | "qos_view" => Some(Box::pin(render_qos_view(state, None))),
+        "/report" | "report_now" => Some(Box::pin(render_daily_report_reply(state, core))),
+        "/smart" | "/smart_detect" | "smart_view" => {
+            Some(Box::pin(render_smart_detect_view(state)))
+        }
         "/start_core" | "sys_start" => Some(Box::pin(handle_sys_action("start", state, core))),
         "/stop_core" | "sys_stop" => Some(Box::pin(handle_sys_action("stop", state, core))),
-        "/restart" | "/reload" | "sys_reload" => {
+        "/restart" | "/reload" | "/apply" | "sys_reload" => {
             Some(Box::pin(handle_sys_action("reload", state, core)))
         }
         "/trim_ram" | "sys_trim" => Some(Box::pin(handle_sys_action("trim", state, core))),
         "/close_conns" | "sys_close_conns" => {
             Some(Box::pin(handle_sys_action("close_conns", state, core)))
         }
-        "/watchdog" | "sys_toggle_wd" => Some(Box::pin(handle_sys_toggle("wd", state, core))),
+        "sys_toggle_wd" => Some(Box::pin(handle_sys_toggle("wd", state, core))),
         "sys_toggle_sqm" => Some(Box::pin(handle_sys_toggle("sqm", state, core))),
         "sys_toggle_fakeip" => Some(Box::pin(handle_sys_toggle("fakeip", state, core))),
         _ => None,
@@ -290,6 +311,16 @@ fn dispatch_menu_sections<'a>(
             arg.trim(),
             SectionPromptMode::UpdateFptn,
         ))),
+        "sec_ping" => Some(Box::pin(handle_section_ping(arg.trim(), state, core))),
+        "sec_add" => Some(Box::pin(prompt_create_section(chat_id, state))),
+        "sec_rename" => Some(Box::pin(prompt_section_input(
+            chat_id,
+            state,
+            arg.trim(),
+            SectionPromptMode::Rename,
+        ))),
+        "sec_del" => Some(Box::pin(render_section_delete_confirm(state, arg.trim()))),
+        "sec_del_ok" => Some(Box::pin(handle_section_delete(arg.trim(), state, core))),
         _ => None,
     }
 }
@@ -378,6 +409,8 @@ fn dispatch_menu_sources<'a>(
             arg.trim(),
         ))),
         "src_warp" => Some(Box::pin(handle_src_warp(state, core))),
+        "src_wa_scan" => Some(Box::pin(handle_src_wa_scan(arg.trim(), state, core))),
+        "src_ping_one" => Some(Box::pin(handle_src_ping_one(arg.trim(), state, core))),
         "src_exit" => Some(Box::pin(handle_src_exit(arg.trim(), state, core))),
         "quick_add_uri" => Some(handle_import_subscription_or_uri_boxed(
             arg, chat_id, state, core,
@@ -425,7 +458,7 @@ fn dispatch_menu_lan<'a>(
     core: &'a Arc<CoreManager>,
 ) -> Option<BoxBotFuture<'a>> {
     match cmd {
-        "/devices" => Some(Box::pin(render_devices_list(state, 0, None))),
+        "/devices" | "/clients" => Some(Box::pin(render_devices_list(state, 0, None))),
         "/wol" => Some(Box::pin(handle_wol_command(arg.trim(), state, core))),
         "dev_list" => {
             let page = parse_usize_or(arg, 0);
@@ -472,38 +505,45 @@ pub(crate) async fn handle_menu_prompt(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> Option<BotReply> {
-    let fut: BoxBotFuture<'_> =
-        match kind {
-            PendingPromptKind::AddDomainToSection { sec_id } => Box::pin(async move {
-                handle_add_domain_prompt(&sec_id, input, chat_id, state, core).await
-            }),
-            PendingPromptKind::RemoveDomainFromSection { sec_id } => Box::pin(async move {
-                handle_remove_domain_prompt(&sec_id, input, chat_id, state, core).await
-            }),
-            PendingPromptKind::AddIpToSection { sec_id } => {
-                Box::pin(
-                    async move { handle_add_ip_prompt(&sec_id, input, chat_id, state, core).await },
-                )
-            }
-            PendingPromptKind::UpdateFptnToken { sec_id } => Box::pin(async move {
-                handle_update_fptn_prompt(&sec_id, input, chat_id, state, core).await
-            }),
-            PendingPromptKind::UpdateSourceFptnToken { src_id } => Box::pin(async move {
-                handle_update_source_fptn_prompt(&src_id, input, chat_id, state, core).await
-            }),
-            PendingPromptKind::AddSubscriptionOrUri => {
-                handle_import_subscription_or_uri_boxed(input, chat_id, state, core)
-            }
-            kind @ (PendingPromptKind::FleetAddName
-            | PendingPromptKind::FleetAddUrl { .. }
-            | PendingPromptKind::FleetAddToken { .. }) => {
-                return Box::pin(super::fleet::handle_fleet_prompt(
-                    kind, input, chat_id, state,
-                ))
-                .await;
-            }
-            _ => return None,
-        };
+    let fut: BoxBotFuture<'_> = match kind {
+        PendingPromptKind::AddDomainToSection { sec_id } => {
+            Box::pin(
+                async move { handle_add_domain_prompt(&sec_id, input, chat_id, state, core).await },
+            )
+        }
+        PendingPromptKind::RemoveDomainFromSection { sec_id } => Box::pin(async move {
+            handle_remove_domain_prompt(&sec_id, input, chat_id, state, core).await
+        }),
+        PendingPromptKind::AddIpToSection { sec_id } => {
+            Box::pin(
+                async move { handle_add_ip_prompt(&sec_id, input, chat_id, state, core).await },
+            )
+        }
+        PendingPromptKind::UpdateFptnToken { sec_id } => Box::pin(async move {
+            handle_update_fptn_prompt(&sec_id, input, chat_id, state, core).await
+        }),
+        PendingPromptKind::UpdateSourceFptnToken { src_id } => Box::pin(async move {
+            handle_update_source_fptn_prompt(&src_id, input, chat_id, state, core).await
+        }),
+        PendingPromptKind::AddSubscriptionOrUri => {
+            handle_import_subscription_or_uri_boxed(input, chat_id, state, core)
+        }
+        PendingPromptKind::CreateSectionLabel => {
+            Box::pin(async move { handle_create_section_prompt(input, chat_id, state, core).await })
+        }
+        PendingPromptKind::RenameSection { sec_id } => Box::pin(async move {
+            handle_rename_section_prompt(&sec_id, input, chat_id, state, core).await
+        }),
+        kind @ (PendingPromptKind::FleetAddName
+        | PendingPromptKind::FleetAddUrl { .. }
+        | PendingPromptKind::FleetAddToken { .. }) => {
+            return Box::pin(super::fleet::handle_fleet_prompt(
+                kind, input, chat_id, state,
+            ))
+            .await;
+        }
+        _ => return None,
+    };
     Some(fut.await)
 }
 
@@ -839,23 +879,31 @@ async fn render_main_menu(state: &Arc<AppState>) -> BotReply {
     let kb = inline_kb(vec![
         vec![
             cb_btn(tr(ru, "Система и ядро", "System & Core"), "/core"),
+            cb_btn(tr(ru, "Сессии", "Connections"), "/connections"),
+        ],
+        vec![
             cb_btn(tr(ru, "Секции маршрутов", "Routing Sections"), "/sections"),
-        ],
-        vec![
             cb_btn(tr(ru, "Источники и узлы", "Sources & Nodes"), "/sources"),
+        ],
+        vec![
             cb_btn(tr(ru, "VPN-серверы", "VPN Servers"), "/servers"),
-        ],
-        vec![
             cb_btn(tr(ru, "Устройства LAN", "LAN Devices"), "/devices"),
-            cb_btn(tr(ru, "Родители", "Parental"), "/parental"),
         ],
         vec![
+            cb_btn(tr(ru, "Родители", "Parental"), "/parental"),
             cb_btn(tr(ru, "Гостевой Wi-Fi", "Guest Wi-Fi"), "/guest"),
+        ],
+        vec![
             cb_btn(tr(ru, "Расписание", "Schedules"), "/schedules"),
+            cb_btn(tr(ru, "Smart Detect", "Smart Detect"), "/smart"),
         ],
         vec![
             cb_btn(tr(ru, "Диагностика", "Doctor"), "/doctor"),
             cb_btn(tr(ru, "Трассировка", "Trace Route"), "/trace"),
+        ],
+        vec![
+            cb_btn(tr(ru, "Speedtest", "Speedtest"), "/speed"),
+            cb_btn(tr(ru, "Ping узлов", "Ping Nodes"), "/ping"),
         ],
         vec![
             cb_btn(tr(ru, "Подбор Desync", "Desync Fuzzer"), "/fuzzer"),
@@ -867,15 +915,584 @@ async fn render_main_menu(state: &Arc<AppState>) -> BotReply {
         ],
         vec![
             cb_btn(tr(ru, "Настройки бота", "Bot Settings"), "/bot_settings"),
-            cb_btn(tr(ru, "Ping узлов", "Ping Nodes"), "/ping"),
+            cb_btn(tr(ru, "Отчёт", "Summary Report"), "/report"),
         ],
-        vec![cb_btn(
-            tr(ru, "Перезапуск ядра", "Reload Core"),
-            "sys_reload",
-        )],
+        vec![
+            cb_btn(tr(ru, "Перезапуск ядра", "Reload Core"), "sys_reload"),
+            cb_btn(tr(ru, "Справка", "Help"), "/help"),
+        ],
     ]);
 
     BotReply::with_kb(text, kb)
+}
+
+async fn render_help(state: &Arc<AppState>) -> BotReply {
+    let d = state.data.read().await.clone();
+    let ru = is_ru(&d);
+    let text = if ru {
+        "<b>Справка по командам Tachyon</b>\n\n\
+         <b>Система и мониторинг:</b>\n\
+         /start, /menu — главная панель управления\n\
+         /status, /core — состояние ядра, CPU, RAM и трафика\n\
+         /connections — активные сетевые сессии\n\
+         /watchdog — состояние и управление Watchdog\n\
+         /qos — статус SQM и лимиты устройств\n\
+         /report — сводный отчёт по роутеру\n\
+         /restart — переприменить конфигурацию\n\n\
+         <b>Маршрутизация и источники:</b>\n\
+         /sections — секции маршрутизации и выбор узлов\n\
+         /sources — подписки, прокси и WARP\n\
+         /ping — реальный замер задержки (RTT) через ядро\n\
+         /smart — Smart Detect и выученные домены\n\
+         /servers, /devices — VPN-серверы и устройства LAN\n\n\
+         <b>Диагностика и обслуживание:</b>\n\
+         /speed — тест скорости (Speedtest)\n\
+         /test — быстрая проверка сети, DNS и выхода\n\
+         /doctor, /ai_doctor, /trace, /dns, /leak, /fuzzer\n\
+         /updates, /update_lists, /snapshots, /backup\n\n\
+         <b>Настройки бота:</b>\n\
+         /bot_settings, /notify, /toggles, /quiet, /lang, /name, /cancel"
+    } else {
+        "<b>Tachyon Bot Command Reference</b>\n\n\
+         <b>System & Monitoring:</b>\n\
+         /start, /menu — main control panel\n\
+         /status, /core — core, CPU, RAM and traffic stats\n\
+         /connections — live connections list\n\
+         /watchdog — Watchdog status and toggle\n\
+         /qos — SQM and per-device bandwidth limits\n\
+         /report — router status summary report\n\
+         /restart — apply and reload configuration\n\n\
+         <b>Routing & Sources:</b>\n\
+         /sections — routing sections and node selection\n\
+         /sources — subscriptions, proxies and WARP\n\
+         /ping — real core-verified node RTT checks\n\
+         /smart — Smart Detect and learned domains\n\
+         /servers, /devices — VPN servers and LAN devices\n\n\
+         <b>Diagnostics & Maintenance:</b>\n\
+         /speed — download speedtest\n\
+         /test — quick network, DNS and exit check\n\
+         /doctor, /ai_doctor, /trace, /dns, /leak, /fuzzer\n\
+         /updates, /update_lists, /snapshots, /backup\n\n\
+         <b>Bot Settings:</b>\n\
+         /bot_settings, /notify, /toggles, /quiet, /lang, /name, /cancel"
+    };
+    BotReply::with_kb(
+        text,
+        inline_kb(vec![vec![cb_btn(tr(ru, "<- Меню", "<- Menu"), "menu")]]),
+    )
+}
+
+pub(crate) async fn build_daily_report_text(
+    state: &Arc<AppState>,
+    _core: Option<&Arc<CoreManager>>,
+) -> String {
+    state.touch_telemetry_access();
+    let d = state.data.read().await.clone();
+    let live = state.live.read().await.clone();
+    let ru = is_ru(&d);
+    let sys = collect_host_info();
+    let cpu = sample_cpu_load_percent();
+    let sec_on = d.sections.iter().filter(|s| s.enabled).count();
+    let src_on = d.outbound_sources.iter().filter(|s| s.enabled).count();
+    let smart_doms: usize = d
+        .conditions
+        .iter()
+        .filter(|c| c.id.contains("smart") || c.name.to_ascii_lowercase().contains("smart"))
+        .map(|c| c.user_domains.len())
+        .sum();
+    format!(
+        "<b>{}</b>\n\
+         <pre>{}: {} | {}: {}\n\
+         WAN: {} | DNS: {} | Watchdog: {}\n\
+         CPU: {}% | RAM: {}/{} MB\n\
+         {}: {} | TX: {} | RX: {}\n\
+         {}: {}/{} | {}: {}/{}\n\
+         Smart Detect: {} ({}: {})</pre>",
+        tr(ru, "Сводный отчёт роутера", "Router Summary Report"),
+        tr(ru, "Ядро", "Core"),
+        status_badge(live.core_running),
+        tr(ru, "Аптайм", "Uptime"),
+        fmt_duration(if live.core_running {
+            live.core_uptime_secs
+        } else {
+            sys.host_uptime_secs
+        }),
+        status_badge(live.wan_healthy),
+        status_badge(live.dns_healthy),
+        status_badge(d.settings.enable_watchdog),
+        cpu,
+        sys.memory_used_mb,
+        sys.memory_total_mb,
+        tr(ru, "Сессии", "Sessions"),
+        live.active_connections,
+        fmt_bytes(live.total_up_bytes),
+        fmt_bytes(live.total_down_bytes),
+        tr(ru, "Секции", "Sections"),
+        sec_on,
+        d.sections.len(),
+        tr(ru, "Источники", "Sources"),
+        src_on,
+        d.outbound_sources.len(),
+        status_badge(d.settings.smart_detect),
+        tr(ru, "доменов", "domains"),
+        smart_doms,
+    )
+}
+
+async fn render_daily_report_reply(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
+    let ru = current_is_ru(state).await;
+    let txt = build_daily_report_text(state, Some(core)).await;
+    let kb = inline_kb(vec![vec![
+        cb_btn(tr(ru, "Обновить", "Refresh"), "report_now"),
+        cb_btn(tr(ru, "<- Меню", "<- Menu"), "menu"),
+    ]]);
+    BotReply::with_kb(txt, kb)
+}
+
+async fn render_connections_view(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    page: usize,
+    notice: Option<String>,
+) -> BotReply {
+    let d = state.data.read().await.clone();
+    let ru = is_ru(&d);
+    let mut lines = Vec::new();
+    if let Some(n) = notice {
+        lines.push(n);
+        lines.push(String::new());
+    }
+    let resp = match Box::pin(core.clash_request("GET", "/connections", None)).await {
+        Ok(v) => v,
+        Err(e) => {
+            return BotReply::with_kb(
+                format!(
+                    "<b>{}</b>\n[!] {}",
+                    tr(ru, "Активные соединения", "Active Connections"),
+                    escape_html(&e.to_string())
+                ),
+                inline_kb(vec![vec![cb_btn(tr(ru, "<- Меню", "<- Menu"), "menu")]]),
+            );
+        }
+    };
+    let dl_total = resp
+        .get("downloadTotal")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let ul_total = resp.get("uploadTotal").and_then(Value::as_u64).unwrap_or(0);
+    let empty_vec = Vec::new();
+    let conns = resp
+        .get("connections")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty_vec);
+    lines.push(format!(
+        "<b>{}</b> ({})\nTX: {} | RX: {}",
+        tr(ru, "Активные соединения", "Active Connections"),
+        conns.len(),
+        fmt_bytes(ul_total),
+        fmt_bytes(dl_total)
+    ));
+    let (safe_page, total_pages, start, end) = paginate(conns.len(), page, 10);
+    let tag_map = crate::ubus_bridge::build_telemetry_tag_display_map(&d);
+    if conns.is_empty() {
+        lines.push(tr(ru, "Активных сессий нет.", "No active connections.").to_string());
+    } else {
+        for c in &conns[start..end] {
+            let meta = c.get("metadata");
+            let host = meta
+                .and_then(|m| m.get("host"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    meta.and_then(|m| m.get("destinationIP"))
+                        .and_then(Value::as_str)
+                })
+                .unwrap_or("-");
+            let port = meta
+                .and_then(|m| m.get("destinationPort"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let net = meta
+                .and_then(|m| m.get("network"))
+                .and_then(Value::as_str)
+                .unwrap_or("tcp");
+            let raw_chain = c
+                .get("chains")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            let chain_disp =
+                crate::ubus_bridge::resolve_telemetry_tag_display_name(raw_chain, &tag_map, &d);
+            let ul = c.get("upload").and_then(Value::as_u64).unwrap_or(0);
+            let dl = c.get("download").and_then(Value::as_u64).unwrap_or(0);
+            let target = if port.is_empty() {
+                host.to_string()
+            } else {
+                format!("{host}:{port}")
+            };
+            lines.push(format!(
+                "• <code>{}</code> ({net}) -> <b>{}</b> | {} / {}",
+                escape_html(&truncate_label(&target, 32)),
+                escape_html(&truncate_label(&chain_disp, 18)),
+                fmt_bytes(ul),
+                fmt_bytes(dl)
+            ));
+        }
+    }
+    let mut rows = Vec::new();
+    add_pagination_row(&mut rows, "conns_view", safe_page, total_pages);
+    rows.push(vec![
+        cb_btn(
+            tr(ru, "Обновить", "Refresh"),
+            &format!("conns_view {safe_page}"),
+        ),
+        cb_btn(tr(ru, "Закрыть все", "Close All"), "sys_close_conns"),
+        cb_btn(tr(ru, "<- Меню", "<- Menu"), "menu"),
+    ]);
+    BotReply::with_kb(lines.join("\n"), inline_kb(rows))
+}
+
+async fn render_speedtest_view(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
+    let ru = current_is_ru(state).await;
+    let st = crate::diagnostics::get_speedtest_status();
+    let running = st.get("running").and_then(Value::as_bool).unwrap_or(false);
+    let done = st.get("done").and_then(Value::as_bool).unwrap_or(false);
+    let cancelled = st
+        .get("cancelled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mbps = st.get("mbps").and_then(Value::as_f64).unwrap_or(0.0);
+    let dl = st
+        .get("downloaded_bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total = st.get("total_bytes").and_then(Value::as_u64).unwrap_or(0);
+    let elapsed_ms = st.get("elapsed_ms").and_then(Value::as_u64).unwrap_or(0);
+    let mode = st.get("mode").and_then(Value::as_str).unwrap_or("-");
+    let mirror = st.get("mirror").and_then(Value::as_str).unwrap_or("-");
+    let err = st.get("error").and_then(Value::as_str).unwrap_or("");
+
+    let mut lines = Vec::new();
+    if let Some(n) = notice {
+        lines.push(n);
+        lines.push(String::new());
+    }
+    lines.push(format!(
+        "<b>{}</b>",
+        tr(ru, "Тест скорости (Speedtest)", "Speedtest")
+    ));
+    let st_label = if running {
+        tr(ru, "Выполняется...", "Running...")
+    } else if cancelled {
+        tr(ru, "Отменён", "Cancelled")
+    } else if !err.is_empty() {
+        tr(ru, "Ошибка", "Error")
+    } else if done {
+        tr(ru, "Завершён", "Completed")
+    } else {
+        tr(ru, "Ожидание", "Idle")
+    };
+    lines.push(format!(
+        "{}: <b>{}</b> | {}: <code>{}</code> | {}: <code>{}</code>",
+        tr(ru, "Статус", "Status"),
+        st_label,
+        tr(ru, "Режим", "Mode"),
+        escape_html(mode),
+        tr(ru, "Зеркало", "Mirror"),
+        escape_html(mirror)
+    ));
+    if running || done {
+        lines.push(format!(
+            "{}: <b>{:.2} Mbps</b> | {} / {} ({:.1}s)",
+            tr(ru, "Скорость", "Speed"),
+            mbps,
+            fmt_bytes(dl),
+            fmt_bytes(total),
+            (elapsed_ms as f64) / 1000.0
+        ));
+    }
+    if !err.is_empty() {
+        lines.push(format!("[!] {}", escape_html(err)));
+    }
+    let mut rows = vec![
+        vec![
+            cb_btn("Direct 10 MB", "speed_run 10 direct"),
+            cb_btn("Direct 25 MB", "speed_run 25 direct"),
+        ],
+        vec![
+            cb_btn("Core 10 MB", "speed_run 10 core"),
+            cb_btn("Core 25 MB", "speed_run 25 core"),
+        ],
+        vec![cb_btn("Core 50 MB", "speed_run 50 core")],
+    ];
+    if running {
+        rows.push(vec![
+            cb_btn(tr(ru, "Обновить статус", "Refresh Status"), "speed_menu"),
+            cb_btn(tr(ru, "Остановить", "Stop"), "speed_stop"),
+        ]);
+    } else {
+        rows.push(vec![
+            cb_btn(tr(ru, "Обновить", "Refresh"), "speed_menu"),
+            cb_btn(tr(ru, "<- Меню", "<- Menu"), "menu"),
+        ]);
+    }
+    BotReply::with_kb(lines.join("\n"), inline_kb(rows))
+}
+
+async fn handle_speed_run(arg: &str, state: &Arc<AppState>, _core: &Arc<CoreManager>) -> BotReply {
+    let ru = current_is_ru(state).await;
+    let mut parts = arg.split_whitespace();
+    let size_mb = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(10);
+    let sec = parts.next().unwrap_or("core");
+    let mirror = parts.next().unwrap_or("");
+    let _ = crate::diagnostics::start_speedtest_job(state, size_mb, sec, mirror).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let note = format!(
+        "[OK] {}",
+        tr(
+            ru,
+            "Тест скорости запущен. Нажмите «Обновить» для актуального результата.",
+            "Speedtest started. Tap Refresh to view updated results."
+        )
+    );
+    render_speedtest_view(state, Some(note)).await
+}
+
+async fn handle_speed_stop(state: &Arc<AppState>) -> BotReply {
+    let ru = current_is_ru(state).await;
+    let _ = crate::diagnostics::cancel_speedtest_job();
+    render_speedtest_view(
+        state,
+        Some(tr(ru, "[OK] Тест остановлен", "[OK] Speedtest cancelled").to_string()),
+    )
+    .await
+}
+
+async fn render_quick_test(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
+    let d = state.data.read().await.clone();
+    let live = state.live.read().await.clone();
+    let ru = is_ru(&d);
+    let dnsmasq = collect_dnsmasq_status();
+    let sample_tag = d
+        .sections
+        .iter()
+        .find(|s| s.enabled && !s.active_selected_tag.is_empty())
+        .map(|s| s.active_selected_tag.clone());
+    let (probe_label, rtt_ms, exit_info) = if let Some(tag) = sample_tag {
+        let tag_map = crate::ubus_bridge::build_telemetry_tag_display_map(&d);
+        let label = crate::ubus_bridge::resolve_telemetry_tag_display_name(&tag, &tag_map, &d);
+        let (exit_v, rtt) = tokio::join!(
+            Box::pin(core.probe_node_exit_ip(&tag)),
+            Box::pin(core.probe_single_node_rtt(&tag))
+        );
+        let ip = exit_v
+            .get("ip")
+            .or_else(|| exit_v.get("exit_ip"))
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let cc = exit_v
+            .get("country")
+            .or_else(|| exit_v.get("country_code"))
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        (label, rtt, format!("{ip} ({cc})"))
+    } else {
+        ("-".to_string(), 0, "-".to_string())
+    };
+    let rtt_str = if rtt_ms > 0 {
+        format!("{rtt_ms} ms")
+    } else {
+        "timeout / N/A".to_string()
+    };
+    let text = format!(
+        "<b>{}</b>\n\
+         <pre>{}: {} | WAN: {} | DNS: {}\n\
+         dnsmasq: {} (PID {})\n\
+         {}: {}\n\
+         RTT: {} | Exit: {}</pre>",
+        tr(ru, "Быстрая проверка сети", "Quick Network Test"),
+        tr(ru, "Ядро", "Core"),
+        status_badge(live.core_running),
+        status_badge(live.wan_healthy),
+        status_badge(live.dns_healthy),
+        status_badge(dnsmasq.running),
+        dnsmasq.pid,
+        tr(ru, "Проверяемый узел", "Tested node"),
+        escape_html(&probe_label),
+        escape_html(&rtt_str),
+        escape_html(&exit_info),
+    );
+    let kb = inline_kb(vec![vec![
+        cb_btn(tr(ru, "Повторить", "Run Again"), "quick_test"),
+        cb_btn(tr(ru, "<- Меню", "<- Menu"), "menu"),
+    ]]);
+    BotReply::with_kb(text, kb)
+}
+
+async fn render_watchdog_view(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
+    let d = state.data.read().await.clone();
+    let live = state.live.read().await.clone();
+    let ru = is_ru(&d);
+    let mut lines = Vec::new();
+    if let Some(n) = notice {
+        lines.push(n);
+        lines.push(String::new());
+    }
+    let wd_state = if live.watchdog_state.trim().is_empty() {
+        "idle"
+    } else {
+        live.watchdog_state.trim()
+    };
+    lines.push(format!(
+        "<b>Watchdog</b>\n{}: {} | {}: <code>{}</code>",
+        tr(ru, "Автовосстановление", "Enabled"),
+        status_badge(d.settings.enable_watchdog),
+        tr(ru, "Состояние", "State"),
+        escape_html(wd_state),
+    ));
+    let kb = inline_kb(vec![
+        vec![cb_btn(
+            if d.settings.enable_watchdog {
+                tr(ru, "Выключить Watchdog", "Disable Watchdog")
+            } else {
+                tr(ru, "Включить Watchdog", "Enable Watchdog")
+            },
+            "sys_toggle_wd",
+        )],
+        vec![
+            cb_btn(tr(ru, "Система", "System"), "/core"),
+            cb_btn(tr(ru, "<- Меню", "<- Menu"), "menu"),
+        ],
+    ]);
+    BotReply::with_kb(lines.join("\n"), kb)
+}
+
+async fn render_qos_view(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
+    let d = state.data.read().await.clone();
+    let ru = is_ru(&d);
+    let mut lines = Vec::new();
+    if let Some(n) = notice {
+        lines.push(n);
+        lines.push(String::new());
+    }
+    lines.push(format!(
+        "<b>QoS / SQM</b>\nSQM: {}",
+        status_badge(d.settings.smart_queue)
+    ));
+    let limited: Vec<_> = d
+        .device_registry
+        .values()
+        .filter(|dev| dev.limit_up_bps > 0 || dev.limit_down_bps > 0)
+        .collect();
+    if limited.is_empty() {
+        lines.push(
+            tr(
+                ru,
+                "Индивидуальных ограничений скорости для устройств нет.",
+                "No per-device bandwidth limits configured.",
+            )
+            .to_string(),
+        );
+    } else {
+        lines.push(format!(
+            "\n<b>{} ({}):</b>",
+            tr(ru, "Лимиты устройств", "Device Limits"),
+            limited.len()
+        ));
+        for dev in limited.iter().take(12) {
+            let name = if dev.custom_name.trim().is_empty() {
+                dev.ip.as_str()
+            } else {
+                dev.custom_name.trim()
+            };
+            lines.push(format!(
+                "• <b>{}</b> (<code>{}</code>): Up {} | Down {}",
+                escape_html(name),
+                escape_html(&dev.ip),
+                fmt_bps(dev.limit_up_bps),
+                fmt_bps(dev.limit_down_bps)
+            ));
+        }
+    }
+    let kb = inline_kb(vec![
+        vec![cb_btn(
+            if d.settings.smart_queue {
+                tr(ru, "Выключить SQM", "Disable SQM")
+            } else {
+                tr(ru, "Включить SQM", "Enable SQM")
+            },
+            "sys_toggle_sqm",
+        )],
+        vec![
+            cb_btn(tr(ru, "Устройства LAN", "LAN Devices"), "/devices"),
+            cb_btn(tr(ru, "<- Меню", "<- Menu"), "menu"),
+        ],
+    ]);
+    BotReply::with_kb(lines.join("\n"), kb)
+}
+
+async fn render_smart_detect_view(state: &Arc<AppState>) -> BotReply {
+    let d = state.data.read().await.clone();
+    let ru = is_ru(&d);
+    let mut domains: Vec<String> = Vec::new();
+    for c in d
+        .conditions
+        .iter()
+        .filter(|c| c.id.contains("smart") || c.name.to_ascii_lowercase().contains("smart"))
+    {
+        for dom in &c.user_domains {
+            let trimmed = dom.trim();
+            if !trimmed.is_empty() && !domains.iter().any(|x| x == trimmed) {
+                domains.push(trimmed.to_string());
+            }
+        }
+    }
+    let mut lines = vec![format!(
+        "<b>Smart Detect</b>\n{}: {} | {}: <code>{}</code> | {}: <b>{}</b>",
+        tr(ru, "Статус", "Enabled"),
+        status_badge(d.settings.smart_detect),
+        tr(ru, "Режим", "Mode"),
+        escape_html(&d.settings.smart_detect_mode),
+        tr(ru, "Изучено доменов", "Learned domains"),
+        domains.len()
+    )];
+    if !d.settings.smart_detect_section.trim().is_empty() {
+        lines.push(format!(
+            "{}: <code>{}</code>",
+            tr(ru, "Целевая секция", "Target section"),
+            escape_html(d.settings.smart_detect_section.trim())
+        ));
+    }
+    if domains.is_empty() {
+        lines.push(
+            tr(
+                ru,
+                "Список изученных доменов пока пуст.",
+                "No learned Smart Detect domains yet.",
+            )
+            .to_string(),
+        );
+    } else {
+        lines.push(format!(
+            "\n<b>{}:</b>",
+            tr(ru, "Последние домены", "Recent domains")
+        ));
+        for dom in domains.iter().rev().take(25) {
+            lines.push(format!("• <code>{}</code>", escape_html(dom)));
+        }
+        if domains.len() > 25 {
+            lines.push(format!("... +{}", domains.len() - 25));
+        }
+    }
+    let kb = inline_kb(vec![vec![
+        cb_btn(tr(ru, "Обновить", "Refresh"), "smart_view"),
+        cb_btn(tr(ru, "<- Меню", "<- Menu"), "menu"),
+    ]]);
+    BotReply::with_kb(lines.join("\n"), kb)
 }
 
 // =========================================================================
@@ -1182,6 +1799,7 @@ async fn render_sections_list(
 
     add_pagination_row(&mut rows, "sec_list", safe_page, total_pages);
     rows.push(vec![
+        cb_btn(tr(ru, "+ Секция", "+ Section"), "sec_add"),
         cb_btn(
             tr(ru, "Обновить", "Refresh"),
             &format!("sec_list {safe_page}"),
@@ -1465,6 +2083,13 @@ fn render_section_view_inner(
             tr(ru, "+ IP/CIDR", "+ IP/CIDR"),
             &format!("sec_add_ip {}", sec.id),
         ),
+    ]);
+    rows.push(vec![
+        cb_btn(
+            tr(ru, "Переименовать", "Rename"),
+            &format!("sec_rename {}", sec.id),
+        ),
+        cb_btn(tr(ru, "Удалить", "Delete"), &format!("sec_del {}", sec.id)),
     ]);
     rows.push(vec![
         cb_btn(tr(ru, "<- Секции", "<- Sections"), "sec_list 0"),
@@ -1769,6 +2394,29 @@ fn resolve_section_outbounds(
     tags
 }
 
+fn format_node_rtt_badge(tag: &str, live: &LiveTelemetry, clash_proxies: Option<&Value>) -> String {
+    if let Some(&ms) = live.node_latencies_ms.get(tag)
+        && ms > 0
+    {
+        return format!(" ({ms} ms)");
+    }
+    if let Some(hist) = clash_proxies
+        .and_then(|v| v.get("proxies"))
+        .and_then(|m| m.get(tag))
+        .and_then(|p| p.get("history"))
+        .and_then(Value::as_array)
+        && let Some(last) = hist.last()
+    {
+        let delay = last.get("delay").and_then(Value::as_u64).unwrap_or(0);
+        return if delay > 0 {
+            format!(" ({delay} ms)")
+        } else {
+            " (timeout)".to_string()
+        };
+    }
+    String::new()
+}
+
 async fn render_section_nodes(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -1846,11 +2494,7 @@ async fn render_section_nodes(
             let is_cur = active == *tag;
             let node_display =
                 crate::ubus_bridge::resolve_telemetry_tag_display_name(tag, &tag_map, &d);
-            let lat = live
-                .node_latencies_ms
-                .get(tag)
-                .map(|ms| format!(" ({ms} ms)"))
-                .unwrap_or_default();
+            let lat = format_node_rtt_badge(tag, &live, clash_proxies.as_ref());
             let prefix = if is_cur { "[*] " } else { "" };
             lines.push(format!(
                 "{prefix}<code>{}</code>{lat}",
@@ -1870,7 +2514,11 @@ async fn render_section_nodes(
         total_pages,
     );
     rows.push(vec![
-        cb_btn(tr(ru, "Ping узлов", "Ping All"), "src_ping"),
+        cb_btn(
+            tr(ru, "Ping секции", "Ping Section"),
+            &format!("sec_ping {}", sec.id),
+        ),
+        cb_btn(tr(ru, "Ping всех", "Ping All"), "src_ping"),
         cb_btn(
             tr(ru, "<- Секция", "<- Section"),
             &format!("sec_view {}", sec.id),
@@ -2261,6 +2909,7 @@ enum SectionPromptMode {
     RemoveDomain,
     AddIp,
     UpdateFptn,
+    Rename,
 }
 
 async fn prompt_section_input(
@@ -2317,6 +2966,16 @@ async fn prompt_section_input(
                 ru,
                 "Отправьте новый токен доступа FPTN (<code>fptn://...</code>, <code>fptnb://...</code>, <code>fptn:...</code>, JSON или <code>.fptn</code>-файл).\nОтмена: /cancel",
                 "Send the new FPTN access token (<code>fptn://...</code>, <code>fptnb://...</code>, <code>fptn:...</code>, JSON, or a <code>.fptn</code> file).\nCancel: /cancel",
+            ),
+        ),
+        SectionPromptMode::Rename => (
+            PendingPromptKind::RenameSection {
+                sec_id: sec_id.to_string(),
+            },
+            tr(
+                ru,
+                "Отправьте новое название секции (1..48 символов).\nОтмена: /cancel",
+                "Send the new section name (1..48 characters).\nCancel: /cancel",
             ),
         ),
     };
@@ -2492,6 +3151,234 @@ async fn handle_remove_domain_prompt(
         Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
     };
     render_section_view(state, core, sec_id, Some(note)).await
+}
+
+async fn prompt_create_section(chat_id: i64, state: &Arc<AppState>) -> BotReply {
+    let ru = current_is_ru(state).await;
+    set_chat_prompt(chat_id, PendingPromptKind::CreateSectionLabel);
+    BotReply::with_kb(
+        tr(
+            ru,
+            "<b>Новая секция</b>\n\nОтправьте название для новой секции маршрутизации.\nОтмена: /cancel",
+            "<b>New Section</b>\n\nSend a label for the new routing section.\nCancel: /cancel",
+        ),
+        inline_kb(vec![vec![cb_btn(tr(ru, "Отмена", "Cancel"), "sec_list 0")]]),
+    )
+}
+
+async fn handle_create_section_prompt(
+    input: &str,
+    chat_id: i64,
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> BotReply {
+    let label = input.trim();
+    let mut candidate = Box::new(state.data.read().await.clone());
+    let ru = is_ru(&candidate);
+    if label.is_empty() || label.chars().count() > 48 {
+        set_chat_prompt(chat_id, PendingPromptKind::CreateSectionLabel);
+        return BotReply::text(tr(
+            ru,
+            "[!] Название должно быть от 1 до 48 символов. Повторите или /cancel.",
+            "[!] Label must be 1..48 characters. Retry or /cancel.",
+        ));
+    }
+    let existing_ids: Vec<String> = candidate.sections.iter().map(|s| s.id.clone()).collect();
+    let new_id = unique_id("sec", &existing_ids);
+    let new_sec = RoutingSection {
+        id: new_id.clone(),
+        enabled: true,
+        label: label.to_string(),
+        connection_type: "proxy".to_string(),
+        action: "proxy".to_string(),
+        ..Default::default()
+    };
+    candidate.sections.push(new_sec);
+    clear_chat_prompt(chat_id);
+    let note = match commit_and_reload(state, core, candidate).await {
+        Ok(()) => format!(
+            "[OK] {}: <b>{}</b>",
+            tr(ru, "Секция создана", "Section created"),
+            escape_html(label)
+        ),
+        Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
+    };
+    render_section_view(state, core, &new_id, Some(note)).await
+}
+
+async fn handle_rename_section_prompt(
+    sec_id: &str,
+    input: &str,
+    chat_id: i64,
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> BotReply {
+    let label = input.trim();
+    let mut candidate = Box::new(state.data.read().await.clone());
+    let ru = is_ru(&candidate);
+    if label.is_empty() || label.chars().count() > 48 {
+        set_chat_prompt(
+            chat_id,
+            PendingPromptKind::RenameSection {
+                sec_id: sec_id.to_string(),
+            },
+        );
+        return BotReply::text(tr(
+            ru,
+            "[!] Название должно быть от 1 до 48 символов. Повторите или /cancel.",
+            "[!] Label must be 1..48 characters. Retry or /cancel.",
+        ));
+    }
+    let Some(sec) = candidate.sections.iter_mut().find(|s| s.id == sec_id) else {
+        clear_chat_prompt(chat_id);
+        return render_sections_list(state, 0, None).await;
+    };
+    sec.label = label.to_string();
+    clear_chat_prompt(chat_id);
+    let note = match commit_and_reload(state, core, candidate).await {
+        Ok(()) => format!(
+            "[OK] {} -> <b>{}</b>",
+            tr(ru, "Секция переименована", "Section renamed"),
+            escape_html(label)
+        ),
+        Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
+    };
+    render_section_view(state, core, sec_id, Some(note)).await
+}
+
+async fn render_section_delete_confirm(state: &Arc<AppState>, sec_id: &str) -> BotReply {
+    let d = state.data.read().await.clone();
+    let ru = is_ru(&d);
+    if d.sections.len() <= 1 {
+        return render_sections_list(
+            state,
+            0,
+            Some(
+                tr(
+                    ru,
+                    "[!] Нельзя удалить последнюю секцию маршрутизации.",
+                    "[!] Cannot delete the last remaining routing section.",
+                )
+                .to_string(),
+            ),
+        )
+        .await;
+    }
+    let label = d
+        .sections
+        .iter()
+        .find(|s| s.id == sec_id)
+        .map(section_display_name)
+        .unwrap_or(sec_id);
+    BotReply::with_kb(
+        format!(
+            "<b>{}</b>\n\n{} <b>{}</b> (<code>{}</code>)?",
+            tr(ru, "Удаление секции", "Delete Section"),
+            tr(ru, "Удалить секцию", "Delete section"),
+            escape_html(label),
+            escape_html(sec_id)
+        ),
+        inline_kb(vec![vec![
+            cb_btn(
+                tr(ru, "Подтвердить удаление", "Confirm Delete"),
+                &format!("sec_del_ok {sec_id}"),
+            ),
+            cb_btn(tr(ru, "Отмена", "Cancel"), &format!("sec_view {sec_id}")),
+        ]]),
+    )
+}
+
+async fn handle_section_delete(
+    sec_id: &str,
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> BotReply {
+    let mut candidate = Box::new(state.data.read().await.clone());
+    let ru = is_ru(&candidate);
+    if candidate.sections.len() <= 1 {
+        return render_sections_list(
+            state,
+            0,
+            Some(
+                tr(
+                    ru,
+                    "[!] Нельзя удалить последнюю секцию маршрутизации.",
+                    "[!] Cannot delete the last remaining routing section.",
+                )
+                .to_string(),
+            ),
+        )
+        .await;
+    }
+    let before = candidate.sections.len();
+    candidate.sections.retain(|s| s.id != sec_id);
+    if candidate.sections.len() == before {
+        return render_sections_list(
+            state,
+            0,
+            Some(tr(ru, "[ERR] Секция не найдена", "[ERR] Section not found").to_string()),
+        )
+        .await;
+    }
+    let note = match commit_and_reload(state, core, candidate).await {
+        Ok(()) => format!(
+            "[OK] {} <code>{}</code>",
+            tr(ru, "Секция удалена", "Section deleted"),
+            escape_html(sec_id)
+        ),
+        Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
+    };
+    render_sections_list(state, 0, Some(note)).await
+}
+
+async fn handle_section_ping(
+    sec_id: &str,
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> BotReply {
+    let d = state.data.read().await.clone();
+    let live = state.live.read().await.clone();
+    let ru = is_ru(&d);
+    let Some(sec) = d.sections.iter().find(|s| s.id == sec_id) else {
+        return render_sections_list(state, 0, None).await;
+    };
+    let clash_proxies = if live.core_running {
+        Box::pin(core.clash_request("GET", "/proxies", None))
+            .await
+            .ok()
+    } else {
+        None
+    };
+    let outbounds = resolve_section_outbounds(&d, sec, clash_proxies.as_ref());
+    let probe_tags: Vec<String> = outbounds
+        .into_iter()
+        .filter(|t| !matches!(t.as_str(), "direct" | "block" | "dns-out" | "reject"))
+        .collect();
+    let results = Box::pin(core.probe_nodes_rtt_list(&probe_tags)).await;
+    let total = probe_tags.len();
+    let ok = probe_tags
+        .iter()
+        .filter(|t| results.get(*t).is_some_and(|&ms| ms > 0))
+        .count();
+    let timed_out = total.saturating_sub(ok);
+    let note = if !live.core_running {
+        tr(
+            ru,
+            "[!] Ядро остановлено: замер RTT недоступен.",
+            "[!] Core stopped: cannot measure node RTT.",
+        )
+        .to_string()
+    } else {
+        format!(
+            "[OK] {}: {}/{} ({}: {})",
+            tr(ru, "Ping секции", "Section Ping"),
+            ok,
+            total,
+            tr(ru, "таймаут", "timeout"),
+            timed_out
+        )
+    };
+    render_section_nodes(state, core, sec_id, 0, Some(note)).await
 }
 
 fn parse_ip_or_cidr_token(raw: &str) -> Option<(bool, String)> {
@@ -3023,8 +3910,21 @@ async fn render_source_view(
             &format!("src_fptn {}", src.id),
         ));
     }
+    if src.source_type == "warp_auto" {
+        action_row.push(cb_btn(
+            tr(ru, "WARP Scout", "WARP Scout"),
+            &format!("src_wa_scan {}", src.id),
+        ));
+    }
+    if !src_nodes.is_empty() {
+        action_row.push(cb_btn(
+            tr(ru, "Ping", "Ping"),
+            &format!("src_ping_one {}", src.id),
+        ));
+    }
     rows.push(action_row);
 
+    let tag_map = crate::ubus_bridge::build_telemetry_tag_display_map(&d);
     if !src_nodes.is_empty() {
         let (safe_page, total_pages, start, end) = paginate(src_nodes.len(), page, PER_PAGE);
         lines.push(format!(
@@ -3033,15 +3933,12 @@ async fn render_source_view(
             src_nodes.len()
         ));
         for tag in &src_nodes[start..end] {
-            let lat = live
-                .node_latencies_ms
-                .get(tag)
-                .map(|ms| format!(" ({ms} ms)"))
-                .unwrap_or_default();
-            lines.push(format!("- <code>{}</code>{lat}", escape_html(tag)));
+            let disp = crate::ubus_bridge::resolve_telemetry_tag_display_name(tag, &tag_map, &d);
+            let lat = format_node_rtt_badge(tag, &live, None);
+            lines.push(format!("- <code>{}</code>{lat}", escape_html(&disp)));
             if let Some(global_idx) = all_tags.iter().position(|t| t == tag) {
                 rows.push(vec![cb_btn(
-                    &format!("Exit IP: {}{lat}", truncate_label(tag, 20)),
+                    &format!("Exit IP: {}{lat}", truncate_label(&disp, 20)),
                     &format!("src_exit {global_idx}"),
                 )]);
             }
@@ -3207,39 +4104,218 @@ async fn handle_src_warp(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotR
     }
 }
 
-async fn handle_ping_all(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
-    let results = Box::pin(core.probe_all_nodes_rtt()).await;
-    let d = state.data.read().await.clone();
-    let ru = is_ru(&d);
+async fn handle_src_wa_scan(
+    src_id: &str,
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> BotReply {
+    let ru = current_is_ru(state).await;
+    #[cfg(feature = "warp-auto")]
+    let note = {
+        let res = crate::warp_auto::start_warp_auto_scan_async(core, src_id, true).await;
+        if res.get("ok").and_then(Value::as_bool) == Some(true) {
+            format!(
+                "[OK] {}",
+                tr(
+                    ru,
+                    "Сканирование WARP Scout запущено.",
+                    "WARP Scout scan started."
+                )
+            )
+        } else {
+            let msg = res
+                .get("error")
+                .or_else(|| res.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("scan unavailable");
+            format!("[!] {}", escape_html(msg))
+        }
+    };
+    #[cfg(not(feature = "warp-auto"))]
+    let note = {
+        let _ = core;
+        tr(
+            ru,
+            "[!] Модуль WARP Scout отключён в этой сборке.",
+            "[!] WARP Scout module is disabled in this build.",
+        )
+        .to_string()
+    };
+    render_source_view(state, src_id, 0, Some(note)).await
+}
 
-    let mut entries: Vec<(String, u32)> = results.into_iter().collect();
-    entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+fn format_ping_summary_reply(
+    title: &str,
+    tested_tags: &[String],
+    results: &std::collections::HashMap<String, u32>,
+    d: &RouterStoreData,
+    core_running: bool,
+    ru: bool,
+) -> (Vec<String>, usize) {
+    let tag_map = crate::ubus_bridge::build_telemetry_tag_display_map(d);
+    let mut ok_entries: Vec<(String, u32)> = Vec::new();
+    let mut timeout_entries: Vec<String> = Vec::new();
+    for tag in tested_tags {
+        let disp = crate::ubus_bridge::resolve_telemetry_tag_display_name(tag, &tag_map, d);
+        if let Some(&ms) = results.get(tag)
+            && ms > 0
+        {
+            ok_entries.push((disp, ms));
+        } else {
+            timeout_entries.push(disp);
+        }
+    }
+    ok_entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 
     let mut lines = vec![format!(
-        "<b>{}</b> ({})",
-        tr(ru, "Задержка узлов (RTT)", "Node Latency (RTT)"),
-        entries.len()
+        "<b>{}</b> ({}/{})",
+        escape_html(title),
+        ok_entries.len(),
+        tested_tags.len()
     )];
-    if entries.is_empty() {
+    if !core_running {
         lines.push(
             tr(
                 ru,
-                "Нет доступных узлов или ядро не отвечает.",
-                "No reachable nodes or core did not respond.",
+                "[!] Ядро остановлено: реальный замер RTT через ядро невозможен.",
+                "[!] Core stopped: cannot measure node RTT.",
+            )
+            .to_string(),
+        );
+    } else if tested_tags.is_empty() {
+        lines.push(
+            tr(
+                ru,
+                "Настроенные узлы не найдены.",
+                "No configured proxy nodes found.",
             )
             .to_string(),
         );
     } else {
-        let mut table = String::from("<pre>");
-        for (tag, ms) in entries.iter().take(20) {
-            table.push_str(&format!("{:>4} ms  {}\n", ms, escape_html(tag)));
+        if !ok_entries.is_empty() {
+            let mut table = String::from("<pre>");
+            for (disp, ms) in ok_entries.iter().take(20) {
+                table.push_str(&format!("{:>4} ms  {}\n", ms, escape_html(disp)));
+            }
+            table.push_str("</pre>");
+            lines.push(table);
+            if ok_entries.len() > 20 {
+                lines.push(format!("... +{}", ok_entries.len() - 20));
+            }
         }
-        table.push_str("</pre>");
-        lines.push(table);
-        if entries.len() > 20 {
-            lines.push(format!("... +{}", entries.len() - 20));
+        if !timeout_entries.is_empty() {
+            lines.push(format!(
+                "\n<b>{} ({}):</b>",
+                tr(ru, "Не отвечают (timeout)", "Unreachable (timeout)"),
+                timeout_entries.len()
+            ));
+            for disp in timeout_entries.iter().take(10) {
+                lines.push(format!("• <code>{}</code> — timeout", escape_html(disp)));
+            }
+            if timeout_entries.len() > 10 {
+                lines.push(format!("... +{}", timeout_entries.len() - 10));
+            }
         }
     }
+    (lines, ok_entries.len())
+}
+
+async fn handle_src_ping_one(
+    src_id: &str,
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> BotReply {
+    let d = state.data.read().await.clone();
+    let core_running = state.live.read().await.core_running;
+    let ru = is_ru(&d);
+    let Some(src) = d.outbound_sources.iter().find(|s| s.id == src_id) else {
+        return render_sources_list(state, 0, None).await;
+    };
+    let mut tags: Vec<String> = src.cached_nodes.iter().map(|n| n.tag.clone()).collect();
+    for (idx, link) in src.proxy_links.iter().enumerate() {
+        if let Some(n) = parse_proxy_uri(link, idx)
+            && !tags.contains(&n.tag)
+        {
+            tags.push(n.tag);
+        }
+    }
+    for (t, out_val, visible) in crate::config_gen::build_source_outbounds(src) {
+        if visible
+            && out_val.get("type").and_then(Value::as_str) != Some("urltest")
+            && !tags.contains(&t)
+        {
+            tags.push(t);
+        }
+    }
+    let results = if core_running {
+        Box::pin(core.probe_nodes_rtt_list(&tags)).await
+    } else {
+        std::collections::HashMap::new()
+    };
+    let sname = if src.name.trim().is_empty() {
+        src.id.as_str()
+    } else {
+        src.name.trim()
+    };
+    let title = format!(
+        "{} — {sname}",
+        tr(ru, "Задержка (RTT)", "Node Latency (RTT)")
+    );
+    let (lines, _) = format_ping_summary_reply(&title, &tags, &results, &d, core_running, ru);
+    let kb = inline_kb(vec![vec![
+        cb_btn(
+            tr(ru, "Повторить", "Ping Again"),
+            &format!("src_ping_one {src_id}"),
+        ),
+        cb_btn(
+            tr(ru, "<- Источник", "<- Source"),
+            &format!("src_view {src_id}"),
+        ),
+        cb_btn(tr(ru, "Меню", "Menu"), "menu"),
+    ]]);
+    BotReply::with_kb(lines.join("\n"), kb)
+}
+
+async fn handle_ping_all(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
+    let d = state.data.read().await.clone();
+    let core_running = state.live.read().await.core_running;
+    let ru = is_ru(&d);
+    let mut all_tags = collect_all_source_node_tags(&d);
+    if core_running
+        && let Ok(px) = Box::pin(core.clash_request("GET", "/proxies", None)).await
+        && let Some(map) = px.get("proxies").and_then(Value::as_object)
+    {
+        for (tag, info) in map {
+            let kind = info
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_group_or_builtin = matches!(
+                kind.as_str(),
+                "selector"
+                    | "urltest"
+                    | "fallback"
+                    | "loadbalance"
+                    | "direct"
+                    | "reject"
+                    | "block"
+                    | "dns"
+                    | "compatible"
+                    | "pass"
+            ) || info.get("all").is_some();
+            if !is_group_or_builtin && !all_tags.contains(tag) {
+                all_tags.push(tag.clone());
+            }
+        }
+    }
+    let results = if core_running {
+        Box::pin(core.probe_nodes_rtt_list(&all_tags)).await
+    } else {
+        std::collections::HashMap::new()
+    };
+    let title = tr(ru, "Задержка узлов (RTT)", "Node Latency (RTT)");
+    let (lines, _) = format_ping_summary_reply(title, &all_tags, &results, &d, core_running, ru);
 
     let kb = inline_kb(vec![vec![
         cb_btn(tr(ru, "Повторить Ping", "Ping Again"), "src_ping"),
@@ -3289,12 +4365,19 @@ async fn handle_src_exit(
         .unwrap_or("-");
     let err = exit_val.get("error").and_then(Value::as_str).unwrap_or("");
 
+    let tag_map = crate::ubus_bridge::build_telemetry_tag_display_map(&d);
+    let disp_tag = crate::ubus_bridge::resolve_telemetry_tag_display_name(&tag, &tag_map, &d);
+    let rtt_str = if rtt_ms > 0 {
+        format!("{rtt_ms} ms")
+    } else {
+        "timeout".to_string()
+    };
     let mut msg = format!(
-        "<b>{}</b>\n{}: <code>{}</code>\nRTT: <code>{} ms</code>\nExit IP: <code>{}</code> ({})",
+        "<b>{}</b>\n{}: <code>{}</code>\nRTT: <code>{}</code>\nExit IP: <code>{}</code> ({})",
         tr(ru, "Проверка узла", "Node Exit Probe"),
         tr(ru, "Узел", "Node"),
-        escape_html(&tag),
-        rtt_ms,
+        escape_html(&disp_tag),
+        escape_html(&rtt_str),
         escape_html(ip),
         escape_html(country)
     );

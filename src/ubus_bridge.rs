@@ -293,7 +293,9 @@ fn apply_telegram_config_to_sections_map(
         .join(",");
     let b = |v: bool| if v { "1" } else { "0" };
     let poll_str = tg.poll_interval.to_string();
-    let pairs: [(&str, &str); 26] = [
+    let report_hour_str = tg.daily_report_hour.min(23).to_string();
+    let cooldown_str = tg.alert_cooldown_secs.to_string();
+    let pairs: [(&str, &str); 32] = [
         ("enabled", b(tg.enabled)),
         ("bot_token", tg.bot_token.as_str()),
         ("admin_ids", admins_csv.as_str()),
@@ -301,6 +303,14 @@ fn apply_telegram_config_to_sections_map(
         ("poll_interval", poll_str.as_str()),
         ("bot_proxy_section", tg.bot_proxy_section.as_str()),
         ("bot_direct_fallback", b(tg.bot_direct_fallback)),
+        ("fallback_socks", tg.fallback_socks.as_str()),
+        ("daily_report_enabled", b(tg.daily_report_enabled)),
+        ("daily_report_hour", report_hour_str.as_str()),
+        ("alert_cooldown_secs", cooldown_str.as_str()),
+        (
+            "quiet_hours_critical_bypass",
+            b(tg.quiet_hours_critical_bypass),
+        ),
         ("language", tg.language.as_str()),
         ("notify_crash", b(tg.notify_crash)),
         ("notify_restart", b(tg.notify_restart)),
@@ -316,6 +326,7 @@ fn apply_telegram_config_to_sections_map(
         ("notify_wan", b(tg.notify_wan)),
         ("notify_update_available", b(tg.notify_update_available)),
         ("notify_route_alert", b(tg.notify_route_alert)),
+        ("notify_fleet", b(tg.notify_fleet)),
         ("quiet_hours_enabled", b(tg.quiet_hours_enabled)),
         ("quiet_hours_start", tg.quiet_hours_start.as_str()),
         ("quiet_hours_end", tg.quiet_hours_end.as_str()),
@@ -719,7 +730,7 @@ pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
                 "Sign in to control panel"
             },
             "Username",
-            "root",
+            if is_luci { "root" } else { "admin" },
             "Password",
             "Enter password",
             "Sign in",
@@ -741,7 +752,7 @@ pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
                 "Вход в панель управления"
             },
             "Логин",
-            "root",
+            if is_luci { "root" } else { "admin" },
             "Пароль",
             "Введите пароль",
             "Войти",
@@ -5778,14 +5789,11 @@ async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
         obj.insert("olcrtc_installed".to_string(), json!(0));
         #[cfg(feature = "warp-auto")]
         {
-            let warp_scanner_ver = crate::warp_auto::detect_scanner_version().await;
-            let warp_scanner_installed =
-                i32::from(crate::warp_auto::detect_scanner_binary().is_some());
+            obj.insert("warp_scanner_installed".to_string(), json!(1));
             obj.insert(
-                "warp_scanner_installed".to_string(),
-                json!(warp_scanner_installed),
+                "warp_scanner_version".to_string(),
+                json!(crate::store::TACHYON_VERSION),
             );
-            obj.insert("warp_scanner_version".to_string(), json!(warp_scanner_ver));
         }
         obj.insert("ram_total_mb".to_string(), json!(sys.memory_total_mb));
         obj.insert(
@@ -20148,6 +20156,12 @@ mod tests {
             poll_interval: 10,
             bot_proxy_section: "Main".to_string(),
             bot_direct_fallback: false,
+            fallback_socks: "127.0.0.1:1080".to_string(),
+            daily_report_enabled: true,
+            daily_report_hour: 21,
+            notify_fleet: false,
+            alert_cooldown_secs: 600,
+            quiet_hours_critical_bypass: false,
             language: "en".to_string(),
             quiet_hours_enabled: true,
             quiet_hours_start: "22:30".to_string(),
@@ -20161,6 +20175,12 @@ mod tests {
         assert_eq!(sections["telegram"]["admin_ids"], "111,-222");
         assert_eq!(sections["telegram"]["poll_interval"], "10");
         assert_eq!(sections["telegram"]["bot_direct_fallback"], "0");
+        assert_eq!(sections["telegram"]["fallback_socks"], "127.0.0.1:1080");
+        assert_eq!(sections["telegram"]["daily_report_enabled"], "1");
+        assert_eq!(sections["telegram"]["daily_report_hour"], "21");
+        assert_eq!(sections["telegram"]["notify_fleet"], "0");
+        assert_eq!(sections["telegram"]["alert_cooldown_secs"], "600");
+        assert_eq!(sections["telegram"]["quiet_hours_critical_bypass"], "0");
         assert_eq!(sections["telegram"]["quiet_hours_enabled"], "1");
         assert_eq!(sections["telegram"]["quiet_hours_start"], "22:30");
         assert_eq!(sections["telegram"]["quiet_hours_end"], "06:30");
@@ -25710,5 +25730,18 @@ tls=TLSv1.3
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn test_serve_login_page_uses_admin_placeholder_in_custom_mode() {
+        let custom_html = serve_login_page("ru", "custom");
+        assert!(custom_html.contains(r#"placeholder="admin""#));
+        assert!(custom_html.contains(r#"value="""#));
+        assert!(!custom_html.contains(r#"value="root""#));
+        assert!(!custom_html.contains(r#"placeholder="root""#));
+
+        let luci_html = serve_login_page("ru", "luci");
+        assert!(luci_html.contains(r#"value="root""#));
+        assert!(luci_html.contains(r#"placeholder="root""#));
     }
 }

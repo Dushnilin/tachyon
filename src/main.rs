@@ -194,6 +194,30 @@ fn daemon_pid_looks_alive() -> bool {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct IpcExecRpcPayload {
+    #[serde(default)]
+    code: i32,
+    #[serde(default)]
+    stdout: String,
+    #[serde(default)]
+    stderr: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum IpcExecRpcItem {
+    #[allow(dead_code)]
+    Status(i64),
+    Payload(IpcExecRpcPayload),
+}
+
+#[derive(serde::Deserialize)]
+struct IpcExecRpcEnvelope {
+    #[serde(default)]
+    result: Vec<IpcExecRpcItem>,
+}
+
 fn try_forward_cli_to_daemon(args: &[String]) -> Option<(i32, String, String)> {
     let port = resolve_cli_forward_port();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
@@ -215,7 +239,12 @@ fn try_forward_cli_to_daemon(args: &[String]) -> Option<(i32, String, String)> {
         }
     }
     let mut stream = stream?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(25)));
+    let read_timeout_secs = if args.first().map(String::as_str) == Some("generate_warp") {
+        45
+    } else {
+        25
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(read_timeout_secs)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
     let tachyon_bin = platform::paths()
@@ -252,27 +281,17 @@ fn try_forward_cli_to_daemon(args: &[String]) -> Option<(i32, String, String)> {
     stream.write_all(&body_bytes).ok()?;
     stream.flush().ok()?;
 
+    const MAX_IPC_RESP_BYTES: u64 = 4 * 1024 * 1024;
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).ok()?;
+    stream.take(MAX_IPC_RESP_BYTES).read_to_end(&mut raw).ok()?;
     let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let resp_body = &raw[sep + 4..];
-    let val: serde_json::Value = serde_json::from_slice(resp_body).ok()?;
-    let payload = val.get("result")?.as_array()?.get(1)?;
-    let code = payload
-        .get("code")
-        .and_then(serde_json::Value::as_i64)
-        .unwrap_or(0) as i32;
-    let stdout = payload
-        .get("stdout")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let stderr = payload
-        .get("stderr")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    Some((code, stdout, stderr))
+    let env: IpcExecRpcEnvelope = serde_json::from_slice(resp_body).ok()?;
+    let payload = match env.result.into_iter().nth(1)? {
+        IpcExecRpcItem::Payload(p) => p,
+        IpcExecRpcItem::Status(_) => return None,
+    };
+    Some((payload.code, payload.stdout, payload.stderr))
 }
 
 const DAEMON_SHUTDOWN_BUDGET: Duration = Duration::from_millis(2200);

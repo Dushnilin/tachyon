@@ -426,7 +426,7 @@ async fn handle_conn(
                 (
                     d.settings.lang.clone(),
                     d.settings.panel_auth_enabled,
-                    d.settings.panel_auth_mode.clone(),
+                    crate::store::effective_panel_auth_mode(&d.settings.panel_auth_mode),
                 )
             };
             if auth_enabled
@@ -4882,7 +4882,7 @@ async fn verify_panel_credentials(state: &Arc<AppState>, username: &str, passwor
     let (mode, expected_user, pass_hash, pass_salt) = {
         let d = state.data.read().await;
         (
-            crate::store::normalize_panel_auth_mode(&d.settings.panel_auth_mode),
+            crate::store::effective_panel_auth_mode(&d.settings.panel_auth_mode),
             d.settings.admin_user.clone(),
             d.settings.admin_pass_hash.clone(),
             d.settings.admin_pass_salt.clone(),
@@ -4896,6 +4896,9 @@ async fn verify_panel_credentials(state: &Arc<AppState>, username: &str, passwor
             }
             Err(_) => return false,
         }
+    }
+    if pass_hash.trim().is_empty() || pass_salt.trim().is_empty() {
+        return false;
     }
     crypto_gen::constant_time_eq(username.trim(), &expected_user)
         && crypto_gen::verify_password(password, &pass_salt, &pass_hash)
@@ -4914,7 +4917,7 @@ async fn handle_auth_status(
         let d = state.data.read().await;
         (
             d.settings.panel_auth_enabled,
-            crate::store::normalize_panel_auth_mode(&d.settings.panel_auth_mode),
+            crate::store::effective_panel_auth_mode(&d.settings.panel_auth_mode),
             d.settings.admin_user.clone(),
         )
     };
@@ -4997,7 +5000,7 @@ async fn handle_update_credentials(
         let d = state.data.read().await;
         (
             d.settings.panel_auth_enabled,
-            crate::store::normalize_panel_auth_mode(&d.settings.panel_auth_mode),
+            crate::store::effective_panel_auth_mode(&d.settings.panel_auth_mode),
             d.settings.admin_user.clone(),
         )
     };
@@ -5036,6 +5039,15 @@ async fn handle_update_credentials(
         }
     }
 
+    if crate::platform::is_entware() && requested_mode.as_deref() == Some("luci") {
+        return send_json(
+            stream,
+            400,
+            &json!({"ok": false, "error": "LuCI authentication is not available on Entware"}),
+        )
+        .await;
+    }
+
     let target_mode = requested_mode.unwrap_or(cur_mode.clone());
     if target_mode == "custom" {
         if let Some(ref u) = requested_user
@@ -5058,7 +5070,17 @@ async fn handle_update_credentials(
             )
             .await;
         }
-        if cur_mode != "custom" && (requested_user.is_none() || requested_new_pass.is_none()) {
+        let empty_stored_hash = state
+            .data
+            .read()
+            .await
+            .settings
+            .admin_pass_hash
+            .trim()
+            .is_empty();
+        if (cur_mode != "custom" && (requested_user.is_none() || requested_new_pass.is_none()))
+            || (empty_stored_hash && requested_new_pass.is_none())
+        {
             return send_json(
                 stream,
                 400,

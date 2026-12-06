@@ -209,6 +209,52 @@ pub fn normalize_panel_auth_mode(raw: &str) -> String {
     }
 }
 
+pub fn effective_panel_auth_mode_for(raw: &str, is_entware: bool) -> String {
+    if is_entware {
+        "custom".to_string()
+    } else {
+        normalize_panel_auth_mode(raw)
+    }
+}
+
+pub fn effective_panel_auth_mode(raw: &str) -> String {
+    effective_panel_auth_mode_for(raw, crate::platform::is_entware())
+}
+
+pub(crate) fn ensure_entware_default_panel_auth_for(
+    settings: &mut GlobalSettings,
+    is_entware: bool,
+) -> bool {
+    if !is_entware {
+        return false;
+    }
+    let mut changed = false;
+    if settings.panel_auth_mode != "custom" {
+        settings.panel_auth_mode = "custom".to_string();
+        changed = true;
+    }
+    if settings.admin_user.trim().is_empty() {
+        settings.admin_user = "admin".to_string();
+        changed = true;
+    }
+    if settings.admin_pass_hash.trim().is_empty() || settings.admin_pass_salt.trim().is_empty() {
+        let salt = crypto_gen::generate_hex(8);
+        let initial_pass = std::env::var("TACHYON_INITIAL_ADMIN_PASS")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| settings.admin_user.clone());
+        let hash = crypto_gen::hash_password(&initial_pass, &salt);
+        settings.admin_pass_salt = salt;
+        settings.admin_pass_hash = hash;
+        changed = true;
+    }
+    changed
+}
+
+pub(crate) fn ensure_entware_default_panel_auth(settings: &mut GlobalSettings) -> bool {
+    ensure_entware_default_panel_auth_for(settings, crate::platform::is_entware())
+}
+
 fn default_ui_mode() -> String {
     "simple".to_string()
 }
@@ -1618,8 +1664,6 @@ pub struct GlobalSettings {
 
 impl Default for GlobalSettings {
     fn default() -> Self {
-        let salt = crypto_gen::generate_hex(8);
-        let pass_hash = crypto_gen::hash_password("admin", &salt);
         #[cfg(target_os = "linux")]
         let (default_core_bin, default_core_cfg, default_rulesets, default_lan) = {
             let p = crate::platform::paths();
@@ -1643,7 +1687,7 @@ impl Default for GlobalSettings {
             "/etc/tachyon/rulesets".to_string(),
             "br-lan".to_string(),
         );
-        Self {
+        let mut settings = Self {
             config_version: "2.0.0".to_string(),
             listen_addr: "0.0.0.0".to_string(),
             listen_port: 1680,
@@ -1651,8 +1695,8 @@ impl Default for GlobalSettings {
             luci_launcher_url: String::new(),
             luci_launcher_auto_open: true,
             admin_user: "admin".to_string(),
-            admin_pass_hash: pass_hash,
-            admin_pass_salt: salt,
+            admin_pass_hash: String::new(),
+            admin_pass_salt: String::new(),
             session_secret: crypto_gen::generate_hex(32),
             panel_auth_enabled: true,
             panel_auth_mode: "luci".to_string(),
@@ -1897,7 +1941,9 @@ impl Default for GlobalSettings {
             adaptive_probes_enabled: false,
             mwan3_compat: false,
             stream_port: default_stream_port(),
-        }
+        };
+        ensure_entware_default_panel_auth(&mut settings);
+        settings
     }
 }
 
@@ -4075,6 +4121,16 @@ pub struct ManagedRouter {
 }
 
 #[cfg(feature = "tg-bot")]
+fn default_daily_report_hour() -> u8 {
+    9
+}
+
+#[cfg(feature = "tg-bot")]
+fn default_alert_cooldown_secs() -> u32 {
+    300
+}
+
+#[cfg(feature = "tg-bot")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TgBotConfig {
     #[serde(default)]
@@ -4123,10 +4179,22 @@ pub struct TgBotConfig {
     pub notify_update_available: bool,
     #[serde(default = "default_true")]
     pub notify_route_alert: bool,
+    #[serde(default = "default_true")]
+    pub notify_fleet: bool,
     #[serde(default)]
     pub bot_proxy_section: String,
     #[serde(default = "default_true")]
     pub bot_direct_fallback: bool,
+    #[serde(default)]
+    pub fallback_socks: String,
+    #[serde(default)]
+    pub daily_report_enabled: bool,
+    #[serde(default = "default_daily_report_hour")]
+    pub daily_report_hour: u8,
+    #[serde(default = "default_alert_cooldown_secs")]
+    pub alert_cooldown_secs: u32,
+    #[serde(default = "default_true")]
+    pub quiet_hours_critical_bypass: bool,
     #[serde(default)]
     pub language: String,
     #[serde(default)]
@@ -4164,8 +4232,14 @@ impl Default for TgBotConfig {
             notify_wan: true,
             notify_update_available: true,
             notify_route_alert: true,
+            notify_fleet: true,
             bot_proxy_section: String::new(),
             bot_direct_fallback: true,
+            fallback_socks: String::new(),
+            daily_report_enabled: false,
+            daily_report_hour: default_daily_report_hour(),
+            alert_cooldown_secs: default_alert_cooldown_secs(),
+            quiet_hours_critical_bypass: true,
             language: "ru".to_string(),
             quiet_hours_enabled: false,
             quiet_hours_start: default_quiet_start(),
@@ -6679,6 +6753,30 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("bot_direct_fallback") {
                         self.telegram.bot_direct_fallback = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("fallback_socks") {
+                        self.telegram.fallback_socks = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("daily_report_enabled") {
+                        self.telegram.daily_report_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("daily_report_hour")
+                        .and_then(|s| s.trim().parse::<u8>().ok())
+                    {
+                        self.telegram.daily_report_hour = v.min(23);
+                    }
+                    if let Some(v) = b.opt("notify_fleet") {
+                        self.telegram.notify_fleet = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("alert_cooldown_secs")
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                    {
+                        self.telegram.alert_cooldown_secs = v.clamp(30, 86_400);
+                    }
+                    if let Some(v) = b.opt("quiet_hours_critical_bypass") {
+                        self.telegram.quiet_hours_critical_bypass = parse_bool(v);
                     }
                     imported += 1;
                 }
@@ -13059,6 +13157,9 @@ pub(crate) fn normalize_loaded_store_data(
         parsed.settings.panel_auth_mode = norm_auth_mode;
         migrated = true;
     }
+    if ensure_entware_default_panel_auth(&mut parsed.settings) {
+        migrated = true;
+    }
     let norm_v6 = normalize_ipv6_mode(&parsed.settings.ipv6_mode);
     if norm_v6 != parsed.settings.ipv6_mode {
         parsed.settings.ipv6_mode = norm_v6;
@@ -19014,5 +19115,72 @@ config outbound_source 'awg_legacy_res'
         assert!(cleared_raw.contains("srv-full-only"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_entware_default_panel_auth_seeds_admin_admin_and_preserves_custom() {
+        // OpenWrt (is_entware = false) leaves LuCI defaults and empty custom hash untouched.
+        let mut openwrt_settings = GlobalSettings {
+            panel_auth_mode: "luci".to_string(),
+            admin_user: "admin".to_string(),
+            ..Default::default()
+        };
+        openwrt_settings.admin_pass_hash.clear();
+        openwrt_settings.admin_pass_salt.clear();
+        assert!(!ensure_entware_default_panel_auth_for(
+            &mut openwrt_settings,
+            false
+        ));
+        assert_eq!(openwrt_settings.panel_auth_mode, "luci");
+        assert!(openwrt_settings.admin_pass_hash.is_empty());
+        assert!(openwrt_settings.admin_pass_salt.is_empty());
+
+        // Broken/fresh Entware config (luci mode, empty user/hash/salt) gets repaired to admin/admin + custom.
+        let mut entware_settings = GlobalSettings {
+            panel_auth_mode: "luci".to_string(),
+            ..Default::default()
+        };
+        entware_settings.admin_user.clear();
+        entware_settings.admin_pass_hash.clear();
+        entware_settings.admin_pass_salt.clear();
+        assert!(ensure_entware_default_panel_auth_for(
+            &mut entware_settings,
+            true
+        ));
+        assert_eq!(entware_settings.panel_auth_mode, "custom");
+        assert_eq!(entware_settings.admin_user, "admin");
+        assert!(!entware_settings.admin_pass_salt.is_empty());
+        assert!(!entware_settings.admin_pass_hash.is_empty());
+        assert!(crypto_gen::verify_password(
+            "admin",
+            &entware_settings.admin_pass_salt,
+            &entware_settings.admin_pass_hash,
+        ));
+
+        // Second call is idempotent and preserves user-configured credentials.
+        let salt = crypto_gen::generate_hex(8);
+        let hash = crypto_gen::hash_password("my-secret-pass", &salt);
+        entware_settings.admin_user = "routerop".to_string();
+        entware_settings.admin_pass_salt = salt.clone();
+        entware_settings.admin_pass_hash = hash.clone();
+        assert!(!ensure_entware_default_panel_auth_for(
+            &mut entware_settings,
+            true
+        ));
+        assert_eq!(entware_settings.admin_user, "routerop");
+        assert_eq!(entware_settings.admin_pass_salt, salt);
+        assert_eq!(entware_settings.admin_pass_hash, hash);
+        assert!(crypto_gen::verify_password(
+            "my-secret-pass",
+            &entware_settings.admin_pass_salt,
+            &entware_settings.admin_pass_hash,
+        ));
+    }
+
+    #[test]
+    fn test_effective_panel_auth_mode_for_platform() {
+        assert_eq!(effective_panel_auth_mode_for("luci", true), "custom");
+        assert_eq!(effective_panel_auth_mode_for("luci", false), "luci");
+        assert_eq!(effective_panel_auth_mode_for("custom", false), "custom");
     }
 }

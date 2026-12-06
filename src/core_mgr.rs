@@ -5264,123 +5264,156 @@ impl CoreManager {
         send_magic_packet_udp(mac).await
     }
 
-    /// Run parallel RTT latency checks across all configured proxy nodes,
-    /// delegating first to `tachyon-core` native `POST /tachyon/delay-batch` with TCP fallback.
-    pub async fn probe_all_nodes_rtt(&self) -> HashMap<String, u32> {
-        let (nodes, latency_url) = {
-            let d = self.state.data.read().await;
-            let mut list = Vec::new();
-            for src in &d.outbound_sources {
-                for n in &src.cached_nodes {
-                    list.push((n.tag.clone(), n.server.clone(), n.server_port));
-                }
-                for (i, link) in src.proxy_links.iter().enumerate() {
-                    if let Some(n) = config_gen::parse_proxy_uri(link, i) {
-                        list.push((n.tag, n.server, n.server_port));
-                    }
-                }
-            }
-            (list, d.settings.latency_test_url.clone())
-        };
-
-        let mut results = HashMap::new();
-        let mut seen_tags = HashSet::new();
-        let mut unique_nodes = Vec::with_capacity(nodes.len());
-        for item in nodes {
-            if seen_tags.insert(item.0.clone()) {
-                unique_nodes.push(item);
+    // URLTest / Fallback groups in tachyon-core manage outbound selection internally and reject PUT /proxies/{name}.
+    pub async fn probe_nodes_rtt_list(&self, tags: &[String]) -> HashMap<String, u32> {
+        let mut seen = HashSet::new();
+        let mut unique_tags = Vec::with_capacity(tags.len());
+        for t in tags {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                unique_tags.push(trimmed.to_string());
             }
         }
-        let names: Vec<String> = unique_nodes.iter().map(|(t, _, _)| t.clone()).collect();
-        for chunk in names.chunks(64) {
+        let mut results = HashMap::new();
+        if unique_tags.is_empty() {
+            return results;
+        }
+        let latency_url = {
+            let d = self.state.data.read().await;
+            d.settings.latency_test_url.clone()
+        };
+        let encoded_url = crate::store::url_encode_component(&latency_url);
+        let mut fallback_tags = Vec::new();
+        let mut core_unreachable = false;
+        for chunk in unique_tags.chunks(64) {
             let batch_body = json!({
                 "names": chunk,
                 "url": latency_url,
                 "timeout": 3500
             })
             .to_string();
-            if let Ok(resp) = self
+            match self
                 .clash_request("POST", "/tachyon/delay-batch", Some(&batch_body))
                 .await
-                && let Some(obj) = resp.get("results").and_then(Value::as_object)
             {
-                for (tag, val) in obj {
-                    if let Some(ms) = val.get("delay").and_then(Value::as_u64)
-                        && ms > 0
-                    {
-                        results.insert(tag.clone(), ms as u32);
+                Ok(resp) => {
+                    if let Some(obj) = resp.get("results").and_then(Value::as_object) {
+                        for (tag, val) in obj {
+                            if let Some(ms) = val.get("delay").and_then(Value::as_u64)
+                                && ms > 0
+                            {
+                                results.insert(tag.clone(), ms as u32);
+                            }
+                        }
+                    } else {
+                        fallback_tags.extend(chunk.iter().cloned());
                     }
+                }
+                Err(e) => {
+                    let msg = e.to_string().to_ascii_lowercase();
+                    if msg.contains("refused")
+                        || msg.contains("timed out")
+                        || msg.contains("connect")
+                    {
+                        core_unreachable = true;
+                        break;
+                    }
+                    fallback_tags.extend(chunk.iter().cloned());
                 }
             }
         }
 
-        let sem = Arc::new(tokio::sync::Semaphore::new(24));
-        let mut handles = Vec::new();
-        for (tag, host, port) in unique_nodes {
-            if results.contains_key(&tag) || host.is_empty() || port == 0 {
-                continue;
-            }
-            let sem = Arc::clone(&sem);
-            handles.push(tokio::spawn(async move {
-                let _permit = sem.acquire_owned().await.ok();
-                let start = Instant::now();
-                let addr = format!("{host}:{port}");
-                let ok =
-                    tokio::time::timeout(Duration::from_millis(1800), TcpStream::connect(&addr))
-                        .await
-                        .is_ok_and(|r| r.is_ok());
-                let ms = if ok {
-                    (start.elapsed().as_millis() as u32).max(1)
-                } else {
-                    0
-                };
-                (tag, ms)
-            }));
-        }
-
-        for h in handles {
-            if let Ok((tag, ms)) = h.await
-                && ms > 0
-            {
-                results.insert(tag, ms);
+        if !core_unreachable && !fallback_tags.is_empty() {
+            for tag in fallback_tags {
+                let path = format!(
+                    "/proxies/{}/delay?url={encoded_url}&timeout=3500",
+                    crate::store::url_encode_component(&tag)
+                );
+                if let Ok(resp) = self.clash_request("GET", &path, None).await
+                    && let Some(ms) = resp.get("delay").and_then(Value::as_u64)
+                    && ms > 0
+                {
+                    results.insert(tag, ms as u32);
+                }
             }
         }
 
         {
             let mut live = self.state.live.write().await;
-            for (k, v) in &results {
-                if live.node_latencies_ms.len() < MAX_NODE_LATENCIES {
-                    live.node_latencies_ms.insert(k.clone(), *v);
+            for tag in &unique_tags {
+                if let Some(&ms) = results.get(tag) {
+                    if live.node_latencies_ms.contains_key(tag)
+                        || live.node_latencies_ms.len() < MAX_NODE_LATENCIES
+                    {
+                        live.node_latencies_ms.insert(tag.clone(), ms);
+                    }
+                } else {
+                    live.node_latencies_ms.remove(tag);
                 }
             }
         }
 
-        // URLTest / Fallback groups in tachyon-core manage outbound selection internally and reject PUT /proxies/{name}.
         results
     }
 
-    /// Probe RTT for a single node via `tachyon-core` `GET /proxies/:name/delay` with TCP fallback.
-    pub async fn probe_single_node_rtt(&self, tag: &str) -> u32 {
-        let (latency_url, host_port) = {
+    /// Run parallel RTT latency checks across all configured proxy nodes,
+    /// delegating strictly to `tachyon-core` (`/tachyon/delay-batch` / `/proxies/:name/delay`).
+    pub async fn probe_all_nodes_rtt(&self) -> HashMap<String, u32> {
+        let mut names = {
             let d = self.state.data.read().await;
-            let mut found = None;
-            'outer: for src in &d.outbound_sources {
+            let mut list = Vec::new();
+            for src in &d.outbound_sources {
                 for n in &src.cached_nodes {
-                    if n.tag == tag {
-                        found = Some((n.server.clone(), n.server_port));
-                        break 'outer;
-                    }
+                    list.push(n.tag.clone());
                 }
                 for (i, link) in src.proxy_links.iter().enumerate() {
-                    if let Some(n) = config_gen::parse_proxy_uri(link, i)
-                        && n.tag == tag
-                    {
-                        found = Some((n.server, n.server_port));
-                        break 'outer;
+                    if let Some(n) = config_gen::parse_proxy_uri(link, i) {
+                        list.push(n.tag);
+                    }
+                }
+                for (tag, out_val, visible) in config_gen::build_source_outbounds(src) {
+                    if visible && out_val.get("type").and_then(Value::as_str) != Some("urltest") {
+                        list.push(tag);
                     }
                 }
             }
-            (d.settings.latency_test_url.clone(), found)
+            list
+        };
+        if let Ok(px) = self.clash_request("GET", "/proxies", None).await
+            && let Some(map) = px.get("proxies").and_then(Value::as_object)
+        {
+            for (tag, info) in map {
+                let kind = info
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let is_group_or_builtin = matches!(
+                    kind.as_str(),
+                    "selector"
+                        | "urltest"
+                        | "fallback"
+                        | "loadbalance"
+                        | "direct"
+                        | "reject"
+                        | "block"
+                        | "dns"
+                        | "compatible"
+                        | "pass"
+                ) || info.get("all").is_some();
+                if !is_group_or_builtin {
+                    names.push(tag.clone());
+                }
+            }
+        }
+        self.probe_nodes_rtt_list(&names).await
+    }
+
+    /// Probe RTT for a single node via `tachyon-core` `GET /proxies/:name/delay`.
+    pub async fn probe_single_node_rtt(&self, tag: &str) -> u32 {
+        let latency_url = {
+            let d = self.state.data.read().await;
+            d.settings.latency_test_url.clone()
         };
         let encoded = crate::store::url_encode_component(tag);
         let encoded_url = crate::store::url_encode_component(&latency_url);
@@ -5398,26 +5431,7 @@ impl CoreManager {
                 .insert(tag.to_string(), ms_u32);
             return ms_u32;
         }
-        if let Some((host, port)) = host_port
-            && !host.is_empty()
-            && port > 0
-        {
-            let start = Instant::now();
-            let addr = format!("{host}:{port}");
-            if tokio::time::timeout(Duration::from_millis(1800), TcpStream::connect(&addr))
-                .await
-                .is_ok_and(|r| r.is_ok())
-            {
-                let ms_u32 = (start.elapsed().as_millis() as u32).max(1);
-                self.state
-                    .live
-                    .write()
-                    .await
-                    .node_latencies_ms
-                    .insert(tag.to_string(), ms_u32);
-                return ms_u32;
-            }
-        }
+        self.state.live.write().await.node_latencies_ms.remove(tag);
         0
     }
 
@@ -6943,23 +6957,6 @@ struct WarpProvisioned {
     reserved_csv: String,
 }
 
-fn split_host_port_with_default(raw: &str, default_port: u16) -> (String, u16) {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix('[')
-        && let Some((host, port_part)) = rest.split_once("]:")
-        && let Ok(port) = port_part.parse::<u16>()
-    {
-        return (host.to_string(), port);
-    }
-    if trimmed.matches(':').count() == 1
-        && let Some((host, port_part)) = trimmed.split_once(':')
-        && let Ok(port) = port_part.parse::<u16>()
-    {
-        return (host.to_string(), port);
-    }
-    (trimmed.trim_matches(['[', ']']).to_string(), default_port)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum WarpRegTransport {
     Proxy(String),
@@ -7064,6 +7061,7 @@ fn resolve_warp_registration_transports(
     (true, transports)
 }
 
+#[cfg(test)]
 fn build_warp_curl_args(
     reg_json: &str,
     api_url: &str,
@@ -7131,12 +7129,15 @@ fn is_valid_ecdsa_masque_outbound(val: &Value) -> bool {
     priv_raw.len() >= 100 && pub_raw.len() >= 88
 }
 
-#[cfg(feature = "warp-auto")]
+pub const DEFAULT_WARP_AWG_I1: &str = "<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>";
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct WarpAccountBundle {
     pub wg_device_id: String,
     pub wg_access_token: String,
     pub wg_private_key: String,
+    #[serde(default)]
+    pub wg_public_key: String,
     pub wg_peer_public_key: String,
     pub wg_ipv4: String,
     pub wg_ipv6: String,
@@ -7181,7 +7182,6 @@ fn generate_warp_serial_b64() -> String {
     base64::engine::general_purpose::STANDARD.encode(&raw[..8.min(raw.len())])
 }
 
-#[cfg(feature = "warp-auto")]
 async fn warp_api_json_request(
     method: &str,
     url: &str,
@@ -7197,9 +7197,9 @@ async fn warp_api_json_request(
         "--silent".to_string(),
         "--show-error".to_string(),
         "--connect-timeout".to_string(),
-        "10".to_string(),
+        "5".to_string(),
         "--max-time".to_string(),
-        "18".to_string(),
+        "8".to_string(),
         "-X".to_string(),
         method.to_string(),
         "-H".to_string(),
@@ -7253,7 +7253,7 @@ async fn warp_api_json_request(
         }
         let _ = stdin.shutdown().await;
     }
-    let out = tokio::time::timeout(Duration::from_secs(22), child.wait_with_output())
+    let out = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
         .await
         .map_err(|_| "Timeout calling Cloudflare WARP API".to_string())?
         .map_err(|e| format!("curl wait error: {e}"))?;
@@ -7298,7 +7298,7 @@ impl CoreManager {
 
         let snapshot = self.state.data.read().await.clone();
         let eff_core_cfg = Self::effective_core_config_path_for(&self.state, &snapshot.settings);
-        let (try_core_direct_api, transports) =
+        let (try_core_direct_api, _transports) =
             resolve_warp_registration_transports(&snapshot, &eff_core_cfg);
 
         if try_core_direct_api
@@ -7384,139 +7384,45 @@ impl CoreManager {
         }
 
         if kp.private_key.is_empty() || peer_pub.is_empty() {
-            let fallback_kp = crypto_gen::generate_wg_keypair();
-            let reg_body = json!({
-                "key": fallback_kp.public_key,
-                "install_id": "",
-                "fcm_token": "",
-                "tos": format_utc_rfc3339_millis_now(),
-                "model": "tachyon-router",
-                "serial_number": generate_warp_serial_b64(),
-                "locale": "en_US",
-            });
-            let reg_json = serde_json::to_string(&reg_body)?;
-            let mut last_err = "Таймаут регистрации Cloudflare WARP".to_string();
-            let mut registered_cf: Option<Value> = None;
-
-            'transports: for transport in &transports {
-                for prefix in ["v0a5641", "v0a2158"] {
-                    let api_url = format!("https://api.cloudflareclient.com/{prefix}/reg");
-                    let args = build_warp_curl_args(&reg_json, &api_url, transport);
-                    let res = tokio::time::timeout(
-                        Duration::from_secs(22),
-                        Command::new("curl").args(&args).output(),
-                    )
-                    .await;
-                    match res {
-                        Err(_) => {
-                            last_err = "Таймаут регистрации Cloudflare WARP".to_string();
-                            break;
-                        }
-                        Ok(Err(e)) => {
-                            last_err = format!("Ошибка запуска curl: {e}");
-                            break;
-                        }
-                        Ok(Ok(out)) if !out.status.success() => {
-                            let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                            last_err = if err_txt.is_empty() {
-                                format!("curl завершился с кодом {:?}", out.status.code())
-                            } else {
-                                err_txt
-                            };
-                            if matches!(out.status.code(), Some(6 | 7 | 28 | 35 | 52 | 56)) {
-                                break;
-                            }
-                        }
-                        Ok(Ok(out)) => match serde_json::from_slice::<Value>(&out.stdout) {
-                            Ok(cf)
-                                if cf
-                                    .pointer("/config/peers/0/public_key")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|s| !s.trim().is_empty()) =>
-                            {
-                                registered_cf = Some(cf);
-                                break 'transports;
-                            }
-                            Ok(_) => {
-                                last_err = "Ответ Cloudflare WARP API не содержит peer public_key"
-                                    .to_string();
-                            }
-                            Err(e) => {
-                                last_err = format!("Некорректный ответ Cloudflare WARP API: {e}");
-                            }
-                        },
+            match self.register_warp_account_bundle(true, false).await {
+                Ok(bundle) => {
+                    dev_id = bundle.wg_device_id;
+                    access_token = bundle.wg_access_token;
+                    kp.private_key = bundle.wg_private_key.clone();
+                    kp.public_key = bundle.wg_public_key;
+                    peer_pub = bundle.wg_peer_public_key;
+                    let v4t = bundle.wg_ipv4.trim();
+                    if !v4t.is_empty() {
+                        ipv4 = if v4t.contains('/') {
+                            v4t.to_string()
+                        } else {
+                            format!("{v4t}/32")
+                        };
                     }
+                    let v6t = bundle.wg_ipv6.trim();
+                    if !v6t.is_empty() {
+                        ipv6 = if v6t.contains('/') {
+                            v6t.to_string()
+                        } else {
+                            format!("{v6t}/128")
+                        };
+                    }
+                    reserved_vec = bundle.wg_reserved;
+                }
+                Err(e) => {
+                    let selected = snapshot.settings.warp_proxy_section.trim();
+                    let hint = if selected.is_empty() {
+                        ". Проверьте доступность api.devices.cloudflare.com / api.cloudflareclient.com или выберите секцию с туннелем/прокси в «Расширенных настройках» (Прокси для регистрации WARP).".to_string()
+                    } else {
+                        format!(
+                            ". Выбранный транспорт «{selected}» не смог подключиться к WARP API — проверьте, что секция активна и конфигурация применена."
+                        )
+                    };
+                    anyhow::bail!(
+                        "Не удалось зарегистрировать устройство Cloudflare WARP: {e}{hint}"
+                    );
                 }
             }
-
-            let Some(cf) = registered_cf else {
-                let selected = snapshot.settings.warp_proxy_section.trim();
-                let hint = if selected.is_empty() {
-                    ". Проверьте доступность api.cloudflareclient.com или выберите секцию с туннелем/прокси в «Расширенных настройках» (Прокси для регистрации WARP).".to_string()
-                } else {
-                    format!(
-                        ". Выбранный транспорт «{selected}» не смог подключиться к api.cloudflareclient.com — проверьте, что секция активна и конфигурация применена."
-                    )
-                };
-                anyhow::bail!(
-                    "Не удалось зарегистрировать устройство Cloudflare WARP: {last_err}{hint}"
-                );
-            };
-
-            if let Some(id) = cf.get("id").and_then(Value::as_str) {
-                dev_id = id.to_string();
-            }
-            if let Some(tok) = cf.get("token").and_then(Value::as_str) {
-                access_token = tok.to_string();
-            }
-            if let Some(peer) = cf.pointer("/config/peers/0") {
-                if let Some(ppk) = peer.get("public_key").and_then(Value::as_str) {
-                    peer_pub = ppk.trim().to_string();
-                }
-                let ep_raw = peer
-                    .pointer("/endpoint/host")
-                    .or_else(|| peer.pointer("/endpoint/v4"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("engage.cloudflareclient.com:2408");
-                let (h, p) = split_host_port_with_default(ep_raw, 2408);
-                if !h.is_empty() {
-                    server = h;
-                }
-                if p > 0 {
-                    server_port = p;
-                }
-            }
-            if let Some(v4) = cf
-                .pointer("/config/interface/addresses/v4")
-                .and_then(Value::as_str)
-                && !v4.trim().is_empty()
-            {
-                let v4t = v4.trim();
-                ipv4 = if v4t.contains('/') {
-                    v4t.to_string()
-                } else {
-                    format!("{v4t}/32")
-                };
-            }
-            if let Some(v6) = cf
-                .pointer("/config/interface/addresses/v6")
-                .and_then(Value::as_str)
-                && !v6.trim().is_empty()
-            {
-                let v6t = v6.trim();
-                ipv6 = if v6t.contains('/') {
-                    v6t.to_string()
-                } else {
-                    format!("{v6t}/128")
-                };
-            }
-            if let Some(client_id) = cf.pointer("/config/client_id").and_then(Value::as_str)
-                && let Ok(raw_bytes) = B64_STD.decode(client_id.trim())
-                && raw_bytes.len() >= 3
-            {
-                reserved_vec = raw_bytes[..3].to_vec();
-            }
-            kp = fallback_kp;
         }
 
         if kp.private_key.is_empty() || peer_pub.is_empty() {
@@ -7526,6 +7432,36 @@ impl CoreManager {
         }
         if dev_id.is_empty() {
             dev_id = format!("warp-{}", crypto_gen::generate_hex(6));
+        }
+
+        #[cfg_attr(not(feature = "warp-auto"), allow(unused_mut))]
+        let mut best_rtt_ms: Option<u32> = None;
+        #[cfg_attr(not(feature = "warp-auto"), allow(unused_mut))]
+        let mut verified_handshake = false;
+        #[cfg(feature = "warp-auto")]
+        {
+            let scan_opts = crate::warp_auto::NativeScanOptions {
+                protocol: "awg31".to_string(),
+                max_candidates: 24,
+                max_results: 3,
+                rounds: 2,
+                per_probe_timeout: Duration::from_millis(600),
+                deadline: std::time::Instant::now() + Duration::from_secs(6),
+                ..crate::warp_auto::NativeScanOptions::default()
+            };
+            if let Ok(results) = crate::warp_auto::run_native_warp_scan(scan_opts, true).await
+                && let Some(best) = results
+                    .iter()
+                    .find(|r| r.verified_handshake && !r.torn)
+                    .or_else(|| results.first())
+                && !best.ip.trim().is_empty()
+                && best.port > 0
+            {
+                server = best.ip.clone();
+                server_port = best.port;
+                best_rtt_ms = Some(best.rtt_ms);
+                verified_handshake = best.verified_handshake;
+            }
         }
 
         let endpoint = if server.contains(':') {
@@ -7558,15 +7494,42 @@ impl CoreManager {
             "ipv6": ipv6,
             "reserved": reserved_vec,
             "mtu": 1280,
+            "awg_version": "2.0",
             "jc": 4,
             "jmin": 40,
             "jmax": 70,
             "s1": 0,
             "s2": 0,
+            "s3": 0,
+            "s4": 0,
             "h1": 1,
             "h2": 2,
             "h3": 3,
             "h4": 4,
+            "i1": DEFAULT_WARP_AWG_I1,
+            "i2": "",
+            "i3": "",
+            "i4": "",
+            "i5": "",
+            "awg_jc": 4,
+            "awg_jmin": 40,
+            "awg_jmax": 70,
+            "awg_s1": 0,
+            "awg_s2": 0,
+            "awg_s3": 0,
+            "awg_s4": 0,
+            "awg_h1": "1",
+            "awg_h2": "2",
+            "awg_h3": "3",
+            "awg_h4": "4",
+            "awg_i1": DEFAULT_WARP_AWG_I1,
+            "awg_i2": "",
+            "awg_i3": "",
+            "awg_i4": "",
+            "awg_i5": "",
+            "rtt_ms": best_rtt_ms,
+            "verified_handshake": verified_handshake,
+            "scanner": "native",
             "masque_outbound": masque_outbound,
         });
 
@@ -7620,6 +7583,7 @@ impl CoreManager {
             awg_h2: "2".to_string(),
             awg_h3: "3".to_string(),
             awg_h4: "4".to_string(),
+            awg_i1: DEFAULT_WARP_AWG_I1.to_string(),
             warp_device_id: prov.dev_id.clone(),
             warp_access_token: prov.access_token.clone(),
             warp_local_address: local_addrs.join(", "),
@@ -7638,7 +7602,6 @@ impl CoreManager {
 
     /// Register fresh WireGuard (and optionally 2-step SEC1 P-256 MASQUE) Cloudflare WARP credentials
     /// over configured WARP registration transports (`warp_proxy_section` + direct fallback).
-    #[cfg(feature = "warp-auto")]
     pub async fn register_warp_account_bundle(
         &self,
         include_wg: bool,
@@ -7747,6 +7710,7 @@ impl CoreManager {
                 .unwrap_or("")
                 .to_string();
             bundle.wg_private_key = kp.private_key;
+            bundle.wg_public_key = kp.public_key;
             bundle.wg_peer_public_key = cf
                 .pointer("/config/peers/0/public_key")
                 .and_then(Value::as_str)
@@ -7773,6 +7737,9 @@ impl CoreManager {
             }
         }
 
+        #[cfg(not(feature = "warp-auto"))]
+        let _ = include_masque;
+        #[cfg(feature = "warp-auto")]
         if include_masque {
             let placeholder_b64 = crypto_gen::generate_wg_keypair().public_key;
             let serial = generate_warp_serial_b64();

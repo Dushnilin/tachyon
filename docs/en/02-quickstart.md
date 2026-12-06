@@ -11,7 +11,7 @@ After installation, the Web UI is reachable via two entry points:
 
 **Authentication (`panel_auth_mode`)**:
 - On **OpenWrt**, the default mode is `luci`, which authenticates against your OpenWrt `root` account via `ubus session login` (you can switch to `custom` credentials in the panel authentication card; when browsing inside LuCI `uhttpd`, standalone password controls are hidden).
-- On **Entware**, the installer sets `custom` mode with username `admin` (configure a password in the panel authentication card on first login).
+- On **Entware**, the default is `custom` mode with username `admin` and password `admin` (change the password in the panel authentication card after your first sign-in).
 
 ## Dashboard Overview
 

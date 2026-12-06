@@ -187,6 +187,22 @@ pub fn is_update_available_status(status: &str) -> bool {
     matches!(status, "outdated" | "outdated_same_release")
 }
 
+pub(crate) fn sort_release_items_desc(items: &mut Vec<Value>) {
+    items.sort_by(|a, b| {
+        let va = release_tag_str(a).trim_start_matches(['v', 'V']);
+        let vb = release_tag_str(b).trim_start_matches(['v', 'V']);
+        compare_versions(vb, va)
+    });
+    let mut seen = HashSet::new();
+    items.retain(|item| {
+        let tag = release_tag_str(item);
+        if tag.is_empty() {
+            return false;
+        }
+        seen.insert(tag.to_ascii_lowercase())
+    });
+}
+
 pub fn is_valid_commit_sha(raw: &str) -> bool {
     let trimmed = raw.trim();
     (7..=40).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
@@ -2015,47 +2031,112 @@ pub(crate) fn merge_atom_fresh_releases(
     if per_page == 0 {
         return Vec::new();
     }
-    if rest_page.is_empty() {
-        return atom_items.into_iter().take(per_page).collect();
+    let mut combined = Vec::with_capacity(rest_page.len() + atom_items.len());
+    combined.extend(rest_page);
+    combined.extend(atom_items);
+    sort_release_items_desc(&mut combined);
+    combined.truncate(per_page);
+    combined
+}
+
+pub(crate) fn sync_check_cache_with_fresher_release_in(
+    check_dir: &Path,
+    canon: &str,
+    top_item: &Value,
+    current_ver: &str,
+    channel_norm: &str,
+    include_prerelease: bool,
+    now: i64,
+) -> bool {
+    if current_ver.trim().is_empty() || current_ver == "0.0.0" {
+        return false;
     }
-    let mut seen_tags: HashSet<String> = HashSet::new();
-    let mut max_rest_ver: Option<String> = None;
-    for item in &rest_page {
-        let tag = release_tag_str(item);
-        if tag.is_empty() {
-            continue;
-        }
-        seen_tags.insert(tag.to_ascii_lowercase());
-        let ver = tag.trim_start_matches(['v', 'V']).to_string();
-        if max_rest_ver
-            .as_deref()
-            .is_none_or(|best| compare_versions(best, &ver) == std::cmp::Ordering::Less)
-        {
-            max_rest_ver = Some(ver);
-        }
+    let canon = canonical_component(canon);
+    if !release_matches_policy(top_item, include_prerelease, canon == "tachyon") {
+        return false;
     }
-    let mut fresh = Vec::new();
-    for item in atom_items {
-        let tag = release_tag_str(&item);
-        if tag.is_empty() {
-            continue;
-        }
-        let key = tag.to_ascii_lowercase();
-        if seen_tags.contains(&key) {
-            continue;
-        }
-        let ver = tag.trim_start_matches(['v', 'V']);
-        let newer = max_rest_ver
-            .as_deref()
-            .is_none_or(|best| compare_versions(best, ver) == std::cmp::Ordering::Less);
-        if newer {
-            seen_tags.insert(key);
-            fresh.push(item);
-        }
+    let tag = release_tag_str(top_item);
+    let latest_ver = tag.trim_start_matches(['v', 'V']).trim().to_string();
+    if latest_ver.is_empty() {
+        return false;
     }
-    fresh.extend(rest_page);
-    fresh.truncate(per_page);
-    fresh
+    let cache_path = check_dir.join(format!("{canon}.json"));
+    let Ok(raw) = std::fs::read_to_string(&cache_path) else {
+        return false;
+    };
+    let Ok(mut cached) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let Some(obj) = cached.as_object_mut() else {
+        return false;
+    };
+    let cached_channel = obj
+        .get("update_channel")
+        .and_then(Value::as_str)
+        .map(normalize_update_channel);
+    if cached_channel.is_some_and(|ch| ch != channel_norm) {
+        return false;
+    }
+    let cached_latest = obj
+        .get("latest_version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let new_status = classify_version_status(current_ver, &latest_ver);
+    let cached_status = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let fresher_than_cached = cached_latest.is_empty()
+        || compare_versions(&cached_latest, &latest_ver) == std::cmp::Ordering::Less;
+    let fixes_stale_latest = new_status == "outdated" && cached_status != "outdated";
+    if !fresher_than_cached && !fixes_stale_latest {
+        return false;
+    }
+    let prerelease = top_item
+        .get("prerelease")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| split_version_parts(&latest_ver).1.is_some());
+    let release_url = top_item
+        .get("release_url")
+        .or_else(|| top_item.get("html_url"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let release_notes = top_item
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let disp = component_display_name(canon);
+    let msg = format_check_update_msg(disp, new_status, current_ver, &latest_ver, "", "");
+    obj.insert("current_version".to_string(), json!(current_ver));
+    obj.insert("latest_version".to_string(), json!(latest_ver));
+    obj.insert("status".to_string(), json!(new_status));
+    obj.insert(
+        "changed".to_string(),
+        json!(is_update_available_status(new_status)),
+    );
+    obj.insert("prerelease".to_string(), json!(prerelease));
+    obj.insert("message".to_string(), json!(msg));
+    obj.insert("updated_at".to_string(), json!(now));
+    if !release_url.is_empty() {
+        obj.insert("release_url".to_string(), json!(release_url));
+    }
+    if !release_notes.is_empty() {
+        obj.insert("release_notes".to_string(), json!(release_notes));
+    }
+    if new_status == "outdated" {
+        obj.remove("latest_sha");
+        obj.remove("latest_build");
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(&cached) {
+        let _ = std::fs::write(&cache_path, serialized);
+        return true;
+    }
+    false
 }
 
 fn build_check_update_error_payload(
@@ -2310,8 +2391,9 @@ pub async fn list_releases(
     let rest_fut = tokio::time::timeout(Duration::from_secs(20), async {
         const RAW_PAGE_SIZE: usize = 15;
         const MAX_RAW_PAGES: usize = 10;
-        let mut pending = Vec::new();
-        let mut picker_page = 1;
+        let mut collected = Vec::new();
+        let mut exhausted = false;
+        let min_needed = offset + per_page + 10;
         for raw_page in 1..=MAX_RAW_PAGES {
             let api_url = format!(
                 "https://api.github.com/repos/{repo}/releases?per_page={RAW_PAGE_SIZE}&page={raw_page}"
@@ -2320,50 +2402,55 @@ pub async fn list_releases(
                 .await
                 .ok()?;
             let raw_list: Vec<Value> = serde_json::from_slice(&bytes).ok()?;
-            let exhausted = raw_list.len() < RAW_PAGE_SIZE;
-            let complete = append_release_pages(
+            let is_last = raw_list.len() < RAW_PAGE_SIZE;
+            collected.extend(
                 raw_list
                     .iter()
                     .filter(|r| !r.get("draft").and_then(Value::as_bool).unwrap_or(false))
                     .filter_map(map_github_release_to_item)
                     .filter(|item| release_catalog_matches(item, canon, include_prerelease)),
-                per_page,
-                &mut pending,
             );
-            let mut selected = None;
-            for items in complete {
-                let out = Value::Array(items);
-                if !(page == 1 && picker_page == 1)
-                    && should_cache_release_page(page, picker_page, per_page)
-                    && let Ok(raw) = serde_json::to_string(&out)
-                {
-                    let _ = std::fs::write(page_cache_path(picker_page), raw);
-                }
-                if picker_page == page {
-                    selected = Some(out);
-                }
-                picker_page += 1;
+            if is_last {
+                exhausted = true;
+                break;
             }
-            if selected.is_some() {
-                return selected;
-            }
-            if exhausted {
-                let out = if picker_page == page {
-                    Value::Array(pending)
-                } else {
-                    json!([])
-                };
-                if page > 1
-                    && let Ok(raw) = serde_json::to_string(&out)
-                {
-                    let _ = std::fs::write(&cache_path, raw);
-                }
-                return Some(out);
+            if collected.len() >= min_needed {
+                break;
             }
         }
-        // The hard raw-page cap is not catalogue exhaustion. Preserve a final
-        // partial picker page for this request, but do not cache it as complete.
-        final_partial_release_page(page, picker_page, pending)
+        sort_release_items_desc(&mut collected);
+        let mut pending = Vec::new();
+        let complete = append_release_pages(collected, per_page, &mut pending);
+        let full_pages = complete.len();
+        let mut selected = None;
+        for (idx, items) in complete.into_iter().enumerate() {
+            let picker_page = idx + 1;
+            let out = Value::Array(items);
+            if !(page == 1 && picker_page == 1)
+                && should_cache_release_page(page, picker_page, per_page)
+                && let Ok(raw) = serde_json::to_string(&out)
+            {
+                let _ = std::fs::write(page_cache_path(picker_page), raw);
+            }
+            if picker_page == page {
+                selected = Some(out);
+            }
+        }
+        if selected.is_some() {
+            return selected;
+        }
+        let next_page = full_pages + 1;
+        if exhausted {
+            let out =
+                final_partial_release_page(page, next_page, pending).unwrap_or_else(|| json!([]));
+            if page > 1
+                && let Ok(raw) = serde_json::to_string(&out)
+            {
+                let _ = std::fs::write(&cache_path, raw);
+            }
+            return Some(out);
+        }
+        final_partial_release_page(page, next_page, pending)
     });
 
     if page == 1 {
@@ -2372,7 +2459,7 @@ pub async fn list_releases(
             fetch_github_no_cache(core, &atom_url, 10, proxy.as_deref(), false),
         );
         let (rest_res, atom_res) = tokio::join!(rest_fut, atom_fut);
-        let atom_matched: Vec<Value> = match atom_res {
+        let mut atom_matched: Vec<Value> = match atom_res {
             Ok(Ok(atom_bytes)) => {
                 let xml = String::from_utf8_lossy(&atom_bytes);
                 parse_releases_atom(&xml, &repo)
@@ -2382,12 +2469,21 @@ pub async fn list_releases(
             }
             _ => Vec::new(),
         };
+        sort_release_items_desc(&mut atom_matched);
         if let Ok(Some(Value::Array(rest_items))) = rest_res {
-            let merged = Value::Array(merge_atom_fresh_releases(
-                rest_items,
-                atom_matched,
-                per_page,
-            ));
+            let merged_vec = merge_atom_fresh_releases(rest_items, atom_matched, per_page);
+            if let Some(top_item) = merged_vec.first() {
+                sync_check_cache_with_fresher_release_in(
+                    &check_cache_dir(),
+                    canon,
+                    top_item,
+                    &cur_ver,
+                    channel_norm,
+                    include_prerelease,
+                    now,
+                );
+            }
+            let merged = Value::Array(merged_vec);
             if !merged.as_array().is_some_and(Vec::is_empty)
                 && let Ok(raw) = serde_json::to_string(&merged)
             {
@@ -2396,6 +2492,17 @@ pub async fn list_releases(
             return merged;
         }
         if !atom_matched.is_empty() {
+            if let Some(top_item) = atom_matched.first() {
+                sync_check_cache_with_fresher_release_in(
+                    &check_cache_dir(),
+                    canon,
+                    top_item,
+                    &cur_ver,
+                    channel_norm,
+                    include_prerelease,
+                    now,
+                );
+            }
             return Value::Array(atom_matched.into_iter().take(per_page).collect());
         }
     } else {
@@ -2410,12 +2517,12 @@ pub async fn list_releases(
         .await
         {
             let xml = String::from_utf8_lossy(&atom_bytes);
-            let parsed: Vec<Value> = parse_releases_atom(&xml, &repo)
+            let mut parsed: Vec<Value> = parse_releases_atom(&xml, &repo)
                 .into_iter()
                 .filter(|item| release_catalog_matches(item, canon, include_prerelease))
-                .skip(offset)
-                .take(per_page)
                 .collect();
+            sort_release_items_desc(&mut parsed);
+            let parsed: Vec<Value> = parsed.into_iter().skip(offset).take(per_page).collect();
             // An Atom feed is a limited recent history, not proof of exhaustion.
             // Do not cache it as an authoritative REST page.
             if parsed.len() == per_page {
@@ -8468,6 +8575,68 @@ arch mipsel-3.4_kn 20
                 "v2.0.0-rc.5"
             ]
         );
+
+        let reordered_rest = vec![
+            json!({ "tag": "v2.0.1-rc.9" }),
+            json!({ "tag": "v2.0.1-rc.8" }),
+            json!({ "tag": "v2.0.1-rc.10" }),
+            json!({ "tag": "v2.0.1-rc.7" }),
+        ];
+        let sorted = merge_atom_fresh_releases(reordered_rest, vec![], 5);
+        let sorted_tags: Vec<&str> = sorted.iter().filter_map(|v| v["tag"].as_str()).collect();
+        assert_eq!(
+            sorted_tags,
+            vec!["v2.0.1-rc.10", "v2.0.1-rc.9", "v2.0.1-rc.8", "v2.0.1-rc.7"]
+        );
+    }
+
+    #[test]
+    fn test_sync_check_cache_updates_stale_rc_cache_to_outdated() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sync_cache_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let cache_file = dir.join("tachyon.json");
+        std::fs::write(
+            &cache_file,
+            json!({
+                "component": "tachyon",
+                "current_version": "2.0.1-rc.9",
+                "latest_version": "2.0.1-rc.9",
+                "status": "latest",
+                "changed": false,
+                "update_channel": "beta",
+                "updated_at": 1_700_000_000i64
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let updated = sync_check_cache_with_fresher_release_in(
+            &dir,
+            "tachyon",
+            &json!({
+                "tag": "v2.0.1-rc.10",
+                "prerelease": true,
+                "release_url": "https://github.com/Dushnilin/tachyon/releases/tag/v2.0.1-rc.10"
+            }),
+            "2.0.1-rc.9",
+            "beta",
+            true,
+            1_700_000_500,
+        );
+        assert!(updated);
+        let parsed: Value =
+            serde_json::from_str(&std::fs::read_to_string(&cache_file).unwrap()).unwrap();
+        assert_eq!(parsed["latest_version"], "2.0.1-rc.10");
+        assert_eq!(parsed["status"], "outdated");
+        assert_eq!(parsed["changed"], true);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

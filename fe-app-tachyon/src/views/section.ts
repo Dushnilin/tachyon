@@ -13020,27 +13020,43 @@ function createSectionContent(section) {
 
           const genVer = data.awg_version || '2.0';
 
-          setWidgetValue('awg_local_address', data.local_address);
-          setWidgetValue('awg_private_key', data.private_key);
-          setWidgetValue('awg_peer_public_key', data.peer_public_key);
-          setWidgetValue('awg_server_address', data.server_address);
-          setWidgetValue('awg_server_port', data.server_port);
-          setWidgetValue('awg_jc', `${data.awg_jc}`);
-          setWidgetValue('awg_jmin', `${data.awg_jmin}`);
-          setWidgetValue('awg_jmax', `${data.awg_jmax}`);
-          setWidgetValue('awg_s1', `${data.awg_s1}`);
-          setWidgetValue('awg_s2', `${data.awg_s2}`);
-          setWidgetValue('awg_h1', `${data.awg_h1}`);
-          setWidgetValue('awg_h2', `${data.awg_h2}`);
-          setWidgetValue('awg_h3', `${data.awg_h3}`);
-          setWidgetValue('awg_h4', `${data.awg_h4}`);
-          setWidgetValue('awg_s3', `${data.awg_s3}`);
-          setWidgetValue('awg_s4', `${data.awg_s4}`);
-          setWidgetValue('awg_i1', cleanAwgPayload(data.awg_i1));
-          setWidgetValue('awg_i2', cleanAwgPayload(data.awg_i2));
-          setWidgetValue('awg_i3', cleanAwgPayload(data.awg_i3));
-          setWidgetValue('awg_i4', cleanAwgPayload(data.awg_i4));
-          setWidgetValue('awg_i5', cleanAwgPayload(data.awg_i5));
+          const pickVal = (k: string, alt?: string) => {
+            const v =
+              data[k] !== undefined && data[k] !== null
+                ? data[k]
+                : alt && data[alt] !== undefined && data[alt] !== null
+                  ? data[alt]
+                  : '';
+            return String(v);
+          };
+
+          setWidgetValue('awg_local_address', pickVal('local_address'));
+          setWidgetValue('awg_private_key', pickVal('private_key'));
+          setWidgetValue(
+            'awg_peer_public_key',
+            pickVal('peer_public_key', 'public_key'),
+          );
+          setWidgetValue(
+            'awg_server_address',
+            pickVal('server_address', 'server'),
+          );
+          setWidgetValue('awg_server_port', pickVal('server_port'));
+          setWidgetValue('awg_jc', pickVal('awg_jc', 'jc'));
+          setWidgetValue('awg_jmin', pickVal('awg_jmin', 'jmin'));
+          setWidgetValue('awg_jmax', pickVal('awg_jmax', 'jmax'));
+          setWidgetValue('awg_s1', pickVal('awg_s1', 's1'));
+          setWidgetValue('awg_s2', pickVal('awg_s2', 's2'));
+          setWidgetValue('awg_h1', pickVal('awg_h1', 'h1'));
+          setWidgetValue('awg_h2', pickVal('awg_h2', 'h2'));
+          setWidgetValue('awg_h3', pickVal('awg_h3', 'h3'));
+          setWidgetValue('awg_h4', pickVal('awg_h4', 'h4'));
+          setWidgetValue('awg_s3', pickVal('awg_s3', 's3'));
+          setWidgetValue('awg_s4', pickVal('awg_s4', 's4'));
+          setWidgetValue('awg_i1', cleanAwgPayload(pickVal('awg_i1', 'i1')));
+          setWidgetValue('awg_i2', cleanAwgPayload(pickVal('awg_i2', 'i2')));
+          setWidgetValue('awg_i3', cleanAwgPayload(pickVal('awg_i3', 'i3')));
+          setWidgetValue('awg_i4', cleanAwgPayload(pickVal('awg_i4', 'i4')));
+          setWidgetValue('awg_i5', cleanAwgPayload(pickVal('awg_i5', 'i5')));
 
           setWidgetValue('awg_version', genVer);
 
@@ -13064,9 +13080,13 @@ function createSectionContent(section) {
 
           setState('success', _('Generated!'));
           resetAfter(2500);
-          let successMsg = _(
-            'AmneziaWG (Cloudflare WARP) configuration generated and loaded successfully!',
-          );
+          const epInfo = data.endpoint
+            ? `\n${_('Endpoint')}: ${data.endpoint}${data.rtt_ms != null ? ` (${data.rtt_ms} ms)` : ''}`
+            : '';
+          let successMsg =
+            _(
+              'AmneziaWG (Cloudflare WARP) configuration generated and loaded successfully!',
+            ) + epInfo;
           if (currentVersion !== '2.0') {
             successMsg +=
               '\n\n' +

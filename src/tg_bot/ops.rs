@@ -2646,11 +2646,21 @@ async fn promote_lkg_reply(state: &Arc<AppState>) -> BotReply {
 
 fn describe_bot_proxy(d: &RouterStoreData, core_running: bool, ru: bool) -> String {
     let sec_ref = d.telegram.bot_proxy_section.trim();
+    let fallback_socks = d.telegram.fallback_socks.trim();
     let resolved = resolve_tg_proxy_url(d, core_running);
     if sec_ref.eq_ignore_ascii_case("direct") {
         tr(ru, "Direct (без прокси)", "Direct (no proxy)").to_string()
+    } else if sec_ref.eq_ignore_ascii_case("fallback_socks") {
+        if fallback_socks.is_empty() {
+            tr(ru, "Fallback SOCKS (не задан)", "Fallback SOCKS (not set)").to_string()
+        } else {
+            format!("Fallback SOCKS ({fallback_socks})")
+        }
     } else if sec_ref.is_empty() {
         match resolved {
+            Some(url) if !core_running && !fallback_socks.is_empty() => {
+                format!("Fallback SOCKS ({url})")
+            }
             Some(url) => format!("Auto ({url})"),
             None => tr(ru, "Auto (ядро остановлено)", "Auto (core stopped)").to_string(),
         }
@@ -2662,7 +2672,10 @@ fn describe_bot_proxy(d: &RouterStoreData, core_running: bool, ru: bool) -> Stri
     }
 }
 
-async fn render_bot_settings(state: &Arc<AppState>) -> BotReply {
+async fn render_bot_settings_with_notice(
+    state: &Arc<AppState>,
+    notice: Option<String>,
+) -> BotReply {
     let (d, core_running) = {
         let data = state.data.read().await.clone();
         let live = state.live.read().await;
@@ -2680,14 +2693,25 @@ async fn render_bot_settings(state: &Arc<AppState>) -> BotReply {
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let socks_disp = if tg.fallback_socks.trim().is_empty() {
+        "-"
+    } else {
+        tg.fallback_socks.trim()
+    };
 
-    let text = format!(
+    let mut lines = Vec::new();
+    if let Some(n) = notice {
+        lines.push(n);
+        lines.push(String::new());
+    }
+    lines.push(format!(
         "<b>{}</b>\n\
-         {}: <b>{}</b>\n\
+         {}: <b>{}</b> | {}: <code>{}</code>\n\
          {}: <code>{}</code>\n\
-         {}: <code>{}</code>\n\
-         {}: {} (<code>{} - {}</code>{})\n\
-         {}: <code>{}</code> | {}: <code>{}s</code>\n\
+         Direct fallback: {} | SOCKS5: <code>{}</code>\n\
+         {}: {} (<code>{} - {}</code>{}, crit-bypass: {})\n\
+         {}: {} (<code>{:02}:00</code>)\n\
+         {}: <code>{}</code> | {}: <code>{}s</code> | Cooldown: <code>{}s</code>\n\
          Admin IDs ({}): <code>{}</code>",
         tr(ru, "Настройки Telegram-бота", "Telegram Bot Settings"),
         tr(ru, "Имя роутера", "Router Name"),
@@ -2696,6 +2720,12 @@ async fn render_bot_settings(state: &Arc<AppState>) -> BotReply {
         if ru { "ru" } else { "en" },
         tr(ru, "Прокси бота", "Bot Proxy"),
         escape_html(&describe_bot_proxy(&d, core_running, ru)),
+        if tg.bot_direct_fallback {
+            "[ON]"
+        } else {
+            "[OFF]"
+        },
+        escape_html(socks_disp),
         tr(ru, "Тихие часы", "Quiet Hours"),
         if tg.quiet_hours_enabled {
             "[ON]"
@@ -2705,6 +2735,18 @@ async fn render_bot_settings(state: &Arc<AppState>) -> BotReply {
         escape_html(&tg.quiet_hours_start),
         escape_html(&tg.quiet_hours_end),
         if in_quiet { " · active" } else { "" },
+        if tg.quiet_hours_critical_bypass {
+            "ON"
+        } else {
+            "OFF"
+        },
+        tr(ru, "Ежедневный отчёт", "Daily Report"),
+        if tg.daily_report_enabled {
+            "[ON]"
+        } else {
+            "[OFF]"
+        },
+        tg.daily_report_hour.min(23),
         tr(ru, "Токен", "Token"),
         if tg.bot_token.trim().is_empty() {
             "missing"
@@ -2713,9 +2755,10 @@ async fn render_bot_settings(state: &Arc<AppState>) -> BotReply {
         },
         tr(ru, "Интервал", "Poll"),
         tg.poll_interval,
+        tg.alert_cooldown_secs,
         tg.admin_ids.len(),
         escape_html(&admins_str)
-    );
+    ));
 
     let kb = inline_kb(vec![
         vec![
@@ -2728,6 +2771,35 @@ async fn render_bot_settings(state: &Arc<AppState>) -> BotReply {
         ],
         vec![
             cb_btn(
+                if tg.bot_direct_fallback {
+                    tr(ru, "Прямой резерв: ON", "Direct Fallback: ON")
+                } else {
+                    tr(ru, "Прямой резерв: OFF", "Direct Fallback: OFF")
+                },
+                "bot_direct_tog",
+            ),
+            cb_btn("Fallback SOCKS5", "bot_socks_ask"),
+        ],
+        vec![
+            cb_btn(
+                &format!(
+                    "{}: {}s",
+                    tr(ru, "Опрос", "Poll"),
+                    tg.poll_interval.clamp(1, 300)
+                ),
+                "bot_poll_menu",
+            ),
+            cb_btn(
+                &format!(
+                    "{}: {}",
+                    tr(ru, "Отчёт", "Report"),
+                    if tg.daily_report_enabled { "ON" } else { "OFF" }
+                ),
+                "bot_report_menu",
+            ),
+        ],
+        vec![
+            cb_btn(
                 if tg.quiet_hours_enabled {
                     tr(ru, "Тихие часы: ON", "Quiet Hours: ON")
                 } else {
@@ -2735,19 +2807,29 @@ async fn render_bot_settings(state: &Arc<AppState>) -> BotReply {
                 },
                 "bot_quiet_tog",
             ),
-            cb_btn(tr(ru, "Задать интервал", "Quiet Window"), "bot_quiet_ask"),
+            cb_btn(tr(ru, "Настроить тихие часы", "Quiet Config"), "/quiet"),
         ],
         vec![
             cb_btn(tr(ru, "Уведомления", "Notifications"), "bot_notify_menu"),
             cb_btn(tr(ru, "Переключатели", "Quick Toggles"), "bot_toggles_menu"),
         ],
-        vec![cb_btn(
-            tr(ru, "Добавить Admin ID", "Add Admin ID"),
-            "bot_admin_ask",
-        )],
-        vec![cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu")],
+        vec![
+            cb_btn(
+                &format!("{} ({})", tr(ru, "Админы", "Admins"), tg.admin_ids.len()),
+                "bot_admins_menu",
+            ),
+            cb_btn(tr(ru, "Тест API", "Test API"), "bot_test_conn"),
+        ],
+        vec![
+            cb_btn(tr(ru, "Обновить команды", "Sync Commands"), "bot_sync_cmds"),
+            cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu"),
+        ],
     ]);
-    BotReply::with_kb(text, kb)
+    BotReply::with_kb(lines.join("\n"), kb)
+}
+
+async fn render_bot_settings(state: &Arc<AppState>) -> BotReply {
+    render_bot_settings_with_notice(state, None).await
 }
 
 async fn set_bot_language_reply(state: &Arc<AppState>, arg: &str) -> BotReply {
@@ -2885,7 +2967,7 @@ async fn render_quiet_hours_view(state: &Arc<AppState>) -> BotReply {
     let ru = is_ru(&d);
     let tg = &d.telegram;
     let text = format!(
-        "<b>{}</b>\n{}: {} (<code>{} - {}</code>)",
+        "<b>{}</b>\n{}: {} (<code>{} - {}</code>)\n{}: {}",
         tr(ru, "Тихие часы уведомлений", "Quiet Hours"),
         tr(ru, "Статус", "Status"),
         if tg.quiet_hours_enabled {
@@ -2894,7 +2976,17 @@ async fn render_quiet_hours_view(state: &Arc<AppState>) -> BotReply {
             "[OFF]"
         },
         escape_html(&tg.quiet_hours_start),
-        escape_html(&tg.quiet_hours_end)
+        escape_html(&tg.quiet_hours_end),
+        tr(
+            ru,
+            "Критические события (сбой/утечка DNS)",
+            "Critical alerts during quiet hours"
+        ),
+        if tg.quiet_hours_critical_bypass {
+            tr(ru, "пропускать [ON]", "bypass [ON]")
+        } else {
+            tr(ru, "тихие [OFF]", "muted [OFF]")
+        }
     );
     let kb = inline_kb(vec![
         vec![
@@ -2908,6 +3000,14 @@ async fn render_quiet_hours_view(state: &Arc<AppState>) -> BotReply {
             ),
             cb_btn(tr(ru, "Изменить время", "Set Window"), "bot_quiet_ask"),
         ],
+        vec![cb_btn(
+            if tg.quiet_hours_critical_bypass {
+                tr(ru, "Критические: Пропускать", "Critical: Bypass")
+            } else {
+                tr(ru, "Критические: Тихие", "Critical: Muted")
+            },
+            "bot_quiet_crit_tog",
+        )],
         vec![
             cb_btn(tr(ru, "Настройки бота", "Bot Settings"), "bot_cfg"),
             cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu"),
@@ -2990,7 +3090,7 @@ async fn render_notify_menu(state: &Arc<AppState>) -> BotReply {
     let ru = is_ru(&d);
     let tg = &d.telegram;
 
-    let items: [(&str, &str, &str, bool); 14] = [
+    let items: [(&str, &str, &str, bool); 15] = [
         (
             "smart_detect",
             "Smart Detect",
@@ -3034,12 +3134,14 @@ async fn render_notify_menu(state: &Arc<AppState>) -> BotReply {
             "Route Alerts",
             tg.notify_route_alert,
         ),
+        ("fleet", "Флот роутеров", "Fleet Routers", tg.notify_fleet),
         ("honeypot", "Honeypot", "Honeypot", tg.notify_honeypot),
     ];
 
     let mut lines = vec![format!(
-        "<b>{}</b>",
-        tr(ru, "Уведомления Telegram-бота", "Bot Notification Filters")
+        "<b>{}</b>\nCooldown: <code>{}s</code>",
+        tr(ru, "Уведомления Telegram-бота", "Bot Notification Filters"),
+        tg.alert_cooldown_secs
     )];
     let mut btns: Vec<Value> = Vec::new();
     for (key, lbl_ru, lbl_en, val) in items {
@@ -3056,6 +3158,12 @@ async fn render_notify_menu(state: &Arc<AppState>) -> BotReply {
     rows.push(vec![
         cb_btn(tr(ru, "Включить все", "Enable All"), "bot_notify_all 1"),
         cb_btn(tr(ru, "Выключить все", "Disable All"), "bot_notify_all 0"),
+    ]);
+    rows.push(vec![
+        cb_btn("Cooldown 60s", "bot_cooldown_set 60"),
+        cb_btn("300s", "bot_cooldown_set 300"),
+        cb_btn("900s", "bot_cooldown_set 900"),
+        cb_btn("1800s", "bot_cooldown_set 1800"),
     ]);
     rows.push(vec![
         cb_btn(tr(ru, "Переключатели", "Quick Toggles"), "bot_toggles_menu"),
@@ -3091,6 +3199,7 @@ async fn toggle_notify_field_reply(state: &Arc<AppState>, field: &str) -> BotRep
             "honeypot" | "notify_honeypot" => tg.notify_honeypot = !tg.notify_honeypot,
             "parental" | "notify_parental" => tg.notify_parental = !tg.notify_parental,
             "route_alert" | "notify_route_alert" => tg.notify_route_alert = !tg.notify_route_alert,
+            "fleet" | "notify_fleet" => tg.notify_fleet = !tg.notify_fleet,
             _ => anyhow::bail!("Unknown notification flag: {key}"),
         }
         Ok(())
@@ -3122,6 +3231,7 @@ async fn set_all_notify_reply(state: &Arc<AppState>, arg: &str) -> BotReply {
         tg.notify_honeypot = target;
         tg.notify_parental = target;
         tg.notify_route_alert = target;
+        tg.notify_fleet = target;
         Ok(())
     })
     .await;
@@ -3504,6 +3614,12 @@ async fn render_bot_proxy_menu(state: &Arc<AppState>) -> BotReply {
         ),
         cb_btn("Direct (WAN)", "bot_proxy_set direct"),
     ]];
+    if !d.telegram.fallback_socks.trim().is_empty() {
+        rows.push(vec![cb_btn(
+            &format!("Fallback SOCKS ({})", d.telegram.fallback_socks.trim()),
+            "bot_proxy_set fallback_socks",
+        )]);
+    }
 
     let mut sec_btns: Vec<Value> = Vec::new();
     for s in d
@@ -3552,6 +3668,8 @@ async fn set_bot_proxy_reply(
         let d = state.data.read().await;
         let matched = new_val.is_empty()
             || new_val.eq_ignore_ascii_case("direct")
+            || (new_val.eq_ignore_ascii_case("fallback_socks")
+                && !d.telegram.fallback_socks.trim().is_empty())
             || d.sections
                 .iter()
                 .any(|s| s.enabled && (s.id == new_val || s.label.eq_ignore_ascii_case(&new_val)));
@@ -3578,6 +3696,8 @@ async fn set_bot_proxy_reply(
 
     let normalized = if new_val.eq_ignore_ascii_case("direct") {
         "direct".to_string()
+    } else if new_val.eq_ignore_ascii_case("fallback_socks") {
+        "fallback_socks".to_string()
     } else {
         new_val
     };
@@ -3664,6 +3784,368 @@ async fn add_admin_id_reply(state: &Arc<AppState>, raw: &str) -> BotReply {
     }
 }
 
+async fn render_bot_admins_menu(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
+    let d = state.data.read().await.clone();
+    let ru = is_ru(&d);
+    let mut lines = Vec::new();
+    if let Some(n) = notice {
+        lines.push(n);
+        lines.push(String::new());
+    }
+    lines.push(format!(
+        "<b>{}</b> ({})",
+        tr(ru, "Администраторы бота", "Bot Administrators"),
+        d.telegram.admin_ids.len()
+    ));
+    let mut rows = Vec::new();
+    for &id in &d.telegram.admin_ids {
+        lines.push(format!("• <code>{id}</code>"));
+        rows.push(vec![cb_btn(
+            &format!("{} {id}", tr(ru, "Удалить", "Remove")),
+            &format!("bot_admin_del {id}"),
+        )]);
+    }
+    rows.push(vec![cb_btn(
+        tr(ru, "+ Добавить Admin ID", "+ Add Admin ID"),
+        "bot_admin_ask",
+    )]);
+    rows.push(vec![
+        cb_btn(tr(ru, "<- Настройки бота", "<- Bot Settings"), "bot_cfg"),
+        cb_btn(tr(ru, "Меню", "Menu"), "menu"),
+    ]);
+    BotReply::with_kb(lines.join("\n"), inline_kb(rows))
+}
+
+async fn remove_admin_id_reply(
+    state: &Arc<AppState>,
+    requester_chat_id: i64,
+    raw: &str,
+) -> BotReply {
+    let ru = is_ru(&*state.data.read().await);
+    let Ok(target_id) = raw.trim().parse::<i64>() else {
+        return render_bot_admins_menu(
+            state,
+            Some(tr(ru, "[ERR] Некорректный ID", "[ERR] Invalid Admin ID").to_string()),
+        )
+        .await;
+    };
+    if target_id == requester_chat_id {
+        return render_bot_admins_menu(
+            state,
+            Some(
+                tr(
+                    ru,
+                    "[!] Нельзя удалить собственный текущий Chat ID.",
+                    "[!] You cannot remove your own current Chat ID.",
+                )
+                .to_string(),
+            ),
+        )
+        .await;
+    }
+    let cur_len = state.data.read().await.telegram.admin_ids.len();
+    if cur_len <= 1 {
+        return render_bot_admins_menu(
+            state,
+            Some(
+                tr(
+                    ru,
+                    "[!] Нельзя удалить последнего администратора.",
+                    "[!] Cannot remove the last remaining administrator.",
+                )
+                .to_string(),
+            ),
+        )
+        .await;
+    }
+    let note = match update_telegram_cfg(state, |tg| {
+        if tg.admin_ids.len() <= 1 {
+            anyhow::bail!("Cannot remove last admin");
+        }
+        tg.admin_ids.retain(|&id| id != target_id);
+        Ok(())
+    })
+    .await
+    {
+        Ok(_) => format!(
+            "[OK] Admin ID <code>{target_id}</code> {}",
+            tr(ru, "удалён.", "removed.")
+        ),
+        Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
+    };
+    render_bot_admins_menu(state, Some(note)).await
+}
+
+async fn toggle_direct_fallback_reply(state: &Arc<AppState>) -> BotReply {
+    let _ = update_telegram_cfg(state, |tg| {
+        tg.bot_direct_fallback = !tg.bot_direct_fallback;
+        Ok(())
+    })
+    .await;
+    render_bot_settings(state).await
+}
+
+async fn toggle_quiet_crit_bypass_reply(state: &Arc<AppState>) -> BotReply {
+    let _ = update_telegram_cfg(state, |tg| {
+        tg.quiet_hours_critical_bypass = !tg.quiet_hours_critical_bypass;
+        Ok(())
+    })
+    .await;
+    render_quiet_hours_view(state).await
+}
+
+async fn render_poll_interval_menu(state: &Arc<AppState>) -> BotReply {
+    let d = state.data.read().await.clone();
+    let ru = is_ru(&d);
+    let cur = d.telegram.poll_interval.clamp(1, 300);
+    let text = format!(
+        "<b>{}</b>\n{}: <code>{cur}s</code>",
+        tr(ru, "Интервал опроса Telegram", "Bot Poll Interval"),
+        tr(ru, "Текущий", "Current")
+    );
+    let opts = [2u32, 5, 10, 30, 60];
+    let mut btns = Vec::new();
+    for s in opts {
+        let mark = if cur == s { "[*] " } else { "" };
+        btns.push(cb_btn(&format!("{mark}{s}s"), &format!("bot_poll_set {s}")));
+    }
+    let rows = vec![
+        btns[..3].to_vec(),
+        btns[3..].to_vec(),
+        vec![cb_btn(
+            tr(ru, "<- Настройки бота", "<- Bot Settings"),
+            "bot_cfg",
+        )],
+    ];
+    BotReply::with_kb(text, inline_kb(rows))
+}
+
+async fn set_poll_interval_reply(state: &Arc<AppState>, arg: &str) -> BotReply {
+    let secs = arg.trim().parse::<u32>().unwrap_or(5).clamp(1, 300);
+    let _ = update_telegram_cfg(state, |tg| {
+        tg.poll_interval = secs;
+        Ok(())
+    })
+    .await;
+    let ru = is_ru(&*state.data.read().await);
+    render_bot_settings_with_notice(
+        state,
+        Some(format!(
+            "[OK] {}: <code>{secs}s</code>",
+            tr(ru, "Интервал обновлён", "Poll interval updated")
+        )),
+    )
+    .await
+}
+
+async fn set_fallback_socks_reply(state: &Arc<AppState>, raw: &str) -> BotReply {
+    let ru = is_ru(&*state.data.read().await);
+    let trimmed = raw.trim();
+    let val = if trimmed.eq_ignore_ascii_case("off")
+        || trimmed.eq_ignore_ascii_case("clear")
+        || trimmed == "-"
+    {
+        String::new()
+    } else if trimmed.starts_with("socks5://")
+        || trimmed.starts_with("socks5h://")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+    {
+        trimmed.to_string()
+    } else if let Some((h, p)) = trimmed.rsplit_once(':')
+        && !h.trim().is_empty()
+        && p.trim().parse::<u16>().is_ok()
+    {
+        trimmed.to_string()
+    } else {
+        return BotReply::with_kb(
+            format!(
+                "[ERR] {}",
+                tr(
+                    ru,
+                    "Укажите <code>127.0.0.1:1080</code> или URL (<code>socks5://...</code>), либо <code>off</code> для очистки.",
+                    "Enter <code>127.0.0.1:1080</code> or URL (<code>socks5://...</code>), or <code>off</code> to clear."
+                )
+            ),
+            inline_kb(vec![vec![
+                cb_btn(tr(ru, "Повторить", "Retry"), "bot_socks_ask"),
+                cb_btn(tr(ru, "Настройки бота", "Bot Settings"), "bot_cfg"),
+            ]]),
+        );
+    };
+    match update_telegram_cfg(state, |tg| {
+        tg.fallback_socks = val.clone();
+        Ok(())
+    })
+    .await
+    {
+        Ok(_) => {
+            render_bot_settings_with_notice(
+                state,
+                Some(if val.is_empty() {
+                    tr(
+                        ru,
+                        "[OK] Fallback SOCKS очищен.",
+                        "[OK] Fallback SOCKS cleared.",
+                    )
+                    .to_string()
+                } else {
+                    format!("[OK] Fallback SOCKS: <code>{}</code>", escape_html(&val))
+                }),
+            )
+            .await
+        }
+        Err(e) => BotReply::text(format!("[ERR] {}", escape_html(&e.to_string()))),
+    }
+}
+
+async fn render_daily_report_menu(state: &Arc<AppState>) -> BotReply {
+    let d = state.data.read().await.clone();
+    let ru = is_ru(&d);
+    let tg = &d.telegram;
+    let hr = tg.daily_report_hour.min(23);
+    let text = format!(
+        "<b>{}</b>\n{}: {} | {}: <code>{hr:02}:00</code>",
+        tr(ru, "Ежедневный отчёт роутера", "Daily Status Report"),
+        tr(ru, "Статус", "Status"),
+        if tg.daily_report_enabled {
+            "[ON]"
+        } else {
+            "[OFF]"
+        },
+        tr(ru, "Час отправки", "Hour"),
+    );
+    let hours = [0u8, 6, 8, 9, 12, 18, 21];
+    let hour_btns: Vec<Value> = hours
+        .iter()
+        .map(|&h| {
+            let mark = if hr == h { "*" } else { "" };
+            cb_btn(&format!("{mark}{h:02}:00"), &format!("bot_report_hour {h}"))
+        })
+        .collect();
+    let rows = vec![
+        vec![
+            cb_btn(
+                if tg.daily_report_enabled {
+                    tr(ru, "Выключить отчёт", "Disable Report")
+                } else {
+                    tr(ru, "Включить отчёт", "Enable Report")
+                },
+                "bot_report_tog",
+            ),
+            cb_btn(tr(ru, "Отправить сейчас", "View Now"), "/report"),
+        ],
+        hour_btns[..4].to_vec(),
+        hour_btns[4..].to_vec(),
+        vec![cb_btn(
+            tr(ru, "<- Настройки бота", "<- Bot Settings"),
+            "bot_cfg",
+        )],
+    ];
+    BotReply::with_kb(text, inline_kb(rows))
+}
+
+async fn toggle_daily_report_reply(state: &Arc<AppState>) -> BotReply {
+    let _ = update_telegram_cfg(state, |tg| {
+        tg.daily_report_enabled = !tg.daily_report_enabled;
+        Ok(())
+    })
+    .await;
+    render_daily_report_menu(state).await
+}
+
+async fn set_daily_report_hour_reply(state: &Arc<AppState>, arg: &str) -> BotReply {
+    let hr = arg.trim().parse::<u8>().unwrap_or(9).min(23);
+    let _ = update_telegram_cfg(state, |tg| {
+        tg.daily_report_hour = hr;
+        tg.daily_report_enabled = true;
+        Ok(())
+    })
+    .await;
+    render_daily_report_menu(state).await
+}
+
+async fn set_cooldown_reply(state: &Arc<AppState>, arg: &str) -> BotReply {
+    let secs = arg.trim().parse::<u32>().unwrap_or(300).clamp(30, 86_400);
+    let _ = update_telegram_cfg(state, |tg| {
+        tg.alert_cooldown_secs = secs;
+        Ok(())
+    })
+    .await;
+    render_notify_menu(state).await
+}
+
+async fn run_bot_self_test_reply(state: &Arc<AppState>) -> BotReply {
+    let (d, core_running) = {
+        let data = state.data.read().await.clone();
+        let live = state.live.read().await;
+        (data, live.core_running)
+    };
+    let ru = is_ru(&d);
+    let tok = d.telegram.bot_token.trim();
+    if tok.is_empty() {
+        return render_bot_settings_with_notice(
+            state,
+            Some(tr(ru, "[ERR] Bot token не задан.", "[ERR] Bot token is empty.").to_string()),
+        )
+        .await;
+    }
+    let proxy = resolve_tg_proxy_url(&d, core_running);
+    let url = format!("https://api.telegram.org/bot{tok}/getMe");
+    let note = match super::transport::curl_telegram_api(
+        &url,
+        None,
+        6,
+        proxy.as_deref(),
+        d.telegram.bot_direct_fallback,
+    )
+    .await
+    {
+        Ok(bytes) => {
+            let v: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            let uname = v
+                .pointer("/result/username")
+                .and_then(Value::as_str)
+                .unwrap_or("bot");
+            format!(
+                "[OK] API {}: @{} (via {})",
+                tr(ru, "доступен", "reachable"),
+                escape_html(uname),
+                escape_html(proxy.as_deref().unwrap_or("direct"))
+            )
+        }
+        Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
+    };
+    render_bot_settings_with_notice(state, Some(note)).await
+}
+
+async fn sync_bot_commands_reply(state: &Arc<AppState>) -> BotReply {
+    let (d, core_running) = {
+        let data = state.data.read().await.clone();
+        let live = state.live.read().await;
+        (data, live.core_running)
+    };
+    let ru = is_ru(&d);
+    let proxy = resolve_tg_proxy_url(&d, core_running);
+    let note = match super::transport::register_bot_commands(
+        d.telegram.bot_token.trim(),
+        ru,
+        proxy.as_deref(),
+        d.telegram.bot_direct_fallback,
+    )
+    .await
+    {
+        Ok(()) => tr(
+            ru,
+            "[OK] Меню команд Telegram обновлено.",
+            "[OK] Telegram bot commands synchronized.",
+        )
+        .to_string(),
+        Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
+    };
+    render_bot_settings_with_notice(state, Some(note)).await
+}
+
 // ---------------------------------------------------------------------------
 // Public Dispatcher Entrypoints
 // ---------------------------------------------------------------------------
@@ -3692,7 +4174,7 @@ async fn dispatch_diag_ops(
     core: &Arc<CoreManager>,
 ) -> Option<BotReply> {
     let fut: BoxOpsFuture<'_> = match cmd_lc {
-        "/doctor" | "doc_run" => Box::pin(render_doctor(state, core)),
+        "/doctor" | "/diag" | "doc_run" => Box::pin(render_doctor(state, core)),
         "/fix" => {
             if arg.trim().is_empty() {
                 Box::pin(async move {
@@ -3832,11 +4314,11 @@ async fn dispatch_updates_ops(
     core: &Arc<CoreManager>,
 ) -> Option<BotReply> {
     let fut: BoxOpsFuture<'_> = match cmd_lc {
-        "/updates" | "upd_view" => Box::pin(render_updates_view(state, core, false)),
+        "/updates" | "/update" | "upd_view" => Box::pin(render_updates_view(state, core, false)),
         "upd_check" => Box::pin(render_updates_view(state, core, true)),
         "upd_install" => Box::pin(run_update_install_reply(state, core, arg)),
         "upd_rollback" => Box::pin(run_update_rollback_reply(state, core, arg)),
-        "/update_lists" | "upd_lists" => Box::pin(run_lists_update_reply(state, core)),
+        "/update_lists" | "/lists" | "upd_lists" => Box::pin(run_lists_update_reply(state, core)),
         _ => return None,
     };
     Some(fut.await)
@@ -3923,6 +4405,7 @@ async fn dispatch_bot_cfg_ops(
             }
         }
         "bot_quiet_tog" => Box::pin(toggle_quiet_hours_reply(state)),
+        "bot_quiet_crit_tog" => Box::pin(toggle_quiet_crit_bypass_reply(state)),
         "bot_quiet_ask" => Box::pin(set_prompt_reply(
             state,
             chat_id,
@@ -3931,15 +4414,34 @@ async fn dispatch_bot_cfg_ops(
             "Enter quiet hours range as <code>HH:MM-HH:MM</code> (e.g. <code>23:00-07:00</code>):",
             "bot_cfg",
         )),
+        "bot_direct_tog" => Box::pin(toggle_direct_fallback_reply(state)),
+        "bot_socks_ask" => Box::pin(set_prompt_reply(
+            state,
+            chat_id,
+            PendingPromptKind::SetBotFallbackSocks,
+            "Введите резервный SOCKS5/HTTP прокси (<code>127.0.0.1:1080</code> или <code>socks5://...</code>), либо <code>off</code>:",
+            "Enter fallback SOCKS5/HTTP proxy (<code>127.0.0.1:1080</code> or <code>socks5://...</code>), or <code>off</code>:",
+            "bot_cfg",
+        )),
+        "bot_poll_menu" => Box::pin(render_poll_interval_menu(state)),
+        "bot_poll_set" => Box::pin(set_poll_interval_reply(state, arg)),
+        "bot_report_menu" => Box::pin(render_daily_report_menu(state)),
+        "bot_report_tog" => Box::pin(toggle_daily_report_reply(state)),
+        "bot_report_hour" => Box::pin(set_daily_report_hour_reply(state, arg)),
         "/notify" | "/notifications" | "bot_notify_menu" => Box::pin(render_notify_menu(state)),
         "bot_notify_tog" => Box::pin(toggle_notify_field_reply(state, arg)),
         "bot_notify_all" => Box::pin(set_all_notify_reply(state, arg)),
+        "bot_cooldown_set" => Box::pin(set_cooldown_reply(state, arg)),
         "/toggles" | "/features" | "bot_toggles_menu" => {
             Box::pin(render_toggles_menu(state, arg, None))
         }
         "bot_feat_tog" => Box::pin(toggle_feature_setting_reply(state, core, arg)),
         "bot_proxy_menu" => Box::pin(render_bot_proxy_menu(state)),
         "bot_proxy_set" => Box::pin(set_bot_proxy_reply(state, core, arg)),
+        "bot_admins_menu" => Box::pin(render_bot_admins_menu(state, None)),
+        "bot_admin_del" => Box::pin(remove_admin_id_reply(state, chat_id, arg)),
+        "bot_test_conn" => Box::pin(run_bot_self_test_reply(state)),
+        "bot_sync_cmds" => Box::pin(sync_bot_commands_reply(state)),
         "bot_admin_ask" => Box::pin(set_prompt_reply(
             state,
             chat_id,
@@ -4104,6 +4606,10 @@ async fn handle_ops_prompt_inner(
         PendingPromptKind::SetQuietHours => {
             clear_chat_prompt(chat_id);
             Box::pin(set_quiet_hours_window_reply(state, input))
+        }
+        PendingPromptKind::SetBotFallbackSocks => {
+            clear_chat_prompt(chat_id);
+            Box::pin(set_fallback_socks_reply(state, input))
         }
         PendingPromptKind::AddAdminId => {
             clear_chat_prompt(chat_id);

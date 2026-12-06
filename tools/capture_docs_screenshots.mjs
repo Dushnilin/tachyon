@@ -1502,8 +1502,13 @@ async function fetchLuciStatic(relPath, cacheDir, luciBaseUrl, luciBaseDir) {
     return { buf: fs.readFileSync(cachedPath), contentType: guessMime(safeRel) };
   }
 
-  const targetUrl = `${luciBaseUrl.replace(/\/+$/, '')}/luci-static/${safeRel}`;
-  const res = await fetch(targetUrl);
+  const baseParsed = new URL(luciBaseUrl);
+  const cleanRel = safeRel.replace(/^\/+/, '');
+  const resolved = new URL(`/luci-static/${cleanRel}`, baseParsed.origin);
+  if (resolved.origin !== baseParsed.origin || !resolved.pathname.startsWith('/luci-static/')) {
+    return null;
+  }
+  const res = await fetch(resolved.toString());
   if (!res.ok) return null;
   const buf = Buffer.from(await res.arrayBuffer());
   fs.mkdirSync(path.dirname(cachedPath), { recursive: true });
@@ -1765,11 +1770,11 @@ function createProxyShim({ daemonPort, cacheDir, luciBaseUrl, luciBaseDir, demo,
         }
       } catch (err) {
         if (!isShuttingDown?.()) {
-          console.error(`[shim 502] ${req.method} ${req.url}:`, err?.message || err);
+          console.error('[shim 502]', req.method, req.url, err?.message || String(err));
         }
         if (!res.headersSent) {
           res.writeHead(502, { 'Content-Type': 'text/plain' });
-          res.end(String(err));
+          res.end('Upstream proxy error');
         }
       }
     });

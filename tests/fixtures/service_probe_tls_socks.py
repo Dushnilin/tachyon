@@ -161,6 +161,7 @@ def main():
     tls = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
     tls.plain_port = plain.server_port
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(str(cert_path), str(key_path))
     tls.socket = context.wrap_socket(tls.socket, server_side=True)
 

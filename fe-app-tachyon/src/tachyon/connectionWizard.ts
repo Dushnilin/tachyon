@@ -2386,11 +2386,14 @@ export function openConnectionWizardModal(
                 if (res && res.code === 0 && res.stdout) {
                   const data = JSON.parse(String(res.stdout).trim());
                   applyGeneratedWarpPayload(data);
+                  const epSuffix = data?.endpoint
+                    ? ` (${data.endpoint}${data.rtt_ms != null ? `, ${data.rtt_ms} ms` : ''})`
+                    : '';
                   showToast(
                     tr(
                       'Ключи Cloudflare WARP успешно зарегистрированы!',
                       'Cloudflare WARP keys registered!',
-                    ),
+                    ) + epSuffix,
                     'success',
                   );
                 } else {

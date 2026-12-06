@@ -131,7 +131,10 @@ pub(crate) enum PendingPromptKind {
     ImportSnapshotPayload,
     SetRouterName,
     SetQuietHours,
+    SetBotFallbackSocks,
     AddAdminId,
+    CreateSectionLabel,
+    RenameSection { sec_id: String },
     FleetAddName,
     FleetAddUrl { name: String },
     FleetAddToken { name: String, url: String },
@@ -309,10 +312,26 @@ pub(crate) fn peek_chat_prompt(chat_id: i64) -> Option<PendingPromptKind> {
     guard.get(&chat_id).map(|e| e.kind.clone())
 }
 
+fn normalize_tg_proxy_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("://") {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("socks5h://{trimmed}"))
+    }
+}
+
 pub(crate) fn resolve_tg_proxy_url(d: &RouterStoreData, core_running: bool) -> Option<String> {
     let sec_id = d.telegram.bot_proxy_section.trim();
+    let fallback_socks = normalize_tg_proxy_url(&d.telegram.fallback_socks);
     if sec_id.eq_ignore_ascii_case("direct") {
         return None;
+    }
+    if sec_id.eq_ignore_ascii_case("fallback_socks") {
+        return fallback_socks;
     }
     if !sec_id.is_empty()
         && let Some(sec) = d
@@ -326,12 +345,12 @@ pub(crate) fn resolve_tg_proxy_url(d: &RouterStoreData, core_running: bool) -> O
         if core_running {
             return Some("http://127.0.0.1:4535".to_string());
         }
-        return None;
+        return fallback_socks;
     }
     if core_running {
         Some("http://127.0.0.1:4534".to_string())
     } else {
-        None
+        fallback_socks
     }
 }
 
@@ -522,7 +541,8 @@ pub(crate) fn should_suppress_for_quiet_hours_at(
     tg: &crate::store::TgBotConfig,
     is_critical: bool,
 ) -> bool {
-    !is_critical
+    let bypass = is_critical && tg.quiet_hours_critical_bypass;
+    !bypass
         && tg.quiet_hours_enabled
         && is_in_quiet_hours_at(now_local_secs, &tg.quiet_hours_start, &tg.quiet_hours_end)
 }
@@ -1901,15 +1921,25 @@ pub(crate) struct BotEventObserver {
     sub_state: HashMap<String, (i64, String)>,
     parental_blocked: HashMap<String, bool>,
     smart_detect_domain_count: usize,
+    smart_detect_domains: HashSet<String>,
     last_clash_poll_unix: i64,
     last_cert_check_unix: i64,
     warned_cert_paths: HashSet<String>,
+    pub(crate) alert_cooldown_secs: i64,
     pub(crate) last_crash_alerts: HashMap<String, i64>,
     pub(crate) last_restart_alerts: HashMap<String, i64>,
     pub(crate) last_switch_alerts: HashMap<String, (i64, u32)>,
 }
 
 impl BotEventObserver {
+    fn effective_cooldown(&self) -> i64 {
+        if self.alert_cooldown_secs > 0 {
+            self.alert_cooldown_secs
+        } else {
+            300
+        }
+    }
+
     fn should_emit_rate_limited(
         map: &mut HashMap<String, i64>,
         key: &str,
@@ -1930,11 +1960,13 @@ impl BotEventObserver {
     }
 
     pub(crate) fn should_emit_crash_alert(&mut self, key: &str, now: i64) -> bool {
-        Self::should_emit_rate_limited(&mut self.last_crash_alerts, key, now, 300)
+        let cd = self.effective_cooldown();
+        Self::should_emit_rate_limited(&mut self.last_crash_alerts, key, now, cd)
     }
 
     pub(crate) fn should_emit_restart_alert(&mut self, key: &str, now: i64) -> bool {
-        Self::should_emit_rate_limited(&mut self.last_restart_alerts, key, now, 300)
+        let cd = self.effective_cooldown();
+        Self::should_emit_rate_limited(&mut self.last_restart_alerts, key, now, cd)
     }
 }
 
@@ -2086,6 +2118,7 @@ pub(crate) fn collect_clash_node_switch_notifications_at(
                 .insert(format!("{}::{}", sec.id, active_group), resolved_node);
             continue;
         }
+        let switch_cd = obs.effective_cooldown();
         let track_key = format!("{}::{}", sec.id, active_group);
         if let Some(prev) = obs.clash_active_nodes.get(&track_key)
             && prev != &resolved_node
@@ -2094,7 +2127,7 @@ pub(crate) fn collect_clash_node_switch_notifications_at(
         {
             let suppress = if let Some((last_ts, suppressed)) =
                 obs.last_switch_alerts.get_mut(&track_key)
-                && now.saturating_sub(*last_ts) < 300
+                && now.saturating_sub(*last_ts) < switch_cd
             {
                 *suppressed = suppressed.saturating_add(1);
                 true
@@ -2321,6 +2354,7 @@ async fn observe_and_notify_events(
     };
     let now = unix_now_secs();
     let ru = is_ru(&d);
+    obs.alert_cooldown_secs = i64::from(d.telegram.alert_cooldown_secs.clamp(30, 86_400));
 
     let mut cur_sub_state = HashMap::new();
     for src in &d.outbound_sources {
@@ -2341,12 +2375,20 @@ async fn observe_and_notify_events(
         cur_parental.insert(prof.id.clone(), blocked);
     }
 
-    let cur_smart_count: usize = d
+    let mut cur_smart_domains: Vec<String> = Vec::new();
+    for cond in d
         .conditions
         .iter()
         .filter(|c| c.id.contains("smart") || c.name.to_ascii_lowercase().contains("smart"))
-        .map(|c| c.user_domains.len())
-        .sum();
+    {
+        for dom in &cond.user_domains {
+            let trimmed = dom.trim();
+            if !trimmed.is_empty() && !cur_smart_domains.iter().any(|x| x == trimmed) {
+                cur_smart_domains.push(trimmed.to_string());
+            }
+        }
+    }
+    let cur_smart_count = cur_smart_domains.len();
 
     if !obs.initialized {
         obs.last_seen_event_seq = events.iter().map(|ev| ev.seq).max().unwrap_or(0);
@@ -2379,6 +2421,7 @@ async fn observe_and_notify_events(
         obs.sub_state = cur_sub_state;
         obs.parental_blocked = cur_parental;
         obs.smart_detect_domain_count = cur_smart_count;
+        obs.smart_detect_domains = cur_smart_domains.into_iter().collect();
         obs.last_clash_poll_unix = now;
         obs.initialized = true;
         return;
@@ -2558,16 +2601,48 @@ async fn observe_and_notify_events(
     }
     obs.parental_blocked = cur_parental;
 
-    if cur_smart_count > obs.smart_detect_domain_count {
+    let cur_smart_set: HashSet<String> = cur_smart_domains.iter().cloned().collect();
+    if obs.smart_detect_domains.is_empty()
+        && cur_smart_count > 0
+        && obs.smart_detect_domain_count == cur_smart_count
+    {
+        obs.smart_detect_domains = cur_smart_set.clone();
+    } else if cur_smart_count > obs.smart_detect_domain_count {
+        let added_domains: Vec<String> = cur_smart_domains
+            .iter()
+            .filter(|dom| !obs.smart_detect_domains.contains(*dom))
+            .cloned()
+            .collect();
         let added = cur_smart_count - obs.smart_detect_domain_count;
-        let txt = if ru {
-            format!("<b>Smart Detect:</b> добавлено доменов: {added} (всего {cur_smart_count})")
+        let dom_preview = if added_domains.is_empty() {
+            String::new()
         } else {
-            format!("<b>Smart Detect:</b> added {added} domain(s) (total {cur_smart_count})")
+            let listed: Vec<String> = added_domains
+                .iter()
+                .take(10)
+                .map(|s| format!("<code>{}</code>", escape_html(s)))
+                .collect();
+            let extra = added_domains
+                .len()
+                .checked_sub(10)
+                .filter(|&n| n > 0)
+                .map(|n| format!(" (+{n})"))
+                .unwrap_or_default();
+            format!(": {}{extra}", listed.join(", "))
+        };
+        let txt = if ru {
+            format!(
+                "<b>Smart Detect:</b> добавлено доменов: {added}{dom_preview} (всего {cur_smart_count})"
+            )
+        } else {
+            format!(
+                "<b>Smart Detect:</b> added {added} domain(s){dom_preview} (total {cur_smart_count})"
+            )
         };
         notify_if_enabled(&d, "smart_detect", &txt);
     }
     obs.smart_detect_domain_count = cur_smart_count;
+    obs.smart_detect_domains = cur_smart_set;
 
     if d.telegram.notify_cert && now.saturating_sub(obs.last_cert_check_unix) >= 6 * 3600 {
         obs.last_cert_check_unix = now;
@@ -2648,6 +2723,7 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
         let mut route_alert_sent = false;
         let mut observer = BotEventObserver::default();
         let mut fleet_monitor = fleet::FleetMonitor::default();
+        let mut last_daily_report_day: Option<i64> = None;
 
         loop {
             let (
@@ -2664,6 +2740,9 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
                 quiet_end,
                 notify_auto_update,
                 notify_route_alert,
+                notify_fleet,
+                daily_report_enabled,
+                daily_report_hour,
                 managed_routers,
             ) = {
                 let d = state.data.read().await;
@@ -2682,6 +2761,9 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
                     d.telegram.quiet_hours_end.clone(),
                     d.telegram.notify_auto_update,
                     d.telegram.notify_route_alert,
+                    d.telegram.notify_fleet,
+                    d.telegram.daily_report_enabled,
+                    d.telegram.daily_report_hour,
                     d.telegram.managed_routers.clone(),
                 )
             };
@@ -2713,7 +2795,7 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
 
             observe_and_notify_events(&mut observer, &state, &core).await;
 
-            if managed_routers.is_empty() {
+            if !notify_fleet || managed_routers.is_empty() {
                 fleet_monitor.clear_if_nonempty();
             } else {
                 let fleet_alerts =
@@ -2735,6 +2817,31 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
                         )
                         .await;
                     }
+                }
+            }
+
+            let local_now = local_secs_for_quiet_check();
+            let local_day = local_now.div_euclid(86_400);
+            let local_hour = (local_now.rem_euclid(86_400) / 3600) as u8;
+            if daily_report_enabled
+                && local_hour == daily_report_hour.min(23)
+                && last_daily_report_day != Some(local_day)
+                && !admins.is_empty()
+            {
+                last_daily_report_day = Some(local_day);
+                let report_html = menus::build_daily_report_text(&state, Some(&core)).await;
+                let full_msg = prepend_header_if_missing(&report_html, &header);
+                for &cid in &admins {
+                    let _ = transport::send_tg_message(
+                        &token,
+                        cid,
+                        &full_msg,
+                        None,
+                        quiet_now,
+                        proxy_opt.as_deref(),
+                        direct_fallback,
+                    )
+                    .await;
                 }
             }
 

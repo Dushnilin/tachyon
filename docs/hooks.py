@@ -22,7 +22,7 @@ _TOP_NAV_RE = re.compile(
 )
 
 _BOTTOM_NAV_RE = re.compile(
-    r"\n+---\s*\n+\[(?:Предыдущая|Previous|К оглавлению|Back to Index):?[^\n]*\]\([^)]+\)(?:\s*\|\s*\[[^\n]*\]\([^)]+\))*\s*$",
+    r"\n+---[ \t]*\n+\[(?:Предыдущая|Previous|К оглавлению|Back to Index):?[^\]\n]*\]\([^)\n]+\)(?:[ \t]*\|[ \t]*\[[^\]\n]*\]\([^)\n]+\))*[ \t]*$",
     re.MULTILINE,
 )
 

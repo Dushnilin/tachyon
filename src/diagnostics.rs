@@ -3831,24 +3831,6 @@ fn assemble_doctor_report_core(
             if !wa.enabled {
                 continue;
             }
-            if wa.scanner_mode == "warpscout" && !wa.scanner_installed {
-                findings.push(DoctorFinding {
-                    id: format!("warp_auto_missing_scanner_{}", wa.source_id),
-                    severity: "warning".to_string(),
-                    subsystem: "outbounds".to_string(),
-                    title: if en {
-                        format!("WARP Auto \"{}\": optional scanner not found", wa.name)
-                    } else {
-                        format!("WARP Auto «{}»: внешний сканер не найден", wa.name)
-                    },
-                    detail: if en {
-                        "Scanner backend is set to 'warpscout', but no local warpscout / tachyon-warp-scanner (>= 0.18.0) binary was found. Install warpscout manually or switch backend to Auto/Built-in.".to_string()
-                    } else {
-                        "Выбран внешний сканер 'warpscout', но локальный бинарный файл warpscout / tachyon-warp-scanner (>= 0.18.0) не найден. Установите warpscout вручную или переключите режим на «Авто / Встроенный движок».".to_string()
-                    },
-                    ..Default::default()
-                });
-            }
             if wa.next_allowed_scan_unix > wa_now {
                 findings.push(DoctorFinding {
                     id: format!("warp_auto_backoff_{}", wa.source_id),

@@ -70,9 +70,12 @@ function createEl(
   }
   for (const child of children) {
     if (child == null) continue;
-    if (typeof child === 'string') {
-      node.appendChild(document.createTextNode(child));
-    } else {
+    if (typeof child === 'string' || typeof child === 'number') {
+      node.appendChild(document.createTextNode(String(child)));
+    } else if (
+      typeof child === 'object' &&
+      typeof (child as { nodeType?: unknown }).nodeType === 'number'
+    ) {
       node.appendChild(child);
     }
   }

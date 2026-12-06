@@ -12,9 +12,6 @@ use crate::crypto_gen::sha256_bytes_hex;
 use crate::snapshots::data_dir_for_state;
 use crate::store::{AppState, OutboundSource, ParsedProxyNode, RouterStoreData};
 
-use super::scanner::{
-    cached_scanner_version, detect_scanner_binary, is_compatible_scanner_version,
-};
 use super::service_discovery::{
     STATUS_VERIFIED, normalize_match_mode, normalize_service_ids, recompute_service_compatibility,
 };
@@ -1002,14 +999,6 @@ pub fn to_public_status_with_protection(
     manually_selected_tags: &HashSet<String>,
     failover_bound_tags: &HashSet<String>,
 ) -> WarpAutoPublicStatus {
-    let scanner_path = detect_scanner_binary().unwrap_or_default();
-    let scanner_version = if scanner_path.is_empty() {
-        String::new()
-    } else {
-        cached_scanner_version(&scanner_path)
-    };
-    let scanner_compatible =
-        !scanner_version.is_empty() && is_compatible_scanner_version(&scanner_version);
     let scan_progress = get_scan_progress(&src.id);
     let services = normalize_service_ids(&src.warp_auto_services);
     let match_mode = normalize_match_mode(&src.warp_auto_match_mode);
@@ -1127,10 +1116,10 @@ pub fn to_public_status_with_protection(
             src.warp_auto_scanner.trim().to_string()
         },
         scanner_used: st.scanner_used.clone(),
-        scanner_installed: !scanner_path.is_empty(),
-        scanner_path,
-        scanner_version,
-        scanner_compatible,
+        scanner_installed: false,
+        scanner_path: String::new(),
+        scanner_version: String::new(),
+        scanner_compatible: false,
         last_scan_unix: st.last_scan_unix,
         next_allowed_scan_unix: st.next_allowed_scan_unix,
         consecutive_scan_errors: st.consecutive_scan_errors,

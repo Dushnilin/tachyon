@@ -786,16 +786,12 @@ mod tests {
         assert!(results[0].rtt_ms <= results[1].rtt_ms);
         assert!(results[0].verified_handshake);
 
-        // Verify output is parseable by existing scanner JSON consumer
+        // Verify native scan JSON output structure
         let json_val = format_native_scan_json(&results, 4);
-        let parsed = super::super::scanner::parse_warpscout_scan_json(
-            &json_val.to_string(),
-            "awg31",
-            DEFAULT_MASQUE_SNI,
-        )
-        .unwrap();
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].endpoint, fast_addr.to_string());
+        assert_eq!(json_val["schema_version"], 1);
+        let working = json_val["working"].as_array().unwrap();
+        assert_eq!(working.len(), 2);
+        assert_eq!(working[0]["endpoint"], fast_addr.to_string());
     }
 
     #[tokio::test]

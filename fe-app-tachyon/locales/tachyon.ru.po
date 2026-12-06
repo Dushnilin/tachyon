@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-06 17:52+0300\n"
-"PO-Revision-Date: 2026-12-06 17:52+0300\n"
+"POT-Creation-Date: 2026-12-06 20:59+0300\n"
+"PO-Revision-Date: 2026-12-06 20:59+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -4051,6 +4051,9 @@ msgstr "Конец интервала расписания (например, 08
 
 msgid "End time in H or HH:MM format, e.g. 7 or 07:00 (default: 07:00)."
 msgstr "Время окончания в формате Ч или ЧЧ:ММ, например 7 или 07:00 (по умолчанию: 07:00)."
+
+msgid "Endpoint"
+msgstr ""
 
 msgid "Endpoint UDP Port"
 msgstr "Порт эндпоинта (UDP)"

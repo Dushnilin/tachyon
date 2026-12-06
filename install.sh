@@ -42,6 +42,7 @@ ENTWARE_STORAGE_MOUNT=""
 ENTWARE_FREE_MB=0
 ENTWARE_HAS_TPROXY=0
 ENTWARE_HAS_TUN=0
+ENTWARE_CONFIG_CREATED=0
 FORCE_REINSTALL=0
 SKIP_CORE=0
 PREPARED_CORE_BIN=""
@@ -2258,9 +2259,11 @@ entware_ensure_initial_config() {
         if [ "$_init_proxy_mode" != "tproxy" ]; then
             sed -i "s/^[[:space:]]*proxy_mode:[[:space:]]*.*/    proxy_mode: ${_init_proxy_mode}/" "$_cfg_yaml" 2>/dev/null || true
         fi
+        sed -i 's/^[[:space:]]*panel_auth_mode:[[:space:]]*.*/    panel_auth_mode: custom/' "$_cfg_yaml" 2>/dev/null || true
         sed -i 's/^[[:space:]]*entware_dns_mode:[[:space:]]*.*/    entware_dns_mode: redirect/' "$_cfg_yaml" 2>/dev/null || true
         sed -i 's/^[[:space:]]*entware_dns_port:[[:space:]]*.*/    entware_dns_port: 1053/' "$_cfg_yaml" 2>/dev/null || true
         chmod 600 "$_cfg_yaml" 2>/dev/null || true
+        ENTWARE_CONFIG_CREATED=1
         ok "Initialized ${_cfg_yaml} (proxy_mode=${_init_proxy_mode}, entware_dns_mode=redirect, entware_dns_port=1053)"
         return 0
     fi
@@ -2272,6 +2275,7 @@ entware_ensure_initial_config() {
     _sec="$(_entware_rand_hex 32)"
     _clash_sec="$(_entware_rand_hex 12)"
 
+    # `tachyon` seeds random salt and hash for default password `admin` on first start when hash/salt are empty.
     cat >"$_cfg_json" <<EOF
 {
   "settings": {
@@ -2302,6 +2306,7 @@ entware_ensure_initial_config() {
 }
 EOF
     chmod 600 "$_cfg_json" 2>/dev/null || true
+    ENTWARE_CONFIG_CREATED=1
     ok "Created initial Entware config (auto-migrates to tachyon.yaml on first start): ${_cfg_json} (proxy_mode=${_init_proxy_mode}, entware_dns_mode=redirect, entware_dns_port=1053)"
 }
 
@@ -2420,6 +2425,9 @@ run_entware_install() {
     ok "Installed $("${ENTWARE_ROOT}/bin/tachyon" --version 2>/dev/null || echo "tachyon $VER")"
     _lan_ip="$(entware_detect_lan_ip)"
     ok "Tachyon panel: http://${_lan_ip}:1680/"
+    if [ "${ENTWARE_CONFIG_CREATED:-0}" -eq 1 ]; then
+        ok "Default panel login: admin / admin (change it in Settings -> Panel Login & Password)"
+    fi
     return 0
 }
 
