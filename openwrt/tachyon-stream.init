@@ -1,0 +1,70 @@
+#!/bin/sh /etc/rc.common
+# shellcheck shell=dash
+
+START=99
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/bin/tachyon-stream
+DATA_DIR=/tmp/tachyon-stream
+LOG_FILE=/var/log/tachyon-stream.log
+DEFAULT_PORT=8090
+DEFAULT_CACHE_MB=32
+DEFAULT_MAX_PEERS=24
+
+read_stream_port() {
+	local port=""
+	local uci_port=""
+	if command -v uci >/dev/null 2>&1; then
+		uci_port=$(uci -q get tachyon.settings.stream_port 2>/dev/null || true)
+	fi
+	case "$uci_port" in
+		''|*[!0-9]*) port="" ;;
+		*) port="$uci_port" ;;
+	esac
+	if [ -z "$port" ] && [ -f /etc/tachyon/config.yaml ]; then
+		port=$(awk -F: '/^[[:space:]]*stream_port[[:space:]]*:/ { gsub(/[^0-9]/, "", $2); if ($2 != "") { print $2; exit } }' /etc/tachyon/config.yaml 2>/dev/null || true)
+	fi
+	case "$port" in
+		''|*[!0-9]*) printf '%s\n' "$DEFAULT_PORT" ;;
+		*)
+			if [ "$port" -ge 1 ] && [ "$port" -le 65535 ]; then
+				printf '%s\n' "$port"
+			else
+				printf '%s\n' "$DEFAULT_PORT"
+			fi
+			;;
+	esac
+}
+
+start_service() {
+	[ -x "$PROG" ] || return 0
+	mkdir -p "$DATA_DIR" /var/log
+	local port
+	port=$(read_stream_port)
+
+	procd_open_instance tachyon_stream
+	procd_set_param command "$PROG" \
+		--bind 0.0.0.0 \
+		--port "$port" \
+		--data-dir "$DATA_DIR" \
+		--cache-mb "$DEFAULT_CACHE_MB" \
+		--max-peers "$DEFAULT_MAX_PEERS"
+	procd_set_param env "TACHYON_STREAM_LOG=$LOG_FILE"
+	procd_set_param limits core="0 0" nofile="4096 8192"
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+reload_service() {
+	stop
+	start
+}
+
+stop_service() {
+	if command -v killall >/dev/null 2>&1; then
+		killall -TERM tachyon-stream 2>/dev/null || true
+	fi
+}

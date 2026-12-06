@@ -1,0 +1,307 @@
+//! Pure-Rust BitTorrent HTTP (BEP-3) and UDP (BEP-15) tracker announce clients.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpStream, UdpSocket, lookup_host};
+
+use crate::bencode::{self, BValue};
+
+fn url_encode_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 3);
+    for &b in bytes {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn parse_compact_peers_v4(raw: &[u8]) -> Vec<SocketAddr> {
+    let mut out = Vec::with_capacity(raw.len() / 6);
+    for chunk in raw.as_chunks::<6>().0 {
+        let ip = Ipv4Addr::new(chunk[0], chunk[1], chunk[2], chunk[3]);
+        let port = u16::from_be_bytes([chunk[4], chunk[5]]);
+        if port > 0 && !ip.is_unspecified() {
+            out.push(SocketAddr::new(IpAddr::V4(ip), port));
+        }
+    }
+    out
+}
+
+pub fn parse_compact_peers_v6(raw: &[u8]) -> Vec<SocketAddr> {
+    let mut out = Vec::with_capacity(raw.len() / 18);
+    for chunk in raw.as_chunks::<18>().0 {
+        let mut octs = [0u8; 16];
+        octs.copy_from_slice(&chunk[..16]);
+        let ip = Ipv6Addr::from(octs);
+        let port = u16::from_be_bytes([chunk[16], chunk[17]]);
+        if port > 0 && !ip.is_unspecified() {
+            out.push(SocketAddr::new(IpAddr::V6(ip), port));
+        }
+    }
+    out
+}
+
+pub fn parse_tracker_bencode_peers(body: &[u8]) -> Result<Vec<SocketAddr>> {
+    let root = bencode::decode(body)?;
+    if let Some(fail) = root.get("failure reason").and_then(BValue::as_str) {
+        bail!("tracker error: {fail}");
+    }
+    let mut peers = Vec::new();
+    if let Some(p_val) = root.get("peers") {
+        if let Some(raw) = p_val.as_bytes() {
+            peers.extend(parse_compact_peers_v4(raw));
+        } else if let Some(list) = p_val.as_list() {
+            for item in list {
+                if let (Some(ip_s), Some(port_i)) = (
+                    item.get("ip").and_then(BValue::as_str),
+                    item.get("port").and_then(BValue::as_int),
+                ) && let Ok(ip) = ip_s.parse::<IpAddr>()
+                    && let Ok(port) = u16::try_from(port_i)
+                    && port > 0
+                {
+                    peers.push(SocketAddr::new(ip, port));
+                }
+            }
+        }
+    }
+    if let Some(raw6) = root.get("peers6").and_then(BValue::as_bytes) {
+        peers.extend(parse_compact_peers_v6(raw6));
+    }
+    Ok(peers)
+}
+
+async fn announce_http(
+    url: &str,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    listen_port: u16,
+    downloaded: usize,
+    left: u64,
+) -> Result<Vec<SocketAddr>> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| anyhow::anyhow!("unsupported http scheme"))?;
+    let (host_port, base_path) = match rest.split_once('/') {
+        Some((hp, p)) => (hp, format!("/{p}")),
+        None => (rest, "/announce".to_string()),
+    };
+    let connect_target = if host_port.contains(':') {
+        host_port.to_string()
+    } else {
+        format!("{host_port}:80")
+    };
+
+    let sep = if base_path.contains('?') { '&' } else { '?' };
+    let query = format!(
+        "{base_path}{sep}info_hash={}&peer_id={}&port={listen_port}&uploaded=0&downloaded={downloaded}&left={left}&compact=1&numwant=50",
+        url_encode_bytes(info_hash),
+        url_encode_bytes(peer_id),
+    );
+    let req = format!(
+        "GET {query} HTTP/1.1\r\nHost: {host_port}\r\nUser-Agent: tachyon-stream/0.1\r\nConnection: close\r\n\r\n"
+    );
+
+    let mut stream =
+        tokio::time::timeout(Duration::from_secs(4), TcpStream::connect(&connect_target)).await??;
+    tokio::time::timeout(Duration::from_secs(3), stream.write_all(req.as_bytes())).await??;
+
+    let mut raw = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(4), stream.read_to_end(&mut raw)).await?;
+    let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        bail!("malformed HTTP tracker response");
+    };
+    let head = String::from_utf8_lossy(&raw[..pos]);
+    let status_ok = head.lines().next().unwrap_or("").contains("200");
+    if !status_ok {
+        bail!("HTTP tracker returned non-200 status");
+    }
+    parse_tracker_bencode_peers(&raw[pos + 4..])
+}
+
+async fn announce_udp(
+    url: &str,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    listen_port: u16,
+    downloaded: usize,
+    left: u64,
+) -> Result<Vec<SocketAddr>> {
+    let rest = url
+        .strip_prefix("udp://")
+        .ok_or_else(|| anyhow::anyhow!("not udp tracker"))?;
+    let host_port = rest.split('/').next().unwrap_or(rest);
+    let addr = lookup_host(host_port)
+        .await?
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("tracker DNS returned no addresses"))?;
+
+    let bind_addr: SocketAddr = if addr.is_ipv6() {
+        "[::]:0".parse()?
+    } else {
+        "0.0.0.0:0".parse()?
+    };
+    let sock = UdpSocket::bind(bind_addr).await?;
+    sock.connect(addr).await?;
+
+    // BEP-15 step 1: Connect
+    let tx_id = rand::random::<u32>();
+    let mut conn_req = [0u8; 16];
+    conn_req[..8].copy_from_slice(&0x0000_0417_2710_1980u64.to_be_bytes());
+    conn_req[8..12].copy_from_slice(&0u32.to_be_bytes()); // action = connect (0)
+    conn_req[12..16].copy_from_slice(&tx_id.to_be_bytes());
+
+    sock.send(&conn_req).await?;
+    let mut buf = vec![0u8; 2048];
+    let n = tokio::time::timeout(Duration::from_secs(3), sock.recv(&mut buf)).await??;
+    if n < 16 {
+        bail!("short UDP tracker connect response");
+    }
+    let action = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    let rx_tx = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+    if action != 0 || rx_tx != tx_id {
+        bail!("invalid UDP tracker connect response");
+    }
+    let conn_id = &buf[8..16];
+
+    // BEP-15 step 2: Announce
+    let tx_id2 = rand::random::<u32>();
+    let mut ann_req = Vec::with_capacity(98);
+    ann_req.extend_from_slice(conn_id);
+    ann_req.extend_from_slice(&1u32.to_be_bytes()); // action = announce (1)
+    ann_req.extend_from_slice(&tx_id2.to_be_bytes());
+    ann_req.extend_from_slice(info_hash);
+    ann_req.extend_from_slice(peer_id);
+    ann_req.extend_from_slice(&(downloaded as u64).to_be_bytes());
+    ann_req.extend_from_slice(&left.to_be_bytes());
+    ann_req.extend_from_slice(&0u64.to_be_bytes()); // uploaded
+    ann_req.extend_from_slice(&0u32.to_be_bytes()); // event = none
+    ann_req.extend_from_slice(&0u32.to_be_bytes()); // ip = 0
+    ann_req.extend_from_slice(&rand::random::<u32>().to_be_bytes()); // key
+    ann_req.extend_from_slice(&50i32.to_be_bytes()); // num_want
+    ann_req.extend_from_slice(&listen_port.to_be_bytes());
+
+    sock.send(&ann_req).await?;
+    let n2 = tokio::time::timeout(Duration::from_secs(3), sock.recv(&mut buf)).await??;
+    if n2 < 20 {
+        bail!("short UDP tracker announce response");
+    }
+    let act2 = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    let rx_tx2 = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+    if act2 != 1 || rx_tx2 != tx_id2 {
+        bail!("invalid UDP tracker announce response");
+    }
+    if addr.is_ipv6() {
+        Ok(parse_compact_peers_v6(&buf[20..n2]))
+    } else {
+        Ok(parse_compact_peers_v4(&buf[20..n2]))
+    }
+}
+
+pub async fn announce_tracker(
+    url: &str,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    listen_port: u16,
+    downloaded: usize,
+    left: u64,
+) -> Result<Vec<SocketAddr>> {
+    let trimmed = url.trim();
+    if trimmed.starts_with("udp://") {
+        announce_udp(trimmed, info_hash, peer_id, listen_port, downloaded, left).await
+    } else if trimmed.starts_with("http://") {
+        announce_http(trimmed, info_hash, peer_id, listen_port, downloaded, left).await
+    } else {
+        bail!("unsupported tracker scheme: {trimmed}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn http_and_udp_tracker_clients_parse_compact_peers() {
+        // 1. Mock HTTP tracker
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = http_listener.accept().await {
+                let mut req = vec![0u8; 1024];
+                let _ = s.read(&mut req).await;
+                let mut dict = BTreeMap::new();
+                dict.insert(b"interval".to_vec(), BValue::Int(60));
+                dict.insert(
+                    b"peers".to_vec(),
+                    BValue::Bytes(vec![127, 0, 0, 1, 0x1A, 0xE1]), // 127.0.0.1:6881
+                );
+                let body = bencode::encode(&BValue::Dict(dict));
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(&body).await;
+            }
+        });
+
+        let hash = [0xAA; 20];
+        let pid = [0xBB; 20];
+        let peers_http = announce_tracker(
+            &format!("http://{http_addr}/announce"),
+            &hash,
+            &pid,
+            6881,
+            0,
+            1000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(peers_http, vec!["127.0.0.1:6881".parse().unwrap()]);
+
+        // 2. Mock UDP tracker (BEP-15)
+        let udp_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let udp_addr = udp_sock.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 256];
+            if let Ok((_n, peer)) = udp_sock.recv_from(&mut buf).await {
+                let tx = &buf[12..16];
+                let mut resp = Vec::new();
+                resp.extend_from_slice(&0u32.to_be_bytes());
+                resp.extend_from_slice(tx);
+                resp.extend_from_slice(&0x1122_3344_5566_7788u64.to_be_bytes());
+                let _ = udp_sock.send_to(&resp, peer).await;
+            }
+            if let Ok((_n, peer)) = udp_sock.recv_from(&mut buf).await {
+                let tx = &buf[12..16];
+                let mut resp = Vec::new();
+                resp.extend_from_slice(&1u32.to_be_bytes());
+                resp.extend_from_slice(tx);
+                resp.extend_from_slice(&60u32.to_be_bytes());
+                resp.extend_from_slice(&1u32.to_be_bytes());
+                resp.extend_from_slice(&2u32.to_be_bytes());
+                resp.extend_from_slice(&[10, 0, 0, 5, 0x1F, 0x90]); // 10.0.0.5:8080
+                let _ = udp_sock.send_to(&resp, peer).await;
+            }
+        });
+
+        let peers_udp = announce_tracker(
+            &format!("udp://{udp_addr}/announce"),
+            &hash,
+            &pid,
+            6881,
+            0,
+            1000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(peers_udp, vec!["10.0.0.5:8080".parse().unwrap()]);
+    }
+}
