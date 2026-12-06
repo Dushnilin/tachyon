@@ -1175,6 +1175,18 @@ fn default_safe_update_confirm_mins() -> u16 {
     10
 }
 
+fn default_clash_mode() -> String {
+    "rule".to_string()
+}
+
+fn default_dns_spoof_rcodes() -> Vec<String> {
+    vec![
+        "NXDOMAIN".to_string(),
+        "REFUSED".to_string(),
+        "SERVFAIL".to_string(),
+    ]
+}
+
 pub fn normalize_safe_update_confirm_mins(mins: u16) -> u16 {
     match mins {
         0 => 10,
@@ -1660,6 +1672,30 @@ pub struct GlobalSettings {
     pub mwan3_compat: bool,
     #[serde(default = "default_stream_port")]
     pub stream_port: u16,
+    #[serde(default = "default_true")]
+    pub dns_optimistic: bool,
+    #[serde(default)]
+    pub dns_optimistic_timeout: String,
+    #[serde(default = "default_true")]
+    pub dns_serve_stale: bool,
+    #[serde(default)]
+    pub dns_serve_stale_timeout: String,
+    #[serde(default = "default_true")]
+    pub store_rdrc: bool,
+    #[serde(default = "default_true")]
+    pub dns_mdns_enabled: bool,
+    #[serde(default = "default_true")]
+    pub dns_dhcp_fallback: bool,
+    #[serde(default = "default_true")]
+    pub dns_response_guard: bool,
+    #[serde(default = "default_dns_spoof_rcodes")]
+    pub dns_response_spoof_rcodes: Vec<String>,
+    #[serde(default)]
+    pub dns_response_spoof_answers: Vec<String>,
+    #[serde(default)]
+    pub core_overlay_path: String,
+    #[serde(default = "default_clash_mode")]
+    pub clash_mode: String,
 }
 
 impl Default for GlobalSettings {
@@ -1941,6 +1977,18 @@ impl Default for GlobalSettings {
             adaptive_probes_enabled: false,
             mwan3_compat: false,
             stream_port: default_stream_port(),
+            dns_optimistic: true,
+            dns_optimistic_timeout: String::new(),
+            dns_serve_stale: true,
+            dns_serve_stale_timeout: String::new(),
+            store_rdrc: true,
+            dns_mdns_enabled: true,
+            dns_dhcp_fallback: true,
+            dns_response_guard: true,
+            dns_response_spoof_rcodes: default_dns_spoof_rcodes(),
+            dns_response_spoof_answers: Vec::new(),
+            core_overlay_path: String::new(),
+            clash_mode: default_clash_mode(),
         };
         ensure_entware_default_panel_auth(&mut settings);
         settings
@@ -2446,6 +2494,20 @@ pub struct RoutingSection {
     /// Section IPv6 handling: `""` / `"auto"` / `"true"` / `"false"` (or `"1"` / `"0"`).
     #[serde(default)]
     pub ipv6_support: String,
+    #[serde(default)]
+    pub source_macs: Vec<String>,
+    #[serde(default)]
+    pub source_hostnames: Vec<String>,
+    #[serde(default)]
+    pub override_address: String,
+    #[serde(default)]
+    pub override_port: u16,
+    #[serde(default)]
+    pub udp_timeout: String,
+    #[serde(default)]
+    pub clash_modes: Vec<String>,
+    #[serde(default)]
+    pub dns_domains: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2522,7 +2584,19 @@ pub struct TrafficCondition {
     #[serde(default)]
     pub source_macs: Vec<String>,
     #[serde(default)]
+    pub source_hostnames: Vec<String>,
+    #[serde(default)]
     pub source_inbounds: Vec<String>,
+    #[serde(default)]
+    pub override_address: String,
+    #[serde(default)]
+    pub override_port: u16,
+    #[serde(default)]
+    pub udp_timeout: String,
+    #[serde(default)]
+    pub clash_modes: Vec<String>,
+    #[serde(default)]
+    pub use_inline_ruleset: bool,
 }
 
 impl TrafficCondition {
@@ -2571,7 +2645,7 @@ pub struct OutboundSource {
     pub enabled: bool,
     pub name: String,
     /// `subscription`, `proxy_links`, `amnezia_config`, `awg`, `wireguard`, `warp`, `warp_auto`, `fptn`,
-    /// `openvpn`, `anytls`, `naive`, `mieru`, `snell`, `sudoku`, `masque`, `openconnect`,
+    /// `openvpn`, `anytls`, `naive`, `mieru`, `snell`, `masque`, `openconnect`,
     /// `shadowtls`, `trusttunnel`, `tewfai`, `desync`, `zapret2`, `zapret`, `byedpi`,
     /// `tor`, `tailscale`, `interface`, `custom_json`, `mtproto`
     pub source_type: String,
@@ -2959,16 +3033,6 @@ pub struct OutboundSource {
     #[serde(default)]
     pub naive_extra_headers: String,
 
-    /// Sudoku
-    #[serde(default)]
-    pub sudoku_aead: String,
-    #[serde(default)]
-    pub sudoku_ascii: bool,
-    #[serde(default)]
-    pub sudoku_http_mask: bool,
-    #[serde(default)]
-    pub sudoku_http_mask_host: String,
-
     /// MASQUE
     #[serde(default)]
     pub masque_vhttp: bool,
@@ -3002,6 +3066,13 @@ pub struct OutboundSource {
     pub openconnect_servercert: String,
     #[serde(default)]
     pub openconnect_no_dtls: bool,
+    #[serde(default)]
+    pub openconnect_hip_report: bool,
+    /// OpenVPN / OpenConnect split-DNS corporate domains.
+    #[serde(default)]
+    pub vpn_dns_domains: Vec<String>,
+    #[serde(default)]
+    pub vpn_disable_default_resolvers: bool,
 
     /// ShadowTLS
     #[serde(default)]
@@ -4545,7 +4616,7 @@ fn condition_rule_signature(cond: &TrafficCondition) -> Option<String> {
         ("condition_type", vec![norm_type.to_string()]),
     ];
 
-    let list_fields: [(&str, &[String]); 25] = [
+    let list_fields: [(&str, &[String]); 27] = [
         ("community_lists", &cond.community_lists),
         ("domains", &cond.domains),
         ("user_domains", &cond.user_domains),
@@ -4570,7 +4641,9 @@ fn condition_rule_signature(cond: &TrafficCondition) -> Option<String> {
         ("domain_ip_lists", &cond.domain_ip_lists),
         ("fully_routed_ips", &cond.fully_routed_ips),
         ("source_macs", &cond.source_macs),
+        ("source_hostnames", &cond.source_hostnames),
         ("source_inbounds", &cond.source_inbounds),
+        ("clash_modes", &cond.clash_modes),
     ];
 
     for (name, slice) in list_fields {
@@ -4584,6 +4657,8 @@ fn condition_rule_signature(cond: &TrafficCondition) -> Option<String> {
     for (name, raw) in [
         ("l4_proto", cond.l4_proto.as_str()),
         ("time_window", cond.time_window.as_str()),
+        ("override_address", cond.override_address.as_str()),
+        ("udp_timeout", cond.udp_timeout.as_str()),
     ] {
         let tokens = normalize_sig_tokens([raw]);
         if !tokens.is_empty() {
@@ -6038,6 +6113,49 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("dns_doq_ech") {
                         self.settings.dns_doq_ech = parse_bool(v);
                     }
+                    if let Some(v) = b.opt("dns_optimistic") {
+                        self.settings.dns_optimistic = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("dns_optimistic_timeout") {
+                        self.settings.dns_optimistic_timeout = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("dns_serve_stale") {
+                        self.settings.dns_serve_stale = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("dns_serve_stale_timeout") {
+                        self.settings.dns_serve_stale_timeout = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("store_rdrc") {
+                        self.settings.store_rdrc = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("dns_mdns_enabled") {
+                        self.settings.dns_mdns_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("dns_dhcp_fallback") {
+                        self.settings.dns_dhcp_fallback = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("dns_response_guard") {
+                        self.settings.dns_response_guard = parse_bool(v);
+                    }
+                    if has_key("dns_response_spoof_rcodes") {
+                        let list = b.clean_tokens(&["dns_response_spoof_rcodes"]);
+                        if !list.is_empty() || reset_omitted_fields {
+                            self.settings.dns_response_spoof_rcodes = list;
+                        }
+                    }
+                    if has_key("dns_response_spoof_answers") {
+                        self.settings.dns_response_spoof_answers =
+                            b.raw_list("dns_response_spoof_answers");
+                    }
+                    if let Some(v) = b.opt("core_overlay_path") {
+                        self.settings.core_overlay_path = v.trim().to_string();
+                    }
+                    if let Some(v) = b.opt("clash_mode") {
+                        let clean = v.trim();
+                        if !clean.is_empty() {
+                            self.settings.clash_mode = clean.to_string();
+                        }
+                    }
                     if let Some(v) = b.opt("dns_strip_svcb_hints") {
                         self.settings.dns_strip_svcb_hints = parse_bool(v);
                     }
@@ -6928,7 +7046,20 @@ impl RouterStoreData {
                             }
                             macs
                         },
+                        source_hostnames: b.clean_tokens(&["source_hostnames", "source_hostname"]),
                         source_inbounds: b.csv_list("source_inbounds"),
+                        override_address: b
+                            .opt("override_address")
+                            .unwrap_or("")
+                            .trim()
+                            .to_string(),
+                        override_port: b
+                            .opt("override_port")
+                            .and_then(|s| s.trim().parse::<u16>().ok())
+                            .unwrap_or(0),
+                        udp_timeout: b.opt("udp_timeout").unwrap_or("").trim().to_string(),
+                        clash_modes: b.clean_tokens(&["clash_modes", "clash_mode"]),
+                        use_inline_ruleset: b.opt("use_inline_ruleset").is_some_and(parse_bool),
                     });
                     imported += 1;
                 }
@@ -7381,6 +7512,15 @@ impl RouterStoreData {
                             .opt("openvpn_mtu")
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(0),
+                        openvpn_ca: b.opt("openvpn_ca").unwrap_or("").to_string(),
+                        openvpn_cert: b.opt("openvpn_cert").unwrap_or("").to_string(),
+                        openvpn_key: b.opt("openvpn_key").unwrap_or("").to_string(),
+                        openvpn_tls_auth: b.opt("openvpn_tls_auth").unwrap_or("").to_string(),
+                        openvpn_tls_crypt: b.opt("openvpn_tls_crypt").unwrap_or("").to_string(),
+                        openvpn_key_direction: b
+                            .opt("openvpn_key_direction")
+                            .unwrap_or("")
+                            .to_string(),
                         openvpn_config: b.opt("openvpn_config").unwrap_or("").to_string(),
                         anytls_alpn: b.list("anytls_alpn"),
                         anytls_idle_session_check_interval: b
@@ -7421,12 +7561,6 @@ impl RouterStoreData {
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(0),
                         naive_extra_headers: b.opt("naive_extra_headers").unwrap_or("").to_string(),
-                        sudoku_ascii: b.opt("sudoku_ascii").is_some_and(parse_bool),
-                        sudoku_http_mask: b.opt("sudoku_http_mask").is_some_and(parse_bool),
-                        sudoku_http_mask_host: b
-                            .opt("sudoku_http_mask_host")
-                            .unwrap_or("")
-                            .to_string(),
                         masque_vhttp: b.opt("masque_vhttp").is_some_and(|v| {
                             parse_bool(v)
                                 || matches!(
@@ -8328,6 +8462,25 @@ impl RouterStoreData {
                             .unwrap_or("")
                             .to_string(),
                         ipv6_support: b.opt("ipv6_support").unwrap_or("").trim().to_string(),
+                        source_macs: b
+                            .clean_tokens(&["source_macs", "source_mac_address"])
+                            .into_iter()
+                            .filter(|t| is_mac_address(t))
+                            .map(|t| t.to_ascii_lowercase())
+                            .collect(),
+                        source_hostnames: b.clean_tokens(&["source_hostnames", "source_hostname"]),
+                        override_address: b
+                            .opt("override_address")
+                            .unwrap_or("")
+                            .trim()
+                            .to_string(),
+                        override_port: b
+                            .opt("override_port")
+                            .and_then(|s| s.trim().parse::<u16>().ok())
+                            .unwrap_or(0),
+                        udp_timeout: b.opt("udp_timeout").unwrap_or("").trim().to_string(),
+                        clash_modes: b.clean_tokens(&["clash_modes", "clash_mode"]),
+                        dns_domains: b.clean_tokens(&["dns_domains", "vpn_dns_domains"]),
                     });
                     imported += 1;
                 }
@@ -10784,7 +10937,6 @@ fn source_type_server_key(stype: &str) -> Option<&'static str> {
         "openconnect" => Some("openconnect_server"),
         "shadowtls" => Some("shadowtls_server"),
         "snell" => Some("snell_server"),
-        "sudoku" => Some("sudoku_server"),
         "openvpn" => Some("openvpn_server"),
         "mtproto" => Some("mtproto_server"),
         _ => None,
@@ -10802,8 +10954,7 @@ fn source_type_port_keys(stype: &str) -> &'static [&'static str] {
         "openconnect" => &["openconnect_server_port", "openconnect_port"],
         "shadowtls" => &["shadowtls_server_port", "shadowtls_port"],
         "snell" => &["snell_server_port", "snell_port"],
-        "sudoku" => &["sudoku_server_port", "sudoku_port"],
-        "openvpn" => &["openvpn_port"],
+        "openvpn" => &["openvpn_server_port", "openvpn_port"],
         "mtproto" => &["mtproto_port"],
         _ => &[],
     }
@@ -10861,8 +11012,7 @@ fn extract_uci_source_port_specs(
             "shadowtls_port",
             "snell_server_port",
             "snell_port",
-            "sudoku_server_port",
-            "sudoku_port",
+            "openvpn_server_port",
             "openvpn_port",
             "mtproto_port",
         ]);
@@ -10950,7 +11100,6 @@ fn fill_outbound_source_from_uci_block(
                 "openconnect_server",
                 "shadowtls_server",
                 "snell_server",
-                "sudoku_server",
                 "openvpn_server",
                 "mtproto_server",
             ]);
@@ -10977,12 +11126,15 @@ fn fill_outbound_source_from_uci_block(
             "mieru" => keys.push("mieru_username"),
             "trusttunnel" => keys.push("trusttunnel_username"),
             "openconnect" => keys.extend_from_slice(&["openconnect_username", "openconnect_user"]),
+            "openvpn" => keys.extend_from_slice(&["openvpn_username", "openvpn_user"]),
             _ if !from_section => keys.extend_from_slice(&[
                 "naive_username",
                 "mieru_username",
                 "trusttunnel_username",
                 "openconnect_username",
                 "openconnect_user",
+                "openvpn_username",
+                "openvpn_user",
             ]),
             _ => {}
         }
@@ -11002,8 +11154,8 @@ fn fill_outbound_source_from_uci_block(
             "trusttunnel" => keys.push("trusttunnel_password"),
             "tewfai" => keys.push("tewfai_password"),
             "openconnect" => keys.push("openconnect_password"),
+            "openvpn" => keys.push("openvpn_password"),
             "shadowtls" => keys.push("shadowtls_password"),
-            "sudoku" => keys.push("sudoku_key"),
             "masque" => keys.push("masque_access_token"),
             _ if !from_section => keys.extend_from_slice(&[
                 "anytls_password",
@@ -11012,8 +11164,8 @@ fn fill_outbound_source_from_uci_block(
                 "trusttunnel_password",
                 "tewfai_password",
                 "openconnect_password",
+                "openvpn_password",
                 "shadowtls_password",
-                "sudoku_key",
                 "masque_access_token",
             ]),
             _ => {}
@@ -11453,12 +11605,6 @@ fn fill_outbound_source_from_uci_block(
     {
         src.naive_udp_over_tcp = true;
     }
-    if (!from_section || st == "sudoku")
-        && src.sudoku_aead.is_empty()
-        && let Some(v) = b.opt_any(&["sudoku_aead", "sudoku_aead_method"])
-    {
-        src.sudoku_aead = v.to_string();
-    }
     if (!from_section || st == "masque")
         && src.masque_local_address.is_empty()
         && let Some(v) = b.opt_any(&["masque_local_address", "masque_ip"])
@@ -11486,6 +11632,24 @@ fn fill_outbound_source_from_uci_block(
         {
             src.openconnect_no_dtls = true;
         }
+        if !src.openconnect_hip_report
+            && b.opt("openconnect_hip_report").is_some_and(parse_uci_bool)
+        {
+            src.openconnect_hip_report = true;
+        }
+    }
+    if (!from_section || st == "openvpn" || st == "openconnect") && src.vpn_dns_domains.is_empty() {
+        let doms = b.clean_tokens(&["vpn_dns_domains", "dns_domains"]);
+        if !doms.is_empty() {
+            src.vpn_dns_domains = doms;
+        }
+    }
+    if (!from_section || st == "openvpn" || st == "openconnect")
+        && !src.vpn_disable_default_resolvers
+        && b.opt("vpn_accept_default_resolvers")
+            .is_some_and(|v| !parse_uci_bool(v))
+    {
+        src.vpn_disable_default_resolvers = true;
     }
     if !from_section || st == "tewfai" {
         if src.tewfai_transport.is_empty() {

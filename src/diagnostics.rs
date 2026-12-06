@@ -1045,14 +1045,13 @@ struct QuicConfigAuditSnapshot {
 fn is_quic_protocol(raw: &str) -> bool {
     matches!(
         raw.trim().to_ascii_lowercase().as_str(),
-        "hysteria2" | "hy2" | "hysteria" | "hy" | "tuic" | "tuic5" | "masque"
+        "hysteria2" | "hy2" | "tuic" | "tuic5" | "masque"
     )
 }
 
 fn normalize_proto_label(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "hy2" => "hysteria2".to_string(),
-        "hy" => "hysteria".to_string(),
         "tuic5" => "tuic".to_string(),
         other => other.to_string(),
     }
@@ -1159,7 +1158,7 @@ fn inspect_outbound_json_quic_fields(
     if source_nodes.len() < 2048 {
         source_nodes.push((tag.clone(), proto.clone()));
     }
-    if matches!(proto.as_str(), "hysteria2" | "hysteria") {
+    if proto == "hysteria2" {
         let up_mbps = json_u64_flexible(obj.get("up_mbps")).unwrap_or(0);
         let down_mbps = json_u64_flexible(obj.get("down_mbps")).unwrap_or(0);
         if (up_mbps > 1000 || down_mbps > 1000)
@@ -1282,8 +1281,6 @@ fn extract_quic_config_audit_snapshot(store: &RouterStoreData) -> QuicConfigAudi
             let lc = trimmed.to_ascii_lowercase();
             if (lc.starts_with("hysteria2://")
                 || lc.starts_with("hy2://")
-                || lc.starts_with("hysteria://")
-                || lc.starts_with("hy://")
                 || lc.starts_with("tuic://")
                 || lc.starts_with("tuic5://")
                 || lc.starts_with("masque://"))
@@ -1560,7 +1557,7 @@ fn read_compiled_quic_audit(
         if out.compiled_kinds.len() < 2048 {
             out.compiled_kinds.insert(tag.to_string(), kind.clone());
         }
-        if matches!(kind.as_str(), "hysteria2" | "hysteria") {
+        if kind == "hysteria2" {
             let up_mbps = json_u64_flexible(ob.get("up_mbps")).unwrap_or(0);
             let down_mbps = json_u64_flexible(ob.get("down_mbps")).unwrap_or(0);
             if (up_mbps > 1000 || down_mbps > 1000) && out.excessive_brutal.len() < 16 {
@@ -2329,7 +2326,7 @@ fn json_value_references_tag(value: Option<&Value>, tag: &str) -> bool {
 
 /// Search nested config objects for a tag-valued reference field. This deliberately
 /// scans all supported dialer locations: outbounds, endpoints, DNS servers, NTP,
-/// HTTP clients, Cloudflared and inbound detours. A conservative match keeps the
+/// HTTP clients, and inbound detours. A conservative match keeps the
 /// outbound warning rather than suppressing it incorrectly.
 fn json_tree_references_tag(value: Option<&Value>, field: &str, tag: &str) -> bool {
     match value {
@@ -8585,7 +8582,11 @@ pub async fn run_desync_fuzzer(target_host: &str) -> Vec<FuzzerStrategyResult> {
 }
 
 /// Parallel SNI Scanner for VLESS Reality & Adaptive Desync (`POST /api/diagnostics/sni-scan`).
-pub async fn scan_sni_domains(custom: Vec<String>) -> Vec<SniScanEntry> {
+/// Uses `tachyon-core probe-tls --format json` when the core binary is present, with pure-Rust TLS handshake fallback.
+pub async fn scan_sni_domains_with_core(
+    core: Option<&crate::core_mgr::CoreManager>,
+    custom: Vec<String>,
+) -> Vec<SniScanEntry> {
     let default_domains = [
         "www.microsoft.com",
         "dl.google.com",
@@ -8603,9 +8604,17 @@ pub async fn scan_sni_domains(custom: Vec<String>) -> Vec<SniScanEntry> {
     } else {
         custom
     };
+    let core_bin = match core {
+        Some(c) => {
+            let p = c.resolve_bin_path().await;
+            (!p.is_empty() && std::path::Path::new(&p).exists()).then_some(p)
+        }
+        None => None,
+    };
 
     let mut handles = Vec::new();
     for dom in targets.into_iter().take(24) {
+        let bin_opt = core_bin.clone();
         handles.push(tokio::spawn(async move {
             let clean = dom
                 .trim()
@@ -8615,6 +8624,39 @@ pub async fn scan_sni_domains(custom: Vec<String>) -> Vec<SniScanEntry> {
                 .next()
                 .unwrap_or(&dom)
                 .to_string();
+            if let Some(bin) = bin_opt {
+                let args = crate::core_mgr::CoreManager::build_probe_tls_args(
+                    &clean,
+                    None,
+                    Some(&clean),
+                    Some(443),
+                    Some("chrome"),
+                    Some("/"),
+                    None,
+                    Some(2500),
+                );
+                let mut cmd = tokio::process::Command::new(&bin);
+                cmd.args(&args).kill_on_drop(true);
+                if let Ok(Ok(out)) =
+                    tokio::time::timeout(Duration::from_secs(4), cmd.output()).await
+                    && let Ok(rep) = serde_json::from_slice::<Value>(&out.stdout)
+                {
+                    let ok = rep.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                    let total_ms =
+                        rep.get("total_ms").and_then(Value::as_u64).unwrap_or(9999) as u32;
+                    let tls13 = rep
+                        .get("tls_version")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| v.contains("1.3"));
+                    return SniScanEntry {
+                        domain: clean,
+                        reachable: ok,
+                        latency_ms: if ok { total_ms.max(1) } else { 9999 },
+                        tls13,
+                        recommended: ok && tls13 && total_ms < 180,
+                    };
+                }
+            }
             let addr = format!("{clean}:443");
             let (got_sh, tls13, ms) = probe_tls_handshake(&addr, &clean, 1, 0).await;
             SniScanEntry {
@@ -8635,6 +8677,77 @@ pub async fn scan_sni_domains(custom: Vec<String>) -> Vec<SniScanEntry> {
     }
     out.sort_by_key(|e| e.latency_ms);
     out
+}
+
+/// Probe a TLS/HTTP donor or proxy node via `tachyon-core probe-tls --format json` (pure-Rust fallback if binary unavailable).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_probe_tls_with_core(
+    core: &crate::core_mgr::CoreManager,
+    target: &str,
+    ip: Option<&str>,
+    sni: Option<&str>,
+    port: Option<u16>,
+    fingerprint: Option<&str>,
+    http_get: Option<&str>,
+    routing_mark: Option<&str>,
+    timeout_ms: Option<u64>,
+) -> Value {
+    match core
+        .probe_tls_cli_json(
+            target,
+            ip,
+            sni,
+            port,
+            fingerprint,
+            http_get,
+            routing_mark,
+            timeout_ms,
+        )
+        .await
+    {
+        Ok(mut val) => {
+            if let Some(obj) = val.as_object_mut() {
+                obj.entry("engine".to_string())
+                    .or_insert_with(|| json!("tachyon-core"));
+            }
+            val
+        }
+        Err(_) => {
+            let eff_port = port.unwrap_or(443);
+            let host_only = target.split(':').next().unwrap_or(target).trim();
+            let connect_host = ip
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(host_only);
+            let eff_sni = sni
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(host_only);
+            let addr = if target.contains(':') && ip.is_none() {
+                target.trim().to_string()
+            } else {
+                format!("{connect_host}:{eff_port}")
+            };
+            let (ok, tls13, ms) = probe_tls_handshake(&addr, eff_sni, 1, 0).await;
+            json!({
+                "ok": ok,
+                "engine": "fallback",
+                "target": target.trim(),
+                "connect_host": connect_host,
+                "port": eff_port,
+                "sni": eff_sni,
+                "fingerprint": fingerprint.unwrap_or("chrome"),
+                "tcp_ms": if ok { ms / 2 } else { 0 },
+                "tls_ms": if ok { ms } else { 0 },
+                "total_ms": if ok { ms } else { 0 },
+                "tls_version": if tls13 { Some("TLSv1.3") } else if ok { Some("TLSv1.2") } else { None::<&str> },
+                "alpn": None::<&str>,
+                "http_status": None::<u16>,
+                "bytes_read": 0,
+                "error": if ok { None::<&str> } else { Some("TLS handshake failed") },
+            })
+        }
+    }
 }
 
 /// Parallel Service Availability & Unlock Probe (`POST /api/diagnostics/unlock-probe`),
@@ -13516,15 +13629,6 @@ mod tests {
             ),
             ("ntp", json!({"ntp": {"detour": tag}})),
             ("http_clients", json!({"http_clients": [{"detour": tag}]})),
-            (
-                "cloudflared",
-                json!({
-                    "cloudflared": {
-                        "control_dialer": {"detour": tag},
-                        "tunnel_dialer": {"detour": tag}
-                    }
-                }),
-            ),
             (
                 "inbounds",
                 json!({"inbounds": [{"type": "mixed", "tag": "in", "detour": tag}]}),

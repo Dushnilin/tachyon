@@ -22,7 +22,6 @@ const ROUTING_SECTION_ACTIONS = [
   'snell',
   'mieru',
   'naive',
-  'sudoku',
   'masque',
   'openvpn',
   'openconnect',
@@ -809,6 +808,7 @@ function randomIntInRange(min, max) {
 function getOpenconnectFlavorDefaults(flavor) {
   switch (flavor) {
     case 'gp':
+    case 'globalprotect':
       return {
         userAgent: 'PanGP/6.2.0-142 (Linux)',
         hostname: 'gp-gateway',
@@ -6867,7 +6867,9 @@ function createServerContent(section, options = {}) {
     _('VPN client flavor the inbound emulates'),
   );
   o.value('anyconnect', 'Cisco AnyConnect');
-  o.value('gp', 'GlobalProtect');
+  o.value('anyconnect', 'Cisco AnyConnect');
+  o.value('globalprotect', 'GlobalProtect');
+  o.value('gp', 'GlobalProtect (legacy gp)');
   o.value('nc', 'Juniper NC');
   o.value('f5', 'F5');
   o.value('fortinet', 'Fortinet');

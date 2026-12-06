@@ -7574,7 +7574,7 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
         let sec_name = format!("tachyon_srv_{}", sanitize_firewall_section_id(&srv.id));
         let proto = if matches!(
             eff_proto.as_str(),
-            "awg" | "wireguard" | "hysteria2" | "hysteria" | "tuic" | "masque" | "wdtt"
+            "awg" | "wireguard" | "hysteria2" | "tuic" | "masque" | "wdtt"
         ) || (eff_proto == "trusttunnel" && srv.trusttunnel_quic)
         {
             "udp"

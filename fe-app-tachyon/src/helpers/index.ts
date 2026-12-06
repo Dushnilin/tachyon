@@ -5,6 +5,7 @@ export * from './executeShellCommand';
 export * from './getProxyUrlName';
 export * from './onMount';
 export * from './getClashApiUrl';
+export * from './getCorePanelWsUrl';
 export * from './preserveScrollForPage';
 export * from './parseQueryString';
 export * from './svgEl';

@@ -421,8 +421,26 @@ pub(crate) fn clash_request_read_timeout(method: &str, path: &str, body: Option<
                 .max(30_000)
                 .clamp(15_000, 60_000),
         )
-    } else if method == "PUT" && path.starts_with("/configs") {
+    } else if path.starts_with("/tachyon/reload-plan")
+        || path.starts_with("/tachyon/v1/reload-plan")
+        || (method == "PUT" && path.starts_with("/configs"))
+    {
         Duration::from_secs(20)
+    } else if path.starts_with("/tailscale/") && path.contains("/ping") {
+        let query_ms = path
+            .split_once('?')
+            .and_then(|(_, q)| {
+                q.split('&').find_map(|kv| {
+                    let (k, v) = kv.split_once('=')?;
+                    if k == "timeout" {
+                        v.parse::<u64>().ok()
+                    } else {
+                        None
+                    }
+                })
+            })
+            .unwrap_or(5000);
+        Duration::from_millis(query_ms.saturating_add(4000).clamp(5000, 30_000))
     } else {
         Duration::from_secs(2)
     }
@@ -2224,16 +2242,25 @@ impl CoreManager {
         (safe_cfg, quarantined)
     }
 
-    async fn run_core_check_with_ext(
+    async fn run_core_check_with_ext_and_overlay(
         bin_path: &str,
         candidate_cfg: &Value,
         use_yaml: bool,
+        overlay_path: Option<&str>,
     ) -> Result<(), String> {
+        let overlay = overlay_path
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && Path::new(p).exists());
         if use_yaml {
             let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(candidate_cfg);
             let yaml = crate::yaml_codec::to_yaml_string(&v1);
             let mut stdin_cmd = Command::new(bin_path);
-            stdin_cmd.args(["check", "-c", "-"]);
+            let mut args = vec!["check", "-c", "-"];
+            if let Some(ov) = overlay {
+                args.push("--overlay");
+                args.push(ov);
+            }
+            stdin_cmd.args(&args);
             match Self::run_command_stdin_output_with_timeout(
                 &mut stdin_cmd,
                 Some(yaml.as_bytes()),
@@ -2289,7 +2316,13 @@ impl CoreManager {
         Self::write_core_runtime_config_if_changed(&guard.0, candidate_cfg)
             .map_err(|e| format!("failed to write check candidate: {e}"))?;
         let mut cmd = Command::new(bin_path);
-        cmd.args(["check", "-c", &guard.0.to_string_lossy()]);
+        let cfg_arg = guard.0.to_string_lossy().into_owned();
+        let mut args = vec!["check", "-c", cfg_arg.as_str()];
+        if let Some(ov) = overlay {
+            args.push("--overlay");
+            args.push(ov);
+        }
+        cmd.args(&args);
         match Self::run_command_output_with_timeout(&mut cmd, Duration::from_secs(15)).await {
             Ok(out) if out.status.success() => Ok(()),
             Ok(out) => {
@@ -2308,14 +2341,14 @@ impl CoreManager {
         bin_path: &str,
         candidate_cfg: &Value,
     ) -> Result<(), String> {
-        Self::run_core_check_with_ext(bin_path, candidate_cfg, false).await
+        Self::run_core_check_with_ext_and_overlay(bin_path, candidate_cfg, false, None).await
     }
 
     pub(crate) async fn run_core_check_on_yaml_value(
         bin_path: &str,
         candidate_cfg: &Value,
     ) -> Result<(), String> {
-        Self::run_core_check_with_ext(bin_path, candidate_cfg, true).await
+        Self::run_core_check_with_ext_and_overlay(bin_path, candidate_cfg, true, None).await
     }
 
     #[inline(never)]
@@ -2385,12 +2418,36 @@ impl CoreManager {
         }
     }
 
+    /// Resolve `TACHYON_WORKERS` override: force `1` on `light` builds or <=64 MiB RAM devices.
+    pub(crate) fn effective_core_workers(
+        is_light_edition: bool,
+        total_ram_kb: Option<u64>,
+    ) -> Option<u8> {
+        if is_light_edition {
+            return Some(1);
+        }
+        if let Some(kb) = total_ram_kb
+            && kb > 0
+            && kb <= 72 * 1024
+        {
+            return Some(1);
+        }
+        None
+    }
+
     fn configure_core_spawn_command(cmd: &mut Command, daemon_mode: bool, memory_limit_mb: u32) {
         cmd.stdin(Stdio::null());
+        let total_ram_kb = Self::read_total_ram_kb();
         let effective_limit_mb =
-            Self::effective_core_memory_limit_mb(memory_limit_mb, Self::read_total_ram_kb());
+            Self::effective_core_memory_limit_mb(memory_limit_mb, total_ram_kb);
         if effective_limit_mb > 0 {
             cmd.env("TACHYON_MEMLIMIT_MB", effective_limit_mb.to_string());
+        }
+        let is_light = cfg!(feature = "light") || crate::store::TACHYON_EDITION == "light";
+        if std::env::var_os("TACHYON_WORKERS").is_none()
+            && let Some(workers) = Self::effective_core_workers(is_light, total_ram_kb)
+        {
+            cmd.env("TACHYON_WORKERS", workers.to_string());
         }
         if daemon_mode {
             cmd.stdout(Stdio::piped())
@@ -2410,9 +2467,19 @@ impl CoreManager {
         bin_path: &str,
         cfg_path: &Path,
         memory_limit_mb: u32,
+        overlay_path: Option<&str>,
     ) -> Result<Child, String> {
         let mut cmd = Command::new(bin_path);
-        cmd.args(["run", "-c", &cfg_path.to_string_lossy()]);
+        let cfg_str = cfg_path.to_string_lossy().into_owned();
+        let mut args = vec!["run", "-c", cfg_str.as_str()];
+        if let Some(ov) = overlay_path
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && Path::new(p).exists())
+        {
+            args.push("--overlay");
+            args.push(ov);
+        }
+        cmd.args(&args);
         Self::configure_core_spawn_command(
             &mut cmd,
             crate::ubus_bridge::is_daemon_mode(),
@@ -2496,11 +2563,15 @@ impl CoreManager {
                 if attempt > 0 && check_started.elapsed() >= QUARANTINE_CHECK_BUDGET {
                     break;
                 }
-                let check_res = if use_yaml_candidate {
-                    Self::run_core_check_on_yaml_value(&bin_path, &cfg).await
-                } else {
-                    Self::run_core_check_on_value(&bin_path, &cfg).await
-                };
+                let overlay_opt = (!store_snapshot.settings.core_overlay_path.trim().is_empty())
+                    .then_some(store_snapshot.settings.core_overlay_path.as_str());
+                let check_res = Self::run_core_check_with_ext_and_overlay(
+                    &bin_path,
+                    &cfg,
+                    use_yaml_candidate,
+                    overlay_opt,
+                )
+                .await;
                 match check_res {
                     Ok(()) => {
                         passed = true;
@@ -2848,8 +2919,10 @@ impl CoreManager {
         };
         let core_log_path = Self::rotate_core_log_on_start(&core_log_dir);
         let mem_limit = store_snapshot.settings.memory_limit_mb;
+        let overlay_path = (!store_snapshot.settings.core_overlay_path.trim().is_empty())
+            .then_some(store_snapshot.settings.core_overlay_path.as_str());
         let mut child = match boxed_fut(|| {
-            Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit)
+            Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit, overlay_path)
         })
         .await
         {
@@ -2926,8 +2999,10 @@ impl CoreManager {
                 if cfg_path == self.state.path {
                     self.state.refresh_disk_fingerprint();
                 }
-                match boxed_fut(|| Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit))
-                    .await
+                match boxed_fut(|| {
+                    Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit, overlay_path)
+                })
+                .await
                 {
                     Ok(c) => c,
                     Err(second_err) => {
@@ -3511,13 +3586,63 @@ impl CoreManager {
             )
         };
         let next_desired_digest = crate::watchdog::compute_config_digest(&prepared_cfg);
+        let effective_payload_cfg = {
+            let mut merged = prepared_cfg.clone();
+            if let Err(e) = crate::yaml_codec::apply_overlay_file_to_value(
+                &mut merged,
+                &store_snapshot.settings.core_overlay_path,
+            ) {
+                eprintln!("[tachyon] overlay apply skipped during reload: {e:#}");
+            }
+            merged
+        };
         let body = if crate::store::is_yaml_store_path(&cfg_path_buf) {
-            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&prepared_cfg);
+            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&effective_payload_cfg);
             let yaml_payload = crate::yaml_codec::to_yaml_string(&v1);
             json!({ "path": cfg_path, "payload": yaml_payload }).to_string()
+        } else if !store_snapshot.settings.core_overlay_path.trim().is_empty() {
+            json!({ "path": cfg_path, "config": effective_payload_cfg }).to_string()
         } else {
             json!({ "path": cfg_path }).to_string()
         };
+        match boxed_fut(|| self.plan_core_reload(&body)).await {
+            Ok(plan) => {
+                let plan_mode = plan.get("mode").and_then(Value::as_str).unwrap_or("");
+                if plan_mode == "noop" {
+                    self.record_watchdog_applied_config(
+                        &store_snapshot,
+                        &prepared_cfg,
+                        &quarantined,
+                        reload_wan6.wan6_available,
+                    )
+                    .await;
+                    drop(reload_guard);
+                    return Ok(());
+                }
+                if plan_mode == "restart_required" {
+                    self.state.live.write().await.push_event(
+                        "info",
+                        "core_mgr",
+                        "Reload plan requires core restart; performing clean restart",
+                    );
+                    drop(reload_guard);
+                    return self.start_boxed().await;
+                }
+            }
+            Err(e) if !e.to_string().contains("returned HTTP ") => {
+                self.state.live.write().await.push_event(
+                    "warn",
+                    "core_mgr",
+                    &format!(
+                        "Hot-reload preflight unreachable ({e}); falling back to cold restart"
+                    ),
+                );
+                // Release reload_lock before falling back to start() to avoid self-deadlock.
+                drop(reload_guard);
+                return self.start_boxed().await;
+            }
+            Err(_) => {}
+        }
         if let Err(e) =
             boxed_fut(|| self.clash_request("PUT", "/configs?force=true", Some(&body))).await
         {
@@ -5146,6 +5271,44 @@ impl CoreManager {
         }
     }
 
+    /// Resolve live Clash API endpoint `(host:port, secret)` from runtime config or store settings.
+    pub async fn resolve_clash_endpoint(&self) -> (String, String) {
+        let (mut addr, mut secret, cfg_path, eff_path) = {
+            let d = self.state.data.read().await;
+            (
+                d.settings.clash_api_addr.clone(),
+                d.settings.clash_api_secret.clone(),
+                d.settings.core_config_path.clone(),
+                Self::effective_core_config_path_for(&self.state, &d.settings),
+            )
+        };
+        let mut candidates = vec![eff_path];
+        for p in Self::candidate_runtime_core_config_paths(&cfg_path) {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+        for candidate_path in &candidates {
+            if let Ok(raw_cfg) = std::fs::read_to_string(candidate_path)
+                && let Some(val) = crate::yaml_codec::parse_json_or_yaml(&raw_cfg)
+                && let Some((raw_ext, raw_sec)) = crate::yaml_codec::extract_clash_api(&val)
+            {
+                if let Some(port) = raw_ext.strip_prefix("0.0.0.0:") {
+                    addr = format!("127.0.0.1:{port}");
+                } else if let Some(port) = raw_ext.strip_prefix("[::]:") {
+                    addr = format!("127.0.0.1:{port}");
+                } else if let Some(port) = raw_ext.strip_prefix(':') {
+                    addr = format!("127.0.0.1:{port}");
+                } else if !raw_ext.is_empty() {
+                    addr = raw_ext.to_string();
+                }
+                secret = raw_sec.to_string();
+                break;
+            }
+        }
+        (addr, secret)
+    }
+
     pub async fn get_core_health(&self) -> anyhow::Result<Value> {
         self.clash_request("GET", "/tachyon/health", None).await
     }
@@ -5230,6 +5393,441 @@ impl CoreManager {
             Some(&Value::Object(obj).to_string()),
         )
         .await
+    }
+
+    /// Dry-run hot-reload feasibility (`POST /tachyon/reload-plan`).
+    pub async fn plan_core_reload(&self, body: &str) -> anyhow::Result<Value> {
+        self.clash_request("POST", "/tachyon/reload-plan", Some(body))
+            .await
+    }
+
+    /// Preview whether applying the current store will be `noop`, `in_place` (zero-downtime), or `restart_required`.
+    pub async fn preview_reload_plan_for_store(
+        &self,
+        store: &crate::store::RouterStoreData,
+    ) -> Value {
+        let wan6 = crate::store::probe_wan6_runtime_state();
+        let (mut cfg_val, _) = self
+            .compile_or_safe_minimal_with_wan6(store, Some(wan6.wan6_available))
+            .await;
+        if let Err(e) = crate::yaml_codec::apply_overlay_file_to_value(
+            &mut cfg_val,
+            &store.settings.core_overlay_path,
+        ) {
+            eprintln!("[tachyon] overlay apply skipped in reload-plan: {e:#}");
+        }
+        let target_path = Self::effective_core_config_path_for(&self.state, &store.settings);
+        let body = if crate::store::is_yaml_store_path(&target_path) {
+            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&cfg_val);
+            json!({
+                "path": target_path.to_string_lossy(),
+                "payload": crate::yaml_codec::to_yaml_string(&v1),
+            })
+            .to_string()
+        } else {
+            json!({
+                "path": target_path.to_string_lossy(),
+                "config": cfg_val,
+            })
+            .to_string()
+        };
+        let core_running = { self.state.live.read().await.core_running };
+        let static_plan = crate::transaction::analyze_config_plan(store);
+        if core_running && let Ok(mut plan) = self.plan_core_reload(&body).await {
+            let mode = plan
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("in_place")
+                .to_string();
+            let in_place = plan
+                .get("in_place")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| mode != "restart_required");
+            if let Some(obj) = plan.as_object_mut() {
+                obj.insert("ok".into(), json!(true));
+                obj.insert("core_running".into(), json!(true));
+                obj.insert(
+                    "zero_downtime".into(),
+                    json!(in_place || mode == "noop" || mode == "in_place"),
+                );
+                obj.insert("static_plan".into(), json!(static_plan));
+            }
+            return plan;
+        }
+        let candidate_digest = crate::watchdog::compute_config_digest(&cfg_val);
+        let current_digest = { self.state.live.read().await.applied_config_digest.clone() };
+        let changed = current_digest.is_empty() || current_digest != candidate_digest;
+        json!({
+            "ok": true,
+            "core_running": core_running,
+            "mode": if !core_running { "stopped" } else if !changed { "noop" } else { "in_place" },
+            "in_place": core_running,
+            "zero_downtime": core_running && !changed,
+            "changed": changed,
+            "current_digest": current_digest,
+            "candidate_digest": candidate_digest,
+            "reasons": [],
+            "changed_sections": [],
+            "static_plan": static_plan,
+        })
+    }
+
+    /// Query active Clash mode and full `mode-list` (including custom slugs) via `GET /configs`.
+    pub async fn get_clash_mode_info(&self) -> Value {
+        let (stored_mode, mut configured_modes) = {
+            let d = self.state.data.read().await;
+            let mut modes: Vec<String> = vec![
+                "rule".to_string(),
+                "global".to_string(),
+                "direct".to_string(),
+            ];
+            let push_m = |list: &mut Vec<String>, s: &str| {
+                let t = s.trim();
+                if !t.is_empty() && !list.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                    list.push(t.to_string());
+                }
+            };
+            push_m(&mut modes, &d.settings.clash_mode);
+            for sec in &d.sections {
+                for m in &sec.clash_modes {
+                    push_m(&mut modes, m);
+                }
+            }
+            for cond in &d.conditions {
+                for m in &cond.clash_modes {
+                    push_m(&mut modes, m);
+                }
+            }
+            (
+                if d.settings.clash_mode.trim().is_empty() {
+                    "rule".to_string()
+                } else {
+                    d.settings.clash_mode.trim().to_string()
+                },
+                modes,
+            )
+        };
+        if let Ok(cfg) = self.clash_request("GET", "/configs", None).await {
+            let live_mode = cfg
+                .get("mode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| stored_mode.clone());
+            if let Some(arr) = cfg.get("mode-list").and_then(Value::as_array) {
+                for v in arr {
+                    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty())
+                        && !configured_modes.iter().any(|x| x.eq_ignore_ascii_case(s))
+                    {
+                        configured_modes.push(s.to_string());
+                    }
+                }
+            }
+            return json!({
+                "ok": true,
+                "mode": live_mode,
+                "mode_list": configured_modes,
+                "live": true,
+            });
+        }
+        json!({
+            "ok": true,
+            "mode": stored_mode,
+            "mode_list": configured_modes,
+            "live": false,
+        })
+    }
+
+    /// Instantly switch `clash_mode` via `PATCH /configs` without restarting or regenerating config.
+    pub async fn set_clash_mode(&self, mode: &str) -> anyhow::Result<Value> {
+        let slug = mode.trim();
+        if slug.is_empty() {
+            anyhow::bail!("clash mode cannot be empty");
+        }
+        let core_running = { self.state.live.read().await.core_running };
+        if core_running {
+            let payload = json!({ "mode": slug }).to_string();
+            self.clash_request("PATCH", "/configs", Some(&payload))
+                .await?;
+        }
+        {
+            let mut d = self.state.data.write().await;
+            d.settings.clash_mode = slug.to_string();
+        }
+        let _ = self.state.save().await;
+        let cur = self.state.data.read().await.clone();
+        crate::ubus_bridge::sync_from_store_to_json_and_cache(&cur);
+        Ok(json!({
+            "ok": true,
+            "mode": slug,
+            "live": core_running,
+        }))
+    }
+
+    /// Fetch raw Prometheus metrics text from `tachyon-core` (`GET /metrics`).
+    pub async fn get_core_metrics(&self) -> anyhow::Result<String> {
+        self.clash_request_raw("GET", "/metrics", None).await
+    }
+
+    /// Fetch an outbound share URI directly from `tachyon-core` (`GET /proxies/{name}/link`).
+    pub async fn get_proxy_link(&self, tag: &str) -> anyhow::Result<Value> {
+        let clean = tag.trim();
+        if clean.is_empty() {
+            anyhow::bail!("proxy tag is required");
+        }
+        let encoded = crate::store::url_encode_component(clean);
+        self.clash_request("GET", &format!("/proxies/{encoded}/link"), None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_probe_tls_args(
+        target: &str,
+        ip: Option<&str>,
+        sni: Option<&str>,
+        port: Option<u16>,
+        fingerprint: Option<&str>,
+        http_get: Option<&str>,
+        routing_mark: Option<&str>,
+        timeout_ms: Option<u64>,
+    ) -> Vec<String> {
+        let mut args = vec!["probe-tls".to_string(), target.trim().to_string()];
+        if let Some(v) = ip.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--ip".into());
+            args.push(v.into());
+        }
+        if let Some(v) = sni.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--sni".into());
+            args.push(v.into());
+        }
+        if let Some(p) = port.filter(|&p| p > 0) {
+            args.push("--port".into());
+            args.push(p.to_string());
+        }
+        if let Some(v) = fingerprint.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--fingerprint".into());
+            args.push(v.into());
+        }
+        if let Some(v) = http_get.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--http-get".into());
+            args.push(v.into());
+        }
+        if let Some(v) = routing_mark.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--routing-mark".into());
+            args.push(v.into());
+        }
+        if let Some(ms) = timeout_ms.filter(|&m| m > 0) {
+            args.push("--timeout-ms".into());
+            args.push(ms.to_string());
+        }
+        args.push("--format".into());
+        args.push("json".into());
+        args
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_subscription_benchmark_args(
+        source_or_url: &str,
+        probe_url: Option<&str>,
+        rounds: Option<u32>,
+        timeout_ms: Option<u64>,
+        concurrency: Option<u32>,
+        download_url: Option<&str>,
+        download_bytes: Option<u64>,
+        top: Option<u32>,
+    ) -> Vec<String> {
+        let mut args = vec!["subscription".to_string(), "benchmark".to_string()];
+        let target = source_or_url.trim();
+        if !target.is_empty() {
+            args.push(target.to_string());
+        }
+        if let Some(v) = probe_url.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--url".into());
+            args.push(v.into());
+        }
+        if let Some(n) = rounds.filter(|&n| n > 0) {
+            args.push("--rounds".into());
+            args.push(n.to_string());
+        }
+        if let Some(ms) = timeout_ms.filter(|&ms| ms > 0) {
+            args.push("--timeout".into());
+            args.push(ms.to_string());
+        }
+        if let Some(c) = concurrency.filter(|&c| c > 0) {
+            args.push("--concurrency".into());
+            args.push(c.to_string());
+        }
+        if let Some(dl) = download_url.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--download-url".into());
+            args.push(dl.into());
+        }
+        if let Some(bytes) = download_bytes.filter(|&b| b > 0) {
+            args.push("--download-bytes".into());
+            args.push(bytes.to_string());
+        }
+        if let Some(t) = top.filter(|&t| t > 0) {
+            args.push("--top".into());
+            args.push(t.to_string());
+        }
+        args.push("--format".into());
+        args.push("json".into());
+        args
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn probe_tls_cli_json(
+        &self,
+        target: &str,
+        ip: Option<&str>,
+        sni: Option<&str>,
+        port: Option<u16>,
+        fingerprint: Option<&str>,
+        http_get: Option<&str>,
+        routing_mark: Option<&str>,
+        timeout_ms: Option<u64>,
+    ) -> anyhow::Result<Value> {
+        let clean_target = target.trim();
+        if clean_target.is_empty() {
+            anyhow::bail!("probe-tls target host is required");
+        }
+        let bin = self.resolve_bin_path().await;
+        if !Path::new(&bin).exists() {
+            anyhow::bail!("tachyon-core binary not found at '{bin}'");
+        }
+        let args = Self::build_probe_tls_args(
+            clean_target,
+            ip,
+            sni,
+            port,
+            fingerprint,
+            http_get,
+            routing_mark,
+            timeout_ms,
+        );
+        let mut cmd = Command::new(&bin);
+        cmd.args(&args);
+        let budget = Duration::from_millis(
+            timeout_ms
+                .unwrap_or(5000)
+                .saturating_add(6000)
+                .clamp(5000, 30_000),
+        );
+        let out = Self::run_command_output_with_timeout(&mut cmd, budget).await?;
+        let stdout_str = String::from_utf8_lossy(&out.stdout);
+        if let Ok(parsed) = serde_json::from_str::<Value>(stdout_str.trim()) {
+            return Ok(parsed);
+        }
+        let stderr_str = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!(
+            "probe-tls failed (exit={:?}): {}",
+            out.status.code(),
+            stderr_str.trim()
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn benchmark_subscription_cli_json(
+        &self,
+        source_or_url: &str,
+        probe_url: Option<&str>,
+        rounds: Option<u32>,
+        timeout_ms: Option<u64>,
+        concurrency: Option<u32>,
+        download_url: Option<&str>,
+        download_bytes: Option<u64>,
+        top: Option<u32>,
+    ) -> anyhow::Result<Value> {
+        let bin = self.resolve_bin_path().await;
+        if !Path::new(&bin).exists() {
+            anyhow::bail!("tachyon-core binary not found at '{bin}'");
+        }
+        let clean = source_or_url.trim();
+        let mut stdin_payload: Option<String> = None;
+        let mut cli_target = clean.to_string();
+
+        if !clean.is_empty() && !clean.contains("://") && !Path::new(clean).exists() {
+            let d = self.state.data.read().await;
+            if let Some(src) = d.outbound_sources.iter().find(|s| s.id == clean) {
+                let mut links = Vec::new();
+                for l in &src.proxy_links {
+                    if !l.trim().is_empty() {
+                        links.push(l.trim().to_string());
+                    }
+                }
+                for node in &src.cached_nodes {
+                    if !node.raw_uri.trim().is_empty() {
+                        links.push(node.raw_uri.trim().to_string());
+                    }
+                }
+                if !links.is_empty() {
+                    cli_target = "-".to_string();
+                    stdin_payload = Some(links.join("\n"));
+                } else if !src.cached_nodes.is_empty() {
+                    let obs: Vec<Value> = src
+                        .cached_nodes
+                        .iter()
+                        .filter(|n| n.outbound_json.is_object())
+                        .map(|n| n.outbound_json.clone())
+                        .collect();
+                    if !obs.is_empty() {
+                        cli_target = "-".to_string();
+                        stdin_payload = Some(json!({ "outbounds": obs }).to_string());
+                    }
+                }
+                if stdin_payload.is_none()
+                    && let Some(u) = src.subscription_urls.iter().find(|u| !u.trim().is_empty())
+                {
+                    cli_target = u.trim().to_string();
+                } else if stdin_payload.is_none() && !src.outbound_jsons.is_empty() {
+                    let arr: Vec<Value> = src
+                        .outbound_jsons
+                        .iter()
+                        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+                        .collect();
+                    if !arr.is_empty() {
+                        cli_target = "-".to_string();
+                        stdin_payload = Some(json!({ "outbounds": arr }).to_string());
+                    }
+                }
+            }
+        }
+        if cli_target.is_empty() {
+            anyhow::bail!("subscription source, URL, or file path is required");
+        }
+
+        let args = Self::build_subscription_benchmark_args(
+            &cli_target,
+            probe_url,
+            rounds,
+            timeout_ms,
+            concurrency,
+            download_url,
+            download_bytes,
+            top,
+        );
+        let mut cmd = Command::new(&bin);
+        cmd.args(&args);
+        let budget = Duration::from_secs(90);
+        let out = Self::run_command_stdin_output_with_timeout(
+            &mut cmd,
+            stdin_payload.as_deref().map(str::as_bytes),
+            budget,
+        )
+        .await?;
+        let stdout_str = String::from_utf8_lossy(&out.stdout);
+        if let Ok(mut parsed) = serde_json::from_str::<Value>(stdout_str.trim()) {
+            if let Some(obj) = parsed.as_object_mut() {
+                obj.entry("ok".to_string()).or_insert_with(|| json!(true));
+            }
+            return Ok(parsed);
+        }
+        let stderr_str = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!(
+            "subscription benchmark failed (exit={:?}): {}",
+            out.status.code(),
+            stderr_str.trim()
+        )
     }
 
     pub async fn set_core_log_level(
@@ -5397,7 +5995,6 @@ impl CoreManager {
                         | "direct"
                         | "reject"
                         | "block"
-                        | "dns"
                         | "compatible"
                         | "pass"
                 ) || info.get("all").is_some();
@@ -5633,7 +6230,6 @@ impl CoreManager {
                 "trojan://",
                 "ss://",
                 "ssr://",
-                "hysteria://",
                 "hysteria2://",
                 "hy2://",
                 "tuic://",
@@ -5647,7 +6243,6 @@ impl CoreManager {
                 "anytls://",
                 "snell://",
                 "naive+https://",
-                "sudoku://",
                 "masque://",
             ]
             .iter()
@@ -7983,6 +8578,105 @@ impl CoreManager {
             .unwrap_or_else(|_| json!({"ok": false, "peers": []}))
     }
 
+    /// Ping a Tailscale mesh peer (`GET /tailscale/{name}/ping?address=<ip>&timeout=<ms>`),
+    /// attaching peer transport state (`direct` UDP vs DERP relay) from `GET /tailscale`.
+    pub async fn ping_tailscale_peer(
+        &self,
+        endpoint: &str,
+        address: &str,
+        timeout_ms: u64,
+    ) -> anyhow::Result<Value> {
+        let addr = address.trim();
+        if addr.is_empty() {
+            anyhow::bail!("tailscale peer address is required");
+        }
+        let status = self.get_tailscale_status().await;
+        let mut resolved_ep = endpoint.trim().to_string();
+        let mut peer_direct: Option<bool> = None;
+
+        let inspect_peer_list = |peers: &[Value], peer_addr: &str| -> Option<bool> {
+            peers.iter().find_map(|p| {
+                let matches = p
+                    .get("tailscale_ips")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ips| {
+                        ips.iter()
+                            .filter_map(Value::as_str)
+                            .any(|ip| ip == peer_addr)
+                    });
+                if matches {
+                    p.get("active").and_then(Value::as_bool)
+                } else {
+                    None
+                }
+            })
+        };
+
+        if let Some(peers) = status.get("peers").and_then(Value::as_array) {
+            peer_direct = inspect_peer_list(peers, addr);
+        }
+        if resolved_ep.is_empty() {
+            if let Some(eps) = status.get("endpoints").and_then(Value::as_array) {
+                for ep in eps {
+                    if let Some(ep_peers) = ep.get("peers").and_then(Value::as_array)
+                        && let Some(active) = inspect_peer_list(ep_peers, addr)
+                    {
+                        peer_direct = Some(active);
+                        if let Some(t) = ep.get("tag").and_then(Value::as_str) {
+                            resolved_ep = t.to_string();
+                            break;
+                        }
+                    }
+                }
+                if resolved_ep.is_empty() {
+                    resolved_ep = eps
+                        .first()
+                        .and_then(|e| e.get("tag").and_then(Value::as_str))
+                        .unwrap_or("")
+                        .to_string();
+                }
+            }
+            if resolved_ep.is_empty()
+                && let Some(tag) = status.get("tag").and_then(Value::as_str)
+            {
+                resolved_ep = tag.to_string();
+            }
+        }
+        if resolved_ep.is_empty() {
+            let d = self.state.data.read().await;
+            if let Some(src) = d
+                .outbound_sources
+                .iter()
+                .find(|s| s.enabled && s.source_type == "tailscale")
+            {
+                resolved_ep = format!("ts-{}", src.id);
+            }
+        }
+        if resolved_ep.is_empty() {
+            anyhow::bail!("no active tailscale endpoint tag found");
+        }
+
+        let eff_timeout = timeout_ms.clamp(500, 30_000);
+        let enc_ep = crate::store::url_encode_component(&resolved_ep);
+        let enc_addr = crate::store::url_encode_component(addr);
+        let path = format!("/tailscale/{enc_ep}/ping?address={enc_addr}&timeout={eff_timeout}");
+        let mut resp = self.clash_request("GET", &path, None).await?;
+        let latency_ms = resp.get("latency").and_then(Value::as_f64);
+        if let Some(obj) = resp.as_object_mut() {
+            obj.insert("ok".into(), json!(true));
+            obj.insert("endpoint".into(), json!(resolved_ep));
+            obj.insert("address".into(), json!(addr));
+            if let Some(ms) = latency_ms {
+                obj.insert("latency_ms".into(), json!(ms));
+            }
+            if let Some(direct) = peer_direct {
+                obj.insert("direct".into(), json!(direct));
+                obj.insert("path".into(), json!(if direct { "direct" } else { "derp" }));
+            }
+        }
+        Ok(resp)
+    }
+
     /// Check installed vs latest versions for `tachyon`, `tachyon-core`, DPI/transport engines, and `tachyon-lists`.
     pub async fn check_updates(&self) -> Value {
         let (core_ver, core_running, core_pid) = {
@@ -8338,48 +9032,28 @@ impl CoreManager {
                         low_ram,
                     )
                 };
-                let mut any_changed = false;
                 let mut dead_hosts = std::collections::HashSet::new();
                 let mut validators = crate::updater::read_list_validators();
-                let _ = std::fs::create_dir_all(&rulesets_dir);
-                for clean in &list_names {
-                    let canonical =
-                        crate::config_gen::resolve_tachyon_list_canonical_name(clean, low_ram);
-                    let base_url = format!(
-                        "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/tachyon/{canonical}.trs"
-                    );
-                    let candidates =
-                        crate::updater::build_ruleset_fetch_candidates(&base_url, &github_mirror);
-                    let dst = rulesets_dir.join(format!("{clean}.trs"));
-                    let stale_srs = rulesets_dir.join(format!("{clean}.srs"));
-                    let _ = std::fs::remove_file(&stale_srs);
-                    let existing_ok = Self::file_has_valid_trs_magic(&dst);
-                    match crate::updater::fetch_list_conditionally(
-                        self,
-                        &candidates,
-                        &dst,
-                        existing_ok,
-                        proxy_opt.as_deref(),
-                        &mut dead_hosts,
-                        &mut validators,
-                        ".trs",
-                        Self::bytes_have_valid_trs_magic,
-                    )
-                    .await
-                    {
-                        Ok(result @ crate::updater::ListFetchResult::Changed(_)) => {
-                            if crate::updater::apply_list_fetch(&dst, &result) {
-                                any_changed = true;
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(_) => {
-                            if !Self::file_has_valid_trs_magic(&dst) {
-                                let _ = std::fs::remove_file(&dst);
-                            }
-                        }
-                    }
-                }
+                let catalog = crate::updater::fetch_tachyon_lists_catalog(
+                    self,
+                    &github_mirror,
+                    proxy_opt.as_deref(),
+                    &mut dead_hosts,
+                )
+                .await;
+                let trs_outcome = crate::updater::sync_community_trs_lists_with_catalog(
+                    self,
+                    &rulesets_dir,
+                    &github_mirror,
+                    proxy_opt.as_deref(),
+                    &list_names,
+                    low_ram,
+                    &mut dead_hosts,
+                    &mut validators,
+                    catalog.as_ref(),
+                )
+                .await;
+                let mut any_changed = trs_outcome.any_changed;
                 let sub_outcome = crate::updater::sync_community_subnet_lists(
                     self,
                     &rulesets_dir,
@@ -8408,6 +9082,7 @@ impl CoreManager {
                     &remote_subnet_urls,
                     &mut dead_hosts,
                     &mut validators,
+                    catalog.as_ref(),
                 )
                 .await;
                 crate::updater::write_list_validators(&validators);
@@ -15432,5 +16107,289 @@ mod core_mgr_tests {
             let _ = std::fs::remove_dir_all(&dir);
         })
         .await;
+    }
+
+    #[test]
+    fn test_effective_core_workers_light_and_64mb() {
+        assert_eq!(
+            CoreManager::effective_core_workers(true, Some(512 * 1024)),
+            Some(1)
+        );
+        assert_eq!(
+            CoreManager::effective_core_workers(false, Some(60 * 1024)),
+            Some(1)
+        );
+        assert_eq!(
+            CoreManager::effective_core_workers(false, Some(64 * 1024)),
+            Some(1)
+        );
+        assert_eq!(
+            CoreManager::effective_core_workers(false, Some(128 * 1024)),
+            None
+        );
+        assert_eq!(CoreManager::effective_core_workers(false, None), None);
+    }
+
+    #[test]
+    fn test_probe_tls_and_subscription_benchmark_cli_arg_builders() {
+        let p_args = CoreManager::build_probe_tls_args(
+            "example.com:8443",
+            Some("198.51.100.10"),
+            Some("cdn.example.com"),
+            Some(443),
+            Some("chrome"),
+            Some("/health"),
+            Some("0x40"),
+            Some(3000),
+        );
+        assert_eq!(
+            p_args,
+            vec![
+                "probe-tls",
+                "example.com:8443",
+                "--ip",
+                "198.51.100.10",
+                "--sni",
+                "cdn.example.com",
+                "--port",
+                "443",
+                "--fingerprint",
+                "chrome",
+                "--http-get",
+                "/health",
+                "--routing-mark",
+                "0x40",
+                "--timeout-ms",
+                "3000",
+                "--format",
+                "json",
+            ]
+        );
+
+        let b_args = CoreManager::build_subscription_benchmark_args(
+            "https://sub.example.com/list",
+            Some("https://cp.cloudflare.com/generate_204"),
+            Some(3),
+            Some(2500),
+            Some(4),
+            None,
+            None,
+            Some(5),
+        );
+        assert_eq!(
+            b_args,
+            vec![
+                "subscription",
+                "benchmark",
+                "https://sub.example.com/list",
+                "--url",
+                "https://cp.cloudflare.com/generate_204",
+                "--rounds",
+                "3",
+                "--timeout",
+                "2500",
+                "--concurrency",
+                "4",
+                "--top",
+                "5",
+                "--format",
+                "json",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_chapters_1_3_clash_api_modes_metrics_link_reload_plan_and_tailscale_ping() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build tokio rt");
+        rt.block_on(async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use tokio::net::TcpListener;
+
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_ch1_3_core_{}_{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let cfg_file = dir.join("config.json");
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let port = listener.local_addr().unwrap().port();
+            std::fs::write(
+                &cfg_file,
+                json!({
+                    "experimental": {
+                        "clash_api": {
+                            "external_controller": format!("127.0.0.1:{port}"),
+                            "secret": ""
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .expect("write cfg");
+
+            let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
+            {
+                let mut d = state.data.write().await;
+                d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+                d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+                d.settings.clash_api_secret.clear();
+            }
+            {
+                let mut live = state.live.write().await;
+                live.core_running = true;
+            }
+            let mgr = CoreManager::new(Arc::clone(&state));
+            CoreManager::invalidate_clash_cred_cache();
+
+            let active_mode = Arc::new(std::sync::Mutex::new("rule".to_string()));
+            let mode_srv = Arc::clone(&active_mode);
+            let srv = tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let mode_srv = Arc::clone(&mode_srv);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 16384];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let mut lines = req.lines();
+                        let line0 = lines.next().unwrap_or("");
+                        let mut parts = line0.split_whitespace();
+                        let method = parts.next().unwrap_or("");
+                        let path = parts.next().unwrap_or("");
+                        let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                        let resp = match (method, path) {
+                            ("POST", "/tachyon/reload-plan") => {
+                                let json_body = json!({
+                                    "mode": "in_place",
+                                    "in_place": true,
+                                    "changed": true,
+                                    "reasons": [],
+                                    "changed_sections": ["route"]
+                                })
+                                .to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            ("GET", "/configs") => {
+                                let cur = mode_srv.lock().unwrap().clone();
+                                let json_body = json!({
+                                    "mode": cur,
+                                    "mode-list": ["rule", "global", "direct", "work"]
+                                })
+                                .to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            ("PATCH", "/configs") => {
+                                if let Ok(v) = serde_json::from_str::<Value>(body)
+                                    && let Some(m) = v.get("mode").and_then(Value::as_str)
+                                {
+                                    *mode_srv.lock().unwrap() = m.to_string();
+                                }
+                                "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                            }
+                            ("GET", "/metrics") => {
+                                let prom = "# TYPE tachyon_connections gauge\ntachyon_connections 4\n";
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    prom.len(),
+                                    prom
+                                )
+                            }
+                            ("GET", "/proxies/edge-1/link") => {
+                                let json_body = json!({
+                                    "name": "edge-1",
+                                    "type": "vless",
+                                    "link": "vless://aaa@198.51.100.1:443#edge-1"
+                                })
+                                .to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            ("GET", "/tailscale") => {
+                                let json_body = json!({
+                                    "endpoints": [{
+                                        "tag": "ts-main",
+                                        "peers": [{
+                                            "tailscale_ips": ["100.64.0.2"],
+                                            "active": true,
+                                            "online": true
+                                        }]
+                                    }]
+                                })
+                                .to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            ("GET", p) if p.starts_with("/tailscale/ts-main/ping?") => {
+                                let json_body = json!({ "latency": 12.4 }).to_string();
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    json_body.len(),
+                                    json_body
+                                )
+                            }
+                            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                        };
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+
+            let snap = { state.data.read().await.clone() };
+            let plan = mgr.preview_reload_plan_for_store(&snap).await;
+            assert_eq!(plan["mode"], json!("in_place"));
+            assert_eq!(plan["zero_downtime"], json!(true));
+
+            let modes_before = mgr.get_clash_mode_info().await;
+            assert_eq!(modes_before["mode"], json!("rule"));
+            assert!(
+                modes_before["mode_list"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m == "work")
+            );
+            let set_res = mgr.set_clash_mode("work").await.expect("set_clash_mode");
+            assert_eq!(set_res["mode"], json!("work"));
+            assert_eq!(state.data.read().await.settings.clash_mode, "work");
+            let modes_after = mgr.get_clash_mode_info().await;
+            assert_eq!(modes_after["mode"], json!("work"));
+
+            let metrics = mgr.get_core_metrics().await.expect("get_core_metrics");
+            assert!(metrics.contains("tachyon_connections 4"));
+
+            let link = mgr.get_proxy_link("edge-1").await.expect("get_proxy_link");
+            assert_eq!(link["link"], json!("vless://aaa@198.51.100.1:443#edge-1"));
+
+            let ping = mgr
+                .ping_tailscale_peer("", "100.64.0.2", 3000)
+                .await
+                .expect("ping_tailscale_peer");
+            assert_eq!(ping["latency"], json!(12.4));
+            assert_eq!(ping["direct"], json!(true));
+            assert_eq!(ping["path"], json!("direct"));
+
+            srv.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+        });
     }
 }

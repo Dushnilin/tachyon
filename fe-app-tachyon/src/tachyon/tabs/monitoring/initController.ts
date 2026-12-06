@@ -1,4 +1,5 @@
 import { canUseDirectClashApi, getClashWsUrl, onMount } from '../../../helpers';
+import { getCorePanelWsUrl } from '../../../helpers/getCorePanelWsUrl';
 import { tr } from '../../helpers/i18n';
 import { hasEditionFeature } from '../../helpers/edition';
 import { isActiveLuciTab } from '../../helpers/isActiveLuciTab';
@@ -236,6 +237,18 @@ function trackConnectionsSocketSubscription(
 let directConnectionsSocketFailedAt = 0;
 const DIRECT_SOCKET_COOLDOWN_MS = 60_000;
 
+function resolveMonitoringConnectionsWsUrl(clashApiSecret = ''): string {
+  if (canUseDirectClashApi()) {
+    return `${getClashWsUrl()}/connections?token=${clashApiSecret}`;
+  }
+  if (typeof WebSocket === 'undefined') {
+    return '';
+  }
+  return typeof getCorePanelWsUrl === 'function'
+    ? getCorePanelWsUrl('connections')
+    : '';
+}
+
 function canUseConnectionsSocket(): boolean {
   if (
     Date.now() - directConnectionsSocketFailedAt <
@@ -243,7 +256,7 @@ function canUseConnectionsSocket(): boolean {
   ) {
     return false;
   }
-  return canUseDirectClashApi();
+  return canUseDirectClashApi() || Boolean(resolveMonitoringConnectionsWsUrl());
 }
 let connectionsUpdatesId = 0;
 let renderSkippedForSelection = false;
@@ -305,7 +318,7 @@ function getRouteBadgeModifier(route: string): string {
     routeLower.includes('proxy') ||
     routeLower.includes('vpn') ||
     routeLower.includes('vless') ||
-    routeLower.includes('hysteria') ||
+    routeLower.includes('hysteria2') ||
     routeLower.includes('tuic') ||
     routeLower.includes('shadowsocks') ||
     routeLower.includes('trojan') ||
@@ -3375,7 +3388,7 @@ async function connectToConnectionsSocket(updatesId: number) {
   }
 
   unsubscribeConnectionsSocket();
-  connectionsSocketUrl = `${getClashWsUrl()}/connections?token=${clashApiSecret}`;
+  connectionsSocketUrl = resolveMonitoringConnectionsWsUrl(clashApiSecret);
   startConntrackSupplementPolling();
 
   trackConnectionsSocketSubscription(

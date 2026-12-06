@@ -457,10 +457,7 @@ export function parseNodeProtocolBreakdown(
     transport.toLowerCase() !== proto.toLowerCase()
   ) {
     rows.push({ label: _('Transport'), value: transport.toUpperCase() });
-  } else if (
-    !hasTransportRow &&
-    (proto === 'HYSTERIA2' || proto === 'HYSTERIA' || proto === 'TUIC')
-  ) {
+  } else if (!hasTransportRow && (proto === 'HYSTERIA2' || proto === 'TUIC')) {
     rows.push({ label: _('Transport'), value: 'UDP / QUIC' });
   } else if (
     !hasTransportRow &&

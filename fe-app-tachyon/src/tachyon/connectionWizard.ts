@@ -135,9 +135,9 @@ const OUTBOUND_METHODS: OutboundMethodOption[] = [
     titleRu: 'Другой протокол / Интерфейс',
     titleEn: 'Other Protocol / Interface',
     descRu:
-      'Ручная настройка AnyTLS, NaiveProxy, Mieru, Snell, Sudoku, MASQUE, TrustTunnel, TewFai, ShadowTLS, OpenConnect, OpenVPN, Tailscale, Tor или сетевого интерфейса',
+      'Ручная настройка AnyTLS, NaiveProxy, Mieru, Snell, MASQUE, TrustTunnel, TewFai, ShadowTLS, OpenConnect, OpenVPN, Tailscale, Tor или сетевого интерфейса',
     descEn:
-      'Configure AnyTLS, NaiveProxy, Mieru, Snell, Sudoku, MASQUE, TrustTunnel, TewFai, ShadowTLS, OpenConnect, OpenVPN, Tailscale, Tor, or Network Interface',
+      'Configure AnyTLS, NaiveProxy, Mieru, Snell, MASQUE, TrustTunnel, TewFai, ShadowTLS, OpenConnect, OpenVPN, Tailscale, Tor, or Network Interface',
     badge: 'PROTOS',
   },
 ];
@@ -159,11 +159,6 @@ const CUSTOM_PROTO_LIST: Array<{
     defaultPort: '2012-2022',
   },
   { id: 'snell', label: 'Snell (v4–v6 + Obfs)', defaultPort: '443' },
-  {
-    id: 'sudoku',
-    label: 'Sudoku (Polymorphic AEAD + HTTP Mask)',
-    defaultPort: '443',
-  },
   {
     id: 'masque',
     label: 'MASQUE (HTTP/3 QUIC IP/UDP Tunnel)',
@@ -1203,7 +1198,7 @@ export function detectQuickConnectionInput(
   }
 
   const shareLinkRegex =
-    /^(vless|vmess|trojan|ss|ssr|hysteria2|hy2|hysteria|tuic|anytls|naive\+https|naive\+quic|naive|mierus?|snell|sudoku|masque|trusttunnel|tewfai|csqtt|wdtt|qwdtt|socks5?| socks):\/\//i;
+    /^(vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|anytls|naive\+https|naive\+quic|naive|mierus?|snell|masque|trusttunnel|tewfai|csqtt|wdtt|qwdtt|socks5?| socks):\/\//i;
   const matchedLinks = lines.filter((l) => shareLinkRegex.test(l));
   if (matchedLinks.length > 0) {
     return {
@@ -1502,12 +1497,6 @@ export function openConnectionWizardModal(
   let snellObfs = 'tls';
   let snellObfsHost = 'www.bing.com';
   let snellUot = true;
-
-  // Sudoku
-  let sudokuAead = 'chacha20-poly1305';
-  let sudokuAscii = 'prefer_entropy';
-  let sudokuHttpMask = true;
-  let sudokuMaskHost = 'www.cloudflare.com';
 
   // MASQUE
   let masquePublicKey = '';
@@ -3597,121 +3586,6 @@ export function openConnectionWizardModal(
               'span',
               {},
               tr('Включить UDP over TCP (UoT)', 'Enable UDP over TCP (UoT)'),
-            ),
-          ]),
-        );
-      } else if (customProto === 'sudoku') {
-        formFields.push(
-          renderHostPortRow(),
-          E('div', { class: 'tachyon-wizard__row-2col' }, [
-            E('div', { class: 'tachyon-wizard__field' }, [
-              E(
-                'label',
-                { class: 'tachyon-wizard__label' },
-                tr('Ключ / Пароль Sudoku', 'Sudoku Key / Password'),
-              ),
-              E('input', {
-                type: 'text',
-                class: 'cbi-input-text tachyon-wizard__input',
-                value: customPassword,
-                input: (ev: Event) => {
-                  customPassword = (ev.target as HTMLInputElement).value;
-                },
-              } as any),
-            ]),
-            E('div', { class: 'tachyon-wizard__field' }, [
-              E(
-                'label',
-                { class: 'tachyon-wizard__label' },
-                tr('Шифрование AEAD', 'AEAD Cipher'),
-              ),
-              E(
-                'select',
-                {
-                  class: 'cbi-input-select tachyon-wizard__select',
-                  change: (ev: Event) => {
-                    sudokuAead = (ev.target as HTMLSelectElement).value;
-                  },
-                } as any,
-                [
-                  ['chacha20-poly1305', 'ChaCha20-Poly1305'],
-                  ['aes-128-gcm', 'AES-128-GCM'],
-                  ['none', 'None'],
-                ].map(([val, lbl]) =>
-                  E(
-                    'option',
-                    {
-                      value: val,
-                      selected: val === sudokuAead ? true : undefined,
-                    },
-                    lbl,
-                  ),
-                ),
-              ),
-            ]),
-          ]),
-          E('div', { class: 'tachyon-wizard__row-2col' }, [
-            E('div', { class: 'tachyon-wizard__field' }, [
-              E(
-                'label',
-                { class: 'tachyon-wizard__label' },
-                tr('Полиморфный профиль энтропии', 'Polymorphic Entropy Mode'),
-              ),
-              E(
-                'select',
-                {
-                  class: 'cbi-input-select tachyon-wizard__select',
-                  change: (ev: Event) => {
-                    sudokuAscii = (ev.target as HTMLSelectElement).value;
-                  },
-                } as any,
-                [
-                  ['prefer_entropy', 'Prefer Entropy (Balanced)'],
-                  ['prefer_ascii', 'Prefer ASCII (Text-like)'],
-                ].map(([val, lbl]) =>
-                  E(
-                    'option',
-                    {
-                      value: val,
-                      selected: val === sudokuAscii ? true : undefined,
-                    },
-                    lbl,
-                  ),
-                ),
-              ),
-            ]),
-            E('div', { class: 'tachyon-wizard__field' }, [
-              E(
-                'label',
-                { class: 'tachyon-wizard__label' },
-                tr('Домен HTTP-маскировки (HTTP Mask Host)', 'HTTP Mask Host'),
-              ),
-              E('input', {
-                type: 'text',
-                class: 'cbi-input-text tachyon-wizard__input',
-                placeholder: 'www.cloudflare.com',
-                value: sudokuMaskHost,
-                input: (ev: Event) => {
-                  sudokuMaskHost = (ev.target as HTMLInputElement).value;
-                },
-              } as any),
-            ]),
-          ]),
-          E('label', { class: 'tachyon-wizard__toggle-row' }, [
-            E('input', {
-              type: 'checkbox',
-              checked: sudokuHttpMask ? true : undefined,
-              change: (ev: Event) => {
-                sudokuHttpMask = (ev.target as HTMLInputElement).checked;
-              },
-            } as any),
-            E(
-              'span',
-              {},
-              tr(
-                'Включить маскировку HTTP-заголовков (HTTP Mask)',
-                'Enable HTTP Header Masking',
-              ),
             ),
           ]),
         );
@@ -7569,33 +7443,6 @@ export function openConnectionWizardModal(
             'snell_uot',
             snellUot ? '1' : '0',
           );
-        } else if (customProto === 'sudoku') {
-          uciObj.set(
-            TACHYON_UCI_PACKAGE,
-            srcId,
-            'sudoku_aead',
-            sudokuAead || 'chacha20-poly1305',
-          );
-          uciObj.set(
-            TACHYON_UCI_PACKAGE,
-            srcId,
-            'sudoku_ascii',
-            sudokuAscii || 'prefer_entropy',
-          );
-          uciObj.set(
-            TACHYON_UCI_PACKAGE,
-            srcId,
-            'sudoku_http_mask',
-            sudokuHttpMask ? '1' : '0',
-          );
-          if (sudokuMaskHost.trim()) {
-            uciObj.set(
-              TACHYON_UCI_PACKAGE,
-              srcId,
-              'sudoku_http_mask_host',
-              sudokuMaskHost.trim(),
-            );
-          }
         } else if (customProto === 'masque') {
           if (masquePublicKey.trim()) {
             uciObj.set(

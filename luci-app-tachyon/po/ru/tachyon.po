@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-06 20:59+0300\n"
-"PO-Revision-Date: 2026-12-06 20:59+0300\n"
+"POT-Creation-Date: 2026-12-06 00:52+0300\n"
+"PO-Revision-Date: 2026-12-06 00:52+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -218,12 +218,6 @@ msgstr "Секция с таким ID уже существует."
 msgid "ACTIVE"
 msgstr "АКТИВЕН"
 
-msgid "AEAD Cipher"
-msgstr "Шифр AEAD"
-
-msgid "AEAD Method"
-msgstr "Метод AEAD"
-
 msgid "AI & Watchdog"
 msgstr "ИИ и Watchdog"
 
@@ -292,9 +286,6 @@ msgstr "И (AND — все выбранные условия должны сов
 
 msgid "API Key for OpenAI (sk-...), Anthropic, DeepSeek, OpenRouter, or Gemini (optional for Ollama / LM Studio)"
 msgstr "API-ключ для OpenAI (sk-...), Anthropic, DeepSeek, OpenRouter или Gemini (необязательно для Ollama / LM Studio)"
-
-msgid "ASCII Mode"
-msgstr "Режим ASCII"
 
 msgid "ATOMIC"
 msgstr "АТОМАРНОЕ"
@@ -1883,6 +1874,9 @@ msgstr "Изменения"
 msgid "Changes made to the balancer apply automatically"
 msgstr "Изменения в балансировщике применяются автоматически"
 
+msgid "Changes will apply seamlessly without disconnect"
+msgstr ""
+
 msgid "Channel"
 msgstr "Канал"
 
@@ -2074,6 +2068,12 @@ msgstr "Ограничивать окно приёма TCP (SO_RCVBUF) во вр
 
 msgid "Clamp TCP receive window (SO_RCVBUF) during handshake to segment ServerHello (0 = disabled)."
 msgstr "Ограничивать окно приёма TCP (SO_RCVBUF) во время рукопожатия для сегментации ServerHello (0 = отключено)."
+
+msgid "Clash Mode"
+msgstr "Режим ядра"
+
+msgid "Clash Modes (clash_mode)"
+msgstr ""
 
 msgid "Class L0-: Direct Split (No Fake)"
 msgstr "Класс L0-: прямое разделение (без фейков)"
@@ -2392,6 +2392,9 @@ msgstr "Компактный конвейер"
 
 msgid "Compiled Condition Logic"
 msgstr "Скомпилированная логика условия"
+
+msgid "Compiles small custom domain/IP lists from this condition as an inline rule_set inside the generated configuration."
+msgstr ""
 
 msgid "Completed"
 msgstr "Завершено"
@@ -2746,6 +2749,9 @@ msgstr "Приборная панель ядра (HUD)"
 
 msgid "Core decision time"
 msgstr "Время решения ядра"
+
+msgid "Core restart required for applied changes"
+msgstr ""
 
 msgid "Could not compare FakeIP and control public IPs"
 msgstr "Не удалось сравнить публичные IP FakeIP и контрольной проверки"
@@ -3184,6 +3190,9 @@ msgstr "Тип DPI"
 
 msgid "DSCP Marks (QoS)"
 msgstr "Метки DSCP (QoS)"
+
+msgid "DSCP marking mode: packets are marked via nftables (enable SQM in settings with tc installed for CAKE/fq_codel shaping)."
+msgstr "Режим DSCP-маркировки: пакеты размечаются правилами nftables (для шейпинга/CAKE включите SQM в настройках при наличии tc)."
 
 msgid "DSCP marks (QoS)"
 msgstr "DSCP-метки (QoS)"
@@ -3923,12 +3932,6 @@ msgstr "Включить мягкое деградирование"
 msgid "Enable Guest Mode"
 msgstr "Включить гостевой режим"
 
-msgid "Enable HTTP Header Masking"
-msgstr "Включить маскировку HTTP-заголовков (HTTP Mask)"
-
-msgid "Enable HTTP Mask"
-msgstr "Включить HTTP-маскировку"
-
 msgid "Enable Health Check"
 msgstr "Включить проверку доступности (Health Check)"
 
@@ -4132,6 +4135,9 @@ msgstr "Введите час от 0 до 23"
 
 msgid "Enter or select a local device IP address."
 msgstr "Введите или выберите локальный IP-адрес устройства."
+
+msgid "Enter target host and click \"Run probe-tls\"."
+msgstr "Укажите домен/узел и нажмите «Запустить probe-tls»."
 
 msgid "Enter the API token obtained from @BotFather."
 msgstr "Введите токен API, полученный от @BotFather."
@@ -4583,6 +4589,9 @@ msgstr "Не удалось экспортировать снапшот"
 msgid "Failed to export transfer ticket"
 msgstr "Не удалось экспортировать пакет переноса"
 
+msgid "Failed to fetch Prometheus metrics"
+msgstr ""
+
 msgid "Failed to fetch releases"
 msgstr "Не удалось получить список релизов"
 
@@ -4786,6 +4795,9 @@ msgstr "Не удалось остановить watchdog"
 
 msgid "Failed to switch channel"
 msgstr "Не удалось сменить канал"
+
+msgid "Failed to switch core mode"
+msgstr "Не удалось переключить режим ядра"
 
 msgid "Failed to switch proxy"
 msgstr "Не удалось переключить прокси"
@@ -5398,9 +5410,6 @@ msgstr "HTTP"
 
 msgid "HTTP Carrier (vHTTP)"
 msgstr "Транспорт HTTP (vHTTP)"
-
-msgid "HTTP Mask Host"
-msgstr "Хост HTTP-маскировки"
 
 msgid "HTTP Post-Handshake Drop"
 msgstr "Обрыв HTTP после рукопожатия"
@@ -6107,6 +6116,9 @@ msgstr "Инициализация тестирования в песочниц�
 msgid "Initializing router-level IP & DNS leak test..."
 msgstr "Инициализация проверки утечек IP и DNS с роутера..."
 
+msgid "Inline Rule-Set (type: inline)"
+msgstr ""
+
 msgid "Inline tls-crypt key (mutually exclusive with tls-auth)"
 msgstr "Встроенный ключ tls-crypt (взаимоисключающий с tls-auth)"
 
@@ -6145,6 +6157,9 @@ msgstr "Установка обновления"
 
 msgid "Instant SBP transfer without fees"
 msgstr "Мгновенный перевод по СБП без комиссии"
+
+msgid "Instant clash_mode switch via PATCH /configs without restarting the core"
+msgstr "Мгновенное переключение clash_mode через PATCH /configs без перезапуска ядра"
 
 msgid "Intercept All LAN DNS"
 msgstr "Перехватывать весь DNS из LAN"
@@ -6701,9 +6716,6 @@ msgstr "Таймаут Keepalive (с)"
 msgid "Keeps FakeIP cache persistent across reboots and pre-resolves popular blocked domains on startup so first-visit latency is 0 ms."
 msgstr "Сохраняет FakeIP-кэш между перезагрузками и заранее резолвит популярные заблокированные домены при старте — задержка при первом визите 0 мс."
 
-msgid "Key"
-msgstr "Ключ"
-
 msgid "Key Direction"
 msgstr "Направление ключа (key-direction)"
 
@@ -6745,6 +6757,9 @@ msgstr "IP-адреса, CIDR или MAC локальных клиентов (so
 
 msgid "LAN client MAC addresses (e.g. AA:BB:CC:DD:EE:FF). Resolved automatically via DHCP leases and ARP."
 msgstr "MAC-адреса устройств в локальной сети (например, AA:BB:CC:DD:EE:FF). Автоматически сопоставляются с IP через DHCP и ARP."
+
+msgid "LAN client hostnames matched directly in core routing rules (source_hostname)."
+msgstr ""
 
 msgid "LAN devices receive no IPv6 addresses (RA/DHCPv6/ULA disabled) and operate strictly over IPv4."
 msgstr "Устройства в LAN не получают IPv6-адреса (RA/DHCPv6/ULA отключены) и работают строго по IPv4."
@@ -7259,6 +7274,9 @@ msgstr "Сработавшее правило"
 msgid "Matched servers"
 msgstr "Подходящие серверы"
 
+msgid "Matches only when one of the listed core Clash modes is active (rule, global, direct, or a custom slug)."
+msgstr ""
+
 msgid "Matching servers in pool"
 msgstr "Подходящие серверы в пуле"
 
@@ -7562,9 +7580,6 @@ msgstr "Матрица шаблонов нативной десинхрониз�
 msgid "Native Rust kernel balancing mode for URLTest pools: Stability filters out jittery/lossy nodes, Sticky pins flows via Rendezvous HRW hashing, Least Load spreads concurrent streams, Weighted distributes proportionally to 1/RTT², Passive quarantines nodes dropping streams early (< 64 KiB), and Hedged races a backup node when handshake stalls."
 msgstr "Встроенный алгоритм балансировки ядра Rust для пулов URLTest: «Стабильность» отсеивает узлы с джиттером и потерями, «Привязка потока» закрепляет сессии через хэш Rendezvous HRW, «Наименьшая нагрузка» распределяет параллельные потоки, «Взвешенный» делит трафик пропорционально 1/RTT², «Пассивный предохранитель» отправляет в карантин узлы при раннем обрыве (< 64 КиБ), а «Параллельный резерв» подключает запасной узел при задержке рукопожатия."
 
-msgid "Native Sudoku tunnel in tachyon-core"
-msgstr "Туннель Sudoku в составе ядра tachyon-core"
-
 msgid "Native Tailscale / Headscale node (MagicDNS, subnet routes & Exit Node)"
 msgstr "Встроенный узел Tailscale / Headscale (MagicDNS, подсети и Exit Node)"
 
@@ -7741,6 +7756,9 @@ msgstr "Для этой секции пока не найдено серверо
 
 msgid "No cached servers found yet — enter server names above or update subscriptions."
 msgstr "Серверы в кэше пока не найдены — введите имена серверов выше или обновите подписки."
+
+msgid "No changes require core restart (will apply seamlessly without disconnect)"
+msgstr ""
 
 msgid "No check targets found in the configuration."
 msgstr "Цели для проверки не найдены в конфигурации."
@@ -8252,6 +8270,9 @@ msgstr "Оптимизировать память (RAM)"
 msgid "Option \"%s\" contains an invalid input value."
 msgstr "Опция \"%s\" содержит недопустимое значение."
 
+msgid "Optional (defaults to host)"
+msgstr "Необязательно (по умолчанию host)"
+
 msgid "Optional HTTP/HTTPS URLs probed through this section's outbound/strategy (e.g. https://i.ytimg.com/generate_204). Leave empty to use the global latency test URL. Note: HTTP/HTTPS probes do not validate UDP game traffic or Discord voice."
 msgstr "Необязательные URL HTTP/HTTPS для проверки через прокси/стратегию этой секции (например, https://i.ytimg.com/generate_204). Оставьте пустым для использования глобального URL проверки задержки. Примечание: HTTP/HTTPS-проверки не проверяют игровой трафик UDP и голосовые каналы Discord."
 
@@ -8273,6 +8294,12 @@ msgstr "Необязательное булево выражение, объед
 msgid "Optional context (e.g. \"Rostelecom, YouTube 4K buffering is slow\")..."
 msgstr "Дополнительный контекст (напр. \"Ростелеком, долго грузится YouTube 4K\")..."
 
+msgid "Optional destination IP or hostname override applied to connections matching this rule."
+msgstr ""
+
+msgid "Optional destination port override (1–65535) applied to connections matching this rule."
+msgstr ""
+
 msgid "Optional expression using condition IDs and AND / OR / NOT / parentheses, e.g. (baned_domains AND my_devices) AND NOT whitelist."
 msgstr "Необязательное булево выражение с ID условий, операторами AND / OR / NOT и скобками, например: (baned_domains AND my_devices) AND NOT whitelist."
 
@@ -8285,8 +8312,14 @@ msgstr "Необязательная строка параметров key=value
 msgid "Optional name displayed at the top of all Telegram bot messages to identify this router when multiple routers share the same bot token."
 msgstr "Необязательное имя, отображаемое в верхней части всех сообщений Telegram-бота для идентификации этого роутера, когда один токен бота используется на нескольких роутерах."
 
+msgid "Optional per-rule UDP association inactivity timeout (e.g. 30s, 5m)."
+msgstr ""
+
 msgid "Optional reusable or ephemeral pre-authentication key to join your Tailnet (e.g. tskey-auth-...). If omitted, an interactive login URL is printed in the service logs."
 msgstr "Необязательный многоразовый или эфемерный ключ предварительной авторизации для подключения к сети Tailnet (например, tskey-auth-...). Если не указан, ссылка для интерактивного входа будет выведена в журнале сервиса."
+
+msgid "Optional routing mark"
+msgstr "Например: 0x1 (optional)"
 
 msgid "Optional schedule when this condition is active (tachyon-core), e.g. 09:00-18:00 or Mon-Fri 22:00-07:00."
 msgstr "Необязательное расписание активности этого условия (tachyon-core), например 09:00-18:00 или Mon-Fri 22:00-07:00."
@@ -8308,9 +8341,6 @@ msgstr "Опциональный ключ tls-auth или tls-crypt"
 
 msgid "Optional when WAN DNS is enabled"
 msgstr "Необязательно, если включён WAN DNS"
-
-msgid "Optional — leave empty for default"
-msgstr "Опционально — оставьте пустым для значения по умолчанию"
 
 msgid "Optional: bind this connection to a specific network interface (e.g. eth1, wan2, wg0). Leave empty for automatic routing."
 msgstr "Необязательно: привязать это подключение к конкретному сетевому интерфейсу (например, eth1, wan2, wg0). Оставьте пустым для автоматической маршрутизации."
@@ -8386,6 +8416,12 @@ msgstr "Пул подключений"
 
 msgid "Output Network Interface"
 msgstr "Выходной сетевой интерфейс"
+
+msgid "Override Destination Address"
+msgstr ""
+
+msgid "Override Destination Port"
+msgstr ""
 
 msgid "Override Tiers for This Section"
 msgstr "Переопределить уровни для этой секции"
@@ -8615,6 +8651,9 @@ msgstr "Ожидает запуска"
 msgid "Pending..."
 msgstr "Ожидание..."
 
+msgid "Per-Rule UDP Timeout"
+msgstr ""
+
 msgid "Per-Server Outbound Interface Overrides"
 msgstr "Переопределение исходящего интерфейса по серверам"
 
@@ -8752,9 +8791,6 @@ msgstr "Интервал опроса (секунды)"
 
 msgid "Polling interval must be at least 1 second"
 msgstr "Интервал опроса должен быть не менее 1 секунды"
-
-msgid "Polymorphic Entropy Mode"
-msgstr "Полиморфный профиль энтропии"
 
 msgid "Pool"
 msgstr "Пул"
@@ -9044,6 +9080,9 @@ msgstr "Проверка доступности URL через серверы...
 msgid "Probing all..."
 msgstr "Проверка всех..."
 
+msgid "Probing..."
+msgstr "Проверка..."
+
 msgid "Profile"
 msgstr "Профиль"
 
@@ -9058,6 +9097,12 @@ msgstr "Иконка профиля / Аватар"
 
 msgid "Profile Name"
 msgstr "Имя профиля"
+
+msgid "Prometheus Metrics (/metrics)"
+msgstr "Метрики Prometheus (/metrics)"
+
+msgid "Prometheus metrics unavailable"
+msgstr ""
 
 msgid "Protected"
 msgstr "Под контролем"
@@ -10142,6 +10187,9 @@ msgstr "Запустить диагностику"
 msgid "Run doctor repair"
 msgstr "Запустить восстановление"
 
+msgid "Run probe-tls"
+msgstr "Запустить probe-tls"
+
 msgid "Run the DNS speed test to see results."
 msgstr "Запустите проверку скорости DNS."
 
@@ -10162,6 +10210,9 @@ msgstr "Выполняется диагностика…"
 
 msgid "Running subsystem diagnostics"
 msgstr "Выполняется диагностика подсистем"
+
+msgid "Running tachyon-core probe-tls..."
+msgstr "Выполняется tachyon-core probe-tls..."
 
 msgid "Runtime state is not on RAM tmpfs — increased USB/flash wear possible"
 msgstr "Временные файлы размещены не в RAM tmpfs — возможен повышенный износ USB/флеш"
@@ -11141,6 +11192,9 @@ msgstr "Сортировать серверы в этой секции по на
 msgid "Source"
 msgstr "Источник"
 
+msgid "Source Device Hostnames"
+msgstr ""
+
 msgid "Source Device IPs / Subnets"
 msgstr "IP-адреса и подсети устройств-источников"
 
@@ -11534,9 +11588,6 @@ msgstr "Успешно импортировано %d DNS-записей"
 msgid "Successfully updated %d hosts entries"
 msgstr "Успешно обновлено %d записей hosts"
 
-msgid "Sudoku Key / Password"
-msgstr "Ключ / Пароль Sudoku"
-
 msgid "Sun"
 msgstr "Вс"
 
@@ -11740,6 +11791,9 @@ msgstr "Таймаут TCP-соединения до рукопожатия TLS 
 
 msgid "THROUGHPUT • PEAK BANDWIDTH"
 msgstr "THROUGHPUT • ПО СКОРОСТИ"
+
+msgid "TLS / Donor Probe (probe-tls)"
+msgstr "TLS / донор-проба (probe-tls)"
 
 msgid "TLS / HTTPS"
 msgstr "TLS / HTTPS"
@@ -12014,6 +12068,9 @@ msgstr "Tailscale endpoint"
 msgid "Tailscale hostname"
 msgstr "Имя хоста Tailscale"
 
+msgid "Tailscale ping failed"
+msgstr "Ошибка ping Tailscale"
+
 msgid "Target"
 msgstr "Цель"
 
@@ -12049,6 +12106,9 @@ msgstr "Целевой URL для проверки (например, https://ru
 
 msgid "Target endpoint reachable directly without packet desync."
 msgstr "Целевой узел доступен напрямую без десинхронизации пакетов."
+
+msgid "Target host is required."
+msgstr "Укажите target хост."
 
 msgid "Target section for detected domains"
 msgstr "Целевая секция для найденных доменов"
@@ -13859,11 +13919,17 @@ msgstr "padencap (max.ru + TLS-выравнивание точной длины 
 msgid "padencap (max.ru + exact-length TLS Padding)"
 msgstr "padencap (max.ru + TLS Padding 1:1 по длине)"
 
+msgid "permanent"
+msgstr "постоянно"
+
 msgid "pkts"
 msgstr "пакетов"
 
 msgid "pre-release"
 msgstr "пре-релиз"
+
+msgid "probe-tls failed."
+msgstr "Ошибка выполнения probe-tls."
 
 msgid "profiles"
 msgstr "профили"
@@ -14191,6 +14257,39 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "AEAD Cipher"
+msgstr "Шифр AEAD"
+
+msgid "AEAD Method"
+msgstr "Метод AEAD"
+
+msgid "ASCII Mode"
+msgstr "Режим ASCII"
+
+msgid "Enable HTTP Header Masking"
+msgstr "Включить маскировку HTTP-заголовков (HTTP Mask)"
+
+msgid "Enable HTTP Mask"
+msgstr "Включить HTTP-маскировку"
+
+msgid "HTTP Mask Host"
+msgstr "Хост HTTP-маскировки"
+
+msgid "Key"
+msgstr "Ключ"
+
+msgid "Native Sudoku tunnel in tachyon-core"
+msgstr "Туннель Sudoku в составе ядра tachyon-core"
+
+msgid "Optional — leave empty for default"
+msgstr "Опционально — оставьте пустым для значения по умолчанию"
+
+msgid "Polymorphic Entropy Mode"
+msgstr "Полиморфный профиль энтропии"
+
+msgid "Sudoku Key / Password"
+msgstr "Ключ / Пароль Sudoku"
 
 msgid "Optional WARP endpoint scanner accelerator"
 msgstr "Опциональный сканер конечных точек WARP"

@@ -2420,3 +2420,77 @@ fn migrate_rule_to_v1(rule: &Value, is_dns: bool) -> Value {
     }
     Value::Object(dst)
 }
+
+fn overlay_item_id_or_tag(v: &Value) -> Option<&str> {
+    let obj = v.as_object()?;
+    obj.get("tag")
+        .or_else(|| obj.get("id"))
+        .and_then(Value::as_str)
+}
+
+fn merge_tagged_array(base: &mut Vec<Value>, overlay: &[Value]) {
+    for o_item in overlay {
+        if let Some(o_key) = overlay_item_id_or_tag(o_item)
+            && let Some(pos) = base
+                .iter()
+                .position(|b| overlay_item_id_or_tag(b) == Some(o_key))
+        {
+            merge_config_overlay(&mut base[pos], o_item);
+            continue;
+        }
+        base.push(o_item.clone());
+    }
+}
+
+/// Deep-merge a user overlay JSON/YAML value onto a base `tachyon-core` config.
+pub fn merge_config_overlay(base: &mut Value, overlay: &Value) {
+    match (base, overlay) {
+        (Value::Object(b_map), Value::Object(o_map)) => {
+            for (k, o_val) in o_map {
+                if let Some(b_val) = b_map.get_mut(k) {
+                    if matches!(
+                        k.as_str(),
+                        "inbounds"
+                            | "outbounds"
+                            | "listeners"
+                            | "upstreams"
+                            | "sources"
+                            | "servers"
+                            | "endpoints"
+                    ) && b_val.is_array()
+                        && o_val.is_array()
+                    {
+                        merge_tagged_array(
+                            b_val.as_array_mut().unwrap(),
+                            o_val.as_array().unwrap(),
+                        );
+                    } else {
+                        merge_config_overlay(b_val, o_val);
+                    }
+                } else {
+                    b_map.insert(k.clone(), o_val.clone());
+                }
+            }
+        }
+        (b_val, o_val) => {
+            *b_val = o_val.clone();
+        }
+    }
+}
+
+/// Apply an optional overlay file (`.yaml`/`.yml`/`.json`) onto `base` if non-empty and readable.
+pub fn apply_overlay_file_to_value(base: &mut Value, overlay_path: &str) -> anyhow::Result<bool> {
+    let clean = overlay_path.trim();
+    if clean.is_empty() {
+        return Ok(false);
+    }
+    let raw = std::fs::read_to_string(clean)
+        .map_err(|e| anyhow::anyhow!("read overlay '{clean}': {e}"))?;
+    if raw.trim().is_empty() {
+        return Ok(false);
+    }
+    let ov_val = parse_json_or_yaml(&raw)
+        .ok_or_else(|| anyhow::anyhow!("parse overlay '{clean}': invalid JSON/YAML"))?;
+    merge_config_overlay(base, &ov_val);
+    Ok(true)
+}

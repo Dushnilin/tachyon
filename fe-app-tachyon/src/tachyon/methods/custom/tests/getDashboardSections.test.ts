@@ -1276,19 +1276,13 @@ describe('getDashboardSections', () => {
     ]);
   });
 
-  it('exposes single-endpoint protocol sections (Mieru, Sudoku, AnyTLS, Snell, MASQUE, OpenVPN) on the dashboard', async () => {
+  it('exposes single-endpoint protocol sections (Mieru, AnyTLS, Snell, MASQUE, OpenVPN) on the dashboard', async () => {
     mocks.getConfigSections.mockResolvedValue([
       {
         '.name': 'mieru_sec',
         '.type': 'section',
         enabled: '1',
         action: 'mieru',
-      },
-      {
-        '.name': 'sudoku_sec',
-        '.type': 'section',
-        enabled: '1',
-        action: 'sudoku',
       },
       {
         '.name': 'anytls_sec',
@@ -1323,10 +1317,6 @@ describe('getDashboardSections', () => {
             name: 'mieru_sec-out',
             history: [{ time: '2026-09-09T00:00:00Z', delay: 42 }],
           }),
-          'sudoku_sec-out': proxy('Sudoku', {
-            name: 'sudoku_sec-out',
-            history: [{ time: '2026-09-09T00:00:00Z', delay: 55 }],
-          }),
           'anytls_sec-out': proxy('AnyTLS', {
             name: 'anytls_sec-out',
             history: [{ time: '2026-09-09T00:00:00Z', delay: 60 }],
@@ -1352,7 +1342,6 @@ describe('getDashboardSections', () => {
     expect(result.success).toBe(true);
     expect(result.data.map((s) => s.sectionName)).toEqual([
       'mieru_sec',
-      'sudoku_sec',
       'anytls_sec',
       'snell_sec',
       'masque_sec',
@@ -1366,10 +1355,10 @@ describe('getDashboardSections', () => {
       runtimeAvailable: true,
     });
     expect(result.data[1].outbounds[0]).toMatchObject({
-      code: 'sudoku_sec-out',
-      displayName: 'Sudoku',
-      type: 'Sudoku',
-      latency: 55,
+      code: 'anytls_sec-out',
+      displayName: 'AnyTLS',
+      type: 'AnyTLS',
+      latency: 60,
       runtimeAvailable: true,
     });
   });

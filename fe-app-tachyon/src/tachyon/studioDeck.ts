@@ -1231,16 +1231,6 @@ function getQuickCreateTemplates(
         defaults: { enabled: '1', source_type: 'snell' },
       },
       {
-        id: 'sudoku',
-        icon: () => renderPuzzleIcon(20),
-        title: 'Sudoku',
-        desc: tr(
-          'Туннель Sudoku в составе ядра tachyon-core',
-          'Native Sudoku tunnel in tachyon-core',
-        ),
-        defaults: { enabled: '1', source_type: 'sudoku' },
-      },
-      {
         id: 'masque',
         icon: () => renderCloudIcon(20),
         title: 'MASQUE (HTTP/3)',
@@ -2037,7 +2027,7 @@ function openStudioCreateModal(
         }
       } else {
         const isProxyShareUri =
-          /^(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|hysteria|tuic|anytls|naive\+(?:https|quic|h2|h3)|mieru|mierus|snell|trusttunnel|shadowtls|masque|warp|wg|awg|wireguard|socks5?h?):\/\//i.test(
+          /^(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|anytls|naive\+(?:https|quic|h2|h3)|mieru|mierus|snell|trusttunnel|shadowtls|masque|warp|wg|awg|wireguard|socks5?h?):\/\//i.test(
             rawName,
           );
         let displayName = rawName;
@@ -3786,7 +3776,6 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
               'naive',
               'mieru',
               'snell',
-              'sudoku',
               'masque',
               'shadowtls',
               'trusttunnel',

@@ -913,7 +913,6 @@ function hydrateConfigSections(configSections: Tachyon.ConfigSection[]) {
           'naive',
           'mieru',
           'snell',
-          'sudoku',
           'masque',
           'openconnect',
           'shadowtls',
@@ -1499,7 +1498,6 @@ const SINGLE_ENDPOINT_ACTIONS = new Set([
   'snell',
   'mieru',
   'naive',
-  'sudoku',
   'masque',
   'openvpn',
   'openconnect',
@@ -1517,7 +1515,6 @@ const ACTION_DISPLAY_NAMES: Record<string, string> = {
   snell: 'Snell',
   mieru: 'Mieru',
   naive: 'NaiveProxy',
-  sudoku: 'Sudoku',
   masque: 'MASQUE',
   openvpn: 'OpenVPN',
   openconnect: 'OpenConnect',
@@ -2657,7 +2654,6 @@ function dashboardOutboundType(
   if (proto === 'naive' || proto === 'naiveproxy') return 'NaiveProxy';
   if (proto === 'mieru') return 'Mieru';
   if (proto === 'snell') return 'Snell';
-  if (proto === 'sudoku') return 'Sudoku';
   if (proto === 'masque') return 'MASQUE';
   if (proto === 'openconnect') return 'OpenConnect';
   if (proto === 'tewfai') return 'TewFai';
@@ -2672,11 +2668,9 @@ function dashboardOutboundType(
   if (proto === 'trojan') return 'Trojan';
   if (proto === 'shadowsocks' || proto === 'ss') return 'Shadowsocks';
   if (proto === 'hysteria2' || proto === 'hy2') return 'Hysteria2';
-  if (proto === 'hysteria') return 'Hysteria';
   if (proto === 'tuic') return 'TUIC';
   if (proto === 'socks' || proto === 'socks5') return 'SOCKS5';
   if (proto === 'http') return 'HTTP';
-  if (proto === 'ssh') return 'SSH';
   if (proto === 'mtproto') return 'MTProto';
   if (proto === 'urltest') return 'URLTest';
   if (proto === 'selector') return 'Selector';

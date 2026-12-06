@@ -239,7 +239,6 @@ pub fn redact_string(input: &str) -> String {
         "naive://",
         "naive+https://",
         "snell://",
-        "sudoku://",
         "masque://",
         "tewfai://",
         "trusttunnel://",

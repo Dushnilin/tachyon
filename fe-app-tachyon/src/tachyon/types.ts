@@ -546,7 +546,6 @@ export namespace Tachyon {
     | 'mieru'
     | 'naive'
     | 'masque'
-    | 'sudoku'
     | 'shadowtls'
     | 'trusttunnel'
     | 'openconnect'
@@ -1467,6 +1466,13 @@ export namespace Tachyon {
     dns_name: string;
     ips: string[];
     online: boolean;
+    active?: boolean;
+    direct?: boolean;
+    derp?: string;
+    relay?: string;
+    cur_addr?: string;
+    endpoint?: string;
+    endpoint_tag?: string;
     rx_bytes?: number;
     tx_bytes?: number;
   }
@@ -1474,8 +1480,78 @@ export namespace Tachyon {
   export interface GetTailscalePeers {
     configured: boolean;
     backend_state: string;
+    endpoint_tag?: string;
     self: TailscalePeer | null;
     peers: TailscalePeer[];
+  }
+
+  export interface CoreReloadPlanResult {
+    ok?: boolean;
+    status?: 'noop' | 'hot_reload' | 'restart_required' | string;
+    can_hot_reload?: boolean;
+    requires_restart?: boolean;
+    hot_reloadable?: boolean;
+    applied_without_disconnect?: boolean;
+    diff?: Record<string, unknown>;
+    changes?: string[];
+    reasons?: string[];
+    message?: string;
+    error?: string;
+  }
+
+  export interface ClashConfigsResult {
+    mode?: string;
+    'mode-list'?: string[];
+    mode_list?: string[];
+    modes?: string[];
+    [key: string]: unknown;
+  }
+
+  export interface TailscalePingResult {
+    ok?: boolean;
+    endpoint?: string;
+    address?: string;
+    latency?: string | number;
+    latency_ms?: number;
+    direct?: boolean;
+    active?: boolean;
+    transport?: string;
+    derp_region?: string;
+    endpoint_addr?: string;
+    error?: string;
+  }
+
+  export interface ProbeTlsResult {
+    ok?: boolean;
+    target?: string;
+    ip?: string;
+    sni?: string;
+    port?: number;
+    fingerprint?: string;
+    tcp_ms?: number;
+    tls_ms?: number;
+    alpn?: string;
+    tls_version?: string;
+    cipher_suite?: string;
+    http_status?: number;
+    cert_subject?: string;
+    cert_issuer?: string;
+    cert_san?: string[];
+    error?: string;
+    [key: string]: unknown;
+  }
+
+  export interface SubscriptionBenchmarkResult {
+    ok?: boolean;
+    source?: string;
+    total?: number;
+    passed?: number;
+    failed?: number;
+    results?: Array<Record<string, unknown>>;
+    nodes?: Array<Record<string, unknown>>;
+    entries?: Array<Record<string, unknown>>;
+    error?: string;
+    [key: string]: unknown;
   }
 
   export interface GetFptnStatus {

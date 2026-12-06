@@ -5072,6 +5072,244 @@ pub(crate) async fn fetch_list_conditionally(
     Err(last_err.unwrap_or_else(|| format!("all sources unreachable for {label}")))
 }
 
+const TACHYON_LISTS_CATALOG_URL: &str =
+    "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/catalog.json";
+const TACHYON_LISTS_CATALOG_RELEASE_URL: &str =
+    "https://github.com/Dushnilin/tachyon-lists/releases/latest/download/catalog.json";
+
+fn extract_tachyon_lists_trs_id(url: &str) -> Option<String> {
+    let base = url.split(['?', '#']).next().unwrap_or(url).trim();
+    if !base.contains("Dushnilin/tachyon-lists") && !base.contains("tachyon-lists") {
+        return None;
+    }
+    let file = base.rsplit('/').next()?.trim();
+    let stem = file.strip_suffix(".trs")?;
+    if stem.is_empty() {
+        return None;
+    }
+    Some(stem.to_string())
+}
+
+pub(crate) async fn fetch_tachyon_lists_catalog(
+    core: &CoreManager,
+    github_mirror: &str,
+    proxy_opt: Option<&str>,
+    dead_hosts: &mut HashSet<String>,
+) -> Option<crate::tdlt::CatalogIndex> {
+    let mut candidates = build_ruleset_fetch_candidates(TACHYON_LISTS_CATALOG_URL, github_mirror);
+    let rel_mirrored = apply_github_mirror(github_mirror, TACHYON_LISTS_CATALOG_RELEASE_URL);
+    if !rel_mirrored.is_empty() && !candidates.contains(&rel_mirrored) {
+        candidates.push(rel_mirrored);
+    }
+    if !candidates
+        .iter()
+        .any(|c| c == TACHYON_LISTS_CATALOG_RELEASE_URL)
+    {
+        candidates.push(TACHYON_LISTS_CATALOG_RELEASE_URL.to_string());
+    }
+    for cand in candidates {
+        let host = extract_url_host(&cand);
+        if !host.is_empty() && dead_hosts.contains(&host) {
+            continue;
+        }
+        match core
+            .curl_fetch_detailed(&cand, true, 12, proxy_opt, None, None, &[], false)
+            .await
+        {
+            Ok(res) => {
+                let (status, body, _, _) = parse_list_response(&res.raw);
+                let status = if status == 0 { res.status_code } else { status };
+                if status >= 400 || body.is_empty() {
+                    continue;
+                }
+                if let Some(catalog) = crate::tdlt::parse_catalog_json(body) {
+                    return Some(catalog);
+                }
+            }
+            Err(e) => {
+                if !host.is_empty()
+                    && !e.message.contains("HTTP 404")
+                    && !e.message.contains("HTTP 400")
+                    && !e.message.contains("HTTP 410")
+                {
+                    dead_hosts.insert(host);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn try_apply_tdlt_delta_with_catalog_entry(
+    local_bytes: &[u8],
+    patch_bytes: &[u8],
+    entry: &crate::tdlt::CatalogEntry,
+) -> Result<Vec<u8>, String> {
+    if !CoreManager::bytes_have_valid_trs_magic(local_bytes) {
+        return Err("local .trs file has invalid TSRS header".to_string());
+    }
+    if patch_bytes.len() < 72 || &patch_bytes[0..4] != crate::tdlt::TDLT_MAGIC {
+        return Err("delta patch missing TDLT header".to_string());
+    }
+    if let Some(expected_delta_sha) = entry
+        .sha256_trs_delta
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let actual_delta_sha = crate::tdlt::sha256_hex(patch_bytes);
+        if !actual_delta_sha.eq_ignore_ascii_case(expected_delta_sha) {
+            return Err("delta payload sha256 mismatch".to_string());
+        }
+    }
+    if let Some(expected_base_sha) = entry
+        .base_sha256_trs_delta
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let actual_base_sha = crate::tdlt::sha256_hex(local_bytes);
+        if !actual_base_sha.eq_ignore_ascii_case(expected_base_sha) {
+            return Err("local base sha256 does not match catalog delta base".to_string());
+        }
+    }
+    let patched = crate::tdlt::apply_delta(local_bytes, patch_bytes)
+        .map_err(|e| format!("tdlt apply_delta failed: {e}"))?;
+    if !CoreManager::bytes_have_valid_trs_magic(&patched) {
+        return Err("patched output failed TSRS header validation".to_string());
+    }
+    if let Some(expected_target_sha) = entry
+        .sha256_trs
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let actual_target_sha = crate::tdlt::sha256_hex(&patched);
+        if !actual_target_sha.eq_ignore_ascii_case(expected_target_sha) {
+            return Err("patched target sha256 mismatch".to_string());
+        }
+    }
+    Ok(patched)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TrsDeltaAttempt {
+    UpToDate,
+    DeltaApplied(Vec<u8>),
+    FallbackFull,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn try_sync_trs_via_catalog_delta(
+    core: &CoreManager,
+    catalog: Option<&crate::tdlt::CatalogIndex>,
+    canonical_id: &str,
+    local_paths: &[&Path],
+    full_trs_candidates: &[String],
+    github_mirror: &str,
+    proxy_opt: Option<&str>,
+    dead_hosts: &mut HashSet<String>,
+    validators: &mut ListValidatorMap,
+) -> TrsDeltaAttempt {
+    let Some(cat) = catalog else {
+        return TrsDeltaAttempt::FallbackFull;
+    };
+    let Some(entry) = cat.lists.iter().find(|e| e.id == canonical_id) else {
+        return TrsDeltaAttempt::FallbackFull;
+    };
+    let Some(local_bytes) = local_paths.iter().find_map(|p| {
+        std::fs::read(p)
+            .ok()
+            .filter(|b| CoreManager::bytes_have_valid_trs_magic(b))
+    }) else {
+        return TrsDeltaAttempt::FallbackFull;
+    };
+    let local_sha = crate::tdlt::sha256_hex(&local_bytes);
+    if entry
+        .sha256_trs
+        .as_deref()
+        .is_some_and(|exp| !exp.trim().is_empty() && exp.trim().eq_ignore_ascii_case(&local_sha))
+    {
+        return TrsDeltaAttempt::UpToDate;
+    }
+    let Some(base_sha) = entry
+        .base_sha256_trs_delta
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return TrsDeltaAttempt::FallbackFull;
+    };
+    if !base_sha.eq_ignore_ascii_case(&local_sha) {
+        return TrsDeltaAttempt::FallbackFull;
+    }
+    let Some(rel_delta) = entry
+        .files
+        .trs_delta
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return TrsDeltaAttempt::FallbackFull;
+    };
+
+    let delta_raw_url = format!(
+        "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/{}",
+        rel_delta.trim_start_matches('/')
+    );
+    let mut delta_candidates = build_ruleset_fetch_candidates(&delta_raw_url, github_mirror);
+    if let Some(file_name) = rel_delta.rsplit('/').next().filter(|s| !s.is_empty()) {
+        let gh_rel = format!(
+            "https://github.com/Dushnilin/tachyon-lists/releases/latest/download/{file_name}"
+        );
+        let gh_mirrored = apply_github_mirror(github_mirror, &gh_rel);
+        if !gh_mirrored.is_empty() && !delta_candidates.contains(&gh_mirrored) {
+            delta_candidates.push(gh_mirrored);
+        }
+        if !delta_candidates.contains(&gh_rel) {
+            delta_candidates.push(gh_rel);
+        }
+    }
+
+    for cand in delta_candidates {
+        let host = extract_url_host(&cand);
+        if !host.is_empty() && dead_hosts.contains(&host) {
+            continue;
+        }
+        match core
+            .curl_fetch_detailed(&cand, true, 12, proxy_opt, None, None, &[], false)
+            .await
+        {
+            Ok(res) => {
+                let (status, body, _, _) = parse_list_response(&res.raw);
+                let status = if status == 0 { res.status_code } else { status };
+                if status >= 400 {
+                    continue;
+                }
+                if let Ok(patched) =
+                    try_apply_tdlt_delta_with_catalog_entry(&local_bytes, body, entry)
+                {
+                    for full_cand in full_trs_candidates {
+                        validators.remove(full_cand);
+                    }
+                    return TrsDeltaAttempt::DeltaApplied(patched);
+                }
+            }
+            Err(e) => {
+                if !host.is_empty()
+                    && !e.message.contains("HTTP 404")
+                    && !e.message.contains("HTTP 400")
+                    && !e.message.contains("HTTP 410")
+                {
+                    dead_hosts.insert(host);
+                }
+            }
+        }
+    }
+
+    TrsDeltaAttempt::FallbackFull
+}
+
 pub(crate) struct SubnetSyncOutcome {
     pub any_changed: bool,
     pub downloaded: u64,
@@ -5474,6 +5712,122 @@ pub(crate) fn collect_remote_subnet_ruleset_urls(d: &crate::store::RouterStoreDa
     urls
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sync_community_trs_lists_with_catalog(
+    core: &CoreManager,
+    rulesets_dir: &Path,
+    github_mirror: &str,
+    proxy_opt: Option<&str>,
+    list_names: &[String],
+    low_ram: bool,
+    dead_hosts: &mut HashSet<String>,
+    validators: &mut ListValidatorMap,
+    catalog: Option<&crate::tdlt::CatalogIndex>,
+) -> SubnetSyncOutcome {
+    let mut outcome = SubnetSyncOutcome {
+        any_changed: false,
+        downloaded: 0,
+        not_modified: 0,
+        unchanged: 0,
+        cached: 0,
+        failed: 0,
+        last_error: None,
+    };
+    if list_names.is_empty() {
+        return outcome;
+    }
+    let _ = std::fs::create_dir_all(rulesets_dir);
+    for clean in list_names {
+        let canonical = crate::config_gen::resolve_tachyon_list_canonical_name(clean, low_ram);
+        let base_url = format!(
+            "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/tachyon/{canonical}.trs"
+        );
+        let candidates = build_ruleset_fetch_candidates(&base_url, github_mirror);
+        let dst = rulesets_dir.join(format!("{clean}.trs"));
+        let stale_srs = rulesets_dir.join(format!("{clean}.srs"));
+        let _ = std::fs::remove_file(&stale_srs);
+        match try_sync_trs_via_catalog_delta(
+            core,
+            catalog,
+            &canonical,
+            &[dst.as_path()],
+            &candidates,
+            github_mirror,
+            proxy_opt,
+            dead_hosts,
+            validators,
+        )
+        .await
+        {
+            TrsDeltaAttempt::UpToDate => {
+                outcome.not_modified += 1;
+                continue;
+            }
+            TrsDeltaAttempt::DeltaApplied(patched) => {
+                if matches!(crypto_gen::write_file_if_changed(&dst, &patched), Ok(true)) {
+                    outcome.any_changed = true;
+                }
+                outcome.downloaded += 1;
+                continue;
+            }
+            TrsDeltaAttempt::FallbackFull => {}
+        }
+        let existing_ok = CoreManager::file_has_valid_trs_magic(&dst);
+        let expected_trs_sha = catalog
+            .and_then(|c| c.lists.iter().find(|e| e.id == canonical))
+            .and_then(|e| e.sha256_trs.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        match fetch_list_conditionally(
+            core,
+            &candidates,
+            &dst,
+            existing_ok,
+            proxy_opt,
+            dead_hosts,
+            validators,
+            ".trs",
+            |bytes| {
+                CoreManager::bytes_have_valid_trs_magic(bytes)
+                    && expected_trs_sha
+                        .as_deref()
+                        .is_none_or(|exp| crate::tdlt::sha256_hex(bytes).eq_ignore_ascii_case(exp))
+            },
+        )
+        .await
+        {
+            Ok(result @ ListFetchResult::Changed(_)) => {
+                if apply_list_fetch(&dst, &result) {
+                    outcome.any_changed = true;
+                }
+                outcome.downloaded += 1;
+            }
+            Ok(ListFetchResult::NotModified) => {
+                outcome.not_modified += 1;
+            }
+            Ok(ListFetchResult::Unchanged(_)) => {
+                outcome.unchanged += 1;
+            }
+            Err(item_err) => {
+                outcome.failed += 1;
+                if outcome.last_error.is_none() {
+                    outcome.last_error = Some(format!(
+                        "{item_err} (все источники недоступны для {canonical}.trs)"
+                    ));
+                }
+                if CoreManager::file_has_valid_trs_magic(&dst) {
+                    outcome.cached += 1;
+                } else if dst.exists() {
+                    let _ = std::fs::remove_file(&dst);
+                }
+            }
+        }
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn sync_remote_subnet_rulesets(
     core: &CoreManager,
     rulesets_dir: &Path,
@@ -5482,6 +5836,7 @@ pub(crate) async fn sync_remote_subnet_rulesets(
     urls: &[String],
     dead_hosts: &mut HashSet<String>,
     validators: &mut ListValidatorMap,
+    catalog: Option<&crate::tdlt::CatalogIndex>,
 ) -> SubnetSyncOutcome {
     let mut outcome = SubnetSyncOutcome {
         any_changed: false,
@@ -5540,6 +5895,52 @@ pub(crate) async fn sync_remote_subnet_rulesets(
         };
         let existing_ok = std::fs::read(&persist_dst).is_ok_and(|b| validator(&b));
         let candidates = build_ruleset_fetch_candidates(url, github_mirror);
+        if is_trs && let Some(canonical_id) = extract_tachyon_lists_trs_id(url) {
+            match try_sync_trs_via_catalog_delta(
+                core,
+                catalog,
+                &canonical_id,
+                &[tmp_dst.as_path(), persist_dst.as_path()],
+                &candidates,
+                github_mirror,
+                proxy_opt,
+                dead_hosts,
+                validators,
+            )
+            .await
+            {
+                TrsDeltaAttempt::UpToDate => {
+                    if use_tmp_dir {
+                        sync_cached_subnet_copy(&persist_dst, &tmp_dst);
+                    }
+                    outcome.not_modified += 1;
+                    continue;
+                }
+                TrsDeltaAttempt::DeltaApplied(bytes) => {
+                    if use_tmp_dir
+                        && matches!(
+                            crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
+                            Ok(true)
+                        )
+                    {
+                        outcome.any_changed = true;
+                    }
+                    if bytes.len() <= 524_288 {
+                        if matches!(
+                            crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                            Ok(true)
+                        ) {
+                            outcome.any_changed = true;
+                        }
+                    } else {
+                        let _ = std::fs::remove_file(&persist_dst);
+                    }
+                    outcome.downloaded += 1;
+                    continue;
+                }
+                TrsDeltaAttempt::FallbackFull => {}
+            }
+        }
         let fetched = fetch_list_conditionally(
             core,
             &candidates,
@@ -5661,6 +6062,7 @@ pub(crate) async fn sync_missing_remote_plain_lists(
             &missing_subnet,
             &mut dead_hosts,
             &mut validators,
+            None,
         )
         .await;
         p_res.any_changed || s_res.any_changed
@@ -5727,62 +6129,47 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
     let mut last_error: Option<String> = None;
     let mut dead_hosts: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut validators = read_list_validators();
+    let has_any_trs_targets = !list_names.is_empty()
+        || remote_subnet_urls
+            .iter()
+            .any(|u| extract_tachyon_lists_trs_id(u).is_some());
+    let catalog = if has_any_trs_targets {
+        fetch_tachyon_lists_catalog(
+            core.as_ref(),
+            &github_mirror,
+            proxy_opt.as_deref(),
+            &mut dead_hosts,
+        )
+        .await
+    } else {
+        None
+    };
     let attempted_lists = (list_names.len()
         + subnet_services.len()
         + remote_plain_urls.len()
         + remote_subnet_urls.len()) as u64;
-    if !list_names.is_empty() {
-        let _ = std::fs::create_dir_all(&rulesets_dir);
-        for clean in &list_names {
-            let canonical = crate::config_gen::resolve_tachyon_list_canonical_name(clean, low_ram);
-            let base_url = format!(
-                "https://raw.githubusercontent.com/Dushnilin/tachyon-lists/main/release/tachyon/{canonical}.trs"
-            );
-            let candidates = build_ruleset_fetch_candidates(&base_url, &github_mirror);
-            let dst = rulesets_dir.join(format!("{clean}.trs"));
-            let stale_srs = rulesets_dir.join(format!("{clean}.srs"));
-            let _ = std::fs::remove_file(&stale_srs);
-            let existing_ok = CoreManager::file_has_valid_trs_magic(&dst);
-            match fetch_list_conditionally(
-                core.as_ref(),
-                &candidates,
-                &dst,
-                existing_ok,
-                proxy_opt.as_deref(),
-                &mut dead_hosts,
-                &mut validators,
-                ".trs",
-                CoreManager::bytes_have_valid_trs_magic,
-            )
-            .await
-            {
-                Ok(result @ ListFetchResult::Changed(_)) => {
-                    if apply_list_fetch(&dst, &result) {
-                        any_changed = true;
-                    }
-                    downloaded_fresh += 1;
-                }
-                Ok(ListFetchResult::NotModified) => {
-                    not_modified_count += 1;
-                }
-                Ok(ListFetchResult::Unchanged(_)) => {
-                    unchanged_count += 1;
-                }
-                Err(item_err) => {
-                    failed_count += 1;
-                    if last_error.is_none() {
-                        last_error = Some(format!(
-                            "{item_err} (все источники недоступны для {canonical}.trs)"
-                        ));
-                    }
-                    if CoreManager::file_has_valid_trs_magic(&dst) {
-                        kept_cached += 1;
-                    } else if dst.exists() {
-                        let _ = std::fs::remove_file(&dst);
-                    }
-                }
-            }
-        }
+    let trs_outcome = sync_community_trs_lists_with_catalog(
+        core.as_ref(),
+        &rulesets_dir,
+        &github_mirror,
+        proxy_opt.as_deref(),
+        &list_names,
+        low_ram,
+        &mut dead_hosts,
+        &mut validators,
+        catalog.as_ref(),
+    )
+    .await;
+    if trs_outcome.any_changed {
+        any_changed = true;
+    }
+    downloaded_fresh += trs_outcome.downloaded;
+    unchanged_count += trs_outcome.unchanged;
+    not_modified_count += trs_outcome.not_modified;
+    kept_cached += trs_outcome.cached;
+    failed_count += trs_outcome.failed;
+    if last_error.is_none() {
+        last_error = trs_outcome.last_error.clone();
     }
     let sub_outcome = sync_community_subnet_lists(
         core.as_ref(),
@@ -5812,6 +6199,7 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         &remote_subnet_urls,
         &mut dead_hosts,
         &mut validators,
+        catalog.as_ref(),
     )
     .await;
     write_list_validators(&validators);
@@ -8289,6 +8677,65 @@ arch mipsel-3.4_kn 20
         let missing = dir.join("missing.trs");
         assert!(!apply_list_fetch(&missing, &ListFetchResult::NotModified));
         assert!(!missing.exists());
+    }
+
+    #[test]
+    fn test_tdlt_delta_updater_verification_and_fallback() {
+        let mut base_c = crate::tdlt::RuleSetCompiler::new();
+        base_c.add_suffix("alpha.example.com");
+        let base_bytes = base_c.finish();
+        let base_sha_bytes = crate::tdlt::sha256_digest(&base_bytes);
+        let base_sha_hex = crate::tdlt::sha256_hex(&base_bytes);
+
+        let mut target_c = crate::tdlt::RuleSetCompiler::new();
+        target_c.add_suffix("alpha.example.com");
+        target_c.add_suffix("beta.example.com");
+        let target_bytes = target_c.finish();
+        let target_sha_bytes = crate::tdlt::sha256_digest(&target_bytes);
+        let target_sha_hex = crate::tdlt::sha256_hex(&target_bytes);
+
+        let domain = b"beta.example.com";
+        let mut patch = Vec::new();
+        patch.extend_from_slice(crate::tdlt::TDLT_MAGIC);
+        patch.extend_from_slice(&crate::tdlt::TDLT_VERSION.to_le_bytes());
+        patch.extend_from_slice(&base_sha_bytes);
+        patch.extend_from_slice(&target_sha_bytes);
+        patch.push(crate::tdlt::OP_ADD_SUFFIX);
+        patch.extend_from_slice(&(domain.len() as u16).to_le_bytes());
+        patch.extend_from_slice(domain);
+        let patch_sha_hex = crate::tdlt::sha256_hex(&patch);
+
+        let entry = crate::tdlt::CatalogEntry {
+            id: "test_list".to_string(),
+            kind: "domains".to_string(),
+            files: crate::tdlt::CatalogFiles {
+                trs: Some("release/tachyon/test_list.trs".to_string()),
+                trs_delta: Some("release/tachyon/test_list.trs.delta".to_string()),
+            },
+            sha256_trs: Some(target_sha_hex.clone()),
+            size_trs: Some(target_bytes.len() as u64),
+            base_sha256_trs_delta: Some(base_sha_hex),
+            sha256_trs_delta: Some(patch_sha_hex),
+            size_trs_delta: Some(patch.len() as u64),
+        };
+
+        let patched = try_apply_tdlt_delta_with_catalog_entry(&base_bytes, &patch, &entry)
+            .expect("delta with valid base/patch/target hashes should succeed");
+        assert_eq!(patched, target_bytes);
+
+        let mut wrong_base_entry = entry.clone();
+        wrong_base_entry.base_sha256_trs_delta =
+            Some("0000000000000000000000000000000000000000000000000000000000000000".to_string());
+        assert!(
+            try_apply_tdlt_delta_with_catalog_entry(&base_bytes, &patch, &wrong_base_entry)
+                .is_err()
+        );
+
+        let mut wrong_patch = patch.clone();
+        wrong_patch[0] = b'X';
+        assert!(
+            try_apply_tdlt_delta_with_catalog_entry(&base_bytes, &wrong_patch, &entry).is_err()
+        );
     }
 
     #[test]

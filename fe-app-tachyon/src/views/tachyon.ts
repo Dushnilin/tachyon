@@ -1695,7 +1695,6 @@ const EntryPoint = {
             'naive',
             'mieru',
             'snell',
-            'sudoku',
             'masque',
             'tewfai',
             'csqtt',
@@ -3675,7 +3674,48 @@ const EntryPoint = {
 
     return this.handleSave(ev)
       .then(() => ui.changes.apply(mode == '0'))
-      .then((result) => {
+      .then(async (result) => {
+        if (typeof fetch === 'function') {
+          try {
+            const planRes = await fetch('/api/core/reload-plan', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+            });
+            const plan = planRes.ok
+              ? await planRes.json().catch(() => null)
+              : null;
+            if (plan && typeof plan === 'object') {
+              const isNoop = plan.status === 'noop';
+              const isHot =
+                isNoop ||
+                plan.status === 'hot_reload' ||
+                plan.can_hot_reload === true ||
+                plan.applied_without_disconnect === true ||
+                plan.requires_restart === false;
+              const notice = isNoop
+                ? _(
+                    'No changes require core restart (will apply seamlessly without disconnect)',
+                  )
+                : isHot
+                  ? _('Changes will apply seamlessly without disconnect')
+                  : _('Core restart required for applied changes');
+              if (
+                typeof ui !== 'undefined' &&
+                typeof ui.addNotification === 'function'
+              ) {
+                ui.addNotification(
+                  null,
+                  E('p', {}, notice),
+                  isHot ? 'info' : 'warning',
+                );
+              }
+            }
+          } catch (_planErr) {
+            // non-blocking dry-run reload-plan preview
+          }
+        }
         if (
           main.TachyonShellMethods &&
           typeof main.TachyonShellMethods.serviceActionStart === 'function'

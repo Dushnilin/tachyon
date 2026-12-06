@@ -609,6 +609,12 @@ function configureConditionsSection(sectionRef) {
       'ip_cidr',
       'source_ip_cidr',
       'source_macs',
+      'source_hostnames',
+      'clash_modes',
+      'use_inline_ruleset',
+      'override_address',
+      'override_port',
+      'udp_timeout',
       'ports',
       'protocol',
       'geoip_country',
@@ -2606,6 +2612,128 @@ function createConditionsContent(section) {
   o.remove = function (sectionId) {
     unsetIfPresent(sectionId, 'source_macs');
     syncConditionOptionToParentSection(sectionId, 'source_macs', null);
+  };
+
+  o = section.taboption(
+    'network',
+    form.DynamicList,
+    'source_hostnames',
+    _('Source Device Hostnames'),
+    _(
+      'LAN client hostnames matched directly in core routing rules (source_hostname).',
+    ),
+  );
+  o.modalonly = true;
+  o.depends('condition_type', 'atomic');
+  o.placeholder = 'workstation';
+  o.write = function (sectionId, value) {
+    const arr = Array.from(new Set(asArray(value)));
+    setArrayIfChanged(sectionId, 'source_hostnames', arr);
+    syncConditionOptionToParentSection(sectionId, 'source_hostnames', arr);
+  };
+  o.remove = function (sectionId) {
+    unsetIfPresent(sectionId, 'source_hostnames');
+    syncConditionOptionToParentSection(sectionId, 'source_hostnames', null);
+  };
+
+  o = section.taboption(
+    'network',
+    form.DynamicList,
+    'clash_modes',
+    _('Clash Modes (clash_mode)'),
+    _(
+      'Matches only when one of the listed core Clash modes is active (rule, global, direct, or a custom slug).',
+    ),
+  );
+  o.modalonly = true;
+  o.depends('condition_type', 'atomic');
+  o.value('rule', 'rule');
+  o.value('global', 'global');
+  o.value('direct', 'direct');
+  o.write = function (sectionId, value) {
+    const arr = Array.from(new Set(asArray(value)));
+    setArrayIfChanged(sectionId, 'clash_modes', arr);
+    syncConditionOptionToParentSection(sectionId, 'clash_modes', arr);
+  };
+  o.remove = function (sectionId) {
+    unsetIfPresent(sectionId, 'clash_modes');
+    syncConditionOptionToParentSection(sectionId, 'clash_modes', null);
+  };
+
+  o = section.taboption(
+    'network',
+    form.Flag,
+    'use_inline_ruleset',
+    _('Inline Rule-Set (type: inline)'),
+    _(
+      'Compiles small custom domain/IP lists from this condition as an inline rule_set inside the generated configuration.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '0';
+  o.depends('condition_type', 'atomic');
+  o.write = function (sectionId, value) {
+    const norm = value === '1' || value === true ? '1' : '0';
+    uci.set(UCI_PACKAGE, sectionId, 'use_inline_ruleset', norm);
+    syncConditionOptionToParentSection(sectionId, 'use_inline_ruleset', norm);
+  };
+
+  o = section.taboption(
+    'network',
+    form.Value,
+    'override_address',
+    _('Override Destination Address'),
+    _(
+      'Optional destination IP or hostname override applied to connections matching this rule.',
+    ),
+  );
+  o.modalonly = true;
+  o.depends('condition_type', 'atomic');
+  o.write = function (sectionId, value) {
+    const v = String(value || '').trim();
+    if (v) uci.set(UCI_PACKAGE, sectionId, 'override_address', v);
+    else unsetIfPresent(sectionId, 'override_address');
+    syncConditionOptionToParentSection(
+      sectionId,
+      'override_address',
+      v || null,
+    );
+  };
+
+  o = section.taboption(
+    'network',
+    form.Value,
+    'override_port',
+    _('Override Destination Port'),
+    _(
+      'Optional destination port override (1–65535) applied to connections matching this rule.',
+    ),
+  );
+  o.modalonly = true;
+  o.datatype = 'port';
+  o.depends('condition_type', 'atomic');
+  o.write = function (sectionId, value) {
+    const v = String(value || '').trim();
+    if (v) uci.set(UCI_PACKAGE, sectionId, 'override_port', v);
+    else unsetIfPresent(sectionId, 'override_port');
+    syncConditionOptionToParentSection(sectionId, 'override_port', v || null);
+  };
+
+  o = section.taboption(
+    'network',
+    form.Value,
+    'udp_timeout',
+    _('Per-Rule UDP Timeout'),
+    _('Optional per-rule UDP association inactivity timeout (e.g. 30s, 5m).'),
+  );
+  o.modalonly = true;
+  o.placeholder = '5m';
+  o.depends('condition_type', 'atomic');
+  o.write = function (sectionId, value) {
+    const v = String(value || '').trim();
+    if (v) uci.set(UCI_PACKAGE, sectionId, 'udp_timeout', v);
+    else unsetIfPresent(sectionId, 'udp_timeout');
+    syncConditionOptionToParentSection(sectionId, 'udp_timeout', v || null);
   };
 
   o = section.taboption(

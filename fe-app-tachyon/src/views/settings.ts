@@ -539,7 +539,6 @@ function isDownloadSectionAction(action, capabilities) {
     case 'snell':
     case 'mieru':
     case 'naive':
-    case 'sudoku':
     case 'masque':
     case 'tewfai':
     case 'csqtt':
@@ -2864,7 +2863,6 @@ function getEligibleSmartDetectSections() {
     'anytls',
     'snell',
     'mieru',
-    'sudoku',
     'masque',
     'tewfai',
     'csqtt',
@@ -5115,6 +5113,162 @@ function createSettingsContent(section, capabilities) {
     'dns_detour_enabled',
   );
 
+  // Optimistic / Stale-while-revalidate DNS & RDRC cache
+  o = section.taboption(
+    'dns',
+    form.Flag,
+    'dns_optimistic',
+    _tr('Оптимистичный DNS-кэш (optimistic)', 'Optimistic DNS Cache'),
+    _tr(
+      'Мгновенно отдаёт кэшированный DNS-ответ и обновляет запись в фоне.',
+      'Serves cached DNS answers immediately while refreshing records asynchronously in the background.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.Value,
+    'dns_optimistic_timeout',
+    _tr(
+      'Окно оптимистичного кэша (optimistic.timeout)',
+      'Optimistic Cache Window',
+    ),
+    _tr(
+      'Длительность хранения записей для фонового обновления (например: 1h, 24h).',
+      'Maximum window to serve and refresh records in the background (e.g. 1h, 24h).',
+    ),
+  );
+  o.depends('dns_optimistic', '1');
+  o.placeholder = '24h';
+  o.default = '24h';
+  o.rmempty = true;
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
+    'dns_serve_stale',
+    _tr(
+      'Отдавать устаревшие записи при сбое (serve_stale)',
+      'Serve Stale DNS on Upstream Failure',
+    ),
+    _tr(
+      'Возвращает последнюю кэшированную запись, если все внешние DNS временно недоступны.',
+      'Falls back to stale cached DNS entries if upstream resolvers fail.',
+    ),
+  );
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.Value,
+    'dns_serve_stale_timeout',
+    _tr(
+      'Срок хранения устаревших записей (serve_stale.timeout)',
+      'Serve Stale Window',
+    ),
+    _tr(
+      'Максимальный возраст устаревших записей при недоступности DNS (например: 24h, 7d).',
+      'Maximum age for stale cached DNS fallback (e.g. 24h, 7d).',
+    ),
+  );
+  o.depends('dns_serve_stale', '1');
+  o.placeholder = '7d';
+  o.default = '7d';
+  o.rmempty = true;
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
+    'store_rdrc',
+    _tr(
+      'Сохранять RDRC-кэш маршрутизации (store_rdrc)',
+      'Persist RDRC Routing Cache (store_rdrc)',
+    ),
+    _tr(
+      'Кэширует сопоставление доменов и маршрутов в cache.db для быстрого старта и уменьшения повторных DNS-запросов.',
+      'Persists rule-driven domain resolution decisions in cache.db for faster warm restarts and fewer redundant lookups.',
+    ),
+  );
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
+    'dns_mdns_enabled',
+    _tr('Встроенный mDNS для зоны .local (dns.mdns)', 'Built-in mDNS (.local)'),
+    _tr(
+      'Прозрачно разрешает локальные .local имена через встроенный mDNS-резолвер ядра.',
+      'Resolves local .local hostnames natively via the core mDNS engine.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
+    'dns_dhcp_fallback',
+    _tr(
+      'WAN DHCP резолвер по умолчанию (dns.dhcp)',
+      'WAN DHCP DNS Resolver (dns.dhcp)',
+    ),
+    _tr(
+      'Использует системный DHCP DNS провайдера вместо жёстко зашитого 77.88.8.8 при отсутствии пользовательского bootstrap DNS.',
+      'Uses the WAN DHCP resolver dynamically instead of a hardcoded 77.88.8.8 fallback when custom bootstrap servers are omitted.',
+    ),
+  );
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.Flag,
+    'dns_response_guard',
+    _tr(
+      'Проверка DNS-ответов (match_response guard)',
+      'DNS Response Verification (match_response)',
+    ),
+    _tr(
+      'Автоматически переотправляет запрос на удалённый DNS при обнаружении заданных RCODE или подставных IP-ответов.',
+      'Re-routes DNS queries to remote resolvers when local responses match configured RCODEs or loopback/placeholder answers.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'dns',
+    form.DynamicList,
+    'dns_response_spoof_rcodes',
+    _tr('RCODE для переотправки (response_rcode)', 'Trigger RCODEs'),
+    _tr(
+      'Коды DNS-ответа для повторного запроса через удалённый резолвер (например: NXDOMAIN, REFUSED, SERVFAIL).',
+      'DNS response codes that trigger fallback to remote resolvers (e.g. NXDOMAIN, REFUSED, SERVFAIL).',
+    ),
+  );
+  o.depends('dns_response_guard', '1');
+  o.placeholder = 'NXDOMAIN';
+
+  o = section.taboption(
+    'dns',
+    form.DynamicList,
+    'dns_response_spoof_answers',
+    _tr(
+      'IP/заглушки в ответе для переотправки (response_answer)',
+      'Trigger Response Answers',
+    ),
+    _tr(
+      'IP или подсети (например 127.0.0.1, 0.0.0.0), при возврате которых запрос повторяется через удалённый DNS.',
+      'Answer IPs or CIDRs (e.g. 127.0.0.1, 0.0.0.0) that trigger re-querying over the remote DNS server.',
+    ),
+  );
+  o.depends('dns_response_guard', '1');
+  o.placeholder = '127.0.0.1';
+
   o = section.taboption(
     'network',
     form.ListValue,
@@ -6444,6 +6598,7 @@ function createSettingsContent(section, capabilities) {
         {
           type: 'button',
           class: 'btn cbi-button cbi-button-action',
+          style: 'display:none;',
         },
         _tr('Запустить', 'Start'),
       );
@@ -6452,6 +6607,7 @@ function createSettingsContent(section, capabilities) {
         {
           type: 'button',
           class: 'btn cbi-button',
+          style: 'display:none;',
         },
         _tr('Перезапустить', 'Restart'),
       );
@@ -6460,6 +6616,7 @@ function createSettingsContent(section, capabilities) {
         {
           type: 'button',
           class: 'btn cbi-button cbi-button-negative',
+          style: 'display:none;',
         },
         _tr('Остановить', 'Stop'),
       );
@@ -6478,7 +6635,7 @@ function createSettingsContent(section, capabilities) {
           target: '_blank',
           rel: 'noopener noreferrer',
           class: 'btn cbi-button',
-          style: 'text-decoration:none;',
+          style: 'text-decoration:none;display:none;',
         },
         _tr('Открыть веб-панель', 'Open Web Panel'),
       );
@@ -6516,10 +6673,22 @@ function createSettingsContent(section, capabilities) {
           typeof main.summarizeStreamStatus === 'function'
             ? main.summarizeStreamStatus(payload, isRuLang(), host)
             : {
-                stateKind: payload?.running ? 'running' : 'stopped',
-                badgeLabel: payload?.running
-                  ? _tr('Работает', 'Running')
-                  : _tr('Остановлен', 'Stopped'),
+                stateKind:
+                  payload?.available === false
+                    ? 'unavailable'
+                    : payload?.installed === false && !payload?.running
+                      ? 'missing'
+                      : payload?.running
+                        ? 'running'
+                        : 'stopped',
+                badgeLabel:
+                  payload?.available === false
+                    ? _tr('Недоступно (Full)', 'Unavailable (Full only)')
+                    : payload?.installed === false && !payload?.running
+                      ? _tr('Пакет не установлен', 'Package not installed')
+                      : payload?.running
+                        ? _tr('Работает', 'Running')
+                        : _tr('Остановлен', 'Stopped'),
                 detailLine: `Port ${payload?.port || 8090}`,
                 port: payload?.port || 8090,
                 webUrl:
@@ -6537,16 +6706,19 @@ function createSettingsContent(section, capabilities) {
           btnStart.style.display = 'none';
           btnRestart.style.display = '';
           btnStop.style.display = '';
+          openLink.style.display = '';
         } else if (summary.stateKind === 'stopped') {
           dot.style.background = '#f59e0b';
           btnStart.style.display = '';
           btnRestart.style.display = '';
           btnStop.style.display = 'none';
+          openLink.style.display = 'none';
         } else {
           dot.style.background = '#71717a';
           btnStart.style.display = 'none';
           btnRestart.style.display = 'none';
           btnStop.style.display = 'none';
+          openLink.style.display = 'none';
         }
       };
 
@@ -6568,6 +6740,10 @@ function createSettingsContent(section, capabilities) {
           badgeLabel.textContent = _tr('Нет связи с API', 'API unavailable');
           detailLine.textContent = '';
           dot.style.background = '#71717a';
+          btnStart.style.display = 'none';
+          btnRestart.style.display = 'none';
+          btnStop.style.display = 'none';
+          openLink.style.display = 'none';
           errNote.textContent = String((err && err.message) || err || '');
           errNote.style.display = errNote.textContent ? '' : 'none';
         }
@@ -7921,6 +8097,42 @@ function createSettingsContent(section, capabilities) {
   recoveryBundleOpt.renderWidget = function () {
     return createRecoveryBundleWidget();
   };
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'clash_mode',
+    _tr(
+      'Режим маршрутизации ядра (clash_mode)',
+      'Core Routing Mode (clash_mode)',
+    ),
+    _tr(
+      'Начальный режим Clash API (rule, global, direct или пользовательский слаг). Во время работы переключается мгновенно с главной панели без перезапуска ядра.',
+      'Initial Clash API mode (rule, global, direct, or a custom mode slug). Can be switched live from the dashboard without restarting the core.',
+    ),
+  );
+  o.default = 'rule';
+  o.placeholder = 'rule';
+  o.value('rule', 'rule');
+  o.value('global', 'global');
+  o.value('direct', 'direct');
+  o.rmempty = true;
+
+  o = section.taboption(
+    'advanced',
+    form.Value,
+    'core_overlay_path',
+    _tr(
+      'Файл-оверлей конфигурации (--overlay)',
+      'Config Overlay File (--overlay)',
+    ),
+    _tr(
+      'Необязательный путь к пользовательскому JSON-файлу правок, накладываемому поверх сгенерированной конфигурации ядра при запуске и проверке.',
+      'Optional JSON overlay file path merged on top of the auto-generated core configuration during validation and startup.',
+    ),
+  );
+  o.placeholder = '/etc/tachyon/overlay.json';
+  o.rmempty = true;
 
   o = section.taboption(
     'ai',

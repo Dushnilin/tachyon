@@ -62,6 +62,10 @@ import { getConfigSections } from '../../methods/custom/getConfigSections';
 import { fetchServicesInfo } from '../../fetchers/fetchServicesInfo';
 import { normalizeCompiledVersion } from '../../../helpers/normalizeCompiledVersion';
 import { renderModal, renderButton } from '../../../partials';
+import {
+  fetchCoreMetrics,
+  runCoreProbeTls,
+} from '../../services/corePanelApi.service';
 import { renderRotateCcwIcon24 } from '../../../icons';
 import { TACHYON_LUCI_APP_VERSION } from '../../../constants';
 import { renderWikiDisclaimer } from './partials/renderWikiDisclaimer';
@@ -1408,6 +1412,171 @@ function handleRestoreNativeInternet() {
   );
 }
 
+async function handleOpenProbeTlsModal() {
+  const hostInput = E('input', {
+    type: 'text',
+    class: 'cbi-input-text',
+    placeholder: 'www.microsoft.com',
+    value: 'www.microsoft.com',
+    style: 'width:100%;',
+  }) as HTMLInputElement;
+  const sniInput = E('input', {
+    type: 'text',
+    class: 'cbi-input-text',
+    placeholder: tr(
+      'Необязательно (по умолчанию host)',
+      'Optional (defaults to host)',
+    ),
+    style: 'width:100%;',
+  }) as HTMLInputElement;
+  const fpSelect = E(
+    'select',
+    { class: 'cbi-input-select', style: 'width:100%;' },
+    [
+      E('option', { value: 'chrome' }, 'chrome'),
+      E('option', { value: 'firefox' }, 'firefox'),
+      E('option', { value: 'safari' }, 'safari'),
+      E('option', { value: 'ios' }, 'ios'),
+      E('option', { value: 'randomized' }, 'randomized'),
+      E('option', { value: '' }, 'default'),
+    ],
+  ) as HTMLSelectElement;
+  const httpGetInput = E('input', {
+    type: 'text',
+    class: 'cbi-input-text',
+    placeholder: '/ (optional --http-get path)',
+    style: 'width:100%;',
+  }) as HTMLInputElement;
+  const markInput = E('input', {
+    type: 'text',
+    class: 'cbi-input-text',
+    placeholder: tr('Например: 0x1 (optional)', 'Optional routing mark'),
+    style: 'width:100%;',
+  }) as HTMLInputElement;
+  const resultPre = E(
+    'pre',
+    {
+      style:
+        'margin-top:10px;padding:10px;border-radius:6px;background:var(--background-color-low,#0f172a);color:inherit;max-height:280px;overflow:auto;font-size:12px;white-space:pre-wrap;',
+    },
+    tr(
+      'Укажите домен/узел и нажмите «Запустить probe-tls».',
+      'Enter target host and click "Run probe-tls".',
+    ),
+  );
+  const runBtn = E(
+    'button',
+    {
+      type: 'button',
+      class: 'btn cbi-button cbi-button-action',
+      click: async () => {
+        const target = hostInput.value.trim();
+        if (!target) {
+          resultPre.textContent = tr(
+            'Укажите target хост.',
+            'Target host is required.',
+          );
+          return;
+        }
+        runBtn.disabled = true;
+        runBtn.textContent = tr('Проверка...', 'Probing...');
+        resultPre.textContent = tr(
+          'Выполняется tachyon-core probe-tls...',
+          'Running tachyon-core probe-tls...',
+        );
+        try {
+          const res = await runCoreProbeTls({
+            target,
+            sni: sniInput.value.trim() || undefined,
+            fingerprint: fpSelect.value || undefined,
+            httpGet: httpGetInput.value.trim() || undefined,
+            routingMark: markInput.value.trim() || undefined,
+          });
+          if (res.success) {
+            resultPre.textContent = JSON.stringify(res.data, null, 2);
+          } else {
+            resultPre.textContent =
+              res.error ||
+              tr('Ошибка выполнения probe-tls.', 'probe-tls failed.');
+          }
+        } catch (err: unknown) {
+          resultPre.textContent =
+            (err instanceof Error ? err.message : String(err || '')) ||
+            tr('Ошибка выполнения probe-tls.', 'probe-tls failed.');
+        } finally {
+          runBtn.disabled = false;
+          runBtn.textContent = tr('Запустить probe-tls', 'Run probe-tls');
+        }
+      },
+    } as Record<string, unknown>,
+    tr('Запустить probe-tls', 'Run probe-tls'),
+  ) as HTMLButtonElement;
+
+  const closeBtn = E(
+    'button',
+    {
+      type: 'button',
+      class: 'btn cbi-button',
+      click: () => ui.hideModal(),
+    },
+    _('Close'),
+  );
+
+  ui.showModal(_('TLS / Donor Probe (probe-tls)'), [
+    E('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;' }, [
+      E('div', {}, [
+        E('label', {}, tr('Хост / Цель', 'Target Host')),
+        hostInput,
+      ]),
+      E('div', {}, [E('label', {}, 'SNI'), sniInput]),
+      E('div', {}, [E('label', {}, 'uTLS Fingerprint'), fpSelect]),
+      E('div', {}, [E('label', {}, 'HTTP GET (--http-get)'), httpGetInput]),
+      E('div', {}, [
+        E('label', {}, 'Routing Mark (--routing-mark)'),
+        markInput,
+      ]),
+    ]),
+    resultPre,
+    E(
+      'div',
+      {
+        class: 'right',
+        style: 'margin-top:12px;display:flex;gap:8px;justify-content:flex-end;',
+      },
+      [runBtn, closeBtn],
+    ),
+  ]);
+}
+
+async function handleOpenMetricsModal() {
+  try {
+    const res = await fetchCoreMetrics();
+    const initialText = res.success
+      ? res.data?.metrics || _('Prometheus metrics unavailable')
+      : res.error || _('Prometheus metrics unavailable');
+    ui.showModal(
+      _('Prometheus Metrics (/metrics)'),
+      renderModal(initialText, 'prometheus_metrics', {
+        getText: async () => {
+          const next = await fetchCoreMetrics();
+          return next.success
+            ? next.data?.metrics || _('Prometheus metrics unavailable')
+            : next.error || _('Prometheus metrics unavailable');
+        },
+        refreshMs: 5000,
+        initialAutoRefresh: false,
+        showAutoRefreshToggle: true,
+      }),
+    );
+  } catch (e) {
+    notifyActionFailure(
+      'handleOpenMetricsModal',
+      e,
+      _('Failed to fetch Prometheus metrics'),
+    );
+  }
+}
+
 async function handleShowTachyonCoreConfig() {
   setDiagnosticActionLoading('showTachyonCoreConfig', true);
 
@@ -1757,6 +1926,18 @@ function renderDiagnosticAvailableActionsWidget() {
       text: _('MtuAutoScan (1460..1280)'),
       onClick: () => renderMtuScanModal(),
     },
+    probeTls: {
+      visible: true,
+      loading: false,
+      disabled: false,
+      text: tr(
+        'TLS / донор-проба (probe-tls)',
+        'TLS / Donor Probe (probe-tls)',
+      ),
+      onClick: () => {
+        void handleOpenProbeTlsModal();
+      },
+    },
     viewLogs: {
       loading: diagnosticsActions.viewLogs.loading,
       visible: true,
@@ -1774,6 +1955,18 @@ function renderDiagnosticAvailableActionsWidget() {
       loading: diagnosticsActions.generateBugReport.loading,
       visible: true,
       onClick: handleGenerateBugReport,
+      disabled: utilityActionsDisabled,
+    },
+    prometheusMetrics: {
+      loading: false,
+      visible: true,
+      text: tr(
+        'Метрики Prometheus (/metrics)',
+        'Prometheus Metrics (/metrics)',
+      ),
+      onClick: () => {
+        void handleOpenMetricsModal();
+      },
       disabled: utilityActionsDisabled,
     },
   });

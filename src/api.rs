@@ -415,7 +415,25 @@ async fn handle_conn(
         }
     }
 
-    let token = extract_token(&head_str);
+    let mut token = extract_token(&head_str);
+    let is_ws_upgrade = method == "GET"
+        && parse_header(&head_str, "upgrade")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"));
+    let query_token = if token.is_empty() && is_ws_upgrade {
+        query.split('&').find_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            if k == "token" && !v.trim().is_empty() {
+                Some(percent_decode_query_val(v))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    if let Some(ref qt) = query_token {
+        token = qt.as_str();
+    }
     let local_ipc_hdr = parse_header(&head_str, "x-tachyon-local-token").unwrap_or_default();
 
     // Serve 1:1 TypeScript LuCI SPA (`fe-app-tachyon`) or login page at `/`, `/tachyon*`, and `/cgi-bin/luci/admin/services/tachyon*`
@@ -758,6 +776,26 @@ async fn handle_conn(
         return send_bytes(&mut stream, status, "text/plain; charset=utf-8", b"").await;
     }
 
+    // WebSocket reverse-proxy to local `tachyon-core` Clash API (`/traffic`, `/connections`, `/logs`)
+    if is_ws_upgrade
+        && let Some(upstream_ws_path) = match path {
+            "/api/core/ws/traffic" => Some("/traffic"),
+            "/api/core/ws/connections" => Some("/connections"),
+            "/api/core/ws/logs" => Some("/logs"),
+            _ => None,
+        }
+    {
+        return proxy_clash_websocket(
+            stream,
+            core,
+            &head_str,
+            upstream_ws_path,
+            query,
+            &buf[header_end..total],
+        )
+        .await;
+    }
+
     // Direct CGI helpers (`fs.exec_direct` / `fs.read_direct`)
     if method == "POST" && (path == "/cgi-bin/cgi-exec" || path == "/cgi-bin/cgi-download") {
         let (status, mime, out_bytes) =
@@ -995,6 +1033,61 @@ async fn dispatch_api(
             Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
             Err(e) => send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await,
         },
+        ("POST", "/api/core/reload-plan") | ("GET", "/api/core/reload-plan") => {
+            let candidate = state.data.read().await.clone();
+            let plan = core.preview_reload_plan_for_store(&candidate).await;
+            send_json(stream, 200, &plan).await
+        }
+        ("GET", "/api/core/mode") => {
+            let info = core.get_clash_mode_info().await;
+            send_json(stream, 200, &info).await
+        }
+        ("POST", "/api/core/mode") | ("PATCH", "/api/core/mode") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let mode = val.get("mode").and_then(Value::as_str).unwrap_or("");
+            match core.set_clash_mode(mode).await {
+                Ok(res) => send_json(stream, 200, &res).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("GET", "/api/core/metrics") => match core.get_core_metrics().await {
+            Ok(prom) => {
+                send_bytes(
+                    stream,
+                    200,
+                    "text/plain; version=0.0.4; charset=utf-8",
+                    prom.as_bytes(),
+                )
+                .await
+            }
+            Err(e) => send_json(stream, 503, &json!({"ok": false, "error": e.to_string()})).await,
+        },
+        ("GET", "/api/proxies/link") => {
+            let name = query
+                .split('&')
+                .find_map(|pair| {
+                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                    if k == "name" || k == "tag" {
+                        Some(percent_decode_query_val(v))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default();
+            match core.get_proxy_link(&name).await {
+                Ok(mut val) => {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.entry("ok".to_string()).or_insert_with(|| json!(true));
+                    }
+                    send_json(stream, 200, &val).await
+                }
+                Err(e) => {
+                    send_json(stream, 404, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
         ("POST", "/api/core/memory-trim") => {
             let _ = core
                 .clash_request("POST", "/tachyon/memory/trim", Some("{}"))
@@ -2134,6 +2227,46 @@ async fn dispatch_api(
                     )
                     .await
                 }
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("POST", "/api/sources/benchmark") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let target = val
+                .get("id")
+                .or_else(|| val.get("url"))
+                .or_else(|| val.get("target"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let probe_url = val
+                .get("probe_url")
+                .or_else(|| val.get("url_probe"))
+                .and_then(Value::as_str);
+            let rounds = val.get("rounds").and_then(Value::as_u64).map(|n| n as u32);
+            let timeout_ms = val.get("timeout_ms").and_then(Value::as_u64);
+            let concurrency = val
+                .get("concurrency")
+                .and_then(Value::as_u64)
+                .map(|n| n as u32);
+            let download_url = val.get("download_url").and_then(Value::as_str);
+            let download_bytes = val.get("download_bytes").and_then(Value::as_u64);
+            let top = val.get("top").and_then(Value::as_u64).map(|n| n as u32);
+            match core
+                .benchmark_subscription_cli_json(
+                    target,
+                    probe_url,
+                    rounds,
+                    timeout_ms,
+                    concurrency,
+                    download_url,
+                    download_bytes,
+                    top,
+                )
+                .await
+            {
+                Ok(rep) => send_json(stream, 200, &rep).await,
                 Err(e) => {
                     send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
                 }
@@ -3580,6 +3713,66 @@ async fn dispatch_api(
             let res = core.get_tailscale_status().await;
             send_json(stream, 200, &res).await
         }
+        ("GET", "/api/tailscale/ping") | ("POST", "/api/tailscale/ping") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let q_param = |key: &str| -> Option<String> {
+                query.split('&').find_map(|pair| {
+                    let (k, v) = pair.split_once('=')?;
+                    (k == key).then(|| percent_decode_query_val(v))
+                })
+            };
+            let endpoint = q_param("endpoint")
+                .or_else(|| {
+                    val.get("endpoint")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                })
+                .unwrap_or_default();
+            let address = q_param("address")
+                .or_else(|| val.get("address").and_then(Value::as_str).map(String::from))
+                .unwrap_or_default();
+            let timeout_ms = q_param("timeout")
+                .and_then(|s| s.parse::<u64>().ok())
+                .or_else(|| val.get("timeout_ms").and_then(Value::as_u64))
+                .unwrap_or(5000);
+            match core
+                .ping_tailscale_peer(&endpoint, &address, timeout_ms)
+                .await
+            {
+                Ok(res) => send_json(stream, 200, &res).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("POST", "/api/diagnostics/probe-tls") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let target = val
+                .get("target")
+                .or_else(|| val.get("host"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let ip = val.get("ip").and_then(Value::as_str);
+            let sni = val.get("sni").and_then(Value::as_str);
+            let port = val.get("port").and_then(Value::as_u64).map(|n| n as u16);
+            let fingerprint = val.get("fingerprint").and_then(Value::as_str);
+            let http_get = val.get("http_get").and_then(Value::as_str);
+            let routing_mark = val.get("routing_mark").and_then(Value::as_str);
+            let timeout_ms = val.get("timeout_ms").and_then(Value::as_u64);
+            let rep = diagnostics::run_probe_tls_with_core(
+                core,
+                target,
+                ip,
+                sni,
+                port,
+                fingerprint,
+                http_get,
+                routing_mark,
+                timeout_ms,
+            )
+            .await;
+            send_json(stream, 200, &rep).await
+        }
         ("POST", "/api/diagnostics/fuzzer") | ("POST", "/api/diagnostics/desync-fuzzer") => {
             let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
             let target = val
@@ -3614,7 +3807,7 @@ async fn dispatch_api(
                     })
                 })
                 .unwrap_or_default();
-            let results = diagnostics::scan_sni_domains(custom).await;
+            let results = diagnostics::scan_sni_domains_with_core(Some(core), custom).await;
             let best_sni = results
                 .first()
                 .map(|r| r.domain.as_str())
@@ -5822,6 +6015,7 @@ async fn send_bytes(
         400 => "Bad Request",
         401 => "Unauthorized",
         404 => "Not Found",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let head = format_response_head(status, reason, content_type, bytes.len());
@@ -8697,4 +8891,201 @@ mod tests {
             apply_settings_save_payload(&base, &json!({"qos_inbound_limit_kbps": "abc"})).is_err()
         );
     }
+
+    fn test_proxy_clash_websocket_upgrades_and_relays_frames() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build rt");
+        rt.block_on(async {
+            let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock ws");
+            let up_port = upstream_listener.local_addr().unwrap().port();
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_ws_proxy_{}_{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let cfg_file = dir.join("config.json");
+            std::fs::write(
+                &cfg_file,
+                json!({
+                    "experimental": {
+                        "clash_api": {
+                            "external_controller": format!("127.0.0.1:{up_port}"),
+                            "secret": "topsecret"
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let state = AppState::load_or_create(dir.join("store.json")).unwrap();
+            {
+                let mut d = state.data.write().await;
+                d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+                d.settings.clash_api_addr = format!("127.0.0.1:{up_port}");
+                d.settings.clash_api_secret = "topsecret".to_string();
+            }
+            let core = CoreManager::new(Arc::clone(&state));
+            CoreManager::invalidate_clash_cred_cache();
+
+            let up_srv = tokio::spawn(async move {
+                let (mut s, _) = upstream_listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let n = s.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.starts_with("GET /traffic?token=topsecret HTTP/1.1"));
+                assert!(req.contains("Authorization: Bearer topsecret"));
+                assert!(req.contains("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="));
+                s.write_all(
+                    b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n{\"up\":10,\"down\":20}",
+                )
+                .await
+                .unwrap();
+                let mut echo = [0u8; 16];
+                let m = s.read(&mut echo).await.unwrap();
+                s.write_all(&echo[..m]).await.unwrap();
+            });
+
+            let client_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let cli_addr = client_listener.local_addr().unwrap();
+            let core_proxy = Arc::clone(&core);
+            let proxy_task = tokio::spawn(async move {
+                let (srv_stream, _) = client_listener.accept().await.unwrap();
+                let head = "GET /api/core/ws/traffic?token=sessiontok HTTP/1.1\r\nHost: router\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+                proxy_clash_websocket(srv_stream, &core_proxy, head, "/traffic", "token=sessiontok", b"")
+                    .await
+                    .unwrap();
+            });
+
+            let mut cli = TcpStream::connect(cli_addr).await.unwrap();
+            let mut got = vec![0u8; 512];
+            let n = cli.read(&mut got).await.unwrap();
+            let resp = String::from_utf8_lossy(&got[..n]);
+            assert!(resp.contains("101 Switching Protocols"));
+            assert!(resp.contains("{\"up\":10,\"down\":20}"));
+            cli.write_all(b"ping").await.unwrap();
+            let mut back = [0u8; 16];
+            let m = cli.read(&mut back).await.unwrap();
+            assert_eq!(&back[..m], b"ping");
+
+            drop(cli);
+            let _ = proxy_task.await;
+            up_srv.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+}
+
+async fn proxy_clash_websocket(
+    mut client: TcpStream,
+    core: &Arc<CoreManager>,
+    client_head: &str,
+    upstream_path: &str,
+    raw_query: &str,
+    client_trailing: &[u8],
+) -> anyhow::Result<()> {
+    let ws_key = parse_header(client_head, "sec-websocket-key").unwrap_or("");
+    let ws_ver = parse_header(client_head, "sec-websocket-version").unwrap_or("13");
+    if ws_key.is_empty() {
+        return send_json(
+            &mut client,
+            400,
+            &json!({"ok": false, "error": "missing Sec-WebSocket-Key"}),
+        )
+        .await;
+    }
+    let (clash_addr, clash_secret) = core.resolve_clash_endpoint().await;
+    let Ok(Ok(mut upstream)) =
+        tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(&clash_addr)).await
+    else {
+        return send_json(
+            &mut client,
+            503,
+            &json!({"ok": false, "error": "tachyon-core websocket endpoint unavailable"}),
+        )
+        .await;
+    };
+    let _ = upstream.set_nodelay(true);
+    let _ = client.set_nodelay(true);
+
+    let mut q_parts: Vec<String> = raw_query
+        .split('&')
+        .filter(|kv| {
+            let k = kv.split_once('=').map(|(k, _)| k).unwrap_or(kv);
+            !k.is_empty() && k != "token"
+        })
+        .map(String::from)
+        .collect();
+    if !clash_secret.is_empty() {
+        q_parts.push(format!(
+            "token={}",
+            crate::store::url_encode_component(&clash_secret)
+        ));
+    }
+    let up_uri = if q_parts.is_empty() {
+        upstream_path.to_string()
+    } else {
+        format!("{upstream_path}?{}", q_parts.join("&"))
+    };
+    let auth_hdr = if clash_secret.is_empty() {
+        String::new()
+    } else {
+        format!("Authorization: Bearer {clash_secret}\r\n")
+    };
+    let upgrade_req = format!(
+        "GET {up_uri} HTTP/1.1\r\nHost: {clash_addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: {ws_ver}\r\n{auth_hdr}\r\n"
+    );
+    upstream.write_all(upgrade_req.as_bytes()).await?;
+
+    let mut up_buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let up_hdr_end = loop {
+        let n = tokio::time::timeout(Duration::from_secs(3), upstream.read(&mut chunk))
+            .await
+            .map_err(|_| anyhow::anyhow!("upstream websocket handshake timed out"))??;
+        if n == 0 {
+            return send_json(
+                &mut client,
+                503,
+                &json!({"ok": false, "error": "upstream closed websocket handshake"}),
+            )
+            .await;
+        }
+        up_buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = find_header_end(&up_buf) {
+            break pos;
+        }
+        if up_buf.len() > 8192 {
+            return send_json(
+                &mut client,
+                503,
+                &json!({"ok": false, "error": "upstream websocket headers too large"}),
+            )
+            .await;
+        }
+    };
+    let up_head = String::from_utf8_lossy(&up_buf[..up_hdr_end]);
+    let status_ok = up_head
+        .lines()
+        .next()
+        .is_some_and(|line| line.contains(" 101 "));
+    if !status_ok {
+        return send_json(
+            &mut client,
+            503,
+            &json!({"ok": false, "error": "upstream refused websocket upgrade"}),
+        )
+        .await;
+    }
+
+    client.write_all(&up_buf).await?;
+    if !client_trailing.is_empty() {
+        upstream.write_all(client_trailing).await?;
+    }
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    Ok(())
 }

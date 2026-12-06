@@ -43,6 +43,7 @@ mod stream_mgr;
 #[cfg(feature = "switch-history")]
 mod switch_history;
 mod sys_info;
+mod tdlt;
 #[cfg(feature = "monitoring-full")]
 mod temp_overrides;
 #[cfg(feature = "tg-bot")]
@@ -329,10 +330,36 @@ fn is_local_cli_subcommand(subcommand: &str) -> bool {
             | "nodes-status"
             | "nodes_status"
             | "outbound-status"
+            | "probe-tls"
+            | "probe_tls"
+            | "subscription"
             | "stop-shutdown"
             | "stop-and-restore-native"
             | "stop_and_restore_native"
     )
+}
+
+fn split_cli_overlay_arg(raw_args: Vec<String>) -> (Option<String>, Vec<String>) {
+    let mut overlay = None;
+    let mut cleaned = Vec::with_capacity(raw_args.len());
+    let mut i = 0usize;
+    while i < raw_args.len() {
+        let arg = &raw_args[i];
+        if arg == "--overlay" {
+            if let Some(val) = raw_args.get(i + 1) {
+                overlay = Some(val.clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(val) = arg.strip_prefix("--overlay=") {
+            overlay = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        cleaned.push(arg.clone());
+        i += 1;
+    }
+    (overlay, cleaned)
 }
 
 async fn run_graceful_shutdown_with_budget(
@@ -371,9 +398,42 @@ fn detach_daemon_session() {
 }
 
 #[cfg(feature = "warp-auto")]
-fn parse_warp_scan_cli_args(
-    args: &[String],
-) -> anyhow::Result<(bool, warp_auto::NativeScanOptions, bool)> {
+#[derive(Debug, Clone)]
+enum WarpScanCliAction {
+    Help,
+    Version {
+        as_json: bool,
+    },
+    Scan {
+        opts: warp_auto::NativeScanOptions,
+        as_json: bool,
+    },
+}
+
+#[cfg(feature = "warp-auto")]
+fn warp_scan_cli_help_text() -> &'static str {
+    concat!(
+        "usage: tachyon warp-scan [version|scan|help] [options]\n\n",
+        "Commands:\n",
+        "  scan             Run native WARP endpoint scan (default)\n",
+        "  version          Print tachyon warp-scan version\n",
+        "  help, -h, --help Show this help message\n\n",
+        "Options:\n",
+        "  --protocol, -p <PROTO>   awg31 | wg | masque | masque-h2\n",
+        "  --limit, --count, -n N   Max working endpoints to return (1..64)\n",
+        "  --candidates N           Max candidate endpoints to probe (1..512)\n",
+        "  --timeout-ms MS          Per-probe timeout in milliseconds (100..10000)\n",
+        "  --rounds N               Refinement rounds on top hits (1..5)\n",
+        "  --sni HOST               SNI override for MASQUE probes\n",
+        "  --i1 SPEC                CPS I1 hex/packet spec for AWG 3.1 probes\n",
+        "  --target, -t IP:PORT     Add custom endpoint target (repeatable)\n",
+        "  --json                   Output structured JSON report\n",
+        "  -h, --help               Show this help message\n",
+    )
+}
+
+#[cfg(feature = "warp-auto")]
+fn parse_warp_scan_cli_args(args: &[String]) -> anyhow::Result<WarpScanCliAction> {
     let mut sub = "scan";
     let mut idx = 0usize;
     if let Some(first) = args.first()
@@ -381,21 +441,27 @@ fn parse_warp_scan_cli_args(
     {
         sub = first.as_str();
         idx = 1;
+    } else if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
+        return Ok(WarpScanCliAction::Help);
+    }
+    if matches!(sub, "help" | "-h" | "--help") {
+        return Ok(WarpScanCliAction::Help);
     }
     if matches!(sub, "version" | "-v" | "--version") {
         let as_json = args.iter().any(|a| a == "--json" || a == "-json");
-        return Ok((true, warp_auto::NativeScanOptions::default(), as_json));
+        return Ok(WarpScanCliAction::Version { as_json });
     }
     if sub != "scan" {
-        anyhow::bail!(
-            "usage: tachyon warp-scan [version|scan] [--protocol awg31|wg|masque|masque-h2] [--limit N] [--candidates N] [--timeout-ms MS] [--rounds N] [--sni HOST] [--i1 SPEC] [--target IP:PORT] [--json]"
-        );
+        anyhow::bail!("{}", warp_scan_cli_help_text().trim_end());
     }
 
     let mut opts = warp_auto::NativeScanOptions::default();
     let mut as_json = false;
     while idx < args.len() {
         match args[idx].as_str() {
+            "-h" | "--help" | "help" => {
+                return Ok(WarpScanCliAction::Help);
+            }
             "--json" | "-json" => {
                 as_json = true;
                 idx += 1;
@@ -469,60 +535,78 @@ fn parse_warp_scan_cli_args(
             }
         }
     }
-    Ok((false, opts, as_json))
+    Ok(WarpScanCliAction::Scan { opts, as_json })
 }
 
 #[cfg(feature = "warp-auto")]
 fn run_warp_scan_cli(args: &[String]) -> anyhow::Result<()> {
-    let (is_version, mut opts, as_json) = parse_warp_scan_cli_args(args)?;
-    if is_version {
-        if as_json {
-            println!(
-                "{}",
-                serde_json::json!({
-                    "scanner": "native",
-                    "version": crate::store::TACHYON_VERSION,
-                })
-            );
-        } else {
-            println!("{}", crate::store::TACHYON_VERSION);
+    match parse_warp_scan_cli_args(args)? {
+        WarpScanCliAction::Help => {
+            print!("{}", warp_scan_cli_help_text());
+            Ok(())
         }
-        return Ok(());
-    }
+        WarpScanCliAction::Version { as_json } => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "scanner": "native",
+                        "version": crate::store::TACHYON_VERSION,
+                    })
+                );
+            } else {
+                println!("{}", crate::store::TACHYON_VERSION);
+            }
+            Ok(())
+        }
+        WarpScanCliAction::Scan { mut opts, as_json } => {
+            opts.deadline = std::time::Instant::now() + Duration::from_secs(30);
+            let has_custom = !opts.custom_targets.is_empty();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .max_blocking_threads(2)
+                .thread_stack_size(512 * 1024)
+                .enable_all()
+                .build()?;
+            let report = rt.block_on(warp_auto::run_native_warp_scan_report(
+                opts.clone(),
+                !has_custom,
+            ))?;
 
-    opts.deadline = std::time::Instant::now() + Duration::from_secs(30);
-    let has_custom = !opts.custom_targets.is_empty();
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .max_blocking_threads(2)
-        .thread_stack_size(512 * 1024)
-        .enable_all()
-        .build()?;
-    let results = rt.block_on(warp_auto::run_native_warp_scan(opts.clone(), !has_custom))?;
-
-    if as_json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&warp_auto::format_native_scan_json(
-                &results,
-                results.len(),
-            ))?
-        );
-    } else if results.is_empty() {
-        println!("No reachable WARP endpoints found.");
-    } else {
-        for r in &results {
-            println!(
-                "{} proto={} rtt={}ms jitter={}ms loss={:.0}%",
-                r.endpoint, r.protocol, r.rtt_ms, r.jitter_ms, r.loss_pct
-            );
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&warp_auto::format_native_scan_report_json(
+                        &report,
+                    ))?
+                );
+            } else if report.results.is_empty() {
+                println!(
+                    "No reachable WARP endpoints found (scanned {}/{} candidates, {} failed).",
+                    report.scanned, report.total_candidates, report.failed
+                );
+            } else {
+                for r in &report.results {
+                    println!(
+                        "{} proto={} rtt={}ms jitter={}ms loss={:.0}%",
+                        r.endpoint, r.protocol, r.rtt_ms, r.jitter_ms, r.loss_pct
+                    );
+                }
+                println!(
+                    "Scanned {}/{} candidates ({} working, {} failed).",
+                    report.scanned,
+                    report.total_candidates,
+                    report.results.len(),
+                    report.failed
+                );
+            }
+            Ok(())
         }
     }
-    Ok(())
 }
 
 fn main() -> anyhow::Result<()> {
     sys_info::init_daemon_start_time();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (cli_overlay, args) = split_cli_overlay_arg(std::env::args().skip(1).collect());
     if should_print_help_for_args(&args) {
         print!("{}", ubus_bridge::cli_help_text());
         return Ok(());
@@ -572,6 +656,20 @@ fn main() -> anyhow::Result<()> {
     let store_path = data_dir.join("tachyon.yaml");
 
     let state = AppState::load_or_create(&store_path)?;
+    if let Some(ref ov) = cli_overlay
+        && matches!(
+            subcommand_early,
+            "daemon" | "serve" | "--daemon" | "start" | "reload" | "restart"
+        )
+    {
+        let mut d = state.data.blocking_write();
+        if d.settings.core_overlay_path != *ov {
+            d.settings.core_overlay_path = ov.clone();
+            state
+                .dirty
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
     let core = CoreManager::new(Arc::clone(&state));
 
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -726,14 +824,29 @@ fn main() -> anyhow::Result<()> {
                 Ok(())
             }
             "compile_config" => {
+                let ov_path = {
+                    let d = state.data.read().await;
+                    cli_overlay
+                        .clone()
+                        .unwrap_or_else(|| d.settings.core_overlay_path.clone())
+                };
                 let d = state.data.read().await;
-                let cfg = config_gen::compile_core_config(&d)?;
+                let mut cfg = config_gen::compile_core_config(&d)?;
+                yaml_codec::apply_overlay_file_to_value(&mut cfg, &ov_path)?;
                 println!("{}", serde_json::to_string_pretty(&cfg)?);
                 Ok(())
             }
             "compile_yaml" => {
+                let ov_path = {
+                    let d = state.data.read().await;
+                    cli_overlay
+                        .clone()
+                        .unwrap_or_else(|| d.settings.core_overlay_path.clone())
+                };
                 let d = state.data.read().await;
-                let v1 = config_gen::compile_core_config_v1_yaml(&d)?;
+                let mut cfg = config_gen::compile_core_config(&d)?;
+                yaml_codec::apply_overlay_file_to_value(&mut cfg, &ov_path)?;
+                let v1 = yaml_codec::migrate_legacy_json_to_tachyon_v1(&cfg);
                 print!("{}", yaml_codec::to_yaml_string(&v1));
                 Ok(())
             }
@@ -749,14 +862,20 @@ fn main() -> anyhow::Result<()> {
                     "check" => {
                         let raw = std::fs::read_to_string(&state.path)?;
                         let (parsed, _) = store::parse_store_from_str_tolerant(&raw)?;
-                        let v1 = config_gen::compile_core_config_v1_yaml(&parsed)?;
+                        let ov_path = cli_overlay
+                            .clone()
+                            .unwrap_or_else(|| parsed.settings.core_overlay_path.clone());
                         let bin = core.resolve_bin_path().await;
                         if std::path::Path::new(&bin).exists() {
-                            let ir = config_gen::compile_core_config(&parsed)?;
+                            let mut ir = config_gen::compile_core_config(&parsed)?;
+                            yaml_codec::apply_overlay_file_to_value(&mut ir, &ov_path)?;
                             core_mgr::CoreManager::run_core_check_on_yaml_value(&bin, &ir)
                                 .await
                                 .map_err(|e| anyhow::anyhow!("tachyon-core check failed: {e}"))?;
                         } else {
+                            let mut ir = config_gen::compile_core_config(&parsed)?;
+                            yaml_codec::apply_overlay_file_to_value(&mut ir, &ov_path)?;
+                            let v1 = yaml_codec::migrate_legacy_json_to_tachyon_v1(&ir);
                             let _ = yaml_codec::to_yaml_string(&v1);
                         }
                         println!("OK: {} valid", state.path.display());
@@ -879,6 +998,145 @@ fn main() -> anyhow::Result<()> {
             }
             "nodes-status" | "nodes_status" | "outbound-status" => {
                 let rep = diagnostics::build_nodes_status_report(&state, &core).await;
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+                Ok(())
+            }
+            "probe-tls" | "probe_tls" => {
+                let mut target = String::new();
+                let mut ip = None;
+                let mut sni = None;
+                let mut port = None;
+                let mut fingerprint = Some("chrome".to_string());
+                let mut http_get = None;
+                let mut routing_mark = None;
+                let mut timeout_ms = Some(5000u64);
+                let mut i = 1usize;
+                while i < args.len() {
+                    match args[i].as_str() {
+                        "--ip" if i + 1 < args.len() => {
+                            ip = Some(args[i + 1].clone());
+                            i += 2;
+                        }
+                        "--sni" if i + 1 < args.len() => {
+                            sni = Some(args[i + 1].clone());
+                            i += 2;
+                        }
+                        "--port" if i + 1 < args.len() => {
+                            port = args[i + 1].parse::<u16>().ok();
+                            i += 2;
+                        }
+                        "--fingerprint" if i + 1 < args.len() => {
+                            fingerprint = Some(args[i + 1].clone());
+                            i += 2;
+                        }
+                        "--http-get" if i + 1 < args.len() => {
+                            http_get = Some(args[i + 1].clone());
+                            i += 2;
+                        }
+                        "--routing-mark" if i + 1 < args.len() => {
+                            routing_mark = Some(args[i + 1].clone());
+                            i += 2;
+                        }
+                        "--timeout-ms" if i + 1 < args.len() => {
+                            timeout_ms = args[i + 1].parse::<u64>().ok();
+                            i += 2;
+                        }
+                        "--format" if i + 1 < args.len() => {
+                            i += 2;
+                        }
+                        arg if !arg.starts_with('-') && target.is_empty() => {
+                            target = arg.to_string();
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                let rep = diagnostics::run_probe_tls_with_core(
+                    &core,
+                    &target,
+                    ip.as_deref(),
+                    sni.as_deref(),
+                    port,
+                    fingerprint.as_deref(),
+                    http_get.as_deref(),
+                    routing_mark.as_deref(),
+                    timeout_ms,
+                )
+                .await;
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+                if rep.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+                    Ok(())
+                } else {
+                    Err(anyhow::anyhow!(
+                        "{}",
+                        rep.get("error")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("probe-tls failed")
+                    ))
+                }
+            }
+            "subscription" if args.get(1).map(String::as_str) == Some("benchmark") => {
+                let mut src_target = String::new();
+                let mut probe_url = None;
+                let mut rounds = None;
+                let mut timeout_ms = None;
+                let mut concurrency = None;
+                let mut download_url = None;
+                let mut download_bytes = None;
+                let mut top = None;
+                let mut i = 2usize;
+                while i < args.len() {
+                    match args[i].as_str() {
+                        "--url" if i + 1 < args.len() => {
+                            probe_url = Some(args[i + 1].clone());
+                            i += 2;
+                        }
+                        "--rounds" if i + 1 < args.len() => {
+                            rounds = args[i + 1].parse::<u32>().ok();
+                            i += 2;
+                        }
+                        "--timeout" if i + 1 < args.len() => {
+                            timeout_ms = args[i + 1].parse::<u64>().ok();
+                            i += 2;
+                        }
+                        "--concurrency" if i + 1 < args.len() => {
+                            concurrency = args[i + 1].parse::<u32>().ok();
+                            i += 2;
+                        }
+                        "--download-url" if i + 1 < args.len() => {
+                            download_url = Some(args[i + 1].clone());
+                            i += 2;
+                        }
+                        "--download-bytes" if i + 1 < args.len() => {
+                            download_bytes = args[i + 1].parse::<u64>().ok();
+                            i += 2;
+                        }
+                        "--top" if i + 1 < args.len() => {
+                            top = args[i + 1].parse::<u32>().ok();
+                            i += 2;
+                        }
+                        "--format" if i + 1 < args.len() => {
+                            i += 2;
+                        }
+                        arg if !arg.starts_with('-') && src_target.is_empty() => {
+                            src_target = arg.to_string();
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                let rep = core
+                    .benchmark_subscription_cli_json(
+                        &src_target,
+                        probe_url.as_deref(),
+                        rounds,
+                        timeout_ms,
+                        concurrency,
+                        download_url.as_deref(),
+                        download_bytes,
+                        top,
+                    )
+                    .await?;
                 println!("{}", serde_json::to_string_pretty(&rep)?);
                 Ok(())
             }
@@ -1255,10 +1513,19 @@ mod tests {
     #[cfg(feature = "warp-auto")]
     #[test]
     fn test_parse_warp_scan_cli_args() {
+        for flag in ["-h", "--help", "help"] {
+            let act = parse_warp_scan_cli_args(&[flag.to_string()]).unwrap();
+            assert!(matches!(act, WarpScanCliAction::Help));
+        }
+        let act_sub_help =
+            parse_warp_scan_cli_args(&["scan".to_string(), "--help".to_string()]).unwrap();
+        assert!(matches!(act_sub_help, WarpScanCliAction::Help));
+
         let args_ver = vec!["version".to_string(), "--json".to_string()];
-        let (is_ver, _opts, as_json) = parse_warp_scan_cli_args(&args_ver).unwrap();
-        assert!(is_ver);
-        assert!(as_json);
+        match parse_warp_scan_cli_args(&args_ver).unwrap() {
+            WarpScanCliAction::Version { as_json } => assert!(as_json),
+            other => panic!("unexpected action: {other:?}"),
+        }
 
         let args_scan = vec![
             "scan".to_string(),
@@ -1266,15 +1533,21 @@ mod tests {
             "masque".to_string(),
             "--limit".to_string(),
             "4".to_string(),
+            "--candidates".to_string(),
+            "16".to_string(),
             "--target".to_string(),
             "162.159.198.1:443".to_string(),
             "--json".to_string(),
         ];
-        let (is_ver, opts, as_json) = parse_warp_scan_cli_args(&args_scan).unwrap();
-        assert!(!is_ver);
-        assert!(as_json);
-        assert_eq!(opts.protocol, "masque");
-        assert_eq!(opts.max_results, 4);
-        assert_eq!(opts.custom_targets, vec!["162.159.198.1:443".to_string()]);
+        match parse_warp_scan_cli_args(&args_scan).unwrap() {
+            WarpScanCliAction::Scan { opts, as_json } => {
+                assert!(as_json);
+                assert_eq!(opts.protocol, "masque");
+                assert_eq!(opts.max_results, 4);
+                assert_eq!(opts.max_candidates, 16);
+                assert_eq!(opts.custom_targets, vec!["162.159.198.1:443".to_string()]);
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
     }
 }

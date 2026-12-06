@@ -82,7 +82,6 @@ const PROTOCOL_CHOICES = [
   ['openconnect', 'OpenConnect'],
   ['shadowtls', 'ShadowTLS'],
   ['snell', 'Snell'],
-  ['sudoku', 'Sudoku'],
   ['warp', 'WARP'],
   ['tewfai', 'TewFai'],
   ['csqtt', 'CSQTT'],

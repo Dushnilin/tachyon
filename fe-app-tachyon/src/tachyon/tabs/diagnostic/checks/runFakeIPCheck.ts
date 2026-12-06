@@ -17,7 +17,6 @@ const PROXY_ACTIONS = new Set([
   'snell',
   'mieru',
   'naive',
-  'sudoku',
   'masque',
   'openvpn',
   'openconnect',

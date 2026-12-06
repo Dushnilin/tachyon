@@ -140,7 +140,6 @@ const TELEMETRY_PROTECTED_TOKENS = new Set([
   'vless',
   'vmess',
   'trojan',
-  'hysteria',
   'hysteria2',
   'hy2',
   'tuic',

@@ -2443,4 +2443,41 @@ export const TachyonShellMethods = {
     }
     return { success: true, data: parsed };
   },
+
+  getClashConfigs: async () =>
+    callBaseMethod<Tachyon.ClashConfigsResult>(
+      Tachyon.AvailableMethods.CLASH_API,
+      ['get_configs'],
+    ),
+
+  setClashMode: async (mode: string) =>
+    callBaseMethod<Tachyon.ClashConfigsResult>(
+      Tachyon.AvailableMethods.CLASH_API,
+      ['set_mode', mode],
+    ),
+
+  getProxyLink: async (name: string) =>
+    callBaseMethod<{ link?: string; uri?: string }>(
+      Tachyon.AvailableMethods.CLASH_API,
+      ['get_proxy_link', name],
+    ),
+
+  getCoreMetrics: async () =>
+    callBaseMethod<{ metrics?: string } | string>(
+      Tachyon.AvailableMethods.CLASH_API,
+      ['get_metrics'],
+    ),
+
+  getCoreReloadPlan: async () =>
+    callBaseMethod<Tachyon.CoreReloadPlanResult>(
+      Tachyon.AvailableMethods.CLASH_API,
+      ['reload_plan'],
+    ),
+
+  pingTailscalePeer: async (address: string, endpoint = '', timeoutMs = 3000) =>
+    callBaseMethod<Tachyon.TailscalePingResult>(
+      Tachyon.AvailableMethods.CLASH_API,
+      ['tailscale_ping', address, endpoint, String(timeoutMs)],
+      { timeout: timeoutMs + 5000 },
+    ),
 };

@@ -23,7 +23,6 @@ const SOURCE_PREFIXES = [
   'naive-',
   'anytls-',
   'snell-',
-  'sudoku-',
   'trusttunnel-',
   'tewfai-',
   'masque-',

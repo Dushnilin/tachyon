@@ -57,7 +57,6 @@ const ROUTING_ACTIONS = [
   'snell',
   'mieru',
   'naive',
-  'sudoku',
   'masque',
   'openvpn',
   'openconnect',
@@ -144,7 +143,6 @@ function isOutboundDetourTargetSection(section, currentSectionId) {
       'snell',
       'mieru',
       'naive',
-      'sudoku',
       'masque',
       'openvpn',
       'openconnect',
@@ -207,7 +205,6 @@ function isDnsDetourTargetSection(section, currentSectionId) {
       'snell',
       'mieru',
       'naive',
-      'sudoku',
       'masque',
       'openvpn',
       'openconnect',
@@ -317,8 +314,6 @@ function normalizeProtocolName(protocol) {
     case 'hysteria2':
     case 'hy2':
       return 'Hysteria2';
-    case 'hysteria':
-      return 'Hysteria';
     case 'tuic':
       return 'TUIC';
     case 'socks':
@@ -380,7 +375,7 @@ function formatOutboundTypeLabel(protocol, transport) {
   if (normProto.toUpperCase().includes(normTrans.toUpperCase())) {
     return normProto;
   }
-  if (['WireGuard', 'Hysteria', 'Hysteria2', 'TUIC'].includes(normProto)) {
+  if (['WireGuard', 'Hysteria2', 'TUIC'].includes(normProto)) {
     return normProto;
   }
   return `${normProto} (${normTrans})`;
@@ -1335,7 +1330,6 @@ const SECTION_TELEMETRY_PROTECTED_TOKENS = new Set([
   'vless',
   'vmess',
   'trojan',
-  'hysteria',
   'hysteria2',
   'hy2',
   'tuic',
@@ -3560,7 +3554,6 @@ function isDownloadThroughTargetSection(section, currentSectionId) {
       'snell',
       'mieru',
       'naive',
-      'sudoku',
       'masque',
       'openvpn',
       'openconnect',
@@ -3959,7 +3952,6 @@ function proxyProtocolChoices() {
     ['openconnect', 'OpenConnect'],
     ['shadowtls', 'ShadowTLS'],
     ['snell', 'Snell'],
-    ['sudoku', 'Sudoku'],
     ['socks', 'SOCKS'],
     ['http', 'HTTP'],
     ['direct', 'Direct'],
@@ -7608,8 +7600,6 @@ function getActionOptionLabel(action) {
       return 'Mieru';
     case 'naive':
       return 'NaiveProxy';
-    case 'sudoku':
-      return 'Sudoku';
     case 'masque':
       return 'MASQUE';
     case 'csqtt':
@@ -7667,10 +7657,6 @@ function getRuleActionDisplayValue(section_id) {
     return 'Mieru';
   }
 
-  if (action === 'sudoku') {
-    return 'Sudoku';
-  }
-
   if (action === 'masque') {
     return 'MASQUE';
   }
@@ -7725,7 +7711,6 @@ function populateActionOptionValues(option) {
   option.value('anytls', getActionOptionLabel('anytls'));
   option.value('snell', getActionOptionLabel('snell'));
   option.value('mieru', getActionOptionLabel('mieru'));
-  option.value('sudoku', getActionOptionLabel('sudoku'));
   option.value('openconnect', getActionOptionLabel('openconnect'));
   option.value('desync', getActionOptionLabel('desync'));
   option.value('shadowtls', getActionOptionLabel('shadowtls'));
@@ -7770,6 +7755,12 @@ const LINKED_CONDITION_OPTION_KEYS = new Set([
   'source_ip_cidr_text',
   'source_ip_cidr_text_mode',
   'source_macs',
+  'source_hostnames',
+  'clash_modes',
+  'use_inline_ruleset',
+  'override_address',
+  'override_port',
+  'udp_timeout',
   'fully_routed_ips',
   'fully_routed_ips_text',
   'fully_routed_ips_text_mode',
@@ -14023,48 +14014,6 @@ function createSectionContent(section) {
   o.rmempty = true;
   o.depends('action', 'naive');
 
-  // ── Sudoku ────────────────────────────────────────────────────────────────
-
-  o = section.taboption(
-    'settings',
-    form.Value,
-    'sudoku_server',
-    _('Server Address'),
-  );
-  o.modalonly = true;
-  o.rmempty = false;
-  o.depends('action', 'sudoku');
-  o.validate = validateRequiredText;
-
-  o = section.taboption(
-    'settings',
-    form.Value,
-    'sudoku_server_port',
-    _('Server Port'),
-  );
-  o.modalonly = true;
-  o.rmempty = false;
-  o.datatype = 'port';
-  o.depends('action', 'sudoku');
-
-  o = section.taboption('settings', form.Value, 'sudoku_key', _('Key'));
-  o.modalonly = true;
-  o.rmempty = false;
-  o.password = true;
-  o.depends('action', 'sudoku');
-  o.validate = validateRequiredText;
-
-  o = section.taboption(
-    'settings',
-    form.Value,
-    'sudoku_aead_method',
-    _('AEAD Method'),
-    _('Optional — leave empty for default'),
-  );
-  o.modalonly = true;
-  o.rmempty = true;
-  o.depends('action', 'sudoku');
-
   // ── MASQUE (Cloudflare MASQUE) ────────────────────────────────────────────
 
   o = section.taboption(
@@ -17963,6 +17912,8 @@ function createSectionContent(section) {
         'source_ip_cidr',
         'source_ip_cidr_text',
         'source_macs',
+        'source_hostnames',
+        'clash_modes',
         'fully_routed_ips',
         'fully_routed_ips_text',
       ].some((k) => hasListVals(obj[k]));
@@ -18221,7 +18172,6 @@ function createSectionContent(section) {
     'snell',
     'mieru',
     'naive',
-    'sudoku',
     'masque',
     'openvpn',
     'openconnect',
@@ -18295,7 +18245,6 @@ function createSectionContent(section) {
     'snell',
     'mieru',
     'naive',
-    'sudoku',
     'masque',
     'openvpn',
     'openconnect',
@@ -18376,7 +18325,6 @@ function createSectionContent(section) {
     'snell',
     'mieru',
     'naive',
-    'sudoku',
     'masque',
     'shadowtls',
     'trusttunnel',
@@ -19187,6 +19135,155 @@ function createSectionContent(section) {
     syncLinkedConditionOption(section_id, 'anycast_ip_overrides', null);
   };
 
+  const sourceHostnamesOption = section.taboption(
+    'conditions',
+    form.DynamicList,
+    'source_hostnames',
+    _tr('Имена хостов источников (source_hostname)', 'Source Hostnames'),
+    _tr(
+      'Имена LAN-устройств (например: workstation, nas), сопоставляемые ядром напрямую.',
+      'LAN client hostnames matched directly in core routing rules (source_hostname).',
+    ),
+  );
+  sourceHostnamesOption.modalonly = true;
+  sourceHostnamesOption.rmempty = true;
+  sourceHostnamesOption.optional = true;
+  sourceHostnamesOption.custom = true;
+  sourceHostnamesOption.placeholder = 'workstation';
+  dependsOnRoutingAction(sourceHostnamesOption);
+  sourceHostnamesOption.load = (id) =>
+    getConfigListValues(id, 'source_hostnames');
+  sourceHostnamesOption.cfgvalue = (id) =>
+    getConfigListValues(id, 'source_hostnames');
+  sourceHostnamesOption.write = (id, v) =>
+    writeListOption(id, 'source_hostnames', v);
+  sourceHostnamesOption.remove = function (id) {
+    unsetIfPresent(id, 'source_hostnames');
+    syncLinkedConditionOption(id, 'source_hostnames', null);
+  };
+
+  const clashModesOption = section.taboption(
+    'conditions',
+    form.DynamicList,
+    'clash_modes',
+    _tr('Режимы Clash API (clash_mode)', 'Clash Modes (clash_mode)'),
+    _tr(
+      'Ограничивает правило указанными режимами ядра (rule, global, direct или кастомным слагом).',
+      'Restricts this section rule to matching Clash modes (rule, global, direct, or custom slugs).',
+    ),
+  );
+  clashModesOption.modalonly = true;
+  clashModesOption.rmempty = true;
+  clashModesOption.optional = true;
+  clashModesOption.custom = true;
+  clashModesOption.value('rule', 'rule');
+  clashModesOption.value('global', 'global');
+  clashModesOption.value('direct', 'direct');
+  dependsOnRoutingAction(clashModesOption);
+  clashModesOption.load = (id) => getConfigListValues(id, 'clash_modes');
+  clashModesOption.cfgvalue = (id) => getConfigListValues(id, 'clash_modes');
+  clashModesOption.write = (id, v) => writeListOption(id, 'clash_modes', v);
+  clashModesOption.remove = function (id) {
+    unsetIfPresent(id, 'clash_modes');
+    syncLinkedConditionOption(id, 'clash_modes', null);
+  };
+
+  const useInlineRulesetOption = section.taboption(
+    'conditions',
+    form.Flag,
+    'use_inline_ruleset',
+    _tr('Встроенный rule_set (type: inline)', 'Inline Rule-Set (type: inline)'),
+    _tr(
+      'Встраивает небольшие пользовательские списки доменов/IP этой секции прямо в rule_set (type: inline).',
+      'Embeds small custom domain/IP lists of this section directly as a config inline rule_set.',
+    ),
+  );
+  useInlineRulesetOption.modalonly = true;
+  useInlineRulesetOption.default = '0';
+  useInlineRulesetOption.rmempty = true;
+  dependsOnRoutingAction(useInlineRulesetOption);
+  useInlineRulesetOption.cfgvalue = (id) =>
+    getSectionOrLinkedConditionOption(id, 'use_inline_ruleset') || '0';
+  useInlineRulesetOption.write = function (id, v) {
+    const norm = v === '1' || v === true ? '1' : '0';
+    uci.set(UCI_PACKAGE, id, 'use_inline_ruleset', norm);
+    syncLinkedConditionOption(id, 'use_inline_ruleset', norm);
+  };
+
+  const overrideAddressOption = section.taboption(
+    'conditions',
+    form.Value,
+    'override_address',
+    _tr(
+      'Подмена адреса назначения (override_address)',
+      'Override Destination Address',
+    ),
+    _tr(
+      'Необязательный IP или домен для перенаправления совпавшего трафика (per-rule override_address).',
+      'Optional destination IP or domain override applied to matching rule traffic.',
+    ),
+  );
+  overrideAddressOption.modalonly = true;
+  overrideAddressOption.rmempty = true;
+  dependsOnRoutingAction(overrideAddressOption);
+  overrideAddressOption.cfgvalue = (id) =>
+    getSectionOrLinkedConditionOption(id, 'override_address') || '';
+  overrideAddressOption.write = function (id, v) {
+    const clean = String(v || '').trim();
+    if (clean) uci.set(UCI_PACKAGE, id, 'override_address', clean);
+    else unsetIfPresent(id, 'override_address');
+    syncLinkedConditionOption(id, 'override_address', clean || null);
+  };
+
+  const overridePortOption = section.taboption(
+    'conditions',
+    form.Value,
+    'override_port',
+    _tr(
+      'Подмена порта назначения (override_port)',
+      'Override Destination Port',
+    ),
+    _tr(
+      'Необязательный порт назначения 1–65535 (per-rule override_port).',
+      'Optional destination port override (1–65535) applied to matching rule traffic.',
+    ),
+  );
+  overridePortOption.modalonly = true;
+  overridePortOption.datatype = 'port';
+  overridePortOption.rmempty = true;
+  dependsOnRoutingAction(overridePortOption);
+  overridePortOption.cfgvalue = (id) =>
+    getSectionOrLinkedConditionOption(id, 'override_port') || '';
+  overridePortOption.write = function (id, v) {
+    const clean = String(v || '').trim();
+    if (clean) uci.set(UCI_PACKAGE, id, 'override_port', clean);
+    else unsetIfPresent(id, 'override_port');
+    syncLinkedConditionOption(id, 'override_port', clean || null);
+  };
+
+  const udpTimeoutOption = section.taboption(
+    'conditions',
+    form.Value,
+    'udp_timeout',
+    _tr('Таймаут UDP-сессии (udp_timeout)', 'Per-Rule UDP Timeout'),
+    _tr(
+      'Необязательный таймаут UDP-сессии для правила (например: 30s, 5m).',
+      'Optional per-rule UDP association inactivity timeout (e.g. 30s, 5m).',
+    ),
+  );
+  udpTimeoutOption.modalonly = true;
+  udpTimeoutOption.placeholder = '5m';
+  udpTimeoutOption.rmempty = true;
+  dependsOnRoutingAction(udpTimeoutOption);
+  udpTimeoutOption.cfgvalue = (id) =>
+    getSectionOrLinkedConditionOption(id, 'udp_timeout') || '';
+  udpTimeoutOption.write = function (id, v) {
+    const clean = String(v || '').trim();
+    if (clean) uci.set(UCI_PACKAGE, id, 'udp_timeout', clean);
+    else unsetIfPresent(id, 'udp_timeout');
+    syncLinkedConditionOption(id, 'udp_timeout', clean || null);
+  };
+
   addDashboardServerFilterOptions(section);
 
   globalRuleExclusivityTargets.forEach(({ option, kind }) =>
@@ -19241,7 +19338,6 @@ const ACTION_COLORS = {
   snell: '#2c3e50',
   mieru: '#34495e',
   naive: '#1f618d',
-  sudoku: '#7f8c8d',
   masque: '#8e44ad',
   tewfai: '#16a085',
   csqtt: '#27ae60',
@@ -21299,6 +21395,7 @@ function showSectionRulesModal(section_id) {
   const sourceIp = [
     ...getCleanList('source_ip_cidr'),
     ...getCleanList('source_macs'),
+    ...getCleanList('source_hostnames'),
     ...getCleanList('fully_routed_ips'),
   ].filter((v, idx, arr) => arr.indexOf(v) === idx);
   const ports = getCleanList('ports');

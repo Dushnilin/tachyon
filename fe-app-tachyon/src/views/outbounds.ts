@@ -82,7 +82,6 @@ const PROTOCOL_CHOICES = [
   'openconnect',
   'shadowtls',
   'snell',
-  'sudoku',
   'warp',
   'tewfai',
   'csqtt',
@@ -3504,7 +3503,7 @@ function createOutboundGroupsAndProberPanel(sectionRef) {
 }
 
 function isProxyShareLinkUri(str) {
-  return /^(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|hysteria|tuic|anytls|naive\+(?:https|quic|h2|h3)|mieru|mierus|snell|trusttunnel|shadowtls|masque|tewfai|csqtt|wdtt|qwdtt|warp|wg|awg|wireguard|phobos|socks5?h?):\/\//i.test(
+  return /^(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|anytls|naive\+(?:https|quic|h2|h3)|mieru|mierus|snell|trusttunnel|shadowtls|masque|tewfai|csqtt|wdtt|qwdtt|warp|wg|awg|wireguard|phobos|socks5?h?):\/\//i.test(
     String(str || '').trim(),
   );
 }
@@ -4062,7 +4061,6 @@ function createOutboundsContent(section) {
   o.value('naive', 'NaiveProxy (HTTPS / QUIC)');
   o.value('mieru', 'Mieru');
   o.value('snell', 'Snell');
-  o.value('sudoku', 'Sudoku');
   o.value('masque', 'MASQUE (HTTP/3 QUIC)');
   o.value('openconnect', 'OpenConnect (Cisco AnyConnect / ocserv)');
   o.value('shadowtls', 'ShadowTLS v3');
@@ -4453,6 +4451,146 @@ function createOutboundsContent(section) {
   o.remove = function (section_id: string) {
     uci.unset('tachyon', section_id, 'url');
     uci.unset('tachyon', section_id, 'subscription_urls');
+  };
+
+  o = section.taboption(
+    'general',
+    form.DummyValue,
+    '_subscription_benchmark',
+    _tr('Быстрый бенчмарк узлов', 'Node Benchmark'),
+    _tr(
+      'Выполняет быстрый замер доступности и задержки всех узлов источника через встроенный benchmark движка.',
+      'Runs a fast parallel connectivity and latency benchmark across nodes in this source via the core CLI.',
+    ),
+  );
+  o.modalonly = true;
+  o.depends('source_type', 'subscription');
+  o.depends('source_type', 'proxy_links');
+  o.cfgvalue = function () {
+    return '';
+  };
+  o.renderWidget = function (sectionId) {
+    const wrap = E('div', {
+      style: 'display:flex;flex-direction:column;gap:8px;',
+    });
+    const outBox = E('div', {
+      style:
+        'font-size:12px;line-height:1.45;font-variant-numeric:tabular-nums;max-height:220px;overflow:auto;',
+    });
+    const runBtn = E(
+      'button',
+      {
+        type: 'button',
+        class: 'btn cbi-button cbi-button-action',
+        style: 'align-self:flex-start;',
+        click: async () => {
+          runBtn.disabled = true;
+          runBtn.textContent = _tr('Тестирование...', 'Benchmarking...');
+          outBox.textContent = _tr(
+            'Выполняется замер узлов...',
+            'Probing subscription nodes...',
+          );
+          try {
+            const payload = { source: sectionId, top: 20 };
+            let data: any = null;
+            if (typeof fetch === 'function') {
+              try {
+                const res = await fetch('/api/sources/benchmark', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(payload),
+                });
+                const json = await res.json().catch(() => null);
+                if (res.ok && json) data = json;
+                else if (json?.error) throw new Error(json.error);
+              } catch (err) {
+                if (typeof fs?.exec !== 'function') throw err;
+              }
+            }
+            if (!data && typeof fs?.exec === 'function') {
+              const execRes = await fs.exec('/usr/bin/tachyon', [
+                'subscription_benchmark',
+                JSON.stringify(payload),
+              ]);
+              if (execRes?.stdout) {
+                data = JSON.parse(execRes.stdout);
+              }
+            }
+            const rows: any[] = Array.isArray(data?.results)
+              ? data.results
+              : Array.isArray(data?.nodes)
+                ? data.nodes
+                : Array.isArray(data?.entries)
+                  ? data.entries
+                  : [];
+            if (!rows.length) {
+              outBox.textContent =
+                (data && (data.error || data.message)) ||
+                _tr(
+                  'Узлы не найдены или недоступны.',
+                  'No benchmark results returned.',
+                );
+            } else {
+              const table = E(
+                'table',
+                { class: 'table', style: 'width:100%;' },
+                [
+                  E('tr', { class: 'tr table-titles' }, [
+                    E('th', { class: 'th' }, _tr('Узел', 'Node')),
+                    E('th', { class: 'th' }, _tr('Протокол', 'Type')),
+                    E('th', { class: 'th' }, _tr('Задержка', 'Latency')),
+                    E('th', { class: 'th' }, _tr('Статус', 'Status')),
+                  ]),
+                  ...rows.slice(0, 20).map((r: any) => {
+                    const lat =
+                      typeof r.delay_ms === 'number'
+                        ? `${Math.round(r.delay_ms)} ms`
+                        : typeof r.rtt_ms === 'number'
+                          ? `${Math.round(r.rtt_ms)} ms`
+                          : typeof r.latency_ms === 'number'
+                            ? `${Math.round(r.latency_ms)} ms`
+                            : '—';
+                    const ok = r.ok !== false && !r.error;
+                    return E('tr', { class: 'tr' }, [
+                      E('td', { class: 'td' }, String(r.tag || r.name || '—')),
+                      E(
+                        'td',
+                        { class: 'td' },
+                        String(r.type || r.protocol || '—'),
+                      ),
+                      E('td', { class: 'td' }, lat),
+                      E(
+                        'td',
+                        {
+                          class: 'td',
+                          style: ok
+                            ? 'color:var(--tachyon-success,#16a34a);font-weight:600;'
+                            : 'color:var(--tachyon-danger,#dc2626);',
+                        },
+                        ok ? 'OK' : String(r.error || 'FAIL'),
+                      ),
+                    ]);
+                  }),
+                ],
+              );
+              outBox.replaceChildren(table);
+            }
+          } catch (err: any) {
+            outBox.textContent =
+              err?.message ||
+              _tr('Ошибка выполнения бенчмарка.', 'Benchmark failed.');
+          } finally {
+            runBtn.disabled = false;
+            runBtn.textContent = _tr('Быстрый тест узлов', 'Benchmark Nodes');
+          }
+        },
+      },
+      _tr('Быстрый тест узлов', 'Benchmark Nodes'),
+    );
+    wrap.appendChild(runBtn);
+    wrap.appendChild(outBox);
+    return wrap;
   };
 
   o = section.taboption(
@@ -7850,7 +7988,7 @@ function createOutboundsContent(section) {
   o.rows = 6;
   o.depends('source_type', 'openvpn');
 
-  // ── 8. Direct Protocol Outbounds (AnyTLS, Naive, Mieru, Snell, Sudoku, MASQUE, OpenConnect, ShadowTLS, TrustTunnel, TewFai)
+  // ── 8. Direct Protocol Outbounds (AnyTLS, Naive, Mieru, Snell, MASQUE, OpenConnect, ShadowTLS, TrustTunnel, TewFai)
   const directProtoTypes = [
     'anytls',
     'naive',
@@ -7862,7 +8000,6 @@ function createOutboundsContent(section) {
     'openconnect',
     'shadowtls',
     'snell',
-    'sudoku',
   ];
   o = section.taboption('general', form.Value, 'server', _('Server Host / IP'));
   o.modalonly = true;
@@ -8240,44 +8377,6 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.rows = 3;
   o.depends('source_type', 'naive');
-
-  // Sudoku extras
-  o = section.taboption(
-    'general',
-    form.ListValue,
-    'sudoku_aead',
-    _('AEAD Cipher'),
-  );
-  o.modalonly = true;
-  o.default = 'chacha20-poly1305';
-  o.value('chacha20-poly1305', 'ChaCha20-Poly1305');
-  o.value('aes-128-gcm', 'AES-128-GCM');
-  o.value('none', _('None'));
-  o.depends('source_type', 'sudoku');
-
-  o = section.taboption('general', form.Value, 'sudoku_ascii', _('ASCII Mode'));
-  o.modalonly = true;
-  o.placeholder = 'prefer_entropy';
-  o.depends('source_type', 'sudoku');
-
-  o = section.taboption(
-    'general',
-    form.Flag,
-    'sudoku_http_mask',
-    _('Enable HTTP Mask'),
-  );
-  o.modalonly = true;
-  o.default = '0';
-  o.depends('source_type', 'sudoku');
-
-  o = section.taboption(
-    'general',
-    form.Value,
-    'sudoku_http_mask_host',
-    _('HTTP Mask Host'),
-  );
-  o.modalonly = true;
-  o.depends({ source_type: 'sudoku', sudoku_http_mask: '1' });
 
   // MASQUE extras
   const masqueDraftBySection = new Map<string, string[]>();
@@ -9337,7 +9436,8 @@ function createOutboundsContent(section) {
   o.modalonly = true;
   o.default = 'anyconnect';
   o.value('anyconnect', 'Cisco AnyConnect / ocserv');
-  o.value('gp', 'Palo Alto GlobalProtect');
+  o.value('globalprotect', 'Palo Alto GlobalProtect');
+  o.value('gp', 'Palo Alto GlobalProtect (gp)');
   o.value('nc', 'Juniper Network Connect');
   o.value('pulse', 'Pulse Connect Secure');
   o.value('f5', 'F5 Big-IP');
@@ -9371,6 +9471,56 @@ function createOutboundsContent(section) {
   );
   o.modalonly = true;
   o.default = '0';
+  o.depends('source_type', 'openconnect');
+
+  o = section.taboption(
+    'general',
+    form.Flag,
+    'openconnect_hip_report',
+    _tr(
+      'Отправлять HIP-отчёт (GlobalProtect)',
+      'Send GlobalProtect HIP Report',
+    ),
+    _tr(
+      'Включает передачу Host Information Profile (HIP) для шлюзов Palo Alto GlobalProtect.',
+      'Enables Host Information Profile (HIP) reporting required by GlobalProtect gateways.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '0';
+  o.depends('source_type', 'openconnect');
+
+  o = section.taboption(
+    'general',
+    form.DynamicList,
+    'vpn_dns_domains',
+    _tr('Домены корпоративного Split-DNS (VPN DNS)', 'VPN Split-DNS Domains'),
+    _tr(
+      'Суффиксы доменов (например: corp.local, intranet.company), которые направляются на внутренний DNS OpenVPN / OpenConnect туннеля.',
+      'Domain suffixes (e.g. corp.local, intranet.company) routed directly to this OpenVPN / OpenConnect tunnel DNS resolver.',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = 'corp.local';
+  o.depends('source_type', 'openvpn');
+  o.depends('source_type', 'openconnect');
+
+  o = section.taboption(
+    'general',
+    form.Flag,
+    'vpn_disable_default_resolvers',
+    _tr(
+      'Отключить DNS-резолверы, выданные туннелем (accept_default_resolvers=false)',
+      'Ignore Tunnel-Pushed Default Resolvers',
+    ),
+    _tr(
+      'Использовать только явно указанные правила без автоматического принятия корпоративных резолверов по умолчанию.',
+      'Disables automatic acceptance of tunnel-pushed default DNS resolvers for this VPN client.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '0';
+  o.depends('source_type', 'openvpn');
   o.depends('source_type', 'openconnect');
 
   // ShadowTLS extras

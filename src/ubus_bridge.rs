@@ -2188,7 +2188,7 @@ fn is_allowed_bridge_exec(bin: &str, args: &[String]) -> bool {
     {
         return matches!(
             args.first().map(String::as_str),
-            Some("version" | "check" | "rule-set" | "fptn")
+            Some("version" | "check" | "rule-set" | "fptn" | "probe-tls")
         );
     }
     match bin {
@@ -2810,12 +2810,14 @@ pub fn cli_help_text() -> &'static str {
         "  daemon | serve               Start control plane daemon and panel server\n",
         "  start | stop                 Start or stop tachyon-core\n",
         "  reload | restart             Reload tachyon.yaml / tachyon.json and apply to core\n",
+        "  --overlay <path>             Merge user YAML/JSON overlay over generated core config\n",
         "  engine_status                Show tachyon-core runtime status and digest state\n",
         "  engine_apply | engine_reload Sync store and apply configuration to tachyon-core\n\n",
         "Configuration & Validation:\n",
         "  config_import [path]         Import & validate YAML/JSON store and apply\n",
         "  config_validate              Validate store plan and compiled core config\n",
         "  config_plan                  Print dry-run execution plan\n",
+        "  core_reload_plan             Query core zero-downtime reload-plan dry-run\n",
         "  compile_config               Print compiled tachyon-core JSON config\n",
         "  compile_nft                  Print compiled nftables ruleset\n",
         "  rollback                     Roll back to last known_good snapshot\n\n",
@@ -2823,6 +2825,12 @@ pub fn cli_help_text() -> &'static str {
         "  status | diagnose_json       Run doctor diagnostics and output JSON report\n",
         "  explain <host> [client_ip]   Explain routing decision with engine simulation\n",
         "  route_explain <ip> <host>    Trace packet route rule by rule\n",
+        "  probe-tls <host[:port]>      Probe TLS/HTTP node or donor via tachyon-core probe-tls\n",
+        "  subscription benchmark <id>  Benchmark subscription nodes via tachyon-core\n",
+        "  core_metrics                 Print Prometheus metrics from tachyon-core (/metrics)\n",
+        "  get_clash_mode / set_clash_mode <slug>  Inspect or switch active clash_mode\n",
+        "  get_proxy_link <tag>         Fetch live share URI from core (/proxies/{name}/link)\n",
+        "  tailscale_ping <ep> <ip>     Ping Tailscale peer via core (/tailscale/{name}/ping)\n",
         "  dns_block_stats [period]     Show blocked domain/IP stats (1h|24h|7d|all)\n",
         "  dns_block_stats_clear        Clear accumulated blocked domain/IP stats\n",
         "  fuzzer_start <engine> <target>  Start strategy check (e.g. desync youtube_suite)\n",
@@ -4283,6 +4291,194 @@ async fn try_fast_core_and_crypto(
                 Err(e) => json!({ "success": false, "error": e.to_string() }),
             };
             let s = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "core_reload_plan" => {
+            let snap = state.data.read().await.clone();
+            let val = Box::pin(core.preview_reload_plan_for_store(&snap)).await;
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "core_metrics" => {
+            let val = match Box::pin(core.get_core_metrics()).await {
+                Ok(metrics) => json!({ "success": true, "ok": true, "metrics": metrics }),
+                Err(e) => json!({ "success": false, "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "get_clash_mode" => {
+            let mut val = Box::pin(core.get_clash_mode_info()).await;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("success".into(), json!(true));
+            }
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "set_clash_mode" => {
+            let mode = rest.first().map(String::as_str).unwrap_or("");
+            let val = match Box::pin(core.set_clash_mode(mode)).await {
+                Ok(mut v) => {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("success".into(), json!(true));
+                    }
+                    v
+                }
+                Err(e) => json!({ "success": false, "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "get_proxy_link" => {
+            let tag = rest.first().map(String::as_str).unwrap_or("");
+            let val = match Box::pin(core.get_proxy_link(tag)).await {
+                Ok(mut v) => {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("success".into(), json!(true));
+                        obj.insert("ok".into(), json!(true));
+                    }
+                    v
+                }
+                Err(e) => json!({ "success": false, "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "tailscale_ping" => {
+            let (endpoint, address, timeout_ms) =
+                if rest.len() >= 2 && !rest[1].chars().all(|c| c.is_ascii_digit()) {
+                    let to = rest
+                        .get(2)
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(5000);
+                    (rest[0].as_str(), rest[1].as_str(), to)
+                } else {
+                    let to = rest
+                        .get(1)
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(5000);
+                    ("", rest.first().map(String::as_str).unwrap_or(""), to)
+                };
+            let val = match Box::pin(core.ping_tailscale_peer(endpoint, address, timeout_ms)).await
+            {
+                Ok(mut v) => {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("success".into(), json!(true));
+                    }
+                    v
+                }
+                Err(e) => json!({ "success": false, "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "probe_tls" => {
+            let first = rest.first().map(String::as_str).unwrap_or("");
+            let val = if first.trim_start().starts_with('{')
+                && let Ok(parsed) = serde_json::from_str::<Value>(first)
+            {
+                let target = parsed
+                    .get("target")
+                    .or_else(|| parsed.get("host"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let ip = parsed.get("ip").and_then(Value::as_str);
+                let sni = parsed.get("sni").and_then(Value::as_str);
+                let port = parsed.get("port").and_then(Value::as_u64).map(|p| p as u16);
+                let fp = parsed.get("fingerprint").and_then(Value::as_str);
+                let http_get = parsed.get("http_get").and_then(Value::as_str);
+                let mark = parsed.get("routing_mark").and_then(Value::as_str);
+                let timeout_ms = parsed.get("timeout_ms").and_then(Value::as_u64);
+                Box::pin(diagnostics::run_probe_tls_with_core(
+                    core, target, ip, sni, port, fp, http_get, mark, timeout_ms,
+                ))
+                .await
+            } else {
+                let sni = rest.get(1).map(String::as_str).filter(|s| !s.is_empty());
+                let fp = rest.get(2).map(String::as_str).filter(|s| !s.is_empty());
+                let http_get = rest.get(3).map(String::as_str).filter(|s| !s.is_empty());
+                let mark = rest.get(4).map(String::as_str).filter(|s| !s.is_empty());
+                let timeout_ms = rest.get(5).and_then(|s| s.parse::<u64>().ok());
+                Box::pin(diagnostics::run_probe_tls_with_core(
+                    core, first, None, sni, None, fp, http_get, mark, timeout_ms,
+                ))
+                .await
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "subscription_benchmark" => {
+            let first = rest.first().map(String::as_str).unwrap_or("");
+            let (
+                target,
+                probe_url,
+                rounds,
+                timeout_ms,
+                concurrency,
+                download_url,
+                download_bytes,
+                top,
+            ) = if first.trim_start().starts_with('{')
+                && let Ok(v) = serde_json::from_str::<Value>(first)
+            {
+                (
+                    v.get("id")
+                        .or_else(|| v.get("url"))
+                        .or_else(|| v.get("target"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    v.get("probe_url").and_then(Value::as_str).map(String::from),
+                    v.get("rounds").and_then(Value::as_u64).map(|n| n as u32),
+                    v.get("timeout_ms").and_then(Value::as_u64),
+                    v.get("concurrency")
+                        .and_then(Value::as_u64)
+                        .map(|n| n as u32),
+                    v.get("download_url")
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                    v.get("download_bytes").and_then(Value::as_u64),
+                    v.get("top").and_then(Value::as_u64).map(|n| n as u32),
+                )
+            } else {
+                (
+                    first.to_string(),
+                    rest.get(1)
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from),
+                    rest.get(2).and_then(|s| s.parse::<u32>().ok()),
+                    rest.get(3).and_then(|s| s.parse::<u64>().ok()),
+                    rest.get(4).and_then(|s| s.parse::<u32>().ok()),
+                    rest.get(5)
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from),
+                    rest.get(6).and_then(|s| s.parse::<u64>().ok()),
+                    rest.get(7).and_then(|s| s.parse::<u32>().ok()),
+                )
+            };
+            let val = match Box::pin(core.benchmark_subscription_cli_json(
+                &target,
+                probe_url.as_deref(),
+                rounds,
+                timeout_ms,
+                concurrency,
+                download_url.as_deref(),
+                download_bytes,
+                top,
+            ))
+            .await
+            {
+                Ok(mut v) => {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("success".into(), json!(true));
+                    }
+                    v
+                }
+                Err(e) => json!({ "success": false, "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
         "dns_block_stats" => {
@@ -8148,6 +8344,65 @@ async fn handle_pure_rust_clash_api(
         "get_proxy_latencies" => {
             Box::pin(handle_clash_get_proxy_latencies(rest, state, core)).await
         }
+        "get_configs" | "get_mode" => {
+            let val = Box::pin(core.get_clash_mode_info()).await;
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "set_mode" | "patch_configs" => {
+            let mode = rest.get(1).map(String::as_str).unwrap_or("");
+            let val = match Box::pin(core.set_clash_mode(mode)).await {
+                Ok(v) => v,
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "get_proxy_link" => {
+            let tag = rest.get(1).map(String::as_str).unwrap_or("");
+            let val = match Box::pin(core.get_proxy_link(tag)).await {
+                Ok(v) => v,
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "get_metrics" => {
+            let val = match Box::pin(core.get_core_metrics()).await {
+                Ok(metrics) => json!({ "ok": true, "metrics": metrics }),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "reload_plan" => {
+            let snap = state.data.read().await.clone();
+            let val = Box::pin(core.preview_reload_plan_for_store(&snap)).await;
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "tailscale_ping" => {
+            let (ep, addr, to) = if rest.len() >= 3 && !rest[2].chars().all(|c| c.is_ascii_digit())
+            {
+                let to = rest
+                    .get(3)
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(5000);
+                (rest[1].as_str(), rest[2].as_str(), to)
+            } else {
+                let to = rest
+                    .get(2)
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(5000);
+                ("", rest.get(1).map(String::as_str).unwrap_or(""), to)
+            };
+            let val = match Box::pin(core.ping_tailscale_peer(ep, addr, to)).await {
+                Ok(v) => v,
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
         _ => None,
     }
 }
@@ -8694,7 +8949,6 @@ pub(crate) fn build_telemetry_tag_display_map(
         "naive-",
         "anytls-",
         "snell-",
-        "sudoku-",
         "trusttunnel-",
         "tewfai-",
         "masque-",
@@ -10396,7 +10650,7 @@ fn inbound_expected_type(protocol: &str) -> &str {
 fn inbound_required_proto(srv: &crate::store::InboundServer) -> &'static str {
     match srv.protocol.as_str() {
         "tailscale" => "",
-        "awg" | "wireguard" | "hysteria2" | "hysteria" | "tuic" | "masque" => "udp",
+        "awg" | "wireguard" | "hysteria2" | "tuic" | "masque" => "udp",
         "trusttunnel" if srv.trusttunnel_quic => "udp",
         _ => "tcp",
     }
@@ -12487,13 +12741,18 @@ async fn execute_cli_part_early(
         "get_tailscale_peers" | "get_tailscale_status" => {
             let ts = Box::pin(core.get_tailscale_status()).await;
             let enabled = net_stack::is_tailscale_enabled(d);
+            let normalized = normalize_tailscale_peers_payload(&ts, enabled);
             json!({
                 "success": true,
                 "enabled": enabled,
                 "native": net_stack::native_tailscale_enabled(d),
                 "running": live.core_running && enabled,
+                "configured": normalized["configured"],
+                "backend_state": normalized["backend_state"],
+                "endpoint_tag": normalized["endpoint_tag"],
+                "self": normalized["self"],
+                "peers": normalized["peers"],
                 "status": ts,
-                "peers": ts.get("peers").cloned().unwrap_or_else(|| json!([])),
             })
         }
         "get_engine_info" | "engine_info" => json!({
@@ -13017,6 +13276,118 @@ fn validate_and_compile_store_sync(d: &crate::store::RouterStoreData) -> StoreVa
 }
 
 /// Balancer outbounds actually materialized in the compiled core config
+fn normalize_tailscale_peer_obj(raw: &Value, endpoint_tag: Option<&str>) -> Value {
+    let name = raw
+        .get("name")
+        .or_else(|| raw.get("host_name"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let dns_name = raw
+        .get("dns_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let ips: Vec<Value> = raw
+        .get("ips")
+        .or_else(|| raw.get("tailscale_ips"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let online = raw.get("online").and_then(Value::as_bool).unwrap_or(false);
+    let mut obj = Map::new();
+    obj.insert("name".into(), json!(name));
+    obj.insert("dns_name".into(), json!(dns_name));
+    obj.insert("ips".into(), Value::Array(ips));
+    obj.insert("online".into(), json!(online));
+    if let Some(active) = raw.get("active").and_then(Value::as_bool) {
+        obj.insert("active".into(), json!(active));
+        obj.insert("direct".into(), json!(active));
+    } else if let Some(direct) = raw.get("direct").and_then(Value::as_bool) {
+        obj.insert("active".into(), json!(direct));
+        obj.insert("direct".into(), json!(direct));
+    }
+    if let Some(derp) = raw
+        .get("derp")
+        .or_else(|| raw.get("relay"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        obj.insert("derp".into(), json!(derp));
+    }
+    if let Some(cur_addr) = raw
+        .get("cur_addr")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        obj.insert("cur_addr".into(), json!(cur_addr));
+    }
+    if let Some(ep_tag) = endpoint_tag.filter(|s| !s.is_empty()) {
+        obj.insert("endpoint_tag".into(), json!(ep_tag));
+    }
+    if let Some(rx) = raw.get("rx_bytes").and_then(Value::as_u64) {
+        obj.insert("rx_bytes".into(), json!(rx));
+    }
+    if let Some(tx) = raw.get("tx_bytes").and_then(Value::as_u64) {
+        obj.insert("tx_bytes".into(), json!(tx));
+    }
+    Value::Object(obj)
+}
+
+fn normalize_tailscale_peers_payload(ts: &Value, enabled: bool) -> Value {
+    let endpoints = ts.get("endpoints").and_then(Value::as_array);
+    let first_ep = endpoints.and_then(|arr| arr.first());
+    let ep_tag = first_ep
+        .and_then(|e| e.get("tag").and_then(Value::as_str))
+        .or_else(|| ts.get("tag").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string();
+    let backend_state = first_ep
+        .and_then(|e| {
+            e.get("backend_state")
+                .or_else(|| e.get("state"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            ts.get("backend_state")
+                .or_else(|| ts.get("state"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or(if enabled { "Starting" } else { "Stopped" })
+        .to_string();
+    let self_node = first_ep
+        .and_then(|e| e.get("self"))
+        .or_else(|| ts.get("self"))
+        .filter(|v| v.is_object())
+        .map(|v| normalize_tailscale_peer_obj(v, Some(&ep_tag)))
+        .unwrap_or(Value::Null);
+
+    let mut peers = Vec::new();
+    if let Some(eps) = endpoints {
+        for ep in eps {
+            let tag = ep.get("tag").and_then(Value::as_str);
+            if let Some(arr) = ep.get("peers").and_then(Value::as_array) {
+                for p in arr {
+                    peers.push(normalize_tailscale_peer_obj(p, tag));
+                }
+            }
+        }
+    } else if let Some(arr) = ts.get("peers").and_then(Value::as_array) {
+        for p in arr {
+            peers.push(normalize_tailscale_peer_obj(p, Some(&ep_tag)));
+        }
+    }
+
+    let configured = enabled || !ep_tag.is_empty() || !peers.is_empty() || !self_node.is_null();
+    json!({
+        "configured": configured,
+        "backend_state": backend_state,
+        "endpoint_tag": ep_tag,
+        "self": self_node,
+        "peers": peers,
+    })
+}
+
 /// (`bal-*` tags). Store-level balancer entries may be enabled while no
 /// section references them, so the store count diverges from the config.
 fn count_generated_balancer_outbounds(cfg: &Value) -> usize {

@@ -12,7 +12,14 @@ import {
   resolvePrefixBadgeStyle,
   svgEl,
 } from '../../../helpers';
+import { getCorePanelWsUrl } from '../../../helpers/getCorePanelWsUrl';
 import { copyToClipboard } from '../../../helpers/copyToClipboard';
+import {
+  fetchClashConfigs,
+  fetchCoreProxyLink,
+  patchClashMode,
+  pingTailscalePeerHost,
+} from '../../services/corePanelApi.service';
 import { showToast } from '../../../helpers/showToast';
 import { prettyBytes } from '../../../helpers/prettyBytes';
 import {
@@ -1303,7 +1310,19 @@ function stopActionStateWatcher() {
 async function connectToClashSockets(dataUpdatesId: number) {
   const mountId = dashboardMountId;
 
-  if (!canUseDirectClashApi()) {
+  const useDirectClashWs = canUseDirectClashApi();
+  const panelTrafficWsUrl =
+    typeof getCorePanelWsUrl === 'function' ? getCorePanelWsUrl('traffic') : '';
+  const panelConnectionsWsUrl =
+    typeof getCorePanelWsUrl === 'function'
+      ? getCorePanelWsUrl('connections')
+      : '';
+  if (
+    !useDirectClashWs &&
+    (typeof WebSocket === 'undefined' ||
+      !panelTrafficWsUrl ||
+      !panelConnectionsWsUrl)
+  ) {
     directSocketsFailed = true;
     logger.info(
       '[DASHBOARD]',
@@ -1326,7 +1345,9 @@ async function connectToClashSockets(dataUpdatesId: number) {
   unsubscribeClashSockets();
 
   trackClashSocketSubscription(
-    `${getClashWsUrl()}/traffic?token=${clashApiSecret}`,
+    useDirectClashWs
+      ? `${getClashWsUrl()}/traffic?token=${clashApiSecret}`
+      : panelTrafficWsUrl,
     (msg) => {
       if (
         dataUpdatesId !== dashboardDataUpdatesId ||
@@ -1374,7 +1395,9 @@ async function connectToClashSockets(dataUpdatesId: number) {
   }
 
   trackClashSocketSubscription(
-    `${getClashWsUrl()}/connections?token=${clashApiSecret}`,
+    useDirectClashWs
+      ? `${getClashWsUrl()}/connections?token=${clashApiSecret}`
+      : panelConnectionsWsUrl,
     (msg) => {
       if (
         dataUpdatesId !== dashboardDataUpdatesId ||
@@ -2455,14 +2478,167 @@ async function handleTestAllSections() {
   }
 }
 
-function handleCopyOutbound(outbound: Tachyon.Outbound) {
-  const link = outbound.link;
+async function handleCopyOutbound(outbound: Tachyon.Outbound) {
+  let link = '';
+  if (outbound.code) {
+    try {
+      const liveRes = await fetchCoreProxyLink(outbound.code);
+      if (liveRes.success && liveRes.data) {
+        link = String(liveRes.data.link || liveRes.data.uri || '').trim();
+      }
+    } catch {
+      // fall back to static link below
+    }
+  }
+  if (!link) {
+    link = outbound.link || '';
+  }
 
   if (link && isCopyableProxyLink(link)) {
     copyToClipboard(link);
     return;
   }
   showToast(_('Proxy link is unavailable'), 'error');
+}
+
+type LiveClashModeCache = {
+  mode: string;
+  modeList: string[];
+  loaded: boolean;
+  fetching: boolean;
+  switching: boolean;
+};
+
+const liveClashModeCache: LiveClashModeCache = {
+  mode: 'rule',
+  modeList: ['rule', 'global', 'direct'],
+  loaded: false,
+  fetching: false,
+  switching: false,
+};
+
+async function refreshLiveClashMode() {
+  if (liveClashModeCache.fetching) return;
+  liveClashModeCache.fetching = true;
+  try {
+    const res = await fetchClashConfigs();
+    if (res.success && res.data) {
+      const d = res.data;
+      if (typeof d.mode === 'string' && d.mode.trim()) {
+        liveClashModeCache.mode = d.mode.trim();
+      }
+      const rawList = Array.isArray(d['mode-list'])
+        ? d['mode-list']
+        : Array.isArray(d.mode_list)
+          ? d.mode_list
+          : Array.isArray(d.modes)
+            ? d.modes
+            : null;
+      if (rawList && rawList.length > 0) {
+        const clean = rawList
+          .map((m) => String(m || '').trim())
+          .filter(Boolean);
+        if (clean.length > 0) {
+          liveClashModeCache.modeList = clean;
+        }
+      }
+      if (
+        liveClashModeCache.mode &&
+        !liveClashModeCache.modeList.includes(liveClashModeCache.mode)
+      ) {
+        liveClashModeCache.modeList = [
+          ...liveClashModeCache.modeList,
+          liveClashModeCache.mode,
+        ];
+      }
+      liveClashModeCache.loaded = true;
+      void renderSystemServicesWidget();
+    }
+  } catch {
+    // ignore background fetch failures
+  } finally {
+    liveClashModeCache.fetching = false;
+  }
+}
+
+function renderLiveClashModeControl(isTachyonRunning: boolean): HTMLElement {
+  if (
+    isTachyonRunning &&
+    !liveClashModeCache.loaded &&
+    !liveClashModeCache.fetching
+  ) {
+    void refreshLiveClashMode();
+  }
+  const modes = liveClashModeCache.modeList.length
+    ? liveClashModeCache.modeList
+    : ['rule', 'global', 'direct'];
+  const currentMode = liveClashModeCache.mode || modes[0] || 'rule';
+  return E(
+    'select',
+    {
+      class: 'cbi-input-select tachyon-clash-mode-select',
+      style:
+        'height:24px;padding:1px 6px;font-size:12px;border-radius:6px;min-width:96px;',
+      disabled:
+        !isTachyonRunning || liveClashModeCache.switching ? true : undefined,
+      title: tr(
+        'Мгновенное переключение clash_mode через PATCH /configs без перезапуска ядра',
+        'Instant clash_mode switch via PATCH /configs without restarting the core',
+      ),
+      change: async (ev: Event) => {
+        const el = ev.currentTarget as HTMLSelectElement | null;
+        const nextMode = el?.value?.trim();
+        if (!nextMode || liveClashModeCache.switching) return;
+        liveClashModeCache.switching = true;
+        if (el) el.disabled = true;
+        try {
+          const res = await patchClashMode(nextMode);
+          if (res.success) {
+            liveClashModeCache.mode = nextMode;
+            liveClashModeCache.loaded = true;
+            showToast(
+              tr(
+                `Режим ядра переключён на «${nextMode}» без перезапуска`,
+                `Switched core mode to "${nextMode}" without restart`,
+              ),
+              'success',
+            );
+          } else {
+            showToast(
+              res.error ||
+                tr(
+                  'Не удалось переключить режим ядра',
+                  'Failed to switch core mode',
+                ),
+              'error',
+            );
+          }
+        } catch (err: any) {
+          showToast(
+            err?.message ||
+              tr(
+                'Не удалось переключить режим ядра',
+                'Failed to switch core mode',
+              ),
+            'error',
+          );
+        } finally {
+          liveClashModeCache.switching = false;
+          void renderSystemServicesWidget();
+        }
+      },
+    } as any,
+    modes.map((m) =>
+      E(
+        'option',
+        {
+          value: m,
+          selected: m === currentMode ? true : undefined,
+        },
+        m,
+      ),
+    ),
+  );
 }
 
 function formatUrlTestModalValue(value: unknown) {
@@ -4453,7 +4629,6 @@ const CONNECTION_LATENCY_ACTIONS = new Set([
   'snell',
   'mieru',
   'naive',
-  'sudoku',
   'masque',
   'openvpn',
   'openconnect',
@@ -5760,8 +5935,16 @@ async function fetchConnections() {
     cachedHostnames.size === 0 ||
     expandedSections.has('active_clients') ||
     hasEnabledInbounds;
+  const hasActiveWsTransport =
+    canUseDirectClashApi() ||
+    (typeof WebSocket !== 'undefined' &&
+      Boolean(
+        typeof getCorePanelWsUrl === 'function'
+          ? getCorePanelWsUrl('connections')
+          : '',
+      ));
   const needsFallbackPolling =
-    directSocketsFailed || !canUseDirectClashApi() || isLiteMode;
+    directSocketsFailed || !hasActiveWsTransport || isLiteMode;
   if (!needsFallbackPolling && !shouldFetchHostnames) {
     return;
   }
@@ -6823,6 +7006,10 @@ export async function renderSystemServicesWidget() {
         { class: 'tachyon-mode-pill tachyon-mode-pill--active' },
         formatDashboardTrafficModeLabel(store.get().diagnosticsSystemInfo),
       ),
+    },
+    {
+      key: tr('Режим ядра', 'Clash Mode'),
+      value: renderLiveClashModeControl(isTachyonRunning),
     },
     {
       key: tr('Эко-режим (Lite)', 'Tachyon Lite'),
@@ -7946,21 +8133,134 @@ async function fetchTailscalePeers() {
   }
 }
 
-function peerRow(name: string, online: boolean) {
+const tailscalePingState = new Map<
+  string,
+  { text: string; isDirect?: boolean; pending?: boolean }
+>();
+
+function peerRow(peer: Tachyon.TailscalePeer, defaultEndpointTag?: string) {
+  const name = peer.name || peer.dns_name || peer.ips[0] || 'peer';
+  const ip = peer.ips?.[0] || '';
+  const epTag = peer.endpoint_tag || defaultEndpointTag || '';
+  const pingKey = `${epTag}:${ip || name}`;
+  const pingStatus = tailscalePingState.get(pingKey);
+  const transportLabel =
+    peer.active === true || peer.direct === true
+      ? 'Direct UDP'
+      : peer.derp || peer.relay || peer.active === false
+        ? `DERP${peer.derp || peer.relay ? ` (${peer.derp || peer.relay})` : ''}`
+        : '';
+
+  const valueChildren: (string | HTMLElement | SVGSVGElement)[] = [
+    peer.online ? renderCheckIcon(10) : renderXIcon(10),
+    peer.online ? tr('В сети', 'Online') : tr('Не в сети', 'Offline'),
+  ];
+  if (peer.online && transportLabel) {
+    valueChildren.push(
+      E(
+        'span',
+        {
+          style:
+            'font-size:11px;padding:1px 5px;border-radius:4px;background:var(--background-color-low,#f1f5f9);opacity:0.9;',
+        },
+        transportLabel,
+      ),
+    );
+  }
+  if (pingStatus?.text) {
+    valueChildren.push(
+      E(
+        'span',
+        {
+          style:
+            'font-size:11px;font-variant-numeric:tabular-nums;font-weight:600;',
+        },
+        pingStatus.text,
+      ),
+    );
+  }
+  if (peer.online && ip) {
+    valueChildren.push(
+      E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+          style: 'padding:0 6px;font-size:11px;line-height:18px;height:20px;',
+          disabled: pingStatus?.pending ? true : undefined,
+          click: async (ev: MouseEvent) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            tailscalePingState.set(pingKey, { text: '...', pending: true });
+            void renderTailscaleWidget();
+            try {
+              const res = await pingTailscalePeerHost({
+                address: ip,
+                endpoint: epTag,
+                timeoutMs: 3000,
+              });
+              if (res.success) {
+                const latRaw = res.data?.latency_ms ?? res.data?.latency;
+                const latLabel =
+                  typeof latRaw === 'number'
+                    ? `${Math.round(latRaw)} ms`
+                    : typeof latRaw === 'string' && latRaw
+                      ? latRaw
+                      : 'OK';
+                const isDirect =
+                  typeof res.data?.direct === 'boolean'
+                    ? res.data.direct
+                    : typeof res.data?.active === 'boolean'
+                      ? res.data.active
+                      : undefined;
+                const pathLabel =
+                  isDirect === true
+                    ? 'Direct UDP'
+                    : isDirect === false
+                      ? 'DERP'
+                      : '';
+                const text = pathLabel
+                  ? `${latLabel} · ${pathLabel}`
+                  : latLabel;
+                tailscalePingState.set(pingKey, { text, isDirect });
+                showToast(`${name} (${ip}): ${text}`, 'success');
+              } else {
+                tailscalePingState.set(pingKey, { text: 'ERR' });
+                showToast(
+                  res.error ||
+                    tr('Ошибка ping Tailscale', 'Tailscale ping failed'),
+                  'error',
+                );
+              }
+            } catch (err: any) {
+              tailscalePingState.set(pingKey, { text: 'ERR' });
+              showToast(
+                err?.message ||
+                  tr('Ошибка ping Tailscale', 'Tailscale ping failed'),
+                'error',
+              );
+            } finally {
+              void renderTailscaleWidget();
+            }
+          },
+        } as any,
+        pingStatus?.pending ? '...' : 'Ping',
+      ),
+    );
+  }
+
   return {
-    key: name,
+    key: ip ? `${name} (${ip})` : name,
     value: E(
       'span',
       {
-        style: 'display: inline-flex; align-items: center; gap: 4px;',
+        style:
+          'display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;',
       },
-      [
-        online ? renderCheckIcon(10) : renderXIcon(10),
-        online ? tr('В сети', 'Online') : tr('Не в сети', 'Offline'),
-      ],
+      valueChildren,
     ),
     attributes: {
-      class: online
+      class: peer.online
         ? 'tachyon_dashboard-page__widgets-section__item__row--success'
         : 'tachyon_dashboard-page__widgets-section__item__row--error',
     },
@@ -8019,9 +8319,7 @@ export async function renderTailscaleWidget() {
       }
       for (const peer of data.peers.slice(0, 5)) {
         if (!peer.online && !peer.name) continue;
-        items.push(
-          peerRow(peer.name || peer.dns_name || peer.ips[0], peer.online),
-        );
+        items.push(peerRow(peer, data.endpoint_tag));
       }
       if (data.peers.length > 5) {
         items.push({

@@ -463,7 +463,6 @@ export function buildRouteDisplayNames(
     'naive-',
     'anytls-',
     'snell-',
-    'sudoku-',
     'trusttunnel-',
     'tewfai-',
     'masque-',

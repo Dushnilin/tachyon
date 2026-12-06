@@ -203,8 +203,6 @@ const TACHYON_MASK_AFTER_TOKEN_SPACE = [
   'option mieru_password',
   'option snell_server',
   'option snell_psk',
-  'option sudoku_server',
-  'option sudoku_key',
   'option naive_server',
   'option naive_username',
   'option naive_password',
