@@ -26,6 +26,13 @@ pub const MAX_HONEYPOT_STRIKES: usize = 2048;
 pub const MAX_SESSIONS: usize = 64;
 pub const MAX_NODE_LATENCIES: usize = 2048;
 pub const MAX_JOBS: usize = 16;
+pub const MAX_OUTBOUND_DELTA_ENTRIES: usize = 512;
+pub const OUTBOUND_DELTA_TTL_SECS: i64 = 300;
+pub const MAX_GROUP_FLAP_GROUPS: usize = 64;
+pub const MAX_GROUP_FLAP_EVENTS_PER_GROUP: usize = 16;
+pub const MAX_GROUP_FLAP_RECENT_TARGETS: usize = 8;
+pub const GROUP_FLAP_WINDOW_SECS: i64 = 600;
+pub const GROUP_FLAP_THRESHOLD: usize = 4;
 pub const LEGACY_UCI_BACKUP_PATH: &str = "/etc/tachyon/backup-pre-2.0/tachyon.uci";
 pub const LEGACY_UCI_IMPORTED_MIGRATION: &str = "legacy_uci_imported_v1";
 
@@ -11921,6 +11928,23 @@ pub struct OutboundHealthEntry {
     pub selected: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OutboundDialDelta {
+    pub prev_ok: u64,
+    pub prev_fail: u64,
+    pub dial_ok_delta: u64,
+    pub dial_fail_delta: u64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GroupSelectionHistory {
+    pub last_selected: String,
+    pub switch_timestamps: Vec<i64>,
+    pub recent_targets: Vec<String>,
+    pub last_seen_ts: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BlackboxSummary {
     pub id: String,
@@ -12022,6 +12046,17 @@ pub struct LiveTelemetry {
     pub watchdog_last_action_ts: i64,
     pub watchdog_restarts_10m: u32,
     pub outbound_health: Vec<OutboundHealthEntry>,
+    /// Always-on bounded per-outbound recent dial deltas (independent of `service_health_mode`).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub outbound_deltas: HashMap<String, OutboundDialDelta>,
+    /// Bounded rolling 10-minute `selected` transition tracker per outbound group.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub group_selection_history: HashMap<String, GroupSelectionHistory>,
+    /// Last core identity observed by outbound delta/flap tracking to detect counter resets.
+    #[serde(skip)]
+    pub last_outbound_poll_core_pid: Option<u32>,
+    #[serde(skip)]
+    pub last_outbound_poll_uptime_secs: u64,
     pub anomalies_count: usize,
     pub recent_flight_failures: usize,
     pub blackboxes: Vec<BlackboxSummary>,
@@ -12133,6 +12168,177 @@ impl LiveTelemetry {
             reason: reason.to_string(),
             banned,
         });
+    }
+
+    /// Update always-on per-outbound dial counter deltas and per-group `selected`
+    /// transition history from a `/tachyon/health` snapshot.
+    pub fn record_outbound_poll_at(
+        &mut self,
+        entries: &[OutboundHealthEntry],
+        has_health_snapshot: bool,
+        core_alive: bool,
+        core_pid: Option<u32>,
+        core_uptime_secs: u64,
+        now: i64,
+    ) {
+        let pid_changed = match (self.last_outbound_poll_core_pid, core_pid) {
+            (Some(prev), Some(curr)) => prev != curr,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let uptime_regressed = core_uptime_secs < self.last_outbound_poll_uptime_secs;
+        if !core_alive || pid_changed || uptime_regressed {
+            self.outbound_deltas.clear();
+            self.group_selection_history.clear();
+        }
+        self.last_outbound_poll_core_pid = if core_alive { core_pid } else { None };
+        self.last_outbound_poll_uptime_secs = if core_alive { core_uptime_secs } else { 0 };
+
+        if !core_alive || !has_health_snapshot {
+            return;
+        }
+
+        let active_tags: HashSet<&str> = entries
+            .iter()
+            .map(|e| e.tag.trim())
+            .filter(|t| !t.is_empty())
+            .collect();
+        self.outbound_deltas
+            .retain(|tag, _| active_tags.contains(tag.as_str()));
+
+        for o in entries {
+            let tag = o.tag.trim();
+            if tag.is_empty() {
+                continue;
+            }
+            if let Some(delta) = self.outbound_deltas.get_mut(tag) {
+                if delta.updated_at > 0
+                    && now.saturating_sub(delta.updated_at) > OUTBOUND_DELTA_TTL_SECS
+                {
+                    delta.dial_ok_delta = 0;
+                    delta.dial_fail_delta = 0;
+                }
+                if o.dial_ok < delta.prev_ok || o.dial_fail < delta.prev_fail {
+                    // Counter reset (e.g. core restart without PID change): re-seed baseline cleanly.
+                    delta.prev_ok = o.dial_ok;
+                    delta.prev_fail = o.dial_fail;
+                    delta.dial_ok_delta = 0;
+                    delta.dial_fail_delta = 0;
+                    delta.updated_at = now;
+                    continue;
+                }
+                let inc_ok = o.dial_ok - delta.prev_ok;
+                let inc_fail = o.dial_fail - delta.prev_fail;
+                delta.prev_ok = o.dial_ok;
+                delta.prev_fail = o.dial_fail;
+                if inc_ok > 0 || inc_fail > 0 {
+                    if inc_fail > 0 {
+                        if delta.dial_fail_delta == 0 {
+                            // Start a fresh failure burst window so earlier healthy dials do not mask a sudden outage.
+                            delta.dial_ok_delta = inc_ok;
+                            delta.dial_fail_delta = inc_fail;
+                        } else {
+                            delta.dial_ok_delta = delta.dial_ok_delta.saturating_add(inc_ok);
+                            delta.dial_fail_delta = delta.dial_fail_delta.saturating_add(inc_fail);
+                        }
+                    } else {
+                        delta.dial_ok_delta = delta.dial_ok_delta.saturating_add(inc_ok);
+                        if delta.dial_fail_delta == 0 || delta.dial_ok_delta > delta.dial_fail_delta
+                        {
+                            delta.dial_ok_delta = inc_ok;
+                            delta.dial_fail_delta = 0;
+                        }
+                    }
+                    delta.updated_at = now;
+                }
+            } else {
+                if self.outbound_deltas.len() >= MAX_OUTBOUND_DELTA_ENTRIES
+                    && let Some(evict_key) = self
+                        .outbound_deltas
+                        .iter()
+                        .min_by_key(|(_, d)| d.updated_at)
+                        .map(|(k, _)| k.clone())
+                {
+                    self.outbound_deltas.remove(&evict_key);
+                }
+                self.outbound_deltas.insert(
+                    tag.to_string(),
+                    OutboundDialDelta {
+                        prev_ok: o.dial_ok,
+                        prev_fail: o.dial_fail,
+                        dial_ok_delta: 0,
+                        dial_fail_delta: 0,
+                        updated_at: now,
+                    },
+                );
+            }
+        }
+
+        let active_groups: HashSet<&str> = entries
+            .iter()
+            .filter_map(|e| {
+                let tag = e.tag.trim();
+                let sel = e.selected.as_deref().map(str::trim).unwrap_or("");
+                (!tag.is_empty() && !sel.is_empty()).then_some(tag)
+            })
+            .collect();
+        self.group_selection_history
+            .retain(|group, _| active_groups.contains(group.as_str()));
+
+        for o in entries {
+            let group = o.tag.trim();
+            let sel = o.selected.as_deref().map(str::trim).unwrap_or("");
+            if group.is_empty() || sel.is_empty() {
+                continue;
+            }
+            if let Some(hist) = self.group_selection_history.get_mut(group) {
+                hist.switch_timestamps.retain(|&ts| {
+                    ts <= now.saturating_add(60) && now.saturating_sub(ts) <= GROUP_FLAP_WINDOW_SECS
+                });
+                if hist.last_selected.is_empty() {
+                    hist.last_selected = sel.to_string();
+                    hist.last_seen_ts = now;
+                } else if hist.last_selected != sel {
+                    if hist.recent_targets.is_empty() {
+                        hist.recent_targets.push(hist.last_selected.clone());
+                    }
+                    if hist.recent_targets.len() >= MAX_GROUP_FLAP_RECENT_TARGETS {
+                        let excess = hist.recent_targets.len() + 1 - MAX_GROUP_FLAP_RECENT_TARGETS;
+                        hist.recent_targets.drain(..excess);
+                    }
+                    hist.recent_targets.push(sel.to_string());
+                    if hist.switch_timestamps.len() >= MAX_GROUP_FLAP_EVENTS_PER_GROUP {
+                        let excess =
+                            hist.switch_timestamps.len() + 1 - MAX_GROUP_FLAP_EVENTS_PER_GROUP;
+                        hist.switch_timestamps.drain(..excess);
+                    }
+                    hist.switch_timestamps.push(now);
+                    hist.last_selected = sel.to_string();
+                    hist.last_seen_ts = now;
+                } else {
+                    hist.last_seen_ts = now;
+                }
+            } else {
+                if self.group_selection_history.len() >= MAX_GROUP_FLAP_GROUPS
+                    && let Some(evict_key) = self
+                        .group_selection_history
+                        .iter()
+                        .min_by_key(|(_, h)| (h.switch_timestamps.len(), h.last_seen_ts))
+                        .map(|(k, _)| k.clone())
+                {
+                    self.group_selection_history.remove(&evict_key);
+                }
+                self.group_selection_history.insert(
+                    group.to_string(),
+                    GroupSelectionHistory {
+                        last_selected: sel.to_string(),
+                        switch_timestamps: Vec::new(),
+                        recent_targets: Vec::new(),
+                        last_seen_ts: now,
+                    },
+                );
+            }
+        }
     }
 }
 

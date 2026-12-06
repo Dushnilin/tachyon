@@ -1010,6 +1010,995 @@ fn build_doctor_store_snapshot(store: &RouterStoreData) -> (RouterStoreData, usi
 }
 
 #[derive(Debug, Clone, Default)]
+struct QuicNodeAuditMeta {
+    tag: String,
+    protocol: String,
+    up_mbps: u64,
+    down_mbps: u64,
+    masque_mtu: u16,
+}
+
+#[derive(Debug, Clone, Default)]
+struct UrltestBalancerAuditMeta {
+    id: String,
+    name: String,
+    check_interval: u32,
+    urltest_active_check_interval_secs: Option<u32>,
+    tolerance: u32,
+    compiled_tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct QuicConfigAuditSnapshot {
+    proxy_mode: String,
+    tun_mtu: u16,
+    /// Active enabled outbound tag -> normalized protocol (`hysteria2`, `tuic`, `masque`, etc.).
+    node_protocols: HashMap<String, String>,
+    /// Active Hysteria2 outbounds with `up_mbps` or `down_mbps` > 1000 Mbps.
+    excessive_brutal_nodes: Vec<QuicNodeAuditMeta>,
+    /// Active MASQUE outbounds with MTU > 1420 or 1..1200.
+    bad_masque_mtu_nodes: Vec<QuicNodeAuditMeta>,
+    /// Enabled `urltest` balancers whose resolved candidate pool includes QUIC/Hysteria2 nodes.
+    quic_urltest_balancers: Vec<UrltestBalancerAuditMeta>,
+}
+
+fn is_quic_protocol(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "hysteria2" | "hy2" | "hysteria" | "hy" | "tuic" | "tuic5" | "masque"
+    )
+}
+
+fn normalize_proto_label(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "hy2" => "hysteria2".to_string(),
+        "hy" => "hysteria".to_string(),
+        "tuic5" => "tuic".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn json_u64_flexible(val: Option<&Value>) -> Option<u64> {
+    match val? {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => {
+            let digits = s
+                .trim()
+                .trim_end_matches(|c: char| !c.is_ascii_digit())
+                .trim();
+            (!digits.is_empty())
+                .then(|| digits.parse::<u64>().ok())
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
+fn parse_probe_interval_secs(raw: &str) -> Option<u32> {
+    let lc = raw.trim().to_ascii_lowercase();
+    if lc.is_empty() {
+        return None;
+    }
+    if let Some(ms_raw) = lc.strip_suffix("ms") {
+        let ms: u64 = ms_raw.trim().parse().ok()?;
+        return Some((ms / 1000).min(u32::MAX as u64) as u32);
+    }
+    if let Some(s_raw) = lc.strip_suffix('s') {
+        return s_raw.trim().parse::<u32>().ok();
+    }
+    if let Some(m_raw) = lc.strip_suffix('m') {
+        return m_raw
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .map(|v| v.saturating_mul(60));
+    }
+    if let Some(h_raw) = lc.strip_suffix('h') {
+        return h_raw
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .map(|v| v.saturating_mul(3600));
+    }
+    if lc.bytes().all(|b| b.is_ascii_digit()) {
+        return lc.parse::<u32>().ok();
+    }
+    None
+}
+
+fn protocol_passes_filter(proto: &str, include: &[String], exclude: &[String]) -> bool {
+    let norm = normalize_proto_label(proto);
+    if exclude
+        .iter()
+        .any(|ex| normalize_proto_label(ex) == norm && !norm.is_empty())
+    {
+        return false;
+    }
+    if !include.is_empty()
+        && !include
+            .iter()
+            .any(|inc| normalize_proto_label(inc) == norm && !norm.is_empty())
+    {
+        return false;
+    }
+    true
+}
+
+fn inspect_outbound_json_quic_fields(
+    obj: &Value,
+    fallback_tag: &str,
+    fallback_proto: &str,
+    audit: &mut QuicConfigAuditSnapshot,
+    source_nodes: &mut Vec<(String, String)>,
+) {
+    let raw_proto = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback_proto);
+    let proto = normalize_proto_label(raw_proto);
+    if proto.is_empty() {
+        return;
+    }
+    let tag = obj
+        .get("tag")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_tag)
+        .to_string();
+    if tag.is_empty() {
+        return;
+    }
+    if audit.node_protocols.len() < 2048 {
+        audit
+            .node_protocols
+            .entry(tag.clone())
+            .or_insert_with(|| proto.clone());
+    }
+    if source_nodes.len() < 2048 {
+        source_nodes.push((tag.clone(), proto.clone()));
+    }
+    if matches!(proto.as_str(), "hysteria2" | "hysteria") {
+        let up_mbps = json_u64_flexible(obj.get("up_mbps")).unwrap_or(0);
+        let down_mbps = json_u64_flexible(obj.get("down_mbps")).unwrap_or(0);
+        if (up_mbps > 1000 || down_mbps > 1000)
+            && audit.excessive_brutal_nodes.len() < 16
+            && !audit.excessive_brutal_nodes.iter().any(|n| n.tag == tag)
+        {
+            audit.excessive_brutal_nodes.push(QuicNodeAuditMeta {
+                tag,
+                protocol: proto,
+                up_mbps,
+                down_mbps,
+                masque_mtu: 0,
+            });
+        }
+    } else if proto == "masque" {
+        let mtu = json_u64_flexible(obj.get("mtu"))
+            .and_then(|v| u16::try_from(v).ok())
+            .unwrap_or(0);
+        if (mtu > 1420 || (mtu > 0 && mtu < 1200))
+            && audit.bad_masque_mtu_nodes.len() < 16
+            && !audit.bad_masque_mtu_nodes.iter().any(|n| n.tag == tag)
+        {
+            audit.bad_masque_mtu_nodes.push(QuicNodeAuditMeta {
+                tag,
+                protocol: proto,
+                up_mbps: 0,
+                down_mbps: 0,
+                masque_mtu: mtu,
+            });
+        }
+    }
+}
+
+fn extract_quic_config_audit_snapshot(store: &RouterStoreData) -> QuicConfigAuditSnapshot {
+    let mut audit = QuicConfigAuditSnapshot {
+        proxy_mode: store.settings.proxy_mode.clone(),
+        tun_mtu: store.settings.tun_mtu,
+        ..Default::default()
+    };
+    let mut nodes_by_source: HashMap<&str, Vec<(String, String)>> =
+        HashMap::with_capacity(store.outbound_sources.len());
+
+    for src in &store.outbound_sources {
+        if !src.enabled {
+            continue;
+        }
+        let mut src_nodes: Vec<(String, String)> = Vec::new();
+        let st = src.source_type.trim().to_ascii_lowercase();
+        if st == "masque" {
+            if !src.masque_configs.is_empty() {
+                for (idx, raw) in src.masque_configs.iter().take(64).enumerate() {
+                    if let Ok(val) = serde_json::from_str::<Value>(raw.trim()) {
+                        let fallback = if idx == 0 {
+                            format!("masque-{}", src.id)
+                        } else {
+                            format!("masque-{}-{idx}", src.id)
+                        };
+                        inspect_outbound_json_quic_fields(
+                            &val,
+                            &fallback,
+                            "masque",
+                            &mut audit,
+                            &mut src_nodes,
+                        );
+                    }
+                }
+            } else if !src.server.trim().is_empty() {
+                let tag = format!("masque-{}", src.id);
+                if audit.node_protocols.len() < 2048 {
+                    audit
+                        .node_protocols
+                        .entry(tag.clone())
+                        .or_insert_with(|| "masque".to_string());
+                }
+                src_nodes.push((tag.clone(), "masque".to_string()));
+                if (src.masque_mtu > 1420 || (src.masque_mtu > 0 && src.masque_mtu < 1200))
+                    && audit.bad_masque_mtu_nodes.len() < 16
+                    && !audit.bad_masque_mtu_nodes.iter().any(|n| n.tag == tag)
+                {
+                    audit.bad_masque_mtu_nodes.push(QuicNodeAuditMeta {
+                        tag,
+                        protocol: "masque".to_string(),
+                        up_mbps: 0,
+                        down_mbps: 0,
+                        masque_mtu: src.masque_mtu,
+                    });
+                }
+            }
+        } else if matches!(st.as_str(), "hysteria2" | "tuic") && !src.server.trim().is_empty() {
+            let tag = format!("{st}-{}", src.id);
+            if audit.node_protocols.len() < 2048 {
+                audit
+                    .node_protocols
+                    .entry(tag.clone())
+                    .or_insert_with(|| st.clone());
+            }
+            src_nodes.push((tag, st));
+        }
+
+        let mut seen_raw_uris: HashSet<&str> = HashSet::new();
+        for node in &src.cached_nodes {
+            let raw = node.raw_uri.trim();
+            if !raw.is_empty() {
+                seen_raw_uris.insert(raw);
+            }
+            let fallback_proto = normalize_proto_label(&node.protocol);
+            inspect_outbound_json_quic_fields(
+                &node.outbound_json,
+                node.tag.trim(),
+                &fallback_proto,
+                &mut audit,
+                &mut src_nodes,
+            );
+        }
+        for (idx, link) in src.proxy_links.iter().enumerate() {
+            let trimmed = link.trim();
+            if trimmed.is_empty() || seen_raw_uris.contains(trimmed) {
+                continue;
+            }
+            let lc = trimmed.to_ascii_lowercase();
+            if (lc.starts_with("hysteria2://")
+                || lc.starts_with("hy2://")
+                || lc.starts_with("hysteria://")
+                || lc.starts_with("hy://")
+                || lc.starts_with("tuic://")
+                || lc.starts_with("tuic5://")
+                || lc.starts_with("masque://"))
+                && let Some(node) = crate::config_gen::parse_proxy_uri(trimmed, idx)
+            {
+                let fallback_proto = normalize_proto_label(&node.protocol);
+                inspect_outbound_json_quic_fields(
+                    &node.outbound_json,
+                    node.tag.trim(),
+                    &fallback_proto,
+                    &mut audit,
+                    &mut src_nodes,
+                );
+            }
+        }
+        for (idx, raw_json) in src
+            .outbound_jsons
+            .iter()
+            .chain((!src.custom_json.trim().is_empty()).then_some(&src.custom_json))
+            .take(64)
+            .enumerate()
+        {
+            let trimmed = raw_json.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                let fallback_tag = if idx == 0 {
+                    format!("custom-{}", src.id)
+                } else {
+                    format!("custom-{}-{idx}", src.id)
+                };
+                match parsed {
+                    Value::Array(items) => {
+                        for (sub_idx, item) in items.iter().take(64).enumerate() {
+                            let sub_tag = format!("custom-{}-{idx}-{sub_idx}", src.id);
+                            inspect_outbound_json_quic_fields(
+                                item,
+                                &sub_tag,
+                                "",
+                                &mut audit,
+                                &mut src_nodes,
+                            );
+                        }
+                    }
+                    other => {
+                        inspect_outbound_json_quic_fields(
+                            &other,
+                            &fallback_tag,
+                            "",
+                            &mut audit,
+                            &mut src_nodes,
+                        );
+                    }
+                }
+            }
+        }
+        nodes_by_source.insert(src.id.as_str(), src_nodes);
+    }
+
+    // Expand merged subscription references (1-level/acyclic) so sections using merged subs inherit their nodes.
+    let merged_refs: Vec<(&str, Vec<&str>)> = store
+        .outbound_sources
+        .iter()
+        .filter(|s| {
+            s.enabled && s.source_type == "subscription" && !s.merged_subscription_ids.is_empty()
+        })
+        .map(|s| {
+            (
+                s.id.as_str(),
+                s.merged_subscription_ids
+                    .iter()
+                    .map(String::as_str)
+                    .collect(),
+            )
+        })
+        .collect();
+    for (parent_id, child_ids) in merged_refs {
+        let mut extra = Vec::new();
+        for cid in child_ids {
+            if let Some(child_nodes) = nodes_by_source.get(cid) {
+                extra.extend(child_nodes.iter().cloned());
+            }
+        }
+        if !extra.is_empty()
+            && let Some(parent_nodes) = nodes_by_source.get_mut(parent_id)
+        {
+            parent_nodes.extend(extra);
+        }
+    }
+
+    let group_map: HashMap<&str, &crate::store::OutboundGroup> = store
+        .outbound_groups
+        .iter()
+        .filter(|g| g.enabled)
+        .map(|g| (g.id.as_str(), g))
+        .collect();
+    let sec_map: HashMap<&str, &crate::store::RoutingSection> = store
+        .sections
+        .iter()
+        .filter(|s| s.enabled)
+        .map(|s| (s.id.as_str(), s))
+        .collect();
+    let bal_map: HashMap<&str, &crate::store::BalancerConfig> = store
+        .balancers
+        .iter()
+        .filter(|b| b.enabled)
+        .map(|b| (b.id.as_str(), b))
+        .collect();
+
+    let mut urltest_by_id: BTreeMap<String, UrltestBalancerAuditMeta> = BTreeMap::new();
+    for sec in &store.sections {
+        if !sec.enabled
+            || sec.balancer_refs.is_empty()
+            || matches!(
+                sec.action.trim().to_ascii_lowercase().as_str(),
+                "dns" | "direct" | "bypass" | "block" | "reject" | "hosts"
+            )
+        {
+            continue;
+        }
+        let mut sec_nodes: Vec<(String, String)> = Vec::new();
+        let push_source = |src_id: &str, nodes_out: &mut Vec<(String, String)>| {
+            if let Some(list) = nodes_by_source.get(src_id) {
+                nodes_out.extend(list.iter().cloned());
+            }
+        };
+        for sid in &sec.outbound_source_refs {
+            push_source(sid, &mut sec_nodes);
+        }
+        let mut group_ids: Vec<&str> = Vec::new();
+        if !sec.outbound_group_ref.trim().is_empty() {
+            group_ids.push(sec.outbound_group_ref.trim());
+        }
+        for gid in &sec.outbound_group_refs {
+            if !gid.trim().is_empty() {
+                group_ids.push(gid.trim());
+            }
+        }
+        for gid in group_ids {
+            if let Some(grp) = group_map.get(gid) {
+                let mut grp_nodes = Vec::new();
+                for sid in grp
+                    .source_refs
+                    .iter()
+                    .chain(grp.primary_refs.iter())
+                    .chain(grp.backup_refs.iter())
+                {
+                    push_source(sid, &mut grp_nodes);
+                }
+                grp_nodes.retain(|(_, proto)| {
+                    protocol_passes_filter(proto, &grp.include_protocols, &grp.exclude_protocols)
+                });
+                sec_nodes.extend(grp_nodes);
+            }
+        }
+        if sec_nodes.is_empty() {
+            for child_id in &sec.section_refs {
+                if let Some(child) = sec_map.get(child_id.as_str()) {
+                    for sid in &child.outbound_source_refs {
+                        push_source(sid, &mut sec_nodes);
+                    }
+                }
+            }
+        }
+        sec_nodes.retain(|(_, proto)| {
+            protocol_passes_filter(proto, &sec.include_protocols, &sec.exclude_protocols)
+                && protocol_passes_filter(
+                    proto,
+                    &sec.section_include_protocols,
+                    &sec.section_exclude_protocols,
+                )
+        });
+        if sec_nodes.is_empty() {
+            continue;
+        }
+
+        for bal_id in &sec.balancer_refs {
+            let Some(bal) = bal_map.get(bal_id.as_str()) else {
+                continue;
+            };
+            let btype = bal.balancer_type.trim().to_ascii_lowercase();
+            let bmode = bal.mode.trim().to_ascii_lowercase();
+            let is_selector = btype == "selector";
+            let is_priority_only = (btype == "priority"
+                || matches!(bmode.as_str(), "priority" | "failover"))
+                && !bal.pick_fastest
+                && !bal.switch_to_faster_same_priority;
+            if is_selector || is_priority_only {
+                continue;
+            }
+            let has_quic = sec_nodes.iter().any(|(tag, proto)| {
+                is_quic_protocol(proto)
+                    && protocol_passes_filter(proto, &bal.include_protocols, &bal.exclude_protocols)
+                    && (bal.balancer_pool.is_empty()
+                        || bal.balancer_pool.iter().any(|p| p.trim() == tag))
+            });
+            if !has_quic {
+                continue;
+            }
+            let compiled_tag = format!("bal-{}-{}", sec.id, bal.id);
+            let entry =
+                urltest_by_id
+                    .entry(bal.id.clone())
+                    .or_insert_with(|| UrltestBalancerAuditMeta {
+                        id: bal.id.clone(),
+                        name: if bal.name.trim().is_empty() {
+                            bal.id.clone()
+                        } else {
+                            bal.name.trim().to_string()
+                        },
+                        check_interval: bal.check_interval,
+                        urltest_active_check_interval_secs: parse_probe_interval_secs(
+                            &bal.urltest_active_check_interval,
+                        ),
+                        tolerance: bal.tolerance,
+                        compiled_tags: Vec::new(),
+                    });
+            if !entry.compiled_tags.contains(&compiled_tag) {
+                entry.compiled_tags.push(compiled_tag);
+            }
+        }
+    }
+    audit.quic_urltest_balancers = urltest_by_id.into_values().take(16).collect();
+    audit
+}
+
+#[derive(Debug, Default)]
+struct CompiledUrltestAudit {
+    tag: String,
+    interval_secs: Option<u32>,
+    tolerance_ms: Option<u32>,
+}
+
+#[derive(Debug, Default)]
+struct CompiledQuicAudit {
+    compiled_kinds: HashMap<String, String>,
+    excessive_brutal: Vec<QuicNodeAuditMeta>,
+    bad_masque_mtu: Vec<QuicNodeAuditMeta>,
+    aggressive_urltests: Vec<CompiledUrltestAudit>,
+}
+
+fn read_compiled_quic_audit(
+    config_path: &str,
+    store_node_protocols: &HashMap<String, String>,
+) -> CompiledQuicAudit {
+    let resolved = first_existing_runtime_core_config_path(config_path);
+    let Ok(raw) = std::fs::read_to_string(&resolved) else {
+        return CompiledQuicAudit::default();
+    };
+    let Some(config) = parse_core_config_doc(&raw) else {
+        return CompiledQuicAudit::default();
+    };
+    let Some(outbounds) = config
+        .get("outbounds")
+        .or_else(|| config.get("upstreams"))
+        .and_then(Value::as_array)
+    else {
+        return CompiledQuicAudit::default();
+    };
+
+    let mut out = CompiledQuicAudit::default();
+    for ob in outbounds {
+        let kind = normalize_proto_label(ob.get("type").and_then(Value::as_str).unwrap_or(""));
+        let tag = ob
+            .get("tag")
+            .or_else(|| ob.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if tag.is_empty() || kind.is_empty() {
+            continue;
+        }
+        if out.compiled_kinds.len() < 2048 {
+            out.compiled_kinds.insert(tag.to_string(), kind.clone());
+        }
+        if matches!(kind.as_str(), "hysteria2" | "hysteria") {
+            let up_mbps = json_u64_flexible(ob.get("up_mbps")).unwrap_or(0);
+            let down_mbps = json_u64_flexible(ob.get("down_mbps")).unwrap_or(0);
+            if (up_mbps > 1000 || down_mbps > 1000) && out.excessive_brutal.len() < 16 {
+                out.excessive_brutal.push(QuicNodeAuditMeta {
+                    tag: tag.to_string(),
+                    protocol: kind,
+                    up_mbps,
+                    down_mbps,
+                    masque_mtu: 0,
+                });
+            }
+        } else if kind == "masque" {
+            let mtu = json_u64_flexible(ob.get("mtu"))
+                .and_then(|v| u16::try_from(v).ok())
+                .unwrap_or(0);
+            if (mtu > 1420 || (mtu > 0 && mtu < 1200)) && out.bad_masque_mtu.len() < 16 {
+                out.bad_masque_mtu.push(QuicNodeAuditMeta {
+                    tag: tag.to_string(),
+                    protocol: kind,
+                    up_mbps: 0,
+                    down_mbps: 0,
+                    masque_mtu: mtu,
+                });
+            }
+        }
+    }
+
+    for ob in outbounds {
+        let kind = ob.get("type").and_then(Value::as_str).unwrap_or("");
+        if !kind.eq_ignore_ascii_case("urltest") {
+            continue;
+        }
+        let mode = ob.get("mode").and_then(Value::as_str).unwrap_or("");
+        if mode.eq_ignore_ascii_case("priority") {
+            continue;
+        }
+        let Some(tag) = ob
+            .get("tag")
+            .or_else(|| ob.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let members: Vec<String> = ob
+            .get("outbounds")
+            .or_else(|| ob.get("members"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let has_quic = members.iter().any(|m| {
+            out.compiled_kinds
+                .get(m)
+                .is_some_and(|k| is_quic_protocol(k))
+                || store_node_protocols
+                    .get(m)
+                    .is_some_and(|k| is_quic_protocol(k))
+        });
+        if !has_quic {
+            continue;
+        }
+        let interval_secs = ob
+            .get("interval")
+            .and_then(Value::as_str)
+            .and_then(parse_probe_interval_secs);
+        let tolerance_ms = ob
+            .get("tolerance")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        let aggressive_interval = interval_secs.is_some_and(|s| s < 30);
+        let aggressive_tolerance = tolerance_ms.is_some_and(|t| t < 30);
+        if (aggressive_interval || aggressive_tolerance) && out.aggressive_urltests.len() < 16 {
+            out.aggressive_urltests.push(CompiledUrltestAudit {
+                tag: tag.to_string(),
+                interval_secs,
+                tolerance_ms,
+            });
+        }
+    }
+    out
+}
+
+struct OutboundHealthRow<'a> {
+    tag: &'a str,
+    kind: &'a str,
+    dial_ok: u64,
+    dial_fail: u64,
+    err_class: &'a str,
+    err_detail: &'a str,
+    wg_age_secs: Option<u64>,
+}
+
+fn format_outbound_error_detail(
+    err_class: &str,
+    err_detail: &str,
+    quic_audit: &QuicConfigAuditSnapshot,
+    en: bool,
+) -> String {
+    if err_class == "quic_timeout" {
+        let hint = if en {
+            if quic_audit.proxy_mode == "tun" && quic_audit.tun_mtu > 1420 {
+                format!(
+                    "QUIC/UDP handshake timed out — check ISP UDP blocking/throttling, UDP path MTU/fragmentation (tun_mtu={}, try 1280-1400), and Hysteria2 Brutal up_mbps/down_mbps limits.",
+                    quic_audit.tun_mtu
+                )
+            } else {
+                "QUIC/UDP handshake timed out — check ISP UDP blocking/throttling, UDP path MTU/fragmentation (e.g. PPPoE 1492 or LTE; try 1280-1400), and Hysteria2 Brutal up_mbps/down_mbps limits.".to_string()
+            }
+        } else if quic_audit.proxy_mode == "tun" && quic_audit.tun_mtu > 1420 {
+            format!(
+                "Таймаут QUIC/UDP handshake — проверьте блокировку/шейпинг UDP провайдером, фрагментацию по MTU (tun_mtu={}, попробуйте 1280-1400) и лимиты up_mbps/down_mbps для Hysteria2.",
+                quic_audit.tun_mtu
+            )
+        } else {
+            "Таймаут QUIC/UDP handshake — проверьте блокировку/шейпинг UDP провайдером, фрагментацию по MTU (напр. PPPoE 1492 или LTE; попробуйте 1280-1400) и лимиты up_mbps/down_mbps для Hysteria2.".to_string()
+        };
+        return if err_detail.is_empty() {
+            hint
+        } else {
+            format!("{err_detail}. {hint}")
+        };
+    }
+    if err_detail.is_empty() {
+        if en {
+            "High dial failure ratio on this outbound.".to_string()
+        } else {
+            "Высокая доля отказов при установке соединения.".to_string()
+        }
+    } else {
+        err_detail.to_string()
+    }
+}
+
+fn append_group_flapping_findings(
+    findings: &mut Vec<DoctorFinding>,
+    live: &DoctorLiveSnapshot,
+    quic_audit: &QuicConfigAuditSnapshot,
+    compiled_quic: &CompiledQuicAudit,
+    group_membership: &BTreeMap<String, Vec<String>>,
+    outbound_rows: &[OutboundHealthRow<'_>],
+    en: bool,
+) {
+    let member_is_quic = |tag: &str| -> bool {
+        compiled_quic
+            .compiled_kinds
+            .get(tag)
+            .is_some_and(|k| is_quic_protocol(k))
+            || quic_audit
+                .node_protocols
+                .get(tag)
+                .is_some_and(|k| is_quic_protocol(k))
+            || outbound_rows.iter().any(|r| {
+                r.tag == tag && (is_quic_protocol(r.kind) || r.err_class == "quic_timeout")
+            })
+    };
+    for (group, switches_10m, recent_targets) in &live.group_flaps {
+        let has_quic_member = recent_targets.iter().any(|t| member_is_quic(t))
+            || group_membership
+                .get(group)
+                .is_some_and(|members| members.iter().any(|m| member_is_quic(m)));
+        let targets_str = if recent_targets.is_empty() {
+            "-".to_string()
+        } else {
+            recent_targets.join(" -> ")
+        };
+        findings.push(DoctorFinding {
+            id: format!("outbound_group_flapping_{group}"),
+            severity: "warning".to_string(),
+            subsystem: "outbounds".to_string(),
+            title: if en {
+                format!("Outbound group \"{group}\" is flapping ({switches_10m} switches in 10m)")
+            } else {
+                format!(
+                    "Группа узлов «{group}» нестабильна ({switches_10m} переключений за 10 мин)"
+                )
+            },
+            detail: if has_quic_member {
+                if en {
+                    format!(
+                        "Group \"{group}\" switched {switches_10m} times in the last 10 minutes across [{targets_str}]. It includes QUIC/Hysteria2/TUIC/MASQUE members: check UDP stability/MTU, Brutal up_mbps/down_mbps limits, or increase urltest check_interval (>= 60s) and tolerance (>= 150ms)."
+                    )
+                } else {
+                    format!(
+                        "Группа «{group}» переключилась {switches_10m} раз за последние 10 минут ([{targets_str}]). В группе есть QUIC-узлы (Hysteria2/TUIC/MASQUE): проверьте стабильность UDP/MTU, лимиты up_mbps/down_mbps, либо увеличьте urltest check_interval (>= 60 с) и tolerance (>= 150 мс)."
+                    )
+                }
+            } else if en {
+                format!(
+                    "Group \"{group}\" switched {switches_10m} times in the last 10 minutes across [{targets_str}]. Increase urltest check_interval (>= 60s) or latency tolerance (>= 150ms), or pin a stable node."
+                )
+            } else {
+                format!(
+                    "Группа «{group}» переключилась {switches_10m} раз за последние 10 минут ([{targets_str}]). Увеличьте интервал проверки urltest (>= 60 с) и допуск tolerance (>= 150 мс) или закрепите стабильный узел."
+                )
+            },
+            evidence: json!({
+                "group": group,
+                "switches_10m": switches_10m,
+                "recent_targets": recent_targets,
+                "has_quic_member": has_quic_member,
+            }),
+            ..Default::default()
+        });
+    }
+}
+
+fn append_quic_config_audit_findings(
+    findings: &mut Vec<DoctorFinding>,
+    quic_audit: &QuicConfigAuditSnapshot,
+    compiled_quic: &CompiledQuicAudit,
+    en: bool,
+) {
+    let mut excessive_brutal = quic_audit.excessive_brutal_nodes.clone();
+    for node in &compiled_quic.excessive_brutal {
+        if excessive_brutal.len() < 16 && !excessive_brutal.iter().any(|n| n.tag == node.tag) {
+            excessive_brutal.push(node.clone());
+        }
+    }
+    if !excessive_brutal.is_empty() {
+        let max_up = excessive_brutal
+            .iter()
+            .map(|n| n.up_mbps)
+            .max()
+            .unwrap_or(0);
+        let max_down = excessive_brutal
+            .iter()
+            .map(|n| n.down_mbps)
+            .max()
+            .unwrap_or(0);
+        let node_list: Vec<Value> = excessive_brutal
+            .iter()
+            .take(8)
+            .map(|n| {
+                json!({
+                    "tag": n.tag,
+                    "protocol": n.protocol,
+                    "up_mbps": n.up_mbps,
+                    "down_mbps": n.down_mbps,
+                })
+            })
+            .collect();
+        let tags_joined: Vec<&str> = excessive_brutal
+            .iter()
+            .take(5)
+            .map(|n| n.tag.as_str())
+            .collect();
+        findings.push(DoctorFinding {
+            id: "quic_hysteria2_brutal_rate".to_string(),
+            severity: "warning".to_string(),
+            subsystem: "outbounds".to_string(),
+            title: if en {
+                format!(
+                    "Hysteria2 Brutal bandwidth exceeds 1000 Mbps ({} outbound(s))",
+                    excessive_brutal.len()
+                )
+            } else {
+                format!(
+                    "Завышен лимит Hysteria2 Brutal (> 1000 Мбит/с) у {} узл.",
+                    excessive_brutal.len()
+                )
+            },
+            detail: if en {
+                format!(
+                    "Outbounds [{}] configure up_mbps/down_mbps > 1000 Mbps (peak {max_up}/{max_down} Mbps). Brutal CC transmits at the configured ceiling regardless of loss, overloading router UDP queues and triggering quic_timeout; set realistic WAN speeds.",
+                    tags_joined.join(", ")
+                )
+            } else {
+                format!(
+                    "У узлов [{}] заданы up_mbps/down_mbps > 1000 Мбит/с (пик {max_up}/{max_down} Мбит/с). Алгоритм Brutal шлёт UDP на заданной скорости без учёта потерь, перегружая буферы роутера и вызывая quic_timeout; укажите реальную скорость канала.",
+                    tags_joined.join(", ")
+                )
+            },
+            evidence: json!({
+                "count": excessive_brutal.len(),
+                "max_up_mbps": max_up,
+                "max_down_mbps": max_down,
+                "nodes": node_list,
+            }),
+            ..Default::default()
+        });
+    }
+
+    let mut bad_masque_mtu = quic_audit.bad_masque_mtu_nodes.clone();
+    for node in &compiled_quic.bad_masque_mtu {
+        if bad_masque_mtu.len() < 16 && !bad_masque_mtu.iter().any(|n| n.tag == node.tag) {
+            bad_masque_mtu.push(node.clone());
+        }
+    }
+    if !bad_masque_mtu.is_empty() {
+        let tags_joined: Vec<&str> = bad_masque_mtu
+            .iter()
+            .take(5)
+            .map(|n| n.tag.as_str())
+            .collect();
+        let node_list: Vec<Value> = bad_masque_mtu
+            .iter()
+            .take(8)
+            .map(|n| json!({ "tag": n.tag, "mtu": n.masque_mtu }))
+            .collect();
+        findings.push(DoctorFinding {
+            id: "quic_masque_mtu".to_string(),
+            severity: "warning".to_string(),
+            subsystem: "outbounds".to_string(),
+            title: if en {
+                format!(
+                    "MASQUE MTU out of safe QUIC range ({} outbound(s))",
+                    bad_masque_mtu.len()
+                )
+            } else {
+                format!(
+                    "MTU для MASQUE вне безопасного диапазона QUIC ({} узл.)",
+                    bad_masque_mtu.len()
+                )
+            },
+            detail: if en {
+                format!(
+                    "MASQUE outbounds [{}] have MTU outside 1200..=1420. Values > 1420 risk UDP fragmentation on PPPoE/LTE links, while < 1200 breaks QUIC packet minimum; use 1280-1400.",
+                    tags_joined.join(", ")
+                )
+            } else {
+                format!(
+                    "Узлы MASQUE [{}] имеют MTU вне 1200..=1420. Значения > 1420 вызывают фрагментацию UDP на PPPoE/LTE, а < 1200 нарушают минимум QUIC; рекомендуется 1280-1400.",
+                    tags_joined.join(", ")
+                )
+            },
+            evidence: json!({
+                "count": bad_masque_mtu.len(),
+                "nodes": node_list,
+            }),
+            ..Default::default()
+        });
+    }
+
+    let mut audited_compiled_urltests: HashSet<String> = HashSet::new();
+    let mut urltest_findings_emitted = 0usize;
+    for bal in &quic_audit.quic_urltest_balancers {
+        for ct in &bal.compiled_tags {
+            audited_compiled_urltests.insert(ct.clone());
+        }
+        let aggressive_check_interval = bal.check_interval > 0 && bal.check_interval < 30;
+        let aggressive_active_interval = bal
+            .urltest_active_check_interval_secs
+            .is_some_and(|s| s < 30);
+        let aggressive_tolerance = bal.tolerance < 30;
+        if !(aggressive_check_interval || aggressive_active_interval || aggressive_tolerance) {
+            continue;
+        }
+        if urltest_findings_emitted >= 8 {
+            break;
+        }
+        urltest_findings_emitted += 1;
+        let effective_interval = bal
+            .urltest_active_check_interval_secs
+            .filter(|&s| s < 30)
+            .unwrap_or(bal.check_interval);
+        findings.push(DoctorFinding {
+            id: format!("quic_urltest_aggressive_{}", bal.id),
+            severity: "warning".to_string(),
+            subsystem: "outbounds".to_string(),
+            title: if en {
+                format!(
+                    "Aggressive urltest settings on QUIC balancer \"{}\"",
+                    bal.name
+                )
+            } else {
+                format!(
+                    "Агрессивный urltest на QUIC-балансировщике «{}»",
+                    bal.name
+                )
+            },
+            detail: if en {
+                format!(
+                    "Balancer \"{}\" includes QUIC/Hysteria2/TUIC/MASQUE nodes with check_interval={}s and tolerance={}ms. Tight intervals (< 30s) or tolerances (< 30ms) trigger unnecessary QUIC re-handshakes and flapping; use >= 60s and >= 150ms.",
+                    bal.name, effective_interval, bal.tolerance
+                )
+            } else {
+                format!(
+                    "Балансировщик «{}» содержит QUIC-узлы при check_interval={} с и tolerance={} мс. Частые пробы (< 30 с) или узкий допуск (< 30 мс) вызывают переключения из-за UDP-джиттера; рекомендуется >= 60 с и >= 150 мс.",
+                    bal.name, effective_interval, bal.tolerance
+                )
+            },
+            evidence: json!({
+                "balancer_id": bal.id,
+                "balancer_name": bal.name,
+                "check_interval_secs": bal.check_interval,
+                "urltest_active_check_interval_secs": bal.urltest_active_check_interval_secs,
+                "tolerance_ms": bal.tolerance,
+            }),
+            ..Default::default()
+        });
+    }
+    for ut in &compiled_quic.aggressive_urltests {
+        let tag = &ut.tag;
+        let interval_secs = ut.interval_secs;
+        let tolerance_ms = ut.tolerance_ms;
+        if audited_compiled_urltests.contains(tag) || urltest_findings_emitted >= 8 {
+            continue;
+        }
+        urltest_findings_emitted += 1;
+        findings.push(DoctorFinding {
+            id: format!("quic_urltest_aggressive_{tag}"),
+            severity: "warning".to_string(),
+            subsystem: "outbounds".to_string(),
+            title: if en {
+                format!("Aggressive urltest settings on QUIC group \"{tag}\"")
+            } else {
+                format!("Агрессивный urltest на QUIC-группе «{tag}»")
+            },
+            detail: if en {
+                format!(
+                    "Compiled urltest group \"{tag}\" includes QUIC/Hysteria2/TUIC/MASQUE nodes with tight probe settings (interval={}s, tolerance={}ms). Use >= 60s and >= 150ms to prevent UDP jitter flapping.",
+                    interval_secs.unwrap_or(0),
+                    tolerance_ms.unwrap_or(50)
+                )
+            } else {
+                format!(
+                    "Группа urltest «{tag}» содержит QUIC-узлы с агрессивными параметрами (interval={} с, tolerance={} мс). Рекомендуется >= 60 с и >= 150 мс.",
+                    interval_secs.unwrap_or(0),
+                    tolerance_ms.unwrap_or(50)
+                )
+            },
+            evidence: json!({
+                "group": tag,
+                "interval_secs": interval_secs,
+                "tolerance_ms": tolerance_ms,
+            }),
+            ..Default::default()
+        });
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 struct DoctorLiveSnapshot {
     core_running: bool,
     core_pid: Option<u32>,
@@ -1045,12 +2034,62 @@ struct DoctorLiveSnapshot {
     blackboxes_count: usize,
     incidents_count: usize,
     honeypot_hits_count: usize,
+    outbound_health: Vec<crate::store::OutboundHealthEntry>,
+    outbound_deltas: HashMap<String, crate::store::OutboundDialDelta>,
+    group_flaps: Vec<(String, usize, Vec<String>)>,
     #[cfg(feature = "monitoring-full")]
     proxy_fault_present: bool,
 }
 
+fn delta_entry_is_fresh(d: &crate::store::OutboundDialDelta, now: i64) -> bool {
+    d.updated_at == 0
+        || (d.updated_at <= now.saturating_add(60)
+            && now.saturating_sub(d.updated_at) <= crate::store::OUTBOUND_DELTA_TTL_SECS)
+}
+
 impl From<&crate::store::LiveTelemetry> for DoctorLiveSnapshot {
     fn from(live: &crate::store::LiveTelemetry) -> Self {
+        let now = unix_now_secs();
+        let outbound_deltas: HashMap<String, crate::store::OutboundDialDelta> = live
+            .outbound_deltas
+            .iter()
+            .filter(|(_, d)| delta_entry_is_fresh(d, now))
+            .take(crate::store::MAX_OUTBOUND_DELTA_ENTRIES)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut group_flaps: Vec<(String, usize, Vec<String>)> = live
+            .group_selection_history
+            .iter()
+            .filter_map(|(group, hist)| {
+                let switches_10m = hist
+                    .switch_timestamps
+                    .iter()
+                    .filter(|&&ts| {
+                        ts > 0
+                            && ts <= now.saturating_add(60)
+                            && now.saturating_sub(ts) <= crate::store::GROUP_FLAP_WINDOW_SECS
+                    })
+                    .count();
+                (switches_10m >= crate::store::GROUP_FLAP_THRESHOLD)
+                    .then(|| (group.clone(), switches_10m, hist.recent_targets.clone()))
+            })
+            .collect();
+        group_flaps.sort_by(|a, b| a.0.cmp(&b.0));
+        group_flaps.truncate(16);
+        #[cfg(feature = "monitoring-full")]
+        let proxy_fault_present = live.outbound_health.iter().any(|o| {
+            if o.last_err_class == "dns_fail" {
+                return false;
+            }
+            let cum_fault = o.dial_fail >= 3 && o.dial_fail > o.dial_ok;
+            let delta_fault = outbound_deltas.get(&o.tag).is_some_and(|d| {
+                (d.dial_fail_delta >= 3 && d.dial_fail_delta > d.dial_ok_delta)
+                    || (o.last_err_class == "quic_timeout"
+                        && d.dial_fail_delta >= 2
+                        && d.dial_ok_delta == 0)
+            });
+            cum_fault || delta_fault
+        });
         Self {
             core_running: live.core_running,
             core_pid: live.core_pid,
@@ -1086,10 +2125,16 @@ impl From<&crate::store::LiveTelemetry> for DoctorLiveSnapshot {
             blackboxes_count: live.blackboxes.len(),
             incidents_count: live.incidents.len(),
             honeypot_hits_count: live.honeypot_hits.len(),
+            outbound_health: live
+                .outbound_health
+                .iter()
+                .take(crate::store::MAX_OUTBOUND_DELTA_ENTRIES)
+                .cloned()
+                .collect(),
+            outbound_deltas,
+            group_flaps,
             #[cfg(feature = "monitoring-full")]
-            proxy_fault_present: live.outbound_health.iter().any(|o| {
-                o.dial_fail >= 3 && o.dial_fail > o.dial_ok && o.last_err_class != "dns_fail"
-            }),
+            proxy_fault_present,
         }
     }
 }
@@ -1103,9 +2148,10 @@ async fn build_doctor_report(
     failover_val: Option<Value>,
 ) -> DoctorReport {
     #[cfg(feature = "monitoring-full")]
-    let (d, balancers_count, bootstrap_servers) = {
+    let (d, balancers_count, quic_audit, bootstrap_servers) = {
         let store = state.data.read().await;
         let (snap, bal_cnt) = build_doctor_store_snapshot(&store);
+        let qa = extract_quic_config_audit_snapshot(&store);
         let bootstrap: Vec<String> = store
             .settings
             .bootstrap_dns_servers
@@ -1113,12 +2159,14 @@ async fn build_doctor_report(
             .take(crate::dns_doctor::MAX_BOOTSTRAP_PROBES)
             .cloned()
             .collect();
-        (snap, bal_cnt, bootstrap)
+        (snap, bal_cnt, qa, bootstrap)
     };
     #[cfg(not(feature = "monitoring-full"))]
-    let (d, balancers_count) = {
+    let (d, balancers_count, quic_audit) = {
         let store = state.data.read().await;
-        build_doctor_store_snapshot(&store)
+        let (snap, bal_cnt) = build_doctor_store_snapshot(&store);
+        let qa = extract_quic_config_audit_snapshot(&store);
+        (snap, bal_cnt, qa)
     };
     let live = {
         let live = state.live.read().await;
@@ -1197,7 +2245,7 @@ async fn build_doctor_report(
             live.proxy_fault_present,
         )
         .await;
-        assemble_doctor_report_with_dns_path(
+        assemble_doctor_report_with_dns_path_and_quic(
             state,
             &d,
             balancers_count,
@@ -1215,10 +2263,11 @@ async fn build_doctor_report(
             dnsmasq_cascade.as_ref(),
             iptables_check.as_ref(),
             Some(&dns_path_report),
+            Some(&quic_audit),
         )
     }
     #[cfg(not(feature = "monitoring-full"))]
-    assemble_doctor_report_with_platform_snapshot(
+    assemble_doctor_report_core(
         state,
         &d,
         balancers_count,
@@ -1235,6 +2284,7 @@ async fn build_doctor_report(
         &pctx,
         dnsmasq_cascade.as_ref(),
         iptables_check.as_ref(),
+        Some(&quic_audit),
     )
 }
 
@@ -1462,6 +2512,7 @@ fn read_selector_group_membership(config_path: &str) -> BTreeMap<String, Vec<Str
 /// the store-level `active_selected_tag` of every section.
 fn collect_active_outbound_tags(
     health_val: Option<&Value>,
+    live_outbounds: &[crate::store::OutboundHealthEntry],
     d: &RouterStoreData,
 ) -> HashSet<String> {
     let mut selected_by_group: HashMap<String, String> = HashMap::new();
@@ -1477,6 +2528,15 @@ fn collect_active_outbound_tags(
                 && !sel.is_empty()
             {
                 selected_by_group.insert(tag.to_string(), sel.to_string());
+            }
+        }
+    } else {
+        for o in live_outbounds {
+            if let Some(sel) = o.selected.as_deref()
+                && !o.tag.is_empty()
+                && !sel.is_empty()
+            {
+                selected_by_group.insert(o.tag.clone(), sel.to_string());
             }
         }
     }
@@ -1671,7 +2731,7 @@ fn assemble_doctor_report_with_platform_snapshot(
 ) -> DoctorReport {
     #[cfg(feature = "monitoring-full")]
     {
-        assemble_doctor_report_with_dns_path(
+        assemble_doctor_report_with_dns_path_and_quic(
             state,
             d,
             balancers_count,
@@ -1688,6 +2748,7 @@ fn assemble_doctor_report_with_platform_snapshot(
             pctx,
             dnsmasq_cascade_override,
             iptables_check,
+            None,
             None,
         )
     }
@@ -1709,13 +2770,14 @@ fn assemble_doctor_report_with_platform_snapshot(
         pctx,
         dnsmasq_cascade_override,
         iptables_check,
+        None,
     )
 }
 
 #[cfg(feature = "monitoring-full")]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn assemble_doctor_report_with_dns_path(
+fn assemble_doctor_report_with_dns_path_and_quic(
     state: &Arc<AppState>,
     d: &RouterStoreData,
     balancers_count: usize,
@@ -1733,6 +2795,7 @@ fn assemble_doctor_report_with_dns_path(
     dnsmasq_cascade_override: Option<&net_stack::DnsmasqCascadeStatus>,
     iptables_check: Option<&crate::net_stack_iptables::IptablesActiveCheck>,
     dns_path_opt: Option<&crate::dns_doctor::DnsPathReport>,
+    quic_audit_opt: Option<&QuicConfigAuditSnapshot>,
 ) -> DoctorReport {
     assemble_doctor_report_core(
         state,
@@ -1751,6 +2814,7 @@ fn assemble_doctor_report_with_dns_path(
         pctx,
         dnsmasq_cascade_override,
         iptables_check,
+        quic_audit_opt,
         dns_path_opt,
     )
 }
@@ -1774,8 +2838,17 @@ fn assemble_doctor_report_core(
     pctx: &PlatformDoctorContext,
     dnsmasq_cascade_override: Option<&net_stack::DnsmasqCascadeStatus>,
     iptables_check: Option<&crate::net_stack_iptables::IptablesActiveCheck>,
+    quic_audit_opt: Option<&QuicConfigAuditSnapshot>,
     #[cfg(feature = "monitoring-full")] dns_path_opt: Option<&crate::dns_doctor::DnsPathReport>,
 ) -> DoctorReport {
+    let owned_quic_audit;
+    let quic_audit = match quic_audit_opt {
+        Some(qa) => qa,
+        None => {
+            owned_quic_audit = extract_quic_config_audit_snapshot(d);
+            &owned_quic_audit
+        }
+    };
     let inbound_only_wireguard_tags =
         read_inbound_only_wireguard_endpoint_tags(&d.settings.core_config_path);
     let is_entware = pctx.platform.is_entware();
@@ -2513,11 +3586,13 @@ fn assemble_doctor_report_core(
         });
     }
 
-    // 8. Outbound dial errors (DialErrorClass), WireGuard stale handshake, failover & anomalies
+    // 8. Outbound dial errors (DialErrorClass), WireGuard stale handshake, flapping, QUIC audit & anomalies
     // Dead members of selector pools that nobody has selected must not produce one
     // warning each: aggregate them per group and keep per-node findings for the
     // selected/active node and for outbounds outside any pool.
     let group_membership = read_selector_group_membership(&d.settings.core_config_path);
+    let compiled_quic =
+        read_compiled_quic_audit(&d.settings.core_config_path, &quic_audit.node_protocols);
     let mut member_to_group: HashMap<&str, &str> = HashMap::new();
     for (group, members) in &group_membership {
         for member in members {
@@ -2526,112 +3601,175 @@ fn assemble_doctor_report_core(
                 .or_insert(group.as_str());
         }
     }
-    let active_tags = collect_active_outbound_tags(health_val.as_ref(), d);
+    let active_tags = collect_active_outbound_tags(health_val.as_ref(), &live.outbound_health, d);
     let mut unselected_dead: BTreeMap<&str, Vec<(&str, &str, u64)>> = BTreeMap::new();
-    if let Some(out_arr) = health_val
+
+    let outbound_rows: Vec<OutboundHealthRow<'_>> = if let Some(out_arr) = health_val
         .as_ref()
         .and_then(|h| h.get("outbounds"))
         .and_then(Value::as_array)
     {
-        for o in out_arr {
-            let tag = o.get("tag").and_then(Value::as_str).unwrap_or("");
-            if inbound_only_wireguard_tags
-                .iter()
-                .any(|inbound_tag| inbound_tag == tag)
-            {
+        out_arr
+            .iter()
+            .map(|o| OutboundHealthRow {
+                tag: o.get("tag").and_then(Value::as_str).unwrap_or(""),
+                kind: o.get("type").and_then(Value::as_str).unwrap_or(""),
+                dial_ok: o.get("dial_ok").and_then(Value::as_u64).unwrap_or(0),
+                dial_fail: o.get("dial_fail").and_then(Value::as_u64).unwrap_or(0),
+                err_class: o
+                    .get("last_err_class")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                err_detail: o
+                    .get("last_err_detail")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                wg_age_secs: o.get("wg_last_handshake_age_secs").and_then(Value::as_u64),
+            })
+            .collect()
+    } else if live.core_running {
+        live.outbound_health
+            .iter()
+            .map(|o| OutboundHealthRow {
+                tag: o.tag.as_str(),
+                kind: o.kind.as_str(),
+                dial_ok: o.dial_ok,
+                dial_fail: o.dial_fail,
+                err_class: o.last_err_class.as_str(),
+                err_detail: o.last_err_detail.as_str(),
+                wg_age_secs: o.wg_last_handshake_age_secs,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    for row in &outbound_rows {
+        let tag = row.tag;
+        if inbound_only_wireguard_tags
+            .iter()
+            .any(|inbound_tag| inbound_tag == tag)
+        {
+            continue;
+        }
+        let err_detail = row.err_detail;
+        if tag.is_empty()
+            || is_builtin_non_proxy_outbound(tag)
+            || err_detail
+                .trim()
+                .eq_ignore_ascii_case("blocked by outbound")
+        {
+            continue;
+        }
+        let dial_ok = row.dial_ok;
+        let dial_fail = row.dial_fail;
+        let err_class = row.err_class;
+        let delta = live.outbound_deltas.get(tag);
+        let (dial_ok_delta, dial_fail_delta) =
+            delta.map_or((0, 0), |delta| (delta.dial_ok_delta, delta.dial_fail_delta));
+        let cum_fault = dial_fail >= 3 && dial_fail > dial_ok;
+        let delta_burst = (dial_fail_delta >= 3 && dial_fail_delta > dial_ok_delta)
+            || (err_class == "quic_timeout" && dial_fail_delta >= 2 && dial_ok_delta == 0);
+        if cum_fault || delta_burst {
+            let unselected_pool_member = !active_tags.is_empty()
+                && !active_tags.contains(tag)
+                && member_to_group.contains_key(tag);
+            if unselected_pool_member {
+                let group = member_to_group[tag];
+                unselected_dead.entry(group).or_default().push((
+                    tag,
+                    err_class,
+                    dial_fail.max(dial_fail_delta),
+                ));
                 continue;
             }
-            let err_detail = o
-                .get("last_err_detail")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if tag.is_empty()
-                || is_builtin_non_proxy_outbound(tag)
-                || err_detail
-                    .trim()
-                    .eq_ignore_ascii_case("blocked by outbound")
-            {
-                continue;
-            }
-            let dial_ok = o.get("dial_ok").and_then(Value::as_u64).unwrap_or(0);
-            let dial_fail = o.get("dial_fail").and_then(Value::as_u64).unwrap_or(0);
-            let err_class = o
-                .get("last_err_class")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if dial_fail >= 3 && dial_fail > dial_ok {
-                let unselected_pool_member = !active_tags.is_empty()
-                    && !active_tags.contains(tag)
-                    && member_to_group.contains_key(tag);
-                if unselected_pool_member {
-                    let group = member_to_group[tag];
-                    unselected_dead
-                        .entry(group)
-                        .or_default()
-                        .push((tag, err_class, dial_fail));
-                    continue;
+            let suggested_fix = match err_class {
+                "dns_fail" => "flush_core_dns".to_string(),
+                _ => format!("reset_outbound_pool:{tag}"),
+            };
+            let proto = quic_audit
+                .node_protocols
+                .get(tag)
+                .map(String::as_str)
+                .or_else(|| compiled_quic.compiled_kinds.get(tag).map(String::as_str))
+                .or_else(|| (!row.kind.is_empty()).then_some(row.kind));
+            let title = if delta_burst && !cum_fault {
+                if en {
+                    format!(
+                        "Outbound \"{tag}\" dial failures ({err_class}: +{dial_fail_delta} recent)"
+                    )
+                } else {
+                    format!(
+                        "Сбои подключения узла «{tag}» ({err_class}: +{dial_fail_delta} свежих)"
+                    )
                 }
-                let suggested_fix = match err_class {
-                    "dns_fail" => "flush_core_dns".to_string(),
-                    "quic_timeout" => format!("reset_outbound_pool:{tag}"),
-                    _ => format!("reset_outbound_pool:{tag}"),
-                };
-                findings.push(DoctorFinding {
-                    id: format!("outbound_err_{err_class}_{tag}"),
-                    severity: "warning".to_string(),
-                    subsystem: "outbounds".to_string(),
-                    title: if en {
-                        format!("Outbound \"{tag}\" dial failures ({err_class}: {dial_fail})")
-                    } else {
-                        format!("Сбои подключения узла «{tag}» ({err_class}: {dial_fail} отказов)")
-                    },
-                    detail: if err_detail.is_empty() {
-                        if en {
-                            "High dial failure ratio on this outbound.".to_string()
-                        } else {
-                            "Высокая доля отказов при установке соединения.".to_string()
-                        }
-                    } else {
-                        err_detail.to_string()
-                    },
-                    quick_fix_id: suggested_fix,
-                    quick_fix_label: if en {
-                        format!("Reset pool \"{tag}\"")
-                    } else {
-                        format!("Сбросить пул «{tag}»")
-                    },
-                    evidence: json!({ "tag": tag, "dial_ok": dial_ok, "dial_fail": dial_fail, "err_class": err_class }),
-                    ..Default::default()
-                });
+            } else if en {
+                format!("Outbound \"{tag}\" dial failures ({err_class}: {dial_fail})")
+            } else {
+                format!("Сбои подключения узла «{tag}» ({err_class}: {dial_fail} отказов)")
+            };
+            let detail = format_outbound_error_detail(err_class, err_detail, quic_audit, en);
+            let mut evidence = json!({
+                "tag": tag,
+                "dial_ok": dial_ok,
+                "dial_fail": dial_fail,
+                "dial_ok_delta": dial_ok_delta,
+                "dial_fail_delta": dial_fail_delta,
+                "err_class": err_class,
+            });
+            if let Some(obj) = evidence.as_object_mut() {
+                if let Some(p) = proto
+                    && !p.is_empty()
+                {
+                    obj.insert("protocol".to_string(), json!(normalize_proto_label(p)));
+                }
+                if err_class == "quic_timeout" {
+                    obj.insert("hint".to_string(), json!("udp_mtu_or_brutal_cc"));
+                }
             }
-            if let Some(age) = o.get("wg_last_handshake_age_secs").and_then(Value::as_u64)
-                && age > 180
-            {
-                findings.push(DoctorFinding {
-                    id: format!("outbound_wg_stale_{tag}"),
-                    severity: "warning".to_string(),
-                    subsystem: "outbounds".to_string(),
-                    title: if en {
-                        format!("WireGuard \"{tag}\": stale handshake ({age}s)")
-                    } else {
-                        format!("WireGuard «{tag}»: устаревший handshake ({age} с)")
-                    },
-                    detail: if en {
-                        "Tunnel has not renewed keys for over 3 minutes; socket rebind recommended."
-                    } else {
-                        "Туннель не обновлял ключи более 3 минут; рекомендуется rebind сокета."
-                    }
-                    .to_string(),
-                    quick_fix_id: format!("reset_outbound_pool:{tag}"),
-                    quick_fix_label: if en {
-                        format!("Rebind WireGuard \"{tag}\"")
-                    } else {
-                        format!("Rebind WireGuard «{tag}»")
-                    },
-                    evidence: json!({ "tag": tag, "handshake_age_secs": age }),
-                    ..Default::default()
-                });
-            }
+            findings.push(DoctorFinding {
+                id: format!("outbound_err_{err_class}_{tag}"),
+                severity: "warning".to_string(),
+                subsystem: "outbounds".to_string(),
+                title,
+                detail,
+                quick_fix_id: suggested_fix,
+                quick_fix_label: if en {
+                    format!("Reset pool \"{tag}\"")
+                } else {
+                    format!("Сбросить пул «{tag}»")
+                },
+                evidence,
+                ..Default::default()
+            });
+        }
+        if let Some(age) = row.wg_age_secs
+            && age > 180
+        {
+            findings.push(DoctorFinding {
+                id: format!("outbound_wg_stale_{tag}"),
+                severity: "warning".to_string(),
+                subsystem: "outbounds".to_string(),
+                title: if en {
+                    format!("WireGuard \"{tag}\": stale handshake ({age}s)")
+                } else {
+                    format!("WireGuard «{tag}»: устаревший handshake ({age} с)")
+                },
+                detail: if en {
+                    "Tunnel has not renewed keys for over 3 minutes; socket rebind recommended."
+                } else {
+                    "Туннель не обновлял ключи более 3 минут; рекомендуется rebind сокета."
+                }
+                .to_string(),
+                quick_fix_id: format!("reset_outbound_pool:{tag}"),
+                quick_fix_label: if en {
+                    format!("Rebind WireGuard \"{tag}\"")
+                } else {
+                    format!("Rebind WireGuard «{tag}»")
+                },
+                evidence: json!({ "tag": tag, "handshake_age_secs": age }),
+                ..Default::default()
+            });
         }
     }
 
@@ -2670,6 +3808,20 @@ fn assemble_doctor_report_core(
             ..Default::default()
         });
     }
+
+    // 8a-1. Outbound group flapping detector (rolling 10-minute `selected` transitions)
+    append_group_flapping_findings(
+        &mut findings,
+        live,
+        quic_audit,
+        &compiled_quic,
+        &group_membership,
+        &outbound_rows,
+        en,
+    );
+
+    // 8a-2. Hysteria2 Brutal CC, MASQUE MTU, and aggressive urltest audit on QUIC groups
+    append_quic_config_audit_findings(&mut findings, quic_audit, &compiled_quic, en);
 
     // 8b. WARP Auto pool health, backoff, and explicit scanner availability
     #[cfg(feature = "warp-auto")]
@@ -3552,7 +4704,9 @@ fn assemble_doctor_report_core(
     };
     let outbounds_bad = findings.iter().any(|f| {
         f.suppressed_by.is_none()
-            && (f.id.starts_with("outbound_") || f.id.starts_with("sub_empty_"))
+            && (f.id.starts_with("outbound_")
+                || f.id.starts_with("sub_empty_")
+                || f.id.starts_with("quic_"))
     });
     let resources_bad = findings.iter().any(|f| {
         matches!(
@@ -15146,5 +16300,548 @@ IP address       HW type     Flags       HW address            Mask     Device
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn outbound_delta_burst_triggers_doctor_even_when_cumulative_dial_ok_dominates() {
+        let now = unix_now_secs();
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_diag_delta_burst_{}_{}",
+            std::process::id(),
+            now
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::load_or_create(dir.join("store.json")).unwrap();
+        let mut store = RouterStoreData::default();
+        store.settings.lang = "en".to_string();
+        store.settings.proxy_mode = "tun".to_string();
+        store.settings.tun_mtu = 1480;
+
+        // 1. Fresh quic_timeout burst (+4 fail, +0 ok) with high cumulative dial_ok = 5000.
+        let mut live = crate::store::LiveTelemetry {
+            core_running: true,
+            core_pid: Some(9001),
+            core_uptime_secs: 300,
+            wan_healthy: true,
+            dns_healthy: true,
+            nft_table_active: true,
+            outbound_health: vec![crate::store::OutboundHealthEntry {
+                tag: "hy2-main".to_string(),
+                kind: "hysteria2".to_string(),
+                dial_ok: 5000,
+                dial_fail: 4,
+                last_err_class: "quic_timeout".to_string(),
+                last_err_detail: "handshake timeout".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        live.outbound_deltas.insert(
+            "hy2-main".to_string(),
+            crate::store::OutboundDialDelta {
+                prev_ok: 5000,
+                prev_fail: 4,
+                dial_ok_delta: 0,
+                dial_fail_delta: 4,
+                updated_at: now - 10,
+            },
+        );
+        let health = json!({
+            "outbounds": [{
+                "tag": "hy2-main",
+                "type": "hysteria2",
+                "dial_ok": 5000,
+                "dial_fail": 4,
+                "last_err_class": "quic_timeout",
+                "last_err_detail": "handshake timeout"
+            }]
+        });
+        let report_with_core = assemble_doctor_report(
+            &state,
+            &store,
+            &live,
+            None,
+            Some(health),
+            None,
+            None,
+            None,
+            false,
+            "",
+            true,
+        );
+        let err_finding = report_with_core
+            .findings
+            .iter()
+            .find(|f| f.id == "outbound_err_quic_timeout_hy2-main")
+            .expect("fresh delta burst must trigger even when cumulative dial_ok=5000");
+        assert_eq!(err_finding.evidence["dial_ok"], 5000);
+        assert_eq!(err_finding.evidence["dial_fail"], 4);
+        assert_eq!(err_finding.evidence["dial_ok_delta"], 0);
+        assert_eq!(err_finding.evidence["dial_fail_delta"], 4);
+        assert_eq!(err_finding.evidence["protocol"], "hysteria2");
+        assert_eq!(err_finding.evidence["hint"], "udp_mtu_or_brutal_cc");
+        assert!(err_finding.detail.contains("MTU"));
+        assert!(err_finding.detail.contains("up_mbps/down_mbps"));
+        assert!(err_finding.detail.contains("tun_mtu=1480"));
+        #[cfg(feature = "monitoring-full")]
+        {
+            let snap = DoctorLiveSnapshot::from(&live);
+            assert!(snap.proxy_fault_present);
+        }
+
+        // 2. Standalone DoctorReport (health_val = None) must also surface delta bursts.
+        let report_standalone = assemble_doctor_report(
+            &state, &store, &live, None, None, None, None, None, false, "", true,
+        );
+        assert!(
+            report_standalone
+                .findings
+                .iter()
+                .any(|f| f.id == "outbound_err_quic_timeout_hy2-main"),
+            "standalone DoctorReport must catch fresh delta bursts without health_val"
+        );
+
+        // 3. After counter reset on restart (delta = 0/0, low fail=2 < 3) or recovery -> no false positive.
+        live.outbound_health[0].dial_ok = 1;
+        live.outbound_health[0].dial_fail = 2;
+        live.outbound_deltas.insert(
+            "hy2-main".to_string(),
+            crate::store::OutboundDialDelta {
+                prev_ok: 1,
+                prev_fail: 2,
+                dial_ok_delta: 0,
+                dial_fail_delta: 0,
+                updated_at: now - 5,
+            },
+        );
+        let report_reset = assemble_doctor_report(
+            &state, &store, &live, None, None, None, None, None, false, "", true,
+        );
+        assert!(
+            !report_reset
+                .findings
+                .iter()
+                .any(|f| f.id.starts_with("outbound_err_")),
+            "post-restart reset must not raise false positive"
+        );
+        #[cfg(feature = "monitoring-full")]
+        {
+            let snap_reset = DoctorLiveSnapshot::from(&live);
+            assert!(!snap_reset.proxy_fault_present);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outbound_group_flapping_triggers_only_above_threshold_within_10m() {
+        let now = unix_now_secs();
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_diag_flapping_{}_{}",
+            std::process::id(),
+            now
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::load_or_create(dir.join("store.json")).unwrap();
+        let mut store = RouterStoreData::default();
+        store.settings.lang = "en".to_string();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "sub_quic".to_string(),
+            enabled: true,
+            name: "QUIC Sub".to_string(),
+            source_type: "subscription".to_string(),
+            cached_nodes: vec![crate::store::ParsedProxyNode {
+                tag: "hy2-node-1".to_string(),
+                protocol: "hysteria2".to_string(),
+                outbound_json: json!({"type": "hysteria2", "tag": "hy2-node-1"}),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        let mut live = crate::store::LiveTelemetry {
+            core_running: true,
+            wan_healthy: true,
+            dns_healthy: true,
+            nft_table_active: true,
+            ..Default::default()
+        };
+
+        // 4 transitions within last 10m -> triggers with has_quic_member = true.
+        live.group_selection_history.insert(
+            "bal-Main-auto".to_string(),
+            crate::store::GroupSelectionHistory {
+                last_selected: "hy2-node-1".to_string(),
+                switch_timestamps: vec![now - 400, now - 300, now - 150, now - 30],
+                recent_targets: vec![
+                    "hy2-node-1".to_string(),
+                    "vless-node-2".to_string(),
+                    "hy2-node-1".to_string(),
+                    "vless-node-2".to_string(),
+                    "hy2-node-1".to_string(),
+                ],
+                last_seen_ts: now - 30,
+            },
+        );
+        let report_flap = assemble_doctor_report(
+            &state, &store, &live, None, None, None, None, None, false, "", true,
+        );
+        let flap = report_flap
+            .findings
+            .iter()
+            .find(|f| f.id == "outbound_group_flapping_bal-Main-auto")
+            .expect("4 transitions within 10m must raise flapping finding");
+        assert_eq!(flap.subsystem, "outbounds");
+        assert_eq!(flap.evidence["group"], "bal-Main-auto");
+        assert_eq!(flap.evidence["switches_10m"], 4);
+        assert_eq!(flap.evidence["has_quic_member"], true);
+        assert!(flap.detail.contains("QUIC"));
+
+        // Bilingual RU check
+        store.settings.lang = "ru".to_string();
+        let report_ru = assemble_doctor_report(
+            &state, &store, &live, None, None, None, None, None, false, "", true,
+        );
+        let flap_ru = report_ru
+            .findings
+            .iter()
+            .find(|f| f.id == "outbound_group_flapping_bal-Main-auto")
+            .unwrap();
+        assert!(flap_ru.title.contains("нестабильна"));
+        assert!(flap_ru.detail.contains("QUIC-узлы"));
+
+        // 2 recent switches + 2 expired (> 600s) switches -> must NOT trigger.
+        live.group_selection_history.insert(
+            "bal-Main-auto".to_string(),
+            crate::store::GroupSelectionHistory {
+                last_selected: "hy2-node-1".to_string(),
+                switch_timestamps: vec![now - 900, now - 700, now - 100, now - 20],
+                recent_targets: vec!["hy2-node-1".to_string(), "vless-node-2".to_string()],
+                last_seen_ts: now - 20,
+            },
+        );
+        let report_quiet = assemble_doctor_report(
+            &state, &store, &live, None, None, None, None, None, false, "", true,
+        );
+        assert!(
+            !report_quiet
+                .findings
+                .iter()
+                .any(|f| f.id.starts_with("outbound_group_flapping_")),
+            "expired or < 4 transitions must not trigger flapping"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quic_config_audit_detects_real_issues_and_avoids_false_positives() {
+        let dir =
+            std::env::temp_dir().join(format!("tachyon_diag_quic_audit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::load_or_create(dir.join("store.json")).unwrap();
+        let live = crate::store::LiveTelemetry {
+            core_running: true,
+            wan_healthy: true,
+            dns_healthy: true,
+            nft_table_active: true,
+            ..Default::default()
+        };
+
+        // Positive case: enabled Hy2 > 1000 Mbps, MASQUE MTU 1500, aggressive urltest on QUIC group.
+        let mut store_bad = RouterStoreData::default();
+        store_bad.settings.lang = "en".to_string();
+        store_bad.outbound_sources = vec![
+            crate::store::OutboundSource {
+                id: "src_hy2".to_string(),
+                enabled: true,
+                name: "HY2 Sub".to_string(),
+                source_type: "subscription".to_string(),
+                cached_nodes: vec![crate::store::ParsedProxyNode {
+                    tag: "hy2-fast".to_string(),
+                    protocol: "hysteria2".to_string(),
+                    outbound_json: json!({
+                        "type": "hysteria2",
+                        "tag": "hy2-fast",
+                        "up_mbps": 2500,
+                        "down_mbps": 500
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "src_masque".to_string(),
+                enabled: true,
+                name: "MASQUE".to_string(),
+                source_type: "masque".to_string(),
+                server: "162.159.198.2".to_string(),
+                masque_mtu: 1500,
+                ..Default::default()
+            },
+        ];
+        store_bad.balancers.push(crate::store::BalancerConfig {
+            id: "bal_quic".to_string(),
+            enabled: true,
+            name: "QUIC Auto".to_string(),
+            balancer_type: "urltest".to_string(),
+            mode: "least_test".to_string(),
+            check_interval: 15,
+            tolerance: 10,
+            ..Default::default()
+        });
+        store_bad.sections.push(crate::store::RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            label: "Main".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["src_hy2".to_string()],
+            balancer_refs: vec!["bal_quic".to_string()],
+            ..Default::default()
+        });
+
+        let report_bad = assemble_doctor_report(
+            &state, &store_bad, &live, None, None, None, None, None, false, "", true,
+        );
+        assert!(
+            report_bad
+                .findings
+                .iter()
+                .any(|f| f.id == "quic_hysteria2_brutal_rate"),
+            "expected quic_hysteria2_brutal_rate, got: {:?}",
+            report_bad
+                .findings
+                .iter()
+                .map(|f| &f.id)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            report_bad
+                .findings
+                .iter()
+                .any(|f| f.id == "quic_masque_mtu")
+        );
+        assert!(
+            report_bad
+                .findings
+                .iter()
+                .any(|f| f.id == "quic_urltest_aggressive_bal_quic")
+        );
+
+        // Negative case: disabled excessive sources, safe bounds (1000 Mbps, 1380 MTU),
+        // aggressive urltest on VLESS-only section, and priority balancer on QUIC section.
+        let mut store_ok = RouterStoreData::factory_defaults();
+        store_ok
+            .outbound_sources
+            .push(crate::store::OutboundSource {
+                id: "src_disabled".to_string(),
+                enabled: false,
+                name: "Disabled HY2".to_string(),
+                source_type: "subscription".to_string(),
+                cached_nodes: vec![crate::store::ParsedProxyNode {
+                    tag: "hy2-disabled".to_string(),
+                    protocol: "hysteria2".to_string(),
+                    outbound_json: json!({
+                        "type": "hysteria2",
+                        "tag": "hy2-disabled",
+                        "up_mbps": 5000
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        store_ok
+            .outbound_sources
+            .push(crate::store::OutboundSource {
+                id: "src_hy2_ok".to_string(),
+                enabled: true,
+                name: "HY2 Safe".to_string(),
+                source_type: "subscription".to_string(),
+                cached_nodes: vec![crate::store::ParsedProxyNode {
+                    tag: "hy2-ok".to_string(),
+                    protocol: "hysteria2".to_string(),
+                    outbound_json: json!({
+                        "type": "hysteria2",
+                        "tag": "hy2-ok",
+                        "up_mbps": 1000,
+                        "down_mbps": 1000
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        store_ok
+            .outbound_sources
+            .push(crate::store::OutboundSource {
+                id: "src_vless".to_string(),
+                enabled: true,
+                name: "VLESS Only".to_string(),
+                source_type: "subscription".to_string(),
+                cached_nodes: vec![crate::store::ParsedProxyNode {
+                    tag: "vless-1".to_string(),
+                    protocol: "vless".to_string(),
+                    outbound_json: json!({"type": "vless", "tag": "vless-1"}),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        store_ok
+            .outbound_sources
+            .push(crate::store::OutboundSource {
+                id: "src_masque_ok".to_string(),
+                enabled: true,
+                name: "MASQUE OK".to_string(),
+                source_type: "masque".to_string(),
+                server: "162.159.198.2".to_string(),
+                masque_mtu: 1380,
+                ..Default::default()
+            });
+        store_ok.balancers.push(crate::store::BalancerConfig {
+            id: "bal_vless_fast".to_string(),
+            enabled: true,
+            name: "VLESS Auto".to_string(),
+            balancer_type: "urltest".to_string(),
+            mode: "least_test".to_string(),
+            check_interval: 15,
+            tolerance: 10,
+            ..Default::default()
+        });
+        store_ok.balancers.push(crate::store::BalancerConfig {
+            id: "bal_quic_safe".to_string(),
+            enabled: true,
+            name: "QUIC Safe".to_string(),
+            balancer_type: "urltest".to_string(),
+            mode: "least_test".to_string(),
+            check_interval: 60,
+            tolerance: 150,
+            ..Default::default()
+        });
+        store_ok.balancers.push(crate::store::BalancerConfig {
+            id: "bal_quic_prio".to_string(),
+            enabled: true,
+            name: "QUIC Priority".to_string(),
+            balancer_type: "priority".to_string(),
+            mode: "priority".to_string(),
+            check_interval: 15,
+            tolerance: 10,
+            ..Default::default()
+        });
+        store_ok.sections.push(crate::store::RoutingSection {
+            id: "SecVless".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["src_vless".to_string()],
+            balancer_refs: vec!["bal_vless_fast".to_string()],
+            ..Default::default()
+        });
+        store_ok.sections.push(crate::store::RoutingSection {
+            id: "SecQuicOk".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["src_hy2_ok".to_string()],
+            balancer_refs: vec!["bal_quic_safe".to_string(), "bal_quic_prio".to_string()],
+            ..Default::default()
+        });
+
+        let report_ok = assemble_doctor_report(
+            &state, &store_ok, &live, None, None, None, None, None, false, "", true,
+        );
+        assert!(
+            !report_ok.findings.iter().any(|f| f.id.starts_with("quic_")),
+            "safe/non-QUIC/disabled configs must not emit quic_* findings: {:?}",
+            report_ok.findings.iter().map(|f| &f.id).collect::<Vec<_>>()
+        );
+
+        // Compiled config fallback path: urltest + hysteria2 in core_config_path + run_local_doctor standalone.
+        let cfg_path = dir.join("core-config.json");
+        std::fs::write(
+            &cfg_path,
+            serde_json::to_string_pretty(&json!({
+                "outbounds": [
+                    {
+                        "type": "hysteria2",
+                        "tag": "hy2-compiled",
+                        "up_mbps": 1500,
+                        "down_mbps": 500
+                    },
+                    {
+                        "type": "urltest",
+                        "tag": "ut-compiled-quic",
+                        "outbounds": ["hy2-compiled", "vless-1"],
+                        "interval": "15s",
+                        "tolerance": 20
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let standalone = rt.block_on(async {
+            {
+                let mut d = state.data.write().await;
+                d.settings.lang = "en".to_string();
+                d.settings.core_config_path = cfg_path.to_string_lossy().into_owned();
+                d.outbound_sources = store_bad.outbound_sources.clone();
+                d.balancers = store_bad.balancers.clone();
+                d.sections = store_bad.sections.clone();
+            }
+            {
+                let now = unix_now_secs();
+                let mut l = state.live.write().await;
+                l.core_running = true;
+                l.wan_healthy = true;
+                l.dns_healthy = true;
+                l.nft_table_active = true;
+                l.outbound_health = vec![crate::store::OutboundHealthEntry {
+                    tag: "hy2-compiled".to_string(),
+                    kind: "hysteria2".to_string(),
+                    dial_ok: 2000,
+                    dial_fail: 2,
+                    last_err_class: "quic_timeout".to_string(),
+                    ..Default::default()
+                }];
+                l.outbound_deltas.insert(
+                    "hy2-compiled".to_string(),
+                    crate::store::OutboundDialDelta {
+                        prev_ok: 2000,
+                        prev_fail: 2,
+                        dial_ok_delta: 0,
+                        dial_fail_delta: 2,
+                        updated_at: now - 5,
+                    },
+                );
+            }
+            run_local_doctor(&state).await
+        });
+        for expected in [
+            "outbound_err_quic_timeout_hy2-compiled",
+            "quic_hysteria2_brutal_rate",
+            "quic_masque_mtu",
+            "quic_urltest_aggressive_bal_quic",
+            "quic_urltest_aggressive_ut-compiled-quic",
+        ] {
+            assert!(
+                standalone.findings.iter().any(|f| f.id == expected),
+                "standalone run_local_doctor missing {expected}: {:?}",
+                standalone
+                    .findings
+                    .iter()
+                    .map(|f| &f.id)
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
