@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-06 15:02+0300\n"
-"PO-Revision-Date: 2026-12-06 15:02+0300\n"
+"POT-Creation-Date: 2026-12-06 17:24+0300\n"
+"PO-Revision-Date: 2026-12-06 17:24+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -62,6 +62,18 @@ msgstr "+ Своя тема"
 msgid "+ add"
 msgstr "+ добавить"
 
+msgid "+30 days"
+msgstr "+30 дней"
+
+msgid "+7 days"
+msgstr "+7 дней"
+
+msgid "+90 days"
+msgstr "+90 дней"
+
+msgid "-- Add tier --"
+msgstr "-- Добавить уровень --"
+
 msgid "-- Add tier from this section --"
 msgstr "-- Добавить ступень из этой секции --"
 
@@ -73,6 +85,9 @@ msgstr "-- Выберите входящий сервер --"
 
 msgid "-- Select connection of this section --"
 msgstr "-- Выберите подключение этой секции --"
+
+msgid "-- Select device --"
+msgstr "-- Выберите устройство --"
 
 msgid "-- Select or type port/range --"
 msgstr "-- Выберите или введите порт/диапазон --"
@@ -533,6 +548,9 @@ msgstr "Укажите URL или локальные пути к спискам 
 msgid "Add URLs or local paths to .trs / .srs / .json / .lst / .txt lists. Subnets are ignored by default."
 msgstr "Укажите URL или локальные пути к спискам .trs / .srs / .json / .lst / .txt. Подсети по умолчанию игнорируются."
 
+msgid "Add User"
+msgstr "Добавить пользователя"
+
 msgid "Add a balancer"
 msgstr "Добавить балансировщик"
 
@@ -574,6 +592,9 @@ msgstr "Добавить подписку, прокси-ссылку, тунне
 
 msgid "Add to Connections Pool only"
 msgstr "Только в пул подключений (без секции)"
+
+msgid "Add user"
+msgstr "Добавить пользователя"
 
 msgid "Added"
 msgstr "Добавлено"
@@ -1691,6 +1712,9 @@ msgstr "Фоновая передача (Bulk)"
 msgid "Bulk Paste Share Links (Multiline)"
 msgstr "Массовая вставка ссылок (по одной на строку)"
 
+msgid "By default this section inherits shared Priority Tiers from the balancer. Enable only if this section needs a custom tier order."
+msgstr "По умолчанию эта секция наследует общие уровни приоритета от балансировщика. Включайте только если для секции нужен отдельный порядок уровней."
+
 msgid "By flag emoji from name"
 msgstr "По эмодзи флага из имени"
 
@@ -1855,6 +1879,9 @@ msgstr "Смена узла в одном уровне"
 
 msgid "Changes"
 msgstr "Изменения"
+
+msgid "Changes made to the balancer apply automatically"
+msgstr "Изменения в балансировщике применяются автоматически"
 
 msgid "Channel"
 msgstr "Канал"
@@ -2084,6 +2111,9 @@ msgstr "Сбросить все"
 msgid "Clear search"
 msgstr "Очистить поиск"
 
+msgid "Clear the section override and return to the shared tiers defined on the balancer (does not modify the balancer itself)."
+msgstr "Очистить переопределение в секции и вернуться к общим уровням балансировщика (настройки самого балансировщика не изменяются)."
+
 msgid "Click \"Save login settings\" below to apply — the general router save button does not apply panel login settings."
 msgstr "Нажмите кнопку «Сохранить настройки входа» ниже — общая кнопка сохранения настроек роутера не применяет параметры входа."
 
@@ -2278,6 +2308,12 @@ msgstr "Закрыть все подключения"
 
 msgid "Close connection"
 msgstr "Закрыть подключение"
+
+msgid "Close filtered"
+msgstr "Сброс фильтра"
+
+msgid "Close filtered connections (with dry-run preview)"
+msgstr "Сбросить соединения по текущему фильтру (с предпросмотром)"
 
 msgid "Close menu"
 msgstr "Закрыть меню"
@@ -2498,6 +2534,9 @@ msgstr "Конфигурация узлов и правил"
 msgid "Configured detour"
 msgstr "Настроенный маршрут"
 
+msgid "Confirm filtered connection reset"
+msgstr "Подтверждение сброса соединений"
+
 msgid "Confirm password"
 msgstr "Подтверждение пароля"
 
@@ -2653,6 +2692,12 @@ msgstr "Копировать JSON"
 
 msgid "Copy Link"
 msgstr "Скопировать ссылку"
+
+msgid "Copy PAC snippet"
+msgstr "Копировать PAC-фрагмент"
+
+msgid "Copy Subscription URL"
+msgstr "Копировать URL подписки"
 
 msgid "Copy Support Report"
 msgstr "Скопировать отчет для поддержки"
@@ -3371,6 +3416,9 @@ msgstr "ОС устройства (x-device-os)"
 msgid "Device Pool"
 msgstr "Пул устройств"
 
+msgid "Device Trace & QoS"
+msgstr "Трассировка устройства и приоритет QoS"
+
 msgid "Device does not broadcast its hostname via DHCP when privacy protection is enabled (Private Wi-Fi address)."
 msgstr "Устройство не передаёт своё имя по DHCP при включённой защите приватности (частный адрес Wi-Fi)."
 
@@ -3385,6 +3433,12 @@ msgstr "Имя устройства"
 
 msgid "Device or IP"
 msgstr "Устройство или IP"
+
+msgid "Device trace and QoS"
+msgstr "Трассировка и QoS устройства"
+
+msgid "Device trace failed"
+msgstr "Ошибка трассировки"
 
 msgid "Device updated"
 msgstr "Режим устройства обновлен"
@@ -3487,6 +3541,9 @@ msgstr "Прямой выход мимо прокси (WAN)"
 
 msgid "Direct via router WAN"
 msgstr "Напрямую через домашний интернет"
+
+msgid "Disable"
+msgstr "Отключить"
 
 msgid "Disable Cookies"
 msgstr "Отключить Cookie"
@@ -4070,6 +4127,9 @@ msgstr "Введите целое число минут от 0 до 1440"
 msgid "Enter an hour from 0 to 23"
 msgstr "Введите час от 0 до 23"
 
+msgid "Enter or select a local device IP address."
+msgstr "Введите или выберите локальный IP-адрес устройства."
+
 msgid "Enter the API token obtained from @BotFather."
 msgstr "Введите токен API, полученный от @BotFather."
 
@@ -4081,6 +4141,9 @@ msgstr "Введите URL подписки"
 
 msgid "Enter time as H or HH:MM (e.g. 23 or 23:00)"
 msgstr "Введите время в формате Ч или ЧЧ:ММ (например, 23 или 23:00)"
+
+msgid "Enter user name"
+msgstr "Введите имя пользователя"
 
 msgid "Enter valid domain names, one per line."
 msgstr "Введите корректные домены, по одному на строку."
@@ -4268,6 +4331,15 @@ msgstr "Ожидался IPv6 CIDR (например, fc00::/18)"
 msgid "Expecting: %s"
 msgstr "Ожидалось: %s"
 
+msgid "Expired"
+msgstr "Истёк"
+
+msgid "Expires"
+msgstr "Истекает"
+
+msgid "Expiry"
+msgstr "Срок действия"
+
 msgid "Export"
 msgstr "Экспорт"
 
@@ -4418,6 +4490,9 @@ msgstr "Не удалось применить конфигурацию DNS"
 msgid "Failed to apply DNS settings"
 msgstr "Не удалось применить настройки DNS"
 
+msgid "Failed to apply QoS"
+msgstr "Не удалось применить QoS"
+
 msgid "Failed to apply configuration"
 msgstr "Не удалось применить конфигурацию"
 
@@ -4550,6 +4625,9 @@ msgstr "Не удалось импортировать файл темы"
 msgid "Failed to import transfer ticket"
 msgstr "Не удалось импортировать пакет переноса"
 
+msgid "Failed to inspect filtered connections"
+msgstr "Ошибка проверки фильтра"
+
 msgid "Failed to install version"
 msgstr "Не удалось установить версию"
 
@@ -4570,6 +4648,9 @@ msgstr "Не удалось загрузить описание релиза."
 
 msgid "Failed to load snapshots"
 msgstr "Не удалось загрузить снапшоты"
+
+msgid "Failed to load users"
+msgstr "Не удалось загрузить пользователей"
 
 msgid "Failed to load versions"
 msgstr "Не удалось загрузить версии"
@@ -4936,6 +5017,9 @@ msgstr "Фильтр (включение плюс исключение)"
 
 msgid "Filtered Server Groups from Pool (Optional)"
 msgstr "Группы серверов из пула (опционально)"
+
+msgid "Filtered close request failed"
+msgstr "Ошибка запроса фильтрации соединений"
 
 msgid "Finished with code"
 msgstr "Завершено с кодом"
@@ -5335,6 +5419,9 @@ msgstr "Ссылка на подписку HTTP/HTTPS, импортируема�
 
 msgid "HTTPS / QUIC Port"
 msgstr "Порт HTTPS / QUIC"
+
+msgid "HTTPS Forward Proxy (PAC)"
+msgstr "HTTPS-прокси (PAC)"
 
 msgid "HWID"
 msgstr "HWID"
@@ -5963,6 +6050,9 @@ msgstr "Информация"
 msgid "Inherit global DNS servers and backup resolvers automatically instead of configuring separate servers for this section."
 msgstr "Автоматически наследовать глобальные DNS-серверы и резервные резолверы вместо отдельной настройки серверов для этой секции."
 
+msgid "Inherited from Balancer"
+msgstr "Унаследовано от балансировщика"
+
 msgid "Init Packet Magic Header (S1)"
 msgstr "Magic-заголовок пакета инициализации (S1)"
 
@@ -6028,6 +6118,9 @@ msgstr "Внутренний шифр"
 
 msgid "Insecure Concurrency"
 msgstr "Параллельные соединения (Insecure Concurrency)"
+
+msgid "Inspect"
+msgstr "Проверить"
 
 msgid "Instagram / Meta (Web + CDN)"
 msgstr "Instagram / Meta (веб + CDN)"
@@ -6773,6 +6866,9 @@ msgstr "Светлая основа"
 msgid "Lightweight proxy server for LAN devices or Telegram MTProto"
 msgstr "Локальный или внешний прокси-сервер для устройств и Telegram"
 
+msgid "Limit (GiB, 0=unlim)"
+msgstr "Лимит (ГиБ, 0=безлимит)"
+
 msgid "Links"
 msgstr "Ссылки"
 
@@ -6911,6 +7007,9 @@ msgstr "Загрузка списка устройств LAN..."
 msgid "Loading connections"
 msgstr "Загрузка подключений"
 
+msgid "Loading device diagnostics..."
+msgstr "Загрузка диагностики устройства..."
+
 msgid "Loading release description..."
 msgstr "Загрузка описания релиза..."
 
@@ -6922,6 +7021,9 @@ msgstr "Получение списка сервисов..."
 
 msgid "Loading stability metrics..."
 msgstr "Загрузка метрик стабильности..."
+
+msgid "Loading users..."
+msgstr "Загрузка пользователей..."
 
 msgid "Loading versions..."
 msgstr "Загрузка версий..."
@@ -7144,6 +7246,9 @@ msgstr "Сводка правила (сервисы, домены, подсет�
 
 msgid "Matched condition"
 msgstr "Сработавшее условие"
+
+msgid "Matched routing sections"
+msgstr "Совпавшие секции маршрутизации"
 
 msgid "Matched rule"
 msgstr "Сработавшее правило"
@@ -7397,6 +7502,9 @@ msgstr "Стратегия оценки Multi-URL"
 msgid "Multi-URL strategy"
 msgstr "Стратегия проверки URL"
 
+msgid "Multi-user access is enabled, and there are currently 0 active users. This inbound is locked and will not accept connections until an active user is added."
+msgstr "Многопользовательский доступ включён, сейчас активных пользователей: 0. Входной узел заблокирован и не принимает подключения, пока не добавлен хотя бы один активный пользователь."
+
 msgid "Multiplex"
 msgstr "Мультиплексирование"
 
@@ -7505,6 +7613,9 @@ msgstr "Необходимо указать имя сетевого интерф
 msgid "Network error during check"
 msgstr "Сетевая ошибка при проверке"
 
+msgid "Network error loading trace"
+msgstr "Сетевая ошибка загрузки трассировки"
+
 msgid "Network interface settings"
 msgstr "Настройки сетевого интерфейса"
 
@@ -7582,6 +7693,9 @@ msgstr "Нет активных подключений"
 
 msgid "No active connections (standby mode)"
 msgstr "Нет активных соединений (режим ожидания)"
+
+msgid "No active core connections matched the filter."
+msgstr "Активные соединения core по выбранному фильтру не найдены."
 
 msgid "No active entries"
 msgstr "Нет активных записей"
@@ -7664,6 +7778,9 @@ msgstr "Ошибок и дубликатов не найдено"
 msgid "No events match the selected filters"
 msgstr "Нет событий по выбранным фильтрам"
 
+msgid "No expiry"
+msgstr "Бессрочно"
+
 msgid "No explicit DNS detour; default routing applies"
 msgstr "Отдельный маршрут DNS не задан; применяется маршрутизация по умолчанию"
 
@@ -7690,6 +7807,9 @@ msgstr "Записи не найдены"
 
 msgid "No matching items found"
 msgstr "По запросу ничего не найдено"
+
+msgid "No matching sections"
+msgstr "Нет совпадений"
 
 msgid "No more versions found"
 msgstr "Других версий не найдено"
@@ -7733,6 +7853,9 @@ msgstr "Ни один сервер в кэшированном пуле сейч
 msgid "No servers matched."
 msgstr "Нет подходящих серверов."
 
+msgid "No shared tiers configured on this balancer yet. Configure shared tiers on the Balancers page or enable a section override below."
+msgstr "На этом балансировщике ещё не настроены общие уровни приоритета. Настройте их на странице «Балансировщики» или включите переопределение ниже."
+
 msgid "No snapshots yet"
 msgstr "Снапшотов пока нет"
 
@@ -7756,6 +7879,9 @@ msgstr "Протестированных серверов пока нет. На�
 
 msgid "No tiers selected — all section connections are used."
 msgstr "Уровни не выбраны — используются все подключения секции."
+
+msgid "No users configured yet."
+msgstr "Пользователи ещё не настроены."
 
 msgid "No versions found"
 msgstr "Версии не найдены"
@@ -8258,6 +8384,9 @@ msgstr "Пул подключений"
 msgid "Output Network Interface"
 msgstr "Выходной сетевой интерфейс"
 
+msgid "Override Tiers for This Section"
+msgstr "Переопределить уровни для этой секции"
+
 msgid "Override the default OpenWrt device headers for this subscription"
 msgstr "Переопределить стандартные заголовки устройства OpenWrt для этой подписки"
 
@@ -8365,6 +8494,9 @@ msgstr "Пароль"
 
 msgid "Password (Optional)"
 msgstr "Пароль (необязательно)"
+
+msgid "Password (auto if empty)"
+msgstr "Пароль (авто, если пусто)"
 
 msgid "Password (optional second PSK)"
 msgstr "Пароль (необязательный второй ключ PSK)"
@@ -9044,6 +9176,9 @@ msgstr "Публичный хост"
 msgid "Purple"
 msgstr "Фиолетовый"
 
+msgid "QR"
+msgstr "QR"
+
 msgid "QR / Client Link"
 msgstr "QR / Подключение"
 
@@ -9079,6 +9214,9 @@ msgstr "QUOTA • ПО КВОТЕ ТРАФИКА"
 
 msgid "QoS Priority Engine (DSCP)"
 msgstr "Движок приоритета QoS (DSCP)"
+
+msgid "QoS update failed"
+msgstr "Ошибка применения QoS"
 
 msgid "Quarantine"
 msgstr "Карантин"
@@ -9139,6 +9277,9 @@ msgstr "Quota (Балансировка по квоте трафика)"
 
 msgid "Quota (Traffic Quota Balancer)"
 msgstr "Квота трафика (ротация по лимиту МиБ)"
+
+msgid "Quota exceeded"
+msgstr "Квота исчерпана"
 
 msgid "RAG Knowledge Base + Live Route Probe Context"
 msgstr "База знаний RAG + живая телеметрия проб маршрута"
@@ -9277,6 +9418,9 @@ msgstr "Недавно"
 
 msgid "Recent Blocked Log"
 msgstr "Журнал последних блокировок"
+
+msgid "Recent events"
+msgstr "Недавние события"
 
 msgid "Recommended DNS Configuration"
 msgstr "Рекомендованная конфигурация DNS"
@@ -9476,11 +9620,17 @@ msgstr "Сбросить"
 msgid "Reset Bootstrap DNS"
 msgstr "Сбросить Bootstrap DNS"
 
+msgid "Reset Override"
+msgstr "Сбросить переопределение"
+
 msgid "Reset Settings"
 msgstr "Сбросить настройки"
 
 msgid "Reset Stats"
 msgstr "Сбросить статистику"
+
+msgid "Reset Traffic"
+msgstr "Сбросить трафик"
 
 msgid "Reset active sessions"
 msgstr "Сброс сессий при смене"
@@ -9496,6 +9646,9 @@ msgstr "Сбросить к исходным настройкам"
 
 msgid "Reset to Standard"
 msgstr "Сбросить к стандартному"
+
+msgid "Reset to balancer levels"
+msgstr "Сбросить к уровням балансировщика"
 
 msgid "Reset to default"
 msgstr "Сбросить по умолчанию"
@@ -10229,6 +10382,9 @@ msgstr "Пул секции"
 msgid "Section Pool Narrowing Filter"
 msgstr "Фильтр сужения пула серверов секции"
 
+msgid "Section Priority Tiers (Override)"
+msgstr "Уровни приоритета секции (переопределение)"
+
 msgid "Section Rules Content"
 msgstr "Содержимое правил секции"
 
@@ -10778,6 +10934,9 @@ msgstr "Профиль шейпера трафика"
 msgid "Shared CDN / Anycast Warning"
 msgstr "Предупреждение: общий диапазон CDN / Anycast"
 
+msgid "Shared Priority Tiers (Groups / Sources / Servers)"
+msgstr "Общие уровни приоритета (группы / источники / серверы)"
+
 msgid "Shifts new streams to remaining under-quota nodes once a node reaches its MiB cap"
 msgstr "Автоматический перевод новых соединений на другие узлы пула после исчерпания заданного лимита трафика в МиБ"
 
@@ -11014,6 +11173,9 @@ msgstr "Источники"
 
 msgid "Specific Sections (Select sections below)"
 msgstr "Выборочные секции (Выберите секции ниже)"
+
+msgid "Specify a device, host, or route filter before closing filtered connections."
+msgstr "Укажите фильтр по устройству, домену или маршруту для выборочного сброса."
 
 msgid "Specify a file path"
 msgstr "Укажите путь к файлу"
@@ -12239,6 +12401,9 @@ msgstr "Всего целей"
 msgid "Trace"
 msgstr "Трассировка"
 
+msgid "Trace / QoS"
+msgstr "Трассировка / QoS"
+
 msgid "Trace Route"
 msgstr "Проверить маршрут"
 
@@ -12292,6 +12457,9 @@ msgstr "Трафик этого уровня идёт напрямую."
 
 msgid "Traffic from these client IP addresses, CIDRs, or MAC addresses (source_ip_cidr) will never be routed through this section. To exclude destination IPs/subnets, use \"Excluded Destination Subnets (CIDR)\" below."
 msgstr "Трафик с указанных IP-адресов, CIDR или MAC-адресов клиентов (source_ip_cidr) не будет направляться через эту секцию. Для исключения целевых IP/подсетей используйте поле «Исключённые целевые подсети (CIDR)» ниже."
+
+msgid "Traffic limit in GiB (0 = unlimited)"
+msgstr "Лимит трафика в ГиБ (0 = безлимит)"
 
 msgid "Traffic of specified protocols (e.g. BitTorrent, QUIC, STUN) will bypass this section."
 msgstr "Трафик указанных протоколов (например BitTorrent, QUIC, STUN) будет обходить эту секцию."
@@ -12526,6 +12694,9 @@ msgstr "URL или локальные пути к текстовым списк�
 
 msgid "UUID"
 msgstr "UUID"
+
+msgid "UUID (auto if empty)"
+msgstr "UUID (авто, если пусто)"
 
 msgid "UUID / Password"
 msgstr "UUID / Пароль"
@@ -12905,6 +13076,9 @@ msgstr "Идентификатор / UUID пользователя"
 msgid "User custom strategy"
 msgstr "Пользовательская стратегия"
 
+msgid "User name (e.g. Alice)"
+msgstr "Имя пользователя (например, Alice)"
+
 msgid "User names (e.g. from VLESS/Trojan/SS/JSON inbound users) that are forbidden from reaching LAN subnets. Leave empty to restrict all users on this inbound."
 msgstr "Имена пользователей (например, из пользователей VLESS/Trojan/SS/JSON inbound), которым запрещен доступ к подсетям LAN. Оставьте пустым, чтобы ограничить всех пользователей данного inbound."
 
@@ -12928,6 +13102,9 @@ msgstr "Имя пользователя не может быть пустым"
 
 msgid "Username for auth-user-pass authentication"
 msgstr "Имя пользователя для авторизации auth-user-pass"
+
+msgid "Users"
+msgstr "Пользователи"
 
 msgid "Uses router system credentials (verified via OpenWrt ubus session). Changing the router password in System -> Administration applies here automatically."
 msgstr "Используются системные логин и пароль роутера (проверяются через OpenWrt ubus session). Смена пароля роутера в «Система → Администрирование» автоматически действует и здесь."
@@ -13571,6 +13748,9 @@ msgstr "host+1 (1-й байт имени хоста)"
 msgid "hosts lists"
 msgstr "списки hosts"
 
+msgid "inherited from balancer"
+msgstr "унаследовано от балансировщика"
+
 msgid "internal port closed on WAN"
 msgstr "внутренний порт закрыт на WAN"
 
@@ -13711,6 +13891,12 @@ msgstr "с"
 
 msgid "schedules"
 msgstr "расписания"
+
+msgid "section override"
+msgstr "переопределение секции"
+
+msgid "section overrides"
+msgstr "переопределений секций"
 
 msgid "selected"
 msgstr "выбран сейчас"
@@ -14024,9 +14210,6 @@ msgstr "— стабильно (TProxy)"
 msgid "Choose whether this server listens on all interfaces, only Local (LAN), or a specific External (WAN) interface IP."
 msgstr "Выберите, слушает ли сервер на всех интерфейсах, только в локальной сети (LAN) или на конкретном внешнем адресе (WAN)."
 
-msgid "Expires"
-msgstr "Истекает"
-
 msgid "Interface IPv4/IPv6 addresses (e.g. 10.8.1.2/32)."
 msgstr "IPv4/IPv6-адреса интерфейса (например, 10.8.1.2/32)."
 
@@ -14182,9 +14365,6 @@ msgstr "Выделенная cgroup недоступна"
 
 msgid "Direct Proxy"
 msgstr "Прямой прокси (Direct Proxy)"
-
-msgid "Disable"
-msgstr "Отключить"
 
 msgid "Disable Direct"
 msgstr "Отключить прямой обход"
