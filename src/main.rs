@@ -5,6 +5,8 @@
 
 #![recursion_limit = "256"]
 
+#[cfg(feature = "monitoring-full")]
+mod adaptive_probes;
 #[cfg(feature = "adguard-hosts")]
 mod adguard_hosts;
 #[cfg(feature = "ai-doctor")]
@@ -25,6 +27,8 @@ mod net_stack;
 mod net_stack_iptables;
 mod platform;
 mod platform_keenetic;
+#[cfg(feature = "monitoring-full")]
+mod service_health;
 mod simple_regex;
 #[cfg(feature = "smart-detect")]
 mod smart_detect;

@@ -1569,6 +1569,10 @@ pub struct GlobalSettings {
     pub preferred_edition: String,
     #[serde(default)]
     pub preferred_core_edition: String,
+    #[serde(default = "default_off_str")]
+    pub service_health_mode: String,
+    #[serde(default)]
+    pub adaptive_probes_enabled: bool,
 }
 
 impl Default for GlobalSettings {
@@ -1846,6 +1850,8 @@ impl Default for GlobalSettings {
             entware_dns_port: default_entware_dns_port(),
             preferred_edition: String::new(),
             preferred_core_edition: String::new(),
+            service_health_mode: default_off_str(),
+            adaptive_probes_enabled: false,
         }
     }
 }
@@ -5628,6 +5634,8 @@ impl RouterStoreData {
                         self.settings.section_failover_enabled = prev.section_failover_enabled;
                         self.settings.section_failover_threshold = prev.section_failover_threshold;
                         self.settings.qos_priority_engine = prev.qos_priority_engine;
+                        self.settings.service_health_mode = prev.service_health_mode;
+                        self.settings.adaptive_probes_enabled = prev.adaptive_probes_enabled;
                     }
                     let has_key = |k: &str| b.lists.contains_key(k) || b.options.contains_key(k);
                     if let Some(v) = b.opt("proxy_mode") {
@@ -6085,6 +6093,12 @@ impl RouterStoreData {
                         .and_then(|s| s.parse().ok())
                     {
                         self.settings.section_failover_threshold = v;
+                    }
+                    if let Some(v) = b.opt("service_health_mode") {
+                        self.settings.service_health_mode = v.to_string();
+                    }
+                    if let Some(v) = b.opt("adaptive_probes_enabled") {
+                        self.settings.adaptive_probes_enabled = parse_bool(v);
                     }
                     if let Some(v) = b.opt("wan_failover_primary") {
                         self.settings.wan_failover_primary = v.to_string();
@@ -11851,6 +11865,12 @@ pub struct LiveTelemetry {
     pub incidents: Vec<IncidentRecord>,
     #[serde(default)]
     pub last_store_recovery_warning: Option<String>,
+    #[cfg(feature = "monitoring-full")]
+    #[serde(default)]
+    pub service_health: crate::service_health::ServiceHealthSummary,
+    #[cfg(feature = "monitoring-full")]
+    #[serde(default)]
+    pub adaptive_probe_stats: crate::adaptive_probes::AdaptiveProbeStats,
 }
 
 impl LiveTelemetry {

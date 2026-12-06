@@ -2683,6 +2683,19 @@ async fn dispatch_api(
             let bundle = diagnostics::build_support_bundle_with_core(state, core).await;
             send_json(stream, 200, &bundle).await
         }
+        #[cfg(feature = "monitoring-full")]
+        ("GET", "/api/diagnostics/service-health") => {
+            let live = state.live.read().await;
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "service_health": live.service_health,
+                    "adaptive_probes": live.adaptive_probe_stats,
+                }),
+            )
+            .await
+        }
         ("GET", "/api/diagnostics/known-good") | ("GET", "/api/agent/v1/known-good") => {
             let exists = state.lkg_path.exists();
             let live = state.live.read().await;
@@ -4985,6 +4998,7 @@ fn apply_settings_save_payload(
                     | "honeypot_enabled"
                     | "enable_badwan_interface_monitoring"
                     | "wan_failover_enabled"
+                    | "adaptive_probes_enabled"
                     | "tailscale_enabled"
                     | "download_all_presets"
                     | "luci_launcher_auto_open"

@@ -7356,6 +7356,10 @@ function createSettingsContent(section, capabilities) {
     typeof main === 'undefined' ||
     typeof main.hasEditionFeature !== 'function' ||
     main.hasEditionFeature('smart_detect', capabilities?.edition);
+  const hasMonitoringFullFeature =
+    typeof main === 'undefined' ||
+    typeof main.hasEditionFeature !== 'function' ||
+    main.hasEditionFeature('monitoring_full', capabilities?.edition);
 
   /* @tachyon-full-only:start */
   if (hasAiDoctorFeature) {
@@ -7706,6 +7710,41 @@ function createSettingsContent(section, capabilities) {
   o.default = '0';
   o.rmempty = false;
   o.depends('enable_watchdog', '1');
+
+  /* @tachyon-full-only:start */
+  if (hasMonitoringFullFeature) {
+    // Causal Service Health FSM Mode (Monitoring Full only)
+    o = section.taboption(
+      'ai',
+      form.ListValue,
+      'service_health_mode',
+      _('Service Health Mode'),
+      _(
+        'Tracks causal section and root-cause telemetry (WAN vs DNS vs firewall vs node leaf) without interfering with manual pins or Kill Switch. Assist mode additionally clears stalled flows when a healthy backup exists.',
+      ),
+    );
+    o.value('off', _('Off (Default)'));
+    o.value('diagnostic', _('Diagnostic (Observe Only)'));
+    o.value('assist', _('Assist (Bounded Safe Recovery)'));
+    o.default = 'off';
+    o.rmempty = false;
+    o.depends('enable_watchdog', '1');
+
+    // Bounded Adaptive Probe Scheduler (Monitoring Full only)
+    o = section.taboption(
+      'ai',
+      form.Flag,
+      'adaptive_probes_enabled',
+      _('Adaptive Probe Scheduling'),
+      _(
+        'Reduces idle diagnostic polling with backoff (WAN/DNS up to 60s, diagnostic up to 300s) while snapping to 15s on faults and preserving 5s Native Priority failover intact.',
+      ),
+    );
+    o.default = '0';
+    o.rmempty = false;
+    o.depends('enable_watchdog', '1');
+  }
+  /* @tachyon-full-only:end */
 
   // Anomaly Detection
   o = section.taboption(
