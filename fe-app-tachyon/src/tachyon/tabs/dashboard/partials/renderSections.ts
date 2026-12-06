@@ -7,6 +7,7 @@ import {
   renderZapIcon,
   renderAlertTriangleIcon,
   renderCheckIcon,
+  renderClockIcon,
   renderGlobeIcon,
   renderPinIcon,
 } from '../../../../icons';
@@ -25,6 +26,10 @@ import { decodeSubHeaderValue } from '../../../../helpers/decodeSubHeader';
 import { showToast } from '../../../../helpers/showToast';
 import { TachyonShellMethods } from '../../../methods/shell';
 import { Tachyon } from '../../../types';
+import {
+  formatRemainingTtl,
+  TempOverrideEntry,
+} from '../../../services/tempOverridesClient';
 import { renderFlagEmojis } from './renderFlagEmojis';
 import {
   isPrivacyModeEnabled,
@@ -626,6 +631,94 @@ interface IRenderSectionsProps {
   getNodeExitCountry?: (nodeCode: string) => NodeExitCountryEntry | undefined;
   onEnsureNodeExitCountries?: (nodeCodes: string[]) => void;
   onRefreshNodeExitCountry?: (nodeCode: string) => void;
+  activeTempOverride?: TempOverrideEntry | null;
+  onSetTempOverride?: (
+    sectionName: string,
+    selector: string,
+    tag: string,
+    displayName: string,
+  ) => void;
+  onClearTempOverride?: (sectionId: string) => void;
+}
+
+function renderTempOverrideButton(
+  section: Tachyon.OutboundGroup,
+  outbound: Tachyon.Outbound,
+  onSetTempOverride: NonNullable<IRenderSectionsProps['onSetTempOverride']>,
+) {
+  return E(
+    'button',
+    {
+      type: 'button',
+      class: 'btn tachyon_dashboard-page__outbound-grid__item__copy-button',
+      'data-action': 'temp-override',
+      title: _('Switch temporarily (auto-revert)'),
+      'aria-label': _('Switch temporarily (auto-revert)'),
+      click: (event: MouseEvent) => {
+        event.stopPropagation();
+        onSetTempOverride(
+          section.sectionName,
+          section.code,
+          outbound.code,
+          outbound.displayName || outbound.code,
+        );
+      },
+    } as Record<string, unknown>,
+    renderClockIcon(15),
+  );
+}
+
+function renderTempOverrideBadge(
+  activeTempOverride: TempOverrideEntry,
+  onClearTempOverride?: (sectionId: string) => void,
+  asBanner = false,
+) {
+  const revertBtn = onClearTempOverride
+    ? [
+        E(
+          'button',
+          {
+            type: 'button',
+            class: 'btn cbi-button-neutral tachyon-temp-override-pill__revert',
+            'data-action': 'revert-temp-override',
+            click: (ev: MouseEvent) => {
+              ev.stopPropagation();
+              onClearTempOverride(activeTempOverride.section_id);
+            },
+          } as Record<string, unknown>,
+          _('Revert'),
+        ),
+      ]
+    : [];
+  const labelText = `${activeTempOverride.target_tag} (${formatRemainingTtl(
+    activeTempOverride.remaining_secs,
+  )})`;
+
+  if (asBanner) {
+    return E(
+      'div',
+      {
+        class: 'tachyon-temp-override-banner',
+        'data-temp-override-banner': activeTempOverride.section_id,
+      } as Record<string, unknown>,
+      [
+        E('span', { class: 'tachyon-temp-override-banner__info' }, [
+          renderClockIcon(13),
+          E('span', {}, labelText),
+        ]),
+        ...revertBtn,
+      ],
+    );
+  }
+
+  return E(
+    'span',
+    {
+      class: 'tachyon-temp-override-pill',
+      'data-temp-override-badge': activeTempOverride.section_id,
+    } as Record<string, unknown>,
+    [renderClockIcon(12), E('span', {}, labelText), ...revertBtn],
+  );
 }
 
 const CONNECTION_ACTION_LABELS: Record<string, string> = {
@@ -1811,6 +1904,9 @@ function renderDefaultState({
   getNodeExitCountry,
   onEnsureNodeExitCountries,
   onRefreshNodeExitCountry,
+  activeTempOverride,
+  onSetTempOverride,
+  onClearTempOverride,
 }: IRenderSectionsProps) {
   const isConnectionNode =
     !section.withTagSelect &&
@@ -2362,6 +2458,13 @@ function renderDefaultState({
                   ),
                 ]
               : []),
+            ...(onSetTempOverride &&
+            canChooseOutbound &&
+            !isAutoGroup &&
+            !isServiceNode &&
+            !isConnectionNode
+              ? [renderTempOverrideButton(section, outbound, onSetTempOverride)]
+              : []),
             ...(canCopyLink
               ? [
                   E(
@@ -2785,6 +2888,18 @@ function renderDefaultState({
                         },
                       },
                       renderGlobeIcon(16),
+                    ),
+                  ]
+                : []),
+              ...(onSetTempOverride &&
+              canChooseOutbound &&
+              !isServiceNode &&
+              !isConnectionNode
+                ? [
+                    renderTempOverrideButton(
+                      section,
+                      outbound,
+                      onSetTempOverride,
                     ),
                   ]
                 : []),
@@ -3576,6 +3691,15 @@ function renderDefaultState({
                     ),
                     E('span', {}, section.displayName),
                     renderConfigErrorBadge(section),
+                    ...(activeTempOverride
+                      ? [
+                          renderTempOverrideBadge(
+                            activeTempOverride,
+                            onClearTempOverride,
+                            false,
+                          ),
+                        ]
+                      : []),
                     isCollapsed
                       ? (() => {
                           const selectedOutbound = section.outbounds.find(
@@ -4063,6 +4187,15 @@ function renderDefaultState({
               ],
             ),
           ]),
+      ...(hideSectionHeader && activeTempOverride
+        ? [
+            renderTempOverrideBadge(
+              activeTempOverride,
+              onClearTempOverride,
+              true,
+            ),
+          ]
+        : []),
       renderConfigErrorBanner(section),
       !isCollapsed
         ? E(

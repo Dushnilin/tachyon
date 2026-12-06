@@ -15786,6 +15786,159 @@ fn compile_core_config_with_lan_env(
     compile_core_config_with_rt_dir(store, wan6_available, lan_override, section_tags_out, None)
 }
 
+struct CompiledSourceOutbounds {
+    source_tag_map: HashMap<String, Vec<String>>,
+    outbounds: Vec<Value>,
+    endpoints: Vec<Value>,
+    ts_dns_metas: Vec<TailscaleEndpointDnsMeta>,
+}
+
+fn collect_compiled_source_outbounds(
+    store: &RouterStoreData,
+    seen_outbound_tags: &mut HashMap<String, bool>,
+) -> CompiledSourceOutbounds {
+    let mut all_built = build_all_source_outbounds(store);
+    let mut source_tag_map: HashMap<String, Vec<String>> = HashMap::new();
+    let mut outbounds: Vec<Value> = Vec::new();
+    let mut endpoints: Vec<Value> = Vec::new();
+    let mut ts_dns_metas: Vec<TailscaleEndpointDnsMeta> = Vec::new();
+
+    for src in &store.outbound_sources {
+        let pairs = all_built.remove(&src.id).unwrap_or_default();
+        let mut tags = Vec::new();
+        for (tag, obj, visible_in_selector) in pairs {
+            if obj.get("type").and_then(Value::as_str) == Some("openvpn-client") {
+                if visible_in_selector {
+                    tags.push(tag.clone());
+                }
+                if let std::collections::hash_map::Entry::Vacant(e) = seen_outbound_tags.entry(tag)
+                {
+                    e.insert(true);
+                    endpoints.push(obj);
+                }
+                continue;
+            }
+            if obj.get("type").and_then(Value::as_str) == Some("tailscale") {
+                let dns_overrides = if src.source_type == "tailscale" {
+                    Some((
+                        src.tailscale_accept_dns,
+                        src.tailscale_accept_default_resolvers,
+                    ))
+                } else {
+                    None
+                };
+                let (ep_obj, meta) =
+                    normalize_imported_tailscale_endpoint(obj, &tag, dns_overrides);
+                let ep_tag = meta.ep_tag.clone();
+                if visible_in_selector {
+                    tags.push(ep_tag.clone());
+                }
+                if let std::collections::hash_map::Entry::Vacant(e) =
+                    seen_outbound_tags.entry(ep_tag)
+                {
+                    e.insert(true);
+                    ts_dns_metas.push(meta);
+                    endpoints.push(ep_obj);
+                }
+                continue;
+            }
+            if visible_in_selector {
+                tags.push(tag.clone());
+            }
+            if let std::collections::hash_map::Entry::Vacant(e) = seen_outbound_tags.entry(tag) {
+                e.insert(true);
+                outbounds.push(obj);
+            }
+        }
+        source_tag_map.insert(src.id.clone(), tags);
+    }
+
+    CompiledSourceOutbounds {
+        source_tag_map,
+        outbounds,
+        endpoints,
+        ts_dns_metas,
+    }
+}
+
+#[cfg(feature = "monitoring-full")]
+pub(crate) fn resolve_section_selector_members_and_default(
+    store: &RouterStoreData,
+    section_id: &str,
+) -> Option<(Vec<String>, String)> {
+    let target_sec = store
+        .sections
+        .iter()
+        .find(|s| s.id == section_id && s.enabled)?;
+    let mut cloned_sec = target_sec.clone();
+    cloned_sec.active_selected_tag.clear();
+
+    let mut seen_outbound_tags: HashMap<String, bool> = HashMap::new();
+    let CompiledSourceOutbounds {
+        source_tag_map,
+        mut outbounds,
+        mut endpoints,
+        mut ts_dns_metas,
+    } = collect_compiled_source_outbounds(store, &mut seen_outbound_tags);
+
+    let bal_map: HashMap<&str, &BalancerConfig> =
+        store.balancers.iter().map(|b| (b.id.as_str(), b)).collect();
+    let sec_map: HashMap<&str, &RoutingSection> = store
+        .sections
+        .iter()
+        .map(|s| {
+            (
+                s.id.as_str(),
+                if s.id == section_id { &cloned_sec } else { s },
+            )
+        })
+        .collect();
+    let group_tag_map = build_outbound_group_map_with_outbounds(
+        &store.outbound_groups,
+        &store.outbound_sources,
+        &source_tag_map,
+        &outbounds,
+    );
+
+    let mut visited_secs = Vec::new();
+    let resolved_tag = resolve_section_outbound(
+        &cloned_sec,
+        &store.outbound_sources,
+        &source_tag_map,
+        &group_tag_map,
+        &sec_map,
+        &bal_map,
+        &mut outbounds,
+        &mut endpoints,
+        &mut ts_dns_metas,
+        &mut seen_outbound_tags,
+        &mut visited_secs,
+    );
+
+    let sel_tag = format!("sel-{section_id}");
+    if resolved_tag != sel_tag {
+        return None;
+    }
+    let sel_obj = outbounds
+        .iter()
+        .find(|o| o.get("tag").and_then(Value::as_str) == Some(sel_tag.as_str()))?;
+    let members: Vec<String> = sel_obj
+        .get("outbounds")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let default_tag = sel_obj
+        .get("default")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| members.first().cloned())
+        .unwrap_or_default();
+    Some((members, default_tag))
+}
+
 pub(crate) fn resolve_dns_inbound_bind(
     platform: crate::platform::PlatformKind,
     settings: &GlobalSettings,
@@ -16086,57 +16239,15 @@ fn compile_core_config_with_rt_dir(
     }));
 
     // 2. Collect all outbounds from `outbound_sources` with global tag uniqueness
-    let mut all_built = build_all_source_outbounds(store);
-    let mut source_tag_map: HashMap<String, Vec<String>> = HashMap::new();
-    for src in &store.outbound_sources {
-        let pairs = all_built.remove(&src.id).unwrap_or_default();
-        let mut tags = Vec::new();
-        for (tag, obj, visible_in_selector) in pairs {
-            if obj.get("type").and_then(Value::as_str) == Some("openvpn-client") {
-                if visible_in_selector {
-                    tags.push(tag.clone());
-                }
-                if let std::collections::hash_map::Entry::Vacant(e) = seen_outbound_tags.entry(tag)
-                {
-                    e.insert(true);
-                    endpoints.push(obj);
-                }
-                continue;
-            }
-            if obj.get("type").and_then(Value::as_str) == Some("tailscale") {
-                let dns_overrides = if src.source_type == "tailscale" {
-                    Some((
-                        src.tailscale_accept_dns,
-                        src.tailscale_accept_default_resolvers,
-                    ))
-                } else {
-                    None
-                };
-                let (ep_obj, meta) =
-                    normalize_imported_tailscale_endpoint(obj, &tag, dns_overrides);
-                let ep_tag = meta.ep_tag.clone();
-                if visible_in_selector {
-                    tags.push(ep_tag.clone());
-                }
-                if let std::collections::hash_map::Entry::Vacant(e) =
-                    seen_outbound_tags.entry(ep_tag)
-                {
-                    e.insert(true);
-                    ts_dns_metas.push(meta);
-                    endpoints.push(ep_obj);
-                }
-                continue;
-            }
-            if visible_in_selector {
-                tags.push(tag.clone());
-            }
-            if let std::collections::hash_map::Entry::Vacant(e) = seen_outbound_tags.entry(tag) {
-                e.insert(true);
-                outbounds.push(obj);
-            }
-        }
-        source_tag_map.insert(src.id.clone(), tags);
-    }
+    let CompiledSourceOutbounds {
+        source_tag_map,
+        outbounds: mut extra_outbounds,
+        endpoints: mut extra_endpoints,
+        ts_dns_metas: mut extra_ts_metas,
+    } = collect_compiled_source_outbounds(store, &mut seen_outbound_tags);
+    outbounds.append(&mut extra_outbounds);
+    endpoints.append(&mut extra_endpoints);
+    ts_dns_metas.append(&mut extra_ts_metas);
 
     // Always ensure a default `adaptive-desync-default` outbound exists when any section uses `desync` or `dns_desync_doh_dot` is enabled
     if (store.settings.dns_desync_doh_dot
@@ -23083,7 +23194,7 @@ fn normalize_sticky_hash(raw: &str) -> Vec<&'static str> {
     }
 }
 
-fn find_matching_outbound_tag(candidates: &[String], wanted: &str) -> Option<String> {
+pub(crate) fn find_matching_outbound_tag(candidates: &[String], wanted: &str) -> Option<String> {
     let w = wanted.trim();
     if w.is_empty() {
         return None;

@@ -352,6 +352,8 @@ pub struct CoreManager {
     boot_recovery_attempts: AtomicU32,
     last_boot_recovery_ts: PortableAtomicU64,
     pub watchdog: Mutex<crate::watchdog::WatchdogState>,
+    #[cfg(feature = "monitoring-full")]
+    pub(crate) selector_op_lock: Mutex<()>,
     #[cfg(feature = "switch-history")]
     switch_history: std::sync::OnceLock<Arc<SwitchRecorder>>,
     log_writer: std::sync::Mutex<Option<(PathBuf, Arc<std::sync::Mutex<CoreLogRotatingWriter>>)>>,
@@ -462,6 +464,8 @@ impl CoreManager {
             boot_recovery_attempts: AtomicU32::new(0),
             last_boot_recovery_ts: PortableAtomicU64::new(0),
             watchdog: Mutex::new(crate::watchdog::WatchdogState::default()),
+            #[cfg(feature = "monitoring-full")]
+            selector_op_lock: Mutex::new(()),
             #[cfg(feature = "switch-history")]
             switch_history: std::sync::OnceLock::new(),
             log_writer: std::sync::Mutex::new(None),
@@ -2724,6 +2728,8 @@ impl CoreManager {
         if self.state.live.read().await.core_running {
             boxed_fut(|| self.sync_active_selectors_from_runtime()).await;
         }
+        #[cfg(feature = "monitoring-full")]
+        boxed_fut(|| self.reconcile_temp_overrides_before_compile()).await;
         let store_snapshot = Box::new(self.state.data.read().await.clone());
         let veto = boxed_fut(|| net_stack::hold_kill_switch(&store_snapshot)).await;
         boxed_fut(|| self.stop_locked()).await;
@@ -3410,6 +3416,8 @@ impl CoreManager {
         // An external `PUT /proxies/sel-*` touches only the Core runtime: adopt
         // its current selection before recompiling so apply does not revert it.
         boxed_fut(|| self.sync_active_selectors_from_runtime()).await;
+        #[cfg(feature = "monitoring-full")]
+        boxed_fut(|| self.reconcile_temp_overrides_before_compile()).await;
         let store_snapshot = Box::new(self.state.data.read().await.clone());
         let reload_wan6 = crate::store::probe_wan6_runtime_state();
         boxed_fut(|| self.ensure_server_tls_certs(&store_snapshot)).await;
@@ -3771,87 +3779,172 @@ impl CoreManager {
         self.state.live.read().await.core_version.clone()
     }
 
+    #[cfg(feature = "monitoring-full")]
+    async fn reconcile_temp_overrides_before_compile(&self) {
+        boxed_fut(|| async {
+            if !crate::temp_overrides::temp_overrides_path_for_state(&self.state).exists() {
+                return;
+            }
+            let core_running = { self.state.live.read().await.core_running };
+            if core_running {
+                let _ = crate::temp_overrides::process_watchdog_sweep(
+                    self,
+                    crate::store::unix_now_secs(),
+                )
+                .await;
+                return;
+            }
+            let _op_guard = self.selector_op_lock.lock().await;
+            if !crate::temp_overrides::temp_overrides_path_for_state(&self.state).exists() {
+                return;
+            }
+            let state_dir = crate::temp_overrides::temp_overrides_dir_for_state(&self.state);
+            let mut d = self.state.data.write().await;
+            let (changed, _) = crate::temp_overrides::reconcile_store_before_restore_in(
+                &state_dir,
+                &mut d,
+                crate::store::unix_now_secs(),
+            );
+            if changed {
+                let _ = self.state.save_locked(&d);
+            }
+        })
+        .await;
+    }
+
     async fn restore_saved_selectors(&self, store_snapshot: &crate::store::RouterStoreData) {
-        let sel_path = crate::store::runtime_state_dir().join("selector_state.json");
-        let legacy_sel = crate::platform::paths()
-            .data_dir
-            .join("selector_state.json");
-        let mut sel_map: HashMap<String, String> = std::fs::read_to_string(&sel_path)
-            .or_else(|_| std::fs::read_to_string(&legacy_sel))
-            .or_else(|_| std::fs::read_to_string("/etc/tachyon/selector_state.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        for sec in &store_snapshot.sections {
-            if sec.enabled && !sec.active_selected_tag.trim().is_empty() {
-                sel_map.insert(format!("sel-{}", sec.id), sec.active_selected_tag.clone());
-                sel_map.insert(sec.id.clone(), sec.active_selected_tag.clone());
+        boxed_fut(|| async {
+            #[cfg(feature = "monitoring-full")]
+            let _op_guard = self.selector_op_lock.lock().await;
+            #[cfg(feature = "monitoring-full")]
+            let effective_store_owned: Option<Box<crate::store::RouterStoreData>> =
+                if crate::temp_overrides::temp_overrides_path_for_state(&self.state).exists() {
+                    let state_dir =
+                        crate::temp_overrides::temp_overrides_dir_for_state(&self.state);
+                    let mut reconciled = Box::new(store_snapshot.clone());
+                    let (changed, _) = crate::temp_overrides::reconcile_store_before_restore_in(
+                        &state_dir,
+                        &mut reconciled,
+                        crate::store::unix_now_secs(),
+                    );
+                    if changed {
+                        let mut d = self.state.data.write().await;
+                        let mut live_dirty = false;
+                        for r_sec in &reconciled.sections {
+                            if let Some(d_sec) = d.sections.iter_mut().find(|s| s.id == r_sec.id)
+                                && d_sec.active_selected_tag != r_sec.active_selected_tag
+                            {
+                                d_sec.active_selected_tag = r_sec.active_selected_tag.clone();
+                                live_dirty = true;
+                            }
+                        }
+                        if live_dirty {
+                            let _ = self.state.save_locked(&d);
+                        }
+                    }
+                    Some(reconciled)
+                } else {
+                    None
+                };
+            #[cfg(feature = "monitoring-full")]
+            let effective_store = effective_store_owned.as_deref().unwrap_or(store_snapshot);
+            #[cfg(not(feature = "monitoring-full"))]
+            let effective_store = store_snapshot;
+
+            let sel_path = crate::store::runtime_state_dir().join("selector_state.json");
+            let legacy_sel = crate::platform::paths()
+                .data_dir
+                .join("selector_state.json");
+            let mut sel_map: HashMap<String, String> = std::fs::read_to_string(&sel_path)
+                .or_else(|_| std::fs::read_to_string(&legacy_sel))
+                .or_else(|_| std::fs::read_to_string("/etc/tachyon/selector_state.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            for sec in &effective_store.sections {
+                if sec.enabled && !sec.active_selected_tag.trim().is_empty() {
+                    sel_map.insert(format!("sel-{}", sec.id), sec.active_selected_tag.clone());
+                    sel_map.insert(sec.id.clone(), sec.active_selected_tag.clone());
+                }
             }
-        }
-        if sel_map.is_empty() {
-            return;
-        }
-        let mut proxies_resp = None;
-        let retry_started = Instant::now();
-        for attempt in 0..4u8 {
-            if let Ok(v) = self.clash_request("GET", "/proxies", None).await {
-                proxies_resp = Some(v);
-                break;
-            }
-            if attempt >= 3 || retry_started.elapsed() >= Duration::from_millis(500) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(120)).await;
-        }
-        let Some(ref body) = proxies_resp else {
-            return;
-        };
-        let mut pruned_dirty = false;
-        let mut validated = Vec::with_capacity(sel_map.len());
-        let mut synced_updates = Vec::new();
-        let mut store_sec_updates: Vec<(String, String)> = Vec::new();
-        for (group, tag) in &sel_map {
-            let mut chosen = tag.clone();
-            let Some(group_obj) = body
-                .get("proxies")
-                .and_then(Value::as_object)
-                .and_then(|m| m.get(group))
-            else {
-                continue;
+            #[cfg(feature = "monitoring-full")]
+            let active_override_ids: std::collections::HashSet<String> = {
+                let state_dir = crate::temp_overrides::temp_overrides_dir_for_state(&self.state);
+                let mut ids = std::collections::HashSet::new();
+                for (sec_id, target_tag) in crate::temp_overrides::active_selector_overrides_in(
+                    &state_dir,
+                    effective_store,
+                    crate::store::unix_now_secs(),
+                ) {
+                    sel_map.insert(format!("sel-{sec_id}"), target_tag.clone());
+                    sel_map.insert(sec_id.clone(), target_tag);
+                    ids.insert(sec_id);
+                }
+                ids
             };
-            if !group_obj
-                .get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
-            {
-                continue;
+            if sel_map.is_empty() {
+                return;
             }
-            if let Some(all_arr) = group_obj.get("all").and_then(Value::as_array) {
-                let in_pool = all_arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .any(|cand| cand == chosen);
-                if !in_pool {
-                    let wanted_canon = config_gen::strip_dynamic_server_telemetry(&chosen);
-                    let telemetry_match = (!wanted_canon.is_empty())
-                        .then(|| {
-                            all_arr.iter().filter_map(Value::as_str).find(|cand| {
-                                config_gen::strip_dynamic_server_telemetry(cand)
-                                    .eq_ignore_ascii_case(&wanted_canon)
+            let mut proxies_resp = None;
+            let retry_started = Instant::now();
+            for attempt in 0..4u8 {
+                if let Ok(v) = self.clash_request("GET", "/proxies", None).await {
+                    proxies_resp = Some(v);
+                    break;
+                }
+                if attempt >= 3 || retry_started.elapsed() >= Duration::from_millis(500) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            let Some(ref body) = proxies_resp else {
+                return;
+            };
+            let mut pruned_dirty = false;
+            let mut validated = Vec::with_capacity(sel_map.len());
+            let mut synced_updates = Vec::new();
+            let mut store_sec_updates: Vec<(String, String)> = Vec::new();
+            for (group, tag) in &sel_map {
+                let mut chosen = tag.clone();
+                let Some(group_obj) = body
+                    .get("proxies")
+                    .and_then(Value::as_object)
+                    .and_then(|m| m.get(group))
+                else {
+                    continue;
+                };
+                if !group_obj
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+                {
+                    continue;
+                }
+                if let Some(all_arr) = group_obj.get("all").and_then(Value::as_array) {
+                    let in_pool = all_arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|cand| cand == chosen);
+                    if !in_pool {
+                        let wanted_canon = config_gen::strip_dynamic_server_telemetry(&chosen);
+                        let telemetry_match = (!wanted_canon.is_empty())
+                            .then(|| {
+                                all_arr.iter().filter_map(Value::as_str).find(|cand| {
+                                    config_gen::strip_dynamic_server_telemetry(cand)
+                                        .eq_ignore_ascii_case(&wanted_canon)
+                                })
                             })
-                        })
-                        .flatten()
-                        .or_else(|| {
-                            all_arr.iter().filter_map(Value::as_str).find(|cand| {
-                                config_gen::server_filter_name_matches(cand, &chosen, &[])
-                            })
-                        });
-                    if let Some(matched) = telemetry_match {
-                        chosen = matched.to_string();
-                        pruned_dirty = true;
-                    } else {
-                        let default_cand =
-                            group_obj
+                            .flatten()
+                            .or_else(|| {
+                                all_arr.iter().filter_map(Value::as_str).find(|cand| {
+                                    config_gen::server_filter_name_matches(cand, &chosen, &[])
+                                })
+                            });
+                        if let Some(matched) = telemetry_match {
+                            chosen = matched.to_string();
+                            pruned_dirty = true;
+                        } else {
+                            let default_cand = group_obj
                                 .get("default")
                                 .and_then(Value::as_str)
                                 .filter(|def_tag| {
@@ -3860,58 +3953,64 @@ impl CoreManager {
                                         .filter_map(Value::as_str)
                                         .any(|cand| cand == *def_tag)
                                 });
-                        if let Some(fallback) =
-                            default_cand.or_else(|| all_arr.iter().filter_map(Value::as_str).next())
-                        {
-                            chosen = fallback.to_string();
-                            pruned_dirty = true;
-                        } else {
-                            continue;
+                            if let Some(fallback) = default_cand
+                                .or_else(|| all_arr.iter().filter_map(Value::as_str).next())
+                            {
+                                chosen = fallback.to_string();
+                                pruned_dirty = true;
+                            } else {
+                                continue;
+                            }
+                        }
+                        if let Some(sec_id) = group.strip_prefix("sel-") {
+                            store_sec_updates.push((sec_id.to_string(), chosen.clone()));
                         }
                     }
-                    if let Some(sec_id) = group.strip_prefix("sel-") {
-                        store_sec_updates.push((sec_id.to_string(), chosen.clone()));
+                }
+                if group_obj.get("now").and_then(Value::as_str) == Some(chosen.as_str()) {
+                    if chosen != *tag {
+                        synced_updates.push((group.clone(), chosen));
+                    }
+                    continue;
+                }
+                validated.push((group.clone(), chosen));
+            }
+            for (group, tag) in synced_updates {
+                sel_map.insert(group, tag);
+            }
+            for (group, tag) in &validated {
+                let encoded = crate::store::url_encode_component(group);
+                let payload = json!({ "name": tag }).to_string();
+                let _ = self
+                    .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
+                    .await;
+                sel_map.insert(group.clone(), tag.clone());
+            }
+            if !store_sec_updates.is_empty() {
+                let mut d = self.state.data.write().await;
+                let mut changed = false;
+                for (sec_id, next_tag) in store_sec_updates {
+                    #[cfg(feature = "monitoring-full")]
+                    if active_override_ids.contains(&sec_id) {
+                        continue;
+                    }
+                    if let Some(sec) = d.sections.iter_mut().find(|s| s.id == sec_id)
+                        && sec.active_selected_tag != next_tag
+                    {
+                        sec.active_selected_tag = next_tag;
+                        changed = true;
                     }
                 }
-            }
-            if group_obj.get("now").and_then(Value::as_str) == Some(chosen.as_str()) {
-                if chosen != *tag {
-                    synced_updates.push((group.clone(), chosen));
-                }
-                continue;
-            }
-            validated.push((group.clone(), chosen));
-        }
-        for (group, tag) in synced_updates {
-            sel_map.insert(group, tag);
-        }
-        for (group, tag) in &validated {
-            let encoded = crate::store::url_encode_component(group);
-            let payload = json!({ "name": tag }).to_string();
-            let _ = self
-                .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
-                .await;
-            sel_map.insert(group.clone(), tag.clone());
-        }
-        if !store_sec_updates.is_empty() {
-            let mut d = self.state.data.write().await;
-            let mut changed = false;
-            for (sec_id, next_tag) in store_sec_updates {
-                if let Some(sec) = d.sections.iter_mut().find(|s| s.id == sec_id)
-                    && sec.active_selected_tag != next_tag
-                {
-                    sec.active_selected_tag = next_tag;
-                    changed = true;
+                if changed {
+                    let _ = self.state.save_locked(&d);
                 }
             }
-            if changed {
-                let _ = self.state.save_locked(&d);
+            if pruned_dirty && let Ok(raw) = serde_json::to_string_pretty(&sel_map) {
+                let sel_path = crate::store::runtime_state_dir().join("selector_state.json");
+                let _ = crypto_gen::write_file_if_changed(sel_path, raw.as_bytes());
             }
-        }
-        if pruned_dirty && let Ok(raw) = serde_json::to_string_pretty(&sel_map) {
-            let sel_path = crate::store::runtime_state_dir().join("selector_state.json");
-            let _ = crypto_gen::write_file_if_changed(sel_path, raw.as_bytes());
-        }
+        })
+        .await;
     }
 
     pub fn save_selector_choice(group_or_sec: &str, chosen_tag: &str) {
@@ -4031,6 +4130,8 @@ impl CoreManager {
     /// Read the live selector state from the running Core and persist it into
     /// the store before recompiling (see [`Self::adopt_runtime_selector_state`]).
     async fn sync_active_selectors_from_runtime(&self) {
+        #[cfg(feature = "monitoring-full")]
+        let _op_guard = self.selector_op_lock.lock().await;
         // The sync must never slow down or fail an apply: if the Clash API does
         // not answer within a short budget (stuck/half-dead engine), skip it.
         let fetched = tokio::time::timeout(
@@ -4041,10 +4142,56 @@ impl CoreManager {
         let Ok(Ok(resp)) = fetched else {
             return;
         };
+        #[cfg(feature = "monitoring-full")]
+        let (changed, diverged_canceled) = {
+            let mut d = self.state.data.write().await;
+            let pre_tags: Vec<(String, String)> = d
+                .sections
+                .iter()
+                .map(|s| (s.id.clone(), s.active_selected_tag.clone()))
+                .collect();
+            let raw_changed = Self::adopt_runtime_selector_state(&mut d, &resp);
+            let state_dir = crate::temp_overrides::temp_overrides_dir_for_state(&self.state);
+            let now = crate::store::unix_now_secs();
+            let diverged =
+                crate::temp_overrides::cancel_overridden_sections_diverged_from_runtime_in(
+                    &state_dir, &resp, now,
+                );
+            let mut filtered = Vec::with_capacity(raw_changed.len());
+            for (sec_id, tag) in raw_changed {
+                if crate::temp_overrides::check_or_cancel_runtime_override_in(
+                    &state_dir, &sec_id, &tag, now,
+                ) {
+                    if let Some((_, prev_tag)) = pre_tags.iter().find(|(id, _)| id == &sec_id)
+                        && let Some(sec) = d.sections.iter_mut().find(|s| s.id == sec_id)
+                    {
+                        sec.active_selected_tag = prev_tag.clone();
+                    }
+                } else {
+                    filtered.push((sec_id, tag));
+                }
+            }
+            (filtered, diverged)
+        };
+        #[cfg(not(feature = "monitoring-full"))]
         let changed = {
             let mut d = self.state.data.write().await;
             Self::adopt_runtime_selector_state(&mut d, &resp)
         };
+        #[cfg(feature = "monitoring-full")]
+        for sec_id in diverged_canceled {
+            if changed.iter().any(|(id, _)| id == &sec_id) {
+                continue;
+            }
+            if let Some(now_tag) = resp
+                .pointer(&format!("/proxies/sel-{sec_id}/now"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Self::save_selector_choice(&format!("sel-{sec_id}"), now_tag);
+            }
+        }
         if changed.is_empty() {
             return;
         }
@@ -6579,59 +6726,137 @@ impl CoreManager {
         }
     }
 
+    /// Push a temporary runtime selector choice directly to the running Clash API
+    /// without modifying flash `RouterStoreData`. Returns `Ok(true)` if applied in
+    /// Clash, `Ok(false)` if Clash API is currently unreachable, or `Err` on rejection.
+    #[cfg(feature = "monitoring-full")]
+    pub async fn push_clash_selector_tag(
+        &self,
+        section_id: &str,
+        node_tag: &str,
+    ) -> anyhow::Result<bool> {
+        boxed_fut(|| async {
+            let Ok(proxies_resp) = self.clash_request("GET", "/proxies", None).await else {
+                return Ok(false);
+            };
+            let balancer_refs = {
+                let store = self.state.data.read().await;
+                store
+                    .sections
+                    .iter()
+                    .find(|s| s.id == section_id)
+                    .map(|s| s.balancer_refs.clone())
+                    .unwrap_or_default()
+            };
+            let selector_names =
+                Self::clash_selector_candidates(section_id, &balancer_refs, Some(&proxies_resp));
+            if selector_names.is_empty() {
+                anyhow::bail!("No Clash selector group found for section '{section_id}'");
+            }
+            let payload = json!({ "name": node_tag }).to_string();
+            let proxies_map = proxies_resp.get("proxies").and_then(Value::as_object);
+            let mut updated_any = false;
+            let mut last_err: Option<anyhow::Error> = None;
+            for selector_name in &selector_names {
+                if let Some(map) = proxies_map
+                    && let Some(all_arr) = map
+                        .get(selector_name)
+                        .and_then(|entry| entry.get("all"))
+                        .and_then(Value::as_array)
+                    && !all_arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|cand| cand == node_tag)
+                {
+                    continue;
+                }
+                let encoded = crate::store::url_encode_component(selector_name);
+                match self
+                    .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
+                    .await
+                {
+                    Ok(_) => {
+                        Self::save_selector_choice(selector_name, node_tag);
+                        updated_any = true;
+                    }
+                    Err(err) => last_err = Some(err),
+                }
+            }
+            if updated_any {
+                return Ok(true);
+            }
+            if let Some(err) = last_err {
+                return Err(err);
+            }
+            anyhow::bail!("Node '{node_tag}' is not available in Clash selector 'sel-{section_id}'")
+        })
+        .await
+    }
+
     /// Switch the active node on a `RoutingSection` selector (`PUT /proxies/sel-{id}`).
     pub async fn select_section_node(
         &self,
         section_id: &str,
         node_tag: &str,
     ) -> anyhow::Result<()> {
-        let mut candidate = self.state.data.read().await.clone();
-        let balancer_refs = {
-            let Some(sec) = candidate.sections.iter_mut().find(|s| s.id == section_id) else {
-                anyhow::bail!("Section '{section_id}' not found");
+        boxed_fut(|| async {
+            #[cfg(feature = "monitoring-full")]
+            let _op_guard = self.selector_op_lock.lock().await;
+            #[cfg(feature = "monitoring-full")]
+            {
+                let _ = crate::temp_overrides::cancel_override_for_state(&self.state, section_id);
+            }
+            let mut candidate = Box::new(self.state.data.read().await.clone());
+            let balancer_refs = {
+                let Some(sec) = candidate.sections.iter_mut().find(|s| s.id == section_id) else {
+                    anyhow::bail!("Section '{section_id}' not found");
+                };
+                sec.active_selected_tag = node_tag.to_string();
+                sec.balancer_refs.clone()
             };
-            sec.active_selected_tag = node_tag.to_string();
-            sec.balancer_refs.clone()
-        };
-        transaction::commit_transaction(&self.state, candidate).await?;
+            transaction::commit_transaction(&self.state, *candidate).await?;
 
-        let proxies_resp = self.clash_request("GET", "/proxies", None).await.ok();
-        let selector_names =
-            Self::clash_selector_candidates(section_id, &balancer_refs, proxies_resp.as_ref());
+            let proxies_resp = self.clash_request("GET", "/proxies", None).await.ok();
+            let selector_names =
+                Self::clash_selector_candidates(section_id, &balancer_refs, proxies_resp.as_ref());
 
-        let payload = json!({ "name": node_tag }).to_string();
-        let proxies_map = proxies_resp
-            .as_ref()
-            .and_then(|v| v.get("proxies"))
-            .and_then(Value::as_object);
-        let mut updated_any = false;
-        for selector_name in &selector_names {
-            if let Some(map) = proxies_map
-                && let Some(all_arr) = map
-                    .get(selector_name)
-                    .and_then(|entry| entry.get("all"))
-                    .and_then(Value::as_array)
-                && !all_arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .any(|cand| cand == node_tag)
-            {
-                continue;
+            let payload = json!({ "name": node_tag }).to_string();
+            let proxies_map = proxies_resp
+                .as_ref()
+                .and_then(|v| v.get("proxies"))
+                .and_then(Value::as_object);
+            let mut updated_any = false;
+            for selector_name in &selector_names {
+                if let Some(map) = proxies_map
+                    && let Some(all_arr) = map
+                        .get(selector_name)
+                        .and_then(|entry| entry.get("all"))
+                        .and_then(Value::as_array)
+                    && !all_arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|cand| cand == node_tag)
+                {
+                    continue;
+                }
+                let encoded = crate::store::url_encode_component(selector_name);
+                if self
+                    .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
+                    .await
+                    .is_ok()
+                {
+                    Self::save_selector_choice(selector_name, node_tag);
+                    updated_any = true;
+                }
             }
-            let encoded = crate::store::url_encode_component(selector_name);
-            if self
-                .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
-                .await
-                .is_ok()
-            {
-                Self::save_selector_choice(selector_name, node_tag);
-                updated_any = true;
+            if !updated_any {
+                Self::save_selector_choice(&format!("sel-{section_id}"), node_tag);
+            } else {
+                crate::ubus_bridge::invalidate_clash_proxies_mem_cache();
             }
-        }
-        if !updated_any {
-            Self::save_selector_choice(&format!("sel-{section_id}"), node_tag);
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -14119,5 +14344,243 @@ mod core_mgr_tests {
                 "encrypted link rejected by is_remote_or_wrapper_sub_entry: {enc_scheme}"
             );
         }
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    #[tokio::test]
+    async fn test_core_mgr_restore_sync_and_select_override_isolation() {
+        Box::pin(async {
+            let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_cm_ov_test_{}_{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let sec_id = format!("cm_ov_{}_{:06x}", std::process::id(), rand::random::<u32>());
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock clash");
+            let port = listener.local_addr().unwrap().port();
+            let now_tag = Arc::new(std::sync::Mutex::new("Node-Base".to_string()));
+            let now_srv = Arc::clone(&now_tag);
+            let sec_srv = sec_id.clone();
+            let srv = tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    let now_srv = Arc::clone(&now_srv);
+                    let sec_srv = sec_srv.clone();
+                    tokio::spawn(async move {
+                        let mut raw = Vec::with_capacity(1024);
+                        let mut tmp = [0u8; 1024];
+                        let Some(hdr_end) = (loop {
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break Some(pos + 4);
+                            }
+                            let Ok(n) = sock.read(&mut tmp).await else {
+                                break None;
+                            };
+                            if n == 0 || raw.len() > 65536 {
+                                break None;
+                            }
+                            raw.extend_from_slice(&tmp[..n]);
+                        }) else {
+                            return;
+                        };
+                        let (method, path, content_len) = {
+                            let hdr_str = String::from_utf8_lossy(&raw[..hdr_end]);
+                            let first = hdr_str.lines().next().unwrap_or("");
+                            let mut parts = first.split_whitespace();
+                            let method = parts.next().unwrap_or("").to_string();
+                            let path = parts.next().unwrap_or("").to_string();
+                            let content_len = hdr_str
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            (method, path, content_len)
+                        };
+                        while raw.len() < hdr_end + content_len {
+                            let Ok(n) = sock.read(&mut tmp).await else {
+                                break;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&tmp[..n]);
+                        }
+                        let raw_body = String::from_utf8_lossy(
+                            &raw[hdr_end..raw.len().min(hdr_end + content_len)],
+                        );
+                        if method == "GET" && path.starts_with("/proxies") {
+                            let cur = now_srv.lock().unwrap().clone();
+                            let body = json!({
+                                "proxies": {
+                                    format!("sel-{sec_srv}"): {
+                                        "type": "Selector",
+                                        "now": cur,
+                                        "all": ["Node-Base", "Node-JP", "Node-US"],
+                                        "default": "Node-Base"
+                                    }
+                                }
+                            })
+                            .to_string();
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                        } else if method == "PUT" && path.starts_with("/proxies/") {
+                            tokio::time::sleep(Duration::from_millis(15)).await;
+                            if let Ok(v) = serde_json::from_str::<Value>(&raw_body)
+                                && let Some(next_name) = v.get("name").and_then(Value::as_str)
+                            {
+                                *now_srv.lock().unwrap() = next_name.to_string();
+                            }
+                            let _ = sock
+                                .write_all(
+                                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                )
+                                .await;
+                        } else {
+                            let _ = sock
+                                .write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                )
+                                .await;
+                        }
+                    });
+                }
+            });
+
+            let cfg_file = dir.join("core-cfg.json");
+            std::fs::write(
+                &cfg_file,
+                json!({
+                    "experimental": {
+                        "clash_api": {
+                            "external_controller": format!("127.0.0.1:{port}"),
+                            "secret": ""
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .expect("write mock core cfg");
+            let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+            {
+                let mut d = state.data.write().await;
+                d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+                d.settings.clash_api_secret.clear();
+                d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+                d.outbound_sources = vec![crate::store::OutboundSource {
+                    id: "src_cm".to_string(),
+                    enabled: true,
+                    name: "CmNodes".to_string(),
+                    source_type: "proxy_links".to_string(),
+                    proxy_links: vec![
+                        "vless://11111111-2222-4333-8444-555555555555@198.51.100.10:443#Node-Base"
+                            .to_string(),
+                        "vless://11111111-2222-4333-8444-555555555555@198.51.100.11:443#Node-JP"
+                            .to_string(),
+                        "vless://11111111-2222-4333-8444-555555555555@198.51.100.12:443#Node-US"
+                            .to_string(),
+                    ],
+                    ..Default::default()
+                }];
+                d.sections = vec![crate::store::RoutingSection {
+                    id: sec_id.clone(),
+                    enabled: true,
+                    label: "CmSec".to_string(),
+                    action: "proxy".to_string(),
+                    connection_type: "proxy".to_string(),
+                    outbound_source_refs: vec!["src_cm".to_string()],
+                    active_selected_tag: "Node-Base".to_string(),
+                    ..Default::default()
+                }];
+            }
+            state.live.write().await.core_running = true;
+            CoreManager::invalidate_clash_cred_cache();
+            let mgr = CoreManager::new(Arc::clone(&state));
+
+            crate::temp_overrides::set_temp_override(&mgr, &sec_id, "Node-JP", 300, "cm_test")
+                .await
+                .expect("set temp override");
+            assert_eq!(*now_tag.lock().unwrap(), "Node-JP");
+            assert_eq!(
+                state.data.read().await.sections[0].active_selected_tag,
+                "Node-Base"
+            );
+
+            // 1. sync_active_selectors_from_runtime must NOT overwrite flash baseline with active temp target.
+            boxed_fut(|| mgr.sync_active_selectors_from_runtime()).await;
+            assert_eq!(
+                state.data.read().await.sections[0].active_selected_tag,
+                "Node-Base"
+            );
+
+            // 2. Simulate core restart falling back to Node-Base; restore_saved_selectors restores Node-JP.
+            *now_tag.lock().unwrap() = "Node-Base".to_string();
+            let snap = Box::new(state.data.read().await.clone());
+            boxed_fut(|| mgr.restore_saved_selectors(&snap)).await;
+            assert_eq!(*now_tag.lock().unwrap(), "Node-JP");
+            assert_eq!(
+                state.data.read().await.sections[0].active_selected_tag,
+                "Node-Base"
+            );
+
+            // 3. B3 regression: concurrent sync/restore serialize with set_temp_override via selector_op_lock.
+            let _ = crate::temp_overrides::cancel_override_for_state(&state, &sec_id);
+            *now_tag.lock().unwrap() = "Node-Base".to_string();
+            let snap_race = Box::new(state.data.read().await.clone());
+            let (set_res, _, _) = tokio::join!(
+                Box::pin(crate::temp_overrides::set_temp_override(
+                    &mgr, &sec_id, "Node-JP", 300, "b3_race"
+                )),
+                Box::pin(mgr.sync_active_selectors_from_runtime()),
+                Box::pin(mgr.restore_saved_selectors(&snap_race)),
+            );
+            assert!(set_res.is_ok(), "concurrent set must succeed: {set_res:?}");
+            assert_eq!(*now_tag.lock().unwrap(), "Node-JP");
+            assert!(
+                crate::temp_overrides::list_active_overrides(&state)
+                    .await
+                    .iter()
+                    .any(|o| o.section_id == sec_id && o.target_tag == "Node-JP"),
+                "B3: concurrent sync/restore must NOT wipe active override or revert Clash"
+            );
+            assert_eq!(
+                state.data.read().await.sections[0].active_selected_tag,
+                "Node-Base"
+            );
+
+            // 4. Explicit manual select_section_node cancels temp override and updates flash cleanly.
+            mgr.select_section_node(&sec_id, "Node-US")
+                .await
+                .expect("manual select");
+            assert_eq!(*now_tag.lock().unwrap(), "Node-US");
+            assert_eq!(
+                state.data.read().await.sections[0].active_selected_tag,
+                "Node-US"
+            );
+            assert!(
+                crate::temp_overrides::list_active_overrides(&state)
+                    .await
+                    .into_iter()
+                    .all(|o| o.section_id != sec_id)
+            );
+            let _ = crate::temp_overrides::cancel_override_for_state(&state, &sec_id);
+
+            srv.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
     }
 }

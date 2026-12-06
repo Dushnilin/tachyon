@@ -27,6 +27,10 @@ import {
   openDashboardSectionTypesModal,
 } from '../dashboardLayout';
 import { renderFlagEmojis } from './renderFlagEmojis';
+import {
+  formatRemainingTtl,
+  TempOverrideEntry,
+} from '../../../services/tempOverridesClient';
 
 export interface KpiRowMetrics {
   activeClients: number;
@@ -864,6 +868,8 @@ export interface RenderDashboardSectionsAndNodesProps {
     moves: PolicySectionMove[],
   ) => Promise<void> | void;
   isMovingPolicySections?: boolean;
+  tempOverrides?: TempOverrideEntry[];
+  onClearTempOverride?: (sectionId: string) => void;
 }
 
 export interface SectionEngineMeta {
@@ -3336,6 +3342,8 @@ export function renderDashboardSectionsAndNodes(
     onToggleShowHidden,
     onMovePolicySectionsAbove,
     isMovingPolicySections = false,
+    tempOverrides,
+    onClearTempOverride,
   } = props;
 
   if (!sections || sections.length === 0) {
@@ -3534,6 +3542,53 @@ export function renderDashboardSectionsAndNodes(
         ),
       ),
     ];
+    const activeTempOverride = (tempOverrides || []).find(
+      (item) =>
+        item.section_id === section.sectionName ||
+        item.section_id === section.code ||
+        `sel-${item.section_id}` === section.code,
+    );
+    const tempOverridePill = activeTempOverride
+      ? E(
+          'span',
+          {
+            class: 'tachyon-temp-override-pill',
+            'data-temp-override-row-pill': activeTempOverride.section_id,
+            title: tr(
+              `Временный маршрут до авто-возврата (${activeTempOverride.revert_tag || 'авто'})`,
+              `Temporary route before auto-revert (${activeTempOverride.revert_tag || 'auto'})`,
+            ),
+          } as any,
+          [
+            E(
+              'span',
+              {},
+              `⏱ ${activeTempOverride.target_tag} · ${formatRemainingTtl(
+                activeTempOverride.remaining_secs,
+              )}`,
+            ),
+            ...(onClearTempOverride
+              ? [
+                  E(
+                    'button',
+                    {
+                      type: 'button',
+                      class:
+                        'btn cbi-button-neutral tachyon-temp-override-pill__revert',
+                      'data-action': 'revert-temp-override',
+                      click: (ev: MouseEvent) => {
+                        ev.stopPropagation();
+                        onClearTempOverride(activeTempOverride.section_id);
+                      },
+                    } as any,
+                    tr('Вернуть', 'Revert'),
+                  ),
+                ]
+              : []),
+          ],
+        )
+      : null;
+
     const allBadgeNodes = section.hidden
       ? [
           E(
@@ -3547,9 +3602,10 @@ export function renderDashboardSectionsAndNodes(
             },
             tr('Скрыто', 'Hidden'),
           ),
+          ...(tempOverridePill ? [tempOverridePill] : []),
           ...badgeNodes,
         ]
-      : badgeNodes;
+      : [...(tempOverridePill ? [tempOverridePill] : []), ...badgeNodes];
 
     const iconBoxNode = E(
       'div',

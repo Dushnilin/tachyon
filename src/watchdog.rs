@@ -1577,6 +1577,11 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
         }
     }
 
+    #[cfg(feature = "monitoring-full")]
+    {
+        let _ = Box::pin(crate::temp_overrides::process_watchdog_sweep(core, now)).await;
+    }
+
     if let Some(action) = action_taken {
         {
             let mut wd = core.watchdog.lock().await;

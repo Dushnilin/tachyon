@@ -3468,4 +3468,60 @@ html[data-tachyon-theme-scheme="light"] body #maincontent .tachyon-dashboard-nod
     }
 }
 
+.tachyon-temp-override-pill {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.3;
+    border: 1px solid var(--warn-border);
+    background: var(--warn-soft);
+    color: var(--warn);
+}
+
+.tachyon-temp-override-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    border-radius: var(--r-xs, 6px);
+    border: 1px solid var(--warn-border);
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.tachyon-temp-override-banner__info {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+}
+
+html[data-tachyon-theme-scheme="light"] body #maincontent .tachyon-temp-override-pill__revert,
+[id^="cbi-${TACHYON_CBI_PREFIX}"] .btn.tachyon-temp-override-pill__revert,
+.tachyon-section-inspector-modal .btn.tachyon-temp-override-pill__revert {
+    width: auto !important;
+    min-width: 0 !important;
+    min-height: 20px !important;
+    height: auto !important;
+    padding: 1px 8px !important;
+    font-size: 11px !important;
+    font-weight: 600 !important;
+    line-height: 1.2 !important;
+    border-radius: 999px !important;
+}
+
 `;

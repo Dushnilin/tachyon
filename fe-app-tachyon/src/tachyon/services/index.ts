@@ -11,3 +11,4 @@ export * from './eventClient';
 export * from './runtimeClient';
 export * from './serverStatsClient';
 export * from './stabilityClient';
+export * from './tempOverridesClient';

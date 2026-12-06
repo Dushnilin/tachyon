@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 20:14+0300\n"
-"PO-Revision-Date: 2026-12-05 20:14+0300\n"
+"POT-Creation-Date: 2026-12-06 02:15+0300\n"
+"PO-Revision-Date: 2026-12-06 02:15+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -349,7 +349,7 @@ msgstr ""
 msgid "AI Synthesis Error"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2526
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2532
 msgid "AI platforms & APIs"
 msgstr ""
 
@@ -454,7 +454,7 @@ msgstr ""
 msgid "Access Token (FPTN)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2376
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2382
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:857
 #: src/views/section.ts:10973
 #: src/views/section.ts:11111
@@ -482,7 +482,7 @@ msgstr ""
 msgid "Action when this section's outbound is quarantined or fails health probes: Keep (normal routing), Fail-Closed (block matching traffic to prevent IP leaks), or Fail-Open (bypass directly). Fail-Closed also disables the router-wide emergency direct bypass: if Tachyon fails completely, DNS and proxied traffic stay blocked until it recovers, and normal Internet access is not restored automatically."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2932
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3047
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:303
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1398
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:990
@@ -490,14 +490,14 @@ msgid "Actions"
 msgstr ""
 
 #: src/tachyon/commandPalette.ts:466
-#: src/tachyon/tabs/dashboard/initController.ts:3052
-#: src/tachyon/tabs/dashboard/initController.ts:6532
-#: src/tachyon/tabs/dashboard/initController.ts:7158
-#: src/tachyon/tabs/dashboard/initController.ts:7422
-#: src/tachyon/tabs/dashboard/initController.ts:7694
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4418
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2293
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2614
+#: src/tachyon/tabs/dashboard/initController.ts:3216
+#: src/tachyon/tabs/dashboard/initController.ts:6724
+#: src/tachyon/tabs/dashboard/initController.ts:7350
+#: src/tachyon/tabs/dashboard/initController.ts:7614
+#: src/tachyon/tabs/dashboard/initController.ts:7886
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4474
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2389
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2717
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:121
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:141
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:122
@@ -556,13 +556,13 @@ msgstr ""
 msgid "Active Check Interval"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6736
+#: src/tachyon/tabs/dashboard/initController.ts:6928
 #: src/tachyon/tabs/dashboard/partials/renderConnections.ts:104
 #: src/tachyon/tabs/dashboard/partials/renderConnections.ts:301
 msgid "Active Clients"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6720
+#: src/tachyon/tabs/dashboard/initController.ts:6912
 msgid "Active Connections"
 msgstr ""
 
@@ -582,7 +582,7 @@ msgstr ""
 msgid "Active Pool Size (Top N Nodes)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6538
+#: src/tachyon/tabs/dashboard/initController.ts:6730
 msgid "Active Route"
 msgstr ""
 
@@ -610,7 +610,7 @@ msgstr ""
 msgid "Active node"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2329
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2335
 msgid "Active node transport"
 msgstr ""
 
@@ -648,7 +648,7 @@ msgstr ""
 msgid "Ad & Telemetry Blocker (Block)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2540
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2546
 msgid "Ad & unwanted traffic blocking"
 msgstr ""
 
@@ -942,11 +942,11 @@ msgstr ""
 msgid "Advertise routes"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3307
+#: src/tachyon/tabs/dashboard/initController.ts:3471
 msgid "Algorithm"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1380
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1473
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:866
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:25
 #: src/tachyon/tabs/monitoring/initController.ts:1087
@@ -1013,7 +1013,7 @@ msgstr ""
 msgid "All Sources"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2400
+#: src/tachyon/tabs/dashboard/initController.ts:2564
 msgid "All URLs must respond (worst latency)"
 msgstr ""
 
@@ -1467,7 +1467,7 @@ msgstr ""
 msgid "Apply TUN MTU"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1881
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1887
 msgid "Apply failed"
 msgstr ""
 
@@ -1496,7 +1496,7 @@ msgstr ""
 msgid "Applying rules"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6654
+#: src/tachyon/tabs/dashboard/initController.ts:6846
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:392
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:445
 msgid "Applying..."
@@ -1526,7 +1526,7 @@ msgstr ""
 msgid "At least one Admin Chat ID is required"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2392
+#: src/tachyon/tabs/dashboard/initController.ts:2556
 msgid "At least one URL (best latency)"
 msgstr ""
 
@@ -1589,9 +1589,9 @@ msgstr ""
 msgid "Authentication settings saved."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2647
-#: src/tachyon/tabs/dashboard/initController.ts:3833
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2208
+#: src/tachyon/tabs/dashboard/initController.ts:2811
+#: src/tachyon/tabs/dashboard/initController.ts:3997
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2304
 #: src/tachyon/tabs/diagnostic/partials/renderCoreTelemetry.ts:945
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:36
 msgid "Auto"
@@ -1611,11 +1611,11 @@ msgstr ""
 msgid "Auto (HTTP/3 → HTTP/2 fallback)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1960
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1966
 msgid "Auto (TCP/UDP)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1725
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1731
 msgid "Auto (by rules)"
 msgstr ""
 
@@ -1675,7 +1675,7 @@ msgstr ""
 msgid "Auto refresh"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1645
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1738
 msgid "Auto selection modes"
 msgstr ""
 
@@ -1914,7 +1914,7 @@ msgstr ""
 msgid "Automatically runs a diagnostic probe against the target service, evaluates transit packet filtering behavior, and synthesizes 3-5 custom desync profiles."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4012
+#: src/tachyon/tabs/dashboard/initController.ts:4176
 #: src/views/section.ts:5966
 msgid "Automatically select the fastest node in the current level"
 msgstr ""
@@ -1957,7 +1957,7 @@ msgstr ""
 msgid "Average (Mean latency across all URLs)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2398
+#: src/tachyon/tabs/dashboard/initController.ts:2562
 msgid "Average latency across URLs"
 msgstr ""
 
@@ -1965,7 +1965,7 @@ msgstr ""
 msgid "Avg. latency"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:198
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:202
 msgid "Awaiting measurement"
 msgstr ""
 
@@ -2030,15 +2030,15 @@ msgstr ""
 msgid "Backup in use"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1773
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1779
 msgid "Badge background"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1759
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1765
 msgid "Badge text (prefix_text)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1784
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1790
 msgid "Badge text color"
 msgstr ""
 
@@ -2073,7 +2073,7 @@ msgstr ""
 msgid "Balancers"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4761
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4817
 msgid "Balancers & Failover Policies"
 msgstr ""
 
@@ -2201,22 +2201,22 @@ msgstr ""
 
 #: src/tachyon/helpers/humanizeTag.ts:248
 #: src/tachyon/studioDeck.ts:653
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2084
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2090
 #: src/views/parental.ts:1053
 msgid "Block"
 msgstr ""
 
 #: src/tachyon/methods/custom/getDashboardSections.ts:4797
 #: src/tachyon/studioDeck.ts:4336
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2378
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2384
 msgid "Block (Reject)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4164
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4220
 msgid "Block / Bypass section priority violated"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3201
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3207
 msgid "Block / Bypass sections moved above routing sections"
 msgstr ""
 
@@ -2419,7 +2419,7 @@ msgid "By schedule"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:5530
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2092
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2098
 msgid "Bypass"
 msgstr ""
 
@@ -2427,7 +2427,7 @@ msgstr ""
 msgid "Bypass (Direct)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2492
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2595
 msgid "Bypass Active"
 msgstr ""
 
@@ -2460,16 +2460,16 @@ msgstr ""
 msgid "COMPOSITE"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7070
+#: src/tachyon/tabs/dashboard/initController.ts:7262
 msgid "CORE ONLINE"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6777
-#: src/tachyon/tabs/dashboard/initController.ts:6962
+#: src/tachyon/tabs/dashboard/initController.ts:6969
+#: src/tachyon/tabs/dashboard/initController.ts:7154
 msgid "CPU Load"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6785
+#: src/tachyon/tabs/dashboard/initController.ts:6977
 msgid "CPU Load & Temp"
 msgstr ""
 
@@ -2538,7 +2538,7 @@ msgstr ""
 #: src/helpers/formatOutboundType.ts:336
 #: src/tachyon/connectionWizard.ts:8950
 #: src/tachyon/studioDeck.ts:2160
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1804
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1810
 #: src/tachyon/tabs/diagnostic/initController.ts:1371
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:207
 #: src/tachyon/tabs/updates/editionCard.ts:253
@@ -2693,11 +2693,11 @@ msgstr ""
 msgid "Check"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4055
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4179
 msgid "Check Connection"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6812
+#: src/tachyon/tabs/dashboard/initController.ts:7004
 msgid "Check IPv6/DNS"
 msgstr ""
 
@@ -2717,7 +2717,7 @@ msgstr ""
 msgid "Check Timeout"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3981
+#: src/tachyon/tabs/dashboard/initController.ts:4145
 #: src/views/section.ts:5426
 #: src/views/section.ts:5904
 msgid "Check URL"
@@ -2727,7 +2727,7 @@ msgstr ""
 msgid "Check URL Reachability"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3981
+#: src/tachyon/tabs/dashboard/initController.ts:4145
 msgid "Check URLs"
 msgstr ""
 
@@ -2757,7 +2757,7 @@ msgstr ""
 msgid "Check domain"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3999
+#: src/tachyon/tabs/dashboard/initController.ts:4163
 #: src/views/section.ts:11189
 #: src/views/section.ts:5400
 #: src/views/section.ts:5917
@@ -2785,7 +2785,7 @@ msgstr ""
 msgid "Checking"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4314
+#: src/tachyon/tabs/dashboard/initController.ts:4478
 msgid "Checking Connection..."
 msgstr ""
 
@@ -2820,16 +2820,16 @@ msgid "Checking, please wait"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/exitCountry.ts:193
-#: src/tachyon/tabs/dashboard/initController.ts:6341
-#: src/tachyon/tabs/dashboard/initController.ts:6419
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3493
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2047
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2095
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2483
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2751
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3669
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3997
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4044
+#: src/tachyon/tabs/dashboard/initController.ts:6533
+#: src/tachyon/tabs/dashboard/initController.ts:6611
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3501
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2143
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2191
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2586
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2854
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3793
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4121
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4168
 #: src/tachyon/tabs/diagnostic/partials/renderDiagnosticsModal.ts:255
 msgid "Checking..."
 msgstr ""
@@ -3035,7 +3035,7 @@ msgstr ""
 msgid "Click sources below or leave empty to include all Global Outbound Sources."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3559
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3615
 msgid "Click to change section icon and badge"
 msgstr ""
 
@@ -3043,10 +3043,10 @@ msgstr ""
 msgid "Click to choose section icon"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2608
-#: src/tachyon/tabs/dashboard/initController.ts:3945
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2270
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2661
+#: src/tachyon/tabs/dashboard/initController.ts:2772
+#: src/tachyon/tabs/dashboard/initController.ts:4109
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2366
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2764
 msgid "Click to customize prefix colors"
 msgstr ""
 
@@ -3054,7 +3054,7 @@ msgstr ""
 msgid "Click to enlarge QR code"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3891
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3947
 msgid "Click to expand section nodes, balancers and conditions"
 msgstr ""
 
@@ -3073,7 +3073,7 @@ msgstr ""
 msgid "Click to highlight in editor"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4011
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4067
 msgid "Click to inspect auto-selection details"
 msgstr ""
 
@@ -3095,11 +3095,11 @@ msgstr ""
 msgid "Click to show"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2886
+#: src/tachyon/tabs/dashboard/initController.ts:3050
 msgid "Click to test latency"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3583
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3639
 msgid "Click to test section latency"
 msgstr ""
 
@@ -3234,7 +3234,7 @@ msgstr ""
 msgid "ClientHello Slice Preview"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:134
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:138
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:85
 msgid "Clients"
 msgstr ""
@@ -3269,8 +3269,9 @@ msgstr ""
 #: src/tachyon/appShell.ts:900
 #: src/tachyon/studioDeck.ts:3625
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1268
-#: src/tachyon/tabs/dashboard/initController.ts:3280
-#: src/tachyon/tabs/dashboard/initController.ts:4982
+#: src/tachyon/tabs/dashboard/initController.ts:1799
+#: src/tachyon/tabs/dashboard/initController.ts:3444
+#: src/tachyon/tabs/dashboard/initController.ts:5157
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:451
 #: src/tachyon/tabs/diagnostic/partials/renderAiChatModal.ts:233
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:778
@@ -3471,7 +3472,7 @@ msgstr ""
 msgid "Compound BadSeq + BadAck + TS-Up + BadSum"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6603
+#: src/tachyon/tabs/dashboard/initController.ts:6795
 msgid "Comprehensive eco mode for low-power MIPS/MIPSEL routers (QCA9531 / MT7628): lower proxy priority (nice 15), nftables ct mark Short-Circuit + connlimit, tighter conntrack limits (600s / 256KB), and Control Plane hibernation under heavy load"
 msgstr ""
 
@@ -3496,7 +3497,7 @@ msgstr ""
 msgid "Condition Type"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4654
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4710
 msgid "Condition active"
 msgstr ""
 
@@ -3504,7 +3505,7 @@ msgstr ""
 msgid "Condition value"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2571
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2577
 msgid "Conditional DNS query routing"
 msgstr ""
 
@@ -3516,8 +3517,8 @@ msgstr ""
 msgid "Conditions"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4687
-#: src/tachyon/tabs/dashboard/initController.ts:5137
+#: src/tachyon/tabs/dashboard/initController.ts:4851
+#: src/tachyon/tabs/dashboard/initController.ts:5312
 msgid "Conditions & Rules"
 msgstr ""
 
@@ -3561,7 +3562,7 @@ msgstr ""
 msgid "Configuration for Tachyon service"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4223
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4356
 msgid "Configuration issues detected (problematic settings isolated):"
 msgstr ""
 
@@ -3598,7 +3599,7 @@ msgstr ""
 msgid "Configure User-Agent in the item settings"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4238
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4294
 msgid "Configure displayed section categories on dashboard"
 msgstr ""
 
@@ -3606,11 +3607,11 @@ msgstr ""
 msgid "Configure router (LuCI) login or separate panel credentials"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:5078
+#: src/tachyon/tabs/dashboard/initController.ts:5253
 msgid "Configure section & rules"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4965
+#: src/tachyon/tabs/dashboard/initController.ts:5140
 msgid "Configure section & rules →"
 msgstr ""
 
@@ -3663,7 +3664,7 @@ msgid "Confirmation window"
 msgstr ""
 
 #: src/tachyon/methods/custom/getDashboardSections.ts:4759
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1855
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1951
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:306
 msgid "Conflict"
 msgstr ""
@@ -3680,9 +3681,9 @@ msgstr ""
 msgid "Connect through"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2053
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2099
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3675
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2149
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2195
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3799
 msgid "Connected"
 msgstr ""
 
@@ -3760,8 +3761,8 @@ msgid "Connection links (text)"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1229
-#: src/tachyon/tabs/dashboard/initController.ts:2943
-#: src/tachyon/tabs/dashboard/initController.ts:6516
+#: src/tachyon/tabs/dashboard/initController.ts:3107
+#: src/tachyon/tabs/dashboard/initController.ts:6708
 msgid "Connections"
 msgstr ""
 
@@ -3777,8 +3778,8 @@ msgstr ""
 msgid "Connectivity probe failed"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3858
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4103
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3914
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4159
 msgid "Conns"
 msgstr ""
 
@@ -3898,11 +3899,11 @@ msgid "Copy log"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:5230
-#: src/tachyon/tabs/dashboard/initController.ts:3131
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2373
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2374
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2799
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2800
+#: src/tachyon/tabs/dashboard/initController.ts:3295
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2476
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2477
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2914
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2915
 #: src/views/outbounds.ts:2831
 msgid "Copy proxy link"
 msgstr ""
@@ -3927,11 +3928,11 @@ msgstr ""
 msgid "Core Resources, DNS Caches & Outbounds"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4165
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4298
 msgid "Core Safe Mode"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7059
+#: src/tachyon/tabs/dashboard/initController.ts:7251
 msgid "Core Telemetry HUD"
 msgstr ""
 
@@ -3968,7 +3969,7 @@ msgstr ""
 msgid "Country code (e.g. ru, us, de)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1248
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1341
 msgid "Country filter"
 msgstr ""
 
@@ -4116,7 +4117,7 @@ msgstr ""
 msgid "Custom Domain Resolver for Interface"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4667
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4723
 msgid "Custom Domains"
 msgstr ""
 
@@ -4277,7 +4278,7 @@ msgstr ""
 msgid "DIRECT (WAN)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4157
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4290
 #: src/views/conditions.ts:2673
 #: src/views/section.ts:18856
 #: src/views/section.ts:18891
@@ -4362,7 +4363,7 @@ msgstr ""
 msgid "DNS Rewrite TTL"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2390
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2396
 msgid "DNS Server"
 msgstr ""
 
@@ -4449,7 +4450,7 @@ msgstr ""
 msgid "DNS resolvers through proxy are not captured (proxy is offline or test domain is not intercepted)."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2101
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2107
 msgid "DNS routing rule"
 msgstr ""
 
@@ -4530,7 +4531,7 @@ msgstr ""
 msgid "DNS: Resolved to %s (no subnet rules matched)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:497
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:501
 msgid "DOWNLINK (RX)"
 msgstr ""
 
@@ -4605,7 +4606,7 @@ msgstr ""
 msgid "Dashboard Widgets & Presets Setup"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:669
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:762
 msgid "Dashboard currently unavailable"
 msgstr ""
 
@@ -4694,7 +4695,7 @@ msgstr ""
 msgid "Default / Bi-directional"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1740
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1746
 msgid "Default SVG"
 msgstr ""
 
@@ -4706,8 +4707,8 @@ msgstr ""
 msgid "Default rule"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1602
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1618
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1608
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1624
 #: src/views/section.ts:11080
 msgid "Default vector icon (SVG)"
 msgstr ""
@@ -4799,7 +4800,7 @@ msgstr ""
 msgid "Destination Port (dest_port)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4689
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4745
 #: src/views/conditions.ts:2653
 msgid "Destination Ports"
 msgstr ""
@@ -4845,7 +4846,7 @@ msgstr ""
 msgid "Details"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4458
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4514
 msgid "Details & Nodes →"
 msgstr ""
 
@@ -4976,7 +4977,7 @@ msgstr ""
 #: src/tachyon/methods/custom/getDashboardSections.ts:4818
 #: src/tachyon/studioDeck.ts:4341
 #: src/tachyon/tabs/dashboard/inboundServers.ts:407
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2385
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2391
 msgid "Direct (WAN)"
 msgstr ""
 
@@ -5012,7 +5013,7 @@ msgstr ""
 msgid "Direct Route (Bypass)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4702
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4758
 msgid "Direct Rule"
 msgstr ""
 
@@ -5030,11 +5031,11 @@ msgstr ""
 msgid "Direct WAN (no proxy)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2094
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2100
 msgid "Direct WAN bypass"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2387
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2393
 msgid "Direct bypass"
 msgstr ""
 
@@ -5054,7 +5055,7 @@ msgstr ""
 msgid "Direct probe"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2555
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2561
 msgid "Direct routing bypassing proxy (WAN)"
 msgstr ""
 
@@ -5340,12 +5341,12 @@ msgstr ""
 msgid "Dont Touch My DHCP!"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6470
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:453
+#: src/tachyon/tabs/dashboard/initController.ts:6662
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:457
 msgid "Downlink"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:556
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:560
 msgid "Downlink Stream"
 msgstr ""
 
@@ -5515,7 +5516,7 @@ msgstr ""
 msgid "Eco Mode: On"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4535
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4591
 #: src/tachyon/themes/themeControls.ts:1334
 #: src/views/outbounds.ts:3113
 #: src/views/server.ts:3428
@@ -5749,7 +5750,7 @@ msgstr ""
 msgid "Enabled"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6712
+#: src/tachyon/tabs/dashboard/initController.ts:6904
 msgid "Enabled (MIPS Eco)"
 msgstr ""
 
@@ -5813,9 +5814,9 @@ msgstr ""
 msgid "Enforce SafeSearch & YouTube Restricted Mode"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2368
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3811
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3980
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2374
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3867
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4036
 msgid "Engine"
 msgstr ""
 
@@ -5941,7 +5942,7 @@ msgstr ""
 msgid "Enter your current password to confirm the change."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6859
+#: src/tachyon/tabs/dashboard/initController.ts:7051
 #: src/tachyon/tabs/diagnostic/initController.ts:1902
 msgid "Environment"
 msgstr ""
@@ -5957,8 +5958,8 @@ msgstr ""
 
 #: src/tachyon/tabs/dashboard/exitCountry.ts:141
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1478
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3518
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3520
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3526
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3528
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:271
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:151
 #: src/tachyon/themes/themeControls.ts:379
@@ -6003,7 +6004,7 @@ msgstr ""
 msgid "Event bus journal and syslog monitoring report clean operation."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2559
+#: src/tachyon/tabs/dashboard/initController.ts:2723
 msgid "Every"
 msgstr ""
 
@@ -6156,8 +6157,8 @@ msgstr ""
 msgid "Excluded servers"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6615
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2923
+#: src/tachyon/tabs/dashboard/initController.ts:6807
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3038
 msgid "Exit Country"
 msgstr ""
 
@@ -6439,7 +6440,7 @@ msgstr ""
 msgid "Failed to apply fix"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1888
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1894
 msgid "Failed to apply section appearance"
 msgstr ""
 
@@ -6703,12 +6704,12 @@ msgstr ""
 msgid "Failed to reload Tachyon service"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3212
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3213
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3218
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3219
 msgid "Failed to reorder sections"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3142
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3148
 msgid "Failed to reorder sections: UCI API unavailable"
 msgstr ""
 
@@ -6727,6 +6728,11 @@ msgstr ""
 
 #: src/views/settings.ts:1590
 msgid "Failed to restore snapshot"
+msgstr ""
+
+#: src/tachyon/tabs/dashboard/initController.ts:1704
+#: src/tachyon/tabs/dashboard/initController.ts:1715
+msgid "Failed to revert temporary override"
 msgstr ""
 
 #: src/tachyon/configHistoryModal.ts:1062
@@ -6771,7 +6777,7 @@ msgstr ""
 msgid "Failed to save safe update settings"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1899
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1905
 msgid "Failed to save section appearance"
 msgstr ""
 
@@ -6781,6 +6787,10 @@ msgstr ""
 
 #: src/views/settings.ts:1868
 msgid "Failed to save snapshot"
+msgstr ""
+
+#: src/tachyon/tabs/dashboard/initController.ts:1750
+msgid "Failed to set temporary override"
 msgstr ""
 
 #: src/tachyon/connectionWizard.ts:5765
@@ -6837,7 +6847,7 @@ msgstr ""
 msgid "Failed to switch channel"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:1540
+#: src/tachyon/tabs/dashboard/initController.ts:1589
 msgid "Failed to switch proxy"
 msgstr ""
 
@@ -6855,8 +6865,8 @@ msgstr ""
 msgid "Failed to toggle Eco Mode"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6690
-#: src/tachyon/tabs/dashboard/initController.ts:6701
+#: src/tachyon/tabs/dashboard/initController.ts:6882
+#: src/tachyon/tabs/dashboard/initController.ts:6893
 msgid "Failed to toggle Tachyon Lite"
 msgstr ""
 
@@ -6877,13 +6887,13 @@ msgstr ""
 msgid "Failed to update subscription."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:1039
-#: src/tachyon/tabs/dashboard/initController.ts:1043
-#: src/tachyon/tabs/dashboard/initController.ts:4224
-#: src/tachyon/tabs/dashboard/initController.ts:4233
-#: src/tachyon/tabs/dashboard/initController.ts:963
-#: src/tachyon/tabs/dashboard/initController.ts:964
-#: src/tachyon/tabs/dashboard/initController.ts:984
+#: src/tachyon/tabs/dashboard/initController.ts:1012
+#: src/tachyon/tabs/dashboard/initController.ts:1013
+#: src/tachyon/tabs/dashboard/initController.ts:1033
+#: src/tachyon/tabs/dashboard/initController.ts:1088
+#: src/tachyon/tabs/dashboard/initController.ts:1092
+#: src/tachyon/tabs/dashboard/initController.ts:4388
+#: src/tachyon/tabs/dashboard/initController.ts:4397
 msgid "Failed to update subscriptions"
 msgstr ""
 
@@ -6901,7 +6911,7 @@ msgid "Failover & Balancer Groups"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:1587
-#: src/tachyon/tabs/dashboard/initController.ts:2425
+#: src/tachyon/tabs/dashboard/initController.ts:2589
 #: src/views/balancers.ts:728
 msgid "Failover (Pin Current Until Failure)"
 msgstr ""
@@ -7108,7 +7118,7 @@ msgstr ""
 msgid "Faster node in the same tier"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4018
+#: src/tachyon/tabs/dashboard/initController.ts:4182
 #: src/views/balancers.ts:1037
 #: src/views/section.ts:5977
 msgid "Faster server search interval"
@@ -7119,7 +7129,7 @@ msgstr ""
 msgid "Fastest"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2429
+#: src/tachyon/tabs/dashboard/initController.ts:2593
 #: src/views/balancers.ts:718
 msgid "Fastest (Lowest RTT)"
 msgstr ""
@@ -7656,7 +7666,7 @@ msgstr ""
 msgid "Group members"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4477
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4533
 msgid "Group nodes"
 msgstr ""
 
@@ -7772,8 +7782,8 @@ msgstr ""
 msgid "Handshake timeout"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3928
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4110
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3984
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4243
 msgid "Has errors"
 msgstr ""
 
@@ -7796,7 +7806,7 @@ msgid "Healthy"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:1493
-#: src/tachyon/tabs/dashboard/initController.ts:2417
+#: src/tachyon/tabs/dashboard/initController.ts:2581
 #: src/views/balancers.ts:724
 msgid "Hedged (Happy Eyeballs Parallel Backup)"
 msgstr ""
@@ -7827,8 +7837,8 @@ msgstr ""
 
 #: src/tachyon/tabs/dashboard/dashboardLayout.ts:1651
 #: src/tachyon/tabs/dashboard/dashboardLayout.ts:1958
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3548
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:658
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3603
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:751
 msgid "Hidden"
 msgstr ""
 
@@ -7836,11 +7846,11 @@ msgstr ""
 msgid "Hidden by client"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3543
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3598
 msgid "Hidden on Dashboard (active in routing)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:656
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:749
 msgid "Hidden on Dashboard while remaining active in routing"
 msgstr ""
 
@@ -7850,7 +7860,7 @@ msgstr ""
 
 #: src/tachyon/panelAuthCard.ts:257
 #: src/tachyon/studioDeck.ts:5429
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1145
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1238
 msgid "Hide"
 msgstr ""
 
@@ -7883,11 +7893,11 @@ msgstr ""
 msgid "Hide check table"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4288
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4344
 msgid "Hide hidden"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4270
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4326
 msgid "Hide hidden sections, subscriptions, and servers"
 msgstr ""
 
@@ -7981,7 +7991,7 @@ msgstr ""
 msgid "High-throughput QUIC proxy ideal for congested or lossy mobile networks"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4004
+#: src/tachyon/tabs/dashboard/initController.ts:4168
 #: src/views/section.ts:5941
 msgid "Higher-level check interval"
 msgstr ""
@@ -8297,8 +8307,8 @@ msgstr ""
 msgid "ISP DNS IP address (comma separated)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1601
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1617
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1607
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1623
 msgid "Icon profile:"
 msgstr ""
 
@@ -8318,7 +8328,7 @@ msgstr ""
 msgid "Idle Timeout"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3338
+#: src/tachyon/tabs/dashboard/initController.ts:3502
 #: src/views/section.ts:11238
 #: src/views/section.ts:5439
 #: src/views/server.ts:6614
@@ -8475,7 +8485,7 @@ msgstr ""
 #: src/tachyon/appShell.ts:2155
 #: src/tachyon/studioDeck.ts:2297
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1638
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4163
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4296
 msgid "Inbound Servers"
 msgstr ""
 
@@ -8772,7 +8782,7 @@ msgstr ""
 msgid "Interception mode"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2235
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2241
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:643
 #: src/views/section.ts:7519
 #: src/views/settings.ts:7252
@@ -8821,8 +8831,8 @@ msgstr ""
 msgid "Interrupt Existing Connections on Switch"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3340
-#: src/tachyon/tabs/dashboard/initController.ts:4024
+#: src/tachyon/tabs/dashboard/initController.ts:3504
+#: src/tachyon/tabs/dashboard/initController.ts:4188
 #: src/views/section.ts:11175
 msgid "Interrupt connections"
 msgstr ""
@@ -8837,8 +8847,8 @@ msgid "Interrupt existing connections when group URLTest switches the active ser
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:6200
-#: src/tachyon/tabs/dashboard/initController.ts:3330
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4485
+#: src/tachyon/tabs/dashboard/initController.ts:3494
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4541
 #: src/views/balancers.ts:575
 msgid "Interval"
 msgstr ""
@@ -9459,7 +9469,7 @@ msgstr ""
 msgid "Jc (Junk Packet Count)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2935
+#: src/tachyon/tabs/dashboard/initController.ts:3099
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:855
 msgid "Jitter"
 msgstr ""
@@ -9596,8 +9606,8 @@ msgstr ""
 msgid "Keyword must not contain spaces, commas, or slashes"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2947
-#: src/tachyon/tabs/dashboard/initController.ts:2993
+#: src/tachyon/tabs/dashboard/initController.ts:3111
+#: src/tachyon/tabs/dashboard/initController.ts:3157
 msgid "KiB/s"
 msgstr ""
 
@@ -9610,7 +9620,7 @@ msgstr ""
 msgid "L3 Scoreboard"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4683
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4739
 msgid "LAN Clients"
 msgstr ""
 
@@ -9675,10 +9685,10 @@ msgstr ""
 msgid "Laptop / PC"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3218
-#: src/tachyon/tabs/dashboard/initController.ts:6449
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:189
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2925
+#: src/tachyon/tabs/dashboard/initController.ts:3382
+#: src/tachyon/tabs/dashboard/initController.ts:6641
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:193
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3040
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:57
 #: src/tachyon/tabs/diagnostic/partials/renderMtuScanModal.ts:117
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:854
@@ -9698,8 +9708,8 @@ msgstr ""
 msgid "Latency URLTest, Stability EWMA+Jitter, Sticky HRW, Least Load, Weighted, Hedged, Throughput, Quota, and tiered Priority failover."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2461
-#: src/tachyon/tabs/dashboard/initController.ts:2470
+#: src/tachyon/tabs/dashboard/initController.ts:2625
+#: src/tachyon/tabs/dashboard/initController.ts:2634
 msgid "Latency by URL"
 msgstr ""
 
@@ -9752,7 +9762,7 @@ msgstr ""
 msgid "Leak protection, failover status and closed session log"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2411
+#: src/tachyon/tabs/dashboard/initController.ts:2575
 #: src/views/balancers.ts:721
 msgid "Least Load (Active Connections × RTT)"
 msgstr ""
@@ -9864,7 +9874,7 @@ msgstr ""
 msgid "Lists update is still running in background. You can check system logs."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:151
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:155
 msgid "Lite Eco Mode"
 msgstr ""
 
@@ -9880,8 +9890,8 @@ msgstr ""
 msgid "Live 60-second traffic telemetry and route distribution"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3322
-#: src/tachyon/tabs/dashboard/initController.ts:3993
+#: src/tachyon/tabs/dashboard/initController.ts:3486
+#: src/tachyon/tabs/dashboard/initController.ts:4157
 msgid "Live check"
 msgstr ""
 
@@ -10253,11 +10263,11 @@ msgstr ""
 msgid "Managed by Tachyon"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2638
-#: src/tachyon/tabs/dashboard/initController.ts:3824
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2632
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2709
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2206
+#: src/tachyon/tabs/dashboard/initController.ts:2802
+#: src/tachyon/tabs/dashboard/initController.ts:3988
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2638
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2715
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2302
 #: src/tachyon/themes/themeControls.ts:1030
 msgid "Manual"
 msgstr ""
@@ -10445,7 +10455,7 @@ msgstr ""
 msgid "Message"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2512
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2518
 msgid "Messenger & media"
 msgstr ""
 
@@ -10466,7 +10476,7 @@ msgstr ""
 msgid "Metrics Retention (hours)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2951
+#: src/tachyon/tabs/dashboard/initController.ts:3115
 msgid "MiB"
 msgstr ""
 
@@ -10491,7 +10501,7 @@ msgstr ""
 msgid "Min Idle Sessions / Timeout"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1618
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1711
 msgid "Min latency"
 msgstr ""
 
@@ -10554,9 +10564,9 @@ msgstr ""
 
 #: src/helpers/clientHelloVisualizer.ts:108
 #: src/tachyon/switchHistory.ts:151
-#: src/tachyon/tabs/dashboard/initController.ts:6628
-#: src/tachyon/tabs/dashboard/initController.ts:6824
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2384
+#: src/tachyon/tabs/dashboard/initController.ts:6820
+#: src/tachyon/tabs/dashboard/initController.ts:7016
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2390
 #: src/views/parental.ts:910
 #: src/views/section.ts:15118
 msgid "Mode"
@@ -10611,7 +10621,7 @@ msgstr ""
 msgid "More actions"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:921
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1014
 msgid "More details"
 msgstr ""
 
@@ -10637,7 +10647,7 @@ msgstr ""
 msgid "Move Up (Higher Priority)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4202
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4258
 msgid "Move above"
 msgstr ""
 
@@ -10667,7 +10677,7 @@ msgstr ""
 msgid "Move up (Alt+↑)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4201
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4257
 msgid "Moving..."
 msgstr ""
 
@@ -10702,8 +10712,8 @@ msgstr ""
 msgid "Multi-URL Evaluation Strategy"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3316
-#: src/tachyon/tabs/dashboard/initController.ts:3987
+#: src/tachyon/tabs/dashboard/initController.ts:3480
+#: src/tachyon/tabs/dashboard/initController.ts:4151
 msgid "Multi-URL strategy"
 msgstr ""
 
@@ -10769,7 +10779,7 @@ msgstr ""
 msgid "Name shown in the priority level list"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1841
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1937
 msgid "Native Desync"
 msgstr ""
 
@@ -10802,7 +10812,7 @@ msgstr ""
 msgid "Native internet restored. Tachyon stopped."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2074
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2080
 msgid "Native packet desynchronization inside Tachyon Core"
 msgstr ""
 
@@ -10906,10 +10916,10 @@ msgstr ""
 msgid "Night theme start"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2306
-#: src/tachyon/tabs/dashboard/initController.ts:2310
-#: src/tachyon/tabs/dashboard/initController.ts:2626
-#: src/tachyon/tabs/dashboard/initController.ts:3812
+#: src/tachyon/tabs/dashboard/initController.ts:2470
+#: src/tachyon/tabs/dashboard/initController.ts:2474
+#: src/tachyon/tabs/dashboard/initController.ts:2790
+#: src/tachyon/tabs/dashboard/initController.ts:3976
 #: src/views/settings.ts:6015
 msgid "No"
 msgstr ""
@@ -11159,8 +11169,8 @@ msgstr ""
 msgid "No sections selected"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2688
-#: src/tachyon/tabs/dashboard/initController.ts:3883
+#: src/tachyon/tabs/dashboard/initController.ts:2852
+#: src/tachyon/tabs/dashboard/initController.ts:4047
 msgid "No server reached all health check URLs; fallback mode is active (best partial match selected)."
 msgstr ""
 
@@ -11176,7 +11186,7 @@ msgstr ""
 msgid "No snapshots yet"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4750
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4806
 msgid "No specific domain filters are attached to this section — matches traffic by section priority."
 msgstr ""
 
@@ -11218,7 +11228,7 @@ msgstr ""
 msgid "Node"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2805
+#: src/tachyon/tabs/dashboard/initController.ts:2969
 msgid "Node list is empty"
 msgstr ""
 
@@ -11227,13 +11237,13 @@ msgstr ""
 #: src/tachyon/studioDeck.ts:4973
 #: src/tachyon/studioDeck.ts:5016
 #: src/tachyon/studioDeck.ts:5020
-#: src/tachyon/tabs/dashboard/initController.ts:3208
+#: src/tachyon/tabs/dashboard/initController.ts:3372
 #: src/views/settings.ts:2145
 msgid "Nodes"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4672
-#: src/tachyon/tabs/dashboard/initController.ts:5122
+#: src/tachyon/tabs/dashboard/initController.ts:4836
+#: src/tachyon/tabs/dashboard/initController.ts:5297
 msgid "Nodes & Balancers"
 msgstr ""
 
@@ -11298,16 +11308,16 @@ msgid "Not checked"
 msgstr ""
 
 #: src/tachyon/methods/custom/getDashboardSections.ts:4762
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1858
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1954
 #: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:59
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:281
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:317
 msgid "Not configured"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2054
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2100
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3676
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2150
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2196
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3800
 msgid "Not connected"
 msgstr ""
 
@@ -11345,13 +11355,13 @@ msgstr ""
 msgid "Not required for this listen address"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1700
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2051
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2097
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2489
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2755
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3673
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3682
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1793
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2147
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2193
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2592
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2858
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3797
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3806
 #: src/tachyon/tabs/diagnostic/checks/runDnsCheck.ts:79
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:213
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:214
@@ -11522,7 +11532,7 @@ msgstr ""
 msgid "Observed test queries"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6713
+#: src/tachyon/tabs/dashboard/initController.ts:6905
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:122
 #: src/views/outbounds.ts:7976
 #: src/views/server.ts:6211
@@ -11543,8 +11553,8 @@ msgstr ""
 msgid "Off now: Fail-Closed is set in sections: %s."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7767
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3497
+#: src/tachyon/tabs/dashboard/initController.ts:7959
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3505
 msgid "Offline"
 msgstr ""
 
@@ -11590,7 +11600,7 @@ msgid "One record per line: <code>example.com 192.168.1.100</code>, <code>0.0.0.
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1131
-#: src/tachyon/tabs/dashboard/initController.ts:7767
+#: src/tachyon/tabs/dashboard/initController.ts:7959
 #: src/tachyon/themes/themeControls.ts:373
 msgid "Online"
 msgstr ""
@@ -11641,7 +11651,7 @@ msgstr ""
 msgid "Only the specified servers."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4627
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4683
 msgid "Open Condition"
 msgstr ""
 
@@ -11657,7 +11667,7 @@ msgstr ""
 msgid "Open firewall port"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:5063
+#: src/tachyon/tabs/dashboard/initController.ts:5238
 #: src/tachyon/tabs/diagnostic/partials/renderDiagnosticsModal.ts:310
 msgid "Open in modal"
 msgstr ""
@@ -11917,7 +11927,7 @@ msgstr ""
 msgid "Other"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7836
+#: src/tachyon/tabs/dashboard/initController.ts:8028
 msgid "Other peers"
 msgstr ""
 
@@ -12034,7 +12044,7 @@ msgstr ""
 msgid "Packet capture is unavailable or incomplete; unencrypted DNS could not be checked."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2588
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2594
 msgid "Packet desync & modification"
 msgstr ""
 
@@ -12093,7 +12103,7 @@ msgid "Partial presence match — other AND conditions not supplied"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:1472
-#: src/tachyon/tabs/dashboard/initController.ts:2415
+#: src/tachyon/tabs/dashboard/initController.ts:2579
 #: src/views/balancers.ts:723
 msgid "Passive Circuit Breaker (Early-Abort Quarantine)"
 msgstr ""
@@ -12266,7 +12276,7 @@ msgstr ""
 msgid "Peer Public Key"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2939
+#: src/tachyon/tabs/dashboard/initController.ts:3103
 msgid "Penalty"
 msgstr ""
 
@@ -12764,7 +12774,7 @@ msgstr ""
 msgid "Primary node"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2457
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2463
 msgid "Primary routing rule"
 msgstr ""
 
@@ -12778,7 +12788,7 @@ msgstr ""
 msgid "Priority"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2427
+#: src/tachyon/tabs/dashboard/initController.ts:2591
 #: src/views/balancers.ts:691
 msgid "Priority (Ordered Failover Tiers)"
 msgstr ""
@@ -12804,13 +12814,13 @@ msgstr ""
 msgid "Priority controller (1.x)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4051
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2393
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2394
+#: src/tachyon/tabs/dashboard/initController.ts:4215
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2496
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2497
 msgid "Priority details"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3964
+#: src/tachyon/tabs/dashboard/initController.ts:4128
 msgid "Priority details are unavailable"
 msgstr ""
 
@@ -12886,7 +12896,7 @@ msgid "Probing all..."
 msgstr ""
 
 #: src/tachyon/configHistoryModal.ts:664
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:911
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1004
 #: src/views/parental.ts:330
 msgid "Profile"
 msgstr ""
@@ -12929,10 +12939,10 @@ msgstr ""
 
 #: src/helpers/formatOutboundType.ts:399
 #: src/tachyon/studioDeck.ts:5284
-#: src/tachyon/tabs/dashboard/initController.ts:3217
-#: src/tachyon/tabs/dashboard/initController.ts:6453
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2391
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2920
+#: src/tachyon/tabs/dashboard/initController.ts:3381
+#: src/tachyon/tabs/dashboard/initController.ts:6645
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2397
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3035
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:55
 #: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:702
 #: src/views/outbounds.ts:2889
@@ -13044,7 +13054,7 @@ msgstr ""
 msgid "Proxy Share Links (vless://, hysteria2://, ss://, etc.)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2301
+#: src/tachyon/tabs/dashboard/initController.ts:2465
 msgid "Proxy link is unavailable"
 msgstr ""
 
@@ -13141,7 +13151,7 @@ msgstr ""
 msgid "QoS Priority Engine (DSCP)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2963
+#: src/tachyon/tabs/dashboard/initController.ts:3127
 msgid "Quarantine"
 msgstr ""
 
@@ -13218,7 +13228,7 @@ msgstr ""
 msgid "Quota (Traffic Cap Balancer)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2421
+#: src/tachyon/tabs/dashboard/initController.ts:2585
 #: src/views/balancers.ts:726
 msgid "Quota (Traffic Quota Balancer)"
 msgstr ""
@@ -13475,7 +13485,7 @@ msgstr ""
 msgid "Redirect every LAN DNS query (port 53) to the router resolver, refuse DNS-over-TLS (853) and block well-known DNS-over-HTTPS resolvers, so clients with their own DNS cannot bypass domain sections. Excluded clients are not affected."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:831
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:924
 msgid "Refill"
 msgstr ""
 
@@ -13548,7 +13558,7 @@ msgstr ""
 msgid "Reject After Time"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2380
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2386
 msgid "Reject traffic"
 msgstr ""
 
@@ -13872,7 +13882,7 @@ msgstr ""
 msgid "Restarting..."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1942
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2038
 msgid "Restarts"
 msgstr ""
 
@@ -13979,6 +13989,11 @@ msgstr ""
 msgid "Reverse proxy mode"
 msgstr ""
 
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3584
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:689
+msgid "Revert"
+msgstr ""
+
 #: src/tachyon/configHistoryModal.ts:1310
 msgid "Revert before"
 msgstr ""
@@ -14029,12 +14044,12 @@ msgid "Rose"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:1565
-#: src/tachyon/tabs/dashboard/initController.ts:2423
+#: src/tachyon/tabs/dashboard/initController.ts:2587
 #: src/views/balancers.ts:727
 msgid "Round-Robin Pool"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2383
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2389
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:453
 #: src/tachyon/tabs/monitoring/initController.ts:1475
 #: src/tachyon/tabs/monitoring/initController.ts:1670
@@ -14218,13 +14233,13 @@ msgstr ""
 msgid "Router Network Interface (wg0 / awg0 / tun0)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7231
-#: src/tachyon/tabs/dashboard/initController.ts:7380
-#: src/tachyon/tabs/dashboard/initController.ts:7432
+#: src/tachyon/tabs/dashboard/initController.ts:7423
+#: src/tachyon/tabs/dashboard/initController.ts:7572
+#: src/tachyon/tabs/dashboard/initController.ts:7624
 msgid "Router Services"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7274
+#: src/tachyon/tabs/dashboard/initController.ts:7466
 msgid "Router Services Resources (RAM)"
 msgstr ""
 
@@ -14240,11 +14255,11 @@ msgstr ""
 msgid "Router automatically measures latency and switches to the fastest available server without dropping connections"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2237
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2243
 msgid "Router network interface"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:148
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:152
 #: src/tachyon/tabs/monitoring/initController.ts:709
 msgid "Routes"
 msgstr ""
@@ -14261,7 +14276,7 @@ msgstr ""
 msgid "Routes only (sections, nodes, subscriptions, balancers, conditions)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7122
+#: src/tachyon/tabs/dashboard/initController.ts:7314
 msgid "Routing"
 msgstr ""
 
@@ -14269,16 +14284,16 @@ msgstr ""
 msgid "Routing & Lists"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7156
-#: src/tachyon/tabs/dashboard/initController.ts:7428
+#: src/tachyon/tabs/dashboard/initController.ts:7348
+#: src/tachyon/tabs/dashboard/initController.ts:7620
 msgid "Routing & Rules"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7006
+#: src/tachyon/tabs/dashboard/initController.ts:7198
 msgid "Routing & System"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4739
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4795
 msgid "Routing Conditions & Traffic Rules"
 msgstr ""
 
@@ -14287,7 +14302,7 @@ msgid "Routing Rule Tracer"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:2223
-#: src/tachyon/tabs/dashboard/initController.ts:6728
+#: src/tachyon/tabs/dashboard/initController.ts:6920
 msgid "Routing Sections"
 msgstr ""
 
@@ -14322,7 +14337,7 @@ msgstr ""
 msgid "Routing section \"%s\" is disabled. Servers using it were also disabled: %s."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4229
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4285
 msgid "Routing sections"
 msgstr ""
 
@@ -14330,7 +14345,7 @@ msgstr ""
 msgid "RuTracker Suite"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2377
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2383
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:280
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:319
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:355
@@ -14385,7 +14400,7 @@ msgstr ""
 msgid "Rules"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4161
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4294
 msgid "Rules & Lists"
 msgstr ""
 
@@ -14437,13 +14452,13 @@ msgstr ""
 #: src/tachyon/methods/custom/getDashboardSections.ts:4345
 #: src/tachyon/methods/custom/getDashboardSections.ts:4757
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1518
-#: src/tachyon/tabs/dashboard/initController.ts:7013
-#: src/tachyon/tabs/dashboard/initController.ts:7116
-#: src/tachyon/tabs/dashboard/initController.ts:7812
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3504
+#: src/tachyon/tabs/dashboard/initController.ts:7205
+#: src/tachyon/tabs/dashboard/initController.ts:7308
+#: src/tachyon/tabs/dashboard/initController.ts:8004
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3512
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3581
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1853
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3520
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3637
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1949
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:300
 #: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:65
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:438
@@ -14551,7 +14566,7 @@ msgstr ""
 msgid "STICKY • HRW AFFINITY"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7071
+#: src/tachyon/tabs/dashboard/initController.ts:7263
 msgid "STOPPED"
 msgstr ""
 
@@ -14600,7 +14615,7 @@ msgstr ""
 #: src/helpers/formatOutboundType.ts:353
 #: src/tachyon/configHistoryModal.ts:686
 #: src/tachyon/helpers/i18n.ts:38
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1941
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1947
 #: src/views/balancers.ts:37
 #: src/views/dns_speed_test.ts:385
 #: src/views/outbounds.ts:38
@@ -14750,8 +14765,8 @@ msgstr ""
 
 #: src/tachyon/configHistoryModal.ts:652
 #: src/tachyon/tabs/dashboard/inboundServers.ts:411
-#: src/tachyon/tabs/dashboard/initController.ts:5298
-#: src/tachyon/tabs/dashboard/initController.ts:6531
+#: src/tachyon/tabs/dashboard/initController.ts:5484
+#: src/tachyon/tabs/dashboard/initController.ts:6723
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:852
 #: src/tachyon/tabs/monitoring/filters.ts:1164
 #: src/views/settings.ts:7246
@@ -14775,7 +14790,7 @@ msgstr ""
 msgid "Section Fail Policy"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1948
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1954
 msgid "Section Icon & Badge"
 msgstr ""
 
@@ -14807,7 +14822,7 @@ msgstr ""
 msgid "Section Rules Content"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4252
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4308
 msgid "Section Types"
 msgstr ""
 
@@ -14819,7 +14834,7 @@ msgstr ""
 msgid "Section cloned"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:1537
+#: src/tachyon/tabs/dashboard/initController.ts:1586
 msgid "Section is not active in the routing core yet — click Save & Apply first, or check section configuration."
 msgstr ""
 
@@ -14827,11 +14842,11 @@ msgstr ""
 msgid "Section name"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2330
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2336
 msgid "Section node transport"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4137
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4270
 msgid "Section quarantined due to error (other sections continue working):"
 msgstr ""
 
@@ -14839,11 +14854,11 @@ msgstr ""
 msgid "Section rules"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6495
+#: src/tachyon/tabs/dashboard/initController.ts:6687
 msgid "Section traffic"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2601
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2607
 msgid "Section traffic rule"
 msgstr ""
 
@@ -14886,8 +14901,8 @@ msgstr ""
 msgid "Segment length or range in bytes for TCP fragmentation (e.g. 20-60)."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3112
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4440
+#: src/tachyon/tabs/dashboard/initController.ts:3276
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4496
 msgid "Select"
 msgstr ""
 
@@ -15003,6 +15018,10 @@ msgstr ""
 msgid "Select existing conditions to combine. Self-references and circular chains (A -> B -> A) are automatically blocked."
 msgstr ""
 
+#: src/tachyon/tabs/dashboard/initController.ts:1782
+msgid "Select how long this node stays active before automatically returning to your previous or Priority selection."
+msgstr ""
+
 #: src/views/outbounds.ts:1308
 msgid "Select matching"
 msgstr ""
@@ -15060,7 +15079,7 @@ msgstr ""
 msgid "Select the WAN interfaces to be monitored"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4008
+#: src/tachyon/tabs/dashboard/initController.ts:4172
 #: src/views/balancers.ts:1011
 #: src/views/section.ts:5955
 msgid "Select the fastest node"
@@ -15111,8 +15130,8 @@ msgid "Select which routing Sections use this Condition (automatically updates t
 msgstr ""
 
 #: src/helpers/searchableCheckboxMultiSelect.ts:949
-#: src/tachyon/tabs/dashboard/initController.ts:3303
-#: src/tachyon/tabs/dashboard/initController.ts:3977
+#: src/tachyon/tabs/dashboard/initController.ts:3467
+#: src/tachyon/tabs/dashboard/initController.ts:4141
 msgid "Selected"
 msgstr ""
 
@@ -15120,7 +15139,7 @@ msgstr ""
 msgid "Selected Devices are Guests (Explicit list)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4465
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4521
 msgid "Selected node"
 msgstr ""
 
@@ -15149,10 +15168,10 @@ msgstr ""
 msgid "Selective TProxy: test domain uses direct path"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6438
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2340
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3830
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4001
+#: src/tachyon/tabs/dashboard/initController.ts:6630
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2346
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3886
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4057
 msgid "Selector"
 msgstr ""
 
@@ -15244,12 +15263,12 @@ msgstr ""
 #: src/helpers/priorityTiersEditor.ts:446
 #: src/tachyon/configHistoryModal.ts:662
 #: src/tachyon/studioDeck.ts:5283
-#: src/tachyon/tabs/dashboard/initController.ts:3216
-#: src/tachyon/tabs/dashboard/initController.ts:6424
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2339
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3812
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3981
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2918
+#: src/tachyon/tabs/dashboard/initController.ts:3380
+#: src/tachyon/tabs/dashboard/initController.ts:6616
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2345
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3868
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4037
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3033
 #: src/views/outbounds.ts:2888
 #: src/views/outbounds.ts:3398
 #: src/views/section.ts:3372
@@ -15484,7 +15503,7 @@ msgstr ""
 msgid "Service Lists"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4663
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4719
 msgid "Service Presets"
 msgstr ""
 
@@ -15510,11 +15529,11 @@ msgstr ""
 msgid "Service stopped"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1709
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1715
 msgid "Service vector icons (0 ms):"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7344
+#: src/tachyon/tabs/dashboard/initController.ts:7536
 #: src/views/conditions.ts:215
 msgid "Services"
 msgstr ""
@@ -15535,18 +15554,18 @@ msgstr ""
 msgid "Session Cookie / Pre-Auth Token"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:172
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:176
 msgid "Session Traffic"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:509
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:529
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:573
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:598
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:513
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:533
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:577
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:602
 msgid "Session peak"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6494
+#: src/tachyon/tabs/dashboard/initController.ts:6686
 msgid "Session total"
 msgstr ""
 
@@ -15646,12 +15665,12 @@ msgstr ""
 msgid "Show all"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4290
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4291
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4346
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4347
 msgid "Show hidden"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4274
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4330
 msgid "Show hidden sections, subscriptions, and servers"
 msgstr ""
 
@@ -15670,8 +15689,8 @@ msgstr ""
 #: src/helpers/searchableCheckboxMultiSelect.ts:1154
 #: src/tachyon/studioDeck.ts:5404
 #: src/tachyon/studioDeck.ts:5430
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1127
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1146
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1220
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1239
 msgid "Show more"
 msgstr ""
 
@@ -15729,7 +15748,7 @@ msgstr ""
 msgid "Showing"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:5498
+#: src/tachyon/tabs/dashboard/initController.ts:5690
 msgid "Showing a cached proxy snapshot. The current state may differ."
 msgstr ""
 
@@ -15863,8 +15882,8 @@ msgstr ""
 msgid "Snell proxy protocol with optional obfuscation"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6781
-#: src/tachyon/tabs/dashboard/initController.ts:6966
+#: src/tachyon/tabs/dashboard/initController.ts:6973
+#: src/tachyon/tabs/dashboard/initController.ts:7158
 msgid "SoC/CPU Temp"
 msgstr ""
 
@@ -15896,7 +15915,7 @@ msgstr ""
 #: src/tachyon/configHistoryModal.ts:654
 #: src/tachyon/switchHistory.ts:149
 #: src/tachyon/tabs/dashboard/exitCountry.ts:165
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2919
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3034
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:958
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1834
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:288
@@ -16033,7 +16052,7 @@ msgstr ""
 msgid "Stability (EWMA + Jitter + Loss Filter)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2407
+#: src/tachyon/tabs/dashboard/initController.ts:2571
 #: src/views/balancers.ts:719
 msgid "Stability (EWMA + RFC 3550 Jitter + Loss Penalty)"
 msgstr ""
@@ -16059,7 +16078,7 @@ msgstr ""
 msgid "Stage 2: Stability Verification"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3484
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3599
 msgid "Standalone servers"
 msgstr ""
 
@@ -16085,11 +16104,11 @@ msgstr ""
 msgid "Standard measures full connection establishment + HTTP HEAD request. KeepAlive / Warm Latency (via experimental.unified_delay) measures the 2nd HTTP HEAD request over an already established TLS session (similar to Happ KeepAlive mode; does not reflect initial handshake RTT)."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2631
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2637
 msgid "Standby"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6220
+#: src/tachyon/tabs/dashboard/initController.ts:6412
 msgid "Standby / Direct"
 msgstr ""
 
@@ -16167,7 +16186,7 @@ msgstr ""
 msgid "Starting…"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7809
+#: src/tachyon/tabs/dashboard/initController.ts:8001
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:300
 #: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:448
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:514
@@ -16180,7 +16199,7 @@ msgstr ""
 
 #: src/tachyon/helpers/i18n.ts:35
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1240
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1923
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2019
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:216
 #: src/tachyon/tabs/diagnostic/partials/renderMtuScanModal.ts:116
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:490
@@ -16213,7 +16232,7 @@ msgstr ""
 msgid "Sticky Flow (Rendezvous HRW Affinity)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2409
+#: src/tachyon/tabs/dashboard/initController.ts:2573
 #: src/views/balancers.ts:720
 msgid "Sticky Flow (Rendezvous HRW by Client / Domain)"
 msgstr ""
@@ -16261,13 +16280,13 @@ msgstr ""
 #: src/tachyon/methods/custom/getDashboardSections.ts:4761
 #: src/tachyon/studioDeck.ts:6593
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1493
-#: src/tachyon/tabs/dashboard/initController.ts:7014
-#: src/tachyon/tabs/dashboard/initController.ts:7117
-#: src/tachyon/tabs/dashboard/initController.ts:7159
-#: src/tachyon/tabs/dashboard/initController.ts:7703
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3582
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1857
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2494
+#: src/tachyon/tabs/dashboard/initController.ts:7206
+#: src/tachyon/tabs/dashboard/initController.ts:7309
+#: src/tachyon/tabs/dashboard/initController.ts:7351
+#: src/tachyon/tabs/dashboard/initController.ts:7895
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3638
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1953
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2597
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:312
 #: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:66
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:438
@@ -16298,9 +16317,9 @@ msgstr ""
 msgid "Store auto-detected domains in /etc instead of /tmp to survive reboots."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2369
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3829
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4000
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2375
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3885
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4056
 msgid "Strategy"
 msgstr ""
 
@@ -16379,7 +16398,7 @@ msgstr ""
 msgid "Subnet %s is a shared Anycast/CDN range (%s). Third-party websites hosted on this CDN will also be routed through this section."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4679
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4735
 msgid "Subnets / IP (CIDR)"
 msgstr ""
 
@@ -16389,11 +16408,11 @@ msgstr ""
 
 #: src/tachyon/connectionWizard.ts:6930
 #: src/tachyon/studioDeck.ts:676
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1002
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3065
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3066
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3369
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3370
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1095
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3180
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3181
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3484
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:3485
 #: src/views/outbounds.ts:1611
 #: src/views/section.ts:7527
 msgid "Subscription"
@@ -16475,7 +16494,7 @@ msgstr ""
 msgid "Subscriptions"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:990
+#: src/tachyon/tabs/dashboard/initController.ts:1039
 msgid "Subscriptions updated"
 msgstr ""
 
@@ -16516,7 +16535,7 @@ msgstr ""
 msgid "Sunday"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:916
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1009
 msgid "Support"
 msgstr ""
 
@@ -16572,6 +16591,11 @@ msgstr ""
 msgid "Switch history is unavailable"
 msgstr ""
 
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:655
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:656
+msgid "Switch temporarily (auto-revert)"
+msgstr ""
+
 #: src/tachyon/commandPalette.ts:188
 msgid "Switch to Advanced Mode"
 msgstr ""
@@ -16588,7 +16612,7 @@ msgstr ""
 msgid "Switch to Simple Mode"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3263
+#: src/tachyon/tabs/dashboard/initController.ts:3427
 msgid "Switch to auto-selection"
 msgstr ""
 
@@ -16649,7 +16673,7 @@ msgstr ""
 msgid "System & Backup"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7421
+#: src/tachyon/tabs/dashboard/initController.ts:7613
 msgid "System & Services"
 msgstr ""
 
@@ -16669,7 +16693,7 @@ msgstr ""
 msgid "System Health & Subsystems"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4159
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4292
 msgid "System Settings"
 msgstr ""
 
@@ -17002,8 +17026,8 @@ msgstr ""
 msgid "Tab"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4728
-#: src/tachyon/tabs/dashboard/initController.ts:5031
+#: src/tachyon/tabs/dashboard/initController.ts:4892
+#: src/tachyon/tabs/dashboard/initController.ts:5206
 #: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:408
 msgid "Table"
 msgstr ""
@@ -17078,12 +17102,12 @@ msgstr ""
 msgid "Tachyon IP & DNS Leak Detection"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6636
+#: src/tachyon/tabs/dashboard/initController.ts:6828
 msgid "Tachyon Lite"
 msgstr ""
 
 #: src/tachyon/appShell.ts:3221
-#: src/tachyon/tabs/dashboard/initController.ts:6676
+#: src/tachyon/tabs/dashboard/initController.ts:6868
 msgid "Tachyon Lite eco mode disabled"
 msgstr ""
 
@@ -17091,7 +17115,7 @@ msgstr ""
 msgid "Tachyon Lite eco mode enabled"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6672
+#: src/tachyon/tabs/dashboard/initController.ts:6864
 msgid "Tachyon Lite eco mode enabled (nice 15 + ct mark Short-Circuit)"
 msgstr ""
 
@@ -17233,7 +17257,7 @@ msgstr ""
 msgid "Target Services / Suites (select one or multiple for unified strategy)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2395
+#: src/tachyon/tabs/dashboard/initController.ts:2559
 msgid "Target URL #1 priority"
 msgstr ""
 
@@ -17287,6 +17311,18 @@ msgstr ""
 msgid "Telegram Channel"
 msgstr ""
 
+#: src/tachyon/tabs/dashboard/initController.ts:1710
+msgid "Temporary routing override reverted"
+msgstr ""
+
+#: src/tachyon/tabs/dashboard/initController.ts:1764
+msgid "Temporary switch applied with automatic revert"
+msgstr ""
+
+#: src/tachyon/tabs/dashboard/initController.ts:1778
+msgid "Temporary switch duration"
+msgstr ""
+
 #: src/views/settings.ts:8895
 msgid "Test Connection"
 msgstr ""
@@ -17304,7 +17340,7 @@ msgstr ""
 msgid "Test Telegram Connection"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4323
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4379
 msgid "Test all sections"
 msgstr ""
 
@@ -17315,16 +17351,16 @@ msgstr ""
 msgid "Test domains"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4424
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1202
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1210
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4056
+#: src/tachyon/tabs/dashboard/initController.ts:4588
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1295
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1303
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:4180
 msgid "Test latency"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2466
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2469
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2737
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2569
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2572
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2840
 msgid "Test node latency"
 msgstr ""
 
@@ -17382,17 +17418,17 @@ msgstr ""
 msgid "Testing"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3310
+#: src/tachyon/tabs/dashboard/initController.ts:3474
 #: src/views/balancers.ts:838
 #: src/views/section.ts:11222
 msgid "Testing URL"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3310
+#: src/tachyon/tabs/dashboard/initController.ts:3474
 msgid "Testing URLs"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4315
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4371
 msgid "Testing all sections..."
 msgstr ""
 
@@ -17522,11 +17558,11 @@ msgstr ""
 msgid "This field is required"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7824
+#: src/tachyon/tabs/dashboard/initController.ts:8016
 msgid "This router"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4772
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4828
 msgid "This section uses direct or manual node selection (no URLTest / Priority balancers attached)."
 msgstr ""
 
@@ -17558,7 +17594,7 @@ msgstr ""
 msgid "Through Tachyon Routing Rules"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2947
+#: src/tachyon/tabs/dashboard/initController.ts:3111
 msgid "Throughput"
 msgstr ""
 
@@ -17566,7 +17602,7 @@ msgstr ""
 msgid "Throughput & Traffic Split"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2419
+#: src/tachyon/tabs/dashboard/initController.ts:2583
 #: src/views/balancers.ts:725
 msgid "Throughput (Active Bandwidth Decay)"
 msgstr ""
@@ -17601,8 +17637,8 @@ msgstr ""
 msgid "Tiers"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4747
-#: src/tachyon/tabs/dashboard/initController.ts:5046
+#: src/tachyon/tabs/dashboard/initController.ts:4911
+#: src/tachyon/tabs/dashboard/initController.ts:5221
 msgid "Tiles"
 msgstr ""
 
@@ -17652,7 +17688,7 @@ msgstr ""
 msgid "Title"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4216
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4272
 msgid "To sections"
 msgstr ""
 
@@ -17673,8 +17709,8 @@ msgid "Token is required when the bot is enabled"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:6212
-#: src/tachyon/tabs/dashboard/initController.ts:3332
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4495
+#: src/tachyon/tabs/dashboard/initController.ts:3496
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4551
 #: src/views/balancers.ts:575
 #: src/views/section.ts:5412
 msgid "Tolerance"
@@ -17781,14 +17817,14 @@ msgstr ""
 
 #: src/tachyon/studioDeck.ts:5338
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1231
-#: src/tachyon/tabs/dashboard/initController.ts:2951
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3848
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4065
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:812
+#: src/tachyon/tabs/dashboard/initController.ts:3115
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3904
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4121
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:905
 msgid "Traffic"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6542
+#: src/tachyon/tabs/dashboard/initController.ts:6734
 msgid "Traffic & Speed"
 msgstr ""
 
@@ -17800,7 +17836,7 @@ msgstr ""
 msgid "Traffic Conditions Settings"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:442
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:446
 msgid "Traffic Graph"
 msgstr ""
 
@@ -17820,7 +17856,7 @@ msgstr ""
 msgid "Traffic Shaper"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2086
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2092
 msgid "Traffic block (Reject)"
 msgstr ""
 
@@ -18077,7 +18113,7 @@ msgstr ""
 msgid "UNCONFIRMED"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:517
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:521
 msgid "UPLINK (TX)"
 msgstr ""
 
@@ -18137,13 +18173,13 @@ msgstr ""
 msgid "URLTest check interval"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3685
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2412
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2413
+#: src/tachyon/tabs/dashboard/initController.ts:3849
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2515
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2516
 msgid "URLTest details"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3293
+#: src/tachyon/tabs/dashboard/initController.ts:3457
 msgid "URLTest details are unavailable"
 msgstr ""
 
@@ -18191,7 +18227,7 @@ msgstr ""
 msgid "Unable to read DNS speed test results."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4002
+#: src/tachyon/tabs/dashboard/initController.ts:4166
 #: src/views/section.ts:5929
 msgid "Unavailability timeout"
 msgstr ""
@@ -18276,7 +18312,7 @@ msgstr ""
 #: src/tachyon/methods/custom/getDashboardSections.ts:4763
 #: src/tachyon/switchHistory.ts:100
 #: src/tachyon/switchHistory.ts:96
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1859
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1955
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:322
 #: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:81
 #: src/views/settings.ts:1130
@@ -18332,7 +18368,7 @@ msgstr ""
 msgid "Unspecified IP address is not allowed"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1966
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:2062
 msgid "Unstable"
 msgstr ""
 
@@ -18365,7 +18401,7 @@ msgid "Up to date"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:5703
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:902
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:995
 #: src/tachyon/tabs/updates/cardDefinitions.ts:116
 #: src/tachyon/tabs/updates/cardDefinitions.ts:126
 #: src/tachyon/tabs/updates/cardDefinitions.ts:128
@@ -18436,12 +18472,12 @@ msgstr ""
 msgid "Update lists now"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:4388
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1179
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1192
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1193
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:853
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:854
+#: src/tachyon/tabs/dashboard/initController.ts:4552
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1272
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1285
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:1286
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:946
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:947
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:90
 msgid "Update subscriptions"
 msgstr ""
@@ -18466,7 +18502,7 @@ msgstr ""
 #: src/tachyon/studioDeck.ts:4879
 #: src/tachyon/studioDeck.ts:5012
 #: src/tachyon/studioDeck.ts:5356
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:836
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:929
 msgid "Updated"
 msgstr ""
 
@@ -18503,8 +18539,8 @@ msgid "Updating subscriptions..."
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:5702
-#: src/tachyon/tabs/dashboard/initController.ts:4387
-#: src/tachyon/tabs/dashboard/partials/renderSections.ts:873
+#: src/tachyon/tabs/dashboard/initController.ts:4551
+#: src/tachyon/tabs/dashboard/partials/renderSections.ts:966
 msgid "Updating..."
 msgstr ""
 
@@ -18516,12 +18552,12 @@ msgstr ""
 msgid "Upgrade Tachyon Core"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6481
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:464
+#: src/tachyon/tabs/dashboard/initController.ts:6673
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:468
 msgid "Uplink"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:581
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:585
 msgid "Uplink Stream"
 msgstr ""
 
@@ -18556,7 +18592,7 @@ msgstr ""
 msgid "Upstream Provider / ASN"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:7600
+#: src/tachyon/tabs/dashboard/initController.ts:7792
 #: src/tachyon/tabs/diagnostic/initController.ts:2007
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:524
 msgid "Uptime"
@@ -18937,7 +18973,7 @@ msgstr ""
 msgid "Values listed here belong to this section alone: every other section stops offering them and loses them on save, and this section gets a \"Global rule enabled\" mark. Only values already used by this section can be claimed."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1695
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1701
 msgid "Vector icon profile or website domain:"
 msgstr ""
 
@@ -18998,7 +19034,7 @@ msgstr ""
 msgid "Video streaming"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2476
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2482
 msgid "Video streaming & Google services"
 msgstr ""
 
@@ -19015,7 +19051,7 @@ msgstr ""
 msgid "Visible name of this section"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2495
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2501
 msgid "Voice and text chat"
 msgstr ""
 
@@ -19233,7 +19269,7 @@ msgid "Weekends (Sat-Sun)"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:1450
-#: src/tachyon/tabs/dashboard/initController.ts:2413
+#: src/tachyon/tabs/dashboard/initController.ts:2577
 #: src/views/balancers.ts:722
 msgid "Weighted (Smooth WRR by 1/RTT²)"
 msgstr ""
@@ -19392,7 +19428,7 @@ msgstr ""
 msgid "YACD Secret Key"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2306
+#: src/tachyon/tabs/dashboard/initController.ts:2470
 msgid "Yes"
 msgstr ""
 
@@ -19445,8 +19481,8 @@ msgstr ""
 msgid "chars"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:3615
-#: src/tachyon/tabs/dashboard/initController.ts:3622
+#: src/tachyon/tabs/dashboard/initController.ts:3779
+#: src/tachyon/tabs/dashboard/initController.ts:3786
 msgid "checking..."
 msgstr ""
 
@@ -19462,11 +19498,11 @@ msgstr ""
 msgid "confidence"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2985
+#: src/tachyon/tabs/dashboard/initController.ts:3149
 msgid "conn."
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:136
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:140
 msgid "connections"
 msgstr ""
 
@@ -19480,7 +19516,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderConnections.ts:328
 #: src/tachyon/tabs/dashboard/partials/renderConnections.ts:448
 #: src/tachyon/tabs/dashboard/partials/renderConnections.ts:56
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3672
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3728
 msgid "conns"
 msgstr ""
 
@@ -19839,11 +19875,11 @@ msgstr ""
 
 #: src/tachyon/switchHistory.ts:134
 #: src/tachyon/switchHistory.ts:273
-#: src/tachyon/tabs/dashboard/initController.ts:2932
-#: src/tachyon/tabs/dashboard/initController.ts:2935
-#: src/tachyon/tabs/dashboard/initController.ts:2939
-#: src/tachyon/tabs/dashboard/initController.ts:2976
-#: src/tachyon/tabs/dashboard/initController.ts:2980
+#: src/tachyon/tabs/dashboard/initController.ts:3096
+#: src/tachyon/tabs/dashboard/initController.ts:3099
+#: src/tachyon/tabs/dashboard/initController.ts:3103
+#: src/tachyon/tabs/dashboard/initController.ts:3140
+#: src/tachyon/tabs/dashboard/initController.ts:3144
 #: src/views/dns_speed_test.ts:72
 msgid "ms"
 msgstr ""
@@ -19887,7 +19923,7 @@ msgstr ""
 msgid "none (UDP Desync Only, TCP Unchanged)"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6825
+#: src/tachyon/tabs/dashboard/initController.ts:7017
 msgid "not detected"
 msgstr ""
 
@@ -19897,13 +19933,13 @@ msgstr ""
 msgid "of"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6826
-#: src/tachyon/tabs/dashboard/initController.ts:6827
+#: src/tachyon/tabs/dashboard/initController.ts:7018
+#: src/tachyon/tabs/dashboard/initController.ts:7019
 #: src/tachyon/tabs/diagnostic/initController.ts:2084
 msgid "off"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:6827
+#: src/tachyon/tabs/dashboard/initController.ts:7019
 msgid "on"
 msgstr ""
 
@@ -19977,7 +20013,7 @@ msgstr ""
 msgid "rules"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2963
+#: src/tachyon/tabs/dashboard/initController.ts:3127
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:69
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:72
 msgid "s"
@@ -20075,7 +20111,7 @@ msgstr ""
 msgid "tier"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/initController.ts:2503
+#: src/tachyon/tabs/dashboard/initController.ts:2667
 msgid "timeout"
 msgstr ""
 
@@ -20141,7 +20177,7 @@ msgstr ""
 msgid "working strategies"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1625
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1631
 msgid "youtube.com, discord.com, telegram.org, chatgpt.com, fptn.io (or empty for auto)"
 msgstr ""
 
@@ -20352,15 +20388,15 @@ msgstr ""
 msgid "○ Background animation: Off"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:194
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:198
 msgid "● Excellent response"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:196
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:200
 msgid "● Good response"
 msgstr ""
 
-#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:197
+#: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:201
 msgid "● High latency"
 msgstr ""
 

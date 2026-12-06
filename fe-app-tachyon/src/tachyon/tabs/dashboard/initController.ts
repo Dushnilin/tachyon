@@ -45,6 +45,12 @@ import {
   socket,
   store,
   StoreType,
+  fetchTempOverrides,
+  setTempOverride,
+  clearTempOverride,
+  isTempOverridesSupported,
+  TEMP_OVERRIDE_PRESETS,
+  type TempOverrideEntry,
 } from '../../services';
 import {
   clearDashboardGridHoverFreeze,
@@ -309,6 +315,48 @@ let directSocketsFailed = false;
 let trafficRatesState: TrafficRatesState = createInitialTrafficRatesState();
 let connectionRatesState = createInitialConnectionRatesState();
 let connectionRates = new Map<string, TrafficSample>();
+let activeTempOverrides: TempOverrideEntry[] = [];
+
+async function refreshActiveTempOverrides(mountId: number) {
+  if (!isTempOverridesSupported()) {
+    if (activeTempOverrides.length > 0) {
+      activeTempOverrides = [];
+      void renderSectionsWidget();
+    }
+    return;
+  }
+  try {
+    const next = await fetchTempOverrides();
+    if (!dashboardMounted || mountId !== dashboardMountId) {
+      return;
+    }
+    const prevJson = JSON.stringify(activeTempOverrides);
+    const nextJson = JSON.stringify(next);
+    if (prevJson !== nextJson) {
+      activeTempOverrides = next;
+      void renderSectionsWidget();
+    }
+  } catch {
+    // Non-critical UI enrichment
+  }
+}
+
+function findActiveTempOverrideForSection(section: {
+  sectionName: string;
+  code: string;
+}): TempOverrideEntry | null {
+  if (!isTempOverridesSupported()) {
+    return null;
+  }
+  return (
+    activeTempOverrides.find(
+      (item) =>
+        item.section_id === section.sectionName ||
+        item.section_id === section.code ||
+        `sel-${item.section_id}` === section.code,
+    ) || null
+  );
+}
 
 function updateRawConnections(connections: ConnectionTrafficSample[]) {
   const sample = computeConnectionRates(
@@ -743,6 +791,7 @@ async function fetchDashboardSectionsOnce(mountId: number) {
     });
 
     warmPrioritySectionLatencies(data, mountId);
+    void refreshActiveTempOverrides(mountId);
 
     return true;
   } catch (error) {
@@ -1628,6 +1677,13 @@ async function handleChooseOutbound(
         formatGroupSwitchError(!resAny.success ? resAny : dataAny),
         'error',
       );
+    } else if (isTempOverridesSupported()) {
+      activeTempOverrides = activeTempOverrides.filter(
+        (item) =>
+          item.section_id !== sectionName &&
+          `sel-${item.section_id}` !== selector &&
+          item.section_id !== selector,
+      );
     }
     await fetchDashboardSections({ force: true });
     void exitCountryController.fetchExitCountry({ refresh: true, node: tag });
@@ -1636,6 +1692,114 @@ async function handleChooseOutbound(
   } finally {
     setSelectorSwitching(sectionName);
   }
+}
+
+async function handleClearTempOverride(sectionId: string) {
+  if (!isTempOverridesSupported()) {
+    return;
+  }
+  try {
+    const res = await clearTempOverride(sectionId);
+    if (!res.ok) {
+      showToast(res.error || _('Failed to revert temporary override'), 'error');
+      return;
+    }
+    activeTempOverrides = activeTempOverrides.filter(
+      (item) => item.section_id !== sectionId,
+    );
+    showToast(_('Temporary routing override reverted'), 'success');
+    await fetchDashboardSections({ force: true });
+    void renderSectionsWidget(true);
+  } catch (err: any) {
+    showToast(
+      err?.message || _('Failed to revert temporary override'),
+      'error',
+    );
+  }
+}
+
+function openTempOverrideModal(
+  sectionName: string,
+  _selector: string,
+  tag: string,
+  displayName: string,
+) {
+  if (!isTempOverridesSupported()) {
+    return;
+  }
+  const isRu = isRussianLanguage();
+  const presetBtns = TEMP_OVERRIDE_PRESETS.map((preset) =>
+    E(
+      'button',
+      {
+        type: 'button',
+        class: 'btn cbi-button-action',
+        style: 'min-width: 78px;',
+        click: async () => {
+          ui.hideModal();
+          setSelectorSwitching(sectionName, tag);
+          try {
+            const res = await setTempOverride(
+              sectionName,
+              tag,
+              preset.secs,
+              'ui',
+            );
+            if (!res.ok) {
+              showToast(
+                res.error || _('Failed to set temporary override'),
+                'error',
+              );
+              return;
+            }
+            if (res.override) {
+              activeTempOverrides = [
+                ...activeTempOverrides.filter(
+                  (item) => item.section_id !== sectionName,
+                ),
+                res.override,
+              ];
+            }
+            showToast(
+              _('Temporary switch applied with automatic revert'),
+              'success',
+            );
+            await fetchDashboardSections({ force: true });
+            void renderSectionsWidget(true);
+          } finally {
+            setSelectorSwitching(sectionName);
+          }
+        },
+      },
+      isRu ? preset.labelRu : preset.labelEn,
+    ),
+  );
+
+  ui.showModal(_('Temporary switch duration'), [
+    E(
+      'p',
+      { style: 'margin: 0 0 12px 0; color: var(--text2);' },
+      `${displayName || tag} — ${_('Select how long this node stays active before automatically returning to your previous or Priority selection.')}`,
+    ),
+    E(
+      'div',
+      {
+        style: 'display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px;',
+      },
+      presetBtns,
+    ),
+    E('div', { class: 'right' }, [
+      E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button-neutral',
+          click: () => ui.hideModal(),
+        },
+        _('Close'),
+      ),
+    ]),
+  ]);
 }
 
 type DashboardSectionItem = StoreType['sectionsWidget']['data'][number];
@@ -4885,6 +5049,17 @@ export function renderSectionInspectorModalContent(
             onRefreshNodeExitCountry: (nodeCode) => {
               void nodeExitCountryController.refreshNode(nodeCode);
             },
+            activeTempOverride: findActiveTempOverrideForSection(section),
+            onSetTempOverride: isTempOverridesSupported()
+              ? (secName, selector, tag, displayName) => {
+                  openTempOverrideModal(secName, selector, tag, displayName);
+                }
+              : undefined,
+            onClearTempOverride: isTempOverridesSupported()
+              ? (secId) => {
+                  void handleClearTempOverride(secId);
+                }
+              : undefined,
             sectionStats: getSectionConnectionStats(
               section.sectionName || 'main',
               proxySectionCount || 1,
@@ -5252,6 +5427,17 @@ export function renderSectionAccordionBody(
             onRefreshNodeExitCountry: (nodeCode) => {
               void nodeExitCountryController.refreshNode(nodeCode);
             },
+            activeTempOverride: findActiveTempOverrideForSection(section),
+            onSetTempOverride: isTempOverridesSupported()
+              ? (secName, selector, tag, displayName) => {
+                  openTempOverrideModal(secName, selector, tag, displayName);
+                }
+              : undefined,
+            onClearTempOverride: isTempOverridesSupported()
+              ? (secId) => {
+                  void handleClearTempOverride(secId);
+                }
+              : undefined,
             sectionStats: getSectionConnectionStats(
               section.sectionName || 'main',
               proxySectionCount || 1,
@@ -5469,6 +5655,12 @@ async function renderSectionsWidget(forceImmediate = false) {
     },
     onMovePolicySectionsAbove: handleMovePolicySectionsAbove,
     isMovingPolicySections: movingPolicySections,
+    tempOverrides: isTempOverridesSupported() ? activeTempOverrides : [],
+    onClearTempOverride: isTempOverridesSupported()
+      ? (secId) => {
+          void handleClearTempOverride(secId);
+        }
+      : undefined,
   });
 
   if (existingModal && selectedDashboardSectionCode) {
@@ -8067,6 +8259,7 @@ export function onPageUnmount() {
 
   directSocketsFailed = false;
   trafficRatesState = createInitialTrafficRatesState();
+  activeTempOverrides = [];
 
   if (sectionWidgetsRenderFrame !== null) {
     if (typeof cancelAnimationFrame !== 'undefined') {

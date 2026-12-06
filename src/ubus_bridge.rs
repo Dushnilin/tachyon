@@ -7011,7 +7011,7 @@ static LAST_CLASH_PROXIES_DISK_WRITE_MS: PortableAtomicU64 = PortableAtomicU64::
 static CLASH_PROXIES_DISK_WRITE_IN_FLIGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-fn invalidate_clash_proxies_mem_cache() {
+pub(crate) fn invalidate_clash_proxies_mem_cache() {
     if let Some(cache) = CLASH_PROXIES_MEM_CACHE.get()
         && let Ok(mut guard) = cache.write()
     {
@@ -7411,111 +7411,124 @@ async fn handle_clash_set_group_proxy(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> Option<(i32, String, String)> {
-    let group = rest.get(1).map(String::as_str).unwrap_or("");
-    let proxy = rest.get(2).map(String::as_str).unwrap_or("");
-    if group.is_empty() || proxy.is_empty() {
-        let s = serde_json::to_string(&json!({
-            "success": false,
-            "error": "Missing group or proxy"
-        }))
-        .unwrap_or_default();
-        return Some((1, format!("{s}\n"), String::new()));
-    }
-    let d_snap = state.data.read().await.clone();
-    let proxies_val = core.clash_request("GET", "/proxies", None).await.ok();
-    let proxies_map = proxies_val
-        .as_ref()
-        .and_then(|v| v.get("proxies"))
-        .and_then(Value::as_object);
-    let mut effective_group = resolve_clash_group_for_target(&d_snap, proxies_map, group);
-    if let Some(map) = proxies_map
-        && let Some(entry) = map.get(&effective_group)
-        && entry.get("type").and_then(Value::as_str) != Some("Selector")
-    {
-        let sec_match = d_snap.sections.iter().find(|s| {
-            effective_group == s.id
-                || effective_group == format!("sel-{}", s.id)
-                || effective_group == format!("{}-out", s.id)
-                || effective_group.starts_with(&format!("bal-{}-", s.id))
-        });
-        if let Some(sec) = sec_match {
-            for cand in [format!("sel-{}", sec.id), format!("{}-out", sec.id)] {
-                if map
-                    .get(&cand)
-                    .and_then(|v| v.get("type"))
-                    .and_then(Value::as_str)
-                    == Some("Selector")
+    Box::pin(async move {
+        let group = rest.get(1).map(String::as_str).unwrap_or("");
+        let proxy = rest.get(2).map(String::as_str).unwrap_or("");
+        if group.is_empty() || proxy.is_empty() {
+            let s = serde_json::to_string(&json!({
+                "success": false,
+                "error": "Missing group or proxy"
+            }))
+            .unwrap_or_default();
+            return Some((1, format!("{s}\n"), String::new()));
+        }
+        #[cfg(feature = "monitoring-full")]
+        let _op_guard = core.selector_op_lock.lock().await;
+        let d_snap = Box::new(state.data.read().await.clone());
+        let proxies_val = core.clash_request("GET", "/proxies", None).await.ok();
+        let proxies_map = proxies_val
+            .as_ref()
+            .and_then(|v| v.get("proxies"))
+            .and_then(Value::as_object);
+        let mut effective_group = resolve_clash_group_for_target(&d_snap, proxies_map, group);
+        if let Some(map) = proxies_map
+            && let Some(entry) = map.get(&effective_group)
+            && entry.get("type").and_then(Value::as_str) != Some("Selector")
+        {
+            let sec_match = d_snap.sections.iter().find(|s| {
+                effective_group == s.id
+                    || effective_group == format!("sel-{}", s.id)
+                    || effective_group == format!("{}-out", s.id)
+                    || effective_group.starts_with(&format!("bal-{}-", s.id))
+            });
+            if let Some(sec) = sec_match {
+                for cand in [format!("sel-{}", sec.id), format!("{}-out", sec.id)] {
+                    if map
+                        .get(&cand)
+                        .and_then(|v| v.get("type"))
+                        .and_then(Value::as_str)
+                        == Some("Selector")
+                    {
+                        effective_group = cand;
+                        break;
+                    }
+                }
+            }
+            if map
+                .get(&effective_group)
+                .and_then(|v| v.get("type"))
+                .and_then(Value::as_str)
+                != Some("Selector")
+            {
+                let has_member = |entry: &Value, target: &str| {
+                    entry
+                        .get("all")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(target)))
+                };
+                if let Some((cand, _)) = map
+                    .iter()
+                    .find(|(_, v)| {
+                        v.get("type").and_then(Value::as_str) == Some("Selector")
+                            && has_member(v, &effective_group)
+                            && has_member(v, proxy)
+                    })
+                    .or_else(|| {
+                        map.iter().find(|(_, v)| {
+                            v.get("type").and_then(Value::as_str) == Some("Selector")
+                                && has_member(v, proxy)
+                        })
+                    })
                 {
-                    effective_group = cand;
-                    break;
+                    effective_group = cand.clone();
                 }
             }
         }
-        if map
-            .get(&effective_group)
-            .and_then(|v| v.get("type"))
-            .and_then(Value::as_str)
-            != Some("Selector")
+        let encoded = url_encode_component(&effective_group);
+        let body = serde_json::to_string(&json!({ "name": proxy })).unwrap_or_default();
+        if let Err(e) = core
+            .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&body))
+            .await
         {
-            let has_member = |entry: &Value, target: &str| {
-                entry
-                    .get("all")
-                    .and_then(Value::as_array)
-                    .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(target)))
-            };
-            if let Some((cand, _)) = map
-                .iter()
-                .find(|(_, v)| {
-                    v.get("type").and_then(Value::as_str) == Some("Selector")
-                        && has_member(v, &effective_group)
-                        && has_member(v, proxy)
-                })
-                .or_else(|| {
-                    map.iter().find(|(_, v)| {
-                        v.get("type").and_then(Value::as_str) == Some("Selector")
-                            && has_member(v, proxy)
-                    })
-                })
-            {
-                effective_group = cand.clone();
+            let s = serde_json::to_string(&json!({
+                "success": false,
+                "group": effective_group,
+                "error": format!("{e:#}")
+            }))
+            .unwrap_or_default();
+            return Some((1, format!("{s}\n"), String::new()));
+        }
+        invalidate_clash_proxies_mem_cache();
+        CoreManager::save_selector_choice(&effective_group, proxy);
+        {
+            let mut d = state.data.write().await;
+            let base_id = group
+                .strip_prefix("sel-")
+                .or_else(|| group.strip_suffix("-out"))
+                .unwrap_or(group);
+            let mut matched_sec_id: Option<String> = None;
+            if let Some(sec) = d.sections.iter_mut().find(|s| {
+                s.id == group
+                    || s.id == base_id
+                    || format!("sel-{}", s.id) == effective_group
+                    || effective_group.starts_with(&format!("bal-{}-", s.id))
+            }) {
+                sec.active_selected_tag = proxy.to_string();
+                matched_sec_id = Some(sec.id.clone());
             }
+            #[cfg(feature = "monitoring-full")]
+            {
+                let cancel_id = matched_sec_id.as_deref().unwrap_or(base_id);
+                let _ = crate::temp_overrides::cancel_override_for_state(state, cancel_id);
+            }
+            let _ = matched_sec_id;
         }
-    }
-    let encoded = url_encode_component(&effective_group);
-    let body = serde_json::to_string(&json!({ "name": proxy })).unwrap_or_default();
-    if let Err(e) = core
-        .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&body))
-        .await
-    {
-        let s = serde_json::to_string(&json!({
-            "success": false,
-            "group": effective_group,
-            "error": format!("{e:#}")
-        }))
-        .unwrap_or_default();
-        return Some((1, format!("{s}\n"), String::new()));
-    }
-    invalidate_clash_proxies_mem_cache();
-    CoreManager::save_selector_choice(&effective_group, proxy);
-    {
-        let mut d = state.data.write().await;
-        let base_id = group
-            .strip_prefix("sel-")
-            .or_else(|| group.strip_suffix("-out"))
-            .unwrap_or(group);
-        if let Some(sec) = d.sections.iter_mut().find(|s| {
-            s.id == group
-                || s.id == base_id
-                || format!("sel-{}", s.id) == effective_group
-                || effective_group.starts_with(&format!("bal-{}-", s.id))
-        }) {
-            sec.active_selected_tag = proxy.to_string();
-        }
-    }
-    let _ = state.save().await;
-    let d_updated = state.data.read().await.clone();
-    sync_from_store_to_json_and_cache(&d_updated);
-    Some((0, "{\"success\":true}\n".to_string(), String::new()))
+        let _ = state.save().await;
+        let d_updated = Box::new(state.data.read().await.clone());
+        sync_from_store_to_json_and_cache(&d_updated);
+        Some((0, "{\"success\":true}\n".to_string(), String::new()))
+    })
+    .await
 }
 
 async fn handle_clash_get_latency(
@@ -7762,6 +7775,96 @@ async fn handle_clash_get_proxy_latencies(
     ))
 }
 
+#[cfg(feature = "monitoring-full")]
+async fn handle_clash_get_temp_overrides(state: &Arc<AppState>) -> Option<(i32, String, String)> {
+    let overrides = crate::temp_overrides::list_active_overrides(state).await;
+    let body = serde_json::to_string(&json!({
+        "success": true,
+        "overrides": overrides
+    }))
+    .unwrap_or_else(|_| "{\"success\":true,\"overrides\":[]}".to_string());
+    Some((0, format!("{body}\n"), String::new()))
+}
+
+#[cfg(feature = "monitoring-full")]
+async fn handle_clash_set_temp_override(
+    rest: &[String],
+    core: &Arc<CoreManager>,
+) -> Option<(i32, String, String)> {
+    let section_id = rest.get(1).map(String::as_str).unwrap_or("").trim();
+    let target_tag = rest.get(2).map(String::as_str).unwrap_or("").trim();
+    let ttl_secs = match crate::temp_overrides::parse_ttl_secs_arg(rest.get(3).map(String::as_str))
+    {
+        Ok(v) => v,
+        Err(err) => {
+            let body = serde_json::to_string(&json!({
+                "success": false,
+                "error": err
+            }))
+            .unwrap_or_default();
+            return Some((1, format!("{body}\n"), String::new()));
+        }
+    };
+    let reason = rest
+        .get(4)
+        .map(String::as_str)
+        .unwrap_or("cli_temp_override");
+    match crate::temp_overrides::set_temp_override(core, section_id, target_tag, ttl_secs, reason)
+        .await
+    {
+        Ok(view) => {
+            let body = serde_json::to_string(&json!({
+                "success": true,
+                "override": view
+            }))
+            .unwrap_or_default();
+            Some((0, format!("{body}\n"), String::new()))
+        }
+        Err(err) => {
+            let body = serde_json::to_string(&json!({
+                "success": false,
+                "error": format!("{err:#}")
+            }))
+            .unwrap_or_default();
+            Some((1, format!("{body}\n"), String::new()))
+        }
+    }
+}
+
+#[cfg(feature = "monitoring-full")]
+async fn handle_clash_clear_temp_override(
+    rest: &[String],
+    core: &Arc<CoreManager>,
+) -> Option<(i32, String, String)> {
+    let section_id = rest.get(1).map(String::as_str).unwrap_or("").trim();
+    if section_id.is_empty() {
+        let body = serde_json::to_string(&json!({
+            "success": false,
+            "error": "Missing section_id"
+        }))
+        .unwrap_or_default();
+        return Some((1, format!("{body}\n"), String::new()));
+    }
+    match crate::temp_overrides::clear_and_revert_temp_override(core, section_id).await {
+        Ok(reverted_to) => {
+            let body = serde_json::to_string(&json!({
+                "success": true,
+                "reverted_to": reverted_to
+            }))
+            .unwrap_or_default();
+            Some((0, format!("{body}\n"), String::new()))
+        }
+        Err(err) => {
+            let body = serde_json::to_string(&json!({
+                "success": false,
+                "error": format!("{err:#}")
+            }))
+            .unwrap_or_default();
+            Some((1, format!("{body}\n"), String::new()))
+        }
+    }
+}
+
 async fn handle_pure_rust_clash_api(
     rest: &[String],
     state: &Arc<AppState>,
@@ -7770,6 +7873,12 @@ async fn handle_pure_rust_clash_api(
     let action = rest.first().map(String::as_str).unwrap_or("");
     match action {
         "get_switch_history" => Box::pin(handle_clash_get_switch_history(rest, state, core)).await,
+        #[cfg(feature = "monitoring-full")]
+        "get_temp_overrides" => Box::pin(handle_clash_get_temp_overrides(state)).await,
+        #[cfg(feature = "monitoring-full")]
+        "set_temp_override" => Box::pin(handle_clash_set_temp_override(rest, core)).await,
+        #[cfg(feature = "monitoring-full")]
+        "clear_temp_override" => Box::pin(handle_clash_clear_temp_override(rest, core)).await,
         "get_proxies" => Box::pin(handle_clash_get_proxies(core)).await,
         "get_connections" => Box::pin(handle_clash_get_connections(rest, state, core)).await,
         "set_group_proxy" => Box::pin(handle_clash_set_group_proxy(rest, state, core)).await,
@@ -15795,7 +15904,8 @@ async fn execute_cli_part_routes_state(
             } else {
                 "critical"
             };
-            if method == "stability_status" {
+            #[cfg_attr(not(feature = "monitoring-full"), allow(unused_mut))]
+            let mut out = if method == "stability_status" {
                 json!({
                     "timestamp": now,
                     "score": score,
@@ -15966,7 +16076,17 @@ async fn execute_cli_part_routes_state(
                     },
                     "recent_incidents": recent_incidents
                 })
+            };
+            #[cfg(feature = "monitoring-full")]
+            if let Some(obj) = out.as_object_mut() {
+                let views = crate::temp_overrides::list_views_in(
+                    &crate::temp_overrides::temp_overrides_dir_for_state(state),
+                    d,
+                    now,
+                );
+                obj.insert("temp_overrides".to_string(), json!(views));
             }
+            out
         }
         _ => json!({
             "success": false,
@@ -16519,9 +16639,15 @@ async fn sync_uci_to_rust_store_inner(
                     .get(&sec.id)
                     .map(String::as_str)
                     .unwrap_or("");
-                if !next_sel.is_empty() && next_sel != prev_sel {
-                    CoreManager::save_selector_choice(&format!("sel-{}", sec.id), next_sel);
-                    updated_active_tags.push((sec.id.as_str(), next_sel));
+                if next_sel != prev_sel {
+                    #[cfg(feature = "monitoring-full")]
+                    {
+                        let _ = crate::temp_overrides::cancel_override_for_state(state, &sec.id);
+                    }
+                    if !next_sel.is_empty() {
+                        CoreManager::save_selector_choice(&format!("sel-{}", sec.id), next_sel);
+                        updated_active_tags.push((sec.id.as_str(), next_sel));
+                    }
                 }
             }
             if !updated_active_tags.is_empty()
@@ -24408,5 +24534,305 @@ tls=TLSv1.3
         assert_eq!(obj["tun_stack"], json!("mixed"));
         assert_eq!(obj["tun_interface"], json!("tun0"));
         assert_eq!(obj["dns_type"], json!("doh"));
+    }
+
+    #[test]
+    fn test_clash_api_temp_overrides_full_vs_light_contract() {
+        std::thread::Builder::new()
+            .name("ubus-temp-ov-test".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(Box::pin(async {
+            let _test_uci_guard = test_uci_snapshot_lock().lock().await;
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_ubus_temp_ov_test_{}_{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let sec_id = format!(
+                "ubus_ov_{}_{:06x}",
+                std::process::id(),
+                rand::random::<u32>()
+            );
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock clash");
+            let port = listener.local_addr().unwrap().port();
+            let active_now = Arc::new(std::sync::Mutex::new("Node-Base".to_string()));
+            let active_srv = Arc::clone(&active_now);
+            let sec_srv = sec_id.clone();
+            let srv = tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    let active_srv = Arc::clone(&active_srv);
+                    let sec_srv = sec_srv.clone();
+                    tokio::spawn(async move {
+                        let mut raw = Vec::with_capacity(1024);
+                        let mut tmp = [0u8; 1024];
+                        let Some(hdr_end) = (loop {
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break Some(pos + 4);
+                            }
+                            let Ok(n) = sock.read(&mut tmp).await else {
+                                break None;
+                            };
+                            if n == 0 || raw.len() > 65536 {
+                                break None;
+                            }
+                            raw.extend_from_slice(&tmp[..n]);
+                        }) else {
+                            return;
+                        };
+                        let (method, path, content_len) = {
+                            let hdr_str = String::from_utf8_lossy(&raw[..hdr_end]);
+                            let first = hdr_str.lines().next().unwrap_or("");
+                            let mut parts = first.split_whitespace();
+                            let method = parts.next().unwrap_or("").to_string();
+                            let path = parts.next().unwrap_or("").to_string();
+                            let content_len = hdr_str
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            (method, path, content_len)
+                        };
+                        while raw.len() < hdr_end + content_len {
+                            let Ok(n) = sock.read(&mut tmp).await else {
+                                break;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&tmp[..n]);
+                        }
+                        let raw_body = String::from_utf8_lossy(
+                            &raw[hdr_end..raw.len().min(hdr_end + content_len)],
+                        );
+                        if method == "GET" && path.starts_with("/proxies") {
+                            let cur = active_srv.lock().unwrap().clone();
+                            let body = json!({
+                                "proxies": {
+                                    format!("sel-{sec_srv}"): {
+                                        "type": "Selector",
+                                        "now": cur,
+                                        "all": ["Node-Base", "Node-JP", "Node-US"],
+                                        "default": "Node-Base"
+                                    }
+                                }
+                            })
+                            .to_string();
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                        } else if method == "PUT" && path.starts_with("/proxies/") {
+                            if let Ok(v) = serde_json::from_str::<Value>(&raw_body)
+                                && let Some(next_name) = v.get("name").and_then(Value::as_str)
+                            {
+                                *active_srv.lock().unwrap() = next_name.to_string();
+                            }
+                            let _ = sock
+                                .write_all(
+                                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                )
+                                .await;
+                        } else {
+                            let _ = sock
+                                .write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                )
+                                .await;
+                        }
+                    });
+                }
+            });
+
+            let cfg_file = dir.join("core-cfg.json");
+            std::fs::write(
+                &cfg_file,
+                json!({
+                    "experimental": {
+                        "clash_api": {
+                            "external_controller": format!("127.0.0.1:{port}"),
+                            "secret": ""
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .expect("write mock core cfg");
+            let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+            {
+                let mut d = state.data.write().await;
+                d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+                d.settings.clash_api_secret.clear();
+                d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+                d.outbound_sources = vec![OutboundSource {
+                    id: "src_ubus".to_string(),
+                    enabled: true,
+                    name: "UbusTest".to_string(),
+                    source_type: "proxy_links".to_string(),
+                    proxy_links: vec![
+                        "vless://11111111-2222-4333-8444-555555555555@198.51.100.10:443#Node-Base"
+                            .to_string(),
+                        "vless://11111111-2222-4333-8444-555555555555@198.51.100.11:443#Node-JP"
+                            .to_string(),
+                        "vless://11111111-2222-4333-8444-555555555555@198.51.100.12:443#Node-US"
+                            .to_string(),
+                    ],
+                    ..Default::default()
+                }];
+                d.sections = vec![RoutingSection {
+                    id: sec_id.clone(),
+                    enabled: true,
+                    label: "UbusSec".to_string(),
+                    action: "proxy".to_string(),
+                    connection_type: "proxy".to_string(),
+                    outbound_source_refs: vec!["src_ubus".to_string()],
+                    active_selected_tag: "Node-Base".to_string(),
+                    ..Default::default()
+                }];
+            }
+            state.live.write().await.core_running = true;
+            CoreManager::invalidate_clash_cred_cache();
+            let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+
+            #[cfg(not(feature = "monitoring-full"))]
+            {
+                assert!(
+                    handle_pure_rust_clash_api(&["get_temp_overrides".to_string()], &state, &core)
+                        .await
+                        .is_none()
+                );
+                assert!(
+                    handle_pure_rust_clash_api(
+                        &[
+                            "set_temp_override".to_string(),
+                            sec_id.clone(),
+                            "Node-JP".to_string(),
+                            "300".to_string(),
+                        ],
+                        &state,
+                        &core,
+                    )
+                    .await
+                    .is_none()
+                );
+                assert!(
+                    handle_pure_rust_clash_api(
+                        &["clear_temp_override".to_string(), sec_id.clone()],
+                        &state,
+                        &core,
+                    )
+                    .await
+                    .is_none()
+                );
+            }
+
+            #[cfg(feature = "monitoring-full")]
+            {
+                let bad_ttl = handle_pure_rust_clash_api(
+                    &[
+                        "set_temp_override".to_string(),
+                        sec_id.clone(),
+                        "Node-JP".to_string(),
+                        "30".to_string(),
+                    ],
+                    &state,
+                    &core,
+                )
+                .await
+                .expect("bad ttl response");
+                assert_eq!(bad_ttl.0, 1);
+
+                let bad_arg = handle_pure_rust_clash_api(
+                    &[
+                        "set_temp_override".to_string(),
+                        sec_id.clone(),
+                        "Node-JP".to_string(),
+                        "not_a_number".to_string(),
+                    ],
+                    &state,
+                    &core,
+                )
+                .await
+                .expect("bad arg response");
+                assert_eq!(bad_arg.0, 1);
+
+                let ok_set = handle_pure_rust_clash_api(
+                    &[
+                        "set_temp_override".to_string(),
+                        sec_id.clone(),
+                        "Node-JP".to_string(),
+                        "300".to_string(),
+                        "ubus_test".to_string(),
+                    ],
+                    &state,
+                    &core,
+                )
+                .await
+                .expect("ok set");
+                assert_eq!(ok_set.0, 0, "stderr/out: {:?}", ok_set);
+                assert_eq!(*active_now.lock().unwrap(), "Node-JP");
+                assert_eq!(
+                    state.data.read().await.sections[0].active_selected_tag,
+                    "Node-Base"
+                );
+
+                let listed =
+                    handle_pure_rust_clash_api(&["get_temp_overrides".to_string()], &state, &core)
+                        .await
+                        .expect("get_temp_overrides");
+                assert_eq!(listed.0, 0);
+                assert!(listed.1.contains(&sec_id));
+                assert!(listed.1.contains("Node-JP"));
+
+                // Manual CLI proxy switch via set_group_proxy supersedes & cancels temp override.
+                let manual = handle_pure_rust_clash_api(
+                    &[
+                        "set_group_proxy".to_string(),
+                        format!("sel-{sec_id}"),
+                        "Node-US".to_string(),
+                    ],
+                    &state,
+                    &core,
+                )
+                .await
+                .expect("manual switch");
+                assert_eq!(manual.0, 0);
+                assert_eq!(*active_now.lock().unwrap(), "Node-US");
+                assert_eq!(
+                    state.data.read().await.sections[0].active_selected_tag,
+                    "Node-US"
+                );
+                assert!(
+                    crate::temp_overrides::list_active_overrides(&state)
+                        .await
+                        .into_iter()
+                        .all(|ov| ov.section_id != sec_id)
+                );
+                let _ = crate::temp_overrides::cancel_override_for_state(&state, &sec_id);
+            }
+
+            srv.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+                }));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

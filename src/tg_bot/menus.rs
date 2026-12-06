@@ -1266,6 +1266,21 @@ fn render_section_view_inner(
     let outbounds = resolve_section_outbounds(d, sec, clash_proxies);
 
     let mut active_tag = sec.active_selected_tag.clone();
+    #[cfg(feature = "monitoring-full")]
+    let mut temp_override_note: Option<String> = None;
+    #[cfg(feature = "monitoring-full")]
+    {
+        let overrides = crate::temp_overrides::list_views_in(
+            &crate::store::runtime_state_dir(),
+            d,
+            crate::store::unix_now_secs(),
+        );
+        if let Some(ov) = overrides.into_iter().find(|o| o.section_id == sec.id) {
+            active_tag = ov.target_tag.clone();
+            let mins = (ov.remaining_secs.max(0) + 59) / 60;
+            temp_override_note = Some(format!("⏳ временно ~{} мин", mins.max(1)));
+        }
+    }
     if active_tag.is_empty()
         && let Some(px) = clash_proxies
         && let Some(now_tag) = px
@@ -1279,6 +1294,10 @@ fn render_section_view_inner(
     }
 
     let mut lines = Vec::new();
+    #[cfg(feature = "monitoring-full")]
+    if let Some(note) = temp_override_note {
+        lines.push(note);
+    }
     if let Some(n) = notice {
         lines.push(n);
         lines.push(String::new());
