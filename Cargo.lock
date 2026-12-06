@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "tachyon"
-version = "2.0.1-rc.9"
+version = "2.0.1-rc.10"
 dependencies = [
  "anyhow",
  "base64",
