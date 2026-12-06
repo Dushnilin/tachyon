@@ -8333,12 +8333,14 @@ impl CoreManager {
                     list_names,
                     subnet_services,
                     remote_plain_urls,
+                    remote_subnet_urls,
                     proxy_opt,
                     low_ram,
                 ) = {
                     let d = self.state.data.read().await;
                     let (names, subnets) = crate::updater::collect_community_sync_targets(&d);
                     let plain_urls = crate::updater::collect_remote_plain_list_urls(&d);
+                    let subnet_urls = crate::updater::collect_remote_subnet_ruleset_urls(&d);
                     let px = Self::resolve_lists_download_proxy_url(&self.state, &d);
                     let low_ram = {
                         #[cfg(target_os = "linux")]
@@ -8364,6 +8366,7 @@ impl CoreManager {
                         names,
                         subnets,
                         plain_urls,
+                        subnet_urls,
                         px,
                         low_ram,
                     )
@@ -8430,8 +8433,21 @@ impl CoreManager {
                     &mut validators,
                 )
                 .await;
+                let subnet_ruleset_outcome = crate::updater::sync_remote_subnet_rulesets(
+                    self,
+                    &rulesets_dir,
+                    &github_mirror,
+                    proxy_opt.as_deref(),
+                    &remote_subnet_urls,
+                    &mut dead_hosts,
+                    &mut validators,
+                )
+                .await;
                 crate::updater::write_list_validators(&validators);
-                if sub_outcome.any_changed || plain_outcome.any_changed {
+                if sub_outcome.any_changed
+                    || plain_outcome.any_changed
+                    || subnet_ruleset_outcome.any_changed
+                {
                     any_changed = true;
                 }
                 if any_changed {

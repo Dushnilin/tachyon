@@ -13652,7 +13652,7 @@ pub fn parse_valid_cidr_list(raw: &str) -> Vec<String> {
     cidrs
 }
 
-fn parse_valid_cidr_token(raw: &str) -> Option<String> {
+pub(crate) fn parse_valid_cidr_token(raw: &str) -> Option<String> {
     let tok = raw.trim();
     if tok.is_empty() {
         return None;
@@ -23928,7 +23928,7 @@ fn insert_port_matchers(
     }
 }
 
-fn find_local_initial_ruleset_path(
+pub(crate) fn find_local_initial_ruleset_path(
     rulesets_dir: &str,
     rs_tag: &str,
     base_url: &str,
@@ -23952,6 +23952,11 @@ fn find_local_initial_ruleset_path(
                 candidates.push(c);
             }
         };
+        if rs_tag.starts_with("custom-")
+            && let Some(ext) = ruleset_url_ext(base_url)
+        {
+            push_cand(format!("{rs_tag}.{ext}"));
+        }
         if let Some(file_name) = base_url
             .split(['?', '#'])
             .next()
@@ -24203,6 +24208,53 @@ fn ruleset_json_out_dir(rulesets_dir: &str) -> &str {
     } else {
         "/tmp/tachyon-core/rulesets"
     }
+}
+
+fn ruleset_url_ext(reference: &str) -> Option<String> {
+    let before_q = reference
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(reference)
+        .trim();
+    let last_seg = before_q.rsplit(['/', '\\']).next().unwrap_or(before_q);
+    let (_, ext) = last_seg.rsplit_once('.')?;
+    let clean = ext.trim().to_ascii_lowercase();
+    (!clean.is_empty()).then_some(clean)
+}
+
+pub fn remote_ruleset_cache_path(rulesets_dir: &str, url: &str) -> Option<std::path::PathBuf> {
+    let ext = ruleset_url_ext(url)?;
+    let tag = custom_ruleset_tag("remote", url);
+    Some(std::path::Path::new(ruleset_json_out_dir(rulesets_dir)).join(format!("{tag}.{ext}")))
+}
+
+pub fn remote_ruleset_tmp_path(url: &str) -> Option<std::path::PathBuf> {
+    let ext = ruleset_url_ext(url)?;
+    let tag = custom_ruleset_tag("remote", url);
+    Some(std::path::Path::new("/tmp/tachyon-core/rulesets").join(format!("{tag}.{ext}")))
+}
+
+pub fn find_remote_ruleset_cached_file(rulesets_dir: &str, url: &str) -> Option<std::path::PathBuf> {
+    if let Some(tmp) = remote_ruleset_tmp_path(url)
+        && tmp.is_file()
+    {
+        return Some(tmp);
+    }
+    if let Some(persist) = remote_ruleset_cache_path(rulesets_dir, url)
+        && persist.is_file()
+    {
+        return Some(persist);
+    }
+    if !rulesets_dir.trim().is_empty()
+        && let Some(ext) = ruleset_url_ext(url)
+    {
+        let alt = std::path::Path::new(rulesets_dir.trim())
+            .join(format!("{}.{ext}", custom_ruleset_tag("remote", url)));
+        if alt.is_file() {
+            return Some(alt);
+        }
+    }
+    None
 }
 
 pub fn remote_plain_ruleset_cache_path(rulesets_dir: &str, url: &str) -> std::path::PathBuf {
@@ -24937,17 +24989,29 @@ fn collect_atomic_condition_parts_with_tables(
             unresolved_ruleset_refs = true;
         }
     }
-    for dlist in cond
-        .domain_ip_lists
-        .iter()
-        .chain(cond.remote_subnet_lists.iter())
-    {
+    for dlist in &cond.domain_ip_lists {
         if !register_ruleset_reference(
             dlist,
             false,
             &mut rs_tags,
             &mut has_telegram,
             &mut has_discord,
+            rulesets_dir,
+            github_mirror,
+            rule_sets,
+            seen_rule_sets,
+            enable_ipv6,
+        ) {
+            unresolved_ruleset_refs = true;
+        }
+    }
+    for slist in &cond.remote_subnet_lists {
+        if !register_ruleset_reference(
+            slist,
+            true,
+            &mut rs_tags,
+            &mut has_telegram_with_subnets,
+            &mut has_discord_with_subnets,
             rulesets_dir,
             github_mirror,
             rule_sets,
@@ -40395,5 +40459,41 @@ Endpoint = 198.51.100.10:51820
         )
         .expect("parse wireguard uri");
         assert_eq!(uri_node.outbound_json["reserved"], json!([98, 154, 54]));
+    }
+
+    #[test]
+    fn test_find_local_initial_ruleset_avoids_basename_collision_issue_704() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("tachyon_collision_{uniq}"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let dir_str = dir.to_string_lossy().into_owned();
+
+        let geosite_url = "https://example.test/geosite/telegram.srs";
+        let geoip_url = "https://example.test/geoip/telegram.srs";
+        let geosite_tag = custom_ruleset_tag("remote", geosite_url);
+        let geoip_tag = custom_ruleset_tag("remote", geoip_url);
+        assert_ne!(geosite_tag, geoip_tag);
+
+        let geosite_cached =
+            remote_ruleset_cache_path(&dir_str, geosite_url).expect("geosite cache path");
+        let geoip_cached =
+            remote_ruleset_cache_path(&dir_str, geoip_url).expect("geoip cache path");
+        std::fs::write(&geosite_cached, b"SRS\x01geosite").expect("write geosite");
+        std::fs::write(&geoip_cached, b"SRS\x01geoip").expect("write geoip");
+        // Even if a bare telegram.srs exists, hashed tag paths must win without collision.
+        std::fs::write(dir.join("telegram.srs"), b"SRS\x01bare").expect("write bare");
+
+        let found_geosite =
+            find_local_initial_ruleset_path(&dir_str, &geosite_tag, geosite_url).expect("geosite");
+        let found_geoip =
+            find_local_initial_ruleset_path(&dir_str, &geoip_tag, geoip_url).expect("geoip");
+        assert!(found_geosite.ends_with(&format!("{geosite_tag}.srs")));
+        assert!(found_geoip.ends_with(&format!("{geoip_tag}.srs")));
+        assert_ne!(found_geosite, found_geoip);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

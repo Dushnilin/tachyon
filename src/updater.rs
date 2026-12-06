@@ -5296,6 +5296,178 @@ pub(crate) async fn sync_remote_plain_lists(
     outcome
 }
 
+pub(crate) fn collect_remote_subnet_ruleset_urls(d: &crate::store::RouterStoreData) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    let mut push_url = |raw: &str| {
+        let clean = raw.trim();
+        if crate::config_gen::is_remote_ruleset_url(clean)
+            && matches!(
+                crate::config_gen::infer_ruleset_format(clean),
+                Some("binary" | "source")
+            )
+            && !urls.iter().any(|existing| existing == clean)
+        {
+            urls.push(clean.to_string());
+        }
+    };
+    for c in &d.conditions {
+        if !c.enabled {
+            continue;
+        }
+        for r in c
+            .rule_set_with_subnets
+            .iter()
+            .chain(c.remote_subnet_lists.iter())
+        {
+            push_url(r);
+        }
+    }
+    for s in &d.sections {
+        if !s.enabled {
+            continue;
+        }
+        for r in &s.rule_set_with_subnets {
+            push_url(r);
+        }
+    }
+    urls
+}
+
+pub(crate) async fn sync_remote_subnet_rulesets(
+    core: &CoreManager,
+    rulesets_dir: &Path,
+    github_mirror: &str,
+    proxy_opt: Option<&str>,
+    urls: &[String],
+    dead_hosts: &mut HashSet<String>,
+    validators: &mut ListValidatorMap,
+) -> SubnetSyncOutcome {
+    let mut outcome = SubnetSyncOutcome {
+        any_changed: false,
+        downloaded: 0,
+        not_modified: 0,
+        unchanged: 0,
+        cached: 0,
+        failed: 0,
+        last_error: None,
+    };
+    if urls.is_empty() {
+        return outcome;
+    }
+    let rulesets_dir_str = rulesets_dir.to_string_lossy();
+    let _ = std::fs::create_dir_all(rulesets_dir);
+    for url in urls {
+        let Some(persist_dst) =
+            crate::config_gen::remote_ruleset_cache_path(&rulesets_dir_str, url)
+        else {
+            continue;
+        };
+        let tmp_dst = crate::config_gen::remote_ruleset_tmp_path(url)
+            .unwrap_or_else(|| persist_dst.clone());
+        let use_tmp_dir = cfg!(target_os = "linux") && tmp_dst != persist_dst;
+        if let Some(parent) = persist_dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if use_tmp_dir && let Some(parent) = tmp_dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let fmt = crate::config_gen::infer_ruleset_format(url);
+        let is_trs = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(url)
+            .trim()
+            .to_ascii_lowercase()
+            .ends_with(".trs");
+        let is_srs = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(url)
+            .trim()
+            .to_ascii_lowercase()
+            .ends_with(".srs");
+        let validator = |bytes: &[u8]| -> bool {
+            if is_trs {
+                CoreManager::bytes_have_valid_trs_magic(bytes)
+            } else if is_srs {
+                bytes.len() >= 4 && bytes.starts_with(b"SRS")
+            } else if fmt == Some("source") {
+                serde_json::from_slice::<Value>(bytes).is_ok()
+            } else {
+                !bytes.is_empty()
+            }
+        };
+        let existing_ok = std::fs::read(&persist_dst).is_ok_and(|b| validator(&b));
+        let candidates = build_ruleset_fetch_candidates(url, github_mirror);
+        let fetched = fetch_list_conditionally(
+            core,
+            &candidates,
+            &persist_dst,
+            existing_ok,
+            proxy_opt,
+            dead_hosts,
+            validators,
+            if fmt == Some("source") { "json" } else { "ruleset" },
+            validator,
+        )
+        .await;
+
+        match fetched {
+            Ok(ListFetchResult::Changed(bytes)) => {
+                if use_tmp_dir
+                    && matches!(
+                        crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
+                        Ok(true)
+                    )
+                {
+                    outcome.any_changed = true;
+                }
+                if bytes.len() <= 524_288 {
+                    if matches!(
+                        crypto_gen::write_file_if_changed(&persist_dst, &bytes),
+                        Ok(true)
+                    ) {
+                        outcome.any_changed = true;
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&persist_dst);
+                }
+                outcome.downloaded += 1;
+            }
+            Ok(ListFetchResult::NotModified) => {
+                if use_tmp_dir {
+                    sync_cached_subnet_copy(&persist_dst, &tmp_dst);
+                }
+                outcome.not_modified += 1;
+            }
+            Ok(ListFetchResult::Unchanged(bytes)) => {
+                if use_tmp_dir
+                    && matches!(
+                        crypto_gen::write_file_if_changed(&tmp_dst, &bytes),
+                        Ok(true)
+                    )
+                {
+                    outcome.any_changed = true;
+                }
+                outcome.unchanged += 1;
+            }
+            Err(last_err) => {
+                outcome.failed += 1;
+                if outcome.last_error.is_none() {
+                    outcome.last_error = Some(last_err);
+                }
+                if persist_dst.exists() {
+                    if use_tmp_dir {
+                        sync_cached_subnet_copy(&persist_dst, &tmp_dst);
+                    }
+                    outcome.cached += 1;
+                }
+            }
+        }
+    }
+    outcome
+}
+
 pub(crate) async fn sync_missing_remote_plain_lists(
     core: &CoreManager,
     d: &crate::store::RouterStoreData,
@@ -5305,36 +5477,57 @@ pub(crate) async fn sync_missing_remote_plain_lists(
     }
     let rulesets_dir = crate::diagnostics::effective_rulesets_dir(&d.settings);
     let rulesets_dir_str = rulesets_dir.to_string_lossy().into_owned();
-    let missing: Vec<String> = collect_remote_plain_list_urls(d)
+    let missing_plain: Vec<String> = collect_remote_plain_list_urls(d)
         .into_iter()
         .filter(|u| {
             crate::config_gen::find_remote_plain_cached_file(&rulesets_dir_str, u).is_none()
         })
         .collect();
-    if missing.is_empty() {
+    let missing_subnet: Vec<String> = collect_remote_subnet_ruleset_urls(d)
+        .into_iter()
+        .filter(|u| {
+            crate::config_gen::find_remote_ruleset_cached_file(&rulesets_dir_str, u).is_none()
+        })
+        .collect();
+    if missing_plain.is_empty() && missing_subnet.is_empty() {
         return false;
     }
     let proxy_opt = CoreManager::resolve_lists_download_proxy_url(&core.state, d);
     let mut dead_hosts = HashSet::new();
     let mut validators = read_list_validators();
-    let budget_secs = (6 * missing.len() as u64).clamp(6, 18);
+    let total_missing = missing_plain.len() + missing_subnet.len();
+    let budget_secs = (6 * total_missing as u64).clamp(6, 18);
     let outcome = tokio::time::timeout(
         std::time::Duration::from_secs(budget_secs),
-        sync_remote_plain_lists(
-            core,
-            &rulesets_dir,
-            &d.settings.github_mirror,
-            proxy_opt.as_deref(),
-            &missing,
-            &mut dead_hosts,
-            &mut validators,
-        ),
+        async {
+            let p_res = sync_remote_plain_lists(
+                core,
+                &rulesets_dir,
+                &d.settings.github_mirror,
+                proxy_opt.as_deref(),
+                &missing_plain,
+                &mut dead_hosts,
+                &mut validators,
+            )
+            .await;
+            let s_res = sync_remote_subnet_rulesets(
+                core,
+                &rulesets_dir,
+                &d.settings.github_mirror,
+                proxy_opt.as_deref(),
+                &missing_subnet,
+                &mut dead_hosts,
+                &mut validators,
+            )
+            .await;
+            p_res.any_changed || s_res.any_changed
+        },
     )
     .await;
     match outcome {
-        Ok(res) => {
+        Ok(changed) => {
             write_list_validators(&validators);
-            res.any_changed
+            changed
         }
         Err(_) => false,
     }
@@ -5359,10 +5552,19 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
             false
         }
     };
-    let (rulesets_dir, github_mirror, list_names, subnet_services, remote_plain_urls, proxy_opt) = {
+    let (
+        rulesets_dir,
+        github_mirror,
+        list_names,
+        subnet_services,
+        remote_plain_urls,
+        remote_subnet_urls,
+        proxy_opt,
+    ) = {
         let d = core.state.data.read().await;
         let (names, subnets) = collect_community_sync_targets(&d);
         let plain_urls = collect_remote_plain_list_urls(&d);
+        let subnet_urls = collect_remote_subnet_ruleset_urls(&d);
         let px = CoreManager::resolve_lists_download_proxy_url(&core.state, &d);
         (
             crate::diagnostics::effective_rulesets_dir(&d.settings),
@@ -5370,6 +5572,7 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
             names,
             subnets,
             plain_urls,
+            subnet_urls,
             px,
         )
     };
@@ -5382,8 +5585,10 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
     let mut last_error: Option<String> = None;
     let mut dead_hosts: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut validators = read_list_validators();
-    let attempted_lists =
-        (list_names.len() + subnet_services.len() + remote_plain_urls.len()) as u64;
+    let attempted_lists = (list_names.len()
+        + subnet_services.len()
+        + remote_plain_urls.len()
+        + remote_subnet_urls.len()) as u64;
     if !list_names.is_empty() {
         let _ = std::fs::create_dir_all(&rulesets_dir);
         for clean in &list_names {
@@ -5457,8 +5662,18 @@ async fn perform_list_update(core: &Arc<CoreManager>) -> Value {
         &mut validators,
     )
     .await;
+    let subnet_ruleset_outcome = sync_remote_subnet_rulesets(
+        core.as_ref(),
+        &rulesets_dir,
+        &github_mirror,
+        proxy_opt.as_deref(),
+        &remote_subnet_urls,
+        &mut dead_hosts,
+        &mut validators,
+    )
+    .await;
     write_list_validators(&validators);
-    for outcome in [&sub_outcome, &plain_outcome] {
+    for outcome in [&sub_outcome, &plain_outcome, &subnet_ruleset_outcome] {
         if outcome.any_changed {
             any_changed = true;
         }

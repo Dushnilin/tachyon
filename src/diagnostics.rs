@@ -858,7 +858,7 @@ fn build_doctor_store_snapshot(store: &RouterStoreData) -> (RouterStoreData, usi
         proxy_mode: store.settings.proxy_mode.clone(),
         smart_queue: store.settings.smart_queue,
         smart_detect: store.settings.smart_detect,
-        selective_tproxy: store.settings.selective_tproxy,
+        selective_tproxy: crate::net_stack::selective_tproxy_active(store),
         routing_strategy: store.settings.routing_strategy.clone(),
         bootstrap_dns_servers: if store.settings.bootstrap_dns_servers.is_empty() {
             Vec::new()
@@ -10880,7 +10880,7 @@ fn build_fakeip_probe_store_snapshot(store: &RouterStoreData) -> RouterStoreData
         ipv6_mode: store.settings.ipv6_mode.clone(),
         ipv6_leak_guard: store.settings.ipv6_leak_guard,
         enable_ipv6: store.settings.enable_ipv6,
-        selective_tproxy: store.settings.selective_tproxy,
+        selective_tproxy: crate::net_stack::selective_tproxy_active(store),
         smart_detect: store.settings.smart_detect,
         proxy_mode: store.settings.proxy_mode.clone(),
         routing_strategy: store.settings.routing_strategy.clone(),
