@@ -6579,6 +6579,69 @@ fn read_pure_rust_outbound_metadata(store: &crate::store::RouterStoreData, secti
     meta_val
 }
 
+/// Resolve enabled routing section IDs referencing `source_id` directly or through merged subscriptions.
+#[cfg(feature = "monitoring-full")]
+pub(crate) fn collect_impacted_sections_for_source(
+    store: &crate::store::RouterStoreData,
+    source_id: &str,
+) -> Vec<String> {
+    if source_id.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut matching_source_ids: std::collections::HashSet<&str> =
+        std::collections::HashSet::from([source_id]);
+    loop {
+        let mut added = false;
+        for src in &store.outbound_sources {
+            if !matching_source_ids.contains(src.id.as_str())
+                && src
+                    .merged_subscription_ids
+                    .iter()
+                    .any(|dep| matching_source_ids.contains(dep.as_str()))
+            {
+                matching_source_ids.insert(src.id.as_str());
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+
+    let mut impacted = Vec::new();
+    for sec in &store.sections {
+        if !sec.enabled {
+            continue;
+        }
+        let used = collect_section_sources_with_owner(store, &sec.id)
+            .into_iter()
+            .any(|(_, src, _)| matching_source_ids.contains(src.id.as_str()));
+        if used {
+            impacted.push(sec.id.clone());
+        }
+    }
+    impacted
+}
+
+fn append_subscription_guard_fields(
+    obj: &mut Map<String, Value>,
+    src: &crate::store::OutboundSource,
+) {
+    if !src.sub_last_error.is_empty() {
+        obj.insert("lastError".into(), json!(src.sub_last_error));
+    }
+    if !src.sub_guard_status.is_empty() {
+        obj.insert("guardStatus".into(), json!(src.sub_guard_status));
+    }
+    if !src.sub_guard_reason.is_empty() {
+        obj.insert("guardReason".into(), json!(src.sub_guard_reason));
+    }
+    #[cfg(feature = "monitoring-full")]
+    if !src.sub_impacted_sections.is_empty() {
+        obj.insert("impactedSections".into(), json!(src.sub_impacted_sections));
+    }
+}
+
 fn read_pure_rust_subscription_metadata(
     store: &crate::store::RouterStoreData,
     section: &str,
@@ -6690,9 +6753,7 @@ fn read_pure_rust_subscription_metadata_with_prepared(
                 json!(crate::store::decode_sub_header_value(&src.sub_announce)),
             );
         }
-        if !src.sub_last_error.is_empty() {
-            obj.insert("lastError".into(), json!(src.sub_last_error));
-        }
+        append_subscription_guard_fields(&mut obj, src);
         if is_hidden {
             obj.insert("hidden".into(), json!(true));
         }
@@ -6929,9 +6990,7 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
                 json!(crate::store::decode_sub_header_value(&src.sub_announce)),
             );
         }
-        if !src.sub_last_error.is_empty() {
-            meta_obj.insert("lastError".into(), json!(src.sub_last_error));
-        }
+        append_subscription_guard_fields(&mut meta_obj, src);
         let _ =
             crypto_gen::write_json_if_changed(sub_dir.join(&meta_name), &Value::Object(meta_obj));
         active_pool_files.insert(meta_name);
@@ -24408,5 +24467,72 @@ tls=TLSv1.3
         assert_eq!(obj["tun_stack"], json!("mixed"));
         assert_eq!(obj["tun_interface"], json!("tun0"));
         assert_eq!(obj["dns_type"], json!("doh"));
+    }
+
+    #[test]
+    fn test_subscription_guard_fields_and_impacted_sections_edition_gating() {
+        let store = crate::store::RouterStoreData {
+            outbound_sources: vec![
+                crate::store::OutboundSource {
+                    id: "sub_leaf".to_string(),
+                    enabled: true,
+                    source_type: "subscription".to_string(),
+                    sub_last_error: "HTTP 502".to_string(),
+                    sub_guard_status: "kept_lkg_empty".to_string(),
+                    sub_guard_reason: "Kept 4 cached LKG nodes".to_string(),
+                    sub_impacted_sections: vec!["DirectSec".to_string(), "MergedSec".to_string()],
+                    ..Default::default()
+                },
+                crate::store::OutboundSource {
+                    id: "sub_merged".to_string(),
+                    enabled: true,
+                    source_type: "subscription".to_string(),
+                    merged_subscription_ids: vec!["sub_leaf".to_string()],
+                    ..Default::default()
+                },
+            ],
+            sections: vec![
+                crate::store::RoutingSection {
+                    id: "DirectSec".to_string(),
+                    enabled: true,
+                    action: "proxy".to_string(),
+                    connection_type: "proxy".to_string(),
+                    outbound_source_refs: vec!["sub_leaf".to_string()],
+                    ..Default::default()
+                },
+                crate::store::RoutingSection {
+                    id: "MergedSec".to_string(),
+                    enabled: true,
+                    action: "proxy".to_string(),
+                    connection_type: "proxy".to_string(),
+                    outbound_source_refs: vec!["sub_merged".to_string()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let meta = read_pure_rust_subscription_metadata(&store, "DirectSec");
+        let arr = meta.as_array().expect("metadata array");
+        let leaf_entry = arr
+            .iter()
+            .find(|item| item["sourceId"] == "sub_leaf")
+            .expect("leaf metadata");
+        assert_eq!(leaf_entry["lastError"], json!("HTTP 502"));
+        assert_eq!(leaf_entry["guardStatus"], json!("kept_lkg_empty"));
+        assert_eq!(leaf_entry["guardReason"], json!("Kept 4 cached LKG nodes"));
+        #[cfg(feature = "monitoring-full")]
+        {
+            assert_eq!(
+                leaf_entry["impactedSections"],
+                json!(["DirectSec", "MergedSec"])
+            );
+            assert_eq!(
+                collect_impacted_sections_for_source(&store, "sub_leaf"),
+                vec!["DirectSec".to_string(), "MergedSec".to_string()]
+            );
+        }
+        #[cfg(not(feature = "monitoring-full"))]
+        assert!(leaf_entry.get("impactedSections").is_none());
     }
 }

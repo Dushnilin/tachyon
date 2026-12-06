@@ -32,6 +32,7 @@ import {
   renderNodeExitCountryCellContent,
 } from '../exitCountry';
 import { formatServiceStatusMessage } from '../../../helpers/formatServiceStatusMessage';
+import { hasEditionFeature } from '../../../helpers/edition';
 import { isSubscriptionTargetUpdating } from '../../../helpers/subscriptionUpdating';
 import {
   formatLocalDateTimeWithTz,
@@ -1094,6 +1095,52 @@ function renderSubscriptionMetadata(
           ],
         ),
       ]),
+      !isGroupCollapsed &&
+      metadata?.guardStatus &&
+      metadata.guardStatus !== 'ok'
+        ? (() => {
+            const impacted =
+              hasEditionFeature('monitoring_full') &&
+              Array.isArray(metadata.impactedSections)
+                ? metadata.impactedSections.filter(Boolean)
+                : [];
+            const titleText =
+              metadata.guardStatus === 'kept_lkg_empty'
+                ? _(
+                    'Subscription update returned no valid nodes; previous list preserved',
+                  )
+                : _(
+                    'Subscription update looked incomplete; previous list preserved',
+                  );
+            const detailParts = [
+              metadata.guardReason ? String(metadata.guardReason).trim() : '',
+              impacted.length
+                ? `${_('Affected sections')}: ${impacted.join(', ')}`
+                : '',
+            ].filter(Boolean);
+            return E(
+              'div',
+              {
+                class:
+                  'alert-message warning tachyon_dashboard-page__subscription-meta__guard-alert',
+                role: 'status',
+                style: 'margin-top: 8px; padding: 8px 10px; font-size: 12px;',
+              },
+              [
+                E('strong', { style: 'display: block;' }, titleText),
+                ...(detailParts.length
+                  ? [
+                      E(
+                        'div',
+                        { style: 'margin-top: 2px; opacity: 0.9;' },
+                        detailParts.join(' · '),
+                      ),
+                    ]
+                  : []),
+              ],
+            );
+          })()
+        : '',
       !isGroupCollapsed && metadata?.announce
         ? (() => {
             const rawAnnounce = decodeSubHeaderValue(

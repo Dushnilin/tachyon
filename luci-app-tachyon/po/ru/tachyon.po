@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 23:14+0300\n"
-"PO-Revision-Date: 2026-12-05 23:14+0300\n"
+"POT-Creation-Date: 2026-12-06 05:14+0300\n"
+"PO-Revision-Date: 2026-12-06 05:14+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -658,6 +658,9 @@ msgstr "Объявлять как выходной узел (Exit Node)"
 
 msgid "Advertise routes"
 msgstr "Объявлять маршруты"
+
+msgid "Affected sections"
+msgstr "Затронутые секции"
 
 msgid "Algorithm"
 msgstr "Алгоритм"
@@ -11284,6 +11287,12 @@ msgstr "Обновление подписки завершилось ошибк�
 
 msgid "Subscription update interval"
 msgstr "Интервал обновления подписки"
+
+msgid "Subscription update looked incomplete; previous list preserved"
+msgstr "Обновление подписки выглядит неполным; сохранён предыдущий список"
+
+msgid "Subscription update returned no valid nodes; previous list preserved"
+msgstr "Обновление подписки не вернуло рабочих узлов; сохранён предыдущий список"
 
 msgid "Subscription update timed out."
 msgstr "Превышено время ожидания обновления подписки."

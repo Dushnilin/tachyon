@@ -8,6 +8,571 @@ use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+
+/// Optimistic concurrency precondition verified under the commit lock and write lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommitPrecondition {
+    pub expected_generation: u64,
+    pub expected_fingerprint: [u8; 32],
+}
+
+/// Returned when `AppState` changed concurrently between snapshot read and commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaleTransactionError {
+    pub expected_generation: u64,
+    pub actual_generation: u64,
+    pub fingerprint_matched: bool,
+}
+
+impl std::fmt::Display for StaleTransactionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Stale store transaction rejected (expected_gen={}, actual_gen={}, fingerprint_matched={})",
+            self.expected_generation, self.actual_generation, self.fingerprint_matched
+        )
+    }
+}
+
+impl std::error::Error for StaleTransactionError {}
+
+mod compact_fingerprint {
+    use serde::Serialize;
+    use serde::ser::{
+        SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant, SerializeTuple,
+        SerializeTupleStruct, SerializeTupleVariant, Serializer,
+    };
+    use sha2::{Digest as _, Sha256};
+
+    const MAX_NESTED_ITEMS: usize = 64;
+    const EDGE_ITEMS: usize = 32;
+    const MAX_STR_BYTES: usize = 4096;
+    const STR_EDGE_BYTES: usize = 1024;
+
+    #[derive(Debug)]
+    pub(super) struct HashSerError;
+
+    impl std::fmt::Display for HashSerError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("fingerprint serialization failed")
+        }
+    }
+
+    impl std::error::Error for HashSerError {}
+
+    impl serde::ser::Error for HashSerError {
+        fn custom<T: std::fmt::Display>(_msg: T) -> Self {
+            Self
+        }
+    }
+
+    pub(super) struct CompactHasher<'a> {
+        pub(super) hasher: &'a mut Sha256,
+    }
+
+    impl CompactHasher<'_> {
+        #[inline]
+        fn feed_bounded_bytes(&mut self, tag: u8, bytes: &[u8]) {
+            self.hasher.update([tag]);
+            self.hasher.update((bytes.len() as u64).to_le_bytes());
+            if bytes.len() <= MAX_STR_BYTES {
+                self.hasher.update(bytes);
+            } else {
+                self.hasher.update(&bytes[..STR_EDGE_BYTES]);
+                self.hasher.update(&bytes[bytes.len() - STR_EDGE_BYTES..]);
+            }
+        }
+    }
+
+    #[inline]
+    fn should_include_item(idx: usize, len: Option<usize>) -> bool {
+        match len {
+            Some(n) if n <= MAX_NESTED_ITEMS => true,
+            Some(n) => idx < EDGE_ITEMS || idx >= n.saturating_sub(EDGE_ITEMS),
+            None => idx < MAX_NESTED_ITEMS,
+        }
+    }
+
+    pub(super) struct CompactSeqHasher<'a> {
+        hasher: &'a mut Sha256,
+        len: Option<usize>,
+        idx: usize,
+    }
+
+    impl SerializeSeq for CompactSeqHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_element<T: ?Sized + Serialize>(
+            &mut self,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            let include = should_include_item(self.idx, self.len);
+            self.idx = self.idx.saturating_add(1);
+            if include {
+                value.serialize(&mut CompactHasher {
+                    hasher: self.hasher,
+                })?;
+            }
+            Ok(())
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x52]);
+            self.hasher.update((self.idx as u64).to_le_bytes());
+            Ok(())
+        }
+    }
+
+    impl SerializeTuple for CompactSeqHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_element<T: ?Sized + Serialize>(
+            &mut self,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            SerializeSeq::serialize_element(self, value)
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            SerializeSeq::end(self)
+        }
+    }
+
+    impl SerializeTupleStruct for CompactSeqHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+            SerializeSeq::serialize_element(self, value)
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            SerializeSeq::end(self)
+        }
+    }
+
+    impl SerializeTupleVariant for CompactSeqHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+            SerializeSeq::serialize_element(self, value)
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            SerializeSeq::end(self)
+        }
+    }
+
+    pub(super) struct CompactMapHasher<'a> {
+        hasher: &'a mut Sha256,
+        len: Option<usize>,
+        idx: usize,
+        include_current: bool,
+    }
+
+    impl SerializeMap for CompactMapHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Self::Error> {
+            self.include_current = should_include_item(self.idx, self.len);
+            self.idx = self.idx.saturating_add(1);
+            if self.include_current {
+                key.serialize(&mut CompactHasher {
+                    hasher: self.hasher,
+                })?;
+            }
+            Ok(())
+        }
+
+        fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+            if self.include_current {
+                value.serialize(&mut CompactHasher {
+                    hasher: self.hasher,
+                })?;
+            }
+            Ok(())
+        }
+
+        fn serialize_entry<K: ?Sized + Serialize, V: ?Sized + Serialize>(
+            &mut self,
+            key: &K,
+            value: &V,
+        ) -> Result<(), Self::Error> {
+            let include = should_include_item(self.idx, self.len);
+            self.idx = self.idx.saturating_add(1);
+            if include {
+                key.serialize(&mut CompactHasher {
+                    hasher: self.hasher,
+                })?;
+                value.serialize(&mut CompactHasher {
+                    hasher: self.hasher,
+                })?;
+            }
+            Ok(())
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x54]);
+            self.hasher.update((self.idx as u64).to_le_bytes());
+            Ok(())
+        }
+    }
+
+    pub(super) struct CompactStructHasher<'a> {
+        hasher: &'a mut Sha256,
+    }
+
+    impl SerializeStruct for CompactStructHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_field<T: ?Sized + Serialize>(
+            &mut self,
+            key: &'static str,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            // Skip oversized per-node JSON ASTs and raw URIs; structural node metadata + count are still hashed.
+            if matches!(key, "outbound_json" | "raw_uri") {
+                return Ok(());
+            }
+            self.hasher.update([0x55]);
+            self.hasher.update((key.len() as u64).to_le_bytes());
+            self.hasher.update(key.as_bytes());
+            value.serialize(&mut CompactHasher {
+                hasher: self.hasher,
+            })
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x56]);
+            Ok(())
+        }
+    }
+
+    impl SerializeStructVariant for CompactStructHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+
+        fn serialize_field<T: ?Sized + Serialize>(
+            &mut self,
+            key: &'static str,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            SerializeStruct::serialize_field(self, key, value)
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            SerializeStruct::end(self)
+        }
+    }
+
+    impl<'a> Serializer for &'a mut CompactHasher<'_> {
+        type Ok = ();
+        type Error = HashSerError;
+        type SerializeSeq = CompactSeqHasher<'a>;
+        type SerializeTuple = CompactSeqHasher<'a>;
+        type SerializeTupleStruct = CompactSeqHasher<'a>;
+        type SerializeTupleVariant = CompactSeqHasher<'a>;
+        type SerializeMap = CompactMapHasher<'a>;
+        type SerializeStruct = CompactStructHasher<'a>;
+        type SerializeStructVariant = CompactStructHasher<'a>;
+
+        fn serialize_bool(self, v: bool) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x10, u8::from(v)]);
+            Ok(())
+        }
+
+        fn serialize_i8(self, v: i8) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x11]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_i16(self, v: i16) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x12]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_i32(self, v: i32) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x13]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_i64(self, v: i64) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x14]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_u8(self, v: u8) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x21, v]);
+            Ok(())
+        }
+
+        fn serialize_u16(self, v: u16) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x22]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_u32(self, v: u32) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x23]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_u64(self, v: u64) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x24]);
+            self.hasher.update(v.to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x31]);
+            self.hasher.update(v.to_bits().to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x32]);
+            self.hasher.update(v.to_bits().to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_char(self, v: char) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x33]);
+            self.hasher.update((v as u32).to_le_bytes());
+            Ok(())
+        }
+
+        fn serialize_str(self, v: &str) -> Result<Self::Ok, Self::Error> {
+            self.feed_bounded_bytes(0x40, v.as_bytes());
+            Ok(())
+        }
+
+        fn serialize_bytes(self, v: &[u8]) -> Result<Self::Ok, Self::Error> {
+            self.feed_bounded_bytes(0x41, v);
+            Ok(())
+        }
+
+        fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x00]);
+            Ok(())
+        }
+
+        fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x01]);
+            value.serialize(self)
+        }
+
+        fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x02]);
+            Ok(())
+        }
+
+        fn serialize_unit_struct(self, name: &'static str) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x03]);
+            self.hasher.update(name.as_bytes());
+            Ok(())
+        }
+
+        fn serialize_unit_variant(
+            self,
+            _name: &'static str,
+            variant_index: u32,
+            variant: &'static str,
+        ) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x04]);
+            self.hasher.update(variant_index.to_le_bytes());
+            self.hasher.update(variant.as_bytes());
+            Ok(())
+        }
+
+        fn serialize_newtype_struct<T: ?Sized + Serialize>(
+            self,
+            name: &'static str,
+            value: &T,
+        ) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x05]);
+            self.hasher.update(name.as_bytes());
+            value.serialize(self)
+        }
+
+        fn serialize_newtype_variant<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            variant_index: u32,
+            variant: &'static str,
+            value: &T,
+        ) -> Result<Self::Ok, Self::Error> {
+            self.hasher.update([0x06]);
+            self.hasher.update(variant_index.to_le_bytes());
+            self.hasher.update(variant.as_bytes());
+            value.serialize(self)
+        }
+
+        fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+            self.hasher.update([0x51]);
+            self.hasher
+                .update(len.map(|n| n as u64).unwrap_or(u64::MAX).to_le_bytes());
+            Ok(CompactSeqHasher {
+                hasher: self.hasher,
+                len,
+                idx: 0,
+            })
+        }
+
+        fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+            self.serialize_seq(Some(len))
+        }
+
+        fn serialize_tuple_struct(
+            self,
+            _name: &'static str,
+            len: usize,
+        ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+            self.serialize_seq(Some(len))
+        }
+
+        fn serialize_tuple_variant(
+            self,
+            _name: &'static str,
+            variant_index: u32,
+            variant: &'static str,
+            len: usize,
+        ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+            self.hasher.update([0x50]);
+            self.hasher.update(variant_index.to_le_bytes());
+            self.hasher.update(variant.as_bytes());
+            self.serialize_seq(Some(len))
+        }
+
+        fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+            self.hasher.update([0x53]);
+            self.hasher
+                .update(len.map(|n| n as u64).unwrap_or(u64::MAX).to_le_bytes());
+            Ok(CompactMapHasher {
+                hasher: self.hasher,
+                len,
+                idx: 0,
+                include_current: true,
+            })
+        }
+
+        fn serialize_struct(
+            self,
+            name: &'static str,
+            len: usize,
+        ) -> Result<Self::SerializeStruct, Self::Error> {
+            self.hasher.update([0x55]);
+            self.hasher.update(name.as_bytes());
+            self.hasher.update((len as u64).to_le_bytes());
+            Ok(CompactStructHasher {
+                hasher: self.hasher,
+            })
+        }
+
+        fn serialize_struct_variant(
+            self,
+            _name: &'static str,
+            variant_index: u32,
+            variant: &'static str,
+            len: usize,
+        ) -> Result<Self::SerializeStructVariant, Self::Error> {
+            self.hasher.update([0x57]);
+            self.hasher.update(variant_index.to_le_bytes());
+            self.hasher.update(variant.as_bytes());
+            self.hasher.update((len as u64).to_le_bytes());
+            Ok(CompactStructHasher {
+                hasher: self.hasher,
+            })
+        }
+    }
+
+    pub(super) fn feed_item<T: Serialize>(hasher: &mut Sha256, tag: u8, val: &T) {
+        hasher.update([tag]);
+        let _ = val.serialize(&mut CompactHasher { hasher });
+    }
+
+    pub(super) fn feed_slice<T: Serialize>(hasher: &mut Sha256, tag: u8, items: &[T]) {
+        hasher.update([tag]);
+        hasher.update((items.len() as u64).to_le_bytes());
+        for item in items {
+            hasher.update([0x7f]);
+            let _ = item.serialize(&mut CompactHasher { hasher });
+        }
+    }
+}
+
+/// Compute a fast, bounded SHA-256 structural fingerprint of `RouterStoreData`.
+///
+/// Streams fields directly into SHA-256 without full-store JSON allocations, skips heavy
+/// per-node `outbound_json` / `raw_uri` blobs, bounds large nested lists/strings, and uses
+/// an order-independent commutative digest for `device_registry`.
+pub fn compute_store_fingerprint(data: &RouterStoreData) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    compact_fingerprint::feed_item(&mut hasher, 0x01, &data.settings);
+    compact_fingerprint::feed_slice(&mut hasher, 0x02, &data.sections);
+    compact_fingerprint::feed_slice(&mut hasher, 0x03, &data.conditions);
+    compact_fingerprint::feed_slice(&mut hasher, 0x04, &data.outbound_sources);
+    compact_fingerprint::feed_slice(&mut hasher, 0x05, &data.balancers);
+    compact_fingerprint::feed_slice(&mut hasher, 0x06, &data.outbound_groups);
+    compact_fingerprint::feed_slice(&mut hasher, 0x07, &data.servers);
+    compact_fingerprint::feed_slice(&mut hasher, 0x08, &data.profiles);
+    compact_fingerprint::feed_slice(&mut hasher, 0x09, &data.schedules);
+    compact_fingerprint::feed_item(&mut hasher, 0x0a, &data.guest_mode);
+    compact_fingerprint::feed_item(&mut hasher, 0x0b, &data.telegram);
+    compact_fingerprint::feed_slice(&mut hasher, 0x0c, &data.applied_migrations);
+
+    hasher.update([0x0d]);
+    hasher.update((data.device_registry.len() as u64).to_le_bytes());
+    let mut reg_acc = [0u64; 4];
+    for (k, meta) in &data.device_registry {
+        let mut entry_hasher = Sha256::new();
+        compact_fingerprint::feed_item(&mut entry_hasher, 0x0e, k);
+        compact_fingerprint::feed_item(&mut entry_hasher, 0x0f, meta);
+        let digest: [u8; 32] = entry_hasher.finalize().into();
+        let (chunks, _) = digest.as_chunks::<8>();
+        for (lane, chunk) in reg_acc.iter_mut().zip(chunks) {
+            *lane = lane.wrapping_add(u64::from_le_bytes(*chunk));
+        }
+    }
+    for lane in reg_acc {
+        hasher.update(lane.to_le_bytes());
+    }
+    hasher.finalize().into()
+}
+
+fn verify_commit_precondition(
+    state: &AppState,
+    current: &RouterStoreData,
+    pre: CommitPrecondition,
+) -> anyhow::Result<()> {
+    let actual_gen = state.store_generation();
+    if actual_gen != pre.expected_generation {
+        return Err(anyhow::Error::new(StaleTransactionError {
+            expected_generation: pre.expected_generation,
+            actual_generation: actual_gen,
+            fingerprint_matched: false,
+        }));
+    }
+    let fp_match = compute_store_fingerprint(current) == pre.expected_fingerprint;
+    if !fp_match {
+        return Err(anyhow::Error::new(StaleTransactionError {
+            expected_generation: pre.expected_generation,
+            actual_generation: actual_gen,
+            fingerprint_matched: false,
+        }));
+    }
+    Ok(())
+}
 
 use crate::config_gen;
 use crate::crypto_gen;
@@ -796,18 +1361,25 @@ pub fn load_known_good(lkg_path: &Path) -> anyhow::Result<RouterStoreData> {
 }
 
 /// Execute an 8-phase atomic configuration transaction with LIFO rollback on failure,
-/// recording a structural history entry with the supplied `source` tag into `hist_dir`.
+/// recording a structural history entry with the supplied `source` tag into `hist_dir`
+/// when `precondition` matches the active state generation and compact structural fingerprint.
 #[inline(never)]
-pub fn commit_transaction_boxed_in_history_dir<'a>(
+pub fn commit_transaction_boxed_checked_in_history_dir<'a>(
     state: &'a Arc<AppState>,
     candidate: Box<RouterStoreData>,
     source: &'a str,
     hist_dir: Option<std::path::PathBuf>,
+    precondition: Option<CommitPrecondition>,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = anyhow::Result<ConfigPlanReport>> + Send + 'a>,
 > {
     Box::pin(async move {
         let _commit_guard = commit_lock().lock().await;
+
+        if let Some(pre) = precondition {
+            let current = state.data.read().await;
+            verify_commit_precondition(state, &current, pre)?;
+        }
 
         // Phase 1: PLAN (deduplicate cloned conditions and enforce cascade invariants)
         // Phase 2: PREFLIGHT & Phase 5: VALIDATE (offloaded so single-thread Tokio runtime stays responsive)
@@ -833,6 +1405,9 @@ pub fn commit_transaction_boxed_in_history_dir<'a>(
         // in-process writer may interleave with publication of these two files.
         let recorded_id = {
             let mut committed = state.data.write().await;
+            if let Some(pre) = precondition {
+                verify_commit_precondition(state, &committed, pre)?;
+            }
             if !state.lkg_path.exists() {
                 let _ = promote_to_known_good(&state.lkg_path, &committed);
             }
@@ -927,6 +1502,39 @@ pub fn commit_transaction_boxed_in_history_dir<'a>(
 
         Ok(plan)
     })
+}
+
+/// Execute an 8-phase atomic configuration transaction with LIFO rollback on failure,
+/// recording a structural history entry with the supplied `source` tag into `hist_dir`.
+#[inline(never)]
+pub fn commit_transaction_boxed_in_history_dir<'a>(
+    state: &'a Arc<AppState>,
+    candidate: Box<RouterStoreData>,
+    source: &'a str,
+    hist_dir: Option<std::path::PathBuf>,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = anyhow::Result<ConfigPlanReport>> + Send + 'a>,
+> {
+    commit_transaction_boxed_checked_in_history_dir(state, candidate, source, hist_dir, None)
+}
+
+/// Execute an 8-phase atomic configuration transaction guarded by [`CommitPrecondition`].
+#[inline(never)]
+pub fn commit_transaction_boxed_checked<'a>(
+    state: &'a Arc<AppState>,
+    candidate: Box<RouterStoreData>,
+    source: &'a str,
+    precondition: CommitPrecondition,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = anyhow::Result<ConfigPlanReport>> + Send + 'a>,
+> {
+    commit_transaction_boxed_checked_in_history_dir(
+        state,
+        candidate,
+        source,
+        None,
+        Some(precondition),
+    )
 }
 
 /// Execute an 8-phase atomic configuration transaction with LIFO rollback on failure,
@@ -1946,5 +2554,162 @@ mod tests {
             clean_plan.warnings
         );
         assert!(compiled.is_some());
+    }
+
+    #[test]
+    fn test_compute_store_fingerprint_deterministic_across_registry_order() {
+        let mut s1 = RouterStoreData::default();
+        let mut s2 = s1.clone();
+        s2.device_registry.clear();
+        let mk_dev = |mac: &str| crate::store::DeviceMeta {
+            custom_name: mac.to_string(),
+            ..Default::default()
+        };
+        for mac in ["aa:01", "aa:02", "aa:03", "aa:04", "aa:05"] {
+            s1.device_registry.insert(mac.to_string(), mk_dev(mac));
+        }
+        for mac in ["aa:05", "aa:03", "aa:01", "aa:04", "aa:02"] {
+            s2.device_registry.insert(mac.to_string(), mk_dev(mac));
+        }
+        assert_eq!(
+            compute_store_fingerprint(&s1),
+            compute_store_fingerprint(&s2)
+        );
+
+        s2.sections[0].label = "Modified".to_string();
+        assert_ne!(
+            compute_store_fingerprint(&s1),
+            compute_store_fingerprint(&s2)
+        );
+    }
+
+    #[test]
+    fn test_compute_store_fingerprint_detects_structural_changes_and_skips_oversized_node_json() {
+        let mut s1 = RouterStoreData::default();
+        let large_nodes: Vec<crate::store::ParsedProxyNode> = (0..300)
+            .map(|i| crate::store::ParsedProxyNode {
+                tag: format!("Node-{i}"),
+                protocol: "vless".to_string(),
+                server: format!("198.51.100.{}", i % 250),
+                server_port: 443,
+                country: "DE".to_string(),
+                raw_uri: format!("vless://uuid-{i}@198.51.100.1:443#Node-{i}"),
+                outbound_json: json!({
+                    "type": "vless",
+                    "tag": format!("Node-{i}"),
+                    "tls": { "reality": { "short_id": format!("{i:08x}") } }
+                }),
+            })
+            .collect();
+        let sub_idx = s1.outbound_sources.len();
+        s1.outbound_sources.push(crate::store::OutboundSource {
+            id: "sub_big".to_string(),
+            source_type: "subscription".to_string(),
+            cached_nodes: large_nodes,
+            ..Default::default()
+        });
+
+        let mut s2 = s1.clone();
+        // Churn strictly inside node `outbound_json` / `raw_uri` must NOT trigger re-hashing of ASTs.
+        s2.outbound_sources[sub_idx].cached_nodes[0].outbound_json["tls"]["reality"]["short_id"] =
+            json!("deadbeef");
+        s2.outbound_sources[sub_idx].cached_nodes[0].raw_uri = "vless://other".to_string();
+        assert_eq!(
+            compute_store_fingerprint(&s1),
+            compute_store_fingerprint(&s2)
+        );
+
+        // Selection change, head/tail node tag change, or node count change MUST change fingerprint.
+        let mut s3 = s1.clone();
+        s3.sections[0].active_selected_tag = "Node-42".to_string();
+        assert_ne!(
+            compute_store_fingerprint(&s1),
+            compute_store_fingerprint(&s3)
+        );
+
+        let mut s4 = s1.clone();
+        s4.outbound_sources[sub_idx].cached_nodes.pop();
+        assert_ne!(
+            compute_store_fingerprint(&s1),
+            compute_store_fingerprint(&s4)
+        );
+
+        let mut s5 = s1.clone();
+        s5.outbound_sources[sub_idx].cached_nodes[299].tag = "Node-Last-Edited".to_string();
+        assert_ne!(
+            compute_store_fingerprint(&s1),
+            compute_store_fingerprint(&s5)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_commit_transaction_checked_rejects_stale_generation_and_fingerprint() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "tachyon_tx_checked_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let store_path = tmp_dir.join("store.json");
+        let state = AppState::load_or_create(&store_path).expect("load store");
+
+        let (initial_gen, initial_fp, base_store) = {
+            let guard = state.data.read().await;
+            (
+                state.store_generation(),
+                compute_store_fingerprint(&guard),
+                clone_store_boxed(&guard),
+            )
+        };
+
+        // Concurrent user edit commits first.
+        let mut edit = clone_store_boxed(&base_store);
+        edit.sections[0].label = "ConcurrentUserLabel".to_string();
+        commit_transaction_boxed(&state, edit, "save")
+            .await
+            .expect("concurrent edit commits cleanly");
+
+        // Stale caller tries committing with old precondition -> must reject without clobbering.
+        let mut stale_candidate = clone_store_boxed(&base_store);
+        stale_candidate.sections[0].label = "StaleOverwrite".to_string();
+        let err = commit_transaction_boxed_checked(
+            &state,
+            stale_candidate,
+            "subscription",
+            CommitPrecondition {
+                expected_generation: initial_gen,
+                expected_fingerprint: initial_fp,
+            },
+        )
+        .await
+        .expect_err("stale precondition must be rejected");
+        assert!(
+            err.downcast_ref::<StaleTransactionError>().is_some(),
+            "expected StaleTransactionError, got {err:#}"
+        );
+        assert_eq!(
+            state.data.read().await.sections[0].label,
+            "ConcurrentUserLabel"
+        );
+
+        // Also reject fingerprint mismatch even if generation counter matches (in-memory edit before save).
+        let same_gen = state.store_generation();
+        let mut stale_fp = initial_fp;
+        stale_fp[0] ^= 0xFF;
+        let cand2 = clone_store_boxed(&*state.data.read().await);
+        let err2 = commit_transaction_boxed_checked(
+            &state,
+            cand2,
+            "subscription",
+            CommitPrecondition {
+                expected_generation: same_gen,
+                expected_fingerprint: stale_fp,
+            },
+        )
+        .await
+        .expect_err("mismatched fingerprint must be rejected");
+        assert!(err2.downcast_ref::<StaleTransactionError>().is_some());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
