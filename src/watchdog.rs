@@ -1132,6 +1132,7 @@ fn run_watchdog_prep_light_boxed<'a>(
             )
         };
 
+        let has_health_snapshot = health_val.is_some();
         let parsed = extract_core_health_scalars(health_val.as_ref(), core_alive);
         let anomalies_count = anomalies_res
             .as_ref()
@@ -1204,6 +1205,9 @@ fn run_watchdog_prep_light_boxed<'a>(
                 recent_flight_failures,
                 blackboxes,
                 wd_state_label.clone(),
+                core_alive,
+                has_health_snapshot,
+                now,
             );
             (live.lkg_observing, live.safe_minimal_active)
         };
@@ -1283,6 +1287,7 @@ fn run_watchdog_prep_full_boxed<'a>(
             mon_polls.reload_in_progress,
             mon_polls.config_drift,
         );
+        let has_health_snapshot = health_val.is_some();
         let parsed = extract_core_health_scalars(health_val.as_ref(), core_alive);
         let manual_stop = core.is_manually_stopped();
 
@@ -1332,6 +1337,9 @@ fn run_watchdog_prep_full_boxed<'a>(
                 mon_eval.recent_flight_failures,
                 blackboxes,
                 wd_state_label.clone(),
+                core_alive,
+                has_health_snapshot,
+                now,
             );
             live.service_health = std::mem::take(&mut mon_eval.sh_summary);
             live.adaptive_probe_stats = std::mem::take(&mut mon_eval.ap_stats);
@@ -1571,6 +1579,9 @@ fn write_common_live_fields(
     recent_flight_failures: usize,
     blackboxes: Vec<BlackboxSummary>,
     wd_state_label: String,
+    core_alive: bool,
+    has_health_snapshot: bool,
+    now: i64,
 ) {
     live.wan_healthy = wan_healthy;
     live.dns_healthy = dns_healthy;
@@ -1600,7 +1611,19 @@ fn write_common_live_fields(
     live.core_binary_ok = core_binary_ok;
     live.core_binary_error = core_binary_error;
     live.watchdog_restarts_10m = restarts_10m;
-    live.outbound_health = parsed.outbound_health.clone();
+    if !core_alive || has_health_snapshot {
+        live.outbound_health = parsed.outbound_health.clone();
+    }
+    let core_pid = live.core_pid;
+    let core_uptime_secs = live.core_uptime_secs;
+    live.record_outbound_poll_at(
+        &parsed.outbound_health,
+        has_health_snapshot,
+        core_alive,
+        core_pid,
+        core_uptime_secs,
+        now,
+    );
     live.anomalies_count = anomalies_count;
     live.recent_flight_failures = recent_flight_failures;
     live.blackboxes = blackboxes;
@@ -4427,5 +4450,204 @@ default dev pppoe-wan scope link
             .plan_tick(1015, true, pf, true, true, true);
         assert_eq!(p_snap.current_interval_secs, 15);
         assert_eq!(p_snap.reason, "fault_snap");
+    }
+
+    #[test]
+    fn test_always_on_outbound_delta_burst_reset_and_recovery() {
+        let mut live = crate::store::LiveTelemetry {
+            core_running: true,
+            core_pid: Some(7001),
+            core_uptime_secs: 100,
+            ..Default::default()
+        };
+
+        let feed =
+            |live: &mut crate::store::LiveTelemetry, health: Value, core_alive: bool, now: i64| {
+                let parsed = extract_core_health_scalars(Some(&health), core_alive);
+                write_common_live_fields(
+                    live,
+                    true,
+                    true,
+                    20,
+                    15,
+                    0,
+                    0,
+                    0,
+                    &parsed,
+                    String::new(),
+                    String::new(),
+                    false,
+                    true,
+                    String::new(),
+                    0,
+                    0,
+                    0,
+                    Vec::new(),
+                    "healthy".to_string(),
+                    core_alive,
+                    true,
+                    now,
+                );
+            };
+
+        // Tick 1: baseline with high cumulative dial_ok = 5000.
+        feed(
+            &mut live,
+            json!({"outbounds": [{"tag": "hy2-eu", "type": "hysteria2", "dial_ok": 5000, "dial_fail": 0}]}),
+            true,
+            1_000,
+        );
+        let d1 = &live.outbound_deltas["hy2-eu"];
+        assert_eq!((d1.dial_ok_delta, d1.dial_fail_delta), (0, 0));
+
+        // Tick 2: healthy traffic continues (+40 ok).
+        live.core_uptime_secs = 115;
+        feed(
+            &mut live,
+            json!({"outbounds": [{"tag": "hy2-eu", "type": "hysteria2", "dial_ok": 5040, "dial_fail": 0}]}),
+            true,
+            1_015,
+        );
+        let d2 = &live.outbound_deltas["hy2-eu"];
+        assert_eq!((d2.dial_ok_delta, d2.dial_fail_delta), (40, 0));
+
+        // Tick 3: sudden quic_timeout burst (+4 fail, +0 ok) — must NOT be masked by earlier +40 ok.
+        live.core_uptime_secs = 130;
+        feed(
+            &mut live,
+            json!({"outbounds": [{"tag": "hy2-eu", "type": "hysteria2", "dial_ok": 5040, "dial_fail": 4, "last_err_class": "quic_timeout"}]}),
+            true,
+            1_030,
+        );
+        let d3 = &live.outbound_deltas["hy2-eu"];
+        assert_eq!((d3.dial_ok_delta, d3.dial_fail_delta), (0, 4));
+
+        // Tick 4: idle poll keeps recent burst visible for DoctorReport within TTL.
+        live.core_uptime_secs = 145;
+        feed(
+            &mut live,
+            json!({"outbounds": [{"tag": "hy2-eu", "type": "hysteria2", "dial_ok": 5040, "dial_fail": 4, "last_err_class": "quic_timeout"}]}),
+            true,
+            1_045,
+        );
+        let d4 = &live.outbound_deltas["hy2-eu"];
+        assert_eq!((d4.dial_ok_delta, d4.dial_fail_delta), (0, 4));
+
+        // Tick 5: counter reset on core restart (new < prev and new PID) -> zero false positive.
+        live.core_pid = Some(7002);
+        live.core_uptime_secs = 5;
+        feed(
+            &mut live,
+            json!({"outbounds": [{"tag": "hy2-eu", "type": "hysteria2", "dial_ok": 1, "dial_fail": 2, "last_err_class": "quic_timeout"}]}),
+            true,
+            1_060,
+        );
+        let d5 = &live.outbound_deltas["hy2-eu"];
+        assert_eq!((d5.dial_ok_delta, d5.dial_fail_delta), (0, 0));
+
+        // Tick 6: counter drop without PID change (e.g. reload reset) -> also zero false positive.
+        live.core_uptime_secs = 20;
+        feed(
+            &mut live,
+            json!({"outbounds": [{"tag": "hy2-eu", "type": "hysteria2", "dial_ok": 10, "dial_fail": 6}]}),
+            true,
+            1_075,
+        );
+        assert_eq!(live.outbound_deltas["hy2-eu"].dial_fail_delta, 4);
+        live.core_uptime_secs = 35;
+        feed(
+            &mut live,
+            json!({"outbounds": [{"tag": "hy2-eu", "type": "hysteria2", "dial_ok": 2, "dial_fail": 1}]}),
+            true,
+            1_090,
+        );
+        let d_reset = &live.outbound_deltas["hy2-eu"];
+        assert_eq!((d_reset.dial_ok_delta, d_reset.dial_fail_delta), (0, 0));
+
+        // Tick 7..8: burst then recovery clears failure delta cleanly.
+        live.core_uptime_secs = 50;
+        feed(
+            &mut live,
+            json!({"outbounds": [{"tag": "hy2-eu", "type": "hysteria2", "dial_ok": 2, "dial_fail": 5}]}),
+            true,
+            1_105,
+        );
+        assert_eq!(live.outbound_deltas["hy2-eu"].dial_fail_delta, 4);
+        live.core_uptime_secs = 65;
+        feed(
+            &mut live,
+            json!({"outbounds": [{"tag": "hy2-eu", "type": "hysteria2", "dial_ok": 8, "dial_fail": 5}]}),
+            true,
+            1_120,
+        );
+        let d_rec = &live.outbound_deltas["hy2-eu"];
+        assert_eq!((d_rec.dial_ok_delta, d_rec.dial_fail_delta), (6, 0));
+    }
+
+    #[test]
+    fn test_always_on_group_flapping_rolling_window_and_expiry() {
+        let mut live = crate::store::LiveTelemetry {
+            core_running: true,
+            core_pid: Some(8001),
+            core_uptime_secs: 10,
+            ..Default::default()
+        };
+
+        let poll = |live: &mut crate::store::LiveTelemetry, sel: &str, now: i64| {
+            live.core_uptime_secs += 15;
+            let entries = vec![OutboundHealthEntry {
+                tag: "bal-Main-auto".to_string(),
+                kind: "urltest".to_string(),
+                selected: Some(sel.to_string()),
+                ..Default::default()
+            }];
+            live.record_outbound_poll_at(
+                &entries,
+                true,
+                true,
+                live.core_pid,
+                live.core_uptime_secs,
+                now,
+            );
+        };
+
+        // Initial observation and unchanged selection must produce 0 switches.
+        poll(&mut live, "hy2-a", 1_000);
+        poll(&mut live, "hy2-a", 1_015);
+        assert_eq!(
+            live.group_selection_history["bal-Main-auto"]
+                .switch_timestamps
+                .len(),
+            0
+        );
+
+        // Two switches at t=1030, 1060 -> below flapping threshold (< 4).
+        poll(&mut live, "hy2-b", 1_030);
+        poll(&mut live, "hy2-a", 1_060);
+        assert_eq!(
+            live.group_selection_history["bal-Main-auto"]
+                .switch_timestamps
+                .len(),
+            2
+        );
+
+        // Two more switches within 10m -> reaches 4 switches.
+        poll(&mut live, "hy2-b", 1_120);
+        poll(&mut live, "hy2-a", 1_180);
+        let hist = &live.group_selection_history["bal-Main-auto"];
+        assert_eq!(hist.switch_timestamps.len(), 4);
+        assert_eq!(
+            hist.recent_targets,
+            vec!["hy2-a", "hy2-b", "hy2-a", "hy2-b", "hy2-a"]
+        );
+
+        // Advancing beyond 10m (> 600s) prunes expired transitions.
+        poll(&mut live, "hy2-a", 1_800);
+        assert_eq!(
+            live.group_selection_history["bal-Main-auto"]
+                .switch_timestamps
+                .len(),
+            0
+        );
     }
 }
