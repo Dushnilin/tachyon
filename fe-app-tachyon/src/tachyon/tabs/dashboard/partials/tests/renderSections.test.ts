@@ -2164,4 +2164,135 @@ describe('renderSections', () => {
       ),
     ).toBeNull();
   });
+
+  it('renders temporary override controls/badges when enabled (Full) and omits them when disabled (Light)', () => {
+    const onSetTempOverride = vi.fn();
+    const onClearTempOverride = vi.fn();
+    const activeTempOverride = {
+      section_id: 'Main',
+      target_tag: 'de-node-2',
+      revert_tag: '',
+      created_at: 1000,
+      expires_at: 1900,
+      remaining_secs: 900,
+      ttl_secs: 900,
+      reason: 'ui',
+    };
+    const section = {
+      code: 'sel-Main',
+      sectionName: 'Main',
+      displayName: 'Main',
+      withTagSelect: true,
+      dashboardSettings: { countryGrouping: 'none' },
+      outbounds: [
+        {
+          code: 'auto-prio',
+          displayName: 'Priority',
+          type: 'urltest',
+          priorityInfo: { outbounds: [] },
+          selected: true,
+        },
+        {
+          code: 'de-node-2',
+          displayName: 'Frankfurt 2',
+          type: 'vless',
+          latency: 60,
+          selected: false,
+        },
+      ],
+    } as any;
+
+    const modalView = renderSections({
+      loading: false,
+      failed: false,
+      hideSectionHeader: true,
+      nodesViewMode: 'tiles',
+      section,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+      activeTempOverride,
+      onSetTempOverride,
+      onClearTempOverride,
+    });
+
+    const banner = modalView.querySelector('.tachyon-temp-override-banner');
+    expect(banner).not.toBeNull();
+    expect(banner.textContent).toContain('de-node-2');
+
+    const revertBtn = modalView.querySelector(
+      '.tachyon-temp-override-pill__revert',
+    );
+    expect(revertBtn).not.toBeNull();
+    revertBtn.click({ stopPropagation: vi.fn() });
+    expect(onClearTempOverride).toHaveBeenCalledWith('Main');
+
+    const tempBtns = modalView
+      .querySelectorAll('button')
+      .filter((b: any) => b['data-action'] === 'temp-override');
+    // Only on leaf node, NOT on Priority auto-group
+    expect(tempBtns).toHaveLength(1);
+    tempBtns[0].click({ stopPropagation: vi.fn() });
+    expect(onSetTempOverride).toHaveBeenCalledWith(
+      'Main',
+      'sel-Main',
+      'de-node-2',
+      'Frankfurt 2',
+    );
+
+    const headerView = renderSections({
+      loading: false,
+      failed: false,
+      hideSectionHeader: false,
+      nodesViewMode: 'table',
+      section,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+      activeTempOverride,
+      onSetTempOverride,
+      onClearTempOverride,
+    });
+    expect(
+      headerView.querySelector('.tachyon-temp-override-pill'),
+    ).not.toBeNull();
+    expect(
+      headerView
+        .querySelectorAll('button')
+        .filter((b: any) => b['data-action'] === 'temp-override'),
+    ).toHaveLength(1);
+
+    const lightView = renderSections({
+      loading: false,
+      failed: false,
+      hideSectionHeader: true,
+      nodesViewMode: 'tiles',
+      section,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+    });
+    expect(lightView.querySelector('.tachyon-temp-override-banner')).toBeNull();
+    expect(lightView.querySelector('.tachyon-temp-override-pill')).toBeNull();
+    expect(
+      lightView
+        .querySelectorAll('button')
+        .filter((b: any) => b['data-action'] === 'temp-override'),
+    ).toHaveLength(0);
+  });
 });

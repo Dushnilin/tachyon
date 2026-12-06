@@ -1,5 +1,6 @@
 import { executeShellCommand } from '../../helpers';
 import { logger } from './logger.service';
+import type { TempOverrideEntry } from './tempOverridesClient';
 
 export interface StabilityScore {
   score: number;
@@ -168,6 +169,7 @@ export interface StabilityReport {
   recent_incidents: StabilityIncident[];
   service_health?: ServiceHealthSummary;
   adaptive_probes?: AdaptiveProbeStats;
+  temp_overrides?: TempOverrideEntry[];
 }
 
 export interface StabilityStatus {
@@ -184,6 +186,7 @@ export interface StabilityStatus {
   avg_latency_ms: number;
   service_health?: ServiceHealthSummary;
   adaptive_probes?: AdaptiveProbeStats;
+  temp_overrides?: TempOverrideEntry[];
 }
 
 function parseJsonStdout<T>(stdout: string, fallback: T): T {

@@ -1323,6 +1323,14 @@ async fn dispatch_api(
                     if next_update_channel != prev_update_channel {
                         crate::updater::invalidate_all_update_caches();
                     }
+                    #[cfg(feature = "monitoring-full")]
+                    {
+                        let _ = crate::temp_overrides::process_watchdog_sweep(
+                            core,
+                            crate::store::unix_now_secs(),
+                        )
+                        .await;
+                    }
                     if !crate::platform::is_entware() {
                         ubus_bridge::sync_router_luci_launcher(
                             new_port,
@@ -1346,12 +1354,22 @@ async fn dispatch_api(
                 .ok()
                 .and_then(|v| v.get("id").and_then(Value::as_str).map(String::from))
                 .and_then(|id| candidate.sections.iter().find(|s| s.id == id).cloned());
+            #[cfg(feature = "monitoring-full")]
+            let prev_active_tag = existing
+                .as_ref()
+                .map(|s| s.active_selected_tag.trim().to_string());
             let sec = match apply_section_save_payload(existing.as_ref(), body) {
                 Ok(s) => s,
                 Err(err) => {
                     return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
                 }
             };
+            #[cfg(feature = "monitoring-full")]
+            let saved_sec_id = sec.id.clone();
+            #[cfg(feature = "monitoring-full")]
+            let active_changed = prev_active_tag
+                .as_deref()
+                .is_some_and(|prev| prev != sec.active_selected_tag.trim());
             if let Some(slot) = candidate.sections.iter_mut().find(|s| s.id == sec.id) {
                 *slot = sec;
             } else {
@@ -1359,6 +1377,20 @@ async fn dispatch_api(
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
+                    #[cfg(feature = "monitoring-full")]
+                    {
+                        if active_changed {
+                            let _ = crate::temp_overrides::cancel_override_for_state(
+                                state,
+                                &saved_sec_id,
+                            );
+                        }
+                        let _ = crate::temp_overrides::process_watchdog_sweep(
+                            core,
+                            crate::store::unix_now_secs(),
+                        )
+                        .await;
+                    }
                     let _ = core.apply_or_reload().await;
                     send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
                 }
@@ -1376,6 +1408,10 @@ async fn dispatch_api(
             candidate.sections.retain(|s| s.id != id);
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
+                    #[cfg(feature = "monitoring-full")]
+                    {
+                        let _ = crate::temp_overrides::cancel_override_for_state(state, id);
+                    }
                     let _ = core.apply_or_reload().await;
                     send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
                 }
@@ -1399,6 +1435,82 @@ async fn dispatch_api(
                     let cur = state.data.read().await.clone();
                     ubus_bridge::sync_from_store_to_json_and_cache(&cur);
                     send_json(stream, 200, &json!({"ok": true})).await
+                }
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        #[cfg(feature = "monitoring-full")]
+        ("GET", "/api/routing/temp-overrides") => {
+            let list = crate::temp_overrides::list_active_overrides(state).await;
+            send_json(stream, 200, &json!({"ok": true, "overrides": list})).await
+        }
+        #[cfg(feature = "monitoring-full")]
+        ("POST", "/api/routing/temp-overrides") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                    .await;
+            };
+            let section_id = val
+                .get("section_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let target_tag = val
+                .get("target_tag")
+                .or_else(|| val.get("tag"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let ttl_secs = match crate::temp_overrides::parse_ttl_secs_json(val.get("ttl_secs")) {
+                Ok(v) => v,
+                Err(err) => {
+                    return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
+                }
+            };
+            let reason = val
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("panel_temp_override");
+            match crate::temp_overrides::set_temp_override(
+                core, section_id, target_tag, ttl_secs, reason,
+            )
+            .await
+            {
+                Ok(view) => send_json(stream, 200, &json!({"ok": true, "override": view})).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        #[cfg(feature = "monitoring-full")]
+        ("POST", "/api/routing/temp-overrides/clear") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                    .await;
+            };
+            let section_id = val
+                .get("section_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if section_id.is_empty() {
+                return send_json(
+                    stream,
+                    400,
+                    &json!({"ok": false, "error": "section_id is required"}),
+                )
+                .await;
+            }
+            match crate::temp_overrides::clear_and_revert_temp_override(core, section_id).await {
+                Ok(reverted_to) => {
+                    send_json(
+                        stream,
+                        200,
+                        &json!({"ok": true, "reverted_to": reverted_to}),
+                    )
+                    .await
                 }
                 Err(e) => {
                     send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
@@ -1449,6 +1561,14 @@ async fn dispatch_api(
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
+                    #[cfg(feature = "monitoring-full")]
+                    {
+                        let _ = crate::temp_overrides::process_watchdog_sweep(
+                            core,
+                            crate::store::unix_now_secs(),
+                        )
+                        .await;
+                    }
                     let _ = core.apply_or_reload().await;
                     send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
                 }
@@ -6188,6 +6308,8 @@ mod tests {
                     .build()
                     .unwrap();
                 rt.block_on(Box::pin(async move {
+                    let _test_uci_guard =
+                        crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
                     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
                     let dir = std::env::temp_dir()
@@ -6480,6 +6602,8 @@ mod tests {
                     .build()
                     .unwrap();
                 rt.block_on(Box::pin(async move {
+                    let _test_uci_guard =
+                        crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
                     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
                     let dir = std::env::temp_dir().join(format!(
@@ -6836,5 +6960,168 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn test_api_temp_overrides_routes_full_vs_light() {
+        std::thread::Builder::new()
+            .name("api-temp-ov-test".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(Box::pin(async move {
+                    let _test_uci_guard =
+                        crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+                    let dir = std::env::temp_dir().join(format!(
+                        "tachyon-api-temp-ov-{}-{:08x}",
+                        std::process::id(),
+                        rand::random::<u32>()
+                    ));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let sec_id =
+                        format!("api_ov_{}_{:06x}", std::process::id(), rand::random::<u32>());
+
+                    let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+                    {
+                        let mut d = state.data.write().await;
+                        d.settings.panel_auth_enabled = false;
+                        d.outbound_sources = vec![crate::store::OutboundSource {
+                            id: "src_api".to_string(),
+                            enabled: true,
+                            name: "ApiNodes".to_string(),
+                            source_type: "proxy_links".to_string(),
+                            proxy_links: vec![
+                                "vless://11111111-2222-4333-8444-555555555555@198.51.100.10:443#Node-Base".to_string(),
+                                "vless://11111111-2222-4333-8444-555555555555@198.51.100.11:443#Node-JP".to_string(),
+                            ],
+                            ..Default::default()
+                        }];
+                        d.sections = vec![crate::store::RoutingSection {
+                            id: sec_id.clone(),
+                            enabled: true,
+                            label: "ApiSec".to_string(),
+                            action: "proxy".to_string(),
+                            connection_type: "proxy".to_string(),
+                            outbound_source_refs: vec!["src_api".to_string()],
+                            active_selected_tag: "Node-Base".to_string(),
+                            ..Default::default()
+                        }];
+                    }
+                    let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+                    let (listener, _bound) =
+                        bind_panel_listener_with_retry("127.0.0.1", 0).await.unwrap();
+                    let addr = listener.local_addr().unwrap();
+
+                    let send_req = |method: &str, path: &str, body: &str| {
+                        let st = Arc::clone(&state);
+                        let cr = Arc::clone(&core);
+                        let l_ref = &listener;
+                        let req = format!(
+                            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        async move {
+                            let (srv_res, cli_res) =
+                                tokio::join!(l_ref.accept(), tokio::net::TcpStream::connect(addr));
+                            let (srv_stream, _) = srv_res.unwrap();
+                            let mut cli_stream = cli_res.unwrap();
+                            let h = tokio::task::spawn_local(Box::pin(async move {
+                                let _ = Box::pin(handle_conn(
+                                    srv_stream,
+                                    &st,
+                                    &cr,
+                                    "127.0.0.1",
+                                    None,
+                                ))
+                                .await;
+                            }));
+                            cli_stream.write_all(req.as_bytes()).await.unwrap();
+                            cli_stream.shutdown().await.unwrap();
+                            let mut buf = Vec::new();
+                            cli_stream.read_to_end(&mut buf).await.unwrap();
+                            let _ = h.await;
+                            String::from_utf8_lossy(&buf).into_owned()
+                        }
+                    };
+
+                    #[cfg(feature = "monitoring-full")]
+                    let state_chk = Arc::clone(&state);
+                    let local = tokio::task::LocalSet::new();
+                    local
+                        .run_until(async {
+                            #[cfg(not(feature = "monitoring-full"))]
+                            {
+                                let r_get = send_req("GET", "/api/routing/temp-overrides", "").await;
+                                assert!(r_get.starts_with("HTTP/1.1 404 "), "{r_get}");
+                                let r_post =
+                                    send_req("POST", "/api/routing/temp-overrides", "{}").await;
+                                assert!(r_post.starts_with("HTTP/1.1 404 "), "{r_post}");
+                                let r_clr =
+                                    send_req("POST", "/api/routing/temp-overrides/clear", "{}")
+                                        .await;
+                                assert!(r_clr.starts_with("HTTP/1.1 404 "), "{r_clr}");
+                            }
+
+                            #[cfg(feature = "monitoring-full")]
+                            {
+                                let bad_json = send_req(
+                                    "POST",
+                                    "/api/routing/temp-overrides",
+                                    &format!(r#"{{"section_id":"{sec_id}","target_tag":"Node-JP","ttl_secs":"bad"}}"#),
+                                )
+                                .await;
+                                assert!(bad_json.starts_with("HTTP/1.1 400 "), "{bad_json}");
+
+                                let low_ttl = send_req(
+                                    "POST",
+                                    "/api/routing/temp-overrides",
+                                    &format!(r#"{{"section_id":"{sec_id}","target_tag":"Node-JP","ttl_secs":59}}"#),
+                                )
+                                .await;
+                                assert!(low_ttl.starts_with("HTTP/1.1 400 "), "{low_ttl}");
+
+                                let ok_set = send_req(
+                                    "POST",
+                                    "/api/routing/temp-overrides",
+                                    &format!(r#"{{"section_id":"{sec_id}","target_tag":"Node-JP","ttl_secs":300,"reason":"api_test"}}"#),
+                                )
+                                .await;
+                                assert!(ok_set.starts_with("HTTP/1.1 200 "), "{ok_set}");
+                                assert!(ok_set.contains("Node-JP"));
+                                assert_eq!(
+                                    state_chk.data.read().await.sections[0].active_selected_tag,
+                                    "Node-Base"
+                                );
+
+                                let got = send_req("GET", "/api/routing/temp-overrides", "").await;
+                                assert!(got.starts_with("HTTP/1.1 200 "), "{got}");
+                                assert!(got.contains(&sec_id));
+
+                                let cleared = send_req(
+                                    "POST",
+                                    "/api/routing/temp-overrides/clear",
+                                    &format!(r#"{{"section_id":"{sec_id}"}}"#),
+                                )
+                                .await;
+                                assert!(cleared.starts_with("HTTP/1.1 200 "), "{cleared}");
+                                let _ = crate::temp_overrides::cancel_override_for_state(
+                                    &state_chk, &sec_id,
+                                );
+                            }
+                        })
+                        .await;
+
+                    let _ = std::fs::remove_dir_all(&dir);
+                }));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

@@ -98,6 +98,18 @@ export function formatWarpAutoErrorBanner(raw) {
 }
 export function buildDeployPayload() { return {}; }
 `,
+    'src/tachyon/services/tempOverridesClient': `
+export const TEMP_OVERRIDE_PRESETS = [];
+export function isTempOverridesSupported() { return false; }
+export function formatRemainingTtl() { return ''; }
+export async function fetchTempOverrides() { return []; }
+export async function setTempOverride() {
+  return { ok: false, error: 'Temporary routing overrides require Tachyon Full edition' };
+}
+export async function clearTempOverride() {
+  return { ok: false, error: 'Temporary routing overrides require Tachyon Full edition' };
+}
+`,
 };
 
 const lightStubbedKeys = new Set<string>();

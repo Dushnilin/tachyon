@@ -41,6 +41,8 @@ mod store;
 #[cfg(feature = "switch-history")]
 mod switch_history;
 mod sys_info;
+#[cfg(feature = "monitoring-full")]
+mod temp_overrides;
 #[cfg(feature = "tg-bot")]
 mod tg_bot;
 mod transaction;

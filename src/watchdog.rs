@@ -1943,6 +1943,11 @@ fn run_watchdog_escalations_boxed<'a>(
             }
         }
 
+        #[cfg(feature = "monitoring-full")]
+        {
+            let _ = Box::pin(crate::temp_overrides::process_watchdog_sweep(core, now)).await;
+        }
+
         if let Some(action) = action_taken {
             {
                 let mut wd = core.watchdog.lock().await;

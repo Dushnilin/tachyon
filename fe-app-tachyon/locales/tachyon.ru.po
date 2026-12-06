@@ -4622,6 +4622,9 @@ msgstr "Не удалось восстановить прямой интерне
 msgid "Failed to restore snapshot"
 msgstr "Не удалось восстановить снапшот"
 
+msgid "Failed to revert temporary override"
+msgstr ""
+
 msgid "Failed to rollback config"
 msgstr "Не удалось выполнить откат настроек"
 
@@ -4660,6 +4663,9 @@ msgstr "Ошибка сохранения настроек"
 
 msgid "Failed to save snapshot"
 msgstr "Не удалось сохранить снапшот"
+
+msgid "Failed to set temporary override"
+msgstr ""
 
 msgid "Failed to start DNS benchmark"
 msgstr "Не удалось запустить бенчмарк DNS"
@@ -9662,6 +9668,9 @@ msgstr "Списки сервисов, домены, подсети и сост�
 msgid "Reverse proxy mode"
 msgstr "Режим обратного прокси"
 
+msgid "Revert"
+msgstr "Отменить"
+
 msgid "Revert before"
 msgstr "Откатить до"
 
@@ -10360,6 +10369,9 @@ msgstr "Выберите дни, когда гостевой доступ раз
 
 msgid "Select existing conditions to combine. Self-references and circular chains (A -> B -> A) are automatically blocked."
 msgstr "Выберите существующие условия для объединения. Самоссылки и циклические цепочки (A -> B -> A) блокируются автоматически."
+
+msgid "Select how long this node stays active before automatically returning to your previous or Priority selection."
+msgstr ""
 
 msgid "Select matching"
 msgstr "Выбрать найденные"
@@ -11405,6 +11417,9 @@ msgstr "История переключений"
 msgid "Switch history is unavailable"
 msgstr "История переключений недоступна"
 
+msgid "Switch temporarily (auto-revert)"
+msgstr ""
+
 msgid "Switch to Advanced Mode"
 msgstr "Включить расширенный режим"
 
@@ -11899,6 +11914,15 @@ msgstr "Токен Telegram-бота"
 
 msgid "Telegram Channel"
 msgstr "Telegram канал"
+
+msgid "Temporary routing override reverted"
+msgstr ""
+
+msgid "Temporary switch applied with automatic revert"
+msgstr ""
+
+msgid "Temporary switch duration"
+msgstr ""
 
 msgid "Test Connection"
 msgstr "Проверить подключение"
@@ -17134,9 +17158,6 @@ msgstr "Ожидается корректный IP-адрес"
 
 msgid "This field may not be empty"
 msgstr "Это поле не может быть пустым"
-
-msgid "Revert"
-msgstr "Отменить"
 
 msgid "Unsaved Changes"
 msgstr "Несохранённые изменения"
