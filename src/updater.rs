@@ -3826,6 +3826,21 @@ async fn install_core_binary_release(
         ),
     );
     let _ = core.stop().await;
+    if core_config_path.is_file() {
+        let cfg_for_ct = core_config_path.clone();
+        let flushed = tokio::task::spawn_blocking(move || flush_stale_wg_udp_conntrack(&cfg_for_ct))
+            .await
+            .unwrap_or(0);
+        if flushed > 0 {
+            append_job_log(
+                job_id,
+                Some("installing"),
+                &format!(
+                    "[INFO] Очищены устаревшие UDP conntrack-записи для WireGuard/AWG ({flushed})"
+                ),
+            );
+        }
+    }
     let install_res = if crate::platform::is_entware() {
         install_binary_durable(&extracted_bin, &core_bin_path)
     } else {
@@ -3901,6 +3916,24 @@ async fn install_core_binary_release(
         &staged.remote_sha,
         &staged.remote_fingerprint,
     );
+    if core_config_path.is_file() {
+        let wg_tags = std::fs::read_to_string(&core_config_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .map(|cfg| collect_wg_endpoints_from_config_json(&cfg).0)
+            .unwrap_or_default();
+        if !wg_tags.is_empty() {
+            append_job_log(
+                job_id,
+                Some("restarting"),
+                &format!(
+                    "[INFO] Переинициализация WireGuard/AWG источников ({})...",
+                    wg_tags.len()
+                ),
+            );
+            rebind_wg_endpoints_after_core_upgrade(core, &wg_tags).await;
+        }
+    }
     let final_ver = core.refresh_core_version().await;
     let detected_ed = core.detect_core_edition().await;
     let display_ver = if final_ver.is_empty() {
@@ -8886,5 +8919,188 @@ arch mipsel-3.4_kn 20
         assert!(read_safe_update_pending(&data_dir).is_none());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn collect_wg_endpoints_from_config_json_and_conntrack_args() {
+        let cfg = json!({
+            "endpoints": [
+                {
+                    "type": "wireguard",
+                    "tag": "wg-src_warp",
+                    "peers": [
+                        { "address": "162.159.192.1", "port": 2408 },
+                        { "address": "engage.cloudflareclient.com", "port": 1701 }
+                    ]
+                },
+                {
+                    "type": "tun",
+                    "tag": "tun-in"
+                }
+            ],
+            "outbounds": [
+                {
+                    "type": "wireguard",
+                    "tag": "wg-legacy",
+                    "server": "198.51.100.10",
+                    "server_port": 51820
+                }
+            ]
+        });
+
+        let (tags, peers) = collect_wg_endpoints_from_config_json(&cfg);
+        assert_eq!(tags, vec!["wg-src_warp", "wg-legacy"]);
+        assert_eq!(
+            peers,
+            vec![
+                ("162.159.192.1".to_string(), 2408),
+                ("engage.cloudflareclient.com".to_string(), 1701),
+                ("198.51.100.10".to_string(), 51820),
+            ]
+        );
+        assert_eq!(
+            build_conntrack_udp_delete_args("162.159.192.1", 2408),
+            vec!["-D", "-p", "udp", "--dst", "162.159.192.1", "--dport", "2408"]
+        );
+        assert_eq!(
+            build_conntrack_udp_delete_args("engage.cloudflareclient.com", 1701),
+            vec!["-D", "-p", "udp", "--dport", "1701"]
+        );
+    }
+}
+
+pub(crate) fn collect_wg_endpoints_from_config_json(
+    cfg: &Value,
+) -> (Vec<String>, Vec<(String, u16)>) {
+    let mut tags: Vec<String> = Vec::new();
+    let mut seen_tags = std::collections::HashSet::new();
+    let mut peers: Vec<(String, u16)> = Vec::new();
+    let mut seen_peers = std::collections::HashSet::new();
+
+    let push_peer = |host: &str,
+                     port: u16,
+                     peers: &mut Vec<(String, u16)>,
+                     seen_peers: &mut std::collections::HashSet<(String, u16)>| {
+        let h = host.trim().to_string();
+        if port == 0 || h.is_empty() {
+            return;
+        }
+        if seen_peers.insert((h.clone(), port)) {
+            peers.push((h, port));
+        }
+    };
+
+    for section_key in ["endpoints", "outbounds"] {
+        let Some(arr) = cfg.get(section_key).and_then(Value::as_array) else {
+            continue;
+        };
+        for item in arr {
+            let ty = item
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if ty != "wireguard" {
+                continue;
+            }
+            if let Some(tag) = item
+                .get("tag")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && seen_tags.insert(tag.to_string())
+            {
+                tags.push(tag.to_string());
+            }
+            if let Some(plist) = item.get("peers").and_then(Value::as_array) {
+                for peer in plist {
+                    let host = peer.get("address").and_then(Value::as_str).unwrap_or("");
+                    let port = peer.get("port").and_then(Value::as_u64).unwrap_or(0) as u16;
+                    push_peer(host, port, &mut peers, &mut seen_peers);
+                }
+            }
+            let host = item.get("server").and_then(Value::as_str).unwrap_or("");
+            let port = item.get("server_port").and_then(Value::as_u64).unwrap_or(0) as u16;
+            push_peer(host, port, &mut peers, &mut seen_peers);
+        }
+    }
+
+    (tags, peers)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn build_conntrack_udp_delete_args(host: &str, port: u16) -> Vec<String> {
+    let trimmed = host.trim();
+    if trimmed.parse::<std::net::IpAddr>().is_ok() {
+        vec![
+            "-D".to_string(),
+            "-p".to_string(),
+            "udp".to_string(),
+            "--dst".to_string(),
+            trimmed.to_string(),
+            "--dport".to_string(),
+            port.to_string(),
+        ]
+    } else {
+        vec![
+            "-D".to_string(),
+            "-p".to_string(),
+            "udp".to_string(),
+            "--dport".to_string(),
+            port.to_string(),
+        ]
+    }
+}
+
+fn flush_stale_wg_udp_conntrack(cfg_path: &Path) -> usize {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cfg_path;
+        0
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(raw) = std::fs::read_to_string(cfg_path) else {
+            return 0;
+        };
+        let Ok(cfg) = serde_json::from_str::<Value>(&raw) else {
+            return 0;
+        };
+        let (_, peers) = collect_wg_endpoints_from_config_json(&cfg);
+        if peers.is_empty() {
+            return 0;
+        }
+        let mut flushed = 0usize;
+        for (host, port) in peers.into_iter().take(16) {
+            let args = build_conntrack_udp_delete_args(&host, port);
+            if let Ok(out) = std::process::Command::new("conntrack").args(&args).output()
+                && out.status.success()
+            {
+                flushed += 1;
+            }
+        }
+        flushed
+    }
+}
+
+async fn rebind_wg_endpoints_after_core_upgrade(core: &Arc<CoreManager>, tags: &[String]) {
+    if tags.is_empty() {
+        return;
+    }
+    let mut clash_ready = false;
+    for _ in 0..20 {
+        if core.clash_request("GET", "/version", None).await.is_ok() {
+            clash_ready = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+    if !clash_ready {
+        return;
+    }
+    let _ = core.flush_core_dns("all").await;
+    for tag in tags.iter().take(32) {
+        let _ = core.reset_core_outbound(tag, true, None).await;
     }
 }

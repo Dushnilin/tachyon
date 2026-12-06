@@ -354,22 +354,121 @@ function resolveSingleEndpointProxy(
     const directCandidates = [
       srcId,
       `wg-${srcId}`,
+      `awg-${srcId}`,
+      `wg-${srcId}-1`,
+      `awg-${srcId}-1`,
       ...(srcType === 'interface' ? [`iface-${srcId}`] : []),
       ...(srcType ? [`${srcType}-${srcId}`] : []),
-      ...(srcType === 'amneziawg' ? [`awg-${srcId}`] : []),
     ];
     for (const cand of directCandidates) {
       const hit = proxyByCode.get(cand);
       if (hit) return hit;
     }
+    const wgPrefix = `wg-${srcId}-`;
+    const awgPrefix = `awg-${srcId}-`;
     const suffix = `-${srcId}`;
-    const suffixMatch = proxies.find(
-      (entry) => !isGroupEntry(entry) && entry.code.endsWith(suffix),
+    const fuzzyMatch = proxies.find(
+      (entry) =>
+        !isGroupEntry(entry) &&
+        (entry.code.startsWith(wgPrefix) ||
+          entry.code.startsWith(awgPrefix) ||
+          entry.code.endsWith(suffix)),
     );
-    if (suffixMatch) return suffixMatch;
+    if (fuzzyMatch) return fuzzyMatch;
   }
 
   return undefined;
+}
+
+function resolveDirectSourceEndpointOutbounds(
+  section: Tachyon.ConfigSection,
+  proxies: ClashProxyEntry[],
+  proxyByCode: Map<string, ClashProxyEntry>,
+  sourceById: Map<string, Tachyon.ConfigSection>,
+): Array<{
+  code: string;
+  displayName: string;
+  latency: number;
+  type: string;
+}> {
+  const isGroupEntry = (entry: ClashProxyEntry) =>
+    Array.isArray(entry.value?.all) && entry.value.all.length > 0;
+  const results: Array<{
+    code: string;
+    displayName: string;
+    latency: number;
+    type: string;
+  }> = [];
+  const seen = new Set<string>();
+
+  const pushEntry = (
+    entry: ClashProxyEntry | undefined,
+    src: Tachyon.ConfigSection | undefined,
+    srcType: string,
+  ) => {
+    if (!entry || seen.has(entry.code) || isGroupEntry(entry)) return;
+    seen.add(entry.code);
+    const delay = Number(entry.value?.history?.[0]?.delay);
+    const latency =
+      Array.isArray(entry.value?.history) && entry.value.history.length > 0
+        ? Number.isFinite(delay) && delay > 0
+          ? delay
+          : -1
+        : 0;
+    const isAwg =
+      srcType === 'awg' ||
+      srcType === 'amnezia_config' ||
+      srcType === 'amneziawg' ||
+      entry.code.startsWith('awg-');
+    const customRuntimeName =
+      entry.value?.name && entry.value.name !== entry.code
+        ? String(entry.value.name).trim()
+        : '';
+    const displayName =
+      (src?.name || src?.label || '').trim() ||
+      (section.label || '').trim() ||
+      customRuntimeName ||
+      (isAwg ? 'AmneziaWG' : entry.value?.type || 'WireGuard');
+    const typeLabel = isAwg
+      ? 'AmneziaWG'
+      : ACTION_DISPLAY_NAMES[srcType] || entry.value?.type || 'Proxy';
+    results.push({
+      code: entry.code,
+      displayName,
+      latency,
+      type: typeLabel,
+    });
+  };
+
+  for (const srcId of getListValues(section.outbound_source_refs)) {
+    const src = sourceById.get(srcId);
+    const srcType = String(src?.source_type || section.action || '')
+      .trim()
+      .toLowerCase();
+    for (const cand of [
+      `wg-${srcId}`,
+      `awg-${srcId}`,
+      ...(srcType === 'interface' ? [`iface-${srcId}`] : []),
+      ...(srcType ? [`${srcType}-${srcId}`] : []),
+      srcId,
+    ]) {
+      pushEntry(proxyByCode.get(cand), src, srcType);
+    }
+    const wgPrefix = `wg-${srcId}-`;
+    const awgPrefix = `awg-${srcId}-`;
+    const suffix = `-${srcId}`;
+    for (const entry of proxies) {
+      if (
+        entry.code.startsWith(wgPrefix) ||
+        entry.code.startsWith(awgPrefix) ||
+        entry.code.endsWith(suffix)
+      ) {
+        pushEntry(entry, src, srcType);
+      }
+    }
+  }
+
+  return results;
 }
 
 function getListValues(value?: string[] | string) {
@@ -4672,6 +4771,63 @@ export async function getDashboardSections(
               ? filteredLatencyTestCodes?.[0]
               : latencyTestCode;
 
+          if (
+            !selector &&
+            (!filteredOutbounds.length ||
+              !filteredOutbounds.some((o) => proxyByCode.has(o.code)))
+          ) {
+            const directSourceOutbounds = resolveDirectSourceEndpointOutbounds(
+              section,
+              proxies,
+              proxyByCode,
+              sourceById,
+            );
+            if (directSourceOutbounds.length === 1) {
+              const ep = directSourceOutbounds[0];
+              return {
+                withTagSelect: false,
+                code: ep.code,
+                sectionName,
+                displayName,
+                action: sectionAction,
+                latencyTestCode: ep.code,
+                proxyConfigType,
+                outbounds: [
+                  {
+                    code: ep.code,
+                    displayName: ep.displayName,
+                    latency: ep.latency,
+                    type: ep.type,
+                    selected: true,
+                    canCopyLink: false,
+                    runtimeAvailable: true,
+                  },
+                ],
+              };
+            }
+            if (directSourceOutbounds.length > 1) {
+              return {
+                withTagSelect: true,
+                code: directSourceOutbounds[0].code,
+                sectionName,
+                displayName,
+                action: sectionAction,
+                latencyTestCode: directSourceOutbounds[0].code,
+                latencyTestCodes: directSourceOutbounds.map((e) => e.code),
+                proxyConfigType,
+                outbounds: directSourceOutbounds.map((ep, idx) => ({
+                  code: ep.code,
+                  displayName: ep.displayName,
+                  latency: ep.latency,
+                  type: ep.type,
+                  selected: idx === 0,
+                  canCopyLink: false,
+                  runtimeAvailable: true,
+                })),
+              };
+            }
+          }
+
           return {
             withTagSelect: true,
             code: selector?.code || getOutboundTagBySection(sectionName),
@@ -4711,6 +4867,12 @@ export async function getDashboardSections(
             outbound?.value?.name && outbound.value.name !== resolvedCode
               ? outbound.value.name
               : '';
+          const refSrc = getListValues(section.outbound_source_refs)
+            .map((id) => sourceById.get(id))
+            .find(Boolean);
+          const refSrcName = (refSrc?.name || refSrc?.label || '').trim();
+          const explicitSectionName =
+            section.name && section.name !== sectionName ? section.name : '';
 
           return {
             withTagSelect: false,
@@ -4718,12 +4880,14 @@ export async function getDashboardSections(
             sectionName,
             displayName,
             action: sectionAction,
+            latencyTestCode: resolvedCode,
             outbounds: [
               {
                 code: resolvedCode,
                 displayName:
                   section.label ||
-                  section.name ||
+                  refSrcName ||
+                  explicitSectionName ||
                   section.interface ||
                   customName ||
                   defaultLabel,

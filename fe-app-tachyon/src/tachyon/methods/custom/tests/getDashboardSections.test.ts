@@ -4535,4 +4535,54 @@ describe('getDashboardSections', () => {
       ['warp-s_warp_awg', 'WARP (AWG)'],
     ]);
   });
+
+  it('resolves a single direct AWG source (wg-<src_id>) without sel-<section> (#716)', async () => {
+    mocks.getConfigSections.mockResolvedValue([
+      {
+        '.type': 'section',
+        '.name': 'main',
+        name: 'main',
+        label: 'Main',
+        enabled: '1',
+        action: 'proxy',
+        outbound_source_refs: ['src_1773949164207'],
+      },
+      {
+        '.type': 'outbound_source',
+        '.name': 'src_1773949164207',
+        name: 'Home AWG',
+        source_type: 'awg',
+        enabled: '1',
+        amnezia_conf_text: '[Interface]\nPrivateKey=test\n[Peer]\nEndpoint=1.2.3.4:51820',
+      },
+    ]);
+    mocks.getClashApiProxies.mockResolvedValue({
+      success: true,
+      data: {
+        proxies: {
+          'wg-src_1773949164207': proxy('WireGuard', {
+            name: 'wg-src_1773949164207',
+            history: [{ time: '2026-12-06T00:00:00Z', delay: 64 }],
+          }),
+        },
+      },
+    });
+    mocks.getOutboundMetadata.mockResolvedValue({ success: false, data: null });
+
+    const result = await getDashboardSections();
+    expect(result.success).toBe(true);
+    const sec = result.data.find((s) => s.sectionName === 'main')!;
+    expect(sec.withTagSelect).toBe(false);
+    expect(sec.code).toBe('wg-src_1773949164207');
+    expect(sec.latencyTestCode).toBe('wg-src_1773949164207');
+    expect(sec.outbounds).toHaveLength(1);
+    expect(sec.outbounds[0]).toMatchObject({
+      code: 'wg-src_1773949164207',
+      displayName: 'Home AWG',
+      latency: 64,
+      type: 'AmneziaWG',
+      selected: true,
+      runtimeAvailable: true,
+    });
+  });
 });
