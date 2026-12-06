@@ -46,7 +46,18 @@ Tachyon 2.0 предоставляет машиночитаемый **Agent REST
 На том же порту (`1680`) обслуживаются маршруты веб-приложения и сервисные эндпоинты:
 - **Аутентификация**: `/api/auth/status`, `/api/login`, `/api/logout`, `/api/auth/credentials`.
 - **Диагностика и самовосстановление**: `/api/diagnostics/core-health`, `anomalies`, `flight-failures`, `blackbox`, `blackbox/capture`, `blackbox/<id>`, `incidents`, `remediation/execute`, `leak-check`, `dns-bench`, `fuzzer`, `sni-scan`, `unlock-probe`, `failover`, `failover-restore`, `known-good/promote`, `known-good/rollback`.
-- **Конфигурация, устройства, DNS и обновления**: `/api/config/history`, `/api/config/history/rollback`, `/api/snapshots*`, `/api/backup`, `/api/restore`, `/api/devices/meta`, `/api/devices/assign`, `/api/profiles/quota`, `/api/dns/block-stats`, `/api/dns/block-stats/clear`, `/api/components/*`, `/api/releases`, `/api/updates/*`, `/api/jobs`, `/api/telemetry`, `/api/bootstrap`, `/api/core/connections`, а также подписки входящих серверов `/sub/:token` и `/cgi-bin/tachyon-sub/:token`.
+- **Конфигурация, устройства, DNS и обновления**: `/api/config/history`, `/api/config/history/rollback`, `/api/snapshots*`, `/api/backup`, `/api/restore`, `/api/devices/meta`, `/api/devices/assign`, `/api/profiles/quota`, `/api/dns/block-stats`, `/api/dns/block-stats/clear`, `/api/components/*`, `/api/releases`, `/api/updates/*`, `/api/jobs`, `/api/telemetry`, `/api/bootstrap`, `/api/core/connections`, а также управление стримером `/api/stream/status` и `/api/stream/action` *(Full)* и подписки входящих серверов `/sub/:token` и `/cgi-bin/tachyon-sub/:token`.
+
+### Имена узлов с эмодзи и пробелами в Clash API
+
+При обращении напрямую к Clash API (`127.0.0.1:9090`) имя прокси или группы балансировки, содержащее пробелы, флаг-эмодзи или кириллицу, необходимо предварительно кодировать по RFC 3986 (URL-encoding). Некодированные символы в пути HTTP-запроса отклоняются парсером HTTP.
+
+```sh
+NODE_RAW="🇳🇱 Netherlands-1"
+NODE_ENC=$(printf '%s' "$NODE_RAW" | jq -sRr @uri)
+curl -fsS -H "Authorization: Bearer YOUR_CLASH_SECRET" \
+  "http://127.0.0.1:9090/proxies/${NODE_ENC}/delay?timeout=5000&url=https://www.gstatic.com/generate_204"
+```
 
 ### Пример `curl`-запросов
 

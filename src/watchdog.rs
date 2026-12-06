@@ -252,7 +252,7 @@ fn encode_dns_a_query(txid: u16, domain: &str) -> Vec<u8> {
     pkt
 }
 
-/// Pure-Rust UDP DNS A-query probe (1000ms timeout), validating txid, QR flag, and rcode != SERVFAIL.
+/// Pure-Rust UDP DNS A-query probe (2000ms timeout), validating txid, QR flag, and rcode != SERVFAIL.
 pub async fn probe_local_dns_health(addr: SocketAddr, domain: &str) -> (bool, u64) {
     let bind_addr: SocketAddr = if addr.is_ipv6() {
         SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), 0)
@@ -266,7 +266,7 @@ pub async fn probe_local_dns_health(addr: SocketAddr, domain: &str) -> (bool, u6
     if sock.connect(addr).await.is_err() {
         return (
             false,
-            u64::try_from(t0.elapsed().as_millis()).unwrap_or(1000),
+            u64::try_from(t0.elapsed().as_millis()).unwrap_or(2000),
         );
     }
     let txid: u16 = rand::random();
@@ -274,13 +274,13 @@ pub async fn probe_local_dns_health(addr: SocketAddr, domain: &str) -> (bool, u6
     if sock.send(&pkt).await.is_err() {
         return (
             false,
-            u64::try_from(t0.elapsed().as_millis()).unwrap_or(1000),
+            u64::try_from(t0.elapsed().as_millis()).unwrap_or(2000),
         );
     }
     let mut buf = [0u8; 512];
-    match tokio::time::timeout(Duration::from_millis(1000), sock.recv(&mut buf)).await {
+    match tokio::time::timeout(Duration::from_millis(2000), sock.recv(&mut buf)).await {
         Ok(Ok(n)) if n >= 12 => {
-            let ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(1000);
+            let ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(2000);
             let resp_txid = u16::from_be_bytes([buf[0], buf[1]]);
             let is_response = (buf[2] & 0x80) != 0;
             let rcode = buf[3] & 0x0f;
@@ -290,9 +290,22 @@ pub async fn probe_local_dns_health(addr: SocketAddr, domain: &str) -> (bool, u6
         }
         _ => (
             false,
-            u64::try_from(t0.elapsed().as_millis()).unwrap_or(1000),
+            u64::try_from(t0.elapsed().as_millis()).unwrap_or(2000),
         ),
     }
+}
+
+/// Probe multiple probe domains sequentially, returning healthy on the first passing response.
+pub async fn probe_local_dns_health_multi(addr: SocketAddr, domains: &[&str]) -> (bool, u64) {
+    let mut last_ms = 0;
+    for domain in domains {
+        let (ok, ms) = Box::pin(probe_local_dns_health(addr, domain)).await;
+        if ok {
+            return (true, ms);
+        }
+        last_ms = ms;
+    }
+    (false, last_ms)
 }
 
 /// Validate `tachyon-core` binary existence, non-trivial size (>64 KiB), and executable header.
@@ -1050,9 +1063,9 @@ fn run_watchdog_prep_light_boxed<'a>(
         let wan_targets = default_wan_targets();
         let ((wan_ok, wan_ms), (dns_probe_ok, dns_ms)) = tokio::join!(
             Box::pin(probe_wan_health(&wan_targets)),
-            Box::pin(probe_local_dns_health(
+            Box::pin(probe_local_dns_health_multi(
                 dns_target,
-                "connectivitycheck.gstatic.com"
+                &["connectivitycheck.gstatic.com", "ya.ru"]
             ))
         );
 
@@ -1893,7 +1906,11 @@ fn run_watchdog_escalations_boxed<'a>(
                             action_taken = Some("L1_dns_flush");
                         }
                     }
-                } else if lkg_observing && core.state.lkg_path.exists() {
+                } else if lkg_observing
+                    && !reload_in_progress
+                    && now.saturating_sub(last_flush) >= 15
+                    && core.state.lkg_path.exists()
+                {
                     let allow =
                         core.watchdog
                             .lock()
@@ -2496,9 +2513,9 @@ fn gather_adaptive_polls_boxed<'a>(
         });
         let dns_fut = Box::pin(async {
             if plan.run_wan_dns_probes {
-                Box::pin(probe_local_dns_health(
+                Box::pin(probe_local_dns_health_multi(
                     req.dns_target,
-                    "connectivitycheck.gstatic.com",
+                    &["connectivitycheck.gstatic.com", "ya.ru"],
                 ))
                 .await
             } else {
@@ -4427,5 +4444,31 @@ default dev pppoe-wan scope link
             .plan_tick(1015, true, pf, true, true, true);
         assert_eq!(p_snap.current_interval_secs, 15);
         assert_eq!(p_snap.reason, "fault_snap");
+    }
+
+    #[tokio::test]
+    async fn probe_local_dns_health_multi_falls_back_to_second_domain() {
+        let sock = UdpSocket::bind("127.0.0.1:0").await.expect("bind");
+        let dns_addr = sock.local_addr().expect("addr");
+        let srv = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            for idx in 0..2 {
+                let (n, peer) = sock.recv_from(&mut buf).await.expect("recv");
+                assert!(n >= 12);
+                let mut resp = buf[..n].to_vec();
+                resp[2] |= 0x80; // QR=1 response
+                resp[3] = (resp[3] & 0xf0) | if idx == 0 { 2 } else { 0 }; // first SERVFAIL, second NOERROR
+                sock.send_to(&resp, peer).await.expect("send");
+            }
+        });
+
+        let (ok, _) =
+            probe_local_dns_health_multi(dns_addr, &["connectivitycheck.gstatic.com", "ya.ru"])
+                .await;
+        assert!(
+            ok,
+            "second healthy domain must succeed after first SERVFAIL"
+        );
+        srv.await.expect("server");
     }
 }

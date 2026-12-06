@@ -32,6 +32,8 @@
 | `tachyon dns-selftest` (`dns selftest`) | `[--seconds N] [--domain D]` | Локальная самопроверка DNS-резолвера с трассировкой |
 | `tachyon quick_fix` | `[fix_id]` | Применяет верифицированное исправление по идентификатору (по умолчанию `restart_core`) |
 | `tachyon rollback` | — | Откатывает конфигурацию к последнему известному рабочему состоянию (`rollback_known_good`) |
+| `tachyon update-lists` (`update_lists`) | — | Синхронно обновляет удалённые списки правил `.trs` и выводит JSON-отчёт в stdout |
+| `tachyon warp-scan` *(Full)* | `scan [--protocol wg\|awg] [--count N]` | Встроенный Pure-Rust сканер эндпоинтов WARP/AWG/QUIC/TLS (`--json` для скриптов) |
 | `tachyon import-legacy` (`import_legacy`) | `[uci_path] [sub_cache_dir]` | Импортирует устаревший UCI-конфиг `/etc/config/tachyon` в `/etc/tachyon/tachyon.json` |
 | `tachyon support_bundle` | — | Собирает обезличенный отладочный пакет `support_bundle` в JSON |
 | `tachyon mcp` | — | Запускает MCP-сервер в режиме JSON-RPC 2.0 поверх `stdio` (для локальных ИИ-агентов) |
@@ -60,7 +62,7 @@
 
 | Ключ | Назначение |
 |---|---|
-| `settings` | Глобальные параметры (`GlobalSettings`: режим перехвата, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, каналы обновлений, `preferred_edition`, `preferred_core_edition`, SQM/TCP, Tailscale, ИИ-диагностика, Web UI, `entware_dns_mode`) |
+| `settings` | Глобальные параметры (`GlobalSettings`: режим перехвата, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, каналы обновлений, `preferred_edition`, `preferred_core_edition`, SQM/TCP, `mwan3_compat`, `stream_port`, Tailscale, ИИ-диагностика, Web UI, `entware_dns_mode`) |
 | `sections` | Список секций маршрутизации (`RoutingSection`: порядок, `action`, ссылки на `condition_refs`, `outbound_source_refs`, `balancer_refs`, `fail_policy`, `anycast_ip_overrides`, `priority_level`) |
 | `conditions` | Атомарные и составные булевы условия отбора трафика (`TrafficCondition`, включая `expression`) |
 | `outbound_sources` | Глобальный пул подключений первого уровня (`OutboundSource`: подписки, share-ссылки, `amnezia_config`, `awg`, `warp`, `fptn`, `tewfai`, `csqtt`/`wdtt`, `tor`, `tailscale`, `outbound_json`, `desync` и др.) |

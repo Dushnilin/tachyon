@@ -182,7 +182,7 @@ fn json_sections_store() -> &'static RwLock<Map<String, Value>> {
         }
         RwLock::new(initial_map)
     });
-    if !is_entware {
+    if !is_entware && !is_yaml_store_active() {
         let legacy_path = Path::new("/etc/config/tachyon");
         if legacy_path.exists() {
             let cur_mtime = file_mtime_ns(legacy_path);
@@ -14001,6 +14001,61 @@ fn apply_dns_benchmark_recommendation_to_section(sec: &mut Map<String, Value>, r
     sec.insert("fallback_dns_server".to_string(), json!(""));
 }
 
+fn apply_dns_benchmark_recommendation_to_settings(
+    settings: &mut crate::store::GlobalSettings,
+    rec: &Value,
+) {
+    if let Some(dtype) = rec.get("dns_type").and_then(Value::as_str) {
+        let trimmed = dtype.trim();
+        if !trimmed.is_empty() {
+            settings.dns_type = trimmed.to_string();
+        }
+    }
+    if let Some(mode) = rec.get("dns_upstream_mode").and_then(Value::as_str) {
+        let trimmed = mode.trim();
+        if !trimmed.is_empty() {
+            settings.dns_upstream_mode = trimmed.to_string();
+        }
+    }
+    if let Some(servers) = rec.get("dns_server").and_then(Value::as_array) {
+        let list: Vec<String> = servers
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !list.is_empty() {
+            settings.dns_servers = list;
+        }
+    }
+    if let Some(boot) = rec.get("bootstrap_dns_server").and_then(Value::as_array) {
+        let list: Vec<String> = boot
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !list.is_empty() {
+            settings.bootstrap_dns_servers = list;
+        }
+    }
+    if let Some(fb) = rec.get("dns_fallback_server").and_then(Value::as_array) {
+        let list: Vec<String> = fb
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !list.is_empty() {
+            settings.dns_fallback_servers = list;
+        }
+    }
+    settings.fallback_dns_server.clear();
+}
+
 async fn execute_cli_part_dns_fuzzer(
     method: &str,
     rest: &[String],
@@ -14684,12 +14739,21 @@ async fn execute_cli_part_dns_fuzzer(
                 }
                 persist_json_sections(&store);
             }
-            if let Err(err) = Box::pin(sync_uci_to_rust_store(state, core)).await {
+            let mut candidate = state.data.read().await.clone();
+            apply_dns_benchmark_recommendation_to_settings(&mut candidate.settings, &rec);
+            if let Err(err) = transaction::commit_transaction(state, candidate).await {
                 json!({
                     "success": false,
-                    "error": err
+                    "error": format!("{err:#}")
                 })
             } else {
+                {
+                    let committed = state.data.read().await;
+                    sync_from_store_to_json_and_cache(&committed);
+                }
+                if !core.is_manually_stopped() {
+                    let _ = Box::pin(core.apply_or_reload()).await;
+                }
                 json!({
                     "success": true,
                     "message": "Рекомендованная конфигурация DNS применена",
@@ -24834,6 +24898,42 @@ tls=TLSv1.3
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_dns_benchmark_apply_to_settings_preserves_other_fields() {
+        let mut settings = crate::store::GlobalSettings {
+            proxy_mode: "tun".to_string(),
+            stream_port: 8095,
+            fallback_dns_server: "1.0.0.1".to_string(),
+            mwan3_compat: true,
+            ..Default::default()
+        };
+        let rec = json!({
+            "dns_type": "doh",
+            "dns_upstream_mode": "parallel",
+            "dns_server": ["common.dot.dns.yandex.net/dns-query"],
+            "bootstrap_dns_server": ["77.88.8.8", "94.140.14.14"],
+            "dns_fallback_server": ["77.88.8.8", "9.9.9.9"]
+        });
+
+        apply_dns_benchmark_recommendation_to_settings(&mut settings, &rec);
+
+        assert_eq!(settings.dns_type, "doh");
+        assert_eq!(settings.dns_upstream_mode, "parallel");
+        assert_eq!(
+            settings.dns_servers,
+            vec!["common.dot.dns.yandex.net/dns-query"]
+        );
+        assert_eq!(
+            settings.bootstrap_dns_servers,
+            vec!["77.88.8.8", "94.140.14.14"]
+        );
+        assert_eq!(settings.dns_fallback_servers, vec!["77.88.8.8", "9.9.9.9"]);
+        assert!(settings.fallback_dns_server.is_empty());
+        assert_eq!(settings.proxy_mode, "tun");
+        assert_eq!(settings.stream_port, 8095);
+        assert!(settings.mwan3_compat);
     }
 
     #[test]

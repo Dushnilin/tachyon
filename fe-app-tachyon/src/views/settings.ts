@@ -5698,6 +5698,19 @@ function createSettingsContent(section, capabilities) {
   o = section.taboption(
     'network',
     form.Flag,
+    'mwan3_compat',
+    _tr('Совместимость с mwan3 (Multi-WAN)', 'mwan3 Compatibility (Multi-WAN)'),
+    _tr(
+      'Отключает автовыбор исходящего интерфейса (auto_detect_interface) и привязку к интерфейсу в tachyon-core, чтобы исходящие соединения ядра и DNS подчинялись политикам маршрутизации mwan3 при аварии или переключении WAN.',
+      'Disables auto_detect_interface and outgoing interface pinning in tachyon-core so core and DNS traffic follows mwan3 multi-WAN routing policies on failover.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'network',
+    form.Flag,
     'enable_badwan_interface_monitoring',
     _('Interface Monitoring'),
     _(

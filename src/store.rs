@@ -1599,6 +1599,8 @@ pub struct GlobalSettings {
     pub service_health_mode: String,
     #[serde(default)]
     pub adaptive_probes_enabled: bool,
+    #[serde(default)]
+    pub mwan3_compat: bool,
     #[serde(default = "default_stream_port")]
     pub stream_port: u16,
 }
@@ -1880,6 +1882,7 @@ impl Default for GlobalSettings {
             preferred_core_edition: String::new(),
             service_health_mode: default_off_str(),
             adaptive_probes_enabled: false,
+            mwan3_compat: false,
             stream_port: default_stream_port(),
         }
     }
@@ -5827,6 +5830,9 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("enable_output_network_interface") {
                         self.settings.enable_output_network_interface = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("mwan3_compat") {
+                        self.settings.mwan3_compat = parse_bool(v);
                     }
                     if let Some(v) = b.opt("show_router_connections") {
                         self.settings.show_router_connections = parse_bool(v);

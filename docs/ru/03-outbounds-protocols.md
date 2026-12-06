@@ -78,6 +78,19 @@ wdtt://password@host:3478?mode=csqtt&media=vk&vk_auth_mode=cookie#WDTT-Relay
 - `media`: медиа-провайдер (`vk` и совместимые).
 - `vk_auth_mode`: режим авторизации провайдера (`cookie`, `vk_client_ids` и др.).
 
+#### Куда вставлять ссылки и подписки и как задавать VLESS + XHTTP
+
+1. Откройте **`Маршруты -> Узлы и подписки`** (или при редактировании секции выберите привязку источника):
+   - Для **URL подписки** (`http://`, `https://`, `happ://`) создайте источник с типом **`subscription`** и вставьте адрес в поле URL подписки.
+   - Для **одиночных или пакетных share-ссылок** (`vless://`, `vmess://`, `trojan://`, `ss://`, `hy2://`, `wg://`, `awg://`) создайте источник с типом **`proxy_links`** и вставьте ссылки по одной на строку в многострочное поле списка ссылок.
+2. Параметры **XHTTP (`splithttp`)** для `vless://` задаются стандартными query-параметрами в самой URI-ссылке (ручное редактирование JSON для этого не требуется):
+
+```text
+vless://<uuid>@example.com:443?encryption=none&security=tls&type=xhttp&mode=packet-up&host=cdn.example.com&path=%2Fxhttp#Node-XHTTP
+```
+
+Поддерживаемые значения `mode`: `auto` (по умолчанию), `packet-up`, `stream-up`, `stream-one`. Дополнительно распознаются `path`, `host` и JSON-объект `extra` (URL-кодированный, включая поля `xPaddingBytes`, `noGRPCHeader`, `noSSEHeader`, `scMaxEachPostBytes`, `scMinPostsIntervalMs` и `xmux`).
+
 #### AmneziaWG (`awg` 2.0 / 3.0 / 3.1) и Cloudflare WARP
 
 - **WireGuard / AmneziaWG**: базовые поля (`wg_endpoint`, `wg_local_address`, `wg_peer_public_key`, `wg_private_key`, `wg_preshared_key`, `wg_mtu`) плюс обфускация (`awg_version`: `2.0`, `3.0`, `3.1`, `awg_jc`, `awg_jmin`, `awg_jmax`, `awg_s1`–`awg_s4`, `awg_h1`–`awg_h4`, `awg_i1`–`awg_i5`, `awg_j1`–`awg_j3`, `awg_itime`, `awg_header_protection_key`, `awg_random_trailers`, `awg_disable_cookies`, `awg_content_padding_addition`, `awg_keepalive`, `awg_rekey_*`).

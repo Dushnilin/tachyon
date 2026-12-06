@@ -5840,6 +5840,57 @@ pub async fn start_list_update_async(core: &Arc<CoreManager>) -> Value {
     initial
 }
 
+/// Run a synchronous one-shot rule-set update for CLI (`tachyon update-lists`).
+pub async fn run_list_update_now(core: &Arc<CoreManager>) -> Value {
+    if LIST_UPDATE_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        return json!({
+            "ok": false,
+            "error": "List update already in progress"
+        });
+    }
+    let now = store::unix_now_secs();
+    let res = perform_list_update(core).await;
+    let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let msg = res
+        .pointer("/result/message")
+        .and_then(Value::as_str)
+        .unwrap_or("Списки обновлены")
+        .to_string();
+    let cnt = res
+        .pointer("/result/lists_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let downloaded = res
+        .pointer("/result/downloaded_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let not_modified = res
+        .pointer("/result/not_modified")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let unchanged = res
+        .pointer("/result/unchanged")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    write_list_update_status(&json!({
+        "success": ok,
+        "job_id": format!("rust-list-cli-{now}"),
+        "running": false,
+        "completed": true,
+        "status": if ok { "completed" } else { "failed" },
+        "progress": if ok { "done" } else { "failed" },
+        "message": msg,
+        "updated": cnt,
+        "downloaded": downloaded,
+        "not_modified": not_modified,
+        "unchanged": unchanged,
+        "updated_at": store::unix_now_secs(),
+        "exit_code": if ok { 0 } else { 1 },
+    }));
+    LIST_UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
+    res
+}
+
 pub async fn run_list_updates_if_due(core: &Arc<CoreManager>) -> bool {
     let (enabled, interval_spec) = {
         let d = core.state.data.read().await;

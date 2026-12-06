@@ -19211,13 +19211,14 @@ fn compile_core_config_with_rt_dir(
         1073741824
     };
     let out_iface = store.settings.output_network_interface.trim();
-    let bind_default_iface =
-        store.settings.enable_output_network_interface && !out_iface.is_empty();
+    let bind_default_iface = !store.settings.mwan3_compat
+        && store.settings.enable_output_network_interface
+        && !out_iface.is_empty();
     let mut route_obj = json!({
         "rules": rules,
         "rule_set": rule_sets,
         "final": "direct",
-        "auto_detect_interface": !bind_default_iface,
+        "auto_detect_interface": !bind_default_iface && !store.settings.mwan3_compat,
         "default_mark": default_mark,
         "default_domain_resolver": "dns-remote"
     });
@@ -19625,7 +19626,7 @@ pub fn compile_safe_minimal_core_config_with_wan6(
             ],
             "rule_set": [],
             "final": final_outbound,
-            "auto_detect_interface": true,
+            "auto_detect_interface": !store.settings.mwan3_compat,
             "default_mark": safe_default_mark,
             "default_domain_resolver": "dns-remote"
         },
@@ -40498,5 +40499,29 @@ Endpoint = 198.51.100.10:51820
         assert_ne!(found_geosite, found_geoip);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_mwan3_compat_disables_auto_detect_and_default_interface() {
+        let mut store = RouterStoreData::default();
+        store.settings.proxy_mode = "tproxy".to_string();
+        store.settings.enable_output_network_interface = true;
+        store.settings.output_network_interface = "wan".to_string();
+        store.settings.mwan3_compat = false;
+
+        let default_cfg = compile_core_config(&store).expect("default compile_core_config");
+        assert_eq!(default_cfg["route"]["default_interface"], json!("wan"));
+        assert_eq!(default_cfg["route"]["auto_detect_interface"], json!(false));
+
+        let default_safe = compile_safe_minimal_core_config(&store);
+        assert_eq!(default_safe["route"]["auto_detect_interface"], json!(true));
+
+        store.settings.mwan3_compat = true;
+        let mwan_cfg = compile_core_config(&store).expect("mwan3 compile_core_config");
+        assert!(mwan_cfg["route"].get("default_interface").is_none());
+        assert_eq!(mwan_cfg["route"]["auto_detect_interface"], json!(false));
+
+        let mwan_safe = compile_safe_minimal_core_config(&store);
+        assert_eq!(mwan_safe["route"]["auto_detect_interface"], json!(false));
     }
 }

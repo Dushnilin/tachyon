@@ -864,6 +864,7 @@ export namespace Tachyon {
     entware_dns_mode?: 'redirect' | 'override';
     entware_dns_port?: string;
     stream_port?: string;
+    mwan3_compat?: '0' | '1';
   }
 
   export interface MethodSuccessResponse<T> {

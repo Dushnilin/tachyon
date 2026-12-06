@@ -32,6 +32,8 @@ Lifecycle and service-bridge commands (`start`, `stop`, `reload`, `restart`, `do
 | `tachyon dns-selftest` (`dns selftest`) | `[--seconds N] [--domain D]` | Run local DNS self-test with resolution trace |
 | `tachyon quick_fix` | `[fix_id]` | Execute a verified quick-fix remediation by ID (default: `restart_core`) |
 | `tachyon rollback` | — | Restore configuration to the Last Known Good (`rollback_known_good`) snapshot |
+| `tachyon update-lists` (`update_lists`) | — | Synchronously update remote `.trs` rule-set lists and print a JSON summary |
+| `tachyon warp-scan` *(Full)* | `scan [--protocol wg\|awg] [--count N]` | Built-in Pure-Rust WARP/AWG/QUIC/TLS endpoint scanner (`--json` for scripts) |
 | `tachyon import-legacy` (`import_legacy`) | `[uci_path] [sub_cache_dir]` | Import legacy `/etc/config/tachyon` UCI store into `/etc/tachyon/tachyon.json` |
 | `tachyon support_bundle` | — | Generate a redacted JSON diagnostic `support_bundle` |
 | `tachyon mcp` | — | Start the JSON-RPC 2.0 MCP server over `stdio` for local AI clients |
@@ -60,7 +62,7 @@ Override environment variables: `TACHYON_DATA_DIR`, `TACHYON_ROOT`, `TACHYON_PLA
 
 | Field | Purpose |
 |---|---|
-| `settings` | Global settings (`GlobalSettings`: proxy mode, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, update channels, `preferred_edition`, `preferred_core_edition`, SQM/TCP, Tailscale, AI Doctor, Web UI, `entware_dns_mode`) |
+| `settings` | Global settings (`GlobalSettings`: proxy mode, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, update channels, `preferred_edition`, `preferred_core_edition`, SQM/TCP, `mwan3_compat`, `stream_port`, Tailscale, AI Doctor, Web UI, `entware_dns_mode`) |
 | `sections` | Ordered list of routing sections (`RoutingSection`: priority, `action`, `condition_refs`, `outbound_source_refs`, `balancer_refs`, `fail_policy`, `anycast_ip_overrides`, `priority_level`) |
 | `conditions` | Atomic and composite boolean traffic matchers (`TrafficCondition`, including `expression`) |
 | `outbound_sources` | Layer-1 server and subscription pool (`OutboundSource`: subscriptions, share URIs, `amnezia_config`, `awg`, `warp`, `fptn`, `tewfai`, `csqtt`/`wdtt`, `tor`, `tailscale`, `outbound_json`, `desync`, etc.) |

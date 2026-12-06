@@ -125,3 +125,19 @@ Simulate how any client IP, destination, port, and protocol are matched before a
 ```sh
 tachyon route_explain 192.168.1.50 api.example.com 443 tcp
 ```
+
+---
+
+## Scenario 6: OpenWrt with `mwan3` Multi-WAN Failover
+
+When running `mwan3` (for example, wired primary WAN + cellular backup modem), `tachyon-core` defaults to `auto_detect_interface = true`, which binds core and DNS egress sockets directly to the default interface in table `main` and bypasses `mwan3` policy routing during upstream outages where link state stays up.
+
+1. Open **Settings -> Network & Routing** and enable **`mwan3 Compatibility (Multi-WAN)`** (`mwan3_compat = 1`).
+2. Save and apply (`tachyon compile_config` will emit `"auto_detect_interface": false` with no pinned `"default_interface"`).
+3. Ensure your `/etc/config/mwan3` policy covers router-originated traffic (`local_source`) so failover applies consistently to both LAN clients and `tachyon-core` / DNS sockets.
+
+To refresh `.trs` rule-set lists manually after switching WAN links, run `tachyon update-lists`.
+
+---
+
+[Previous: Agent REST API and MCP Server](14-api-and-mcp.md) | [Back to Index](README.md) | [Next: Protocols & URI Reference](16-protocols-reference.md)

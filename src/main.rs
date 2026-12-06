@@ -288,6 +288,8 @@ fn is_local_cli_subcommand(subcommand: &str) -> bool {
             | "status"
             | "quick_fix"
             | "rollback"
+            | "update-lists"
+            | "update_lists"
             | "import-legacy"
             | "import_legacy"
             | "explain"
@@ -630,6 +632,24 @@ fn main() -> anyhow::Result<()> {
                 println!("{msg}");
                 Ok(())
             }
+            "update-lists" | "update_lists" => {
+                let res = updater::run_list_update_now(&core).await;
+                let ok = res
+                    .get("ok")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                println!("{}", serde_json::to_string_pretty(&res)?);
+                if ok {
+                    Ok(())
+                } else {
+                    let msg = res
+                        .pointer("/result/message")
+                        .or_else(|| res.get("error"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("List update failed");
+                    Err(anyhow::anyhow!("{msg}"))
+                }
+            }
             "import-legacy" | "import_legacy" => {
                 let mut candidate = state.data.read().await.clone();
                 let count = match (args.get(1), args.get(2)) {
@@ -892,6 +912,10 @@ fn main() -> anyhow::Result<()> {
                 crate::warp_auto::reconcile_pending_state_files(&state).await;
                 #[cfg(feature = "switch-history")]
                 core.enable_switch_history();
+                {
+                    let d_snap = state.data.read().await;
+                    ubus_bridge::sync_from_store_to_json_and_cache(&d_snap);
+                }
                 eprintln!("[tachyon] store path: {}", store_path.display());
 
                 let (listen_addr, port, base_path) = {
@@ -1035,6 +1059,10 @@ fn main() -> anyhow::Result<()> {
                     .map_err(|e| anyhow::anyhow!("panel server task failed: {e}"))?
             }
             _ => {
+                {
+                    let d_snap = state.data.read().await;
+                    ubus_bridge::sync_from_store_to_json_and_cache(&d_snap);
+                }
                 let (code, stdout, stderr) =
                     ubus_bridge::execute_tachyon_cli(&args, &state, &core).await;
                 if !stdout.is_empty() {
@@ -1064,6 +1092,8 @@ mod tests {
         assert!(is_local_cli_subcommand("stop_and_restore_native"));
         assert!(is_local_cli_subcommand("daemon"));
         assert!(is_local_cli_subcommand("status"));
+        assert!(is_local_cli_subcommand("update-lists"));
+        assert!(is_local_cli_subcommand("update_lists"));
         assert!(!is_local_cli_subcommand("reload"));
         assert!(!is_local_cli_subcommand("start"));
         assert!(!is_local_cli_subcommand("stop"));
