@@ -1894,7 +1894,6 @@ fn warpscout_account_json_and_args_align_with_schema() {
 }
 
 #[test]
-<<<<<<< HEAD
 fn scanner_v018_semver_schema_regular_exec_and_stderr_sanitization() {
     assert!(!is_compatible_scanner_version("0.14.9"));
     assert!(!is_compatible_scanner_version("0.15.0"));
@@ -2644,5 +2643,4 @@ async fn w03_r01_generation_retry_applies_patch_without_losing_concurrent_update
     drop(d);
 
     let _ = std::fs::remove_dir_all(&dir);
->>>>>>> pr-707
 }

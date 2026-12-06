@@ -16381,7 +16381,6 @@ async fn execute_cli_part_routes_state(
                         "sections": sec_counts
                     },
                     "recent_incidents": recent_incidents
-<<<<<<< HEAD
                 });
                 #[cfg(feature = "monitoring-full")]
                 if let Some(map) = report.as_object_mut() {
