@@ -1734,7 +1734,9 @@ pub async fn handle_ubus_post(
                             });
                         if !is_explicit_uci_apply_or_revert {
                             let _guard = uci_mutex().lock().await;
-                            let _ = sync_uci_to_rust_store_inner(state, core, false, false).await;
+                            let _ =
+                                Box::pin(sync_uci_to_rust_store_inner(state, core, false, false))
+                                    .await;
                         }
                         pending_tachyon_uci_sync = false;
                     }
@@ -1747,7 +1749,7 @@ pub async fn handle_ubus_post(
                 }
                 if pending_tachyon_uci_sync {
                     let _guard = uci_mutex().lock().await;
-                    let _ = sync_uci_to_rust_store_inner(state, core, false, false).await;
+                    let _ = Box::pin(sync_uci_to_rust_store_inner(state, core, false, false)).await;
                 }
                 return Value::Array(out);
             }
@@ -1820,14 +1822,14 @@ async fn handle_single_ubus_rpc_with_sync(
     let empty_args = json!({});
     let args = params.get(3).unwrap_or(&empty_args);
 
-    let result = dispatch_ubus_call_with_sync(
+    let result = Box::pin(dispatch_ubus_call_with_sync(
         object,
         rpc_method,
         args,
         state,
         core,
         sync_after_uci_mutation,
-    )
+    ))
     .await;
     json!({
         "jsonrpc": "2.0",
@@ -1922,7 +1924,14 @@ async fn dispatch_ubus_call_with_sync(
         ("file", "remove") => handle_file_remove(args),
         ("file", "exec") => handle_file_exec(args, state, core).await,
         ("uci", uci_method) => {
-            handle_uci_call_with_sync(uci_method, args, state, core, sync_after_uci_mutation).await
+            Box::pin(handle_uci_call_with_sync(
+                uci_method,
+                args,
+                state,
+                core,
+                sync_after_uci_mutation,
+            ))
+            .await
         }
         ("luci-rpc", _) | ("network.interface", _) | ("network", _) => {
             if should_forward_router_ubus_call(object, method)
@@ -2725,7 +2734,7 @@ async fn execute_pure_rust_uci_cli(
                 }
                 persist_json_sections(&store);
             }
-            let _ = sync_uci_to_rust_store_inner(state, core, false, false).await;
+            let _ = Box::pin(sync_uci_to_rust_store_inner(state, core, false, false)).await;
             (0, String::new(), String::new())
         }
         "commit" | "apply" => {
@@ -16940,7 +16949,7 @@ pub async fn sync_uci_to_rust_store(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> Result<(), String> {
-    sync_uci_to_rust_store_inner(state, core, true, true).await
+    Box::pin(sync_uci_to_rust_store_inner(state, core, true, true)).await
 }
 
 pub async fn sync_uci_to_rust_store_with_reload(
@@ -16948,7 +16957,13 @@ pub async fn sync_uci_to_rust_store_with_reload(
     core: &Arc<CoreManager>,
     trigger_reload: bool,
 ) -> Result<(), String> {
-    sync_uci_to_rust_store_inner(state, core, trigger_reload, true).await
+    Box::pin(sync_uci_to_rust_store_inner(
+        state,
+        core,
+        trigger_reload,
+        true,
+    ))
+    .await
 }
 
 fn apply_entware_dns_from_json_sections(
@@ -23349,9 +23364,17 @@ tls=TLSv1.3
         }
     }
 
-    #[tokio::test]
-    async fn ubus_batch_uci_set_coalesces_sync_and_skips_noop_transactions() {
-        Box::pin(async move {
+    #[test]
+    fn ubus_batch_uci_set_coalesces_sync_and_skips_noop_transactions() {
+        std::thread::Builder::new()
+            .name("ubus-batch-uci-test".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(Box::pin(async move {
             let _test_uci_guard = test_uci_snapshot_lock().lock().await;
         let dir =
             std::env::temp_dir().join(format!("tachyon_ubus_batch_test_{}", std::process::id()));
@@ -23508,121 +23531,137 @@ tls=TLSv1.3
         let _ = std::fs::remove_file(core.manual_stop_marker_path());
 
         let _ = std::fs::remove_dir_all(&dir);
-        })
-        .await;
+        }));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
-    #[tokio::test]
-    async fn masque_node_rename_persists_active_selected_tag_across_save_and_apply_sync() {
+    #[test]
+    fn masque_node_rename_persists_active_selected_tag_across_save_and_apply_sync() {
         const PRIV1: &str = "MHcCAQEEIOd1qcwKASKZvJb1uDMVnmaIysWqdGoALfrCSnbKcuDIoAoGCCqGSM49AwEHoUQDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
         const PUB1: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2GhRYmZqGqYy6FMv1Lm8GFLFFP3wiGLd81r8+JguIDITzOL293GUkdrLQdBAdu43GY89iH40I/Me72aCh8GKQw==";
         const PRIV2: &str = "MHcCAQEEIMNOrLCYlFD7TROC2drDrarmI6DnrLDCzqJJ7zYlIBGcoAoGCCqGSM49AwEHoUQDQgAEY2H4RoLQA0qtqxrrSYcx8OqFI6wpLm2ecrC/zRzftjh/tzMatJ3j8IcQ73OgGlz0/sxZIfAonBZ2FvKGDZwpxA==";
         const PUB2: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY2H4RoLQA0qtqxrrSYcx8OqFI6wpLm2ecrC/zRzftjh/tzMatJ3j8IcQ73OgGlz0/sxZIfAonBZ2FvKGDZwpxA==";
 
-        Box::pin(async move {
-            let _test_uci_guard = test_uci_snapshot_lock().lock().await;
-            let dir = std::env::temp_dir().join(format!(
-                "tachyon_mq_rename_sync_test_{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("create temp dir");
-            let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
-            let core = CoreManager::new(Arc::clone(&state));
+        std::thread::Builder::new()
+            .name("ubus-mq-rename-sync-test".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(Box::pin(async move {
+                    let _test_uci_guard = test_uci_snapshot_lock().lock().await;
+                    let dir = std::env::temp_dir().join(format!(
+                        "tachyon_mq_rename_sync_test_{}",
+                        std::process::id()
+                    ));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    std::fs::create_dir_all(&dir).expect("create temp dir");
+                    let state =
+                        AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+                    let core = CoreManager::new(Arc::clone(&state));
 
-            let mk_entry = |name: &str, ip: &str, port: u16, priv_k: &str, pub_k: &str| {
-                json!({
-                    "name": name,
-                    "server": ip,
-                    "server_port": port,
-                    "profile": "cloudflare",
-                    "private_key": priv_k,
-                    "public_key": pub_k,
-                    "ip": "172.16.0.2/32",
-                    "mtu": 1280,
-                    "vhttp": "auto"
-                })
-                .to_string()
-            };
+                    let mk_entry = |name: &str, ip: &str, port: u16, priv_k: &str, pub_k: &str| {
+                        json!({
+                            "name": name,
+                            "server": ip,
+                            "server_port": port,
+                            "profile": "cloudflare",
+                            "private_key": priv_k,
+                            "public_key": pub_k,
+                            "ip": "172.16.0.2/32",
+                            "mtu": 1280,
+                            "vhttp": "auto"
+                        })
+                        .to_string()
+                    };
 
-            {
-                let mut d = state.data.write().await;
-                d.outbound_sources.retain(|s| s.id != "src_mq");
-                d.outbound_sources.push(crate::store::OutboundSource {
-                    id: "src_mq".to_string(),
-                    enabled: true,
-                    name: "MASQUE".to_string(),
-                    source_type: "masque".to_string(),
-                    masque_configs: vec![
-                        mk_entry("SingleScalar", "162.159.198.10", 443, PRIV1, PUB1),
-                        mk_entry("warp-FRA", "162.159.198.2", 2408, PRIV2, PUB2),
-                    ],
-                    ..Default::default()
-                });
-                if let Some(sec) = d.sections.iter_mut().find(|s| s.id == "Main") {
-                    sec.enabled = true;
-                    sec.action = "proxy".to_string();
-                    sec.outbound_source_refs = vec!["src_mq".to_string()];
-                    sec.active_selected_tag = "SingleScalar".to_string();
-                } else {
-                    d.sections.push(crate::store::RoutingSection {
-                        id: "Main".to_string(),
-                        enabled: true,
-                        action: "proxy".to_string(),
-                        outbound_source_refs: vec!["src_mq".to_string()],
-                        active_selected_tag: "SingleScalar".to_string(),
-                        ..Default::default()
-                    });
-                }
-            }
-            state.save().await.expect("save initial store");
+                    {
+                        let mut d = state.data.write().await;
+                        d.outbound_sources.retain(|s| s.id != "src_mq");
+                        d.outbound_sources.push(crate::store::OutboundSource {
+                            id: "src_mq".to_string(),
+                            enabled: true,
+                            name: "MASQUE".to_string(),
+                            source_type: "masque".to_string(),
+                            masque_configs: vec![
+                                mk_entry("SingleScalar", "162.159.198.10", 443, PRIV1, PUB1),
+                                mk_entry("warp-FRA", "162.159.198.2", 2408, PRIV2, PUB2),
+                            ],
+                            ..Default::default()
+                        });
+                        if let Some(sec) = d.sections.iter_mut().find(|s| s.id == "Main") {
+                            sec.enabled = true;
+                            sec.action = "proxy".to_string();
+                            sec.outbound_source_refs = vec!["src_mq".to_string()];
+                            sec.active_selected_tag = "SingleScalar".to_string();
+                        } else {
+                            d.sections.push(crate::store::RoutingSection {
+                                id: "Main".to_string(),
+                                enabled: true,
+                                action: "proxy".to_string(),
+                                outbound_source_refs: vec!["src_mq".to_string()],
+                                active_selected_tag: "SingleScalar".to_string(),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    state.save().await.expect("save initial store");
 
-            {
-                let d = state.data.read().await.clone();
-                set_json_sections_snapshot(Map::new());
-                sync_from_store_to_json_and_cache(&d);
-            }
-            assert_eq!(
-                get_json_sections_snapshot()["Main"]["active_selected_tag"],
-                "SingleScalar"
-            );
+                    {
+                        let d = state.data.read().await.clone();
+                        set_json_sections_snapshot(Map::new());
+                        sync_from_store_to_json_and_cache(&d);
+                    }
+                    assert_eq!(
+                        get_json_sections_snapshot()["Main"]["active_selected_tag"],
+                        "SingleScalar"
+                    );
 
-            // Simulate Outbounds UCI save renaming SingleScalar -> Edge-AMS-Renamed (and changing port)
-            // while Main.active_selected_tag in json_sections_store still holds "SingleScalar".
-            if let Ok(mut store) = json_sections_store().write()
-                && let Some(src_obj) = store.get_mut("src_mq").and_then(Value::as_object_mut)
-            {
-                src_obj.insert(
-                    "masque_configs".to_string(),
-                    json!([
-                        mk_entry("Edge-AMS-Renamed", "162.159.198.10", 4444, PRIV1, PUB1),
-                        mk_entry("warp-FRA", "162.159.198.2", 2408, PRIV2, PUB2),
-                    ]),
-                );
-                persist_json_sections(&store);
-            }
+                    // Simulate Outbounds UCI save renaming SingleScalar -> Edge-AMS-Renamed (and changing port)
+                    // while Main.active_selected_tag in json_sections_store still holds "SingleScalar".
+                    if let Ok(mut store) = json_sections_store().write()
+                        && let Some(src_obj) =
+                            store.get_mut("src_mq").and_then(Value::as_object_mut)
+                    {
+                        src_obj.insert(
+                            "masque_configs".to_string(),
+                            json!([
+                                mk_entry("Edge-AMS-Renamed", "162.159.198.10", 4444, PRIV1, PUB1),
+                                mk_entry("warp-FRA", "162.159.198.2", 2408, PRIV2, PUB2),
+                            ]),
+                        );
+                        persist_json_sections(&store);
+                    }
 
-            // 1. First sync (uci.save batch): reconciles rename and writes back to json_sections_store.
-            sync_uci_to_rust_store_inner(&state, &core, false, false)
-                .await
-                .expect("save sync");
-            // 2. Second sync (apply_unchecked): must NOT revert to stale "SingleScalar".
-            sync_uci_to_rust_store_inner(&state, &core, false, false)
-                .await
-                .expect("apply sync");
+                    // 1. First sync (uci.save batch): reconciles rename and writes back to json_sections_store.
+                    sync_uci_to_rust_store_inner(&state, &core, false, false)
+                        .await
+                        .expect("save sync");
+                    // 2. Second sync (apply_unchecked): must NOT revert to stale "SingleScalar".
+                    sync_uci_to_rust_store_inner(&state, &core, false, false)
+                        .await
+                        .expect("apply sync");
 
-            {
-                let d = state.data.read().await;
-                let sec = d.sections.iter().find(|s| s.id == "Main").expect("Main");
-                assert_eq!(sec.active_selected_tag, "Edge-AMS-Renamed");
-            }
-            assert_eq!(
-                get_json_sections_snapshot()["Main"]["active_selected_tag"],
-                "Edge-AMS-Renamed"
-            );
-            let _ = std::fs::remove_dir_all(&dir);
-        })
-        .await;
+                    {
+                        let d = state.data.read().await;
+                        let sec = d.sections.iter().find(|s| s.id == "Main").expect("Main");
+                        assert_eq!(sec.active_selected_tag, "Edge-AMS-Renamed");
+                    }
+                    assert_eq!(
+                        get_json_sections_snapshot()["Main"]["active_selected_tag"],
+                        "Edge-AMS-Renamed"
+                    );
+                    let _ = std::fs::remove_dir_all(&dir);
+                }));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
