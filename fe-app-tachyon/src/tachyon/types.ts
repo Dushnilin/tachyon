@@ -1161,6 +1161,34 @@ export namespace Tachyon {
     preserved_full_config: PreservedFullConfig;
   }
 
+  export interface RouteGuardFinding {
+    code: string;
+    severity: string;
+    section_id: string;
+    shadowed_by: string;
+    sample?: string;
+    message: string;
+  }
+
+  export interface RouteRegressionDiff {
+    target: string;
+    before_section: string;
+    before_outbound: string;
+    after_section: string;
+    after_outbound: string;
+    undetermined: boolean;
+    reason: string;
+  }
+
+  export interface ConfigPlanReport {
+    valid: boolean;
+    restart_impact: string;
+    errors: string[];
+    warnings: string[];
+    route_warnings?: RouteGuardFinding[];
+    route_regressions?: RouteRegressionDiff[];
+  }
+
   export interface SwitchEditionResult {
     success: boolean;
     ok?: boolean;

@@ -59,6 +59,9 @@ export function renderAiDoctorModal() {}
     'src/tachyon/tabs/diagnostic/partials/renderAiChatModal': `
 export function renderAiChatModal() {}
 `,
+    'src/tachyon/tabs/diagnostic/partials/routePreflightGuard': `
+export function mountRoutePreflightGuard() { return null; }
+`,
     'src/tachyon/tabs/monitoring/dnsBlockStatsPanel': `
 export function renderDnsBlockStatsBody() {
   return typeof E === 'function' ? E('div', {}) : null;

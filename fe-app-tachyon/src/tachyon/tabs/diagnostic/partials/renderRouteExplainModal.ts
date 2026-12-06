@@ -3,6 +3,7 @@ import {
   renderCircleCheckBigIcon24,
   renderRotateCcwIcon24,
 } from '../../../../icons';
+import { mountRoutePreflightGuard } from './routePreflightGuard';
 import {
   runtimeClient,
   type RouteExplainResult,
@@ -546,6 +547,8 @@ export function renderRouteExplainModal(initialTarget = 'instagram.com') {
     resultsContainer.style.display = 'block';
   };
 
+  const preflightContainer = mountRoutePreflightGuard();
+
   let traceBtn: HTMLElement | null = null;
 
   const runExplain = async () => {
@@ -735,6 +738,7 @@ export function renderRouteExplainModal(initialTarget = 'instagram.com') {
     },
     [
       formNode,
+      ...(preflightContainer ? [preflightContainer] : []),
       statusLabel,
       resultsContainer,
       E(

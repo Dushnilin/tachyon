@@ -12582,13 +12582,21 @@ async fn handle_reload_with_disk_sync(state: &Arc<AppState>, core: &Arc<CoreMana
     }
 }
 
+struct StoreValidationResult {
+    errors: Vec<String>,
+    warnings: Vec<String>,
+    #[cfg(feature = "monitoring-full")]
+    route_warnings: Vec<crate::route_guard::RouteGuardFinding>,
+    compiled: Option<Value>,
+}
+
 #[inline(never)]
-fn validate_and_compile_store_sync(
-    d: &crate::store::RouterStoreData,
-) -> (Vec<String>, Vec<String>, Option<Value>) {
+fn validate_and_compile_store_sync(d: &crate::store::RouterStoreData) -> StoreValidationResult {
     let plan = transaction::analyze_config_plan(d);
     let mut errors = plan.errors;
     let warnings = plan.warnings;
+    #[cfg(feature = "monitoring-full")]
+    let route_warnings = plan.route_warnings;
     for cond in &d.conditions {
         let raw_tw = cond.time_window.trim();
         if !raw_tw.is_empty()
@@ -12607,7 +12615,13 @@ fn validate_and_compile_store_sync(
             None
         }
     };
-    (errors, warnings, compiled)
+    StoreValidationResult {
+        errors,
+        warnings,
+        #[cfg(feature = "monitoring-full")]
+        route_warnings,
+        compiled,
+    }
 }
 
 /// Balancer outbounds actually materialized in the compiled core config
@@ -12635,21 +12649,25 @@ async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) 
         d.outbound_sources.len(),
         d.conditions.len(),
     );
-    let (mut errors, mut warnings, compiled) =
-        tokio::task::spawn_blocking(move || validate_and_compile_store_sync(&d))
-            .await
-            .unwrap_or_else(|e| {
-                (
-                    vec![format!("config_validate task join error: {e}")],
-                    Vec::new(),
-                    None,
-                )
-            });
+    let validation = tokio::task::spawn_blocking(move || validate_and_compile_store_sync(&d))
+        .await
+        .unwrap_or_else(|e| StoreValidationResult {
+            errors: vec![format!("config_validate task join error: {e}")],
+            warnings: Vec::new(),
+            #[cfg(feature = "monitoring-full")]
+            route_warnings: Vec::new(),
+            compiled: None,
+        });
+    let mut errors = validation.errors;
+    let mut warnings = validation.warnings;
+    #[cfg(feature = "monitoring-full")]
+    let route_warnings = validation.route_warnings;
 
-    let balancers_len = compiled
+    let balancers_len = validation
+        .compiled
         .as_ref()
         .map_or(0, count_generated_balancer_outbounds);
-    if let Some(cfg) = compiled {
+    if let Some(cfg) = validation.compiled {
         let bin_path = core.resolve_bin_path().await;
         if cfg!(target_os = "linux") && !bin_path.is_empty() && Path::new(&bin_path).exists() {
             if let Err(err) = Box::pin(CoreManager::run_core_check_on_value(&bin_path, &cfg)).await
@@ -12663,7 +12681,7 @@ async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) 
         }
     }
 
-    json!({
+    let payload = json!({
         "success": errors.is_empty(),
         "valid": errors.is_empty(),
         "errors": errors,
@@ -12672,7 +12690,16 @@ async fn handle_config_validate(state: &Arc<AppState>, core: &Arc<CoreManager>) 
         "outbounds": outbounds_len,
         "conditions": conditions_len,
         "balancers": balancers_len,
-    })
+    });
+    #[cfg(feature = "monitoring-full")]
+    let payload = {
+        let mut p = payload;
+        if let Some(obj) = p.as_object_mut() {
+            obj.insert("route_warnings".to_string(), json!(route_warnings));
+        }
+        p
+    };
+    payload
 }
 
 async fn handle_engine_status(state: &Arc<AppState>) -> Value {

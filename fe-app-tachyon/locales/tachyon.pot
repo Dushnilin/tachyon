@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 20:14+0300\n"
-"PO-Revision-Date: 2026-12-05 20:14+0300\n"
+"POT-Creation-Date: 2026-12-06 02:14+0300\n"
+"PO-Revision-Date: 2026-12-06 02:14+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -278,7 +278,7 @@ msgstr ""
 msgid "A section with this ID already exists."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:312
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:313
 msgid "ACTIVE"
 msgstr ""
 
@@ -640,7 +640,7 @@ msgstr ""
 msgid "Actual exit"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:527
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:528
 msgid "Actual outbound"
 msgstr ""
 
@@ -1366,7 +1366,7 @@ msgstr ""
 msgid "An unexpected error occurred during test"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:601
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:604
 msgid "An unexpected error occurred."
 msgstr ""
 
@@ -1941,7 +1941,7 @@ msgstr ""
 msgid "Available"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:107
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:108
 msgid "Available actions"
 msgstr ""
 
@@ -1974,11 +1974,11 @@ msgstr ""
 msgid "B"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:66
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:67
 msgid "BLOCKED"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:386
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:387
 msgid "BYPASS"
 msgstr ""
 
@@ -2507,7 +2507,7 @@ msgstr ""
 msgid "CSQTT Password / Key"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:50
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:51
 msgid "CUSTOM DNS → DIRECT"
 msgstr ""
 
@@ -3122,7 +3122,7 @@ msgstr ""
 msgid "Client Certificate (<cert>)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:309
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:310
 msgid "Client Classification"
 msgstr ""
 
@@ -3134,11 +3134,11 @@ msgstr ""
 msgid "Client DNS (optional)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:680
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:683
 msgid "Client IP / MAC"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:128
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:129
 msgid "Client IP or MAC (e.g. 192.168.1.100)"
 msgstr ""
 
@@ -3278,7 +3278,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:327
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:776
 #: src/tachyon/tabs/diagnostic/partials/renderMtuScanModal.ts:180
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:756
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:760
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:176
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:913
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:263
@@ -3947,7 +3947,7 @@ msgstr ""
 msgid "Could not contact leak test endpoints. Please ensure router has internet access."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:590
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:593
 msgid "Could not execute route explain command. Ensure Tachyon backend is installed properly."
 msgstr ""
 
@@ -4273,7 +4273,7 @@ msgstr ""
 msgid "DIRECT"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:89
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:90
 msgid "DIRECT (WAN)"
 msgstr ""
 
@@ -4342,7 +4342,7 @@ msgstr ""
 msgid "DNS Protocol Type"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:356
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:357
 msgid "DNS Resolution"
 msgstr ""
 
@@ -4641,7 +4641,7 @@ msgstr ""
 msgid "Days of Week"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:444
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:445
 msgid "Decision & Details"
 msgstr ""
 
@@ -4702,7 +4702,7 @@ msgstr ""
 msgid "Default address for checking server availability and latency. URLTest uses its own address."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:333
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:334
 msgid "Default rule"
 msgstr ""
 
@@ -5050,7 +5050,7 @@ msgstr ""
 msgid "Direct connection via ISP"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:502
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:503
 msgid "Direct probe"
 msgstr ""
 
@@ -5289,7 +5289,7 @@ msgstr ""
 msgid "Domain, IP/subnet, MAC, port, or service list (e.g. youtube.com, 1.1.1.1, discord)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:120
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:121
 msgid "Domain, URL, or IP (e.g. instagram.com or 1.1.1.1)"
 msgstr ""
 
@@ -5497,7 +5497,7 @@ msgstr ""
 msgid "EXCELLENT"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:312
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:313
 msgid "EXCLUDED"
 msgstr ""
 
@@ -5819,7 +5819,7 @@ msgstr ""
 msgid "Engine"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:423
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:424
 msgid "Engine Outbound"
 msgstr ""
 
@@ -5883,7 +5883,7 @@ msgstr ""
 msgid "Enter a snapshot name or leave the field empty to assign a unique random ID automatically."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:159
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:160
 msgid "Enter a target domain or IP address to trace how Tachyon routes its traffic across all 7 pipeline stages."
 msgstr ""
 
@@ -6860,7 +6860,7 @@ msgstr ""
 msgid "Failed to toggle Tachyon Lite"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:581
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:584
 msgid "Failed to trace route."
 msgstr ""
 
@@ -7193,11 +7193,11 @@ msgstr ""
 msgid "Firewall"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:378
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:379
 msgid "Firewall (iptables)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:379
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:380
 msgid "Firewall (nftables)"
 msgstr ""
 
@@ -8125,7 +8125,7 @@ msgstr ""
 msgid "INACTIVE"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:386
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:387
 msgid "INTERCEPTED"
 msgstr ""
 
@@ -9654,7 +9654,7 @@ msgstr ""
 msgid "LM Studio (Local PC / Server)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:73
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:74
 msgid "LOCAL LAN"
 msgstr ""
 
@@ -9885,7 +9885,7 @@ msgstr ""
 msgid "Live check"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:519
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:520
 msgid "Live core check (tachyon-core)"
 msgstr ""
 
@@ -10146,7 +10146,7 @@ msgstr ""
 msgid "LuCI Web UI"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:397
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:398
 msgid "MAIN WAN"
 msgstr ""
 
@@ -10345,7 +10345,7 @@ msgstr ""
 msgid "Matched condition"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:280
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:281
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:184
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:220
 msgid "Matched rule"
@@ -11383,7 +11383,7 @@ msgstr ""
 msgid "Not used"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:536
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:537
 msgid "Note: static simulation and live core outbound differ; verify active rule order and DNS cache."
 msgstr ""
 
@@ -11976,7 +11976,7 @@ msgstr ""
 msgid "P2P Client Ports"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:42
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:43
 msgid "PACKET DESYNC (CORE)"
 msgstr ""
 
@@ -12000,7 +12000,7 @@ msgstr ""
 msgid "PRIORITY • CASCADE"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:35
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:36
 msgid "PROXIED"
 msgstr ""
 
@@ -12384,7 +12384,7 @@ msgstr ""
 msgid "Please enter a name."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:555
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:558
 msgid "Please enter a target domain, URL, or IP address."
 msgstr ""
 
@@ -12453,7 +12453,7 @@ msgstr ""
 msgid "Policy Mode"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:407
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:408
 msgid "Policy Routing"
 msgstr ""
 
@@ -12493,7 +12493,7 @@ msgstr ""
 #: src/tachyon/connectionWizard.ts:4577
 #: src/tachyon/connectionWizard.ts:4790
 #: src/tachyon/studioDeck.ts:6593
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:691
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:694
 #: src/views/section.ts:4071
 #: src/views/server.ts:7485
 msgid "Port"
@@ -12657,6 +12657,10 @@ msgstr ""
 
 #: src/views/section.ts:5064
 msgid "Prefix text"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/partials/routePreflightGuard.ts:77
+msgid "Preflight route conflicts"
 msgstr ""
 
 #: src/views/settings.ts:6409
@@ -12934,7 +12938,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2391
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2920
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:55
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:702
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:705
 #: src/views/outbounds.ts:2889
 #: src/views/section.ts:15806
 #: src/views/section.ts:4050
@@ -13056,7 +13060,7 @@ msgstr ""
 msgid "Proxy port"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:503
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:504
 msgid "Proxy probe"
 msgstr ""
 
@@ -13182,7 +13186,7 @@ msgstr ""
 msgid "Quick donation via Russian bank cards or SBP"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:722
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:725
 msgid "Quick presets:"
 msgstr ""
 
@@ -13328,7 +13332,7 @@ msgstr ""
 msgid "Re-run Leak Test"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:751
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:755
 msgid "Re-run Trace"
 msgstr ""
 
@@ -14050,7 +14054,7 @@ msgid "Route DNS queries through this tunnel (DNS Detour)"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderAvailableActions.ts:186
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:764
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:768
 msgid "Route Decision Explainer"
 msgstr ""
 
@@ -14090,11 +14094,11 @@ msgstr ""
 msgid "Route community list subnets (IP/CIDR)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:597
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:600
 msgid "Route decision trace completed."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:233
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:234
 msgid "Route explanation failed."
 msgstr ""
 
@@ -14167,7 +14171,7 @@ msgstr ""
 msgid "Routed DNS Servers"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:501
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:502
 msgid "Routed probe"
 msgstr ""
 
@@ -14543,7 +14547,7 @@ msgstr ""
 msgid "STABILITY • EWMA + JITTER"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:57
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:58
 msgid "STATIC HOSTS → DIRECT"
 msgstr ""
 
@@ -14791,7 +14795,7 @@ msgstr ""
 msgid "Section Include Prefixes"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:337
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:338
 msgid "Section Matching"
 msgstr ""
 
@@ -16047,7 +16051,7 @@ msgstr ""
 msgid "Stable releases only"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:443
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:444
 msgid "Stage"
 msgstr ""
 
@@ -16169,7 +16173,7 @@ msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:7809
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:300
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:448
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:449
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:514
 msgid "State"
 msgstr ""
@@ -16941,7 +16945,7 @@ msgstr ""
 msgid "TLS-Crypt Key (<tls-crypt>)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:396
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:397
 msgid "TPROXY LO"
 msgstr ""
 
@@ -16961,7 +16965,7 @@ msgstr ""
 msgid "TTL value cannot be empty"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:394
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:395
 msgid "TUN"
 msgstr ""
 
@@ -17004,7 +17008,7 @@ msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:4728
 #: src/tachyon/tabs/dashboard/initController.ts:5031
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:408
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:409
 msgid "Table"
 msgstr ""
 
@@ -17201,11 +17205,11 @@ msgstr ""
 msgid "Target"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:669
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:672
 msgid "Target (Domain / IP / URL)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:322
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:323
 msgid "Target Classification"
 msgstr ""
 
@@ -17759,7 +17763,7 @@ msgstr ""
 msgid "Trace"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:630
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:633
 msgid "Trace Route"
 msgstr ""
 
@@ -17767,7 +17771,7 @@ msgstr ""
 msgid "Tracer error"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:563
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:566
 msgid "Tracing routing decision pipeline..."
 msgstr ""
 
@@ -18227,6 +18231,10 @@ msgstr ""
 msgid "Underload packet header (H3)"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/partials/routePreflightGuard.ts:60
+msgid "Undetermined"
+msgstr ""
+
 #: src/tachyon/configHistoryModal.ts:1307
 msgid "Undo"
 msgstr ""
@@ -18278,7 +18286,7 @@ msgstr ""
 #: src/tachyon/switchHistory.ts:96
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:1859
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:322
-#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:81
+#: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:82
 #: src/views/settings.ts:1130
 #: src/views/settings.ts:8137
 #: src/views/settings.ts:8144

@@ -836,6 +836,62 @@ async fn run_route_trace(state: &Arc<AppState>, core: &Arc<CoreManager>, body: &
     res
 }
 
+async fn handle_config_plan(
+    stream: &mut TcpStream,
+    state: &Arc<AppState>,
+    method: &str,
+    body: &[u8],
+) -> anyhow::Result<()> {
+    #[cfg(feature = "monitoring-full")]
+    let candidate_opt = if method == "POST" && !body.is_empty() {
+        serde_json::from_slice::<crate::store::RouterStoreData>(body)
+            .ok()
+            .or_else(|| {
+                serde_json::from_slice::<Value>(body)
+                    .ok()
+                    .and_then(|mut v| {
+                        v.get_mut("candidate")
+                            .map(Value::take)
+                            .and_then(|c| serde_json::from_value(c).ok())
+                    })
+            })
+    } else {
+        None
+    };
+    #[cfg(not(feature = "monitoring-full"))]
+    let _ = (method, body);
+    let (plan, compiled_core, nft_txt) = {
+        let d = state.data.read().await;
+        #[cfg(feature = "monitoring-full")]
+        if let Some(cand) = candidate_opt.as_ref() {
+            let (p, c) = transaction::analyze_config_plan_with_diff(&d, cand);
+            let nft = net_stack::compile_nftables_ruleset(cand);
+            (p, c, nft)
+        } else {
+            let (p, c) = transaction::analyze_config_plan_with_compiled(&d);
+            let nft = net_stack::compile_nftables_ruleset(&d);
+            (p, c, nft)
+        }
+        #[cfg(not(feature = "monitoring-full"))]
+        {
+            let (p, c) = transaction::analyze_config_plan_with_compiled(&d);
+            let nft = net_stack::compile_nftables_ruleset(&d);
+            (p, c, nft)
+        }
+    };
+    let core_cfg = compiled_core.unwrap_or_else(|| json!({}));
+    send_json(
+        stream,
+        200,
+        &json!({
+            "plan": plan,
+            "compiled_core_config": crypto_gen::redact_json_value(&core_cfg),
+            "compiled_nftables": nft_txt,
+        }),
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 async fn dispatch_api(
@@ -2664,20 +2720,11 @@ async fn dispatch_api(
             send_json(stream, 200, &json!({"latencies": res})).await
         }
         ("GET", "/api/diagnostics/config-plan") | ("POST", "/api/agent/v1/config/plan") => {
-            let d = state.data.read().await;
-            let (plan, compiled_core) = transaction::analyze_config_plan_with_compiled(&d);
-            let core_cfg = compiled_core.unwrap_or_else(|| json!({}));
-            let nft_txt = net_stack::compile_nftables_ruleset(&d);
-            send_json(
-                stream,
-                200,
-                &json!({
-                    "plan": plan,
-                    "compiled_core_config": crypto_gen::redact_json_value(&core_cfg),
-                    "compiled_nftables": nft_txt,
-                }),
-            )
-            .await
+            handle_config_plan(stream, state, method, body).await
+        }
+        #[cfg(feature = "monitoring-full")]
+        ("POST", "/api/diagnostics/config-plan") => {
+            handle_config_plan(stream, state, method, body).await
         }
         ("GET", "/api/diagnostics/support-bundle") | ("GET", "/api/agent/v1/support-bundle") => {
             let bundle = diagnostics::build_support_bundle_with_core(state, core).await;

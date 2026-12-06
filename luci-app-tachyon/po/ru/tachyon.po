@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 23:14+0300\n"
-"PO-Revision-Date: 2026-12-05 23:14+0300\n"
+"POT-Creation-Date: 2026-12-06 05:14+0300\n"
+"PO-Revision-Date: 2026-12-06 05:14+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -8714,6 +8714,9 @@ msgstr "Префикс, добавляемый к серверам этой по
 msgid "Prefix text"
 msgstr "Текст префикса"
 
+msgid "Preflight route conflicts"
+msgstr "Предварительные конфликты маршрутов"
+
 msgid "Preparing"
 msgstr "Подготовка"
 
@@ -12490,6 +12493,9 @@ msgstr "Magic-заголовок пакета недогрузки (H4)"
 
 msgid "Underload packet header (H3)"
 msgstr "Заголовок пакета под нагрузкой (H3)"
+
+msgid "Undetermined"
+msgstr "Не определено"
 
 msgid "Undo"
 msgstr "Отменить"
