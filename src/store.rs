@@ -122,6 +122,7 @@ pub const HAS_SMART_DETECT: bool = cfg!(feature = "smart-detect");
 pub const HAS_SWITCH_HISTORY: bool = cfg!(feature = "switch-history");
 pub const HAS_CONFIG_HISTORY: bool = cfg!(feature = "config-history");
 pub const HAS_MONITORING_FULL: bool = cfg!(feature = "monitoring-full");
+pub const HAS_WARP_AUTO: bool = cfg!(feature = "warp-auto");
 
 pub fn edition_capabilities_json() -> Value {
     json!({
@@ -137,6 +138,7 @@ pub fn edition_capabilities_json() -> Value {
         "switch_history": HAS_SWITCH_HISTORY,
         "config_history": HAS_CONFIG_HISTORY,
         "monitoring_full": HAS_MONITORING_FULL,
+        "warp_auto": HAS_WARP_AUTO,
     })
 }
 
@@ -4200,6 +4202,20 @@ impl RouterStoreData {
         }
     }
 
+    pub fn preserved_warp_auto_sources_counts(&self) -> (usize, usize) {
+        let total = self
+            .outbound_sources
+            .iter()
+            .filter(|s| s.source_type == "warp_auto")
+            .count();
+        let enabled = self
+            .outbound_sources
+            .iter()
+            .filter(|s| s.source_type == "warp_auto" && s.enabled)
+            .count();
+        (total, enabled)
+    }
+
     pub fn preserved_profiles_count(&self) -> usize {
         self.profiles.len()
     }
@@ -7487,6 +7503,7 @@ impl RouterStoreData {
                             src.sub_last_error = prev.sub_last_error.clone();
                         }
                         if src.cached_nodes.is_empty() {
+                            #[cfg(feature = "warp-auto")]
                             crate::warp_auto::hydrate_source_cached_nodes(&mut src, sub_cache_dir);
                         }
                     }
@@ -17949,5 +17966,25 @@ config outbound_source 'warp_wizard'
         assert!(d2.settings.priority_desync_degradation_failover);
         drop(d2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_warp_auto_edition_capability_and_preserved_counts() {
+        let caps = edition_capabilities_json();
+        assert_eq!(caps["warp_auto"], json!(cfg!(feature = "warp-auto")));
+        let mut store = RouterStoreData::factory_defaults();
+        store.outbound_sources.push(OutboundSource {
+            id: "wa_1".to_string(),
+            enabled: true,
+            source_type: "warp_auto".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(OutboundSource {
+            id: "wa_2".to_string(),
+            enabled: false,
+            source_type: "warp_auto".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(store.preserved_warp_auto_sources_counts(), (2, 1));
     }
 }

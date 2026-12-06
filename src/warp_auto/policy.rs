@@ -13,7 +13,7 @@ use crate::snapshots::data_dir_for_state;
 use crate::store::{AppState, OutboundSource, ParsedProxyNode, RouterStoreData};
 
 use super::scanner::{
-    detect_scanner_binary, detect_scanner_version, is_compatible_scanner_version,
+    cached_scanner_version, detect_scanner_binary, is_compatible_scanner_version,
 };
 use super::service_discovery::{
     STATUS_VERIFIED, normalize_match_mode, normalize_service_ids, recompute_service_compatibility,
@@ -1006,7 +1006,7 @@ pub fn to_public_status_with_protection(
     let scanner_version = if scanner_path.is_empty() {
         String::new()
     } else {
-        detect_scanner_version()
+        cached_scanner_version(&scanner_path)
     };
     let scanner_compatible =
         !scanner_version.is_empty() && is_compatible_scanner_version(&scanner_version);

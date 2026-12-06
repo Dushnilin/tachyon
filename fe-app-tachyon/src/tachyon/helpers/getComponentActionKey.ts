@@ -14,11 +14,6 @@ const componentActionKeyMap: Record<string, UpdatesActionKey> = {
   'tachyon-core:install_version': 'tachyonCoreInstall',
   'tachyon-core:reinstall': 'tachyonCoreReinstall',
   'tachyon-core:rollback': 'tachyonCoreRollback',
-  'warp-scanner:check_update': 'warpScannerCheck',
-  'warp-scanner:install': 'warpScannerInstall',
-  'warp-scanner:install_version': 'warpScannerInstall',
-  'warp-scanner:reinstall': 'warpScannerReinstall',
-  'warp-scanner:remove': 'warpScannerRemove',
 };
 
 export function getComponentActionKey(

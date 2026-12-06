@@ -4,12 +4,18 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
+#[cfg(feature = "warp-auto")]
 use p256::elliptic_curve::pkcs8::AssociatedOid as _;
+#[cfg(feature = "warp-auto")]
 use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+#[cfg(feature = "warp-auto")]
 use p256::pkcs8::{DecodePrivateKey, EncodePublicKey, LineEnding};
+#[cfg(feature = "warp-auto")]
 use p256::{NistP256, SecretKey};
 use rand::RngCore;
+#[cfg(feature = "warp-auto")]
 use sec1::der::Encode as _;
+#[cfg(feature = "warp-auto")]
 use sec1::{EcParameters, EcPrivateKey};
 use serde::Serialize;
 use serde_json::Value;
@@ -1105,6 +1111,7 @@ pub async fn generate_tls_keypair_files(
     anyhow::bail!("TLS keypair generation failed: {}", errors.join("; "))
 }
 
+#[cfg(feature = "warp-auto")]
 #[derive(Debug, Clone, Serialize)]
 pub struct EcdsaP256Keypair {
     pub private_key_der_b64: String,
@@ -1112,6 +1119,7 @@ pub struct EcdsaP256Keypair {
     pub public_key_pem: String,
 }
 
+#[cfg(feature = "warp-auto")]
 fn p256_keypair_from_secret(secret: &SecretKey) -> anyhow::Result<EcdsaP256Keypair> {
     let raw_bytes = secret.to_bytes();
     let public = secret.public_key();
@@ -1138,6 +1146,7 @@ fn p256_keypair_from_secret(secret: &SecretKey) -> anyhow::Result<EcdsaP256Keypa
 }
 
 /// Validate and normalize an existing P-256 private key (SEC1 DER or PKCS#8 DER).
+#[cfg(feature = "warp-auto")]
 #[allow(dead_code)]
 pub fn parse_ecdsa_p256_der(der: &[u8]) -> anyhow::Result<EcdsaP256Keypair> {
     let secret = SecretKey::from_sec1_der(der)
@@ -1147,6 +1156,7 @@ pub fn parse_ecdsa_p256_der(der: &[u8]) -> anyhow::Result<EcdsaP256Keypair> {
 }
 
 /// Generate a fresh NIST P-256 (`secp256r1`) keypair via audited `p256` crate for Cloudflare WARP MASQUE.
+#[cfg(feature = "warp-auto")]
 pub fn generate_ecdsa_p256_der() -> EcdsaP256Keypair {
     loop {
         let mut raw = [0u8; 32];
@@ -1523,6 +1533,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "warp-auto")]
     #[test]
     fn ecdsa_p256_known_vectors_and_der_encoding() {
         // FIPS 186-4 known vectors: d = 1 -> G, d = 2 -> 2*G
@@ -1616,6 +1627,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "warp-auto")]
     fn hex_literal_32(hex: &str) -> [u8; 32] {
         assert_eq!(hex.len(), 64);
         let mut out = [0u8; 32];

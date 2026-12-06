@@ -2410,84 +2410,94 @@ fn assemble_doctor_report_with_platform_snapshot(
     }
 
     // 8b. WARP Auto pool health, backoff, and explicit scanner availability
-    let wa_now = unix_now_secs();
-    for wa in crate::warp_auto::collect_all_public_statuses(state, d) {
-        if !wa.enabled {
-            continue;
-        }
-        if wa.scanner_mode == "warpscout" && !wa.scanner_installed {
-            findings.push(DoctorFinding {
-                id: format!("warp_auto_missing_scanner_{}", wa.source_id),
-                severity: "warning".to_string(),
-                subsystem: "outbounds".to_string(),
-                title: if en {
-                    format!("WARP Auto \"{}\": optional scanner not installed", wa.name)
-                } else {
-                    format!("WARP Auto «{}»: внешний сканер не установлен", wa.name)
-                },
-                detail: if en {
-                    "Scanner backend is set to 'warpscout', but /usr/bin/tachyon-warp-scanner is missing. Install WARP Scanner in Updates or switch backend to Auto/Built-in.".to_string()
-                } else {
-                    "Выбран внешний сканер 'warpscout', но бинарный файл /usr/bin/tachyon-warp-scanner не найден. Установите компонент в Обновлениях или выберите «Авто».".to_string()
-                },
-                ..Default::default()
-            });
-        }
-        if wa.next_allowed_scan_unix > wa_now {
-            findings.push(DoctorFinding {
-                id: format!("warp_auto_backoff_{}", wa.source_id),
-                severity: "warning".to_string(),
-                subsystem: "outbounds".to_string(),
-                title: if en {
-                    format!("WARP Auto \"{}\": scan error backoff active", wa.name)
-                } else {
-                    format!(
-                        "WARP Auto «{}»: активна пауза после ошибки сканирования",
-                        wa.name
-                    )
-                },
-                detail: wa.last_error.clone(),
-                evidence: json!({
-                    "source_id": wa.source_id,
-                    "consecutive_errors": wa.consecutive_scan_errors,
-                    "next_allowed_scan_unix": wa.next_allowed_scan_unix,
-                }),
-                ..Default::default()
-            });
-        }
-        if wa.healthy_slots < usize::from(wa.target_count) || wa.degraded_slots > 0 {
-            findings.push(DoctorFinding {
-                id: format!("warp_auto_pool_{}", wa.source_id),
-                severity: if wa.healthy_slots == 0 { "critical" } else { "warning" }.to_string(),
-                subsystem: "outbounds".to_string(),
-                title: if en {
-                    format!(
-                        "WARP Auto \"{}\": {}/{} healthy slots ({} degraded)",
-                        wa.name, wa.healthy_slots, wa.target_count, wa.degraded_slots
-                    )
-                } else {
-                    format!(
-                        "WARP Auto «{}»: активных слотов {}/{} (деградировало: {})",
-                        wa.name, wa.healthy_slots, wa.target_count, wa.degraded_slots
-                    )
-                },
-                detail: if wa.last_error.is_empty() {
-                    if en {
-                        "Run WARP Auto scan to populate or repair degraded pool slots.".to_string()
+    #[cfg(feature = "warp-auto")]
+    {
+        let wa_now = unix_now_secs();
+        for wa in crate::warp_auto::collect_all_public_statuses(state, d) {
+            if !wa.enabled {
+                continue;
+            }
+            if wa.scanner_mode == "warpscout" && !wa.scanner_installed {
+                findings.push(DoctorFinding {
+                    id: format!("warp_auto_missing_scanner_{}", wa.source_id),
+                    severity: "warning".to_string(),
+                    subsystem: "outbounds".to_string(),
+                    title: if en {
+                        format!("WARP Auto \"{}\": optional scanner not found", wa.name)
                     } else {
-                        "Запустите сканирование WARP Auto для заполнения или замены проблемных слотов.".to_string()
+                        format!("WARP Auto «{}»: внешний сканер не найден", wa.name)
+                    },
+                    detail: if en {
+                        "Scanner backend is set to 'warpscout', but no local warpscout / tachyon-warp-scanner (>= 0.18.0) binary was found. Install warpscout manually or switch backend to Auto/Built-in.".to_string()
+                    } else {
+                        "Выбран внешний сканер 'warpscout', но локальный бинарный файл warpscout / tachyon-warp-scanner (>= 0.18.0) не найден. Установите warpscout вручную или переключите режим на «Авто / Встроенный движок».".to_string()
+                    },
+                    ..Default::default()
+                });
+            }
+            if wa.next_allowed_scan_unix > wa_now {
+                findings.push(DoctorFinding {
+                    id: format!("warp_auto_backoff_{}", wa.source_id),
+                    severity: "warning".to_string(),
+                    subsystem: "outbounds".to_string(),
+                    title: if en {
+                        format!("WARP Auto \"{}\": scan error backoff active", wa.name)
+                    } else {
+                        format!(
+                            "WARP Auto «{}»: активна пауза после ошибки сканирования",
+                            wa.name
+                        )
+                    },
+                    detail: wa.last_error.clone(),
+                    evidence: json!({
+                        "source_id": wa.source_id,
+                        "consecutive_errors": wa.consecutive_scan_errors,
+                        "next_allowed_scan_unix": wa.next_allowed_scan_unix,
+                    }),
+                    ..Default::default()
+                });
+            }
+            if wa.healthy_slots < usize::from(wa.target_count) || wa.degraded_slots > 0 {
+                findings.push(DoctorFinding {
+                    id: format!("warp_auto_pool_{}", wa.source_id),
+                    severity: if wa.healthy_slots == 0 {
+                        "critical"
+                    } else {
+                        "warning"
                     }
-                } else {
-                    wa.last_error.clone()
-                },
-                evidence: json!({
-                    "source_id": wa.source_id,
-                    "healthy_slots": wa.healthy_slots,
-                    "target_count": wa.target_count,
-                    "degraded_slots": wa.degraded_slots,
-                }),
-                ..Default::default()
-            });
+                    .to_string(),
+                    subsystem: "outbounds".to_string(),
+                    title: if en {
+                        format!(
+                            "WARP Auto \"{}\": {}/{} healthy slots ({} degraded)",
+                            wa.name, wa.healthy_slots, wa.target_count, wa.degraded_slots
+                        )
+                    } else {
+                        format!(
+                            "WARP Auto «{}»: активных слотов {}/{} (деградировало: {})",
+                            wa.name, wa.healthy_slots, wa.target_count, wa.degraded_slots
+                        )
+                    },
+                    detail: if wa.last_error.is_empty() {
+                        if en {
+                            "Run WARP Auto scan to populate or repair degraded pool slots."
+                                .to_string()
+                        } else {
+                            "Запустите сканирование WARP Auto для заполнения или замены проблемных слотов."
+                                .to_string()
+                        }
+                    } else {
+                        wa.last_error.clone()
+                    },
+                    evidence: json!({
+                        "source_id": wa.source_id,
+                        "healthy_slots": wa.healthy_slots,
+                        "target_count": wa.target_count,
+                        "degraded_slots": wa.degraded_slots,
+                    }),
+                    ..Default::default()
+                });
+            }
         }
     }
 
@@ -9509,15 +9519,17 @@ async fn assemble_support_bundle(state: &Arc<AppState>, doctor: DoctorReport) ->
     }
     let redacted_store = crypto_gen::redact_json_value(&raw_store);
     let sys = sys_info::collect_host_info();
+    #[cfg(feature = "warp-auto")]
     let warp_auto_status = crate::warp_auto::get_public_status(state, None).await;
+    #[cfg(not(feature = "warp-auto"))]
+    let warp_auto_status = Value::Null;
     let live = state.live.read().await;
 
-    let bundle = json!({
+    let mut bundle = json!({
         "bundle_version": crate::store::TACHYON_VERSION,
         "generated_at": unix_now_secs(),
         "system": sys,
         "doctor": doctor,
-        "warp_auto": warp_auto_status,
         "telemetry": {
             "core_running": live.core_running,
             "core_pid": live.core_pid,
@@ -9531,6 +9543,11 @@ async fn assemble_support_bundle(state: &Arc<AppState>, doctor: DoctorReport) ->
         },
         "config_redacted": redacted_store,
     });
+    if !warp_auto_status.is_null()
+        && let Some(obj) = bundle.as_object_mut()
+    {
+        obj.insert("warp_auto".to_string(), warp_auto_status);
+    }
     crypto_gen::redact_json_value(&bundle)
 }
 

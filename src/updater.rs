@@ -37,7 +37,6 @@ fn list_validators_path() -> PathBuf {
 }
 const TACHYON_CORE_REPO: &str = "Dushnilin/tachyon-core";
 const TACHYON_LISTS_REPO: &str = "Dushnilin/tachyon-lists";
-const TACHYON_WARP_SCANNER_REPO: &str = "vernette/warpscout";
 const RELEASES_CACHE_TTL_SECS: i64 = 60;
 const STALE_JOB_SECS: i64 = 300;
 
@@ -51,9 +50,6 @@ pub fn resolve_known_component(raw: &str) -> Option<&'static str> {
         | "core" => Some("sing_box"),
         "lists" | "rulesets" | "tachyon-lists" | "tachyon_lists" => Some("lists"),
         "subscriptions" | "subs" => Some("subscriptions"),
-        "warp-scanner" | "warp_scanner" | "tachyon-warp-scanner" | "warpscout" => {
-            Some("warp_scanner")
-        }
         _ => None,
     }
 }
@@ -65,7 +61,6 @@ pub fn canonical_component(raw: &str) -> &'static str {
 pub fn public_component_name(comp: &str) -> &'static str {
     match canonical_component(comp) {
         "sing_box" => "tachyon-core",
-        "warp_scanner" => "warp-scanner",
         other => other,
     }
 }
@@ -75,17 +70,8 @@ pub fn component_display_name(comp: &str) -> &'static str {
         "tachyon" => "Tachyon",
         "lists" => "Списки и наборы правил",
         "subscriptions" => "Подписки",
-        "warp_scanner" => "WARP Scanner",
         _ => "Tachyon Core",
     }
-}
-
-pub fn warp_scanner_release_repo() -> String {
-    std::env::var("TACHYON_WARP_SCANNER_REPO")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| TACHYON_WARP_SCANNER_REPO.to_string())
 }
 
 pub fn tachyon_release_repo() -> String {
@@ -100,7 +86,6 @@ pub fn component_repo(comp: &str) -> String {
     match canonical_component(comp) {
         "tachyon" => tachyon_release_repo(),
         "lists" => TACHYON_LISTS_REPO.to_string(),
-        "warp_scanner" => warp_scanner_release_repo(),
         _ => TACHYON_CORE_REPO.to_string(),
     }
 }
@@ -521,21 +506,6 @@ fn write_installed_build_entry(
     }
     root_map.insert(canon.to_string(), Value::Object(entry));
     if let Ok(serialized) = serde_json::to_string_pretty(&Value::Object(root_map)) {
-        let _ = crypto_gen::write_file_if_changed(&path, serialized.as_bytes());
-    }
-}
-
-fn remove_installed_build_entry(data_dir: &Path, canon: &str) {
-    let path = build_state_path(data_dir);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return;
-    };
-    let Ok(mut root_map) = serde_json::from_str::<serde_json::Map<String, Value>>(&raw) else {
-        return;
-    };
-    if root_map.remove(canon).is_some()
-        && let Ok(serialized) = serde_json::to_string_pretty(&Value::Object(root_map))
-    {
         let _ = crypto_gen::write_file_if_changed(&path, serialized.as_bytes());
     }
 }
@@ -1893,14 +1863,6 @@ async fn resolve_component_proxy(core: &Arc<CoreManager>) -> Option<String> {
 async fn current_component_version(core: &Arc<CoreManager>, comp: &str) -> String {
     match canonical_component(comp) {
         "tachyon" => store::TACHYON_VERSION.to_string(),
-        "warp_scanner" => {
-            let v = crate::warp_auto::detect_scanner_version();
-            if v.is_empty() {
-                "not installed".to_string()
-            } else {
-                v
-            }
-        }
         _ => {
             let v = core.state.live.read().await.core_version.clone();
             if v.trim().is_empty() {
@@ -3655,13 +3617,7 @@ async fn stage_release_binary(
                 canon, action, job_id, &current, err,
             ));
         }
-        let found = match find_extracted_binary(&stage_dir, expected_bin_name).await {
-            Some(p) => Some(p),
-            None if expected_bin_name == "tachyon-warp-scanner" => {
-                find_extracted_binary(&stage_dir, "warpscout").await
-            }
-            None => None,
-        };
+        let found = find_extracted_binary(&stage_dir, expected_bin_name).await;
         match found {
             Some(p) => p,
             None => {
@@ -4011,224 +3967,6 @@ async fn install_core_binary_release(
     ok
 }
 
-async fn install_warp_scanner_release(
-    core: &Arc<CoreManager>,
-    job_id: &str,
-    action: &str,
-    tag_opt: Option<&str>,
-) -> Value {
-    let canon = "warp_scanner";
-    let disp = "WARP Scanner";
-    let repo = warp_scanner_release_repo();
-    let p_layout = crate::platform::paths();
-    let scanner_bin_path = p_layout.bin_dir.join("tachyon-warp-scanner");
-
-    let staged = match stage_release_binary(
-        core,
-        job_id,
-        &StageReleaseSpec {
-            canon,
-            disp,
-            repo: &repo,
-            expected_bin_name: "tachyon-warp-scanner",
-            version_check_args: &["version"],
-            action,
-            tag_opt,
-        },
-    )
-    .await
-    {
-        Ok(s) => s,
-        Err(early_payload) => return early_payload,
-    };
-
-    let stage_dir = staged.stage_dir;
-    let extracted_bin = staged.extracted_bin;
-    let target_ver = staged.target_ver;
-    let current = staged.current;
-
-    append_job_log(
-        job_id,
-        Some("installing"),
-        &format!(
-            "[INFO] Установка {disp} {target_ver} в {}...",
-            scanner_bin_path.display()
-        ),
-    );
-    let install_res = if crate::platform::is_entware() {
-        install_binary_durable(&extracted_bin, &scanner_bin_path)
-    } else {
-        atomic_swap_binary(&extracted_bin, &scanner_bin_path)
-    };
-    if let Err(e) = install_res {
-        let _ = std::fs::remove_dir_all(&stage_dir);
-        return component_error_payload(
-            canon,
-            action,
-            job_id,
-            &current,
-            format!("Ошибка установки WARP Scanner: {e}"),
-        );
-    }
-    set_unix_mode(&scanner_bin_path, 0o755);
-    let _ = std::fs::remove_dir_all(&stage_dir);
-
-    let data_dir = snapshots::data_dir_for_state(&core.state);
-    write_installed_build_entry(
-        &data_dir,
-        canon,
-        &target_ver,
-        &staged.remote_sha,
-        &staged.remote_fingerprint,
-    );
-
-    let detected_ver = crate::warp_auto::detect_scanner_version();
-    let display_ver = if detected_ver.is_empty() {
-        target_ver.clone()
-    } else {
-        detected_ver
-    };
-    let msg = format_installed_release_msg(
-        disp,
-        &current,
-        &display_ver,
-        &staged.local_sha,
-        &staged.remote_sha,
-    );
-    append_job_log(job_id, Some("completed"), &format!("[OK] {msg}"));
-
-    let mut ok = json!({
-        "success": true,
-        "running": false,
-        "completed": true,
-        "kind": "component",
-        "job_id": job_id,
-        "component": public_component_name(canon),
-        "action": action,
-        "message": msg,
-        "current_version": display_ver,
-        "latest_version": target_ver,
-        "release_url": staged.release_url,
-        "release_notes": staged.release_notes,
-        "changed": true,
-        "status": "latest",
-        "exit_code": 0,
-        "updated_at": store::unix_now_secs(),
-    });
-    attach_build_metadata(
-        &mut ok,
-        &staged.remote_sha,
-        &staged.remote_sha,
-        &staged.remote_fingerprint,
-        &staged.remote_fingerprint,
-    );
-    write_component_check_cache(canon, &ok);
-    invalidate_releases_cache_for_component(canon);
-    ok
-}
-
-pub(crate) fn remove_warp_scanner_sync() -> bool {
-    remove_warp_scanner_files_and_pkg(None).0
-}
-
-fn remove_warp_scanner_files_and_pkg(data_dir: Option<&Path>) -> (bool, Vec<String>) {
-    let p_layout = crate::platform::paths();
-    let mut changed = false;
-    let mut errors = Vec::new();
-    for (flag, cmd_bin, args) in [
-        (
-            Path::new("/lib/apk/db").is_dir(),
-            "apk",
-            &["del", "tachyon-warp-scanner"][..],
-        ),
-        (
-            Path::new("/usr/lib/opkg").is_dir() || Path::new("/etc/opkg").is_dir(),
-            "opkg",
-            &["remove", "tachyon-warp-scanner"][..],
-        ),
-    ] {
-        if flag
-            && let Ok(out) = std::process::Command::new(cmd_bin).args(args).output()
-            && out.status.success()
-        {
-            changed = true;
-            break;
-        }
-    }
-    for bin_p in [
-        p_layout.bin_dir.join("tachyon-warp-scanner"),
-        p_layout.bin_dir.join("warpscout"),
-        PathBuf::from("/usr/bin/tachyon-warp-scanner"),
-        PathBuf::from("/usr/bin/warpscout"),
-    ] {
-        if bin_p.exists() {
-            match std::fs::remove_file(&bin_p) {
-                Ok(()) => changed = true,
-                Err(e) => errors.push(format!("{}: {e}", bin_p.display())),
-            }
-        }
-    }
-    if let Some(dd) = data_dir {
-        remove_installed_build_entry(dd, "warp_scanner");
-    }
-    let _ = std::fs::remove_file(check_cache_dir().join("warp_scanner.json"));
-    invalidate_releases_cache_for_component("warp_scanner");
-    (changed, errors)
-}
-
-async fn remove_warp_scanner_release(core: &Arc<CoreManager>, job_id: &str, action: &str) -> Value {
-    let canon = "warp_scanner";
-    let disp = "WARP Scanner";
-    let current = current_component_version(core, canon).await;
-    let data_dir = snapshots::data_dir_for_state(&core.state);
-
-    append_job_log(
-        job_id,
-        Some("removing"),
-        &format!("[INFO] Остановка и удаление {disp}..."),
-    );
-
-    crate::warp_auto::cancel_all_active_scans();
-    let (changed, errors) =
-        tokio::task::spawn_blocking(move || remove_warp_scanner_files_and_pkg(Some(&data_dir)))
-            .await
-            .unwrap_or_else(|e| (false, vec![e.to_string()]));
-
-    if !errors.is_empty() {
-        return component_error_payload(
-            canon,
-            action,
-            job_id,
-            &current,
-            format!("Не удалось удалить WARP Scanner: {}", errors.join("; ")),
-        );
-    }
-
-    let msg = if changed {
-        format!("{disp} удалён; WARP Auto использует встроенный движок Rust + Ядро")
-    } else {
-        format!("{disp} не был установлен")
-    };
-    append_job_log(job_id, Some("completed"), &format!("[OK] {msg}"));
-    json!({
-        "success": true,
-        "running": false,
-        "completed": true,
-        "kind": "component",
-        "job_id": job_id,
-        "component": public_component_name(canon),
-        "action": action,
-        "message": msg,
-        "current_version": "not installed",
-        "latest_version": "",
-        "changed": changed,
-        "removed": true,
-        "status": "not_installed",
-        "exit_code": 0,
-        "updated_at": store::unix_now_secs(),
-    })
-}
-
 const APK_SYNC_ARGS: &[&str] = &[
     "add",
     "--allow-untrusted",
@@ -4560,15 +4298,6 @@ async fn run_component_job(
         ("tachyon", "install_version") => {
             install_tachyon_release(&core, &job_id, &action, arg.as_deref()).await
         }
-        ("warp_scanner", "install" | "reinstall") => {
-            install_warp_scanner_release(&core, &job_id, &action, None).await
-        }
-        ("warp_scanner", "install_version") => {
-            install_warp_scanner_release(&core, &job_id, &action, arg.as_deref()).await
-        }
-        ("warp_scanner", "remove" | "uninstall") => {
-            remove_warp_scanner_release(&core, &job_id, &action).await
-        }
         _ => {
             let sync_res = core.component_action(&canon, &action, arg.as_deref()).await;
             let ok = sync_res.get("ok").and_then(Value::as_bool).unwrap_or(true);
@@ -4695,6 +4424,7 @@ pub async fn check_edition_switch_preflight(
     let telegram_enabled = d.is_telegram_enabled();
     let hosts_lists = d.settings.hosts_list_urls.len();
     let smart_detect = d.settings.smart_detect;
+    let (warp_auto_sources, enabled_warp_auto_sources) = d.preserved_warp_auto_sources_counts();
     drop(d);
 
     let total_preserved = servers
@@ -4703,7 +4433,8 @@ pub async fn check_edition_switch_preflight(
         + usize::from(guest_enabled)
         + usize::from(telegram_enabled)
         + hosts_lists
-        + usize::from(smart_detect);
+        + usize::from(smart_detect)
+        + warp_auto_sources;
 
     let mut warnings: Vec<String> = Vec::new();
     if target == "light" {
@@ -4723,6 +4454,11 @@ pub async fn check_edition_switch_preflight(
                 "Telegram-бот, компилятор hosts-списков и автоопределение доменов недоступны в Light (конфигурация сохраняется без потерь)."
                     .to_string(),
             );
+        }
+        if enabled_warp_auto_sources > 0 {
+            warnings.push(format!(
+                "Источники WARP Auto ({enabled_warp_auto_sources}) отключаются в Light (настройки сохраняются для возврата на Full)."
+            ));
         }
     } else if target == "full" && !with_core && core_edition == "light" && enabled_servers > 0 {
         warnings.push(format!(
@@ -4750,6 +4486,7 @@ pub async fn check_edition_switch_preflight(
             "telegram_enabled": telegram_enabled,
             "hosts_lists": hosts_lists,
             "smart_detect": smart_detect,
+            "warp_auto_sources": warp_auto_sources,
         }
     })
 }
@@ -7619,15 +7356,6 @@ CPU implementer\t: 0x41
             resolve_known_component("subscriptions"),
             Some("subscriptions")
         );
-        assert_eq!(
-            resolve_known_component("warp-scanner"),
-            Some("warp_scanner")
-        );
-        assert_eq!(
-            resolve_known_component("tachyon-warp-scanner"),
-            Some("warp_scanner")
-        );
-        assert_eq!(public_component_name("warp_scanner"), "warp-scanner");
 
         for bad in [
             "zapret",

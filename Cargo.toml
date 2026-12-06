@@ -19,6 +19,7 @@ full = [
     "switch-history",
     "config-history",
     "monitoring-full",
+    "warp-auto",
 ]
 light = []
 server-inbounds = []
@@ -32,6 +33,7 @@ smart-detect = []
 switch-history = []
 config-history = []
 monitoring-full = []
+warp-auto = ["dep:p256", "dep:sec1"]
 
 [dependencies]
 anyhow = "1.0"
@@ -41,8 +43,8 @@ rand = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
-p256 = { version = "0.13", default-features = false, features = ["arithmetic", "pkcs8", "pem"] }
-sec1 = { version = "0.7", default-features = false, features = ["der", "alloc"] }
+p256 = { version = "0.13", default-features = false, features = ["arithmetic", "pkcs8", "pem"], optional = true }
+sec1 = { version = "0.7", default-features = false, features = ["der", "alloc"], optional = true }
 tokio = { version = "1.43", features = [
     "rt",
     "macros",

@@ -1,19 +1,22 @@
 //! Optional WarpScout / tachyon-warp-scanner binary detection, semver validation, and accelerator.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::core_mgr::WarpAccountBundle;
-use crate::crypto_gen::write_bytes_with_mode_if_changed;
+use crate::crypto_gen::{redact_string, write_bytes_with_mode_if_changed};
 use crate::store::OutboundSource;
 
 use super::policy::normalize_code_list;
 use super::probe::{TempDirGuard, run_cancellable_cmd};
 use super::types::*;
+
+static SCANNER_VERSION_CACHE: OnceLock<StdMutex<Option<(String, u64, String)>>> = OnceLock::new();
 
 pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
     let clean = raw
@@ -36,11 +39,29 @@ pub fn is_compatible_scanner_version(ver: &str) -> bool {
     parse_semver_tuple(ver).is_some_and(|v| v >= MIN_COMPATIBLE_SCANNER_VERSION)
 }
 
+pub(super) fn is_regular_executable_file(p: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(p) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 pub fn detect_scanner_binary() -> Option<String> {
     if let Ok(env_bin) = std::env::var("TACHYON_WARP_SCANNER_BIN") {
         let trimmed = env_bin.trim();
         let p = Path::new(trimmed);
-        if !trimmed.is_empty() && p.is_absolute() && p.is_file() {
+        if !trimmed.is_empty() && p.is_absolute() && is_regular_executable_file(p) {
             return Some(trimmed.to_string());
         }
     }
@@ -54,10 +75,13 @@ pub fn detect_scanner_binary() -> Option<String> {
             .into_owned(),
         bin_dir.join("warpscout").to_string_lossy().into_owned(),
     ];
-    candidates.into_iter().find(|c| Path::new(c).is_file())
+    candidates
+        .into_iter()
+        .find(|c| is_regular_executable_file(Path::new(c)))
 }
 
-/// Sanitize warpscout stderr by stripping temp acct file paths and collapsing multi-line progress noise.
+/// Sanitize warpscout stderr by stripping temp acct file paths, redacting secrets,
+/// and collapsing multi-line progress noise.
 pub(super) fn sanitize_warpscout_stderr(raw: &str) -> String {
     let mut cleaned_lines: Vec<String> = Vec::new();
     for line in raw.lines() {
@@ -89,7 +113,8 @@ pub(super) fn sanitize_warpscout_stderr(raw: &str) -> String {
     } else {
         raw.trim().to_string()
     };
-    let single: String = msg
+    let redacted = redact_string(&msg);
+    let single: String = redacted
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(220)
@@ -97,23 +122,69 @@ pub(super) fn sanitize_warpscout_stderr(raw: &str) -> String {
     single.trim().to_string()
 }
 
-pub fn detect_scanner_version() -> String {
+fn scanner_bin_stamp(bin: &str) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(bin) else {
+        return 0;
+    };
+    let len = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    mtime ^ (len.rotate_left(16))
+}
+
+pub(super) fn cached_scanner_version(bin: &str) -> String {
+    if bin.trim().is_empty() {
+        return String::new();
+    }
+    let stamp = scanner_bin_stamp(bin);
+    if let Ok(guard) = SCANNER_VERSION_CACHE
+        .get_or_init(|| StdMutex::new(None))
+        .lock()
+        && let Some((ref cached_bin, cached_stamp, ref cached_ver)) = *guard
+        && cached_bin == bin
+        && cached_stamp == stamp
+    {
+        return cached_ver.clone();
+    }
+    String::new()
+}
+
+pub async fn detect_scanner_version() -> String {
     let Some(bin) = detect_scanner_binary() else {
         return String::new();
     };
-    let Ok(out) = std::process::Command::new(&bin).arg("version").output() else {
+    let stamp = scanner_bin_stamp(&bin);
+    let mut cmd = Command::new(&bin);
+    cmd.arg("version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(2), cmd.output()).await else {
         return String::new();
     };
     if !out.status.success() {
         return String::new();
     }
     let raw = String::from_utf8_lossy(&out.stdout);
-    raw.lines()
+    let ver = raw
+        .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("")
         .trim_start_matches(['v', 'V'])
-        .to_string()
+        .to_string();
+    if let Ok(mut guard) = SCANNER_VERSION_CACHE
+        .get_or_init(|| StdMutex::new(None))
+        .lock()
+    {
+        *guard = Some((bin, stamp, ver.clone()));
+    }
+    ver
 }
 
 pub fn parse_warpscout_scan_json(
@@ -297,7 +368,7 @@ pub(super) async fn run_warpscout_accelerator(
     let args = build_warpscout_scan_args(&acct_path, proto, &sni, i1, src);
 
     let mut cmd = Command::new(scanner_bin);
-    cmd.args(&args);
+    cmd.args(&args).env("TMPDIR", &td);
     let out = run_cancellable_cmd(cmd, Duration::from_secs(35), ctrl, deadline)
         .await
         .map_err(|r| anyhow::anyhow!("warpscout terminated: {r}"))?;

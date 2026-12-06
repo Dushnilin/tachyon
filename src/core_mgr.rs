@@ -3223,6 +3223,8 @@ impl CoreManager {
 
     async fn stop_inner(&self, mark_manual_stop: bool) -> anyhow::Result<()> {
         let _guard = self.reload_lock.lock().await;
+        #[cfg(feature = "warp-auto")]
+        crate::warp_auto::cancel_all_active_scans();
         if mark_manual_stop {
             self.set_manual_stop(true);
         }
@@ -6837,6 +6839,7 @@ fn is_valid_ecdsa_masque_outbound(val: &Value) -> bool {
     priv_raw.len() >= 100 && pub_raw.len() >= 88
 }
 
+#[cfg(feature = "warp-auto")]
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct WarpAccountBundle {
     pub wg_device_id: String,
@@ -6886,6 +6889,7 @@ fn generate_warp_serial_b64() -> String {
     base64::engine::general_purpose::STANDARD.encode(&raw[..8.min(raw.len())])
 }
 
+#[cfg(feature = "warp-auto")]
 async fn warp_api_json_request(
     method: &str,
     url: &str,
@@ -7341,6 +7345,7 @@ impl CoreManager {
 
     /// Register fresh WireGuard (and optionally 2-step SEC1 P-256 MASQUE) Cloudflare WARP credentials
     /// over configured WARP registration transports (`warp_proxy_section` + direct fallback).
+    #[cfg(feature = "warp-auto")]
     pub async fn register_warp_account_bundle(
         &self,
         include_wg: bool,
@@ -8271,20 +8276,6 @@ impl CoreManager {
                     json!({ "ok": false, "component": component, "error": "Резервная копия или снимок Last Known Good не найдены" })
                 }
             }
-            (
-                "warp_scanner" | "warp-scanner" | "tachyon-warp-scanner" | "warpscout",
-                "remove" | "uninstall",
-            ) => {
-                crate::warp_auto::cancel_all_active_scans();
-                let removed = crate::updater::remove_warp_scanner_sync();
-                json!({
-                    "ok": true,
-                    "component": component,
-                    "action": action,
-                    "changed": removed,
-                    "message": "WARP Scanner удалён"
-                })
-            }
             (_, "check") => {
                 let info = self.check_updates().await;
                 let disp = crate::updater::component_display_name(component);
@@ -8564,6 +8555,7 @@ impl CoreManager {
                         crate::updater::maybe_run_auto_update_tick(&upd_mgr).await;
                     });
                 }
+                #[cfg(feature = "warp-auto")]
                 if tick_count == 12 || tick_count.is_multiple_of(120) {
                     let warp_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {

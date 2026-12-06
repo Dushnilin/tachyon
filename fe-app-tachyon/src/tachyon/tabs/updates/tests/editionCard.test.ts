@@ -137,6 +137,7 @@ describe('edition helpers and edition card', () => {
     expect(hasEditionFeature('ai_doctor')).toBe(false);
     expect(hasEditionFeature('fuzzer')).toBe(false);
     expect(hasEditionFeature('adguard_hosts')).toBe(false);
+    expect(hasEditionFeature('warp_auto')).toBe(false);
     expect(isTabAllowedInEdition('server')).toBe(false);
     expect(isTabAllowedInEdition('profile')).toBe(false);
     expect(isTabAllowedInEdition('schedule')).toBe(false);
@@ -157,8 +158,9 @@ describe('edition helpers and edition card', () => {
       guest_mode_enabled: true,
       telegram_enabled: false,
       hosts_lists: 2,
+      warp_auto_sources: 1,
     });
-    expect(summary.length).toBe(5);
+    expect(summary.length).toBe(6);
 
     const lightState = deriveEditionCardState({
       ...store.get().diagnosticsSystemInfo,

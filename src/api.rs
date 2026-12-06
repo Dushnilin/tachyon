@@ -1181,6 +1181,7 @@ async fn dispatch_api(
             let mut subs_to_refresh = Vec::new();
             let mut inline_links_to_parse: Vec<(usize, Vec<String>)> = Vec::new();
             for (src_idx, src) in candidate.outbound_sources.iter_mut().enumerate() {
+                #[cfg(feature = "warp-auto")]
                 if src.source_type == "warp_auto" {
                     let raw_custom = src.warp_auto_check_custom_url.trim();
                     if !raw_custom.is_empty()
@@ -1224,6 +1225,7 @@ async fn dispatch_api(
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
+                    #[cfg(feature = "warp-auto")]
                     {
                         let d_now = state.data.read().await;
                         crate::warp_auto::prune_orphan_state_files(state, &d_now);
@@ -1443,6 +1445,7 @@ async fn dispatch_api(
             let Ok(mut src) = serde_json::from_slice::<OutboundSource>(body) else {
                 return send_json(stream, 400, &json!({"error": "invalid source"})).await;
             };
+            #[cfg(feature = "warp-auto")]
             if src.source_type == "warp_auto" {
                 let raw_custom = src.warp_auto_check_custom_url.trim();
                 if !raw_custom.is_empty()
@@ -1514,8 +1517,11 @@ async fn dispatch_api(
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => {
-                    crate::warp_auto::cancel_warp_auto_scan(id);
-                    crate::warp_auto::delete_warp_auto_state(state, id);
+                    #[cfg(feature = "warp-auto")]
+                    {
+                        crate::warp_auto::cancel_warp_auto_scan(id);
+                        crate::warp_auto::delete_warp_auto_state(state, id);
+                    }
                     let _ = core.apply_or_reload().await;
                     send_json(stream, 200, &json!({"ok": true, "plan": plan})).await
                 }
@@ -1559,130 +1565,187 @@ async fn dispatch_api(
             Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await,
         },
         ("GET", "/api/warp-auto/status") => {
-            let source_id = query.split('&').find_map(|pair| {
-                let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-                if k == "id" {
-                    let dec = percent_decode_query_val(v);
-                    let trimmed = dec.trim();
-                    (!trimmed.is_empty()).then(|| trimmed.to_string())
-                } else {
-                    None
-                }
-            });
-            let res = crate::warp_auto::get_public_status(state, source_id.as_deref()).await;
-            send_json(stream, 200, &res).await
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = query;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let source_id = query.split('&').find_map(|pair| {
+                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                    if k == "id" {
+                        let dec = percent_decode_query_val(v);
+                        let trimmed = dec.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_string())
+                    } else {
+                        None
+                    }
+                });
+                let res = crate::warp_auto::get_public_status(state, source_id.as_deref()).await;
+                send_json(stream, 200, &res).await
+            }
         }
         ("POST", "/api/warp-auto/scan") => {
-            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
-            let id = val
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let force = val.get("force").and_then(Value::as_bool).unwrap_or(false);
-            let async_mode = val.get("async").and_then(Value::as_bool).unwrap_or(false);
-            if async_mode {
-                let res = crate::warp_auto::start_warp_auto_scan_async(core, &id, force).await;
-                let code = if res.get("ok").and_then(Value::as_bool) == Some(true) {
-                    200
-                } else {
-                    400
-                };
-                return send_json(stream, code, &res).await;
-            }
-            match Box::pin(crate::warp_auto::run_warp_auto_scan_target(
-                core, &id, force,
-            ))
-            .await
+            #[cfg(not(feature = "warp-auto"))]
             {
-                Ok(res) => {
-                    {
-                        let cur = state.data.read().await;
-                        ubus_bridge::sync_from_store_to_json_and_cache(&cur);
-                    }
-                    send_json(stream, 200, &res).await
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    let status = if msg.contains("already in progress") {
-                        409
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let id = val
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let force = val.get("force").and_then(Value::as_bool).unwrap_or(false);
+                let async_mode = val.get("async").and_then(Value::as_bool).unwrap_or(false);
+                if async_mode {
+                    let res = crate::warp_auto::start_warp_auto_scan_async(core, &id, force).await;
+                    let code = if res.get("ok").and_then(Value::as_bool) == Some(true) {
+                        200
                     } else {
                         400
                     };
-                    send_json(stream, status, &json!({"ok": false, "error": msg})).await
+                    return send_json(stream, code, &res).await;
+                }
+                match Box::pin(crate::warp_auto::run_warp_auto_scan_target(
+                    core, &id, force,
+                ))
+                .await
+                {
+                    Ok(res) => {
+                        {
+                            let cur = state.data.read().await;
+                            ubus_bridge::sync_from_store_to_json_and_cache(&cur);
+                        }
+                        send_json(stream, 200, &res).await
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let status = if msg.contains("already in progress") {
+                            409
+                        } else {
+                            400
+                        };
+                        send_json(stream, status, &json!({"ok": false, "error": msg})).await
+                    }
                 }
             }
         }
         ("POST", "/api/warp-auto/cancel") => {
-            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("").trim();
-            let cancelled = crate::warp_auto::cancel_warp_auto_scan(id);
-            send_json(
-                stream,
-                200,
-                &json!({"ok": true, "success": true, "cancelled": cancelled, "source_id": id}),
-            )
-            .await
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let id = val.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                let cancelled = crate::warp_auto::cancel_warp_auto_scan(id);
+                send_json(
+                    stream,
+                    200,
+                    &json!({"ok": true, "success": true, "cancelled": cancelled, "source_id": id}),
+                )
+                .await
+            }
         }
         ("POST", "/api/warp-auto/pin") => {
-            let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"error": "invalid json"})).await;
-            };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("").trim();
-            let slot_raw = val.get("slot").and_then(Value::as_u64).unwrap_or(0);
-            let pinned = val.get("pinned").and_then(Value::as_bool).unwrap_or(true);
-            let Ok(slot) = u8::try_from(slot_raw) else {
-                return send_json(stream, 400, &json!({"error": "invalid slot"})).await;
-            };
-            if id.is_empty() || slot == 0 {
-                return send_json(stream, 400, &json!({"error": "id and slot required"})).await;
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
             }
-            match Box::pin(crate::warp_auto::set_slot_pinned(core, id, slot, pinned)).await {
-                Ok(st) => {
-                    {
-                        let cur = state.data.read().await;
-                        ubus_bridge::sync_from_store_to_json_and_cache(&cur);
-                    }
-                    send_json(stream, 200, &json!({"ok": true, "source": st})).await
+            #[cfg(feature = "warp-auto")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"error": "invalid json"})).await;
+                };
+                let id = val.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                let slot_raw = val.get("slot").and_then(Value::as_u64).unwrap_or(0);
+                let pinned = val.get("pinned").and_then(Value::as_bool).unwrap_or(true);
+                let Ok(slot) = u8::try_from(slot_raw) else {
+                    return send_json(stream, 400, &json!({"error": "invalid slot"})).await;
+                };
+                if id.is_empty() || slot == 0 {
+                    return send_json(stream, 400, &json!({"error": "id and slot required"})).await;
                 }
-                Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                match Box::pin(crate::warp_auto::set_slot_pinned(core, id, slot, pinned)).await {
+                    Ok(st) => {
+                        {
+                            let cur = state.data.read().await;
+                            ubus_bridge::sync_from_store_to_json_and_cache(&cur);
+                        }
+                        send_json(stream, 200, &json!({"ok": true, "source": st})).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
                 }
             }
         }
         ("GET", "/api/warp-auto/services") => {
-            let refresh = query.split('&').any(|pair| {
-                let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-                k == "refresh" && matches!(v.trim(), "1" | "true" | "yes")
-            });
-            let res = Box::pin(crate::warp_auto::get_services_catalog_json(state, refresh)).await;
-            send_json(stream, 200, &res).await
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = query;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let refresh = query.split('&').any(|pair| {
+                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                    k == "refresh" && matches!(v.trim(), "1" | "true" | "yes")
+                });
+                let res =
+                    Box::pin(crate::warp_auto::get_services_catalog_json(state, refresh)).await;
+                send_json(stream, 200, &res).await
+            }
         }
         ("POST", "/api/warp-auto/deploy") => {
-            let Ok(val) = serde_json::from_slice::<Value>(body) else {
-                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
-                    .await;
-            };
-            match Box::pin(crate::warp_auto::deploy_warp_auto_slots(core, &val)).await {
-                Ok(res) => send_json(stream, 200, &res).await,
-                Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                    return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                        .await;
+                };
+                match Box::pin(crate::warp_auto::deploy_warp_auto_slots(core, &val)).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
                 }
             }
         }
         ("GET", "/api/warp-auto/export") => {
-            let source_id = query
-                .split('&')
-                .find_map(|pair| {
-                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-                    (k == "id").then(|| percent_decode_query_val(v))
-                })
-                .unwrap_or_default();
-            match Box::pin(crate::warp_auto::export_warp_auto_source(state, &source_id)).await {
-                Ok(res) => send_json(stream, 200, &res).await,
-                Err(e) => {
-                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = query;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let source_id = query
+                    .split('&')
+                    .find_map(|pair| {
+                        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                        (k == "id").then(|| percent_decode_query_val(v))
+                    })
+                    .unwrap_or_default();
+                match Box::pin(crate::warp_auto::export_warp_auto_source(state, &source_id)).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
                 }
             }
         }

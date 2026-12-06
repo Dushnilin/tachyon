@@ -1892,3 +1892,53 @@ fn warpscout_account_json_and_args_align_with_schema() {
         )));
     }
 }
+
+#[test]
+fn scanner_v018_semver_schema_regular_exec_and_stderr_sanitization() {
+    assert!(!is_compatible_scanner_version("0.14.9"));
+    assert!(!is_compatible_scanner_version("0.15.0"));
+    assert!(!is_compatible_scanner_version("0.17.9"));
+    assert!(is_compatible_scanner_version("0.18.0"));
+    assert!(is_compatible_scanner_version("v0.19.1"));
+
+    assert!(
+        parse_warpscout_scan_json(r#"{"schema_version":2,"working":[]}"#, "awg31", "").is_err()
+    );
+    assert!(parse_warpscout_scan_json("not-json", "awg31", "").is_err());
+    let ok = parse_warpscout_scan_json(
+            r#"{"schema_version":1,"working":[{"endpoint":"188.114.96.1:2408","ip":"188.114.96.1","port":2408}]}"#,
+            "awg31",
+            "",
+        )
+        .unwrap();
+    assert_eq!(ok.len(), 1);
+
+    // Regular executable binary check: reject non-executable file and symlink
+    let td = super::types::create_private_temp_dir("wa-bin-chk").unwrap();
+    let non_exec = td.join("non_exec_scanner");
+    std::fs::write(&non_exec, b"#!/bin/sh\necho 0.18.0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!is_regular_executable_file(&non_exec));
+
+        let exec_bin = td.join("warpscout");
+        std::fs::write(&exec_bin, b"#!/bin/sh\necho 0.18.0\n").unwrap();
+        std::fs::set_permissions(&exec_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(is_regular_executable_file(&exec_bin));
+
+        let sym_bin = td.join("warpscout-link");
+        std::os::unix::fs::symlink(&exec_bin, &sym_bin).unwrap();
+        assert!(!is_regular_executable_file(&sym_bin));
+    }
+    let _ = std::fs::remove_dir_all(&td);
+
+    // Stderr sanitization strips temp paths (ASCII + Unicode whitespace) and redacts secrets
+    let raw = "Using cached WARP account from /tmp/tachyon_ws_accel_99_deadbeef/acct.json\nwarn:\u{00A0}/tmp/tachyon_ws_accel_99\u{2003}Authorization: Bearer SECRET_SCANNER_TOKEN_XYZ";
+    let clean = super::scanner::sanitize_warpscout_stderr(raw);
+    assert!(!clean.contains("tachyon_ws_accel_99"));
+    assert!(!clean.contains("SECRET_SCANNER_TOKEN_XYZ"));
+    assert!(clean.contains("<temp_account>"));
+    assert!(clean.chars().count() <= 220);
+}
