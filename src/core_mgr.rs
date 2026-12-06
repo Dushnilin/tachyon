@@ -7326,6 +7326,7 @@ impl CoreManager {
             awg_h4: "4".to_string(),
             warp_device_id: prov.dev_id.clone(),
             warp_access_token: prov.access_token.clone(),
+            warp_local_address: local_addrs.join(", "),
             warp_ipv4: prov.ipv4.clone(),
             warp_ipv6: prov.ipv6.clone(),
             warp_private_key: prov.private_key.clone(),

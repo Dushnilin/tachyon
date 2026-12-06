@@ -120,12 +120,15 @@ globalThis.document = {
 
 let renderSections: any;
 let renderGlobalConfigErrorsBanner: any;
+let resolveSectionEngineMeta: any;
 
 describe('renderSections', () => {
   beforeAll(async () => {
     const mod = await import('../renderSections');
+    const overviewMod = await import('../renderOverviewRow');
     renderSections = mod.renderSections;
     renderGlobalConfigErrorsBanner = mod.renderGlobalConfigErrorsBanner;
+    resolveSectionEngineMeta = overviewMod.resolveSectionEngineMeta;
   });
 
   beforeEach(() => {
@@ -2002,5 +2005,34 @@ describe('renderSections', () => {
     expect(ev.preventDefault).toHaveBeenCalledTimes(1);
     expect(onRefreshNodeExitCountry).toHaveBeenCalledWith('lv-node-1');
     expect(onChooseOutbound).not.toHaveBeenCalled();
+  });
+
+  it('renders distinct WireGuard, AmneziaWG version, and WARP overview badges', () => {
+    const cases: Array<[string, string]> = [
+      ['WireGuard', 'WireGuard'],
+      ['AmneziaWG', 'AmneziaWG'],
+      ['AmneziaWG 2.0', 'AmneziaWG 2.0'],
+      ['AmneziaWG 3.0', 'AmneziaWG 3.0'],
+      ['AmneziaWG 3.1', 'AmneziaWG 3.1'],
+      ['WARP', 'WARP'],
+      ['WARP (AWG)', 'WARP (AWG)'],
+    ];
+    for (const [protoType, expectedLabel] of cases) {
+      const meta = resolveSectionEngineMeta({
+        sectionName: `sec_${protoType}`,
+        action: 'proxy',
+        outbounds: [
+          {
+            code: `ob_${protoType}`,
+            displayName: protoType,
+            type: protoType,
+            selected: true,
+          },
+        ],
+      });
+      const labels = meta.engineBadges.map((b: any) => b.label);
+      expect(labels).toContain(expectedLabel);
+      expect(labels).not.toContain('AWG / WG');
+    }
   });
 });

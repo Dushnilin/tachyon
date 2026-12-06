@@ -2155,12 +2155,13 @@ export function resolveSectionEngineMeta(
         (activeChild?.displayName && o.displayName === activeChild.displayName),
     );
 
-    let protoRaw = (
+    let rawProtoType = (
       activeChild?.type ||
       matchedNode?.type ||
       selectedOutbound?.type ||
       ''
-    ).toUpperCase();
+    ).trim();
+    let protoRaw = rawProtoType.toUpperCase();
 
     if (!protoRaw || groupMetaTypes.has(protoRaw)) {
       const firstRealNode =
@@ -2171,7 +2172,8 @@ export function resolveSectionEngineMeta(
           (o) => o.type && !groupMetaTypes.has(o.type.toUpperCase()),
         );
       if (firstRealNode?.type) {
-        protoRaw = firstRealNode.type.toUpperCase();
+        rawProtoType = firstRealNode.type.trim();
+        protoRaw = rawProtoType.toUpperCase();
       }
     }
 
@@ -2193,18 +2195,35 @@ export function resolveSectionEngineMeta(
           singleSourceType === 'warp' ||
           selectedTypeUpper.includes('WARP')))
     ) {
-      pushBadge('WARP', 'proxy', 'Cloudflare WARP', () => renderCloudIcon(11));
+      if (protoRaw.includes('AWG')) {
+        pushBadge('WARP (AWG)', 'proxy', 'Cloudflare WARP (AmneziaWG)', () =>
+          renderCloudIcon(11),
+        );
+      } else {
+        pushBadge('WARP', 'proxy', 'Cloudflare WARP', () =>
+          renderCloudIcon(11),
+        );
+      }
     } else if (
       protoRaw.includes('AWG') ||
-      protoRaw.includes('WIREGUARD') ||
       protoRaw.includes('AMNEZIA') ||
       (!protoRaw &&
         (rawAction === 'awg' ||
-          singleSourceType === 'amnezia_config' ||
           singleSourceType === 'awg' ||
           selectedTypeUpper.includes('AWG') ||
+          selectedTypeUpper.includes('AMNEZIA')))
+    ) {
+      const verMatch = rawProtoType.match(/\b(1\.0|1\.5|2\.0|3\.0|3\.1)\b/);
+      const awgBadge = verMatch ? `AmneziaWG ${verMatch[1]}` : 'AmneziaWG';
+      pushBadge(awgBadge, 'proxy', awgBadge, () => renderLockIcon(11));
+    } else if (
+      protoRaw.includes('WIREGUARD') ||
+      (!protoRaw &&
+        (singleSourceType === 'wireguard' ||
           selectedTypeUpper.includes('WIREGUARD')))
     ) {
+      pushBadge('WireGuard', 'proxy', 'WireGuard', () => renderLockIcon(11));
+    } else if (!protoRaw && singleSourceType === 'amnezia_config') {
       pushBadge('AWG / WG', 'proxy', 'AmneziaWG / WireGuard', () =>
         renderLockIcon(11),
       );

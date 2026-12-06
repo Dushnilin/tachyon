@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { extractWarpAwgFields } from '../helpers/amneziaConfigList';
 import { tr } from './helpers/i18n';
 import { hasEditionFeature } from './helpers/edition';
 import { getIPv6ModeLabel, normalizeIpv6Mode } from './helpers/ipv6Summary';
@@ -1354,7 +1355,7 @@ export function openConnectionWizardModal(
   let warpServerPort = '2408';
   let warpReserved = '';
   let warpMtu = '1280';
-  let warpFakePackets = '5-10';
+  let warpFakePackets = '';
   const warpAwgOptions: Record<string, string> = {};
   let isGeneratingWarp = false;
 
@@ -1388,28 +1389,13 @@ export function openConnectionWizardModal(
         warpServerPort = m[2];
       }
     }
-    const awgKeys = [
-      'awg_version',
-      'awg_jc',
-      'awg_jmin',
-      'awg_jmax',
-      'awg_s1',
-      'awg_s2',
-      'awg_s3',
-      'awg_s4',
-      'awg_h1',
-      'awg_h2',
-      'awg_h3',
-      'awg_h4',
-      'awg_i1',
-      'awg_i2',
-      'awg_i3',
-      'awg_i4',
-      'awg_i5',
-    ];
-    for (const k of awgKeys) {
-      if (data[k] !== undefined && data[k] !== null && String(data[k]) !== '') {
-        warpAwgOptions[k] = String(data[k]);
+    const extracted = extractWarpAwgFields(data);
+    if (extracted.reserved && !warpReserved) {
+      warpReserved = extracted.reserved;
+    }
+    for (const [k, v] of Object.entries(extracted)) {
+      if (k !== 'reserved') {
+        warpAwgOptions[k] = v;
       }
     }
   };

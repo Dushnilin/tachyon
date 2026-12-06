@@ -4405,4 +4405,134 @@ describe('getDashboardSections', () => {
     const excluded = applyDashboardServerFilter(excludeSection, outbounds);
     expect(excluded.map((o) => o.code)).toEqual(['srv-fi-1', 'srv-nl-1']);
   });
+
+  it('prefers protocol_labels over runtime WireGuard and supports wireguard source_type', async () => {
+    mocks.getConfigSections.mockResolvedValue([
+      proxySection({
+        '.name': 'wg_sec',
+        action: 'proxy',
+        selector_proxy_links: undefined,
+        urltests: undefined,
+        urltest_settings: undefined,
+        outbound_source_refs: [
+          's_wg',
+          's_awg',
+          's_awg30',
+          's_awg31',
+          's_warp',
+          's_warp_awg',
+        ],
+      }),
+      {
+        '.name': 's_wg',
+        '.type': 'outbound_source',
+        source_type: 'wireguard',
+        name: 'Plain WG',
+        enabled: '1',
+      },
+      {
+        '.name': 's_awg',
+        '.type': 'outbound_source',
+        source_type: 'awg',
+        awg_server_address: '198.51.100.2',
+        name: 'AWG Generic',
+        enabled: '1',
+      },
+      {
+        '.name': 's_awg30',
+        '.type': 'outbound_source',
+        source_type: 'awg',
+        awg_server_address: '198.51.100.3',
+        name: 'AWG 3.0',
+        enabled: '1',
+      },
+      {
+        '.name': 's_awg31',
+        '.type': 'outbound_source',
+        source_type: 'awg',
+        awg_server_address: '198.51.100.4',
+        name: 'AWG 3.1',
+        enabled: '1',
+      },
+      {
+        '.name': 's_warp',
+        '.type': 'outbound_source',
+        source_type: 'warp',
+        name: 'WARP Plain',
+        enabled: '1',
+      },
+      {
+        '.name': 's_warp_awg',
+        '.type': 'outbound_source',
+        source_type: 'warp',
+        name: 'WARP AWG',
+        enabled: '1',
+      },
+    ]);
+    mocks.getClashApiProxies.mockResolvedValue({
+      success: true,
+      data: {
+        proxies: {
+          'sel-wg_sec': proxy('Selector', {
+            now: 'wg-s_awg31',
+            all: [
+              'wg-s_wg',
+              'wg-s_awg',
+              'wg-s_awg30',
+              'wg-s_awg31',
+              'warp-s_warp',
+              'warp-s_warp_awg',
+            ],
+          }),
+          'wg-s_wg': proxy('WireGuard', { name: 'wg-s_wg' }),
+          'wg-s_awg': proxy('WireGuard', { name: 'wg-s_awg' }),
+          'wg-s_awg30': proxy('WireGuard', { name: 'wg-s_awg30' }),
+          'wg-s_awg31': proxy('WireGuard', { name: 'wg-s_awg31' }),
+          'warp-s_warp': proxy('WireGuard', { name: 'warp-s_warp' }),
+          'warp-s_warp_awg': proxy('WireGuard', { name: 'warp-s_warp_awg' }),
+        },
+      },
+    });
+    mocks.getOutboundMetadata.mockResolvedValue({
+      success: true,
+      data: {
+        names: {
+          'wg-s_wg': 'Plain WG',
+          'wg-s_awg': 'AWG Generic',
+          'wg-s_awg30': 'AWG 3.0',
+          'wg-s_awg31': 'AWG 3.1',
+          'warp-s_warp': 'WARP Plain',
+          'warp-s_warp_awg': 'WARP AWG',
+        },
+        protocols: {
+          'wg-s_wg': 'wireguard',
+          'wg-s_awg': 'amneziawg',
+          'wg-s_awg30': 'amneziawg',
+          'wg-s_awg31': 'amneziawg',
+          'warp-s_warp': 'warp',
+          'warp-s_warp_awg': 'warp',
+        },
+        protocol_labels: {
+          'wg-s_wg': 'WireGuard',
+          'wg-s_awg': 'AmneziaWG',
+          'wg-s_awg30': 'AmneziaWG 3.0',
+          'wg-s_awg31': 'AmneziaWG 3.1',
+          'warp-s_warp': 'WARP',
+          'warp-s_warp_awg': 'WARP (AWG)',
+        },
+      },
+    });
+
+    const result = await getDashboardSections();
+    expect(result.success).toBe(true);
+    const sec = result.data.find((s) => s.sectionName === 'wg_sec')!;
+    expect(sec.outbounds.map((o) => [o.code, o.type])).toEqual([
+      ['wg-s_wg', 'WireGuard'],
+      ['wg-s_awg', 'AmneziaWG'],
+      ['wg-s_awg30', 'AmneziaWG 3.0'],
+      ['wg-s_awg31', 'AmneziaWG 3.1'],
+      ['warp-s_warp', 'WARP'],
+      ['warp-s_warp_awg', 'WARP (AWG)'],
+    ]);
+  });
 });

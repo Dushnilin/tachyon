@@ -604,7 +604,7 @@ function loadGlobalPoolChoices() {
             src.amnezia_configs || src.selector_amnezia_configs,
           );
           if (awgList.length > 0) {
-            awgList.forEach((entry) => {
+            awgList.forEach((entry, idx) => {
               let cname = sname;
               try {
                 const parsed = JSON.parse(entry);
@@ -616,17 +616,41 @@ function loadGlobalPoolChoices() {
                   cname = parsed.name.trim();
                 }
               } catch (_e) {}
+              let resolvedProto = 'amneziawg';
+              if (
+                stype === 'amnezia_config' &&
+                typeof main !== 'undefined' &&
+                typeof main.parseAmneziaEntryMeta === 'function'
+              ) {
+                const meta = main.parseAmneziaEntryMeta(entry, idx);
+                if (meta && meta.protocol === 'WireGuard') {
+                  resolvedProto = 'wireguard';
+                }
+              }
               if (cname) {
                 upsertServer(cname, {
-                  proto: 'amneziawg',
+                  proto: resolvedProto,
                   prefix: pfx,
                   sourceId: sid,
                 });
               }
             });
           } else if (sname) {
+            let resolvedProto = 'amneziawg';
+            const rawConfText = String(src.amnezia_conf_text || '').trim();
+            if (
+              stype === 'amnezia_config' &&
+              rawConfText &&
+              typeof main !== 'undefined' &&
+              typeof main.parseAmneziaEntryMeta === 'function'
+            ) {
+              const meta = main.parseAmneziaEntryMeta(rawConfText, 0);
+              if (meta && meta.protocol === 'WireGuard') {
+                resolvedProto = 'wireguard';
+              }
+            }
             upsertServer(sname, {
-              proto: 'amneziawg',
+              proto: resolvedProto,
               prefix: pfx,
               sourceId: sid,
             });
@@ -3695,16 +3719,42 @@ function parseOpenvpnConfig(text) {
 }
 
 function parseAwgConfigText(text) {
+  if (
+    typeof main !== 'undefined' &&
+    typeof main.parseAwgConfigText === 'function'
+  ) {
+    return main.parseAwgConfigText(text);
+  }
   const kv = {};
+  const multiKeys = new Set([
+    'address',
+    'local_address',
+    'ip',
+    'client_ip',
+    'allowedips',
+    'allowed_ips',
+    'dns',
+  ]);
   String(text || '')
     .split(/\r?\n/)
     .forEach((raw) => {
-      const line = raw.replace(/#.*$/, '').trim();
-      const eq = line.indexOf('=');
+      const trimmed = raw.trim();
+      if (
+        !trimmed ||
+        trimmed.startsWith('#') ||
+        trimmed.startsWith(';') ||
+        /^\[[^\]]+\]$/.test(trimmed)
+      )
+        return;
+      const eq = trimmed.indexOf('=');
       if (eq > 0) {
-        const k = line.slice(0, eq).trim().toLowerCase();
-        const v = line.slice(eq + 1).trim();
-        kv[k] = v;
+        const k = trimmed.slice(0, eq).trim().toLowerCase();
+        const rawVal = trimmed.slice(eq + 1).trim();
+        const v = rawVal.startsWith('<')
+          ? rawVal
+          : rawVal.replace(/[#;].*$/, '').trim();
+        if (!v) return;
+        kv[k] = multiKeys.has(k) && kv[k] ? `${kv[k]}, ${v}` : v;
       }
     });
   return kv;
@@ -5311,46 +5361,72 @@ function createOutboundsContent(section) {
         if (data.mtu) {
           setModalFieldValue(section, sectionId, 'awg_mtu', String(data.mtu));
         }
-        const rawReserved =
-          data.awg_reserved !== undefined
-            ? data.awg_reserved
-            : data.wg_reserved !== undefined
-              ? data.wg_reserved
-              : data.reserved;
-        if (rawReserved !== undefined && rawReserved !== null) {
-          const reservedStr = Array.isArray(rawReserved)
-            ? rawReserved
-                .map((v) => String(v ?? '').trim())
-                .filter(Boolean)
-                .join(',')
-            : String(rawReserved).trim();
-          if (reservedStr) {
-            setModalFieldValue(section, sectionId, 'awg_reserved', reservedStr);
+        if (
+          typeof main !== 'undefined' &&
+          typeof main.extractWarpAwgFields === 'function'
+        ) {
+          const awgFields = main.extractWarpAwgFields(data);
+          if (awgFields.reserved) {
+            setModalFieldValue(
+              section,
+              sectionId,
+              'awg_reserved',
+              awgFields.reserved,
+            );
           }
+          Object.entries(awgFields).forEach(([uciKey, val]) => {
+            if (uciKey !== 'reserved') {
+              setModalFieldValue(section, sectionId, uciKey, val);
+            }
+          });
+        } else {
+          const rawReserved =
+            data.awg_reserved !== undefined
+              ? data.awg_reserved
+              : data.wg_reserved !== undefined
+                ? data.wg_reserved
+                : data.reserved;
+          if (rawReserved !== undefined && rawReserved !== null) {
+            const reservedStr = Array.isArray(rawReserved)
+              ? rawReserved
+                  .map((v) => String(v ?? '').trim())
+                  .filter(Boolean)
+                  .join(',')
+              : String(rawReserved).trim();
+            if (reservedStr) {
+              setModalFieldValue(
+                section,
+                sectionId,
+                'awg_reserved',
+                reservedStr,
+              );
+            }
+          }
+          [
+            ['awg_jc', 'jc'],
+            ['awg_jmin', 'jmin'],
+            ['awg_jmax', 'jmax'],
+            ['awg_s1', 's1'],
+            ['awg_s2', 's2'],
+            ['awg_s3', 's3'],
+            ['awg_s4', 's4'],
+            ['awg_h1', 'h1'],
+            ['awg_h2', 'h2'],
+            ['awg_h3', 'h3'],
+            ['awg_h4', 'h4'],
+            ['awg_i1', 'i1'],
+            ['awg_i2', 'i2'],
+            ['awg_i3', 'i3'],
+            ['awg_i4', 'i4'],
+            ['awg_i5', 'i5'],
+          ].forEach(([uciKey, altKey]) => {
+            const val =
+              data[uciKey] !== undefined ? data[uciKey] : data[altKey];
+            if (val !== undefined && val !== null && String(val) !== '') {
+              setModalFieldValue(section, sectionId, uciKey, String(val));
+            }
+          });
         }
-        [
-          ['awg_jc', 'jc'],
-          ['awg_jmin', 'jmin'],
-          ['awg_jmax', 'jmax'],
-          ['awg_s1', 's1'],
-          ['awg_s2', 's2'],
-          ['awg_s3', 's3'],
-          ['awg_s4', 's4'],
-          ['awg_h1', 'h1'],
-          ['awg_h2', 'h2'],
-          ['awg_h3', 'h3'],
-          ['awg_h4', 'h4'],
-          ['awg_i1', 'i1'],
-          ['awg_i2', 'i2'],
-          ['awg_i3', 'i3'],
-          ['awg_i4', 'i4'],
-          ['awg_i5', 'i5'],
-        ].forEach(([uciKey, altKey]) => {
-          const val = data[uciKey] !== undefined ? data[uciKey] : data[altKey];
-          if (val !== undefined && val !== null && String(val) !== '') {
-            setModalFieldValue(section, sectionId, uciKey, String(val));
-          }
-        });
         ui.addNotification(
           null,
           E('p', _('WARP configuration generated and filled.')),
@@ -5398,11 +5474,17 @@ function createOutboundsContent(section) {
       reader.onload = (e) => {
         const content = String((e.target && e.target.result) || '');
         const kv = parseAwgConfigText(content);
-        if (kv.address) {
-          const addrs = kv.address
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean);
+        const rawAddr =
+          kv.address || kv.local_address || kv.ip || kv.client_ip || '';
+        if (rawAddr) {
+          const addrs =
+            typeof main !== 'undefined' &&
+            typeof main.splitWgAddresses === 'function'
+              ? main.splitWgAddresses(rawAddr)
+              : String(rawAddr)
+                  .split(/[\s,]+/)
+                  .map((s) => s.trim())
+                  .filter(Boolean);
           setModalFieldValue(section, sectionId, 'awg_local_address', addrs);
         }
         if (kv.privatekey)
@@ -5564,27 +5646,39 @@ function createOutboundsContent(section) {
             'awg_disable_cookies',
             /^(1|true|yes|on)$/i.test(kv.disablecookies) ? '1' : '0',
           );
-        const hasV31Field = [
-          'randomtrailers',
-          'disablecookies',
-          'rekeyaftertime',
-          'rekeytimeout',
-          'rejectaftertime',
-          'keepalivetimeout',
-          'maxhandshakeattempts',
-          'id',
-          'ip',
-          'ib',
-        ].some((k) => kv[k] !== undefined && String(kv[k]).trim() !== '');
-        const hasV30Field = [
-          'headerprotectionkey',
-          'contentpaddingaddition',
-        ].some((k) => kv[k] !== undefined && String(kv[k]).trim() !== '');
-        const detectedAwgVersion = hasV31Field
-          ? '3.1'
-          : hasV30Field
-            ? '3.0'
-            : '2.0';
+        const detectedAwgVersion =
+          typeof main !== 'undefined' &&
+          typeof main.detectAwgVersionFromConf === 'function'
+            ? main.detectAwgVersionFromConf(kv)
+            : [
+                  'randomtrailers',
+                  'random_trailers',
+                  'disablecookies',
+                  'disable_cookies',
+                  'rekeyaftertime',
+                  'rekey_after_time',
+                  'rekeytimeout',
+                  'rekey_timeout',
+                  'rejectaftertime',
+                  'reject_after_time',
+                  'keepalivetimeout',
+                  'keepalive_timeout',
+                  'maxhandshakeattempts',
+                  'max_handshake_attempts',
+                ].some(
+                  (k) => kv[k] !== undefined && String(kv[k]).trim() !== '',
+                )
+              ? '3.1'
+              : [
+                    'headerprotectionkey',
+                    'header_protection_key',
+                    'contentpaddingaddition',
+                    'content_padding_addition',
+                  ].some(
+                    (k) => kv[k] !== undefined && String(kv[k]).trim() !== '',
+                  )
+                ? '3.0'
+                : '2.0';
         setModalFieldValue(
           section,
           sectionId,
@@ -5778,25 +5872,6 @@ function createOutboundsContent(section) {
   o.value('3.1', _('AWG 3.1 (Random Trailers & Cookie Control)'));
   o.depends('source_type', 'awg');
   o.write = function (section_id, formvalue) {
-    if (formvalue === '2.0') {
-      uci.unset('tachyon', section_id, 'awg_header_protection_key');
-      uci.unset('tachyon', section_id, 'awg_content_padding_addition');
-      uci.unset('tachyon', section_id, 'awg_rekey_after_time');
-      uci.unset('tachyon', section_id, 'awg_rekey_timeout');
-      uci.unset('tachyon', section_id, 'awg_reject_after_time');
-      uci.unset('tachyon', section_id, 'awg_keepalive_timeout');
-      uci.unset('tachyon', section_id, 'awg_max_handshake_attempts');
-      uci.unset('tachyon', section_id, 'awg_random_trailers');
-      uci.unset('tachyon', section_id, 'awg_disable_cookies');
-    } else if (formvalue === '3.0') {
-      uci.unset('tachyon', section_id, 'awg_rekey_after_time');
-      uci.unset('tachyon', section_id, 'awg_rekey_timeout');
-      uci.unset('tachyon', section_id, 'awg_reject_after_time');
-      uci.unset('tachyon', section_id, 'awg_keepalive_timeout');
-      uci.unset('tachyon', section_id, 'awg_max_handshake_attempts');
-      uci.unset('tachyon', section_id, 'awg_random_trailers');
-      uci.unset('tachyon', section_id, 'awg_disable_cookies');
-    }
     return uci.set('tachyon', section_id, 'awg_version', formvalue);
   };
 
@@ -5961,32 +6036,52 @@ function createOutboundsContent(section) {
         if (data.mtu) {
           setModalFieldValue(section, sectionId, 'warp_mtu', String(data.mtu));
         }
-        const awgKeys = [
-          'awg_version',
-          'awg_jc',
-          'awg_jmin',
-          'awg_jmax',
-          'awg_s1',
-          'awg_s2',
-          'awg_s3',
-          'awg_s4',
-          'awg_h1',
-          'awg_h2',
-          'awg_h3',
-          'awg_h4',
-          'awg_i1',
-          'awg_i2',
-          'awg_i3',
-          'awg_i4',
-          'awg_i5',
-        ];
-        awgKeys.forEach((k) => {
-          const val =
-            data[k] !== undefined ? data[k] : data[k.replace(/^awg_/, '')];
-          if (val !== undefined && val !== null && String(val) !== '') {
-            uci.set('tachyon', sectionId, k, String(val));
+        if (
+          typeof main !== 'undefined' &&
+          typeof main.extractWarpAwgFields === 'function'
+        ) {
+          const awgFields = main.extractWarpAwgFields(data);
+          if (awgFields.reserved) {
+            setModalFieldValue(
+              section,
+              sectionId,
+              'warp_reserved',
+              awgFields.reserved,
+            );
           }
-        });
+          Object.entries(awgFields).forEach(([k, val]) => {
+            if (k !== 'reserved') {
+              uci.set('tachyon', sectionId, k, val);
+            }
+          });
+        } else {
+          const awgKeys = [
+            'awg_version',
+            'awg_jc',
+            'awg_jmin',
+            'awg_jmax',
+            'awg_s1',
+            'awg_s2',
+            'awg_s3',
+            'awg_s4',
+            'awg_h1',
+            'awg_h2',
+            'awg_h3',
+            'awg_h4',
+            'awg_i1',
+            'awg_i2',
+            'awg_i3',
+            'awg_i4',
+            'awg_i5',
+          ];
+          awgKeys.forEach((k) => {
+            const val =
+              data[k] !== undefined ? data[k] : data[k.replace(/^awg_/, '')];
+            if (val !== undefined && val !== null && String(val) !== '') {
+              uci.set('tachyon', sectionId, k, String(val));
+            }
+          });
+        }
         ui.addNotification(
           null,
           E('p', _('WARP configuration generated and filled.')),

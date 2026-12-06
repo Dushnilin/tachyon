@@ -808,6 +808,7 @@ function hydrateConfigSections(configSections: Tachyon.ConfigSection[]) {
         extraOutboundJsons.push(...getRawListValues(payload));
       } else if (
         [
+          'wireguard',
           'warp',
           'anytls',
           'naive',
@@ -2518,7 +2519,7 @@ function inferProtocolFromLink(link?: string): string {
     return 'socks';
   }
   if (scheme === 'https') return 'http';
-  if (scheme === 'wg') return 'wireguard';
+  if (scheme === 'wg' || scheme === 'wireguard') return 'wireguard';
   if (scheme === 'awg' || scheme === 'vpn') return 'amneziawg';
   return scheme;
 }
@@ -2529,6 +2530,13 @@ function dashboardOutboundType(
   outboundMetadata?: Tachyon.GetOutboundMetadata,
   link?: string,
 ) {
+  const protocolLabel = lookupMetadataField(
+    outboundMetadata?.protocol_labels,
+    code,
+  );
+  if (protocolLabel && protocolLabel.trim()) {
+    return protocolLabel.trim();
+  }
   const metaProto = (
     lookupMetadataField(outboundMetadata?.protocols, code) || ''
   ).toLowerCase();
@@ -2541,7 +2549,7 @@ function dashboardOutboundType(
         ? linkProto
         : metaProto || rtProto || linkProto;
   if (proto === 'amneziawg' || proto === 'awg') return 'AmneziaWG';
-  if (proto === 'wireguard') return 'WireGuard';
+  if (proto === 'wireguard' || proto === 'wg') return 'WireGuard';
   if (proto === 'fptn') return 'FPTN';
   if (proto === 'shadowtls') return 'ShadowTLS';
   if (proto === 'desync') return 'Native Desync';
@@ -3345,12 +3353,15 @@ function buildProxyGroupOutbounds(
               name:
                 outboundMetadata?.names?.[code] || jsonOutbound?.name || code,
               type:
+                outboundMetadata?.protocol_labels?.[code] ||
                 jsonOutbound?.type ||
                 outboundMetadata?.protocols?.[code] ||
                 outboundMetadata?.transports?.[code] ||
-                (link.startsWith('wireguard://') || link.startsWith('vpn://')
-                  ? 'AmneziaWG'
-                  : 'VLESS'),
+                (link.startsWith('wireguard://') || link.startsWith('wg://')
+                  ? 'WireGuard'
+                  : link.startsWith('awg://') || link.startsWith('vpn://')
+                    ? 'AmneziaWG'
+                    : 'VLESS'),
               udp: true,
               history: [],
               all: [],
@@ -3875,6 +3886,9 @@ function getOutboundMetadata(dashboardCache?: DashboardSectionCache) {
     countries: objectMap(metadata.countries),
     transports: objectMap(metadata.transports),
     protocols: objectMap(metadata.protocols),
+    ...(metadata.protocol_labels
+      ? { protocol_labels: objectMap(metadata.protocol_labels) }
+      : {}),
     securities: objectMap(metadata.securities),
     ports: objectMap(metadata.ports),
     details: objectMap(metadata.details),
@@ -3908,6 +3922,14 @@ function mergeOutboundMetaRecords(
     countries: { ...base?.countries, ...extra?.countries },
     transports: { ...base?.transports, ...extra?.transports },
     protocols: { ...base?.protocols, ...extra?.protocols },
+    ...(base?.protocol_labels || extra?.protocol_labels
+      ? {
+          protocol_labels: {
+            ...base?.protocol_labels,
+            ...extra?.protocol_labels,
+          },
+        }
+      : {}),
     securities: { ...base?.securities, ...extra?.securities },
     ports: { ...base?.ports, ...extra?.ports },
     details: { ...base?.details, ...extra?.details },
@@ -3934,6 +3956,7 @@ const OUTBOUND_METADATA_FIELDS: Array<keyof Tachyon.GetOutboundMetadata> = [
   'countries',
   'transports',
   'protocols',
+  'protocol_labels',
   'securities',
   'ports',
   'details',
@@ -4483,6 +4506,14 @@ export async function getDashboardSections(
                     ...mMeta.protocols,
                     ...outboundMetadata?.protocols,
                   },
+                  ...(mMeta.protocol_labels || outboundMetadata?.protocol_labels
+                    ? {
+                        protocol_labels: {
+                          ...mMeta.protocol_labels,
+                          ...outboundMetadata?.protocol_labels,
+                        },
+                      }
+                    : {}),
                   securities: {
                     ...mMeta.securities,
                     ...outboundMetadata?.securities,
