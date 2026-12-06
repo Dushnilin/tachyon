@@ -1,7 +1,7 @@
 //! Candidate endpoint generation and isolated tachyon-core SOCKS5 verification probes.
 
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rand::seq::SliceRandom;
 use serde_json::{Map, Value, json};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::core_mgr::{CoreManager, WarpAccountBundle};
@@ -107,8 +107,15 @@ pub fn generate_candidate_endpoints(
         }
         match p {
             "masque" => {
-                for &ip in BUILTIN_MASQUE_H3_IPS {
-                    for &port in BUILTIN_MASQUE_PORTS {
+                // Prioritize :443 and :8443 across all H3 anycast IPs before dead fallback ports.
+                let mut ordered_ports: Vec<u16> = vec![443, 8443];
+                for &port in BUILTIN_MASQUE_PORTS {
+                    if !ordered_ports.contains(&port) {
+                        ordered_ports.push(port);
+                    }
+                }
+                for port in ordered_ports {
+                    for &ip in BUILTIN_MASQUE_H3_IPS {
                         let ep = format_endpoint(ip, port);
                         if seen.insert(format!("{p}:{ep}")) {
                             batch.push(CandidateEndpoint {
@@ -131,9 +138,10 @@ pub fn generate_candidate_endpoints(
                     }
                 }
                 h2_ips.shuffle(&mut rng);
-                for ip in h2_ips.into_iter().take(4) {
-                    for &port in &[443u16, 4443, 1701, 8095] {
-                        let ep = format_endpoint(&ip, port);
+                let sampled: Vec<String> = h2_ips.into_iter().take(6).collect();
+                for &port in &[443u16, 8443, 4443, 1701, 8095] {
+                    for ip in &sampled {
+                        let ep = format_endpoint(ip, port);
                         if seen.insert(format!("{p}:{ep}")) {
                             batch.push(CandidateEndpoint {
                                 protocol: p.to_string(),
@@ -586,42 +594,97 @@ pub(super) async fn curl_via_proxy_custom_capped(
     }
 }
 
+pub(crate) const MISSING_CURL_ERROR_MSG: &str = "curl не найден (установите пакет curl)";
+
+pub(super) async fn check_curl_available_with_bin(bin: &str) -> bool {
+    let mut cmd = Command::new(bin);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    matches!(
+        tokio::time::timeout(Duration::from_secs(2), cmd.status()).await,
+        Ok(Ok(status)) if status.success()
+    )
+}
+
+pub(super) async fn check_curl_available() -> bool {
+    check_curl_available_with_bin("curl").await
+}
+
+pub(super) async fn check_tcp_wan_probe(addrs: &[SocketAddr], timeout: Duration) -> bool {
+    for &addr in addrs {
+        if let Ok(Ok(_stream)) =
+            tokio::time::timeout(timeout, crate::net_stack::connect_tcp_bypass(addr)).await
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) async fn check_direct_wan_reachable() -> bool {
-    for url in [
+    const WAN_CHECK_URLS: [&str; 2] = [
         "https://speed.cloudflare.com/__down?bytes=16",
         "https://www.gstatic.com/generate_204",
-    ] {
-        let mut cmd = Command::new("curl");
-        cmd.args([
-            "-sS",
-            "--proto",
-            "=http,https",
-            "--max-redirs",
-            "0",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
-            "--connect-timeout",
-            "3",
-            "--max-time",
-            "5",
-            url,
-        ])
-        .kill_on_drop(true);
-        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(6), cmd.output()).await
-            && out.status.success()
-        {
-            let code: u16 = String::from_utf8_lossy(&out.stdout)
-                .trim()
-                .parse()
-                .unwrap_or(0);
-            if (200..400).contains(&code) {
+    ];
+    if check_curl_available().await {
+        for url in WAN_CHECK_URLS {
+            let mut cmd = Command::new("curl");
+            cmd.args([
+                "-sS",
+                "--proto",
+                "=http,https",
+                "--max-redirs",
+                "0",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                "--connect-timeout",
+                "3",
+                "--max-time",
+                "5",
+                url,
+            ])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+            if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(6), cmd.output()).await
+                && out.status.success()
+            {
+                let code: u16 = String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .parse()
+                    .unwrap_or(0);
+                if (200..400).contains(&code) {
+                    return true;
+                }
+            }
+        }
+    } else {
+        // Stock OpenWrt ships `uclient-fetch` instead of `curl` by default.
+        for url in WAN_CHECK_URLS {
+            let mut cmd = Command::new("uclient-fetch");
+            cmd.args(["-q", "-T", "4", "-O", "/dev/null", url])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            if let Ok(Ok(status)) = tokio::time::timeout(Duration::from_secs(5), cmd.status()).await
+                && status.success()
+            {
                 return true;
             }
         }
     }
-    false
+    // Pure-Rust bypass-marked TCP fallback (survives missing curl and router firewall marks).
+    let wan_tcp_targets: [SocketAddr; 2] = [
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 443),
+    ];
+    check_tcp_wan_probe(&wan_tcp_targets, Duration::from_secs(3)).await
 }
 
 pub(super) fn build_probe_node_json(
@@ -735,6 +798,7 @@ pub(super) struct BatchProbeStats {
     pub(super) probed_count: usize,
     pub(super) meta_ok_count: usize,
     pub(super) aborted_reason: Option<String>,
+    pub(super) startup_error: Option<String>,
 }
 
 pub(super) fn is_low_ram_host() -> bool {
@@ -756,6 +820,43 @@ pub(super) fn is_low_ram_host() -> bool {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ProbeCoreRouteSettings {
+    pub(crate) default_mark: u32,
+    pub(crate) auto_detect_interface: bool,
+    pub(crate) default_interface: Option<String>,
+}
+
+impl Default for ProbeCoreRouteSettings {
+    fn default() -> Self {
+        Self {
+            default_mark: crate::net_stack::BYPASS_FWMARK_U32,
+            auto_detect_interface: true,
+            default_interface: None,
+        }
+    }
+}
+
+impl ProbeCoreRouteSettings {
+    pub(crate) fn from_settings(settings: &crate::store::GlobalSettings) -> Self {
+        let default_mark = if settings.proxy_mode == "tun" {
+            8226
+        } else {
+            crate::net_stack::BYPASS_FWMARK_U32
+        };
+        let out_iface = settings.output_network_interface.trim();
+        let bind_default_iface = !settings.mwan3_compat
+            && settings.enable_output_network_interface
+            && !out_iface.is_empty();
+        Self {
+            default_mark,
+            auto_detect_interface: !bind_default_iface && !settings.mwan3_compat,
+            default_interface: bind_default_iface.then(|| out_iface.to_string()),
+        }
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn build_temp_probe_core_config(
     inbounds: Vec<Value>,
     endpoints: Vec<Value>,
@@ -763,9 +864,26 @@ pub(crate) fn build_temp_probe_core_config(
     inbound_rules: Vec<Value>,
     clash_port: u16,
 ) -> Value {
+    build_temp_probe_core_config_with_route(
+        inbounds,
+        endpoints,
+        outbounds,
+        inbound_rules,
+        clash_port,
+        &ProbeCoreRouteSettings::default(),
+    )
+}
+
+pub(crate) fn build_temp_probe_core_config_with_route(
+    inbounds: Vec<Value>,
+    endpoints: Vec<Value>,
+    outbounds: Vec<Value>,
+    inbound_rules: Vec<Value>,
+    clash_port: u16,
+    route_settings: &ProbeCoreRouteSettings,
+) -> Value {
     let mut rules = vec![
         json!({ "action": "sniff" }),
-        json!({ "action": "resolve" }),
         json!({ "ip_is_private": true, "action": "reject" }),
         json!({
             "ip_cidr": [
@@ -805,17 +923,33 @@ pub(crate) fn build_temp_probe_core_config(
         }),
     ];
     rules.extend(inbound_rules);
+    let mut route_obj = json!({
+        "rules": rules,
+        "final": "direct",
+        "auto_detect_interface": route_settings.auto_detect_interface,
+        "default_mark": route_settings.default_mark,
+        "default_domain_resolver": "dns-local"
+    });
+    if let Some(ref iface) = route_settings.default_interface {
+        route_obj["default_interface"] = json!(iface);
+    }
     json!({
         "log": { "level": "warn", "timestamp": false },
         "dns": {
-            "servers": [{ "tag": "dns-local", "type": "udp", "server": "1.1.1.1", "detour": "direct" }],
+            "servers": [{
+                "tag": "dns-local",
+                "type": "udp",
+                "server": "1.1.1.1",
+                "server_port": 53,
+                "detour": "direct"
+            }],
             "final": "dns-local",
             "strategy": "ipv4_only"
         },
         "endpoints": endpoints,
         "inbounds": inbounds,
         "outbounds": outbounds,
-        "route": { "rules": rules, "final": "direct", "default_domain_resolver": "dns-local" },
+        "route": route_obj,
         "experimental": { "clash_api": { "external_controller": format!("127.0.0.1:{clash_port}") } }
     })
 }
@@ -833,9 +967,47 @@ pub(super) struct BatchProbeParams<'a> {
     pub(super) deadline: Instant,
     pub(super) data_dir: &'a Path,
     pub(super) core_version: &'a str,
+    pub(super) route_settings: &'a ProbeCoreRouteSettings,
     pub(super) net_ctx: &'a super::service_discovery::ScanNetworkContext,
     pub(super) scan_budget: &'a super::service_discovery::ScanBudgetTracker,
     pub(super) matrix: &'a Arc<std::sync::Mutex<super::service_discovery::CompatibilityMatrix>>,
+}
+
+async fn poll_temp_core_health(clash_port: u16) -> bool {
+    let fut = async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", clash_port))
+            .await
+            .ok()?;
+        let req = format!(
+            "GET /tachyon/health HTTP/1.1\r\nHost: 127.0.0.1:{clash_port}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).await.ok()?;
+        let mut buf = [0u8; 512];
+        let n = stream.read(&mut buf).await.ok()?;
+        let head = String::from_utf8_lossy(&buf[..n]);
+        let status_line = head.lines().next().unwrap_or("");
+        let code = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        Some((200..300).contains(&code))
+    };
+    matches!(
+        tokio::time::timeout(Duration::from_secs(1), fut).await,
+        Ok(Some(true))
+    )
+}
+
+fn format_redacted_stderr_snippet(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let redacted = crate::crypto_gen::redact_string(&text);
+    let single: String = redacted
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = single.split_whitespace().collect::<Vec<_>>().join(" ");
+    trimmed.chars().take(200).collect()
 }
 
 pub(super) async fn verify_candidates_batch_isolated(
@@ -854,6 +1026,7 @@ pub(super) async fn verify_candidates_batch_isolated(
         deadline,
         data_dir,
         core_version,
+        route_settings,
         net_ctx,
         scan_budget,
         matrix,
@@ -868,6 +1041,7 @@ pub(super) async fn verify_candidates_batch_isolated(
         probed_count: 0,
         meta_ok_count: 0,
         aborted_reason: None,
+        startup_error: None,
     };
     if batch.is_empty() || core_bin.trim().is_empty() {
         return stats;
@@ -922,7 +1096,14 @@ pub(super) async fn verify_candidates_batch_isolated(
     }
     outbounds.push(json!({ "type": "direct", "tag": "direct" }));
 
-    let cfg = build_temp_probe_core_config(inbounds, endpoints, outbounds, rules, clash_port);
+    let cfg = build_temp_probe_core_config_with_route(
+        inbounds,
+        endpoints,
+        outbounds,
+        rules,
+        clash_port,
+        route_settings,
+    );
 
     let Ok(td) = create_private_temp_dir("tachyon_warp_probe") else {
         return stats;
@@ -936,14 +1117,37 @@ pub(super) async fn verify_candidates_batch_isolated(
     let mut cmd = Command::new(core_bin);
     cmd.args(["run", "-c", &cfg_path.to_string_lossy()])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     let Ok(mut child) = cmd.spawn() else {
+        stats.startup_error = Some("failed to spawn tachyon-core".to_string());
         return stats;
     };
 
-    let health_url = format!("http://127.0.0.1:{clash_port}/tachyon/health");
+    const MAX_CORE_STDERR_BYTES: usize = 8192;
+    let stderr_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let stderr_task = child.stderr.take().map(|mut err_pipe| {
+        let buf_ref = Arc::clone(&stderr_buf);
+        tokio::spawn(async move {
+            let mut tmp = [0u8; 1024];
+            loop {
+                match err_pipe.read(&mut tmp).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if let Ok(mut g) = buf_ref.lock()
+                            && g.len() < MAX_CORE_STDERR_BYTES
+                        {
+                            let take = n.min(MAX_CORE_STDERR_BYTES - g.len());
+                            g.extend_from_slice(&tmp[..take]);
+                        }
+                    }
+                }
+            }
+        })
+    });
+
     let mut ready = false;
+    let mut exited_early: Option<std::process::ExitStatus> = None;
     for _ in 0..40 {
         if let Some(c) = ctrl
             && c.is_cancelled()
@@ -959,14 +1163,11 @@ pub(super) async fn verify_candidates_batch_isolated(
             let _ = child.wait().await;
             return stats;
         }
-        let mut hc = Command::new("curl");
-        hc.args(["-sf", "--max-time", "1", &health_url])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(2), hc.output()).await
-            && out.status.success()
-        {
+        if let Ok(Some(status)) = child.try_wait() {
+            exited_early = Some(status);
+            break;
+        }
+        if poll_temp_core_health(clash_port).await {
             ready = true;
             break;
         }
@@ -981,8 +1182,30 @@ pub(super) async fn verify_candidates_batch_isolated(
         }
     }
     if !ready {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
+        if exited_early.is_none() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        if let Some(task) = stderr_task {
+            let _ = tokio::time::timeout(Duration::from_millis(150), task).await;
+        }
+        let detail = stderr_buf
+            .lock()
+            .ok()
+            .map(|g| format_redacted_stderr_snippet(&g))
+            .unwrap_or_default();
+        let msg = if let Some(status) = exited_early {
+            if detail.is_empty() {
+                format!("tachyon-core exited early ({status})")
+            } else {
+                format!("tachyon-core exited early ({status}): {detail}")
+            }
+        } else if detail.is_empty() {
+            "tachyon-core readiness timeout".to_string()
+        } else {
+            format!("tachyon-core readiness timeout: {detail}")
+        };
+        stats.startup_error = Some(msg);
         return stats;
     }
 
@@ -1288,6 +1511,16 @@ pub(super) async fn verify_candidates_batch_isolated(
             service_any_matched: svc_outcome.as_ref().is_some_and(|o| o.any_matched),
             verified_unix: unix_now_secs(),
         };
+        if let Some(c) = ctrl
+            && c.is_cancelled()
+        {
+            stats.aborted_reason = Some("cancelled_by_user".to_string());
+            break;
+        }
+        if Instant::now() >= deadline {
+            stats.aborted_reason = Some("scan_timeout".to_string());
+            break;
+        }
         if !candidate_matches_all_checks(src, &cand_res) {
             stats.filtered_apps += 1;
             continue;
@@ -1332,6 +1565,10 @@ pub(super) async fn check_primary_core_slot_delay(
         }
     }
     Err(last_err)
+}
+
+pub(super) fn should_retry_post_apply_404(reason: &str) -> bool {
+    reason.contains("HTTP 404")
 }
 
 pub(super) fn core_proxies_contains_tag(proxies_opt: Option<&Value>, tag: &str) -> bool {

@@ -338,23 +338,23 @@ pub(super) async fn run_warpscout_accelerator(
     ctrl: Option<&Arc<ScanControl>>,
     deadline: Instant,
 ) -> anyhow::Result<Vec<CandidateEndpoint>> {
-    let proto = match WarpAutoProtocol::parse(&src.warp_auto_protocol) {
-        WarpAutoProtocol::Auto => "awg31",
-        other => other.as_str(),
+    let protocols: Vec<&'static str> = match WarpAutoProtocol::parse(&src.warp_auto_protocol) {
+        WarpAutoProtocol::Auto => {
+            let mut list = Vec::new();
+            if !bundle.wg_private_key.trim().is_empty() {
+                list.push("awg31");
+            }
+            if !bundle.masque_private_key.trim().is_empty() {
+                list.push("masque");
+                list.push("masque-h2");
+            }
+            if list.is_empty() {
+                list.extend(["awg31", "masque", "masque-h2"]);
+            }
+            list
+        }
+        other => vec![other.as_str()],
     };
-    let is_mq = proto == "masque" || proto == "masque-h2";
-    if is_mq && bundle.masque_private_key.is_empty() {
-        anyhow::bail!("MASQUE account missing for warpscout accelerator");
-    }
-    if !is_mq && bundle.wg_private_key.is_empty() {
-        anyhow::bail!("WG account missing for warpscout accelerator");
-    }
-    let td = create_private_temp_dir("tachyon_ws_accel")?;
-    let _guard = TempDirGuard { path: td.clone() };
-    let acct_path = td.join("acct.json");
-    let acct_json = build_warpscout_account_json(bundle, is_mq);
-    write_bytes_with_mode_if_changed(&acct_path, acct_json.to_string().as_bytes(), 0o600)?;
-
     let sni = if src.warp_auto_sni.trim().is_empty() {
         DEFAULT_MASQUE_SNI.to_string()
     } else {
@@ -366,18 +366,63 @@ pub(super) async fn run_warpscout_accelerator(
     } else {
         src.warp_auto_awg_i1.trim()
     };
-    let args = build_warpscout_scan_args(&acct_path, proto, &sni, i1, src);
 
-    let mut cmd = Command::new(scanner_bin);
-    cmd.args(&args).env("TMPDIR", &td);
-    let out = run_cancellable_cmd(cmd, Duration::from_secs(35), ctrl, deadline)
-        .await
-        .map_err(|r| anyhow::anyhow!("warpscout terminated: {r}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let detail = sanitize_warpscout_stderr(&stderr);
-        anyhow::bail!("warpscout exited with {}: {}", out.status, detail);
+    let mut combined = Vec::new();
+    let mut last_err: Option<anyhow::Error> = None;
+    for proto in protocols {
+        if ctrl.is_some_and(|c| c.is_cancelled()) || Instant::now() >= deadline {
+            break;
+        }
+        let is_mq = proto == "masque" || proto == "masque-h2";
+        if is_mq && bundle.masque_private_key.is_empty() {
+            last_err = Some(anyhow::anyhow!(
+                "MASQUE account missing for warpscout accelerator"
+            ));
+            continue;
+        }
+        if !is_mq && bundle.wg_private_key.is_empty() {
+            last_err = Some(anyhow::anyhow!(
+                "WG account missing for warpscout accelerator"
+            ));
+            continue;
+        }
+        let td = create_private_temp_dir("tachyon_ws_accel")?;
+        let _guard = TempDirGuard { path: td.clone() };
+        let acct_path = td.join("acct.json");
+        let acct_json = build_warpscout_account_json(bundle, is_mq);
+        write_bytes_with_mode_if_changed(&acct_path, acct_json.to_string().as_bytes(), 0o600)?;
+
+        let args = build_warpscout_scan_args(&acct_path, proto, &sni, i1, src);
+
+        let mut cmd = Command::new(scanner_bin);
+        cmd.args(&args).env("TMPDIR", &td);
+        let out = match run_cancellable_cmd(cmd, Duration::from_secs(35), ctrl, deadline).await {
+            Ok(o) => o,
+            Err(r) => {
+                last_err = Some(anyhow::anyhow!("warpscout terminated: {r}"));
+                continue;
+            }
+        };
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let detail = sanitize_warpscout_stderr(&stderr);
+            last_err = Some(anyhow::anyhow!(
+                "warpscout exited with {}: {}",
+                out.status,
+                detail
+            ));
+            continue;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        match parse_warpscout_scan_json(&stdout, proto, &sni) {
+            Ok(hits) => combined.extend(hits),
+            Err(e) => last_err = Some(anyhow::anyhow!("{e}")),
+        }
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    parse_warpscout_scan_json(&stdout, proto, &sni).map_err(|e| anyhow::anyhow!("{e}"))
+    if combined.is_empty()
+        && let Some(err) = last_err
+    {
+        return Err(err);
+    }
+    Ok(combined)
 }

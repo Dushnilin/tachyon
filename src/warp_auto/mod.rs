@@ -21,7 +21,9 @@ mod service_discovery;
 mod types;
 pub(crate) mod wg_noise;
 
-pub use native_scanner::{NativeScanOptions, format_native_scan_json, run_native_warp_scan};
+pub use native_scanner::{
+    NativeScanOptions, format_native_scan_json, run_native_warp_scan_with_stats,
+};
 
 pub use policy::{
     collect_all_public_statuses, hydrate_source_cached_nodes, validate_custom_probe_url,
@@ -467,7 +469,8 @@ async fn scan_and_reconcile_source_with_reg(
     let ctrl = Arc::clone(&reg.control);
     let _guard = scan_lock().lock().await;
     let started = Instant::now();
-    let deadline = started + Duration::from_secs(DEFAULT_SCAN_DEADLINE_SECS);
+    // Leave 5s headroom before the HTTP panel's 120s request timeout so timeout state persists cleanly.
+    let deadline = started + Duration::from_secs(DEFAULT_SCAN_DEADLINE_SECS.saturating_sub(5));
 
     let data_dir = data_dir_for_state(&core.state);
     let (src_snapshot, settings_snapshot, scan_hash, section_selected, failover_tags_raw) = {
@@ -594,6 +597,19 @@ async fn scan_and_reconcile_source_with_reg(
             .filter(|s| s.health != SlotHealthState::Empty)
             .count();
         st.last_bytes_downloaded = 0;
+        let _ = save_state_file(&st_path, &st);
+        return Ok(to_public_status_with_protection(
+            &src_snapshot,
+            &st,
+            &manual_tags,
+            &failover_tags,
+        ));
+    }
+
+    if !check_curl_available().await {
+        st.last_scan_unix = now;
+        st.last_error = MISSING_CURL_ERROR_MSG.to_string();
+        st.last_duration_ms = started.elapsed().as_millis() as u64;
         let _ = save_state_file(&st_path, &st);
         return Ok(to_public_status_with_protection(
             &src_snapshot,
@@ -802,10 +818,17 @@ async fn scan_and_reconcile_source_with_reg(
     let mut meta_ok_total = 0usize;
     let mut aborted_msg: Option<String> = None;
 
-    let (mq_cands, wg_cands): (Vec<_>, Vec<_>) = candidates
+    let (mut mq_cands, wg_cands): (Vec<_>, Vec<_>) = candidates
         .iter()
         .cloned()
         .partition(|c| c.protocol == "masque" || c.protocol == "masque-h2");
+    // Probe :443 and :8443 MASQUE endpoints first so dead non-443 fallback ports never delay healthy hits.
+    mq_cands.sort_by_key(|c| match c.port {
+        443 => 0u8,
+        8443 => 1u8,
+        _ => 2u8,
+    });
+    let route_settings = ProbeCoreRouteSettings::from_settings(&settings_snapshot);
     let tier =
         service_discovery::ResourceTier::parse_or_auto(&src_snapshot.warp_auto_resource_tier);
     let scan_budget = service_discovery::ScanBudgetTracker::for_tier(tier);
@@ -826,8 +849,17 @@ async fn scan_and_reconcile_source_with_reg(
         &probe_bundle,
     );
 
+    let mut startup_error_note: Option<String> = None;
     for chunk in mq_cands.chunks(mq_batch_size) {
-        if all_verified.len() >= cap_verified || ctrl.is_cancelled() || Instant::now() >= deadline {
+        if all_verified.len() >= cap_verified {
+            break;
+        }
+        if ctrl.is_cancelled() {
+            aborted_msg = Some("cancelled_by_user".to_string());
+            break;
+        }
+        if Instant::now() >= deadline {
+            aborted_msg = Some("scan_timeout".to_string());
             break;
         }
         let rem_need = cap_verified.saturating_sub(all_verified.len());
@@ -844,6 +876,7 @@ async fn scan_and_reconcile_source_with_reg(
             deadline,
             data_dir: &data_dir,
             core_version: &core_version,
+            route_settings: &route_settings,
             net_ctx: &net_ctx,
             scan_budget: &scan_budget,
             matrix: &shared_matrix,
@@ -856,6 +889,9 @@ async fn scan_and_reconcile_source_with_reg(
         bytes_downloaded += res.bytes_downloaded;
         probed_total += res.probed_count;
         meta_ok_total += res.meta_ok_count;
+        if res.startup_error.is_some() {
+            startup_error_note = res.startup_error;
+        }
         all_verified.extend(res.verified);
         if let Some(reason) = res.aborted_reason {
             aborted_msg = Some(reason);
@@ -865,10 +901,15 @@ async fn scan_and_reconcile_source_with_reg(
 
     if aborted_msg.is_none() {
         for cand in wg_cands {
-            if all_verified.len() >= cap_verified
-                || ctrl.is_cancelled()
-                || Instant::now() >= deadline
-            {
+            if all_verified.len() >= cap_verified {
+                break;
+            }
+            if ctrl.is_cancelled() {
+                aborted_msg = Some("cancelled_by_user".to_string());
+                break;
+            }
+            if Instant::now() >= deadline {
+                aborted_msg = Some("scan_timeout".to_string());
                 break;
             }
             let res = verify_candidates_batch_isolated(BatchProbeParams {
@@ -884,6 +925,7 @@ async fn scan_and_reconcile_source_with_reg(
                 deadline,
                 data_dir: &data_dir,
                 core_version: &core_version,
+                route_settings: &route_settings,
                 net_ctx: &net_ctx,
                 scan_budget: &scan_budget,
                 matrix: &shared_matrix,
@@ -896,6 +938,9 @@ async fn scan_and_reconcile_source_with_reg(
             bytes_downloaded += res.bytes_downloaded;
             probed_total += res.probed_count;
             meta_ok_total += res.meta_ok_count;
+            if res.startup_error.is_some() {
+                startup_error_note = res.startup_error;
+            }
             all_verified.extend(res.verified);
             if let Some(reason) = res.aborted_reason {
                 aborted_msg = Some(reason);
@@ -955,6 +1000,7 @@ async fn scan_and_reconcile_source_with_reg(
             deadline,
             data_dir: &data_dir,
             core_version: &core_version,
+            route_settings: &route_settings,
             net_ctx: &retry_net_ctx,
             scan_budget: &scan_budget,
             matrix: &shared_matrix,
@@ -965,7 +1011,15 @@ async fn scan_and_reconcile_source_with_reg(
         filtered_apps += res.filtered_apps;
         probes_sent += res.probes_sent;
         bytes_downloaded += res.bytes_downloaded;
+        probed_total += res.probed_count;
+        meta_ok_total += res.meta_ok_count;
+        if res.startup_error.is_some() {
+            startup_error_note = res.startup_error;
+        }
         all_verified.extend(res.verified);
+        if let Some(reason) = res.aborted_reason {
+            aborted_msg = Some(reason);
+        }
     }
 
     service_discovery::flush_runtime_compatibility_matrix(&shared_matrix, unix_now_secs());
@@ -978,6 +1032,12 @@ async fn scan_and_reconcile_source_with_reg(
         };
         st.last_scan_unix = unix_now_secs();
         st.last_error = msg.clone();
+        st.scanner_used = scanner_used;
+        st.last_candidates_count =
+            all_verified.len() + filtered_geo + filtered_data + filtered_apps;
+        st.filtered_out_geo = filtered_geo;
+        st.filtered_out_data = filtered_data;
+        st.filtered_out_apps = filtered_apps;
         st.last_duration_ms = started.elapsed().as_millis() as u64;
         st.last_probes_sent = probes_sent;
         st.last_bytes_downloaded = bytes_downloaded;
@@ -1051,10 +1111,25 @@ async fn scan_and_reconcile_source_with_reg(
     st.last_scan_unix = unix_now_secs();
     st.next_allowed_scan_unix = 0;
     st.consecutive_scan_errors = 0;
-    st.last_error = plan
-        .aborted_reason
-        .clone()
-        .unwrap_or_else(|| non_fatal_scanner_note.clone());
+    st.last_error = match plan.aborted_reason.as_deref() {
+        Some("no_qualifying_candidates") => {
+            if let Some(ref startup_err) = startup_error_note
+                && probed_total == 0
+            {
+                format!("no_qualifying_candidates: {startup_err}")
+            } else if filtered_apps > 0 {
+                format!(
+                    "no_qualifying_candidates (filtered: apps={filtered_apps}, data={filtered_data}, geo={filtered_geo})"
+                )
+            } else if probed_total > 0 && meta_ok_total == 0 {
+                format!("no_qualifying_candidates (0/{probed_total} handshakes succeeded)")
+            } else {
+                "no_qualifying_candidates".to_string()
+            }
+        }
+        Some(other) => other.to_string(),
+        None => non_fatal_scanner_note.clone(),
+    };
     st.scanner_used = scanner_used;
     st.last_candidates_count = all_verified.len() + filtered_geo + filtered_data + filtered_apps;
     st.filtered_out_geo = filtered_geo;
@@ -1128,28 +1203,36 @@ async fn scan_and_reconcile_source_with_reg(
                         .ok()
                         .and_then(Result::ok);
                         for (slot_num, tag) in changed_slot_tags {
-                            if core_proxies_contains_tag(post_proxies.as_ref(), &tag)
-                                && let Err(reason) =
-                                    check_primary_core_slot_delay(&core_clone, &tag).await
-                            {
-                                let (proto, ep) = slot_meta
-                                    .get(&slot_num)
-                                    .cloned()
-                                    .unwrap_or_else(|| (String::new(), String::new()));
-                                core_clone.state.live.write().await.push_event(
-                                    "warn",
-                                    "warp_auto",
-                                    &format!(
-                                        "WARP Auto '{src_id_for_log}' post-apply check failed for slot #{slot_num} ({tag}, {proto} {ep}): {reason}"
-                                    ),
-                                );
-                                if let Ok(mut g) = failed_slot_info_hook.lock() {
-                                    *g = Some((slot_num, ep.clone(), reason.clone()));
+                            if core_proxies_contains_tag(post_proxies.as_ref(), &tag) {
+                                let mut check_res =
+                                    check_primary_core_slot_delay(&core_clone, &tag).await;
+                                if let Err(ref reason) = check_res
+                                    && should_retry_post_apply_404(reason)
+                                {
+                                    tokio::time::sleep(Duration::from_millis(400)).await;
+                                    check_res =
+                                        check_primary_core_slot_delay(&core_clone, &tag).await;
                                 }
-                                return ApplyHookOutcome::PostApplySlotFailed(
-                                    slot_num,
-                                    format!("{tag} [{proto} {ep}]: {reason}"),
-                                );
+                                if let Err(reason) = check_res {
+                                    let (proto, ep) = slot_meta
+                                        .get(&slot_num)
+                                        .cloned()
+                                        .unwrap_or_else(|| (String::new(), String::new()));
+                                    core_clone.state.live.write().await.push_event(
+                                        "warn",
+                                        "warp_auto",
+                                        &format!(
+                                            "WARP Auto '{src_id_for_log}' post-apply check failed for slot #{slot_num} ({tag}, {proto} {ep}): {reason}"
+                                        ),
+                                    );
+                                    if let Ok(mut g) = failed_slot_info_hook.lock() {
+                                        *g = Some((slot_num, ep.clone(), reason.clone()));
+                                    }
+                                    return ApplyHookOutcome::PostApplySlotFailed(
+                                        slot_num,
+                                        format!("{tag} [{proto} {ep}]: {reason}"),
+                                    );
+                                }
                             }
                         }
                     }
