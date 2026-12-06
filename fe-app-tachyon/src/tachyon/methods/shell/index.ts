@@ -2039,16 +2039,22 @@ export const TachyonShellMethods = {
     };
   },
 
-  applyDnsBenchmark: async (): Promise<
+  applyDnsBenchmark: async (
+    recommendation?: Tachyon.DnsBenchmarkRecommendation,
+  ): Promise<
     Tachyon.MethodResponse<{
       message: string;
       recommendation?: Tachyon.DnsBenchmarkRecommendation;
     }>
   > => {
+    const args: string[] = [Tachyon.AvailableMethods.DNS_BENCHMARK_APPLY];
+    if (recommendation && typeof recommendation === 'object') {
+      args.push(JSON.stringify(recommendation));
+    }
     const response = await executeShellCommand({
       command: '/usr/bin/tachyon',
-      args: [Tachyon.AvailableMethods.DNS_BENCHMARK_APPLY],
-      timeout: 15000,
+      args,
+      timeout: 30000,
     });
     const parsed = parseJsonObjectOutput<{
       success: boolean;

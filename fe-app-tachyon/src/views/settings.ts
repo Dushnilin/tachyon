@@ -4320,7 +4320,17 @@ function createSettingsContent(section, capabilities) {
   dnsBenchmarkBtn.inputstyle = 'action important';
   dnsBenchmarkBtn.onclick = function () {
     if (main && typeof main.renderDnsBenchmarkModal === 'function') {
-      main.renderDnsBenchmarkModal();
+      main.renderDnsBenchmarkModal({
+        onApplied: (rec) => {
+          if (rec && rec.dns_type) {
+            settingsDnsDynamicState.dnsType = String(rec.dns_type);
+          }
+          try {
+            if (typeof uci.reset === 'function') uci.reset();
+            if (typeof uci.unload === 'function') uci.unload(UCI_PACKAGE);
+          } catch (_e) {}
+        },
+      });
     }
   };
 

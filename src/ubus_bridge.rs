@@ -31,6 +31,7 @@ static TRANSLATIONS_RU_ETAG: OnceLock<String> = OnceLock::new();
 static PURE_UCI_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static JSON_SECTIONS_STORE: OnceLock<RwLock<Map<String, Value>>> = OnceLock::new();
 static LAST_UCI_MTIME_NS: PortableAtomicU64 = PortableAtomicU64::new(0);
+static LAST_SYNCED_STORE_GEN: PortableAtomicU64 = PortableAtomicU64::new(0);
 static DAEMON_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PENDING_CORE_RELOAD: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -217,11 +218,18 @@ fn persist_json_sections(map: &Map<String, Value>) {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = crypto_gen::write_json_if_changed(&path, &Value::Object(map.clone()));
+    sync_legacy_uci_mirror_if_exists(map);
+}
+
+fn sync_legacy_uci_mirror_if_exists(map: &Map<String, Value>) {
     if cfg!(target_os = "linux")
         && !crate::platform::is_entware()
         && Path::new("/etc/config").exists()
     {
         let legacy_path = Path::new("/etc/config/tachyon");
+        if is_yaml_store_active() && !legacy_path.exists() {
+            return;
+        }
         let uci_text = serialize_json_sections_to_uci(map);
         let _ = crypto_gen::write_file_if_changed(legacy_path, uci_text.as_bytes());
         LAST_UCI_MTIME_NS.store(
@@ -13901,22 +13909,38 @@ fn resolve_dns_benchmark_apply_recommendation(
     dtype_arg: Option<&str>,
     daddr_arg: Option<&str>,
 ) -> Value {
+    let arg_rec = dtype_arg
+        .map(str::trim)
+        .filter(|s| s.starts_with('{'))
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .filter(Value::is_object);
+    let effective_dtype_arg = if arg_rec.is_some() { None } else { dtype_arg };
+
     let cached_rec = std::fs::read_to_string(cache_path)
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|v| v.get("recommendation").cloned());
 
     let rec_str = |key: &str| -> Option<String> {
-        cached_rec
+        arg_rec
             .as_ref()
             .and_then(|r| r.get(key))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
+            .or_else(|| {
+                cached_rec
+                    .as_ref()
+                    .and_then(|r| r.get(key))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
     };
 
-    let dtype = dtype_arg
+    let dtype = effective_dtype_arg
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
@@ -13928,41 +13952,57 @@ fn resolve_dns_benchmark_apply_recommendation(
     let dns_servers = if let Some(addr) = daddr_arg.map(str::trim).filter(|s| !s.is_empty()) {
         vec![addr.to_string()]
     } else {
+        let from_arg =
+            extract_non_empty_string_list(arg_rec.as_ref().and_then(|r| r.get("dns_server")));
         let from_cache =
             extract_non_empty_string_list(cached_rec.as_ref().and_then(|r| r.get("dns_server")));
-        if from_cache.is_empty() {
+        if !from_arg.is_empty() {
+            from_arg
+        } else if !from_cache.is_empty() {
+            from_cache
+        } else {
             vec![
                 "common.dot.dns.yandex.net/dns-query".to_string(),
                 "dns.quad9.net/dns-query".to_string(),
             ]
-        } else {
-            from_cache
         }
     };
 
     let bootstrap_servers = {
+        let from_arg = extract_non_empty_string_list(
+            arg_rec
+                .as_ref()
+                .and_then(|r| r.get("bootstrap_dns_server")),
+        );
         let from_cache = extract_non_empty_string_list(
             cached_rec
                 .as_ref()
                 .and_then(|r| r.get("bootstrap_dns_server")),
         );
-        if from_cache.is_empty() {
-            vec!["77.88.8.8".to_string(), "9.9.9.9".to_string()]
-        } else {
+        if !from_arg.is_empty() {
+            from_arg
+        } else if !from_cache.is_empty() {
             from_cache
+        } else {
+            vec!["77.88.8.8".to_string(), "9.9.9.9".to_string()]
         }
     };
 
     let fallback_servers = {
+        let from_arg = extract_non_empty_string_list(
+            arg_rec.as_ref().and_then(|r| r.get("dns_fallback_server")),
+        );
         let from_cache = extract_non_empty_string_list(
             cached_rec
                 .as_ref()
                 .and_then(|r| r.get("dns_fallback_server")),
         );
-        if from_cache.is_empty() {
-            bootstrap_servers.clone()
-        } else {
+        if !from_arg.is_empty() {
+            from_arg
+        } else if !from_cache.is_empty() {
             from_cache
+        } else {
+            bootstrap_servers.clone()
         }
     };
 
@@ -14751,8 +14791,20 @@ async fn execute_cli_part_dns_fuzzer(
                     let committed = state.data.read().await;
                     sync_from_store_to_json_and_cache(&committed);
                 }
+                LAST_SYNCED_STORE_GEN.store(
+                    state.store_generation(),
+                    std::sync::atomic::Ordering::Release,
+                );
+                sync_legacy_uci_mirror_if_exists(&get_json_sections_snapshot());
                 if !core.is_manually_stopped() {
-                    let _ = Box::pin(core.apply_or_reload()).await;
+                    if is_daemon_mode() {
+                        let core_bg = Arc::clone(core);
+                        tokio::spawn(async move {
+                            let _ = core_bg.apply_or_reload().await;
+                        });
+                    } else {
+                        let _ = Box::pin(core.apply_or_reload()).await;
+                    }
                 }
                 json!({
                     "success": true,
@@ -17539,7 +17591,12 @@ async fn handle_pure_rust_uci_with_sync(
 
     match uci_method {
         "get" => {
-            let need_resync = {
+            let _ = state.reload_from_disk().await;
+            let cur_gen = state.store_generation();
+            let prev_gen = LAST_SYNCED_STORE_GEN.load(std::sync::atomic::Ordering::Acquire);
+            let need_resync = if prev_gen != cur_gen {
+                true
+            } else {
                 let d = state.data.read().await;
                 json_sections_store()
                     .read()
@@ -17549,6 +17606,7 @@ async fn handle_pure_rust_uci_with_sync(
             if need_resync {
                 let d = state.data.read().await.clone();
                 sync_from_store_to_json_and_cache(&d);
+                LAST_SYNCED_STORE_GEN.store(cur_gen, std::sync::atomic::Ordering::Release);
             }
             let rt_tags = {
                 let d = state.data.read().await;
@@ -24934,6 +24992,57 @@ tls=TLSv1.3
         assert_eq!(settings.proxy_mode, "tun");
         assert_eq!(settings.stream_port, 8095);
         assert!(settings.mwan3_compat);
+    }
+
+    #[test]
+    fn test_dns_benchmark_apply_accepts_inline_json_recommendation_payload() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_dns_bench_inline_json_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache_path = dir.join("missing-cache.json");
+
+        let payload = json!({
+            "dns_type": "doh",
+            "dns_upstream_mode": "parallel",
+            "dns_server": [
+                "common.dot.dns.yandex.net/dns-query",
+                "cloudflare-dns.com/dns-query"
+            ],
+            "bootstrap_dns_server": ["1.0.0.1", "77.88.8.1"],
+            "dns_fallback_server": ["77.88.8.8", "9.9.9.9"]
+        })
+        .to_string();
+
+        let rec = resolve_dns_benchmark_apply_recommendation(&cache_path, Some(&payload), None);
+        assert_eq!(rec["dns_type"], json!("doh"));
+        assert_eq!(rec["dns_upstream_mode"], json!("parallel"));
+        assert_eq!(
+            rec["dns_server"],
+            json!([
+                "common.dot.dns.yandex.net/dns-query",
+                "cloudflare-dns.com/dns-query"
+            ])
+        );
+        assert_eq!(rec["bootstrap_dns_server"], json!(["1.0.0.1", "77.88.8.1"]));
+        assert_eq!(rec["dns_fallback_server"], json!(["77.88.8.8", "9.9.9.9"]));
+
+        let mut settings = crate::store::GlobalSettings::default();
+        apply_dns_benchmark_recommendation_to_settings(&mut settings, &rec);
+        assert_eq!(settings.dns_type, "doh");
+        assert_eq!(
+            settings.dns_servers,
+            vec![
+                "common.dot.dns.yandex.net/dns-query",
+                "cloudflare-dns.com/dns-query"
+            ]
+        );
+        assert_eq!(settings.bootstrap_dns_servers, vec!["1.0.0.1", "77.88.8.1"]);
+        assert_eq!(settings.dns_fallback_servers, vec!["77.88.8.8", "9.9.9.9"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
