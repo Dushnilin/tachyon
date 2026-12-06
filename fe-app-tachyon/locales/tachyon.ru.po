@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-06 05:17+0300\n"
-"PO-Revision-Date: 2026-12-06 05:17+0300\n"
+"POT-Creation-Date: 2026-12-06 09:05+0300\n"
+"PO-Revision-Date: 2026-12-06 09:05+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -165,7 +165,7 @@ msgid "3 comma-separated integers or Base64 client_id."
 msgstr "3 целых числа через запятую или client_id в формате Base64."
 
 msgid "3-byte client identifier for Cloudflare WARP over AmneziaWG (e.g. 12,34,56 or base64)."
-msgstr ""
+msgstr "3-байтовый идентификатор клиента для Cloudflare WARP поверх AmneziaWG (например, 12,34,56 или base64)."
 
 msgid "3. Displayed Routing Section Types"
 msgstr "3. Отображаемые типы секций маршрутизации"
@@ -468,7 +468,7 @@ msgid "Adaptive L3 Desync & Address Scoreboard"
 msgstr "Таблица адаптивного L3 Desync и адресов"
 
 msgid "Adaptive Probe Scheduling"
-msgstr ""
+msgstr "Адаптивное планирование проб"
 
 msgid "Adaptive Repeat Restriction"
 msgstr "Ограничение при повторных запросах"
@@ -1068,7 +1068,7 @@ msgid "Assigned Devices (MAC / IP)"
 msgstr "Назначенные устройства (MAC / IP)"
 
 msgid "Assist (Bounded Safe Recovery)"
-msgstr ""
+msgstr "Ассистированный (ограниченное безопасное восстановление)"
 
 msgid "At least 4 characters"
 msgstr "Минимум 4 символа"
@@ -1455,7 +1455,7 @@ msgid "Balancer Type"
 msgstr "Тип балансировщика"
 
 msgid "Balancer settings updated in draft. Save the section to apply changes."
-msgstr ""
+msgstr "Настройки балансировщика обновлены в черновике. Сохраните секцию для применения изменений."
 
 msgid "Balancers"
 msgstr "Балансировщики"
@@ -2355,7 +2355,7 @@ msgid "Compact Pipeline View"
 msgstr "Компактный конвейер"
 
 msgid "Compiled Condition Logic"
-msgstr ""
+msgstr "Скомпилированная логика условия"
 
 msgid "Completed"
 msgstr "Завершено"
@@ -3399,7 +3399,7 @@ msgid "Devices, IPs & Ports"
 msgstr "Устройства, IP и порты"
 
 msgid "Diagnostic (Observe Only)"
-msgstr ""
+msgstr "Диагностика (только наблюдение)"
 
 msgid "Diagnostic check completed"
 msgstr "Диагностическая проверка завершена"
@@ -3501,7 +3501,7 @@ msgid "Disable QUIC"
 msgstr "Отключить QUIC"
 
 msgid "Disable TLS certificate validation when connecting to proxy nodes imported from this source (only enable if a server uses a self-signed or mismatched certificate)."
-msgstr ""
+msgstr "Отключить проверку сертификата TLS при подключении к прокси-узлам из этого источника (включайте только если сервер использует самоподписанный или несовпадающий сертификат)."
 
 msgid "Disable UDP DTLS (force TCP TLS only)"
 msgstr "Отключить UDP DTLS (работать только поверх TCP TLS)"
@@ -4221,7 +4221,7 @@ msgid "Excluded servers"
 msgstr "Исключённые серверы"
 
 msgid "Executed / Skipped / Restores:"
-msgstr ""
+msgstr "Выполнено / Пропущено / Восстановлений:"
 
 msgid "Exit Country"
 msgstr "Страна выхода"
@@ -4509,7 +4509,7 @@ msgid "Failed to fetch releases"
 msgstr "Не удалось получить список релизов"
 
 msgid "Failed to fetch safe update status"
-msgstr ""
+msgstr "Не удалось получить статус безопасного обновления"
 
 msgid "Failed to fetch stability report"
 msgstr "Не удалось получить отчёт о стабильности"
@@ -4623,7 +4623,7 @@ msgid "Failed to restore snapshot"
 msgstr "Не удалось восстановить снапшот"
 
 msgid "Failed to revert temporary override"
-msgstr ""
+msgstr "Не удалось отменить временное переключение"
 
 msgid "Failed to rollback config"
 msgstr "Не удалось выполнить откат настроек"
@@ -4665,7 +4665,7 @@ msgid "Failed to save snapshot"
 msgstr "Не удалось сохранить снапшот"
 
 msgid "Failed to set temporary override"
-msgstr ""
+msgstr "Не удалось включить временное переключение"
 
 msgid "Failed to start DNS benchmark"
 msgstr "Не удалось запустить бенчмарк DNS"
@@ -5676,7 +5676,7 @@ msgid "IPv6 DNS only (AAAA)"
 msgstr "Только DNS IPv6 (AAAA)"
 
 msgid "IPv6 Destination Options Header (ip6destopt)"
-msgstr ""
+msgstr "Заголовок параметров назначения IPv6 (ip6destopt)"
 
 msgid "IPv6 Dual Hop-by-Hop Extension (hopbyhop2)"
 msgstr "Двойной заголовок расширения IPv6 Hop-by-Hop (hopbyhop2)"
@@ -5703,7 +5703,7 @@ msgid "IPv6 Route"
 msgstr "IPv6 контур"
 
 msgid "IPv6 Routing Extension Header (ip6routing)"
-msgstr ""
+msgstr "Заголовок маршрутизации IPv6 (ip6routing)"
 
 msgid "IPv6 TUNNELED"
 msgstr "IPv6 В ТУННЕЛЕ"
@@ -5817,7 +5817,7 @@ msgid "Import subscription URLTest groups"
 msgstr "Импортировать группы URLTest подписки"
 
 msgid "Import usque JSON"
-msgstr ""
+msgstr "Импорт JSON usque"
 
 msgid "Imported URLTest Idle Timeout"
 msgstr "Таймаут простоя импортированных групп URLTest"
@@ -5916,7 +5916,7 @@ msgid "Include countries"
 msgstr "Включить страны"
 
 msgid "Include filter has no criteria specified, so all servers will be excluded from this balancer. Remember to save the section."
-msgstr ""
+msgstr "В фильтре включения не заданы критерии, поэтому все серверы будут исключены из этого балансировщика. Не забудьте сохранить секцию."
 
 msgid "Include only matching servers"
 msgstr "Включить только совпадающие серверы"
@@ -5946,7 +5946,7 @@ msgid "Independent DoH/TLS probe"
 msgstr "Независимая проверка DoH/TLS"
 
 msgid "Independent MASQUE nodes imported from multiple usque / WarpScout JSON files. When present, these nodes override the single-node fields below."
-msgstr ""
+msgstr "Независимые узлы MASQUE, импортированные из нескольких JSON-файлов. При наличии они переопределяют одиночные поля узла ниже."
 
 msgid "Indigo"
 msgstr "Индиго"
@@ -6063,7 +6063,7 @@ msgid "Interface Color Theme"
 msgstr "Цветовая тема интерфейса"
 
 msgid "Interface IPv4/IPv6 addresses (e.g. 10.8.1.2/32 and 2606:4700:110::1/128)."
-msgstr ""
+msgstr "IPv4/IPv6-адреса интерфейса (например, 10.8.1.2/32 и 2606:4700:110::1/128)."
 
 msgid "Interface Mode"
 msgstr "Режим интерфейса"
@@ -6252,7 +6252,7 @@ msgid "Invalid MAC address format (expected AA:BB:CC:DD:EE:FF)"
 msgstr "Неверный формат MAC-адреса (ожидается AA:BB:CC:DD:EE:FF)"
 
 msgid "Invalid MASQUE node configuration entry."
-msgstr ""
+msgstr "Некорректная запись конфигурации узла MASQUE."
 
 msgid "Invalid Mieru URL: IPv6 host must be enclosed in brackets"
 msgstr "Некорректный URL Mieru: IPv6-адрес должен быть заключён в квадратные скобки"
@@ -6867,7 +6867,7 @@ msgid "Load Current Records"
 msgstr "Загрузить текущие записи"
 
 msgid "Load JSON file(s)"
-msgstr ""
+msgstr "Загрузить JSON-файл(ы)"
 
 msgid "Load an AmneziaWG or WireGuard .conf file to auto-fill all tunnel and obfuscation parameters."
 msgstr "Загрузите файл .conf AmneziaWG или WireGuard для автоматического заполнения всех параметров туннеля и обфускации."
@@ -6876,7 +6876,7 @@ msgid "Load from File (.json)"
 msgstr "Загрузить из файла (.json)"
 
 msgid "Load one or multiple Cloudflare WARP / usque / WarpScout JSON files. A single file auto-fills the form; multiple files create independent MASQUE nodes in this source."
-msgstr ""
+msgstr "Загрузите один или несколько JSON-файлов Cloudflare WARP / usque. Один файл автоматически заполнит форму; несколько создадут отдельные узлы MASQUE в этом источнике."
 
 msgid "Load several configs"
 msgstr "Загрузить несколько конфигов"
@@ -7026,7 +7026,7 @@ msgid "MASQUE MTU"
 msgstr "MTU для MASQUE"
 
 msgid "MASQUE Nodes"
-msgstr ""
+msgstr "Узлы MASQUE"
 
 msgid "MASQUE Private Key"
 msgstr "Приватный ключ MASQUE"
@@ -7167,7 +7167,7 @@ msgid "Max active connections"
 msgstr "Макс. активных соединений"
 
 msgid "Max reconnects per hour before alert (default 5)."
-msgstr ""
+msgstr "Максимум переподключений в час до оповещения (по умолчанию 5)."
 
 msgid "MaxHandshakeAttempts"
 msgstr "Макс. число попыток рукопожатия (MaxHandshakeAttempts)"
@@ -7953,13 +7953,13 @@ msgid "Off"
 msgstr "Выкл"
 
 msgid "Off (15s fixed)"
-msgstr ""
+msgstr "Выкл. (фиксированно 15 с)"
 
 msgid "Off (Allow)"
 msgstr "Выкл (Разрешить)"
 
 msgid "Off (Default)"
-msgstr ""
+msgstr "Выкл. (по умолчанию)"
 
 msgid "Off (require password or token)"
 msgstr "Выкл (требовать пароль или токен)"
@@ -8388,7 +8388,7 @@ msgid "Password must be at least 4 characters."
 msgstr "Пароль должен содержать минимум 4 символа."
 
 msgid "Past Sequence Offset (pastseq)"
-msgstr ""
+msgstr "Смещение последовательности в прошлое (pastseq)"
 
 msgid "Paste Transfer Code"
 msgstr "Вставить код"
@@ -8565,10 +8565,10 @@ msgid "Please enter at least one domain or URL"
 msgstr "Укажите хотя бы один домен или URL"
 
 msgid "Please fix invalid MASQUE node fields before importing."
-msgstr ""
+msgstr "Исправьте некорректные поля узла MASQUE перед импортом."
 
 msgid "Please fix invalid MASQUE node fields before saving."
-msgstr ""
+msgstr "Исправьте некорректные поля узла MASQUE перед сохранением."
 
 msgid "Please paste FPTN access token"
 msgstr "Вставьте токен доступа FPTN (fptn://)"
@@ -8688,7 +8688,7 @@ msgid "Pre-download all preset lists"
 msgstr "Предзагрузить все предустановленные списки"
 
 msgid "Pre-flight TCB Teardown (RST + FIN|ACK)"
-msgstr ""
+msgstr "Предварительный сброс TCB (RST + FIN|ACK)"
 
 msgid "Pre-shared Key (PSK)"
 msgstr "Pre-shared Key (PSK)"
@@ -8895,7 +8895,7 @@ msgid "Probe error"
 msgstr "Ошибка проверки"
 
 msgid "Probe scheduler:"
-msgstr ""
+msgstr "Планировщик проб:"
 
 msgid "Probed"
 msgstr "Проверено"
@@ -9174,7 +9174,7 @@ msgid "Random"
 msgstr "Случайный"
 
 msgid "Random Sequence Offset (randseq)"
-msgstr ""
+msgstr "Случайное смещение последовательности (randseq)"
 
 msgid "Random Trailers"
 msgstr "Случайные трейлеры (Random Trailers)"
@@ -9324,7 +9324,7 @@ msgid "Redirect every LAN DNS query (port 53) to the router resolver, refuse DNS
 msgstr "Перенаправлять любые DNS-запросы из LAN (порт 53) на резолвер роутера, отклонять DNS-over-TLS (853) и блокировать известные DNS-over-HTTPS резолверы, чтобы клиенты со своим DNS не обходили доменные секции. На исключённых клиентов не действует."
 
 msgid "Reduces idle diagnostic polling with backoff (WAN/DNS up to 60s, diagnostic up to 300s) while snapping to 15s on faults and preserving 5s Native Priority failover intact."
-msgstr ""
+msgstr "Снижает фоновый опрос при простое за счёт backoff (WAN/DNS до 60 с, диагностика до 300 с), моментально возвращая 15 с при сбоях и не затрагивая 5-секундный Native Priority failover."
 
 msgid "Refill"
 msgstr "Сброс"
@@ -9468,7 +9468,7 @@ msgid "Requires other AND operands"
 msgstr "Требуются остальные операнды И (AND)"
 
 msgid "Reserved Bytes (Optional)"
-msgstr ""
+msgstr "Зарезервированные байты (необязательно)"
 
 msgid "Reset"
 msgstr "Сбросить"
@@ -9705,7 +9705,7 @@ msgid "Rolling back"
 msgstr "Выполняется откат"
 
 msgid "Root cause:"
-msgstr ""
+msgstr "Первопричина:"
 
 msgid "Rose"
 msgstr "Розовый"
@@ -10371,7 +10371,7 @@ msgid "Select existing conditions to combine. Self-references and circular chain
 msgstr "Выберите существующие условия для объединения. Самоссылки и циклические цепочки (A -> B -> A) блокируются автоматически."
 
 msgid "Select how long this node stays active before automatically returning to your previous or Priority selection."
-msgstr ""
+msgstr "Выберите, как долго этот узел будет активен до автоматического возврата к предыдущему выбору или Priority."
 
 msgid "Select matching"
 msgstr "Выбрать найденные"
@@ -10689,10 +10689,10 @@ msgid "Service Control"
 msgstr "Управление службой"
 
 msgid "Service Health & Adaptive Probes"
-msgstr ""
+msgstr "Состояние сервисов и адаптивные пробы"
 
 msgid "Service Health Mode"
-msgstr ""
+msgstr "Режим анализа состояния сервисов"
 
 msgid "Service Lists"
 msgstr "Списки сервисов"
@@ -10893,10 +10893,10 @@ msgid "Skip TLS Certificate Verification (Insecure)"
 msgstr "Пропускать проверку TLS-сертификата (небезопасно)"
 
 msgid "Skip TLS Verification for Proxy Nodes (insecure)"
-msgstr ""
+msgstr "Пропускать проверку TLS для прокси-узлов (небезопасно)"
 
 msgid "Skip TLS Verification when Downloading Subscription"
-msgstr ""
+msgstr "Пропускать проверку TLS при загрузке подписки"
 
 msgid "Skip TLS certificate verification (Allow Insecure)"
 msgstr "Пропускать проверку TLS-сертификата (Allow Insecure)"
@@ -11418,7 +11418,7 @@ msgid "Switch history is unavailable"
 msgstr "История переключений недоступна"
 
 msgid "Switch temporarily (auto-revert)"
-msgstr ""
+msgstr "Переключить временно (с автовозвратом)"
 
 msgid "Switch to Advanced Mode"
 msgstr "Включить расширенный режим"
@@ -11520,7 +11520,7 @@ msgid "TCP Desync (First-Flight ClientHello Split)"
 msgstr "Десинхронизация TCP (нарезка первого пакета ClientHello)"
 
 msgid "TCP FIN|RST Decoy Invalidator (finrst)"
-msgstr ""
+msgstr "Имитация разрыва TCP FIN|RST (finrst)"
 
 msgid "TCP Fast Open SYN Data (syndata)"
 msgstr "Данные в TCP Fast Open SYN (syndata)"
@@ -11916,13 +11916,13 @@ msgid "Telegram Channel"
 msgstr "Telegram канал"
 
 msgid "Temporary routing override reverted"
-msgstr ""
+msgstr "Временное переключение маршрута отменено"
 
 msgid "Temporary switch applied with automatic revert"
-msgstr ""
+msgstr "Включено временное переключение с автовозвратом"
 
 msgid "Temporary switch duration"
-msgstr ""
+msgstr "Длительность временного переключения"
 
 msgid "Test Connection"
 msgstr "Проверить подключение"
@@ -12255,7 +12255,7 @@ msgid "Tracked addresses"
 msgstr "Отслеживаемых адресов"
 
 msgid "Tracks causal section and root-cause telemetry (WAN vs DNS vs firewall vs node leaf) without interfering with manual pins or Kill Switch. Assist mode additionally clears stalled flows when a healthy backup exists."
-msgstr ""
+msgstr "Отслеживает причинно-следственную телеметрию по секциям (WAN, DNS, межсетевой экран или конкретный узел) без вмешательства в ручной выбор и Kill Switch. Ассистированный режим также сбрасывает зависшие потоки при наличии рабочего резерва."
 
 msgid "Traffic"
 msgstr "Трафик"
@@ -13395,10 +13395,10 @@ msgid "dev."
 msgstr "устр."
 
 msgid "disabled"
-msgstr ""
+msgstr "отключено"
 
 msgid "disoob (Disorder + TCP Urgent OOB)"
-msgstr ""
+msgstr "disoob (изменение порядка + TCP Urgent OOB)"
 
 msgid "disorder (Out-of-order TCP Split)"
 msgstr "disorder (нарезка TCP в обратном порядке)"
@@ -13545,13 +13545,13 @@ msgid "fake_split (Fake + Split)"
 msgstr "fake_split (фейк + нарезка)"
 
 msgid "fakeddisorder (Fake + Disorder + Deep SeqOvl)"
-msgstr ""
+msgstr "fakeddisorder (ложные пакеты + изменение порядка + Deep SeqOvl)"
 
 msgid "fakedsplit (Fake + Split + Deep SeqOvl)"
-msgstr ""
+msgstr "fakedsplit (ложные пакеты + фрагментация + Deep SeqOvl)"
 
 msgid "firstbyte (1B PSH=0 Pacing + TLS Minor)"
-msgstr ""
+msgstr "firstbyte (передача по 1 Б PSH=0 + TLS Minor)"
 
 msgid "gRPC service"
 msgstr "Сервис gRPC"
@@ -14007,7 +14007,7 @@ msgid "Optional WARP endpoint scanner accelerator"
 msgstr "Опциональный сканер конечных точек WARP"
 
 msgid "Remove this optional component package? Built-in functionality continues to work."
-msgstr ""
+msgstr "Удалить этот дополнительный пакет? Встроенная функциональность продолжит работу."
 
 msgid "Adaptive 2.0 Auto-Learning (auto_tune)"
 msgstr "Автоподбор Adaptive 2.0 (auto_tune)"
