@@ -7,10 +7,10 @@
 //! target section's `user_domains` via transactional config updates + hot-reload.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -28,7 +28,19 @@ use crate::ubus_bridge;
 const MAX_STREAKS: usize = 256;
 const MAX_COOLDOWNS: usize = 512;
 const MAX_ZONE_UNREACH_HITS: usize = 128;
+const MAX_TRS_MATCH_CACHE: usize = 512;
 const MAX_RECENT_EVENTS: usize = 40;
+const MAX_AUTO_ADDS_PER_10M: usize = 15;
+const MAX_AUTO_ADDS_PER_24H: usize = 60;
+const AUTO_ADD_SHORT_WINDOW_SECS: i64 = 600;
+const AUTO_ADD_DAILY_WINDOW_SECS: i64 = 86_400;
+const MAX_SECTION_USER_DOMAINS: usize = 500;
+const DIRECT_CANARY_TIMEOUT_MS: u64 = 2500;
+const DIRECT_CANARY_TARGETS: &[&str] = &[
+    "connectivitycheck.gstatic.com",
+    "captive.apple.com",
+    "detectportal.firefox.com",
+];
 const COOLDOWN_SECS: i64 = 300;
 const TRANSIENT_RETRY_SECS: i64 = 60;
 const EXCLUDED_RULE_COOLDOWN_SECS: i64 = 1800;
@@ -159,6 +171,15 @@ struct PersistedCooldownCache {
     entries: HashMap<String, CooldownEntry>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrsMatchCacheEntry {
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    file_len: u64,
+    matched: bool,
+    last_used_seq: u64,
+}
+
 #[derive(Debug, Default)]
 struct SmartDetectRuntimeState {
     last_tick_unix: i64,
@@ -166,6 +187,12 @@ struct SmartDetectRuntimeState {
     streaks: HashMap<String, CandidateStreak>,
     cooldowns: HashMap<String, CooldownEntry>,
     zone_unreach_hits: HashMap<String, (u8, i64)>,
+    trs_match_cache: HashMap<(String, PathBuf), TrsMatchCacheEntry>,
+    trs_cache_seq: u64,
+    auto_apply_timestamps: VecDeque<i64>,
+    storm_guard_trips: u64,
+    canary_blocked_batches: u64,
+    section_cap_blocks: u64,
     adaptive_suppressed_probes: u64,
     network_epoch_resets: u64,
     last_core_running: Option<bool>,
@@ -587,22 +614,103 @@ fn find_trs_list_paths(data: &RouterStoreData, token: &str) -> Vec<std::path::Pa
     paths
 }
 
-async fn explain_exclusion_trs_match(
+fn trs_file_fingerprint(path: &Path) -> Option<(u64, u32, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    let dur = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO);
+    Some((dur.as_secs(), dur.subsec_nanos(), meta.len()))
+}
+
+fn lookup_trs_match_cache(
+    st: &mut SmartDetectRuntimeState,
+    host: &str,
+    path: &Path,
+    fp: (u64, u32, u64),
+) -> Option<bool> {
+    let key = (host.to_string(), path.to_path_buf());
+    if let Some(entry) = st.trs_match_cache.get_mut(&key) {
+        if (entry.mtime_secs, entry.mtime_nanos, entry.file_len) == fp {
+            st.trs_cache_seq = st.trs_cache_seq.saturating_add(1);
+            entry.last_used_seq = st.trs_cache_seq;
+            return Some(entry.matched);
+        }
+        st.trs_match_cache.remove(&key);
+    }
+    None
+}
+
+fn insert_trs_match_cache_bounded(
+    st: &mut SmartDetectRuntimeState,
+    host: &str,
+    path: &Path,
+    fp: (u64, u32, u64),
+    matched: bool,
+) {
+    let key = (host.to_string(), path.to_path_buf());
+    if !st.trs_match_cache.contains_key(&key)
+        && st.trs_match_cache.len() >= MAX_TRS_MATCH_CACHE
+        && let Some(victim) = st
+            .trs_match_cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_used_seq)
+            .map(|(k, _)| k.clone())
+    {
+        st.trs_match_cache.remove(&victim);
+    }
+    st.trs_cache_seq = st.trs_cache_seq.saturating_add(1);
+    st.trs_match_cache.insert(
+        key,
+        TrsMatchCacheEntry {
+            mtime_secs: fp.0,
+            mtime_nanos: fp.1,
+            file_len: fp.2,
+            matched,
+            last_used_seq: st.trs_cache_seq,
+        },
+    );
+}
+
+async fn explain_exclusion_trs_match_with_rt(
     core: &CoreManager,
     host: &str,
     data: &RouterStoreData,
+    rt_lock: &RwLock<SmartDetectRuntimeState>,
 ) -> Option<String> {
     let tokens = collect_exclusion_trs_tokens(data);
     if tokens.is_empty() {
         return None;
     }
-    let bin_path = core.resolve_bin_path().await;
-    if bin_path.trim().is_empty() || !Path::new(&bin_path).exists() {
-        return None;
-    }
+    let mut resolved_bin: Option<String> = None;
     for token in tokens {
         for path in find_trs_list_paths(data, &token) {
-            let mut cmd = tokio::process::Command::new(&bin_path);
+            let fp = trs_file_fingerprint(&path);
+            if let Some(fp_val) = fp {
+                let cached = {
+                    let mut rt = rt_lock.write().await;
+                    lookup_trs_match_cache(&mut rt, host, &path, fp_val)
+                };
+                match cached {
+                    Some(true) => return Some(format!("excluded_trs:{token}")),
+                    Some(false) => continue,
+                    None => {}
+                }
+            }
+
+            let bin_path = match resolved_bin.as_deref() {
+                Some(b) => b,
+                None => {
+                    let b = Box::pin(core.resolve_bin_path()).await;
+                    if b.trim().is_empty() || !Path::new(&b).exists() {
+                        return None;
+                    }
+                    resolved_bin = Some(b);
+                    resolved_bin.as_deref().unwrap_or("")
+                }
+            };
+
+            let mut cmd = tokio::process::Command::new(bin_path);
             cmd.args(["rule-set", "match", "--domain", host])
                 .arg(&path)
                 .stdout(std::process::Stdio::piped())
@@ -612,7 +720,12 @@ async fn explain_exclusion_trs_match(
                 && out.status.success()
             {
                 let text = String::from_utf8_lossy(&out.stdout);
-                if text.lines().any(|l| l.trim().starts_with("[0] match")) {
+                let matched = text.lines().any(|l| l.trim().starts_with("[0] match"));
+                if let Some(fp_val) = fp {
+                    let mut rt = rt_lock.write().await;
+                    insert_trs_match_cache_bounded(&mut rt, host, &path, fp_val, matched);
+                }
+                if matched {
                     return Some(format!("excluded_trs:{token}"));
                 }
             }
@@ -621,14 +734,17 @@ async fn explain_exclusion_trs_match(
     None
 }
 
-async fn domain_matches_exclusion_trs_lists(
+async fn domain_matches_exclusion_trs_lists_with_rt(
     core: &CoreManager,
     host: &str,
     data: &RouterStoreData,
+    rt_lock: &RwLock<SmartDetectRuntimeState>,
 ) -> bool {
-    explain_exclusion_trs_match(core, host, data)
-        .await
-        .is_some()
+    Box::pin(explain_exclusion_trs_match_with_rt(
+        core, host, data, rt_lock,
+    ))
+    .await
+    .is_some()
 }
 
 pub fn explain_domain_exclusion(host: &str, data: &RouterStoreData) -> Option<String> {
@@ -966,6 +1082,14 @@ fn delay_from_batch(resp: &Value, tag: &str) -> Option<u64> {
 
 type DomainInsertOutcome = (Vec<String>, Option<String>, Option<Vec<String>>);
 
+/// Insert a confirmed domain rule into `sec.user_domains` and, when safe, mirror it onto a
+/// single standalone atomic linked condition.
+///
+/// Composite conditions (`cond.is_composite()`), inverted conditions (`cond.invert`), disabled
+/// conditions, and multi-condition AND/expression bindings are intentionally never mutated:
+/// `config_gen` compiles `sec.user_domains` independently as an inline route rule (and DNS/AAAA
+/// rule) alongside `sec.condition_refs`, whereas mutating composite/inverted/AND parent criteria
+/// would intersect or invert the condition's match logic.
 fn insert_domain_into_section_and_linked_condition(
     candidate: &mut RouterStoreData,
     section_id: &str,
@@ -990,12 +1114,18 @@ fn insert_domain_into_section_and_linked_condition(
     }
     let updated_sec_domains = sec.user_domains.clone();
     let linked_cond_id = sec.condition_refs.first().cloned();
+    let allow_cond_mirror = sec.condition_expression.trim().is_empty()
+        && !(sec.condition_operator.trim().eq_ignore_ascii_case("and")
+            && sec.condition_refs.len() >= 2);
     let mut updated_cond_domains: Option<Vec<String>> = None;
     let mut sync_cond_id: Option<String> = None;
 
-    if let Some(ref cid) = linked_cond_id
+    if allow_cond_mirror
+        && let Some(ref cid) = linked_cond_id
         && let Some(cond) = candidate.conditions.iter_mut().find(|c| c.id == *cid)
+        && cond.enabled
         && !cond.is_composite()
+        && !cond.invert
     {
         if !cond
             .domains
@@ -1021,10 +1151,10 @@ fn insert_domain_into_section_and_linked_condition(
     )))
 }
 
-fn stage_detected_domains_batch(
+fn stage_detected_domains_batch_counted(
     candidate: &mut RouterStoreData,
     items: &[(String, String)],
-) -> anyhow::Result<Vec<(String, DomainInsertOutcome)>> {
+) -> anyhow::Result<(Vec<(String, DomainInsertOutcome)>, usize)> {
     let mut touched_order: Vec<String> = Vec::new();
     let mut outcomes: HashMap<String, DomainInsertOutcome> = HashMap::new();
     let mut added_count = 0usize;
@@ -1042,12 +1172,23 @@ fn stage_detected_domains_batch(
     }
 
     if added_count == 0 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
-    Ok(touched_order
-        .into_iter()
-        .filter_map(|id| outcomes.remove(&id).map(|o| (id, o)))
-        .collect())
+    Ok((
+        touched_order
+            .into_iter()
+            .filter_map(|id| outcomes.remove(&id).map(|o| (id, o)))
+            .collect(),
+        added_count,
+    ))
+}
+
+#[cfg(test)]
+fn stage_detected_domains_batch(
+    candidate: &mut RouterStoreData,
+    items: &[(String, String)],
+) -> anyhow::Result<Vec<(String, DomainInsertOutcome)>> {
+    stage_detected_domains_batch_counted(candidate, items).map(|(list, _)| list)
 }
 
 #[inline(never)]
@@ -1068,21 +1209,21 @@ async fn commit_boxed_candidate(
     .map(|_| ())
 }
 
-pub(crate) async fn apply_detected_domains_batch(
+async fn apply_detected_domains_batch_with_count(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
     items: &[(String, String)],
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<(usize, usize)> {
     if items.is_empty() {
-        return Ok(0);
+        return Ok((0, 0));
     }
     let mut candidate = {
         let guard = state.data.read().await;
         clone_store_boxed(&guard)
     };
-    let sync_list = stage_detected_domains_batch(&mut candidate, items)?;
+    let (sync_list, added_domains) = stage_detected_domains_batch_counted(&mut candidate, items)?;
     if sync_list.is_empty() {
-        return Ok(0);
+        return Ok((0, 0));
     }
 
     Box::pin(commit_boxed_candidate(state, candidate)).await?;
@@ -1102,7 +1243,17 @@ pub(crate) async fn apply_detected_domains_batch(
             &format!("Перезагрузка ядра после smart_detect не выполнена: {err:#}"),
         );
     }
-    Ok(sync_list.len())
+    Ok((sync_list.len(), added_domains))
+}
+
+pub(crate) async fn apply_detected_domains_batch(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    items: &[(String, String)],
+) -> anyhow::Result<usize> {
+    Box::pin(apply_detected_domains_batch_with_count(state, core, items))
+        .await
+        .map(|(sections, _)| sections)
 }
 
 async fn apply_detected_domain_to_section(
@@ -1429,6 +1580,7 @@ fn observe_runtime_context(
         st.cooldowns
             .retain(|_, entry| entry.kind == CooldownKind::Positive);
         st.zone_unreach_hits.clear();
+        st.trs_match_cache.clear();
         st.network_epoch_resets = st.network_epoch_resets.saturating_add(1);
         return;
     }
@@ -1524,6 +1676,49 @@ fn compute_smart_detect_config_fingerprint(data: &RouterStoreData) -> u64 {
     h.finish()
 }
 
+fn is_outbound_entry_healthy(e: &crate::store::OutboundHealthEntry) -> bool {
+    e.wg_up != Some(false)
+        && !(e.dial_fail > e.dial_ok && (!e.last_err_class.trim().is_empty() || e.dial_fail >= 3))
+}
+
+fn is_probe_pair_outbound_degraded(
+    sec_tag: &str,
+    probe_tag: &str,
+    outbound_health: &[crate::store::OutboundHealthEntry],
+) -> bool {
+    outbound_health
+        .iter()
+        .any(|e| (e.tag == probe_tag || e.tag == sec_tag) && !is_outbound_entry_healthy(e))
+}
+
+struct ProbeCandidateResult<'a> {
+    section_id: &'a str,
+    outbound_tag: &'a str,
+    delay_ms: Option<u64>,
+    degraded: bool,
+}
+
+/// Prefer the first working non-degraded section when multiple targets are configured,
+/// falling back to the first working section if all working targets are degraded.
+fn select_preferred_probe_match<'a>(
+    results: &[ProbeCandidateResult<'a>],
+    allow_degraded_avoidance: bool,
+) -> Option<(&'a str, &'a str, u64)> {
+    let mut first_working: Option<(&'a str, &'a str, u64)> = None;
+    for item in results {
+        let Some(d_ms) = item.delay_ms else {
+            continue;
+        };
+        if first_working.is_none() {
+            first_working = Some((item.section_id, item.outbound_tag, d_ms));
+        }
+        if !allow_degraded_avoidance || !item.degraded {
+            return Some((item.section_id, item.outbound_tag, d_ms));
+        }
+    }
+    first_working
+}
+
 fn summarize_outbound_health(entries: &[crate::store::OutboundHealthEntry]) -> (bool, u64) {
     let mut h = DefaultHasher::new();
     let mut proxy_count = 0usize;
@@ -1543,9 +1738,7 @@ fn summarize_outbound_health(entries: &[crate::store::OutboundHealthEntry]) -> (
         proxy_count += 1;
         e.tag.hash(&mut h);
         e.selected.hash(&mut h);
-        let entry_healthy = e.wg_up != Some(false)
-            && !(e.dial_fail > e.dial_ok && !e.last_err_class.trim().is_empty());
-        if entry_healthy {
+        if is_outbound_entry_healthy(e) {
             healthy_proxy_count += 1;
         }
     }
@@ -1582,7 +1775,14 @@ pub async fn probe_single_domain(
     raw_domain: &str,
     apply: bool,
 ) -> anyhow::Result<SmartDetectProbeOutcome> {
-    Box::pin(probe_single_domain_inner(state, core, raw_domain, apply)).await
+    Box::pin(probe_single_domain_inner(
+        state,
+        core,
+        raw_domain,
+        apply,
+        runtime_state(),
+    ))
+    .await
 }
 
 async fn probe_single_domain_inner(
@@ -1590,6 +1790,7 @@ async fn probe_single_domain_inner(
     core: &Arc<CoreManager>,
     raw_domain: &str,
     apply: bool,
+    rt_lock: &RwLock<SmartDetectRuntimeState>,
 ) -> anyhow::Result<SmartDetectProbeOutcome> {
     let Some(domain) = normalize_candidate_host(raw_domain) else {
         anyhow::bail!("Некорректное или локальное доменное имя: '{raw_domain}'");
@@ -1645,6 +1846,14 @@ async fn probe_single_domain_inner(
         anyhow::bail!("Выбранные целевые секции не имеют активного outbound в tachyon-core");
     }
 
+    let allow_degraded_avoidance =
+        probe_pairs.len() > 1 && data.settings.smart_detect_section.trim().is_empty();
+    let outbound_health = if allow_degraded_avoidance {
+        state.live.read().await.outbound_health.clone()
+    } else {
+        Vec::new()
+    };
+
     let batch = Box::pin(run_delay_batch_probe(core, &domain, &names, 5000)).await?;
     let mut direct_ms = delay_from_batch(&batch, "direct");
 
@@ -1665,26 +1874,30 @@ async fn probe_single_domain_inner(
     }
 
     let mut tested_sections = Vec::new();
-    let mut matched_section: Option<String> = None;
-    let mut matched_outbound: Option<String> = None;
-    let mut proxy_ms: Option<u64> = None;
+    let mut candidate_results = Vec::with_capacity(probe_pairs.len());
     for (sec_id, sec_tag, probe_tag) in &probe_pairs {
         let ms = delay_from_batch(&batch, probe_tag);
+        let degraded = allow_degraded_avoidance
+            && is_probe_pair_outbound_degraded(sec_tag, probe_tag, &outbound_health);
         tested_sections.push(json!({
             "section_id": sec_id,
             "outbound_tag": sec_tag,
             "resolved_outbound": probe_tag,
             "ok": ms.is_some(),
             "delay_ms": ms,
+            "degraded": degraded,
         }));
-        if matched_section.is_none()
-            && let Some(d_ms) = ms
-        {
-            matched_section = Some(sec_id.clone());
-            matched_outbound = Some(probe_tag.clone());
-            proxy_ms = Some(d_ms);
-        }
+        candidate_results.push(ProbeCandidateResult {
+            section_id: sec_id.as_str(),
+            outbound_tag: probe_tag.as_str(),
+            delay_ms: ms,
+            degraded,
+        });
     }
+    let winner = select_preferred_probe_match(&candidate_results, allow_degraded_avoidance);
+    let matched_section = winner.map(|(sec_id, _, _)| sec_id.to_string());
+    let matched_outbound = winner.map(|(_, ob, _)| ob.to_string());
+    let proxy_ms = winner.map(|(_, _, ms)| ms);
 
     let expansion_guards = collect_expansion_exclusion_rules(&data, &targets);
     let mut saved_rule = expand_to_registrable_domain(
@@ -1697,7 +1910,13 @@ async fn probe_single_domain_inner(
         // Never expand a failing subdomain (e.g. a dead tracker host) onto a root domain
         // that is either directly reachable itself or covered by an exclusion list.
         let expanded_excluded = is_domain_excluded_or_routed(&saved_rule, &data)
-            || Box::pin(domain_matches_exclusion_trs_lists(core, &saved_rule, &data)).await;
+            || Box::pin(domain_matches_exclusion_trs_lists_with_rt(
+                core,
+                &saved_rule,
+                &data,
+                rt_lock,
+            ))
+            .await;
         if expanded_excluded {
             saved_rule = domain.clone();
         } else if let Ok(root_probe) = Box::pin(run_delay_batch_probe(
@@ -1717,10 +1936,20 @@ async fn probe_single_domain_inner(
         Some(reason)
     } else if let Some(reason) = explain_domain_exclusion(&saved_rule, &data) {
         Some(reason)
-    } else if let Some(reason) = Box::pin(explain_exclusion_trs_match(core, &domain, &data)).await {
+    } else if let Some(reason) = Box::pin(explain_exclusion_trs_match_with_rt(
+        core, &domain, &data, rt_lock,
+    ))
+    .await
+    {
         Some(reason)
     } else if saved_rule != domain {
-        Box::pin(explain_exclusion_trs_match(core, &saved_rule, &data)).await
+        Box::pin(explain_exclusion_trs_match_with_rt(
+            core,
+            &saved_rule,
+            &data,
+            rt_lock,
+        ))
+        .await
     } else {
         None
     };
@@ -1738,7 +1967,7 @@ async fn probe_single_domain_inner(
                 &saved_rule,
             ))
             .await?;
-            let mut rt = runtime_state().write().await;
+            let mut rt = rt_lock.write().await;
             record_event(
                 &mut rt,
                 SmartDetectEvent {
@@ -1917,6 +2146,7 @@ pub async fn get_status(state: &Arc<AppState>) -> Value {
         .values()
         .filter(|entry| now < entry.expires_at)
         .count();
+    let (auto_adds_10m, auto_adds_24h) = auto_apply_counts(&rt, now);
 
     json!({
         "ok": true,
@@ -1936,6 +2166,15 @@ pub async fn get_status(state: &Arc<AppState>) -> Value {
         "cooldown_entries": active_cooldowns,
         "backoff_entries": rt.cooldowns.len(),
         "dead_zone_entries": rt.zone_unreach_hits.len(),
+        "trs_cache_entries": rt.trs_match_cache.len(),
+        "auto_adds_10m": auto_adds_10m,
+        "auto_adds_24h": auto_adds_24h,
+        "auto_adds_10m_limit": MAX_AUTO_ADDS_PER_10M,
+        "auto_adds_24h_limit": MAX_AUTO_ADDS_PER_24H,
+        "section_user_domains_limit": MAX_SECTION_USER_DOMAINS,
+        "storm_guard_trips": rt.storm_guard_trips,
+        "canary_blocked_batches": rt.canary_blocked_batches,
+        "section_cap_blocks": rt.section_cap_blocks,
         "adaptive_suppressed_probes": rt.adaptive_suppressed_probes,
         "network_epoch_resets": rt.network_epoch_resets,
         "recent_events": rt.recent_events,
@@ -2155,6 +2394,264 @@ fn probe_outcome_confirmed_section(outcome: &SmartDetectProbeOutcome) -> Option<
     }
 }
 
+fn prune_auto_apply_timestamps(st: &mut SmartDetectRuntimeState, now: i64) {
+    while st
+        .auto_apply_timestamps
+        .front()
+        .is_some_and(|&ts| now.saturating_sub(ts) >= AUTO_ADD_DAILY_WINDOW_SECS)
+    {
+        st.auto_apply_timestamps.pop_front();
+    }
+    while st.auto_apply_timestamps.len() > MAX_AUTO_ADDS_PER_24H {
+        st.auto_apply_timestamps.pop_front();
+    }
+}
+
+fn auto_apply_counts(st: &SmartDetectRuntimeState, now: i64) -> (usize, usize) {
+    let adds_10m = st
+        .auto_apply_timestamps
+        .iter()
+        .filter(|&&ts| now.saturating_sub(ts) < AUTO_ADD_SHORT_WINDOW_SECS)
+        .count();
+    let adds_24h = st
+        .auto_apply_timestamps
+        .iter()
+        .filter(|&&ts| now.saturating_sub(ts) < AUTO_ADD_DAILY_WINDOW_SECS)
+        .count();
+    (adds_10m, adds_24h)
+}
+
+fn remaining_auto_apply_budget(
+    st: &mut SmartDetectRuntimeState,
+    now: i64,
+) -> (usize, Option<&'static str>) {
+    prune_auto_apply_timestamps(st, now);
+    let (adds_10m, adds_24h) = auto_apply_counts(st, now);
+    let rem_10m = MAX_AUTO_ADDS_PER_10M.saturating_sub(adds_10m);
+    let rem_24h = MAX_AUTO_ADDS_PER_24H.saturating_sub(adds_24h);
+    let rem = rem_10m.min(rem_24h);
+    let reason = if rem_10m == 0 {
+        Some("rate_limit_10m")
+    } else if rem_24h == 0 {
+        Some("rate_limit_24h")
+    } else {
+        None
+    };
+    (rem, reason)
+}
+
+fn record_auto_apply_timestamps(st: &mut SmartDetectRuntimeState, now: i64, count: usize) {
+    prune_auto_apply_timestamps(st, now);
+    for _ in 0..count {
+        if st.auto_apply_timestamps.len() >= MAX_AUTO_ADDS_PER_24H {
+            st.auto_apply_timestamps.pop_front();
+        }
+        st.auto_apply_timestamps.push_back(now);
+    }
+}
+
+fn all_target_sections_at_cap(data: &RouterStoreData, targets: &[String]) -> bool {
+    !targets.is_empty()
+        && targets.iter().all(|id| {
+            data.sections
+                .iter()
+                .find(|s| s.id == *id)
+                .is_some_and(|s| s.user_domains.len() >= MAX_SECTION_USER_DOMAINS)
+        })
+}
+
+fn snapshot_section_domain_caps(
+    data: &RouterStoreData,
+) -> HashMap<String, (usize, HashSet<String>)> {
+    data.sections
+        .iter()
+        .map(|sec| {
+            let existing: HashSet<String> = sec
+                .domains
+                .iter()
+                .chain(sec.user_domains.iter())
+                .map(|d| d.to_ascii_lowercase())
+                .collect();
+            (sec.id.clone(), (sec.user_domains.len(), existing))
+        })
+        .collect()
+}
+
+fn downgrade_unapplied_to_transient_retry(st: &mut SmartDetectRuntimeState, host: &str, now: i64) {
+    record_probe_feedback(st, host, ProbeFeedback::TransientError, now);
+}
+
+async fn emit_paused_transition_live_event(
+    state: &Arc<AppState>,
+    prev_reason: &str,
+    new_reason: &str,
+    detail: &str,
+) {
+    if !new_reason.is_empty() && prev_reason != new_reason {
+        state
+            .live
+            .write()
+            .await
+            .push_event("warn", "smart_detect", detail);
+    }
+}
+
+async fn check_direct_canary_healthy(core: &Arc<CoreManager>, targets: &[&str]) -> bool {
+    if targets.is_empty() {
+        return true;
+    }
+    let names = vec!["direct".to_string()];
+    for target in targets {
+        if let Ok(resp) = Box::pin(run_delay_batch_probe(
+            core,
+            target,
+            &names,
+            DIRECT_CANARY_TIMEOUT_MS,
+        ))
+        .await
+            && delay_from_batch(&resp, "direct").is_some()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+struct PendingDetect {
+    domain: String,
+    saved_rule: String,
+    section_id: String,
+    proxy_ms: Option<u64>,
+}
+
+enum StormBlockReason {
+    RateLimit(&'static str),
+    SectionCap,
+}
+
+fn partition_pending_batch_by_storm_guard(
+    pending_batch: Vec<PendingDetect>,
+    rt: &mut SmartDetectRuntimeState,
+    section_caps: &mut HashMap<String, (usize, HashSet<String>)>,
+    now: i64,
+) -> (Vec<PendingDetect>, Vec<(PendingDetect, StormBlockReason)>) {
+    prune_auto_apply_timestamps(rt, now);
+    let (adds_10m, adds_24h) = auto_apply_counts(rt, now);
+    let mut rem_10m = MAX_AUTO_ADDS_PER_10M.saturating_sub(adds_10m);
+    let mut rem_24h = MAX_AUTO_ADDS_PER_24H.saturating_sub(adds_24h);
+    let mut accepted = Vec::new();
+    let mut blocked = Vec::new();
+
+    for item in pending_batch {
+        let lower_rule = item.saved_rule.to_ascii_lowercase();
+        let (sec_len, sec_rules) = section_caps
+            .entry(item.section_id.clone())
+            .or_insert_with(|| (0, HashSet::new()));
+        if sec_rules.contains(&lower_rule) {
+            accepted.push(item);
+            continue;
+        }
+        if *sec_len >= MAX_SECTION_USER_DOMAINS {
+            blocked.push((item, StormBlockReason::SectionCap));
+            continue;
+        }
+        if rem_10m == 0 {
+            blocked.push((item, StormBlockReason::RateLimit("rate_limit_10m")));
+            continue;
+        }
+        if rem_24h == 0 {
+            blocked.push((item, StormBlockReason::RateLimit("rate_limit_24h")));
+            continue;
+        }
+        rem_10m -= 1;
+        rem_24h -= 1;
+        *sec_len += 1;
+        sec_rules.insert(lower_rule);
+        accepted.push(item);
+    }
+
+    (accepted, blocked)
+}
+
+fn record_storm_blocked_items(
+    rt: &mut SmartDetectRuntimeState,
+    blocked_items: Vec<(PendingDetect, StormBlockReason)>,
+    now: i64,
+) -> Option<(String, String)> {
+    if blocked_items.is_empty() {
+        return None;
+    }
+    let mut tripped_storm = false;
+    let mut tripped_cap = false;
+    let mut final_reason: Option<&'static str> = None;
+    let mut final_detail: Option<String> = None;
+    for (item, reason) in blocked_items {
+        downgrade_unapplied_to_transient_retry(rt, &item.domain, now);
+        match reason {
+            StormBlockReason::RateLimit(r_str) => {
+                tripped_storm = true;
+                final_reason = Some(r_str);
+                let detail = if r_str == "rate_limit_10m" {
+                    format!(
+                        "Защита от всплеска: превышен лимит автодобавлений за 10 мин ({MAX_AUTO_ADDS_PER_10M})"
+                    )
+                } else {
+                    format!(
+                        "Защита от всплеска: превышен суточный лимит автодобавлений за 24 ч ({MAX_AUTO_ADDS_PER_24H})"
+                    )
+                };
+                final_detail = Some(detail.clone());
+                record_event(
+                    rt,
+                    SmartDetectEvent {
+                        timestamp: now,
+                        domain: item.domain,
+                        saved_rule: item.saved_rule,
+                        section_id: item.section_id,
+                        action: "rate_limited".to_string(),
+                        detail,
+                    },
+                );
+            }
+            StormBlockReason::SectionCap => {
+                tripped_cap = true;
+                if final_reason.is_none() {
+                    final_reason = Some("section_user_domains_cap");
+                }
+                let detail = format!(
+                    "Секция '{}' достигла лимита доменов Smart Detect ({MAX_SECTION_USER_DOMAINS})",
+                    item.section_id
+                );
+                if final_detail.is_none() {
+                    final_detail = Some(detail.clone());
+                }
+                record_event(
+                    rt,
+                    SmartDetectEvent {
+                        timestamp: now,
+                        domain: item.domain,
+                        saved_rule: item.saved_rule,
+                        section_id: item.section_id,
+                        action: "section_cap_reached".to_string(),
+                        detail,
+                    },
+                );
+            }
+        }
+    }
+    if tripped_storm {
+        rt.storm_guard_trips = rt.storm_guard_trips.saturating_add(1);
+    }
+    if tripped_cap {
+        rt.section_cap_blocks = rt.section_cap_blocks.saturating_add(1);
+    }
+    if let (Some(r), Some(d)) = (final_reason, final_detail) {
+        rt.paused_reason = r.to_string();
+        return Some((r.to_string(), d));
+    }
+    None
+}
+
 /// Execute one bounded Smart Detect poll cycle (called by the background loop).
 pub async fn run_smart_detect_tick(state: &Arc<AppState>, core: &Arc<CoreManager>) {
     Box::pin(run_smart_detect_tick_inner(
@@ -2173,6 +2670,25 @@ async fn run_smart_detect_tick_inner(
     rt_lock: &RwLock<SmartDetectRuntimeState>,
     now: i64,
     cooldown_path: Option<&Path>,
+) {
+    Box::pin(run_smart_detect_tick_with_canary(
+        state,
+        core,
+        rt_lock,
+        now,
+        cooldown_path,
+        DIRECT_CANARY_TARGETS,
+    ))
+    .await;
+}
+
+async fn run_smart_detect_tick_with_canary(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    rt_lock: &RwLock<SmartDetectRuntimeState>,
+    now: i64,
+    cooldown_path: Option<&Path>,
+    canary_targets: &[&str],
 ) {
     let (
         smart_detect_enabled,
@@ -2213,8 +2729,9 @@ async fn run_smart_detect_tick_inner(
     };
     let wan_failover_switch_ts = read_wan_failover_switch_ts(wan_failover_enabled);
 
-    {
+    let prev_paused_reason = {
         let mut rt = rt_lock.write().await;
+        let prev = rt.paused_reason.clone();
         load_cooldowns_once(&mut rt, cooldown_path, now).await;
         observe_runtime_context(
             &mut rt,
@@ -2249,7 +2766,8 @@ async fn run_smart_detect_tick_inner(
             rt.paused_reason = "config_drift".to_string();
             return;
         }
-    }
+        prev
+    };
 
     let targets = resolve_target_sections(&data_snap);
     if targets.is_empty() {
@@ -2257,6 +2775,77 @@ async fn run_smart_detect_tick_inner(
         rt.last_tick_unix = now;
         rt.paused_reason = "no_eligible_target_sections".to_string();
         return;
+    }
+
+    if ai_persistent_smart_detect {
+        let (should_pause, trip_info): (bool, Option<(&'static str, String)>) = {
+            let mut rt = rt_lock.write().await;
+            let (_, rate_reason) = remaining_auto_apply_budget(&mut rt, now);
+            if let Some(reason) = rate_reason {
+                rt.last_tick_unix = now;
+                rt.paused_reason = reason.to_string();
+                let info = if prev_paused_reason != reason {
+                    rt.storm_guard_trips = rt.storm_guard_trips.saturating_add(1);
+                    let detail = if reason == "rate_limit_10m" {
+                        format!(
+                            "Защита от всплеска: лимит автодобавлений за 10 мин ({MAX_AUTO_ADDS_PER_10M}) исчерпан"
+                        )
+                    } else {
+                        format!(
+                            "Защита от всплеска: суточный лимит автодобавлений за 24 ч ({MAX_AUTO_ADDS_PER_24H}) исчерпан"
+                        )
+                    };
+                    record_event(
+                        &mut rt,
+                        SmartDetectEvent {
+                            timestamp: now,
+                            domain: String::new(),
+                            saved_rule: String::new(),
+                            section_id: targets.first().cloned().unwrap_or_default(),
+                            action: "rate_limited".to_string(),
+                            detail: detail.clone(),
+                        },
+                    );
+                    Some((reason, detail))
+                } else {
+                    None
+                };
+                (true, info)
+            } else if all_target_sections_at_cap(&data_snap, &targets) {
+                let reason = "section_user_domains_cap";
+                rt.last_tick_unix = now;
+                rt.paused_reason = reason.to_string();
+                let info = if prev_paused_reason != reason {
+                    rt.section_cap_blocks = rt.section_cap_blocks.saturating_add(1);
+                    let detail = format!(
+                        "Достигнут лимит доменов Smart Detect ({MAX_SECTION_USER_DOMAINS}) в целевых секциях"
+                    );
+                    record_event(
+                        &mut rt,
+                        SmartDetectEvent {
+                            timestamp: now,
+                            domain: String::new(),
+                            saved_rule: String::new(),
+                            section_id: targets.first().cloned().unwrap_or_default(),
+                            action: "section_cap_reached".to_string(),
+                            detail: detail.clone(),
+                        },
+                    );
+                    Some((reason, detail))
+                } else {
+                    None
+                };
+                (true, info)
+            } else {
+                (false, None)
+            }
+        };
+        if let Some((reason, detail)) = trip_info {
+            emit_paused_transition_live_event(state, &prev_paused_reason, reason, &detail).await;
+        }
+        if should_pause {
+            return;
+        }
     }
 
     let is_plus = smart_detect_mode.eq_ignore_ascii_case("plus");
@@ -2293,12 +2882,6 @@ async fn run_smart_detect_tick_inner(
     };
 
     let should_apply = ai_persistent_smart_detect;
-    struct PendingDetect {
-        domain: String,
-        saved_rule: String,
-        section_id: String,
-        proxy_ms: Option<u64>,
-    }
     let mut pending_batch: Vec<PendingDetect> = Vec::new();
     let mut cooldowns_dirty = false;
 
@@ -2315,14 +2898,22 @@ async fn run_smart_detect_tick_inner(
             continue;
         }
 
-        if Box::pin(domain_matches_exclusion_trs_lists(core, &host, &data_snap)).await {
+        if Box::pin(domain_matches_exclusion_trs_lists_with_rt(
+            core, &host, &data_snap, rt_lock,
+        ))
+        .await
+        {
             let mut rt = rt_lock.write().await;
             record_probe_feedback(&mut rt, &host, ProbeFeedback::ExcludedByRule, now);
             cooldowns_dirty = true;
             continue;
         }
 
-        match Box::pin(probe_single_domain(state, core, &host, false)).await {
+        match Box::pin(probe_single_domain_inner(
+            state, core, &host, false, rt_lock,
+        ))
+        .await
+        {
             Ok(outcome) => {
                 let feedback = if let Some(sec_id) = probe_outcome_confirmed_section(&outcome) {
                     if should_apply {
@@ -2368,58 +2959,115 @@ async fn run_smart_detect_tick_inner(
         }
     }
 
+    if !pending_batch.is_empty() {
+        if !Box::pin(check_direct_canary_healthy(core, canary_targets)).await {
+            let reason = "direct_canary_failed";
+            let detail =
+                "Прямой канал не отвечает на проверочный canary-запрос; автодобавление отменено";
+            let cd_snap = {
+                let mut rt = rt_lock.write().await;
+                rt.paused_reason = reason.to_string();
+                rt.canary_blocked_batches = rt.canary_blocked_batches.saturating_add(1);
+                for item in pending_batch {
+                    downgrade_unapplied_to_transient_retry(&mut rt, &item.domain, now);
+                    record_event(
+                        &mut rt,
+                        SmartDetectEvent {
+                            timestamp: now,
+                            domain: item.domain,
+                            saved_rule: item.saved_rule,
+                            section_id: item.section_id,
+                            action: "canary_blocked".to_string(),
+                            detail: detail.to_string(),
+                        },
+                    );
+                }
+                rt.cooldowns.clone()
+            };
+            persist_cooldowns_tmpfs(&cd_snap, cooldown_path);
+            emit_paused_transition_live_event(state, &prev_paused_reason, reason, detail).await;
+            return;
+        }
+
+        let mut section_caps = {
+            let guard = state.data.read().await;
+            snapshot_section_domain_caps(&guard)
+        };
+        let (accepted_items, blocked_items) = {
+            let mut rt = rt_lock.write().await;
+            partition_pending_batch_by_storm_guard(pending_batch, &mut rt, &mut section_caps, now)
+        };
+
+        let batch_res = if accepted_items.is_empty() {
+            Ok((0, 0))
+        } else {
+            let pairs: Vec<(String, String)> = accepted_items
+                .iter()
+                .map(|p| (p.section_id.clone(), p.saved_rule.clone()))
+                .collect();
+            Box::pin(apply_detected_domains_batch_with_count(state, core, &pairs)).await
+        };
+
+        let mut live_notice: Option<(String, String)> = None;
+        {
+            let mut rt = rt_lock.write().await;
+            match batch_res {
+                Ok((applied_sections, added_domains)) => {
+                    if added_domains > 0 {
+                        record_auto_apply_timestamps(&mut rt, now, added_domains);
+                    }
+                    let action = if applied_sections > 0 {
+                        "added"
+                    } else {
+                        "already_present"
+                    };
+                    for item in accepted_items {
+                        record_event(
+                            &mut rt,
+                            SmartDetectEvent {
+                                timestamp: now,
+                                domain: item.domain,
+                                saved_rule: item.saved_rule,
+                                section_id: item.section_id,
+                                action: action.to_string(),
+                                detail: format!(
+                                    "Прямой доступ не прошёл; подтверждено ({} мс)",
+                                    item.proxy_ms.unwrap_or(0)
+                                ),
+                            },
+                        );
+                    }
+                }
+                Err(e) => {
+                    for item in accepted_items {
+                        record_event(
+                            &mut rt,
+                            SmartDetectEvent {
+                                timestamp: now,
+                                domain: item.domain,
+                                saved_rule: item.saved_rule,
+                                section_id: item.section_id,
+                                action: "batch_error".to_string(),
+                                detail: format!("Ошибка пакетного сохранения домена: {e}"),
+                            },
+                        );
+                    }
+                }
+            }
+
+            if !blocked_items.is_empty() {
+                cooldowns_dirty = true;
+                live_notice = record_storm_blocked_items(&mut rt, blocked_items, now);
+            }
+        }
+        if let Some((reason, detail)) = live_notice {
+            emit_paused_transition_live_event(state, &prev_paused_reason, &reason, &detail).await;
+        }
+    }
+
     if cooldowns_dirty {
         let snap = { rt_lock.read().await.cooldowns.clone() };
         persist_cooldowns_tmpfs(&snap, cooldown_path);
-    }
-
-    if !pending_batch.is_empty() {
-        let pairs: Vec<(String, String)> = pending_batch
-            .iter()
-            .map(|p| (p.section_id.clone(), p.saved_rule.clone()))
-            .collect();
-        let batch_res = Box::pin(apply_detected_domains_batch(state, core, &pairs)).await;
-        let mut rt = rt_lock.write().await;
-        match batch_res {
-            Ok(applied_sections) => {
-                let action = if applied_sections > 0 {
-                    "added"
-                } else {
-                    "already_present"
-                };
-                for item in pending_batch {
-                    record_event(
-                        &mut rt,
-                        SmartDetectEvent {
-                            timestamp: now,
-                            domain: item.domain,
-                            saved_rule: item.saved_rule,
-                            section_id: item.section_id,
-                            action: action.to_string(),
-                            detail: format!(
-                                "Прямой доступ не прошёл; подтверждено ({} мс)",
-                                item.proxy_ms.unwrap_or(0)
-                            ),
-                        },
-                    );
-                }
-            }
-            Err(e) => {
-                for item in pending_batch {
-                    record_event(
-                        &mut rt,
-                        SmartDetectEvent {
-                            timestamp: now,
-                            domain: item.domain,
-                            saved_rule: item.saved_rule,
-                            section_id: item.section_id,
-                            action: "batch_error".to_string(),
-                            detail: format!("Ошибка пакетного сохранения домена: {e}"),
-                        },
-                    );
-                }
-            }
-        }
     }
 }
 
@@ -3790,7 +4438,7 @@ mod tests {
                     ..Default::default()
                 });
         }
-        let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+        let core = CoreManager::new(Arc::clone(&state));
         let rt_lock = RwLock::new(SmartDetectRuntimeState::default());
 
         // Phase 1: Plus short-TLS (#692) + blocked CDN storm intra-tick deduplication.
@@ -3936,5 +4584,1043 @@ mod tests {
 
         srv_handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[derive(Default)]
+    struct TestClashWorld {
+        proxies_json: std::sync::Mutex<Value>,
+        anomalies_json: std::sync::Mutex<Value>,
+        flight_json: std::sync::Mutex<Value>,
+        direct_fail_rules: std::sync::Mutex<HashSet<String>>,
+        proxy_fail_tags: std::sync::Mutex<HashSet<String>>,
+    }
+
+    async fn spawn_test_clash_env(
+        tag: &str,
+        world: Arc<TestClashWorld>,
+    ) -> (
+        std::path::PathBuf,
+        Arc<AppState>,
+        Arc<CoreManager>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test clash api");
+        let port = listener.local_addr().unwrap().port();
+        let w_srv = Arc::clone(&world);
+        let srv_handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let w = Arc::clone(&w_srv);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16384];
+                    let mut total = 0usize;
+                    let mut content_len = 0usize;
+                    let mut header_end = None;
+                    while total < buf.len() {
+                        let Ok(n) = sock.read(&mut buf[total..]).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        total += n;
+                        if header_end.is_none()
+                            && let Some(pos) =
+                                buf[..total].windows(4).position(|win| win == b"\r\n\r\n")
+                        {
+                            let h_end = pos + 4;
+                            header_end = Some(h_end);
+                            let hdr = String::from_utf8_lossy(&buf[..h_end]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.trim().eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(h_end) = header_end
+                            && total >= h_end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let req_head = String::from_utf8_lossy(&buf[..header_end.unwrap_or(total)]);
+                    let first_line = req_head.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
+                    let body_str = if let Some(h_end) = header_end {
+                        String::from_utf8_lossy(&buf[h_end..total.min(h_end + content_len)])
+                            .to_string()
+                    } else {
+                        String::new()
+                    };
+
+                    let resp_body = if path.starts_with("/tachyon/anomalies") {
+                        w.anomalies_json.lock().unwrap().to_string()
+                    } else if path.starts_with("/tachyon/flight") {
+                        w.flight_json.lock().unwrap().to_string()
+                    } else if path == "/proxies" {
+                        w.proxies_json.lock().unwrap().to_string()
+                    } else if method == "POST" && path == "/tachyon/delay-batch" {
+                        let req_json: Value = serde_json::from_str(&body_str).unwrap_or_default();
+                        let url = req_json.get("url").and_then(Value::as_str).unwrap_or("");
+                        let host = url
+                            .strip_prefix("https://")
+                            .and_then(|s| s.split('/').next())
+                            .unwrap_or("")
+                            .to_string();
+                        let names: Vec<String> = req_json
+                            .get("names")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let direct_fails = {
+                            let set = w.direct_fail_rules.lock().unwrap();
+                            set.iter().any(|rule| host_matches_domain_rule(&host, rule))
+                        };
+                        let failed_proxies = w.proxy_fail_tags.lock().unwrap().clone();
+                        let mut results = serde_json::Map::new();
+                        for name in names {
+                            if name == "direct" {
+                                if !direct_fails {
+                                    results.insert(name, json!({ "delay": 20 }));
+                                }
+                            } else if !failed_proxies.contains(&name) {
+                                results.insert(name, json!({ "delay": 90 }));
+                            }
+                        }
+                        json!({ "results": results }).to_string()
+                    } else {
+                        json!({ "ok": true }).to_string()
+                    };
+
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sd_{tag}_{}_{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core_cfg_path = dir.join("core-cfg.json");
+        std::fs::write(
+            &core_cfg_path,
+            json!({
+                "experimental": {
+                    "clash_api": {
+                        "external_controller": format!("127.0.0.1:{port}"),
+                        "secret": ""
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let state = AppState::load_or_create(dir.join("store.json")).expect("load store");
+        {
+            let mut d = state.data.write().await;
+            d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+            d.settings.clash_api_secret.clear();
+            d.settings.core_config_path = core_cfg_path.to_string_lossy().into_owned();
+            d.settings.core_bin_path = dir.join("no-core-bin").to_string_lossy().into_owned();
+        }
+        {
+            let mut live = state.live.write().await;
+            live.core_running = true;
+            live.core_pid = Some(std::process::id());
+            live.wan_healthy = true;
+            live.dns_healthy = true;
+            live.config_drift = false;
+        }
+        let core = CoreManager::new(Arc::clone(&state));
+        (dir, state, core, srv_handle)
+    }
+
+    #[test]
+    fn trs_match_cache_is_bounded_and_evicts_lru_and_clears_on_config_change() {
+        let mut st = SmartDetectRuntimeState::default();
+        let base_path = PathBuf::from("/tmp/trs-russia_outside.trs");
+        for i in 0..MAX_TRS_MATCH_CACHE {
+            let host = format!("host-{i}.example");
+            insert_trs_match_cache_bounded(&mut st, &host, &base_path, (100, 0, 512), i % 2 == 0);
+        }
+        assert_eq!(st.trs_match_cache.len(), MAX_TRS_MATCH_CACHE);
+
+        // Touch entry 0 so it becomes MRU; inserting a newcomer evicts entry 1 (LRU).
+        assert_eq!(
+            lookup_trs_match_cache(&mut st, "host-0.example", &base_path, (100, 0, 512)),
+            Some(true)
+        );
+        insert_trs_match_cache_bounded(
+            &mut st,
+            "newcomer.example",
+            &base_path,
+            (100, 0, 512),
+            false,
+        );
+        assert_eq!(st.trs_match_cache.len(), MAX_TRS_MATCH_CACHE);
+        assert!(
+            st.trs_match_cache
+                .contains_key(&("host-0.example".to_string(), base_path.clone()))
+        );
+        assert!(
+            !st.trs_match_cache
+                .contains_key(&("host-1.example".to_string(), base_path.clone()))
+        );
+
+        // Mismatch on (mtime, len) invalidates the cached entry immediately.
+        assert_eq!(
+            lookup_trs_match_cache(&mut st, "host-0.example", &base_path, (101, 0, 512)),
+            None
+        );
+        assert!(
+            !st.trs_match_cache
+                .contains_key(&("host-0.example".to_string(), base_path.clone()))
+        );
+
+        // `config_changed` in `observe_runtime_context` clears the cache completely.
+        observe_runtime_context(
+            &mut st,
+            SmartDetectTickContext {
+                core_running: true,
+                wan_healthy: true,
+                dns_healthy: true,
+                targets_healthy: true,
+                config_fingerprint: 111,
+                outbound_fingerprint: 1,
+                wan_failover_switch_ts: 0,
+            },
+            1000,
+        );
+        assert!(!st.trs_match_cache.is_empty());
+        observe_runtime_context(
+            &mut st,
+            SmartDetectTickContext {
+                core_running: true,
+                wan_healthy: true,
+                dns_healthy: true,
+                targets_healthy: true,
+                config_fingerprint: 222,
+                outbound_fingerprint: 1,
+                wan_failover_switch_ts: 0,
+            },
+            1030,
+        );
+        assert!(st.trs_match_cache.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn trs_match_cache_hits_and_invalidates_on_file_update_and_config_changed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sd_trs_cache_{}_{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let rules_dir = dir.join("rulesets");
+        std::fs::create_dir_all(&rules_dir).unwrap();
+        let trs_path = rules_dir.join("trs-russia_outside.trs");
+        std::fs::write(&trs_path, "ru-bank.example\n").unwrap();
+
+        let count_log = dir.join("invocations.log");
+        let mock_bin = dir.join("mock-tachyon-core.sh");
+        let script = format!(
+            "#!/bin/sh\necho 1 >> \"{}\"\nif grep -Fxq \"$4\" \"$5\"; then\n  echo \"[0] match\"\nfi\n",
+            count_log.display()
+        );
+        std::fs::write(&mock_bin, script).unwrap();
+        std::fs::set_permissions(&mock_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let state = AppState::load_or_create(dir.join("store.json")).expect("load store");
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_bin_path = mock_bin.to_string_lossy().into_owned();
+            d.settings.rulesets_dir = rules_dir.to_string_lossy().into_owned();
+            d.settings.smart_detect_exclude_lists = vec!["russia_outside".to_string()];
+        }
+        let core = CoreManager::new(Arc::clone(&state));
+        let rt_lock = RwLock::new(SmartDetectRuntimeState::default());
+        let data_snap = {
+            let guard = state.data.read().await;
+            snapshot_smart_detect_tick_store(&guard)
+        };
+        let fp1 = compute_smart_detect_config_fingerprint(&data_snap);
+        {
+            let mut rt = rt_lock.write().await;
+            observe_runtime_context(
+                &mut rt,
+                SmartDetectTickContext {
+                    core_running: true,
+                    wan_healthy: true,
+                    dns_healthy: true,
+                    targets_healthy: true,
+                    config_fingerprint: fp1,
+                    outbound_fingerprint: 1,
+                    wan_failover_switch_ts: 0,
+                },
+                1000,
+            );
+        }
+
+        let spawn_count = || {
+            std::fs::read_to_string(&count_log)
+                .map(|s| s.lines().count())
+                .unwrap_or(0)
+        };
+
+        // 1. Cold miss spawns once for positive match, repeat hits cache (0 extra spawns).
+        assert_eq!(
+            Box::pin(explain_exclusion_trs_match_with_rt(
+                &core,
+                "ru-bank.example",
+                &data_snap,
+                &rt_lock,
+            ))
+            .await
+            .as_deref(),
+            Some("excluded_trs:russia_outside")
+        );
+        assert_eq!(spawn_count(), 1);
+        assert_eq!(
+            Box::pin(explain_exclusion_trs_match_with_rt(
+                &core,
+                "ru-bank.example",
+                &data_snap,
+                &rt_lock,
+            ))
+            .await
+            .as_deref(),
+            Some("excluded_trs:russia_outside")
+        );
+        assert_eq!(spawn_count(), 1);
+
+        // 2. Negative result also caches cleanly across repeats.
+        assert_eq!(
+            Box::pin(explain_exclusion_trs_match_with_rt(
+                &core,
+                "other.example",
+                &data_snap,
+                &rt_lock,
+            ))
+            .await,
+            None
+        );
+        assert_eq!(spawn_count(), 2);
+        assert_eq!(
+            Box::pin(explain_exclusion_trs_match_with_rt(
+                &core,
+                "other.example",
+                &data_snap,
+                &rt_lock,
+            ))
+            .await,
+            None
+        );
+        assert_eq!(spawn_count(), 2);
+
+        // 3. Updating `.trs` content & mtime invalidates cache automatically.
+        std::fs::write(&trs_path, "ru-bank.example\nother.example\n").unwrap();
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&trs_path)
+            .unwrap();
+        let _ = f.set_modified(std::time::SystemTime::now() + Duration::from_secs(5));
+        assert_eq!(
+            Box::pin(explain_exclusion_trs_match_with_rt(
+                &core,
+                "other.example",
+                &data_snap,
+                &rt_lock,
+            ))
+            .await
+            .as_deref(),
+            Some("excluded_trs:russia_outside")
+        );
+        assert_eq!(spawn_count(), 3);
+
+        // 4. `config_changed` invalidates cached entries even when `.trs` file didn't change.
+        {
+            let mut rt = rt_lock.write().await;
+            observe_runtime_context(
+                &mut rt,
+                SmartDetectTickContext {
+                    core_running: true,
+                    wan_healthy: true,
+                    dns_healthy: true,
+                    targets_healthy: true,
+                    config_fingerprint: fp1 ^ 0x55,
+                    outbound_fingerprint: 1,
+                    wan_failover_switch_ts: 0,
+                },
+                1030,
+            );
+            assert!(rt.trs_match_cache.is_empty());
+        }
+        assert_eq!(
+            Box::pin(explain_exclusion_trs_match_with_rt(
+                &core,
+                "ru-bank.example",
+                &data_snap,
+                &rt_lock,
+            ))
+            .await
+            .as_deref(),
+            Some("excluded_trs:russia_outside")
+        );
+        assert_eq!(spawn_count(), 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn storm_guard_enforces_rolling_10m_24h_limits_and_per_section_cap() {
+        let mut rt = SmartDetectRuntimeState::default();
+        let now = 2_000_000_000i64;
+
+        // 13 recent additions in 10m window leaves 2 slots.
+        for i in 0..13 {
+            record_auto_apply_timestamps(&mut rt, now - 60 + i, 1);
+        }
+        let mut section_caps = HashMap::from([(
+            "vpn".to_string(),
+            (10usize, HashSet::from(["existing.example".to_string()])),
+        )]);
+        let batch = vec![
+            PendingDetect {
+                domain: "existing.example".to_string(),
+                saved_rule: "existing.example".to_string(),
+                section_id: "vpn".to_string(),
+                proxy_ms: Some(40),
+            },
+            PendingDetect {
+                domain: "a.example".to_string(),
+                saved_rule: "a.example".to_string(),
+                section_id: "vpn".to_string(),
+                proxy_ms: Some(40),
+            },
+            PendingDetect {
+                domain: "b.example".to_string(),
+                saved_rule: "b.example".to_string(),
+                section_id: "vpn".to_string(),
+                proxy_ms: Some(40),
+            },
+            PendingDetect {
+                domain: "c.example".to_string(),
+                saved_rule: "c.example".to_string(),
+                section_id: "vpn".to_string(),
+                proxy_ms: Some(40),
+            },
+        ];
+        let (accepted, blocked) =
+            partition_pending_batch_by_storm_guard(batch, &mut rt, &mut section_caps, now);
+        assert_eq!(
+            accepted
+                .iter()
+                .map(|p| p.saved_rule.as_str())
+                .collect::<Vec<_>>(),
+            vec!["existing.example", "a.example", "b.example"]
+        );
+        assert_eq!(blocked.len(), 1);
+        assert!(matches!(
+            blocked[0].1,
+            StormBlockReason::RateLimit("rate_limit_10m")
+        ));
+
+        // 24h cap: spread 59 additions across older 10m buckets inside 24h -> only 1 slot left.
+        let mut rt24 = SmartDetectRuntimeState::default();
+        for i in 0..59 {
+            record_auto_apply_timestamps(&mut rt24, now - 1200 - (i * 60), 1);
+        }
+        let mut caps24 = HashMap::from([("vpn".to_string(), (0usize, HashSet::new()))]);
+        let (acc24, blk24) = partition_pending_batch_by_storm_guard(
+            vec![
+                PendingDetect {
+                    domain: "d1.example".to_string(),
+                    saved_rule: "d1.example".to_string(),
+                    section_id: "vpn".to_string(),
+                    proxy_ms: Some(40),
+                },
+                PendingDetect {
+                    domain: "d2.example".to_string(),
+                    saved_rule: "d2.example".to_string(),
+                    section_id: "vpn".to_string(),
+                    proxy_ms: Some(40),
+                },
+            ],
+            &mut rt24,
+            &mut caps24,
+            now,
+        );
+        assert_eq!(acc24.len(), 1);
+        assert!(matches!(
+            blk24[0].1,
+            StormBlockReason::RateLimit("rate_limit_24h")
+        ));
+        // Aging past 24h clears timestamps cleanly.
+        assert_eq!(
+            remaining_auto_apply_budget(&mut rt24, now + AUTO_ADD_DAILY_WINDOW_SECS),
+            (MAX_AUTO_ADDS_PER_10M, None)
+        );
+
+        // Per-section 500-domain cap blocks new entries at 500 while still accepting duplicates.
+        let mut rt_cap = SmartDetectRuntimeState::default();
+        let mut caps_full = HashMap::from([(
+            "vpn".to_string(),
+            (
+                MAX_SECTION_USER_DOMAINS,
+                HashSet::from(["dup.example".to_string()]),
+            ),
+        )]);
+        let (acc_cap, blk_cap) = partition_pending_batch_by_storm_guard(
+            vec![
+                PendingDetect {
+                    domain: "dup.example".to_string(),
+                    saved_rule: "dup.example".to_string(),
+                    section_id: "vpn".to_string(),
+                    proxy_ms: Some(40),
+                },
+                PendingDetect {
+                    domain: "overflow.example".to_string(),
+                    saved_rule: "overflow.example".to_string(),
+                    section_id: "vpn".to_string(),
+                    proxy_ms: Some(40),
+                },
+            ],
+            &mut rt_cap,
+            &mut caps_full,
+            now,
+        );
+        assert_eq!(acc_cap.len(), 1);
+        assert_eq!(acc_cap[0].saved_rule, "dup.example");
+        assert_eq!(blk_cap.len(), 1);
+        assert!(matches!(blk_cap[0].1, StormBlockReason::SectionCap));
+    }
+
+    #[tokio::test]
+    async fn tick_storm_guard_canary_fail_safe_and_rate_limit_and_section_cap() {
+        Box::pin(run_tick_storm_guard_test_impl()).await;
+    }
+
+    async fn run_tick_storm_guard_test_impl() {
+        let world = Arc::new(TestClashWorld {
+            proxies_json: std::sync::Mutex::new(json!({
+                "proxies": {
+                    "bal-vpn": { "type": "Selector", "now": "node-1" },
+                    "node-1": { "type": "VLESS" }
+                }
+            })),
+            anomalies_json: std::sync::Mutex::new(json!({ "hosts": [] })),
+            flight_json: std::sync::Mutex::new(json!({
+                "records": [
+                    {"inbound": "tproxy-in", "outbound": "direct", "host": "canary-victim.example.org", "status": "error", "error_kind": "timeout"}
+                ]
+            })),
+            direct_fail_rules: std::sync::Mutex::new(HashSet::from([
+                "canary-victim.example.org".to_string(),
+                "manual-override.example.org".to_string(),
+                "connectivitycheck.gstatic.com".to_string(),
+                "captive.apple.com".to_string(),
+                "detectportal.firefox.com".to_string(),
+            ])),
+            proxy_fail_tags: std::sync::Mutex::new(HashSet::new()),
+        });
+        let (dir, state, core, srv_handle) =
+            spawn_test_clash_env("storm", Arc::clone(&world)).await;
+        {
+            let mut d = state.data.write().await;
+            d.settings.smart_detect = true;
+            d.settings.smart_detect_mode = "plus".to_string();
+            d.settings.smart_detect_expand_to_root = false;
+            d.settings.smart_detect_section = "vpn".to_string();
+            d.settings.ai_persistent_smart_detect = true;
+            d.outbound_sources = vec![OutboundSource {
+                id: "src_vpn".to_string(),
+                enabled: true,
+                source_type: "urls".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#DE".to_string(),
+                ],
+                ..Default::default()
+            }];
+            d.sections = vec![RoutingSection {
+                id: "vpn".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                outbound_source_refs: vec!["src_vpn".to_string()],
+                ..Default::default()
+            }];
+        }
+
+        let rt_lock = RwLock::new(SmartDetectRuntimeState::default());
+        let cooldown_path = dir.join("seen.json");
+        let t0 = 1_900_000_000i64;
+
+        // 1. Direct canary targets all fail -> auto-apply is cancelled, domain stays unadded.
+        Box::pin(run_smart_detect_tick_inner(
+            &state,
+            &core,
+            &rt_lock,
+            t0,
+            Some(&cooldown_path),
+        ))
+        .await;
+        assert!(state.data.read().await.sections[0].user_domains.is_empty());
+        {
+            let rt = rt_lock.read().await;
+            assert_eq!(rt.paused_reason, "direct_canary_failed");
+            assert_eq!(rt.canary_blocked_batches, 1);
+            assert_eq!(
+                rt.cooldowns["canary-victim.example.org"].kind,
+                CooldownKind::TransientRetry
+            );
+            assert!(
+                rt.recent_events
+                    .iter()
+                    .any(|e| e.action == "canary_blocked")
+            );
+        }
+
+        // 2. Explicit manual `probe_single_domain(..., apply=true)` still works even while canary targets fail.
+        let manual = Box::pin(probe_single_domain(
+            &state,
+            &core,
+            "manual-override.example.org",
+            true,
+        ))
+        .await
+        .expect("manual probe succeeds");
+        assert!(manual.applied);
+        assert_eq!(manual.verdict, "added");
+
+        // 3. Direct canary recovers -> after TransientRetry (60s), `canary-victim.example.org` is applied.
+        {
+            let mut fail_set = world.direct_fail_rules.lock().unwrap();
+            fail_set.remove("connectivitycheck.gstatic.com");
+            fail_set.remove("captive.apple.com");
+            fail_set.remove("detectportal.firefox.com");
+        }
+        Box::pin(run_smart_detect_tick_inner(
+            &state,
+            &core,
+            &rt_lock,
+            t0 + TRANSIENT_RETRY_SECS,
+            Some(&cooldown_path),
+        ))
+        .await;
+        assert!(
+            state.data.read().await.sections[0]
+                .user_domains
+                .contains(&"canary-victim.example.org".to_string())
+        );
+
+        // 4. Rolling 10m storm guard allows only remaining slot (14 -> 15) and pauses at 15.
+        {
+            let mut rt = rt_lock.write().await;
+            rt.auto_apply_timestamps.clear();
+            record_auto_apply_timestamps(&mut rt, t0 + 100, MAX_AUTO_ADDS_PER_10M - 1);
+        }
+        {
+            let mut fail_set = world.direct_fail_rules.lock().unwrap();
+            fail_set.insert("burst-a.example.org".to_string());
+            fail_set.insert("burst-b.example.org".to_string());
+        }
+        *world.flight_json.lock().unwrap() = json!({
+            "records": [
+                {"inbound": "tproxy-in", "outbound": "direct", "host": "burst-a.example.org", "status": "error", "error_kind": "timeout"},
+                {"inbound": "tproxy-in", "outbound": "direct", "host": "burst-b.example.org", "status": "error", "error_kind": "timeout"}
+            ]
+        });
+        Box::pin(run_smart_detect_tick_inner(
+            &state,
+            &core,
+            &rt_lock,
+            t0 + 120,
+            Some(&cooldown_path),
+        ))
+        .await;
+        {
+            let ud = &state.data.read().await.sections[0].user_domains;
+            assert!(ud.contains(&"burst-a.example.org".to_string()));
+            assert!(!ud.contains(&"burst-b.example.org".to_string()));
+            let rt = rt_lock.read().await;
+            assert_eq!(rt.paused_reason, "rate_limit_10m");
+            assert_eq!(rt.storm_guard_trips, 1);
+        }
+
+        // 5. Per-section 500-domain cap pauses tick cleanly once rate limit clears.
+        {
+            let mut rt = rt_lock.write().await;
+            rt.auto_apply_timestamps.clear();
+            let mut d = state.data.write().await;
+            d.sections[0].user_domains = (0..MAX_SECTION_USER_DOMAINS)
+                .map(|i| format!("cap-{i}.example.org"))
+                .collect();
+        }
+        Box::pin(run_smart_detect_tick_inner(
+            &state,
+            &core,
+            &rt_lock,
+            t0 + 200,
+            Some(&cooldown_path),
+        ))
+        .await;
+        {
+            let rt = rt_lock.read().await;
+            assert_eq!(rt.paused_reason, "section_user_domains_cap");
+            assert_eq!(rt.section_cap_blocks, 1);
+        }
+
+        srv_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn degraded_outbound_avoidance_prefers_healthy_section_and_respects_explicit_target() {
+        // Pure selection logic checks.
+        let degraded_first = [
+            ProbeCandidateResult {
+                section_id: "sec_a",
+                outbound_tag: "node-a",
+                delay_ms: Some(50),
+                degraded: true,
+            },
+            ProbeCandidateResult {
+                section_id: "sec_b",
+                outbound_tag: "node-b",
+                delay_ms: Some(90),
+                degraded: false,
+            },
+        ];
+        assert_eq!(
+            select_preferred_probe_match(&degraded_first, true),
+            Some(("sec_b", "node-b", 90))
+        );
+        // Never override when degraded avoidance is disabled (explicit single target).
+        assert_eq!(
+            select_preferred_probe_match(&degraded_first, false),
+            Some(("sec_a", "node-a", 50))
+        );
+        // Falls back to degraded working section if healthy section failed.
+        let only_degraded_works = [
+            ProbeCandidateResult {
+                section_id: "sec_a",
+                outbound_tag: "node-a",
+                delay_ms: Some(50),
+                degraded: true,
+            },
+            ProbeCandidateResult {
+                section_id: "sec_b",
+                outbound_tag: "node-b",
+                delay_ms: None,
+                degraded: false,
+            },
+        ];
+        assert_eq!(
+            select_preferred_probe_match(&only_degraded_works, true),
+            Some(("sec_a", "node-a", 50))
+        );
+
+        // Full `probe_single_domain` integration with `state.live.outbound_health`.
+        let world = Arc::new(TestClashWorld {
+            proxies_json: std::sync::Mutex::new(json!({
+                "proxies": {
+                    "src-a": { "type": "Selector", "now": "node-a" },
+                    "src-b": { "type": "Selector", "now": "node-b" },
+                    "node-a": { "type": "VLESS" },
+                    "node-b": { "type": "VLESS" }
+                }
+            })),
+            anomalies_json: std::sync::Mutex::new(json!({ "hosts": [] })),
+            flight_json: std::sync::Mutex::new(json!({ "records": [] })),
+            direct_fail_rules: std::sync::Mutex::new(HashSet::from([
+                "blocked.example.org".to_string()
+            ])),
+            proxy_fail_tags: std::sync::Mutex::new(HashSet::new()),
+        });
+        let (dir, state, core, srv_handle) =
+            spawn_test_clash_env("degraded", Arc::clone(&world)).await;
+        {
+            let mut d = state.data.write().await;
+            d.settings.smart_detect = true;
+            d.settings.smart_detect_expand_to_root = false;
+            d.settings.smart_detect_section.clear();
+            d.settings.smart_detect_sections = vec!["sec_a".to_string(), "sec_b".to_string()];
+            d.outbound_sources = vec![
+                OutboundSource {
+                    id: "src_a".to_string(),
+                    enabled: true,
+                    source_type: "urls".to_string(),
+                    proxy_links: vec![
+                        "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#node-a"
+                            .to_string(),
+                    ],
+                    ..Default::default()
+                },
+                OutboundSource {
+                    id: "src_b".to_string(),
+                    enabled: true,
+                    source_type: "urls".to_string(),
+                    proxy_links: vec![
+                        "vless://11111111-1111-1111-1111-111111111112@203.0.113.11:443#node-b"
+                            .to_string(),
+                    ],
+                    ..Default::default()
+                },
+            ];
+            d.sections = vec![
+                RoutingSection {
+                    id: "sec_a".to_string(),
+                    enabled: true,
+                    action: "proxy".to_string(),
+                    outbound_source_refs: vec!["src_a".to_string()],
+                    ..Default::default()
+                },
+                RoutingSection {
+                    id: "sec_b".to_string(),
+                    enabled: true,
+                    action: "proxy".to_string(),
+                    outbound_source_refs: vec!["src_b".to_string()],
+                    ..Default::default()
+                },
+            ];
+        }
+        let sec_tags = {
+            let d = state.data.read().await;
+            config_gen::resolve_section_outbound_tags(&d)
+        };
+        {
+            let mut live = state.live.write().await;
+            live.outbound_health = vec![
+                crate::store::OutboundHealthEntry {
+                    tag: sec_tags["sec_a"].clone(),
+                    kind: "vless".to_string(),
+                    dial_ok: 1,
+                    dial_fail: 6,
+                    last_err_class: "tls_handshake_fail".to_string(),
+                    ..Default::default()
+                },
+                crate::store::OutboundHealthEntry {
+                    tag: sec_tags["sec_b"].clone(),
+                    kind: "vless".to_string(),
+                    dial_ok: 12,
+                    dial_fail: 0,
+                    ..Default::default()
+                },
+            ];
+        }
+
+        // Multi-section: sec_a is degraded, sec_b is healthy -> picks sec_b.
+        let outcome = Box::pin(probe_single_domain(
+            &state,
+            &core,
+            "blocked.example.org",
+            false,
+        ))
+        .await
+        .expect("probe multi-section");
+        assert_eq!(outcome.matched_section.as_deref(), Some("sec_b"));
+
+        // Explicit single `smart_detect_section = "sec_a"` is NEVER overridden even when degraded.
+        state.data.write().await.settings.smart_detect_section = "sec_a".to_string();
+        let explicit_outcome = Box::pin(probe_single_domain(
+            &state,
+            &core,
+            "blocked.example.org",
+            false,
+        ))
+        .await
+        .expect("probe explicit section");
+        assert_eq!(explicit_outcome.matched_section.as_deref(), Some("sec_a"));
+
+        srv_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn composite_condition_section_compiles_user_domains_and_guards_inverted_or_and_conditions() {
+        let mut candidate = RouterStoreData::default();
+        candidate.settings.fakeip_enabled = true;
+        candidate.outbound_sources = vec![OutboundSource {
+            id: "src_vpn".to_string(),
+            enabled: true,
+            source_type: "urls".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#DE".to_string(),
+            ],
+            ..Default::default()
+        }];
+        candidate.conditions = vec![
+            crate::store::TrafficCondition {
+                id: "c_discord".to_string(),
+                enabled: true,
+                condition_type: "atomic".to_string(),
+                user_domains: vec!["discord.com".to_string()],
+                ..Default::default()
+            },
+            crate::store::TrafficCondition {
+                id: "c_not_ru".to_string(),
+                enabled: true,
+                condition_type: "atomic".to_string(),
+                domains: vec!["yandex.ru".to_string()],
+                invert: true,
+                ..Default::default()
+            },
+            crate::store::TrafficCondition {
+                id: "cond_composite".to_string(),
+                enabled: true,
+                condition_type: "all".to_string(),
+                children: vec!["c_discord".to_string(), "c_not_ru".to_string()],
+                ..Default::default()
+            },
+            crate::store::TrafficCondition {
+                id: "cond_and_a".to_string(),
+                enabled: true,
+                condition_type: "atomic".to_string(),
+                client_ips: vec!["192.168.1.50/32".to_string()],
+                ..Default::default()
+            },
+            crate::store::TrafficCondition {
+                id: "cond_and_b".to_string(),
+                enabled: true,
+                condition_type: "atomic".to_string(),
+                domains: vec!["stream.example".to_string()],
+                ..Default::default()
+            },
+        ];
+        candidate.sections = vec![
+            RoutingSection {
+                id: "vpn_comp".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                outbound_source_refs: vec!["src_vpn".to_string()],
+                condition_refs: vec!["cond_composite".to_string()],
+                routed_dns_enabled: true,
+                routed_dns_use_global: true,
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "vpn_inverted".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                outbound_source_refs: vec!["src_vpn".to_string()],
+                condition_refs: vec!["c_not_ru".to_string()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "vpn_and".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                outbound_source_refs: vec!["src_vpn".to_string()],
+                condition_operator: "and".to_string(),
+                condition_refs: vec!["cond_and_a".to_string(), "cond_and_b".to_string()],
+                ..Default::default()
+            },
+        ];
+
+        // 1. Inserting into composite, inverted, or multi-AND sections updates ONLY `sec.user_domains`.
+        let comp_out = insert_domain_into_section_and_linked_condition(
+            &mut candidate,
+            "vpn_comp",
+            "detected.example",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(comp_out.1.is_none());
+
+        let inv_out = insert_domain_into_section_and_linked_condition(
+            &mut candidate,
+            "vpn_inverted",
+            "inv-detected.example",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(inv_out.1.is_none());
+        assert!(
+            candidate
+                .conditions
+                .iter()
+                .find(|c| c.id == "c_not_ru")
+                .unwrap()
+                .user_domains
+                .is_empty(),
+            "inverted condition must never receive Smart Detect domain"
+        );
+
+        let and_out = insert_domain_into_section_and_linked_condition(
+            &mut candidate,
+            "vpn_and",
+            "and-detected.example",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(and_out.1.is_none());
+        assert!(
+            candidate
+                .conditions
+                .iter()
+                .find(|c| c.id == "cond_and_a")
+                .unwrap()
+                .user_domains
+                .is_empty(),
+            "AND-combined condition must never receive Smart Detect domain"
+        );
+
+        // 2. Verify `config_gen::compile_core_config` emits BOTH the composite rule AND the
+        //    independent `sec.user_domains` route & DNS rules for `vpn_comp`.
+        let compiled =
+            config_gen::compile_core_config(&candidate).expect("compile composite + user_domains");
+        let tags = config_gen::resolve_section_outbound_tags(&candidate);
+        let vpn_ob = &tags["vpn_comp"];
+        let rules = compiled["route"]["rules"].as_array().unwrap();
+        assert!(
+            rules.iter().any(|r| {
+                r["outbound"] == *vpn_ob
+                    && r["type"] == "logical"
+                    && r["mode"] == "and"
+                    && serde_json::to_string(r).unwrap().contains("discord.com")
+            }),
+            "composite condition rule must still be emitted"
+        );
+        assert!(
+            rules.iter().any(|r| {
+                r["outbound"] == *vpn_ob
+                    && r["domain_suffix"]
+                        .as_array()
+                        .is_some_and(|arr| arr.contains(&json!("detected.example")))
+            }),
+            "section.user_domains must emit its own route rule alongside composite condition_refs"
+        );
+        let dns_rules = compiled["dns"]["rules"].as_array().unwrap();
+        assert!(
+            dns_rules.iter().any(|r| {
+                r["domain_suffix"]
+                    .as_array()
+                    .is_some_and(|arr| arr.contains(&json!("detected.example")))
+            }),
+            "routed DNS rules must also include section.user_domains alongside composite condition_refs"
+        );
     }
 }
