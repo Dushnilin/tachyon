@@ -3387,23 +3387,38 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
   if ((protocol === 'http' || protocol === 'mixed') && security === 'tls') {
     const pacCode = `function FindProxyForURL(url, host) {\n  return "HTTPS ${activeHost}:${port}";\n}`;
     linkSection.appendChild(
-      E('div', { style: 'margin-top:10px;padding:8px 10px;border:1px solid rgba(128,128,128,0.22);border-radius:8px;font-size:12px;' }, [
-        E('div', { style: 'font-weight:600;margin-bottom:4px;' }, _('HTTPS Forward Proxy (PAC)')),
-        E('pre', { style: 'margin:0 0 6px 0;white-space:pre-wrap;font-size:11px;' }, pacCode),
-        E(
-          'button',
-          {
-            class: 'btn cbi-button cbi-button-neutral',
-            type: 'button',
-            style: 'padding:2px 8px;font-size:11px;',
-            click: (ev) => {
-              ev.preventDefault();
-              copyText(pacCode);
+      E(
+        'div',
+        {
+          style:
+            'margin-top:10px;padding:8px 10px;border:1px solid rgba(128,128,128,0.22);border-radius:8px;font-size:12px;',
+        },
+        [
+          E(
+            'div',
+            { style: 'font-weight:600;margin-bottom:4px;' },
+            _('HTTPS Forward Proxy (PAC)'),
+          ),
+          E(
+            'pre',
+            { style: 'margin:0 0 6px 0;white-space:pre-wrap;font-size:11px;' },
+            pacCode,
+          ),
+          E(
+            'button',
+            {
+              class: 'btn cbi-button cbi-button-neutral',
+              type: 'button',
+              style: 'padding:2px 8px;font-size:11px;',
+              click: (ev) => {
+                ev.preventDefault();
+                copyText(pacCode);
+              },
             },
-          },
-          _('Copy PAC snippet'),
-        ),
-      ]),
+            _('Copy PAC snippet'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -3456,7 +3471,10 @@ function formatClientExpiryDate(ts) {
 }
 
 function generateClientUuidV4() {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
     return crypto.randomUUID();
   }
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
@@ -3472,7 +3490,9 @@ function showServerClientsModal(sectionId) {
   }
   const serverName = getServerName(sectionId) || sectionId;
   const protocol = getProtocol(sectionId);
-  const wrap = E('div', { style: 'display:flex;flex-direction:column;gap:12px;' });
+  const wrap = E('div', {
+    style: 'display:flex;flex-direction:column;gap:12px;',
+  });
   const bodyBox = E('div', {}, E('em', {}, _('Loading users...')));
   wrap.appendChild(bodyBox);
 
@@ -3511,10 +3531,16 @@ function showServerClientsModal(sectionId) {
       );
     }
 
-    const listEl = E('div', { style: 'display:flex;flex-direction:column;gap:8px;margin-bottom:12px;' });
+    const listEl = E('div', {
+      style: 'display:flex;flex-direction:column;gap:8px;margin-bottom:12px;',
+    });
     if (clients.length === 0) {
       listEl.appendChild(
-        E('div', { style: 'font-size:12px;opacity:0.75;padding:8px 0;' }, _('No users configured yet.')),
+        E(
+          'div',
+          { style: 'font-size:12px;opacity:0.75;padding:8px 0;' },
+          _('No users configured yet.'),
+        ),
       );
     } else {
       clients.forEach((cli) => {
@@ -3535,7 +3561,9 @@ function showServerClientsModal(sectionId) {
           ? `${typeof window !== 'undefined' && window.location ? window.location.origin : ''}${cli.sub_url}`
           : '';
 
-        const qrPreviewBox = E('div', { style: 'display:none;margin-top:8px;text-align:center;' });
+        const qrPreviewBox = E('div', {
+          style: 'display:none;margin-top:8px;text-align:center;',
+        });
 
         const rowCard = E(
           'div',
@@ -3544,25 +3572,45 @@ function showServerClientsModal(sectionId) {
               'padding:10px 12px;border:1px solid rgba(128,128,128,0.22);border-radius:8px;display:flex;flex-direction:column;gap:6px;',
           },
           [
-            E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
-              E('div', { style: 'display:flex;align-items:center;gap:8px;' }, [
-                E('strong', { style: 'font-size:13px;' }, cli.name || cli.id),
+            E(
+              'div',
+              {
+                style:
+                  'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;',
+              },
+              [
                 E(
-                  'span',
-                  {
-                    style: `font-size:11px;padding:2px 6px;border-radius:4px;border:1px solid rgba(128,128,128,0.3);${
-                      cli.status === 'active' ? 'color:#16a34a;border-color:#16a34a;' : 'color:#dc2626;border-color:#dc2626;'
-                    }`,
-                  },
-                  statusLabel,
+                  'div',
+                  { style: 'display:flex;align-items:center;gap:8px;' },
+                  [
+                    E(
+                      'strong',
+                      { style: 'font-size:13px;' },
+                      cli.name || cli.id,
+                    ),
+                    E(
+                      'span',
+                      {
+                        style: `font-size:11px;padding:2px 6px;border-radius:4px;border:1px solid rgba(128,128,128,0.3);${
+                          cli.status === 'active'
+                            ? 'color:#16a34a;border-color:#16a34a;'
+                            : 'color:#dc2626;border-color:#dc2626;'
+                        }`,
+                      },
+                      statusLabel,
+                    ),
+                  ],
                 ),
-              ]),
-              E(
-                'div',
-                { style: 'font-size:12px;font-variant-numeric:tabular-nums;opacity:0.85;' },
-                `${_('Traffic')}: ${quotaText} · ${_('Expires')}: ${formatClientExpiryDate(cli.expiry_time)}`,
-              ),
-            ]),
+                E(
+                  'div',
+                  {
+                    style:
+                      'font-size:12px;font-variant-numeric:tabular-nums;opacity:0.85;',
+                  },
+                  `${_('Traffic')}: ${quotaText} · ${_('Expires')}: ${formatClientExpiryDate(cli.expiry_time)}`,
+                ),
+              ],
+            ),
             E('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [
               cli.uri
                 ? E(
@@ -3596,7 +3644,8 @@ function showServerClientsModal(sectionId) {
                               E('img', {
                                 src: svgUri,
                                 alt: 'QR',
-                                style: 'width:160px;height:160px;background:#fff;padding:8px;border-radius:8px;',
+                                style:
+                                  'width:160px;height:160px;background:#fff;padding:8px;border-radius:8px;',
                               }),
                             );
                           }
@@ -3650,10 +3699,14 @@ function showServerClientsModal(sectionId) {
                   style: 'padding:2px 8px;font-size:11px;',
                   click: async (ev) => {
                     ev.preventDefault();
-                    await callJsonApi('/api/servers/clients/reset-traffic', 'POST', {
-                      server_id: sectionId,
-                      client_id: cli.id,
-                    });
+                    await callJsonApi(
+                      '/api/servers/clients/reset-traffic',
+                      'POST',
+                      {
+                        server_id: sectionId,
+                        client_id: cli.id,
+                      },
+                    );
                     await reloadClients();
                   },
                 },
@@ -3721,7 +3774,9 @@ function showServerClientsModal(sectionId) {
         E('option', { value: '90' }, _('+90 days')),
       ],
     );
-    const errLine = E('div', { style: 'color:#dc2626;font-size:12px;display:none;' });
+    const errLine = E('div', {
+      style: 'color:#dc2626;font-size:12px;display:none;',
+    });
     const addBtn = E(
       'button',
       {
@@ -3741,7 +3796,9 @@ function showServerClientsModal(sectionId) {
           const days = Math.max(0, Number(expiryPreset.value || 0));
           const nowSec = Math.floor(Date.now() / 1000);
           const expiryTime = days > 0 ? nowSec + days * 86400 : 0;
-          const isUuidProto = ['vless', 'vmess', 'tuic', 'tewfai'].includes(protocol);
+          const isUuidProto = ['vless', 'vmess', 'tuic', 'tewfai'].includes(
+            protocol,
+          );
           addBtn.disabled = true;
           try {
             await callJsonApi('/api/servers/clients', 'POST', {
@@ -3750,7 +3807,8 @@ function showServerClientsModal(sectionId) {
                 name,
                 enabled: true,
                 ...(isUuidProto ? { uuid: secret } : { password: secret }),
-                total_limit_bytes: gb > 0 ? Math.round(gb * 1024 * 1024 * 1024) : 0,
+                total_limit_bytes:
+                  gb > 0 ? Math.round(gb * 1024 * 1024 * 1024) : 0,
                 expiry_time: expiryTime,
               },
             });
@@ -3774,17 +3832,26 @@ function showServerClientsModal(sectionId) {
       },
       [
         E('div', { style: 'font-weight:600;font-size:12px;' }, _('Add User')),
-        E('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' }, [
-          nameInput,
-          secretInput,
-        ]),
-        E('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' }, [
-          E('span', { style: 'font-size:12px;' }, `${_('Limit (GiB, 0=unlim)')}:`),
-          quotaGbInput,
-          E('span', { style: 'font-size:12px;' }, `${_('Expiry')}:`),
-          expiryPreset,
-          addBtn,
-        ]),
+        E(
+          'div',
+          { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' },
+          [nameInput, secretInput],
+        ),
+        E(
+          'div',
+          { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' },
+          [
+            E(
+              'span',
+              { style: 'font-size:12px;' },
+              `${_('Limit (GiB, 0=unlim)')}:`,
+            ),
+            quotaGbInput,
+            E('span', { style: 'font-size:12px;' }, `${_('Expiry')}:`),
+            expiryPreset,
+            addBtn,
+          ],
+        ),
         errLine,
       ],
     );

@@ -1248,6 +1248,10 @@ pub struct GlobalSettings {
     pub sqm_upload_kbps: u32,
     #[serde(default)]
     pub sqm_interface: String,
+    #[serde(default)]
+    pub qos_cake_diffserv: bool,
+    #[serde(default)]
+    pub qos_inbound_limit_kbps: u32,
     #[serde(default = "default_tcp_profile")]
     pub tcp_profile: String,
     #[serde(default = "default_true")]
@@ -1713,6 +1717,8 @@ impl Default for GlobalSettings {
             sqm_download_kbps: 0,
             sqm_upload_kbps: 0,
             sqm_interface: "wan".to_string(),
+            qos_cake_diffserv: false,
+            qos_inbound_limit_kbps: 0,
             tcp_profile: "default".to_string(),
             tcp_bbr: true,
             selector_auto_failover: true,
@@ -3947,6 +3953,10 @@ pub struct DeviceMeta {
     pub limit_up_bps: u64,
     #[serde(default)]
     pub limit_down_bps: u64,
+    #[serde(default)]
+    pub qos_profile: String,
+    #[serde(default)]
+    pub qos_boost_until: i64,
 }
 
 #[cfg(feature = "parental")]
@@ -5808,6 +5818,15 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("sqm_interface") {
                         self.settings.sqm_interface = v.to_string();
+                    }
+                    if let Some(v) = b.opt("qos_cake_diffserv") {
+                        self.settings.qos_cake_diffserv = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("qos_inbound_limit_kbps")
+                        .and_then(|s| s.trim().parse().ok())
+                    {
+                        self.settings.qos_inbound_limit_kbps = v;
                     }
                     if let Some(v) = b.opt("tcp_profile") {
                         self.settings.tcp_profile = normalize_tcp_profile(v);
@@ -8269,48 +8288,45 @@ impl RouterStoreData {
                         Some(v) if clients_managed || !v.is_empty() => v,
                         _ if clients_managed => Vec::new(),
                         _ => vec![InboundClient {
-                                id: format!("cli-{}", b.name),
-                                name: b.opt("server_username").unwrap_or(&label).to_string(),
-                                enabled: true,
-                                uuid: if srv_uuid.is_empty() {
-                                    crypto_gen::generate_uuid_v4()
-                                } else {
-                                    srv_uuid.clone()
-                                },
-                                password: srv_pw.clone(),
-                                flow: if flow == "none" {
-                                    String::new()
-                                } else {
-                                    flow.clone()
-                                },
-                                sub_id: "default".to_string(),
-                                up: 0,
-                                down: 0,
-                                total_limit_bytes: b
-                                    .opt("client_limit_bytes")
-                                    .and_then(|s| s.parse().ok())
-                                    .unwrap_or(0),
-                                expiry_time: b
-                                    .opt("client_expiry_time")
-                                    .and_then(|s| s.parse().ok())
-                                    .unwrap_or(0),
-                                ip_limit: b
-                                    .opt("client_ip_limit")
-                                    .and_then(|s| s.parse().ok())
-                                    .unwrap_or(0),
-                                wg_public_key: b
-                                    .opt("awg_peer_public_key")
-                                    .unwrap_or("")
-                                    .to_string(),
-                                wg_private_key: b
-                                    .opt("awg_client_private_key")
-                                    .unwrap_or("")
-                                    .to_string(),
-                                wg_client_ip: b
-                                    .opt("awg_client_address")
-                                    .unwrap_or("10.8.0.2/32")
-                                    .to_string(),
-                            }],
+                            id: format!("cli-{}", b.name),
+                            name: b.opt("server_username").unwrap_or(&label).to_string(),
+                            enabled: true,
+                            uuid: if srv_uuid.is_empty() {
+                                crypto_gen::generate_uuid_v4()
+                            } else {
+                                srv_uuid.clone()
+                            },
+                            password: srv_pw.clone(),
+                            flow: if flow == "none" {
+                                String::new()
+                            } else {
+                                flow.clone()
+                            },
+                            sub_id: "default".to_string(),
+                            up: 0,
+                            down: 0,
+                            total_limit_bytes: b
+                                .opt("client_limit_bytes")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0),
+                            expiry_time: b
+                                .opt("client_expiry_time")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0),
+                            ip_limit: b
+                                .opt("client_ip_limit")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0),
+                            wg_public_key: b.opt("awg_peer_public_key").unwrap_or("").to_string(),
+                            wg_private_key: b
+                                .opt("awg_client_private_key")
+                                .unwrap_or("")
+                                .to_string(),
+                            wg_client_ip: b
+                                .opt("awg_client_address")
+                                .unwrap_or("10.8.0.2/32")
+                                .to_string(),
+                        }],
                     };
 
                     let is_tailscale_proto = proto.eq_ignore_ascii_case("tailscale");

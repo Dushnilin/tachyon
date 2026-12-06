@@ -26624,7 +26624,9 @@ mod bug002_config_gen_tests {
             label: "Custom JSON".to_string(),
             protocol: "json_inbound".to_string(),
             isolate_lan_for_users: true,
-            inbound_json: r#"{"type":"mixed","tag":"custom-mixed-in","listen":"0.0.0.0","listen_port":1080}"#.to_string(),
+            inbound_json:
+                r#"{"type":"mixed","tag":"custom-mixed-in","listen":"0.0.0.0","listen_port":1080}"#
+                    .to_string(),
             ..Default::default()
         });
 
@@ -26758,8 +26760,14 @@ mod bug002_config_gen_tests {
                 .expect("alice sub");
         assert!(sub_alice.contains("11111111-1111-1111-1111-111111111111"));
         assert!(!sub_alice.contains("22222222"));
-        assert!(build_client_subscription_payload(&store, "sub_bob", Some("example.com"), "plain").is_none());
-        assert!(build_client_subscription_payload(&store, "sub_carol", Some("example.com"), "plain").is_none());
+        assert!(
+            build_client_subscription_payload(&store, "sub_bob", Some("example.com"), "plain")
+                .is_none()
+        );
+        assert!(
+            build_client_subscription_payload(&store, "sub_carol", Some("example.com"), "plain")
+                .is_none()
+        );
     }
 }
 

@@ -1100,6 +1100,397 @@ async fn dispatch_api(
             let _ = core.clash_request("DELETE", &target, None).await;
             send_json(stream, 200, &json!({"ok": true})).await
         }
+        ("POST", "/api/core/connections/close-filtered") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let client_ip = val
+                .get("client_ip")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let host = val
+                .get("host")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let outbound = val
+                .get("outbound")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let section = val
+                .get("section")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let dry_run = val.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+            if client_ip.is_empty() && host.is_empty() && outbound.is_empty() && section.is_empty()
+            {
+                return send_json(
+                    stream,
+                    400,
+                    &json!({
+                        "ok": false,
+                        "error": "At least one filter (client_ip, host, outbound, section) is required"
+                    }),
+                )
+                .await;
+            }
+            let parsed = match core.clash_request("GET", "/connections", None).await {
+                Ok(v) => v,
+                Err(e) => {
+                    return send_json(
+                        stream,
+                        502,
+                        &json!({"ok": false, "error": format!("Failed to read active connections: {e}")}),
+                    )
+                    .await;
+                }
+            };
+            let conns = parsed
+                .get("connections")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut matched_ids = Vec::new();
+            let mut sample = Vec::new();
+            for conn in &conns {
+                if matches_connection_filter(conn, &client_ip, &host, &outbound, &section) {
+                    let id = conn
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if is_safe_clash_connection_id(&id) {
+                        if sample.len() < 15 {
+                            let meta = conn.get("metadata").and_then(Value::as_object);
+                            let dst_host = meta
+                                .and_then(|m| m.get("host").and_then(Value::as_str))
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| {
+                                    meta.and_then(|m| {
+                                        m.get("destinationIP").and_then(Value::as_str)
+                                    })
+                                })
+                                .unwrap_or("");
+                            let src_ip = meta
+                                .and_then(|m| m.get("sourceIP").and_then(Value::as_str))
+                                .unwrap_or("");
+                            let chain = conn
+                                .get("chains")
+                                .and_then(Value::as_array)
+                                .and_then(|arr| arr.last())
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let rule = conn.get("rule").and_then(Value::as_str).unwrap_or("");
+                            sample.push(json!({
+                                "id": id,
+                                "source_ip": src_ip,
+                                "host": dst_host,
+                                "outbound": chain,
+                                "rule": rule,
+                            }));
+                        }
+                        matched_ids.push(id);
+                    }
+                }
+            }
+            let matched = matched_ids.len();
+            if dry_run {
+                return send_json(
+                    stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "dry_run": true,
+                        "matched": matched,
+                        "closed": 0,
+                        "sample": sample,
+                    }),
+                )
+                .await;
+            }
+            let mut closed = 0usize;
+            let mut failed = 0usize;
+            for id in &matched_ids {
+                let target = format!("/connections/{id}");
+                if core.clash_request("DELETE", &target, None).await.is_ok() {
+                    closed += 1;
+                } else {
+                    failed += 1;
+                }
+            }
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "dry_run": false,
+                    "matched": matched,
+                    "closed": closed,
+                    "failed": failed,
+                }),
+            )
+            .await
+        }
+        ("GET", "/api/diagnostics/device-trace") => {
+            let ip_raw = extract_single_query_param(query, "ip").unwrap_or_default();
+            let ip_trimmed = ip_raw.trim();
+            if ip_trimmed.parse::<std::net::IpAddr>().is_err() {
+                return send_json(
+                    stream,
+                    400,
+                    &json!({"ok": false, "error": "Invalid or missing 'ip' query parameter"}),
+                )
+                .await;
+            }
+            let data_snap = state.data.read().await.clone();
+            let device_meta = data_snap.device_registry.get(ip_trimmed).cloned();
+            let matched_sections =
+                build_device_trace_sections(&data_snap, ip_trimmed, device_meta.as_ref());
+            let mut tcp_count = 0usize;
+            let mut udp_count = 0usize;
+            let mut by_outbound: std::collections::BTreeMap<String, usize> =
+                std::collections::BTreeMap::new();
+            let mut active_sample = Vec::new();
+            let mut total_active = 0usize;
+            let mut clash_error: Option<String> = None;
+            match core.clash_request("GET", "/connections", None).await {
+                Ok(parsed) => {
+                    if let Some(conns) = parsed.get("connections").and_then(Value::as_array) {
+                        for conn in conns {
+                            let meta = conn.get("metadata").and_then(Value::as_object);
+                            let src_ip = meta
+                                .and_then(|m| m.get("sourceIP").and_then(Value::as_str))
+                                .unwrap_or("");
+                            if !src_ip.eq_ignore_ascii_case(ip_trimmed) {
+                                continue;
+                            }
+                            total_active += 1;
+                            let net = meta
+                                .and_then(|m| m.get("network").and_then(Value::as_str))
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                            if net == "udp" {
+                                udp_count += 1;
+                            } else {
+                                tcp_count += 1;
+                            }
+                            let outbound = conn
+                                .get("chains")
+                                .and_then(Value::as_array)
+                                .and_then(|arr| arr.last())
+                                .and_then(Value::as_str)
+                                .unwrap_or("DIRECT")
+                                .to_string();
+                            *by_outbound.entry(outbound.clone()).or_insert(0) += 1;
+                            if active_sample.len() < 25 {
+                                let dst_host = meta
+                                    .and_then(|m| m.get("host").and_then(Value::as_str))
+                                    .filter(|s| !s.is_empty())
+                                    .or_else(|| {
+                                        meta.and_then(|m| {
+                                            m.get("destinationIP").and_then(Value::as_str)
+                                        })
+                                    })
+                                    .unwrap_or("");
+                                let dst_port = meta
+                                    .and_then(|m| m.get("destinationPort"))
+                                    .and_then(|p| {
+                                        p.as_str()
+                                            .map(String::from)
+                                            .or_else(|| p.as_u64().map(|n| n.to_string()))
+                                    })
+                                    .unwrap_or_default();
+                                let rule = conn.get("rule").and_then(Value::as_str).unwrap_or("");
+                                active_sample.push(json!({
+                                    "id": conn.get("id").and_then(Value::as_str).unwrap_or(""),
+                                    "network": net,
+                                    "host": dst_host,
+                                    "port": dst_port,
+                                    "outbound": outbound,
+                                    "rule": rule,
+                                }));
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    clash_error = Some(e.to_string());
+                }
+            }
+            let now_unix = crate::store::unix_now_secs();
+            let qos_info = match &device_meta {
+                Some(meta) => {
+                    let eff_profile = if meta.qos_profile.trim().is_empty() {
+                        "normal"
+                    } else {
+                        meta.qos_profile.trim()
+                    };
+                    let remaining_secs = if eff_profile.eq_ignore_ascii_case("boost")
+                        && meta.qos_boost_until > now_unix
+                    {
+                        meta.qos_boost_until - now_unix
+                    } else {
+                        0
+                    };
+                    json!({
+                        "profile": eff_profile,
+                        "boost_until": meta.qos_boost_until,
+                        "remaining_secs": remaining_secs,
+                    })
+                }
+                None => json!({
+                    "profile": "normal",
+                    "boost_until": 0,
+                    "remaining_secs": 0,
+                }),
+            };
+            let mac_lower = device_meta
+                .as_ref()
+                .map(|m| m.mac.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let name_lower = device_meta
+                .as_ref()
+                .map(|m| m.custom_name.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let events: Vec<Value> = {
+                let live = state.live.read().await;
+                let mut matched_ev: Vec<Value> = live
+                    .events
+                    .iter()
+                    .rev()
+                    .filter(|ev| {
+                        let txt = ev.message.to_ascii_lowercase();
+                        txt.contains(&ip_trimmed.to_ascii_lowercase())
+                            || (!mac_lower.is_empty() && txt.contains(&mac_lower))
+                            || (!name_lower.is_empty() && txt.contains(&name_lower))
+                    })
+                    .take(20)
+                    .filter_map(|ev| serde_json::to_value(ev).ok())
+                    .collect();
+                if matched_ev.is_empty() {
+                    matched_ev = live
+                        .events
+                        .iter()
+                        .rev()
+                        .take(10)
+                        .filter_map(|ev| serde_json::to_value(ev).ok())
+                        .collect();
+                }
+                matched_ev
+            };
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "ip": ip_trimmed,
+                    "device": device_meta,
+                    "qos": qos_info,
+                    "matched_sections": matched_sections,
+                    "connections": {
+                        "total": total_active,
+                        "tcp_count": tcp_count,
+                        "udp_count": udp_count,
+                        "by_outbound": by_outbound,
+                        "sample": active_sample,
+                        "error": clash_error,
+                    },
+                    "events": events,
+                }),
+            )
+            .await
+        }
+        ("GET", "/api/recovery/bundle") | ("POST", "/api/recovery/bundle") => {
+            let (include_secrets, save_path_opt) = if method == "GET" {
+                let inc = matches!(
+                    extract_single_query_param(query, "include_secrets")
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "1" | "true" | "yes" | "on"
+                );
+                (inc, None)
+            } else {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let inc = val
+                    .get("include_secrets")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let sp = val
+                    .get("save_path")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                (inc, sp)
+            };
+            let bundle = {
+                let d = state.data.read().await;
+                build_recovery_bundle_payload(&d, &state.path, include_secrets)
+            };
+            if let Some(raw_save) = save_path_opt {
+                let validated = match validate_recovery_save_path(&raw_save) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return send_json(stream, 400, &json!({"ok": false, "error": e})).await;
+                    }
+                };
+                if let Some(parent) = validated.parent()
+                    && let Err(e) = std::fs::create_dir_all(parent)
+                {
+                    return send_json(
+                        stream,
+                        500,
+                        &json!({"ok": false, "error": format!("Failed to prepare target dir: {e}")}),
+                    )
+                    .await;
+                }
+                let encoded = match serde_json::to_string_pretty(&bundle) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return send_json(
+                            stream,
+                            500,
+                            &json!({"ok": false, "error": format!("Failed to encode bundle: {e}")}),
+                        )
+                        .await;
+                    }
+                };
+                if let Err(e) = crypto_gen::write_file_if_changed(&validated, encoded.as_bytes()) {
+                    return send_json(
+                        stream,
+                        500,
+                        &json!({"ok": false, "error": format!("Failed to save recovery bundle: {e}")}),
+                    )
+                    .await;
+                }
+                return send_json(
+                    stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "saved_path": validated.to_string_lossy(),
+                        "bundle": bundle,
+                    }),
+                )
+                .await;
+            }
+            send_json(stream, 200, &json!({"ok": true, "bundle": bundle})).await
+        }
+        ("POST", "/api/recovery/verify") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                    .await;
+            };
+            let res = verify_recovery_bundle_payload(&val);
+            send_json(stream, 200, &res).await
+        }
         ("POST", "/api/core/route-domain") | ("POST", "/api/agent/v1/domain/add") => {
             let Ok(val) = serde_json::from_slice::<Value>(body) else {
                 return send_json(stream, 400, &json!({"error": "invalid json"})).await;
@@ -2195,7 +2586,10 @@ async fn dispatch_api(
             {
                 let srv_id = query
                     .split('&')
-                    .find_map(|p| p.strip_prefix("server_id=").or_else(|| p.strip_prefix("id=")))
+                    .find_map(|p| {
+                        p.strip_prefix("server_id=")
+                            .or_else(|| p.strip_prefix("id="))
+                    })
                     .unwrap_or("");
                 let d = state.data.read().await;
                 let Some(srv) = d.servers.iter().find(|s| s.id == srv_id) else {
@@ -2361,8 +2755,12 @@ async fn dispatch_api(
                 match commit_and_sync(state, candidate).await {
                     Ok(plan) => {
                         let _ = core.apply_or_reload().await;
-                        send_json(stream, 200, &json!({"ok": true, "client": next, "plan": plan}))
-                            .await
+                        send_json(
+                            stream,
+                            200,
+                            &json!({"ok": true, "client": next, "plan": plan}),
+                        )
+                        .await
                     }
                     Err(e) => {
                         send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
@@ -3757,6 +4155,125 @@ async fn dispatch_api(
             }
             match commit_and_sync(state, candidate).await {
                 Ok(plan) => send_json(stream, 200, &json!({"ok": true, "plan": plan})).await,
+                Err(e) => {
+                    send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("GET", "/api/devices/qos") => {
+            let d = state.data.read().await;
+            let now_unix = crate::store::unix_now_secs();
+            let mut devices: Vec<Value> = d
+                .device_registry
+                .iter()
+                .map(|(ip, meta)| {
+                    let profile = if meta.qos_profile.trim().is_empty() {
+                        "normal"
+                    } else {
+                        meta.qos_profile.trim()
+                    };
+                    let remaining_secs = if profile.eq_ignore_ascii_case("boost")
+                        && meta.qos_boost_until > now_unix
+                    {
+                        meta.qos_boost_until - now_unix
+                    } else {
+                        0
+                    };
+                    json!({
+                        "ip": ip,
+                        "custom_name": meta.custom_name,
+                        "mac": meta.mac,
+                        "qos_profile": profile,
+                        "qos_boost_until": meta.qos_boost_until,
+                        "remaining_secs": remaining_secs,
+                    })
+                })
+                .collect();
+            devices.sort_by(|a, b| {
+                a.get("ip")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .cmp(b.get("ip").and_then(Value::as_str).unwrap_or(""))
+            });
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "settings": {
+                        "smart_queue": d.settings.smart_queue,
+                        "qos_cake_diffserv": d.settings.qos_cake_diffserv,
+                        "qos_inbound_limit_kbps": d.settings.qos_inbound_limit_kbps,
+                        "sqm_download_kbps": d.settings.sqm_download_kbps,
+                        "sqm_upload_kbps": d.settings.sqm_upload_kbps,
+                        "sqm_interface": d.settings.sqm_interface,
+                    },
+                    "devices": devices,
+                }),
+            )
+            .await
+        }
+        ("POST", "/api/devices/qos") => {
+            let Ok(val) = serde_json::from_slice::<Value>(body) else {
+                return send_json(stream, 400, &json!({"ok": false, "error": "invalid json"}))
+                    .await;
+            };
+            let ip = val
+                .get("ip")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if ip.parse::<std::net::IpAddr>().is_err() {
+                return send_json(stream, 400, &json!({"ok": false, "error": "invalid ip"})).await;
+            }
+            let raw_profile = val
+                .get("profile")
+                .or_else(|| val.get("qos_profile"))
+                .and_then(Value::as_str)
+                .unwrap_or("normal");
+            let profile = match validate_qos_profile(raw_profile) {
+                Ok(p) => p,
+                Err(e) => {
+                    return send_json(stream, 400, &json!({"ok": false, "error": e})).await;
+                }
+            };
+            let raw_duration = val
+                .get("duration_minutes")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let duration_mins = match parse_qos_duration_minutes(profile, raw_duration) {
+                Ok(m) => m,
+                Err(e) => {
+                    return send_json(stream, 400, &json!({"ok": false, "error": e})).await;
+                }
+            };
+            let boost_until = if profile == "boost" && duration_mins > 0 {
+                crate::store::unix_now_secs().saturating_add(duration_mins * 60)
+            } else {
+                0
+            };
+            let mut candidate = state.data.read().await.clone();
+            let entry = candidate.device_registry.entry(ip.clone()).or_default();
+            entry.ip = ip.clone();
+            entry.qos_profile = profile.to_string();
+            entry.qos_boost_until = boost_until;
+            match commit_and_sync(state, candidate).await {
+                Ok(_) => {
+                    let updated = state.data.read().await.clone();
+                    crate::net_stack::apply_device_qos_stack(&updated).await;
+                    send_json(
+                        stream,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "ip": ip,
+                            "qos_profile": profile,
+                            "qos_boost_until": boost_until,
+                        }),
+                    )
+                    .await
+                }
                 Err(e) => {
                     send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
                 }
@@ -5353,7 +5870,10 @@ fn is_usable_external_host(raw: &str) -> bool {
         )
 }
 
-fn extract_router_sub_parts<'a>(path: &'a str, query: &'a str) -> Option<(&'a str, Option<&'a str>)> {
+fn extract_router_sub_parts<'a>(
+    path: &'a str,
+    query: &'a str,
+) -> Option<(&'a str, Option<&'a str>)> {
     if let Some(sub_rest) = path.strip_prefix("/sub/") {
         let mut it = sub_rest.split('/');
         let tok = it.next().unwrap_or(sub_rest);
@@ -5625,6 +6145,8 @@ fn apply_settings_save_payload(
                     | "tailscale_enabled"
                     | "download_all_presets"
                     | "luci_launcher_auto_open"
+                    | "smart_queue"
+                    | "qos_cake_diffserv"
             ) && v.is_string()
             {
                 let parsed = matches!(
@@ -5636,6 +6158,30 @@ fn apply_settings_save_payload(
                     "1" | "true" | "yes" | "on"
                 );
                 dst.insert(k.clone(), json!(parsed));
+            } else if matches!(
+                k.as_str(),
+                "qos_inbound_limit_kbps" | "sqm_download_kbps" | "sqm_upload_kbps"
+            ) {
+                let parsed = match v {
+                    Value::Number(n) => n.as_u64().and_then(|u| u32::try_from(u).ok()),
+                    Value::String(s) => {
+                        let t = s.trim();
+                        if t.is_empty() {
+                            Some(0)
+                        } else {
+                            t.parse::<u32>().ok()
+                        }
+                    }
+                    _ => None,
+                };
+                match parsed {
+                    Some(n) => {
+                        dst.insert(k.clone(), json!(n));
+                    }
+                    None => {
+                        return Err(format!("Invalid {k}: expected a non-negative integer."));
+                    }
+                }
             } else {
                 dst.insert(k.clone(), v.clone());
             }
@@ -6068,6 +6614,504 @@ pub(crate) fn extract_quick_fix_id(val: &Value) -> String {
         }
     }
     "heal_network_stack".to_string()
+}
+
+fn extract_single_query_param(query: &str, key: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k == key {
+            Some(percent_decode_query_val(v))
+        } else {
+            None
+        }
+    })
+}
+
+fn validate_qos_profile(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "normal" => Ok("normal"),
+        "gaming" => Ok("gaming"),
+        "bulk" => Ok("bulk"),
+        "boost" => Ok("boost"),
+        other => Err(format!(
+            "Unsupported QoS profile '{other}'. Expected normal, gaming, bulk, or boost."
+        )),
+    }
+}
+
+fn parse_qos_duration_minutes(profile: &str, duration_minutes: i64) -> Result<i64, String> {
+    if profile != "boost" {
+        return Ok(0);
+    }
+    match duration_minutes {
+        0 => Ok(30),
+        15 | 30 | 60 => Ok(duration_minutes),
+        other => Err(format!(
+            "Unsupported boost duration '{other}'. Expected 15, 30, or 60 minutes."
+        )),
+    }
+}
+
+fn validate_recovery_save_path(raw: &str) -> Result<std::path::PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 || trimmed.contains('\0') {
+        return Err("Invalid save_path: empty, too long, or contains null bytes".to_string());
+    }
+    let normalized = trimmed.replace('\\', "/");
+    if normalized.ends_with('/') {
+        return Err("Invalid save_path: must point to a file, not a directory".to_string());
+    }
+    if !(normalized.starts_with("/mnt/") || normalized.starts_with("/tmp/")) {
+        return Err("Invalid save_path: must reside under /mnt/ or /tmp/".to_string());
+    }
+    let path = std::path::Path::new(&normalized);
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Invalid save_path: parent directory traversal is forbidden".to_string());
+    }
+    if std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("Invalid save_path: symbolic links are not permitted".to_string());
+    }
+    if let Some(parent) = path.parent()
+        && std::fs::symlink_metadata(parent)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+    {
+        return Err("Invalid save_path: parent directory cannot be a symbolic link".to_string());
+    }
+    Ok(path.to_path_buf())
+}
+
+fn is_sensitive_recovery_key(key: &str) -> bool {
+    let lower = key.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "include_secrets" | "public_key" | "token_ttl" | "secret_mode" | "auth_required"
+    ) {
+        return false;
+    }
+    [
+        "password",
+        "passwd",
+        "pass_hash",
+        "pass_salt",
+        "secret",
+        "api_key",
+        "apikey",
+        "bot_token",
+        "private_key",
+        "psk",
+        "uuid",
+        "bearer_token",
+        "agent_api_token",
+        "server_subscription_token",
+        "auth_key",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn redact_recovery_json(val: &mut Value) {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if is_sensitive_recovery_key(k) {
+                    if !matches!(v, Value::Null)
+                        && v.as_str().map(|s| !s.is_empty()).unwrap_or(true)
+                    {
+                        *v = Value::String("[REDACTED]".to_string());
+                    }
+                } else {
+                    redact_recovery_json(v);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                redact_recovery_json(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redact_recovery_yaml(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let mut redacted = false;
+        if let Some((lhs, rhs)) = line.split_once(':') {
+            let clean_key = lhs.trim().trim_start_matches('-').trim();
+            let rhs_trim = rhs.trim();
+            if !clean_key.is_empty()
+                && !rhs_trim.is_empty()
+                && !matches!(rhs_trim, "|" | ">" | "{}" | "[]")
+                && is_sensitive_recovery_key(clean_key)
+            {
+                out.push_str(lhs);
+                out.push_str(": \"[REDACTED]\"\n");
+                redacted = true;
+            }
+        }
+        if !redacted {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn redact_recovery_uci(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("option ") {
+            let mut parts = rest.split_whitespace();
+            if let Some(key) = parts.next()
+                && is_sensitive_recovery_key(key)
+            {
+                let indent_len = line.len() - trimmed.len();
+                out.push_str(&line[..indent_len]);
+                out.push_str("option ");
+                out.push_str(key);
+                out.push_str(" '[REDACTED]'\n");
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+fn compute_recovery_manifest_hash(files: &[Value]) -> String {
+    let mut material = String::from("schema_version=1\n");
+    for f in files {
+        let path = f.get("path").and_then(Value::as_str).unwrap_or("");
+        let size = f.get("size_bytes").and_then(Value::as_u64).unwrap_or(0);
+        let sha = f.get("sha256").and_then(Value::as_str).unwrap_or("");
+        material.push_str(&format!("{path}:{size}:{sha}\n"));
+    }
+    crypto_gen::sha256_bytes_hex(material.as_bytes())
+}
+
+fn build_recovery_bundle_payload(
+    data: &crate::store::RouterStoreData,
+    store_path: &std::path::Path,
+    include_secrets: bool,
+) -> Value {
+    let mut files: Vec<Value> = Vec::new();
+    let mut push_file = |path: &str, content: String| {
+        let sha256 = crypto_gen::sha256_bytes_hex(content.as_bytes());
+        let size_bytes = content.len();
+        files.push(json!({
+            "path": path,
+            "sha256": sha256,
+            "size_bytes": size_bytes,
+            "encoding": "utf8",
+            "content": content,
+        }));
+    };
+
+    let raw_yaml = if crate::store::is_yaml_store_path(store_path)
+        && let Ok(raw) = std::fs::read_to_string(store_path)
+    {
+        raw
+    } else {
+        let map = crate::store::build_unified_tachyon_yaml_map(data);
+        crate::yaml_codec::to_yaml_string(&Value::Object(map))
+    };
+    let final_yaml = if include_secrets {
+        raw_yaml
+    } else {
+        redact_recovery_yaml(&raw_yaml)
+    };
+    push_file("/etc/tachyon/tachyon.yaml", final_yaml);
+
+    if let Ok(mut store_val) = serde_json::to_value(data) {
+        if !include_secrets {
+            redact_recovery_json(&mut store_val);
+        }
+        if let Ok(store_json) = serde_json::to_string_pretty(&store_val) {
+            push_file("store.json", store_json);
+        }
+    }
+
+    if let Ok(uci_raw) = std::fs::read_to_string("/etc/config/tachyon") {
+        let final_uci = if include_secrets {
+            uci_raw
+        } else {
+            redact_recovery_uci(&uci_raw)
+        };
+        push_file("/etc/config/tachyon", final_uci);
+    }
+
+    if let Ok(core_raw) = std::fs::read_to_string("/etc/tachyon-core/config.json") {
+        let final_core = if include_secrets {
+            core_raw
+        } else if let Ok(mut parsed) = serde_json::from_str::<Value>(&core_raw) {
+            redact_recovery_json(&mut parsed);
+            serde_json::to_string_pretty(&parsed).unwrap_or(core_raw)
+        } else {
+            core_raw
+        };
+        push_file("/etc/tachyon-core/config.json", final_core);
+    }
+
+    let manifest_sha256 = compute_recovery_manifest_hash(&files);
+    json!({
+        "schema_version": 1,
+        "created_at": crate::store::unix_now_secs(),
+        "edition": crate::store::TACHYON_EDITION,
+        "include_secrets": include_secrets,
+        "files": files,
+        "manifest_sha256": manifest_sha256,
+    })
+}
+
+fn verify_recovery_bundle_payload(raw: &Value) -> Value {
+    let bundle = raw.get("bundle").unwrap_or(raw);
+    let mut errors: Vec<String> = Vec::new();
+    let schema = bundle
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if schema != 1 {
+        errors.push(format!("Unsupported schema_version '{schema}'"));
+    }
+    let files = bundle
+        .get("files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if files.is_empty() {
+        errors.push("Bundle contains no files".to_string());
+    }
+    for (idx, file) in files.iter().enumerate() {
+        let path = file.get("path").and_then(Value::as_str).unwrap_or("");
+        if path.is_empty() {
+            errors.push(format!("File #{idx}: missing path"));
+        }
+        let Some(content) = file.get("content").and_then(Value::as_str) else {
+            errors.push(format!("File '{path}': missing utf8 content"));
+            continue;
+        };
+        let claimed_size = file.get("size_bytes").and_then(Value::as_u64);
+        let actual_size = content.len() as u64;
+        if claimed_size != Some(actual_size) {
+            errors.push(format!(
+                "File '{path}': size mismatch (claimed {claimed_size:?}, actual {actual_size})"
+            ));
+        }
+        let claimed_sha = file.get("sha256").and_then(Value::as_str).unwrap_or("");
+        let actual_sha = crypto_gen::sha256_bytes_hex(content.as_bytes());
+        if !claimed_sha.eq_ignore_ascii_case(&actual_sha) {
+            errors.push(format!("File '{path}': sha256 mismatch"));
+        }
+    }
+    let expected_manifest = compute_recovery_manifest_hash(&files);
+    let claimed_manifest = bundle
+        .get("manifest_sha256")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let manifest_valid =
+        !claimed_manifest.is_empty() && claimed_manifest.eq_ignore_ascii_case(&expected_manifest);
+    if !manifest_valid {
+        errors.push("manifest_sha256 mismatch".to_string());
+    }
+    let valid = errors.is_empty();
+    json!({
+        "ok": true,
+        "valid": valid,
+        "checked_files": files.len(),
+        "manifest_valid": manifest_valid,
+        "errors": errors,
+    })
+}
+
+fn matches_connection_filter(
+    conn: &Value,
+    client_ip: &str,
+    host: &str,
+    outbound: &str,
+    section: &str,
+) -> bool {
+    let meta = conn.get("metadata").and_then(Value::as_object);
+    if !client_ip.is_empty() {
+        let src_ip = meta
+            .and_then(|m| m.get("sourceIP").and_then(Value::as_str))
+            .unwrap_or("");
+        if !src_ip.eq_ignore_ascii_case(client_ip) {
+            return false;
+        }
+    }
+    if !host.is_empty() {
+        let host_needle = host.to_ascii_lowercase();
+        let meta_host = meta
+            .and_then(|m| m.get("host").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let sniff_host = meta
+            .and_then(|m| m.get("sniffHost").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let dst_ip = meta
+            .and_then(|m| m.get("destinationIP").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !meta_host.contains(&host_needle)
+            && !sniff_host.contains(&host_needle)
+            && !dst_ip.contains(&host_needle)
+        {
+            return false;
+        }
+    }
+    if !outbound.is_empty() {
+        let out_needle = outbound.to_ascii_lowercase();
+        let chains = conn.get("chains").and_then(Value::as_array);
+        let matched_chain = chains.is_some_and(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .any(|c| c.to_ascii_lowercase().contains(&out_needle))
+        });
+        if !matched_chain {
+            return false;
+        }
+    }
+    if !section.is_empty() {
+        let sec_needle = section.to_ascii_lowercase();
+        let rule = conn
+            .get("rule")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let rule_payload = conn
+            .get("rulePayload")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let chains = conn.get("chains").and_then(Value::as_array);
+        let in_chains = chains.is_some_and(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .any(|c| c.to_ascii_lowercase().contains(&sec_needle))
+        });
+        if !rule.contains(&sec_needle) && !rule_payload.contains(&sec_needle) && !in_chains {
+            return false;
+        }
+    }
+    true
+}
+
+fn ip_or_mac_token_matches(token: &str, target_ip: &str, target_mac_opt: Option<&str>) -> bool {
+    let clean = token.trim();
+    if clean.is_empty() {
+        return false;
+    }
+    if clean.eq_ignore_ascii_case(target_ip) {
+        return true;
+    }
+    if let Some(mac) = target_mac_opt
+        && !mac.is_empty()
+        && clean.eq_ignore_ascii_case(mac)
+    {
+        return true;
+    }
+    if let (Ok(ip), Some(cidr)) = (
+        target_ip.parse::<std::net::Ipv4Addr>(),
+        crate::store::parse_ipv4_cidr(clean),
+    ) {
+        let ip_u32 = u32::from(ip);
+        let (net, prefix_len) = cidr;
+        let mask = if prefix_len == 0 {
+            0
+        } else if prefix_len >= 32 {
+            u32::MAX
+        } else {
+            u32::MAX << (32 - prefix_len)
+        };
+        return (ip_u32 & mask) == (net & mask);
+    }
+    false
+}
+
+fn build_device_trace_sections(
+    data: &crate::store::RouterStoreData,
+    target_ip: &str,
+    device_meta: Option<&crate::store::DeviceMeta>,
+) -> Vec<Value> {
+    let target_mac = device_meta.map(|m| m.mac.trim()).filter(|s| !s.is_empty());
+    let mut out = Vec::new();
+    for sec in &data.sections {
+        if !sec.enabled {
+            continue;
+        }
+        let excluded_directly = sec
+            .excluded_ips
+            .iter()
+            .any(|t| ip_or_mac_token_matches(t, target_ip, target_mac));
+        if excluded_directly {
+            continue;
+        }
+        let mut excluded_by_cond = false;
+        let mut targeted = sec
+            .source_ip_cidr
+            .iter()
+            .chain(sec.fully_routed_ips.iter())
+            .any(|t| ip_or_mac_token_matches(t, target_ip, target_mac));
+        let mut has_client_restriction =
+            !sec.source_ip_cidr.is_empty() || !sec.fully_routed_ips.is_empty();
+
+        for cond_id in &sec.condition_refs {
+            if let Some(cond) = data.conditions.iter().find(|c| &c.id == cond_id) {
+                if cond
+                    .exclude_client_ips
+                    .iter()
+                    .any(|t| ip_or_mac_token_matches(t, target_ip, target_mac))
+                {
+                    excluded_by_cond = true;
+                    break;
+                }
+                if !cond.client_ips.is_empty() || !cond.source_macs.is_empty() {
+                    has_client_restriction = true;
+                }
+                if cond
+                    .client_ips
+                    .iter()
+                    .chain(cond.source_macs.iter())
+                    .any(|t| ip_or_mac_token_matches(t, target_ip, target_mac))
+                {
+                    targeted = true;
+                }
+            }
+        }
+        if excluded_by_cond {
+            continue;
+        }
+        if has_client_restriction && !targeted {
+            continue;
+        }
+        let scope = if targeted { "targeted" } else { "global" };
+        let label = if sec.label.trim().is_empty() {
+            sec.id.as_str()
+        } else {
+            sec.label.as_str()
+        };
+        out.push(json!({
+            "id": sec.id,
+            "label": label,
+            "action": sec.action,
+            "connection_type": sec.connection_type,
+            "scope": scope,
+            "outbound_source_refs": sec.outbound_source_refs,
+            "outbound_group_ref": sec.outbound_group_ref,
+        }));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -7527,5 +8571,108 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn test_recovery_bundle_export_redact_and_verify_tamper() {
+        let mut store = RouterStoreData::default();
+        store.settings.admin_pass_hash = "superhash".to_string();
+        store.settings.admin_pass_salt = "supersalt".to_string();
+        store.settings.ai_doctor_api_key = "sk-test-secret-123".to_string();
+
+        let redacted = build_recovery_bundle_payload(
+            &store,
+            std::path::Path::new("/nonexistent/tachyon.yaml"),
+            false,
+        );
+        let serialized_redacted = serde_json::to_string(&redacted).unwrap();
+        assert!(!serialized_redacted.contains("superhash"));
+        assert!(!serialized_redacted.contains("sk-test-secret-123"));
+        assert!(serialized_redacted.contains("[REDACTED]"));
+
+        let verified = verify_recovery_bundle_payload(&redacted);
+        assert_eq!(verified["valid"], Value::Bool(true));
+        assert_eq!(verified["manifest_valid"], Value::Bool(true));
+
+        let mut tampered = redacted.clone();
+        tampered["files"][0]["content"] = json!("tampered-content");
+        let verified_tampered = verify_recovery_bundle_payload(&tampered);
+        assert_eq!(verified_tampered["valid"], Value::Bool(false));
+
+        let with_secrets = build_recovery_bundle_payload(
+            &store,
+            std::path::Path::new("/nonexistent/tachyon.yaml"),
+            true,
+        );
+        let serialized_with_secrets = serde_json::to_string(&with_secrets).unwrap();
+        assert!(serialized_with_secrets.contains("sk-test-secret-123"));
+
+        assert!(validate_recovery_save_path("/mnt/sda1/recovery.json").is_ok());
+        assert!(validate_recovery_save_path("/tmp/backup.json").is_ok());
+        assert!(validate_recovery_save_path("/etc/passwd").is_err());
+        assert!(validate_recovery_save_path("/mnt/sda1/../../etc/shadow").is_err());
+        assert!(validate_recovery_save_path("/mnt/sda1/").is_err());
+    }
+
+    #[test]
+    fn test_connection_filter_matches_and_requires_criteria() {
+        let conn = json!({
+            "id": "c-1",
+            "metadata": {
+                "sourceIP": "192.168.1.42",
+                "host": "video.example.org",
+                "destinationIP": "93.184.216.34",
+                "network": "tcp"
+            },
+            "chains": ["sel-main", "proxy-node-1"],
+            "rule": "RuleSet",
+            "rulePayload": "streaming"
+        });
+        assert!(matches_connection_filter(&conn, "192.168.1.42", "", "", ""));
+        assert!(matches_connection_filter(
+            &conn,
+            "",
+            "example.org",
+            "proxy-node",
+            "streaming"
+        ));
+        assert!(!matches_connection_filter(
+            &conn,
+            "192.168.1.99",
+            "",
+            "",
+            ""
+        ));
+        assert!(!matches_connection_filter(&conn, "", "other.net", "", ""));
+        assert!(!matches_connection_filter(&conn, "", "", "direct", ""));
+    }
+
+    #[test]
+    fn test_device_qos_validation_and_settings_save() {
+        assert_eq!(validate_qos_profile("gaming").unwrap(), "gaming");
+        assert_eq!(validate_qos_profile("BOOST").unwrap(), "boost");
+        assert!(validate_qos_profile("turbo").is_err());
+
+        assert_eq!(parse_qos_duration_minutes("boost", 0).unwrap(), 30);
+        assert_eq!(parse_qos_duration_minutes("boost", 60).unwrap(), 60);
+        assert!(parse_qos_duration_minutes("boost", 45).is_err());
+        assert_eq!(parse_qos_duration_minutes("gaming", 60).unwrap(), 0);
+
+        let base = crate::store::GlobalSettings::default();
+        let saved = apply_settings_save_payload(
+            &base,
+            &json!({
+                "smart_queue": "1",
+                "qos_cake_diffserv": "1",
+                "qos_inbound_limit_kbps": "50000"
+            }),
+        )
+        .expect("qos settings save must succeed");
+        assert!(saved.smart_queue);
+        assert!(saved.qos_cake_diffserv);
+        assert_eq!(saved.qos_inbound_limit_kbps, 50000);
+        assert!(
+            apply_settings_save_payload(&base, &json!({"qos_inbound_limit_kbps": "abc"})).is_err()
+        );
     }
 }

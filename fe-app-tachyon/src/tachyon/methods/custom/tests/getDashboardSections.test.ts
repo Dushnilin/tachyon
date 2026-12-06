@@ -4553,7 +4553,8 @@ describe('getDashboardSections', () => {
         name: 'Home AWG',
         source_type: 'awg',
         enabled: '1',
-        amnezia_conf_text: '[Interface]\nPrivateKey=test\n[Peer]\nEndpoint=1.2.3.4:51820',
+        amnezia_conf_text:
+          '[Interface]\nPrivateKey=test\n[Peer]\nEndpoint=1.2.3.4:51820',
       },
     ]);
     mocks.getClashApiProxies.mockResolvedValue({

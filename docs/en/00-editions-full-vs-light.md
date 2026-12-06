@@ -153,6 +153,19 @@ Filter the matrix below by shared baseline capabilities or modules exclusive to 
   </tbody>
 </table>
 
+## Recommended Profiles by Router RAM
+
+Use this matrix when selecting an edition and memory limits for your hardware (especially on 128–256 MiB routers):
+
+| RAM Tier | Edition (`tachyon` + `core`) | `memory_limit_mb` | `tmpfs` (`/tmp`) Budget | Rule Lists | `warp_auto_resource_tier` | `tachyon-stream` | Sections & Nodes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **128 MiB** (MT7621 / entry ARM) | **Light** (`tachyon-light` + `tachyon-core-light`) | `55` | `8–12 MiB` (minimal cache footprint) | `.trs` only, 1–3 essential lists | `lightweight` (reduced probing) | Disabled | `1–2` sections, up to `30` nodes, avoid large balancers |
+| **256 MiB** (AX3000 / MT7981 / IPQ50xx) | **Light** (recommended) or **Full** with unused modules off | `128` | `32–48 MiB` | `.trs` default | `standard` | Optional (check free `/tmp`) | `2–6` sections, up to `150` nodes, `URLTest` supported |
+| **512 MiB+** (Flint 2 / NanoPi / x86_64) | **Full** | `256`–`512` (or `0` uncapped) | `64+ MiB` | `.trs` + AdGuard/Hosts lists (`TSRS v2`) | `full` | Enabled | `6+` sections, full balancers and server inbounds |
+
+> [!NOTE]
+> For **128 MiB** and **256 MiB** devices, keep the default `.trs` binary rule-set format enabled: it significantly lowers RAM overhead compared to plain-text domain lists, and keep `cache_path` within your available `tmpfs` headroom.
+
 ## `tachyon-core` Pairing and Light Frontend
 
 1. **`tachyon-core` builds**:

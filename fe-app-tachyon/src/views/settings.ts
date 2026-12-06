@@ -5548,6 +5548,39 @@ function createSettingsContent(section, capabilities) {
 
   o = section.taboption(
     'network',
+    form.Flag,
+    'qos_cake_diffserv',
+    _tr(
+      'Приоритизация DSCP в CAKE (diffserv4)',
+      'CAKE DSCP Prioritization (diffserv4)',
+    ),
+    _tr(
+      'Использовать классы diffserv4 вместо besteffort для дифференциации интерактивного, игрового и фонового трафика по DSCP-меткам устройств.',
+      'Use CAKE diffserv4 classes instead of besteffort to prioritize interactive, gaming, and bulk traffic by per-device DSCP marks.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+  o.depends('smart_queue', '1');
+
+  o = section.taboption(
+    'network',
+    form.Value,
+    'qos_inbound_limit_kbps',
+    _tr('Лимит входящего канала для QoS (Кбит/с)', 'QoS Inbound Limit (kbps)'),
+    _tr(
+      'Ограничение входящей полосы для алгоритма очередей (Кбит/с). 0 — использовать общий параметр sqm_download_kbps.',
+      'Inbound bandwidth limit for QoS shaping (kbps). Set 0 to fall back to sqm_download_kbps.',
+    ),
+  );
+  o.datatype = 'uinteger';
+  o.placeholder = '0';
+  o.default = '0';
+  o.rmempty = true;
+  o.depends('smart_queue', '1');
+
+  o = section.taboption(
+    'network',
     form.ListValue,
     'tcp_profile',
     _tr(
@@ -7611,6 +7644,282 @@ function createSettingsContent(section, capabilities) {
   };
   snapshotsOpt.renderWidget = function () {
     return createSnapshotsWidget();
+  };
+
+  function createRecoveryBundleWidget() {
+    const wrap = E('div', {
+      id: 'tachyon-recovery-bundle-widget',
+      style: 'display:flex;flex-direction:column;gap:8px;max-width:680px;',
+    });
+
+    const secretsLabel = E(
+      'label',
+      {
+        style: 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;',
+      },
+      [
+        E('input', {
+          type: 'checkbox',
+          id: 'tachyon-recovery-include-secrets',
+        }),
+        E(
+          'span',
+          {},
+          _tr(
+            'Включить секреты, пароли и ключи',
+            'Include secrets, passwords and keys',
+          ),
+        ),
+      ],
+    );
+
+    const usbInput = E('input', {
+      type: 'text',
+      id: 'tachyon-recovery-usb-path',
+      class: 'cbi-input-text',
+      placeholder: '/mnt/sda1/tachyon-recovery.json',
+      style: 'min-width:260px;font-variant-numeric:tabular-nums;',
+    });
+
+    const btnDownload = E(
+      'button',
+      { type: 'button', class: 'btn cbi-button cbi-button-action' },
+      _tr('Скачать JSON', 'Download JSON'),
+    );
+    const btnSaveUsb = E(
+      'button',
+      { type: 'button', class: 'btn cbi-button cbi-button-positive' },
+      _tr('Сохранить на USB/диск', 'Save to USB/Disk'),
+    );
+    const fileInput = E('input', {
+      type: 'file',
+      accept: '.json,application/json',
+      style: 'display:none;',
+    });
+    const btnVerify = E(
+      'button',
+      { type: 'button', class: 'btn cbi-button cbi-button-neutral' },
+      _tr('Проверить файл', 'Verify Bundle File'),
+    );
+
+    const statusEl = E('div', {
+      style:
+        'font-size:12px;line-height:1.45;opacity:0.9;font-variant-numeric:tabular-nums;white-space:pre-wrap;',
+    });
+
+    function setStatus(text, isError) {
+      statusEl.textContent = text;
+      statusEl.style.color = isError ? 'var(--tachyon-danger, #dc2626)' : '';
+    }
+
+    function includeSecretsChecked() {
+      const cb = wrap.querySelector('#tachyon-recovery-include-secrets');
+      return Boolean(cb && cb.checked);
+    }
+
+    btnDownload.addEventListener('click', function () {
+      const inc = includeSecretsChecked() ? '1' : '0';
+      setStatus(
+        _tr('Подготовка пакета...', 'Building recovery bundle...'),
+        false,
+      );
+      fetch('/api/recovery/bundle?include_secrets=' + inc, {
+        credentials: 'same-origin',
+      })
+        .then(function (r) {
+          return r.json();
+        })
+        .then(function (data) {
+          if (!data || !data.ok || !data.bundle) {
+            throw new Error((data && data.error) || 'Failed to build bundle');
+          }
+          const blob = new Blob([JSON.stringify(data.bundle, null, 2)], {
+            type: 'application/json',
+          });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download =
+            'tachyon-recovery-' +
+            new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') +
+            '.json';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          const fileCount = Array.isArray(data.bundle.files)
+            ? data.bundle.files.length
+            : 0;
+          const shaShort = String(data.bundle.manifest_sha256 || '').slice(
+            0,
+            12,
+          );
+          setStatus(
+            _tr(
+              'Пакет сформирован: файлов ' +
+                fileCount +
+                ', SHA-256 ' +
+                shaShort +
+                '...',
+              'Bundle ready: ' +
+                fileCount +
+                ' files, SHA-256 ' +
+                shaShort +
+                '...',
+            ),
+            false,
+          );
+        })
+        .catch(function (err) {
+          setStatus(
+            _tr('Ошибка формирования: ', 'Export error: ') +
+              (err && err.message ? err.message : String(err)),
+            true,
+          );
+        });
+    });
+
+    btnSaveUsb.addEventListener('click', function () {
+      const savePath = (usbInput.value || '').trim();
+      if (!savePath) {
+        setStatus(
+          _tr(
+            'Укажите путь под /mnt/ или /tmp/ (например /mnt/sda1/tachyon-recovery.json).',
+            'Specify a path under /mnt/ or /tmp/ (e.g. /mnt/sda1/tachyon-recovery.json).',
+          ),
+          true,
+        );
+        return;
+      }
+      setStatus(_tr('Сохранение на диск...', 'Saving to disk...'), false);
+      fetch('/api/recovery/bundle', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          include_secrets: includeSecretsChecked(),
+          save_path: savePath,
+        }),
+      })
+        .then(function (r) {
+          return r.json();
+        })
+        .then(function (data) {
+          if (!data || !data.ok) {
+            throw new Error((data && data.error) || 'Failed to save bundle');
+          }
+          const shaShort = String(
+            (data.bundle && data.bundle.manifest_sha256) || '',
+          ).slice(0, 12);
+          setStatus(
+            _tr('Сохранено в ', 'Saved to ') +
+              (data.saved_path || savePath) +
+              ' (SHA-256 ' +
+              shaShort +
+              '...)',
+            false,
+          );
+        })
+        .catch(function (err) {
+          setStatus(
+            _tr('Ошибка сохранения: ', 'Save error: ') +
+              (err && err.message ? err.message : String(err)),
+            true,
+          );
+        });
+    });
+
+    btnVerify.addEventListener('click', function () {
+      fileInput.value = '';
+      fileInput.click();
+    });
+
+    fileInput.addEventListener('change', function () {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      file.text().then(function (raw) {
+        let parsed;
+        try {
+          parsed = JSON.parse(raw);
+        } catch (e) {
+          setStatus(_tr('Некорректный JSON-файл', 'Invalid JSON file'), true);
+          return;
+        }
+        setStatus(
+          _tr('Проверка контрольных сумм...', 'Verifying checksums...'),
+          false,
+        );
+        fetch('/api/recovery/verify', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(parsed),
+        })
+          .then(function (r) {
+            return r.json();
+          })
+          .then(function (res) {
+            if (res && res.valid) {
+              setStatus(
+                _tr(
+                  'Проверка пройдена: файлов ' +
+                    (res.checked_files || 0) +
+                    ', манифест SHA-256 корректен.',
+                  'Verification passed: ' +
+                    (res.checked_files || 0) +
+                    ' files verified, manifest SHA-256 valid.',
+                ),
+                false,
+              );
+            } else {
+              const errs = Array.isArray(res && res.errors)
+                ? res.errors.join('; ')
+                : 'Verification failed';
+              setStatus(
+                _tr('Обнаружены ошибки целостности: ', 'Integrity errors: ') +
+                  errs,
+                true,
+              );
+            }
+          })
+          .catch(function (err) {
+            setStatus(
+              _tr('Ошибка проверки: ', 'Verify error: ') +
+                (err && err.message ? err.message : String(err)),
+              true,
+            );
+          });
+      });
+    });
+
+    wrap.appendChild(secretsLabel);
+    wrap.appendChild(
+      E(
+        'div',
+        { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;' },
+        [btnDownload, usbInput, btnSaveUsb, btnVerify, fileInput],
+      ),
+    );
+    wrap.appendChild(statusEl);
+    return wrap;
+  }
+
+  const recoveryBundleOpt = section.taboption(
+    'advanced',
+    form.DummyValue,
+    '_recovery_bundle',
+    _tr('Пакет восстановления (Recovery Bundle)', 'Recovery Bundle'),
+    _tr(
+      'Экспорт полного пакета конфигурации с контрольными суммами SHA-256 (с опциональным исключением секретов), сохранение на USB-носитель и проверка целостности.',
+      'Export a complete configuration bundle with SHA-256 checksums (optionally redacting secrets), save to USB storage, and verify bundle integrity.',
+    ),
+  );
+  recoveryBundleOpt.rawhtml = true;
+  recoveryBundleOpt.cfgvalue = function () {
+    return createRecoveryBundleWidget();
+  };
+  recoveryBundleOpt.renderWidget = function () {
+    return createRecoveryBundleWidget();
   };
 
   o = section.taboption(

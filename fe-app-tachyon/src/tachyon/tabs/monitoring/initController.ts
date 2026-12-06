@@ -1124,6 +1124,12 @@ function renderControls() {
   const closeAllButton = document.getElementById(
     'monitoring-close-all',
   ) as HTMLButtonElement | null;
+  const closeFilteredButton = document.getElementById(
+    'monitoring-close-filtered',
+  ) as HTMLButtonElement | null;
+  const traceButton = document.getElementById(
+    'monitoring-device-trace',
+  ) as HTMLButtonElement | null;
   const pauseToggleButton = document.getElementById(
     'monitoring-pause-toggle',
   ) as HTMLButtonElement | null;
@@ -1225,6 +1231,24 @@ function renderControls() {
       serviceAvailability === 'stopped' ||
       !hasActiveCoreConnections ||
       closingAll;
+  }
+
+  if (closeFilteredButton) {
+    const hasFilter =
+      selectedDeviceFilters.size > 0 ||
+      selectedRouteFilters.size > 0 ||
+      sourceIpFilter.trim().length > 0 ||
+      searchQuery.trim().length > 0 ||
+      destinationFilter.trim().length > 0;
+    closeFilteredButton.disabled =
+      serviceAvailability === 'stopped' ||
+      !hasActiveCoreConnections ||
+      !hasFilter ||
+      closingAll;
+  }
+
+  if (traceButton) {
+    traceButton.disabled = false;
   }
 
   if (pauseToggleButton) {
@@ -2039,6 +2063,680 @@ async function closeAllConnections() {
   }
 }
 
+interface LuciUiModalApi {
+  showModal?: (title: string, children: Node[]) => void;
+  hideModal?: () => void;
+}
+
+function getMonitoringLuciUi(): LuciUiModalApi | null {
+  const g = globalThis as unknown as { ui?: LuciUiModalApi };
+  if (g.ui && typeof g.ui.showModal === 'function') {
+    return g.ui;
+  }
+  const w = window as unknown as { ui?: LuciUiModalApi };
+  if (w.ui && typeof w.ui.showModal === 'function') {
+    return w.ui;
+  }
+  return null;
+}
+
+function resolveFilteredCloseCriteria(): {
+  client_ip: string;
+  host: string;
+  outbound: string;
+  section: string;
+} {
+  const explicitIp = sourceIpFilter.trim();
+  const singleDeviceIp =
+    !explicitIp && selectedDeviceFilters.size > 0
+      ? Array.from(selectedDeviceFilters)[0] || ''
+      : '';
+  const client_ip = explicitIp || singleDeviceIp;
+  const host = (destinationFilter.trim() || searchQuery.trim()).trim();
+  const outbound =
+    selectedRouteFilters.size > 0
+      ? Array.from(selectedRouteFilters)[0] || ''
+      : '';
+  return { client_ip, host, outbound, section: '' };
+}
+
+async function closeFilteredConnections() {
+  const criteria = resolveFilteredCloseCriteria();
+  if (
+    !criteria.client_ip &&
+    !criteria.host &&
+    !criteria.outbound &&
+    !criteria.section
+  ) {
+    showToast(
+      tr(
+        'Укажите фильтр по устройству, домену или маршруту для выборочного сброса.',
+        'Specify a device, host, or route filter before closing filtered connections.',
+      ),
+      'info',
+    );
+    return;
+  }
+  try {
+    const dryRes = await fetch('/api/core/connections/close-filtered', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...criteria, dry_run: true }),
+    });
+    const dryData = (await dryRes.json()) as {
+      ok?: boolean;
+      error?: string;
+      matched?: number;
+      sample?: Array<{
+        id?: string;
+        source_ip?: string;
+        host?: string;
+        outbound?: string;
+        rule?: string;
+      }>;
+    };
+    if (!dryRes.ok || !dryData.ok) {
+      showToast(
+        dryData.error ||
+          tr(
+            'Ошибка проверки фильтра',
+            'Failed to inspect filtered connections',
+          ),
+        'error',
+      );
+      return;
+    }
+    const matched = Number(dryData.matched || 0);
+    if (matched === 0) {
+      showToast(
+        tr(
+          'Активные соединения core по выбранному фильтру не найдены.',
+          'No active core connections matched the filter.',
+        ),
+        'info',
+      );
+      return;
+    }
+
+    const sampleNodes = (dryData.sample || []).slice(0, 8).map((item) =>
+      E(
+        'li',
+        {
+          style:
+            'font-size:12px;line-height:1.45;font-variant-numeric:tabular-nums;',
+        },
+        `${item.source_ip || '-'} -> ${item.host || '-'} (${item.outbound || '-'})`,
+      ),
+    );
+
+    const uiApi = getMonitoringLuciUi();
+    const runExecute = async () => {
+      try {
+        const execRes = await fetch('/api/core/connections/close-filtered', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...criteria, dry_run: false }),
+        });
+        const execData = (await execRes.json()) as {
+          ok?: boolean;
+          closed?: number;
+          failed?: number;
+          error?: string;
+        };
+        if (!execRes.ok || !execData.ok) {
+          showToast(
+            execData.error ||
+              tr(
+                'Не удалось сбросить соединения',
+                'Failed to close connections',
+              ),
+            'error',
+          );
+          return;
+        }
+        showToast(
+          tr(
+            `Закрыто соединений: ${execData.closed || 0}`,
+            `Closed connections: ${execData.closed || 0}`,
+          ),
+          'success',
+        );
+      } catch (err) {
+        logger.error(
+          '[MONITORING]',
+          'closeFilteredConnections exec failed',
+          err,
+        );
+        showToast(
+          tr('Не удалось сбросить соединения', 'Failed to close connections'),
+          'error',
+        );
+      }
+    };
+
+    if (!uiApi?.showModal) {
+      await runExecute();
+      return;
+    }
+
+    const cancelBtn = E(
+      'button',
+      {
+        type: 'button',
+        class: 'btn cbi-button',
+        click: () => uiApi.hideModal?.(),
+      },
+      _('Cancel'),
+    );
+    const confirmBtn = E(
+      'button',
+      {
+        type: 'button',
+        class: 'btn cbi-button cbi-button-negative',
+        click: () => {
+          uiApi.hideModal?.();
+          void runExecute();
+        },
+      },
+      tr(`Сбросить (${matched})`, `Close (${matched})`),
+    );
+
+    uiApi.showModal(
+      tr(
+        'Подтверждение сброса соединений',
+        'Confirm filtered connection reset',
+      ),
+      [
+        E('div', { style: 'display:flex;flex-direction:column;gap:10px;' }, [
+          E(
+            'p',
+            { style: 'margin:0;font-variant-numeric:tabular-nums;' },
+            tr(
+              `Найдено активных соединений: ${matched}. Фильтры: ${[
+                criteria.client_ip && `IP=${criteria.client_ip}`,
+                criteria.host && `Host=${criteria.host}`,
+                criteria.outbound && `Outbound=${criteria.outbound}`,
+              ]
+                .filter(Boolean)
+                .join(', ')}`,
+              `Matched active connections: ${matched}. Filters: ${[
+                criteria.client_ip && `IP=${criteria.client_ip}`,
+                criteria.host && `Host=${criteria.host}`,
+                criteria.outbound && `Outbound=${criteria.outbound}`,
+              ]
+                .filter(Boolean)
+                .join(', ')}`,
+            ),
+          ),
+          ...(sampleNodes.length > 0
+            ? [
+                E(
+                  'ul',
+                  {
+                    style:
+                      'margin:0;padding-left:18px;max-height:180px;overflow:auto;',
+                  },
+                  sampleNodes,
+                ),
+              ]
+            : []),
+          E(
+            'div',
+            {
+              style:
+                'display:flex;justify-content:flex-end;gap:8px;margin-top:8px;',
+            },
+            [cancelBtn, confirmBtn],
+          ),
+        ]),
+      ],
+    );
+  } catch (err) {
+    logger.error('[MONITORING]', 'closeFilteredConnections failed', err);
+    showToast(
+      tr(
+        'Ошибка запроса фильтрации соединений',
+        'Filtered close request failed',
+      ),
+      'error',
+    );
+  }
+}
+
+async function openDeviceTraceModal(initialIp?: string) {
+  const uiApi = getMonitoringLuciUi();
+  if (!uiApi?.showModal) return;
+
+  const knownIps = getKnownSourceIps();
+  let currentIp =
+    (initialIp || '').trim() ||
+    sourceIpFilter.trim() ||
+    (selectedDeviceFilters.size > 0
+      ? Array.from(selectedDeviceFilters)[0] || ''
+      : '') ||
+    knownIps[0] ||
+    '';
+
+  const ipInput = E('input', {
+    type: 'text',
+    class: 'cbi-input-text',
+    value: currentIp,
+    placeholder: '192.168.1.x',
+    style: 'min-width:170px;font-variant-numeric:tabular-nums;',
+  }) as HTMLInputElement;
+
+  const ipSelect = E(
+    'select',
+    {
+      class: 'cbi-input-select',
+      style: 'min-width:190px;',
+    },
+    [
+      E(
+        'option',
+        { value: '' },
+        tr('-- Выберите устройство --', '-- Select device --'),
+      ),
+      ...knownIps.map((ip) =>
+        E(
+          'option',
+          { value: ip, ...(ip === currentIp ? { selected: true } : {}) },
+          getLocalDeviceFilterLabel(ip),
+        ),
+      ),
+    ],
+  ) as HTMLSelectElement;
+
+  const loadBtn = E(
+    'button',
+    { type: 'button', class: 'btn cbi-button cbi-button-action' },
+    tr('Проверить', 'Inspect'),
+  );
+  const bodyEl = E('div', {
+    style:
+      'display:flex;flex-direction:column;gap:12px;max-height:62vh;overflow:auto;',
+  });
+
+  async function applyQos(ip: string, profile: string, durationMinutes = 0) {
+    try {
+      const res = await fetch('/api/devices/qos', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ip,
+          profile,
+          duration_minutes: durationMinutes,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        qos_profile?: string;
+      };
+      if (!res.ok || !data.ok) {
+        showToast(
+          data.error || tr('Не удалось применить QoS', 'Failed to apply QoS'),
+          'error',
+        );
+        return;
+      }
+      showToast(
+        tr(
+          `QoS обновлён (${ip}: ${data.qos_profile || profile})`,
+          `QoS updated (${ip}: ${data.qos_profile || profile})`,
+        ),
+        'success',
+      );
+      await loadTrace(ip);
+    } catch (err) {
+      logger.error('[MONITORING]', 'applyQos failed', err);
+      showToast(tr('Ошибка применения QoS', 'QoS update failed'), 'error');
+    }
+  }
+
+  async function loadTrace(ip: string) {
+    const trimmed = ip.trim();
+    if (!trimmed) {
+      bodyEl.replaceChildren(
+        E(
+          'div',
+          { style: 'opacity:0.8;font-size:13px;' },
+          tr(
+            'Введите или выберите локальный IP-адрес устройства.',
+            'Enter or select a local device IP address.',
+          ),
+        ),
+      );
+      return;
+    }
+    bodyEl.replaceChildren(
+      E(
+        'div',
+        { style: 'opacity:0.8;font-size:13px;' },
+        tr(
+          'Загрузка диагностики устройства...',
+          'Loading device diagnostics...',
+        ),
+      ),
+    );
+    try {
+      const res = await fetch(
+        `/api/diagnostics/device-trace?ip=${encodeURIComponent(trimmed)}`,
+        { credentials: 'same-origin' },
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        ip?: string;
+        device?: {
+          custom_name?: string;
+          mac?: string;
+          note?: string;
+          qos_profile?: string;
+        } | null;
+        qos?: {
+          profile?: string;
+          boost_until?: number;
+          remaining_secs?: number;
+        };
+        matched_sections?: Array<{
+          id?: string;
+          label?: string;
+          action?: string;
+          scope?: string;
+        }>;
+        connections?: {
+          total?: number;
+          tcp_count?: number;
+          udp_count?: number;
+          by_outbound?: Record<string, number>;
+          sample?: Array<{
+            network?: string;
+            host?: string;
+            port?: string;
+            outbound?: string;
+            rule?: string;
+          }>;
+        };
+        events?: Array<{
+          ts?: number;
+          level?: string;
+          component?: string;
+          message?: string;
+        }>;
+      };
+      if (!res.ok || !data.ok) {
+        bodyEl.replaceChildren(
+          E(
+            'div',
+            { style: 'color:var(--tachyon-danger, #dc2626);font-size:13px;' },
+            data.error || tr('Ошибка трассировки', 'Device trace failed'),
+          ),
+        );
+        return;
+      }
+
+      const activeQos = data.qos?.profile || 'normal';
+      const remaining = Number(data.qos?.remaining_secs || 0);
+      const qosPresets: Array<{
+        label: string;
+        profile: string;
+        mins: number;
+      }> = [
+        { label: 'Normal', profile: 'normal', mins: 0 },
+        { label: 'Gaming', profile: 'gaming', mins: 0 },
+        { label: 'Bulk', profile: 'bulk', mins: 0 },
+        { label: 'Boost 15m', profile: 'boost', mins: 15 },
+        { label: 'Boost 30m', profile: 'boost', mins: 30 },
+        { label: 'Boost 60m', profile: 'boost', mins: 60 },
+      ];
+
+      const qosButtons = qosPresets.map((preset) => {
+        const isCurrent =
+          activeQos.toLowerCase() === preset.profile &&
+          (preset.profile !== 'boost' || remaining > 0);
+        return E(
+          'button',
+          {
+            type: 'button',
+            class: isCurrent
+              ? 'btn cbi-button cbi-button-positive'
+              : 'btn cbi-button',
+            click: () => {
+              void applyQos(trimmed, preset.profile, preset.mins);
+            },
+          },
+          preset.label,
+        );
+      });
+
+      const sectionsList = (data.matched_sections || []).map((sec) =>
+        E(
+          'span',
+          {
+            style:
+              'display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border:1px solid rgba(148,163,184,0.35);border-radius:4px;font-size:12px;',
+          },
+          `${sec.label || sec.id || '-'} (${sec.action || '-'} · ${sec.scope || 'global'})`,
+        ),
+      );
+
+      const outboundEntries = Object.entries(
+        data.connections?.by_outbound || {},
+      ).map(([k, v]) => `${k}: ${v}`);
+
+      const connRows = (data.connections?.sample || []).map((c) =>
+        E('tr', {}, [
+          E(
+            'td',
+            { style: 'padding:4px 6px;font-size:12px;' },
+            c.network || '-',
+          ),
+          E(
+            'td',
+            { style: 'padding:4px 6px;font-size:12px;' },
+            `${c.host || '-'}${c.port ? `:${c.port}` : ''}`,
+          ),
+          E(
+            'td',
+            { style: 'padding:4px 6px;font-size:12px;' },
+            c.outbound || '-',
+          ),
+          E('td', { style: 'padding:4px 6px;font-size:12px;' }, c.rule || '-'),
+        ]),
+      );
+
+      const eventItems = (data.events || [])
+        .slice(0, 10)
+        .map((ev) =>
+          E(
+            'li',
+            { style: 'font-size:12px;line-height:1.4;' },
+            `[${ev.component || 'core'}] ${ev.message || ''}`,
+          ),
+        );
+
+      bodyEl.replaceChildren(
+        E(
+          'div',
+          {
+            style:
+              'padding:10px;border:1px solid rgba(148,163,184,0.28);border-radius:6px;display:flex;flex-direction:column;gap:8px;',
+          },
+          [
+            E(
+              'div',
+              {
+                style:
+                  'display:flex;flex-wrap:wrap;gap:12px;font-size:13px;font-variant-numeric:tabular-nums;',
+              },
+              [
+                E('span', {}, `IP: ${data.ip || trimmed}`),
+                E(
+                  'span',
+                  {},
+                  `${tr('Имя', 'Name')}: ${data.device?.custom_name || '-'}`,
+                ),
+                E('span', {}, `MAC: ${data.device?.mac || '-'}`),
+                E(
+                  'span',
+                  {},
+                  `QoS: ${activeQos}${remaining > 0 ? ` (${Math.ceil(remaining / 60)}m)` : ''}`,
+                ),
+              ],
+            ),
+            E(
+              'div',
+              { style: 'display:flex;flex-wrap:wrap;gap:6px;' },
+              qosButtons,
+            ),
+          ],
+        ),
+        E('div', { style: 'display:flex;flex-direction:column;gap:6px;' }, [
+          E(
+            'strong',
+            { style: 'font-size:13px;' },
+            tr('Совпавшие секции маршрутизации', 'Matched routing sections'),
+          ),
+          E(
+            'div',
+            { style: 'display:flex;flex-wrap:wrap;gap:6px;' },
+            sectionsList.length > 0
+              ? sectionsList
+              : [
+                  E(
+                    'span',
+                    { style: 'opacity:0.7;font-size:12px;' },
+                    tr('Нет совпадений', 'No matching sections'),
+                  ),
+                ],
+          ),
+        ]),
+        E('div', { style: 'display:flex;flex-direction:column;gap:6px;' }, [
+          E(
+            'strong',
+            { style: 'font-size:13px;font-variant-numeric:tabular-nums;' },
+            tr(
+              `Активные соединения: ${data.connections?.total || 0} (TCP ${data.connections?.tcp_count || 0} / UDP ${data.connections?.udp_count || 0})`,
+              `Active connections: ${data.connections?.total || 0} (TCP ${data.connections?.tcp_count || 0} / UDP ${data.connections?.udp_count || 0})`,
+            ),
+          ),
+          ...(outboundEntries.length > 0
+            ? [
+                E(
+                  'div',
+                  {
+                    style:
+                      'font-size:12px;opacity:0.85;font-variant-numeric:tabular-nums;',
+                  },
+                  outboundEntries.join(' · '),
+                ),
+              ]
+            : []),
+          ...(connRows.length > 0
+            ? [
+                E('table', { class: 'table', style: 'width:100%;' }, [
+                  E('tr', { class: 'tr table-titles' }, [
+                    E(
+                      'th',
+                      { style: 'padding:4px 6px;font-size:12px;' },
+                      'Proto',
+                    ),
+                    E(
+                      'th',
+                      { style: 'padding:4px 6px;font-size:12px;' },
+                      'Target',
+                    ),
+                    E(
+                      'th',
+                      { style: 'padding:4px 6px;font-size:12px;' },
+                      'Outbound',
+                    ),
+                    E(
+                      'th',
+                      { style: 'padding:4px 6px;font-size:12px;' },
+                      'Rule',
+                    ),
+                  ]),
+                  ...connRows,
+                ]),
+              ]
+            : []),
+        ]),
+        ...(eventItems.length > 0
+          ? [
+              E(
+                'div',
+                { style: 'display:flex;flex-direction:column;gap:4px;' },
+                [
+                  E(
+                    'strong',
+                    { style: 'font-size:13px;' },
+                    tr('Недавние события', 'Recent events'),
+                  ),
+                  E('ul', { style: 'margin:0;padding-left:18px;' }, eventItems),
+                ],
+              ),
+            ]
+          : []),
+      );
+    } catch (err) {
+      logger.error('[MONITORING]', 'loadTrace failed', err);
+      bodyEl.replaceChildren(
+        E(
+          'div',
+          { style: 'color:var(--tachyon-danger, #dc2626);font-size:13px;' },
+          tr(
+            'Сетевая ошибка загрузки трассировки',
+            'Network error loading trace',
+          ),
+        ),
+      );
+    }
+  }
+
+  ipSelect.onchange = () => {
+    if (ipSelect.value) {
+      currentIp = ipSelect.value;
+      ipInput.value = currentIp;
+      void loadTrace(currentIp);
+    }
+  };
+  loadBtn.onclick = () => {
+    currentIp = ipInput.value.trim();
+    void loadTrace(currentIp);
+  };
+
+  uiApi.showModal(
+    tr('Трассировка устройства и приоритет QoS', 'Device Trace & QoS'),
+    [
+      E('div', { style: 'display:flex;flex-direction:column;gap:12px;' }, [
+        E(
+          'div',
+          { style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;' },
+          [ipSelect, ipInput, loadBtn],
+        ),
+        bodyEl,
+        E('div', { style: 'display:flex;justify-content:flex-end;' }, [
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'btn cbi-button',
+              click: () => uiApi.hideModal?.(),
+            },
+            _('Close'),
+          ),
+        ]),
+      ]),
+    ],
+  );
+  void loadTrace(currentIp);
+}
+
 function handleDocumentPointerDown(event: MouseEvent) {
   if (!openDropdownId) return;
   const target = event.target as Node | null;
@@ -2097,6 +2795,10 @@ function bindControls() {
     'monitoring-search',
   ) as HTMLInputElement | null;
   const closeAllButton = document.getElementById('monitoring-close-all');
+  const closeFilteredButton = document.getElementById(
+    'monitoring-close-filtered',
+  );
+  const traceButton = document.getElementById('monitoring-device-trace');
   const pauseToggleButton = document.getElementById('monitoring-pause-toggle');
   const connectionsContainer = document.getElementById(
     'monitoring-connections',
@@ -2127,6 +2829,18 @@ function bindControls() {
   if (closeAllButton) {
     closeAllButton.onclick = () => {
       void closeAllConnections();
+    };
+  }
+
+  if (closeFilteredButton) {
+    closeFilteredButton.onclick = () => {
+      void closeFilteredConnections();
+    };
+  }
+
+  if (traceButton) {
+    traceButton.onclick = () => {
+      void openDeviceTraceModal();
     };
   }
 

@@ -3828,9 +3828,10 @@ async fn install_core_binary_release(
     let _ = core.stop().await;
     if core_config_path.is_file() {
         let cfg_for_ct = core_config_path.clone();
-        let flushed = tokio::task::spawn_blocking(move || flush_stale_wg_udp_conntrack(&cfg_for_ct))
-            .await
-            .unwrap_or(0);
+        let flushed =
+            tokio::task::spawn_blocking(move || flush_stale_wg_udp_conntrack(&cfg_for_ct))
+                .await
+                .unwrap_or(0);
         if flushed > 0 {
             append_job_log(
                 job_id,
@@ -8960,7 +8961,15 @@ arch mipsel-3.4_kn 20
         );
         assert_eq!(
             build_conntrack_udp_delete_args("162.159.192.1", 2408),
-            vec!["-D", "-p", "udp", "--dst", "162.159.192.1", "--dport", "2408"]
+            vec![
+                "-D",
+                "-p",
+                "udp",
+                "--dst",
+                "162.159.192.1",
+                "--dport",
+                "2408"
+            ]
         );
         assert_eq!(
             build_conntrack_udp_delete_args("engage.cloudflareclient.com", 1701),
@@ -8977,18 +8986,19 @@ pub(crate) fn collect_wg_endpoints_from_config_json(
     let mut peers: Vec<(String, u16)> = Vec::new();
     let mut seen_peers = std::collections::HashSet::new();
 
-    let push_peer = |host: &str,
-                     port: u16,
-                     peers: &mut Vec<(String, u16)>,
-                     seen_peers: &mut std::collections::HashSet<(String, u16)>| {
-        let h = host.trim().to_string();
-        if port == 0 || h.is_empty() {
-            return;
-        }
-        if seen_peers.insert((h.clone(), port)) {
-            peers.push((h, port));
-        }
-    };
+    let push_peer =
+        |host: &str,
+         port: u16,
+         peers: &mut Vec<(String, u16)>,
+         seen_peers: &mut std::collections::HashSet<(String, u16)>| {
+            let h = host.trim().to_string();
+            if port == 0 || h.is_empty() {
+                return;
+            }
+            if seen_peers.insert((h.clone(), port)) {
+                peers.push((h, port));
+            }
+        };
 
     for section_key in ["endpoints", "outbounds"] {
         let Some(arr) = cfg.get(section_key).and_then(Value::as_array) else {

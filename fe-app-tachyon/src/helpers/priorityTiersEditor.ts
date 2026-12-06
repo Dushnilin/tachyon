@@ -1057,7 +1057,9 @@ export interface PriorityTierInheritanceResolution {
   effectiveLevels: string[];
 }
 
-function normalizePriorityLevelsInput(raw?: string[] | string | null): string[] {
+function normalizePriorityLevelsInput(
+  raw?: string[] | string | null,
+): string[] {
   if (!raw) return [];
   if (Array.isArray(raw)) {
     return raw.map((item) => String(item || '').trim()).filter(Boolean);

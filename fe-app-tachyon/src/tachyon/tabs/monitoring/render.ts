@@ -241,6 +241,33 @@ export function render() {
             E(
               'button',
               {
+                id: 'monitoring-device-trace',
+                class: 'btn cbi-button',
+                title: tr(
+                  'Трассировка и QoS устройства',
+                  'Device trace and QoS',
+                ),
+                type: 'button',
+              },
+              tr('Трассировка / QoS', 'Trace / QoS'),
+            ),
+            E(
+              'button',
+              {
+                id: 'monitoring-close-filtered',
+                class: 'btn cbi-button',
+                title: tr(
+                  'Сбросить соединения по текущему фильтру (с предпросмотром)',
+                  'Close filtered connections (with dry-run preview)',
+                ),
+                type: 'button',
+                disabled: true,
+              },
+              tr('Сброс фильтра', 'Close filtered'),
+            ),
+            E(
+              'button',
+              {
                 id: 'monitoring-close-all',
                 class: 'btn cbi-button tachyon_monitoring-page__icon-button',
                 title: _('Close all connections'),

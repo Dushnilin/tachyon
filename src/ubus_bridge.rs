@@ -13970,9 +13970,7 @@ fn resolve_dns_benchmark_apply_recommendation(
 
     let bootstrap_servers = {
         let from_arg = extract_non_empty_string_list(
-            arg_rec
-                .as_ref()
-                .and_then(|r| r.get("bootstrap_dns_server")),
+            arg_rec.as_ref().and_then(|r| r.get("bootstrap_dns_server")),
         );
         let from_cache = extract_non_empty_string_list(
             cached_rec

@@ -8878,6 +8878,12 @@ impl CoreManager {
                         cli_mgr.reconcile_active_inbound_clients_tick().await;
                     });
                 }
+                if tick_count.is_multiple_of(12) {
+                    let qos_mgr = Arc::clone(&mgr);
+                    tokio::spawn(async move {
+                        qos_mgr.reconcile_expired_device_qos_tick().await;
+                    });
+                }
             }
         });
     }
@@ -8900,7 +8906,12 @@ impl CoreManager {
                     .map(|c| c.id.clone())
                     .collect();
                 ids.sort();
-                parts.push(format!("{}:{}:{}", srv.id, srv.clients_managed, ids.join(",")));
+                parts.push(format!(
+                    "{}:{}:{}",
+                    srv.id,
+                    srv.clients_managed,
+                    ids.join(",")
+                ));
             }
             parts.sort();
             parts.join("|")
@@ -8924,6 +8935,39 @@ impl CoreManager {
         };
         if changed {
             let _ = self.apply_or_reload().await;
+        }
+    }
+
+    async fn reconcile_expired_device_qos_tick(&self) {
+        let now_unix = crate::store::unix_now_secs();
+        let (expired_ips, snapshot_opt) = {
+            let mut d = self.state.data.write().await;
+            let mut expired = Vec::new();
+            for (ip, meta) in &mut d.device_registry {
+                if meta.qos_profile.eq_ignore_ascii_case("boost")
+                    && meta.qos_boost_until > 0
+                    && meta.qos_boost_until <= now_unix
+                {
+                    meta.qos_profile = "normal".to_string();
+                    meta.qos_boost_until = 0;
+                    expired.push(ip.clone());
+                }
+            }
+            if expired.is_empty() {
+                (expired, None)
+            } else {
+                let _ = self.state.save_locked(&d);
+                (expired, Some(d.clone()))
+            }
+        };
+        if let Some(snapshot) = snapshot_opt {
+            crate::net_stack::apply_device_qos_stack(&snapshot).await;
+            let msg = format!("Device QoS boost expired for: {}", expired_ips.join(", "));
+            self.state
+                .live
+                .write()
+                .await
+                .push_event("info", "qos", &msg);
         }
     }
 

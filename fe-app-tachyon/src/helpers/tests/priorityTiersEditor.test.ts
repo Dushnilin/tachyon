@@ -794,6 +794,8 @@ describe('priorityTiersEditor', () => {
     expect(balancersSource).toContain('attachPriorityTiersEditor');
     expect(sectionSource).toContain("'override_priority_levels'");
     expect(sectionSource).toContain("'_reset_priority_override'");
-    expect(sectionSource).not.toContain('existing.outbound_group_levels = legacySec.length');
+    expect(sectionSource).not.toContain(
+      'existing.outbound_group_levels = legacySec.length',
+    );
   });
 });

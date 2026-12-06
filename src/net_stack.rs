@@ -7159,7 +7159,7 @@ async fn apply_network_stack_inner(
             } else {
                 release_kill_switch(store).await;
             }
-            apply_sqm_qdisc(store).await;
+            apply_device_qos_stack(store).await;
             return Ok(());
         }
         let _ = hold_kill_switch(store).await;
@@ -7177,7 +7177,7 @@ async fn apply_network_stack_inner(
             release_kill_switch(store).await;
         }
         apply_tcp_tuning(&store.settings).await;
-        apply_sqm_qdisc(store).await;
+        apply_device_qos_stack(store).await;
         return Ok(());
     }
     // A legacy notrack table (from older builds) silently breaks every core dial,
@@ -7193,7 +7193,7 @@ async fn apply_network_stack_inner(
         } else {
             release_kill_switch(store).await;
         }
-        apply_sqm_qdisc(store).await;
+        apply_device_qos_stack(store).await;
         return Ok(());
     }
 
@@ -7386,7 +7386,7 @@ async fn apply_network_stack_inner(
         }
     }
     apply_tcp_tuning(&store.settings).await;
-    apply_sqm_qdisc(store).await;
+    apply_device_qos_stack(store).await;
 
     Ok(())
 }
@@ -8130,6 +8130,130 @@ async fn resolve_sqm_netdev(raw_iface: &str) -> Option<String> {
     Some(iface)
 }
 
+pub(crate) fn resolve_sqm_cake_mode(diffserv_enabled: bool, has_device_qos: bool) -> &'static str {
+    if diffserv_enabled || has_device_qos {
+        "diffserv4"
+    } else {
+        "besteffort"
+    }
+}
+
+pub(crate) fn build_cake_qdisc_args(iface: &str, upload_kbps: u32, mode: &str) -> Vec<String> {
+    vec![
+        "qdisc".to_string(),
+        "replace".to_string(),
+        "dev".to_string(),
+        iface.to_string(),
+        "root".to_string(),
+        "cake".to_string(),
+        "bandwidth".to_string(),
+        format!("{upload_kbps}kbit"),
+        mode.to_string(),
+        "nat".to_string(),
+    ]
+}
+
+pub(crate) fn effective_sqm_download_kbps(settings: &crate::store::GlobalSettings) -> u32 {
+    if settings.qos_inbound_limit_kbps > 0 {
+        settings.qos_inbound_limit_kbps
+    } else {
+        settings.sqm_download_kbps
+    }
+}
+
+fn device_qos_dscp_for_meta(
+    meta: &crate::store::DeviceMeta,
+    now_unix: i64,
+) -> Option<&'static str> {
+    let profile = meta.qos_profile.trim().to_ascii_lowercase();
+    match profile.as_str() {
+        "boost" => {
+            if meta.qos_boost_until == 0 || meta.qos_boost_until > now_unix {
+                Some("ef")
+            } else {
+                None
+            }
+        }
+        "gaming" => Some("cs4"),
+        "bulk" => Some("cs1"),
+        _ => None,
+    }
+}
+
+pub(crate) fn has_active_device_qos_rules(store: &RouterStoreData, now_unix: i64) -> bool {
+    store.device_registry.iter().any(|(ip_raw, meta)| {
+        ip_raw.trim().parse::<std::net::IpAddr>().is_ok()
+            && device_qos_dscp_for_meta(meta, now_unix).is_some()
+    })
+}
+
+pub(crate) fn build_device_qos_nft_rules(store: &RouterStoreData, now_unix: i64) -> Option<String> {
+    let mut entries: Vec<(&String, &crate::store::DeviceMeta)> =
+        store.device_registry.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+
+    let mut rules = Vec::new();
+    for (ip_raw, meta) in entries {
+        let Ok(ip) = ip_raw.trim().parse::<std::net::IpAddr>() else {
+            continue;
+        };
+        let Some(dscp) = device_qos_dscp_for_meta(meta, now_unix) else {
+            continue;
+        };
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                rules.push(format!("        ip saddr {v4} ip dscp set {dscp}"));
+                rules.push(format!("        ip daddr {v4} ip dscp set {dscp}"));
+            }
+            std::net::IpAddr::V6(v6) => {
+                rules.push(format!("        ip6 saddr {v6} ip6 dscp set {dscp}"));
+                rules.push(format!("        ip6 daddr {v6} ip6 dscp set {dscp}"));
+            }
+        }
+    }
+    if rules.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "table inet tachyon_qos {{\n    chain mangle_forward {{\n        type filter hook forward priority mangle; policy accept;\n{}\n    }}\n}}\n",
+        rules.join("\n")
+    ))
+}
+
+async fn teardown_device_qos_nft() {
+    if cfg!(not(target_os = "linux")) {
+        return;
+    }
+    let _ = Command::new("nft")
+        .args(["delete", "table", "inet", "tachyon_qos"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+}
+
+pub async fn apply_device_qos_nft(store: &RouterStoreData) {
+    if cfg!(not(target_os = "linux")) {
+        return;
+    }
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    match build_device_qos_nft_rules(store, now_unix) {
+        Some(rules) => {
+            teardown_device_qos_nft().await;
+            let _ = apply_nft_stdin(&rules).await;
+        }
+        None => teardown_device_qos_nft().await,
+    }
+}
+
+pub async fn apply_device_qos_stack(store: &RouterStoreData) {
+    apply_device_qos_nft(store).await;
+    apply_sqm_qdisc(store).await;
+}
+
 async fn apply_sqm_qdisc(store: &RouterStoreData) {
     if cfg!(not(target_os = "linux")) {
         return;
@@ -8159,22 +8283,20 @@ async fn apply_sqm_qdisc(store: &RouterStoreData) {
             .await;
     }
 
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let cake_mode = resolve_sqm_cake_mode(
+        store.settings.qos_cake_diffserv,
+        has_active_device_qos_rules(store, now_unix),
+    );
     let mut applied = false;
     if store.settings.sqm_upload_kbps > 0 {
-        let bw = format!("{}kbit", store.settings.sqm_upload_kbps);
+        let args = build_cake_qdisc_args(&iface, store.settings.sqm_upload_kbps, cake_mode);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         applied = Command::new("tc")
-            .args([
-                "qdisc",
-                "replace",
-                "dev",
-                &iface,
-                "root",
-                "cake",
-                "bandwidth",
-                &bw,
-                "besteffort",
-                "nat",
-            ])
+            .args(&arg_refs)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -8190,9 +8312,10 @@ async fn apply_sqm_qdisc(store: &RouterStoreData) {
             .await
             .is_ok_and(|s| s.success());
     }
-    if store.settings.sqm_download_kbps > 0 {
-        let dl_rate = format!("{}kbit", store.settings.sqm_download_kbps);
-        let burst_bytes = (u64::from(store.settings.sqm_download_kbps) * 16).max(16384);
+    let effective_dl_kbps = effective_sqm_download_kbps(&store.settings);
+    if effective_dl_kbps > 0 {
+        let dl_rate = format!("{}kbit", effective_dl_kbps);
+        let burst_bytes = (u64::from(effective_dl_kbps) * 16).max(16384);
         let burst = format!("{burst_bytes}");
         let ingress_ok = Command::new("tc")
             .args([
@@ -8269,6 +8392,7 @@ pub async fn teardown_network_stack_with_mode(preserve_fail_closed_dns: bool) {
     }
     if crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables {
         crate::net_stack_iptables::teardown_iptables_network_stack().await;
+        teardown_device_qos_nft().await;
         teardown_sqm_qdisc().await;
         return;
     }
@@ -8319,6 +8443,7 @@ pub async fn teardown_network_stack_with_mode(preserve_fail_closed_dns: bool) {
     remove_fw4_flow_offload_guard().await;
     remove_fw4_tproxy_input_guard().await;
     restore_odhcpd_lan_ipv6().await;
+    teardown_device_qos_nft().await;
     teardown_sqm_qdisc().await;
 }
 
@@ -11739,5 +11864,86 @@ firewall.tachyon_lan_tun.dest='tachyon'
                 .any(|c| c.iter().any(|arg| arg.contains("tachyon_tun"))),
             "clean tun zone must be idempotent: {cmds_clean:?}"
         );
+    }
+
+    #[test]
+    fn test_sqm_cake_mode_and_device_qos_nft_rules() {
+        assert_eq!(resolve_sqm_cake_mode(false, false), "besteffort");
+        assert_eq!(resolve_sqm_cake_mode(true, false), "diffserv4");
+        assert_eq!(resolve_sqm_cake_mode(false, true), "diffserv4");
+
+        let args = build_cake_qdisc_args("eth0", 25000, "diffserv4");
+        assert_eq!(
+            args,
+            vec![
+                "qdisc",
+                "replace",
+                "dev",
+                "eth0",
+                "root",
+                "cake",
+                "bandwidth",
+                "25000kbit",
+                "diffserv4",
+                "nat"
+            ]
+        );
+
+        let mut store = RouterStoreData::default();
+        store.settings.sqm_download_kbps = 50000;
+        assert_eq!(effective_sqm_download_kbps(&store.settings), 50000);
+        store.settings.qos_inbound_limit_kbps = 35000;
+        assert_eq!(effective_sqm_download_kbps(&store.settings), 35000);
+
+        store.device_registry.insert(
+            "192.168.1.10".to_string(),
+            crate::store::DeviceMeta {
+                qos_profile: "boost".to_string(),
+                qos_boost_until: 2000,
+                ..Default::default()
+            },
+        );
+        store.device_registry.insert(
+            "192.168.1.20".to_string(),
+            crate::store::DeviceMeta {
+                qos_profile: "gaming".to_string(),
+                ..Default::default()
+            },
+        );
+        store.device_registry.insert(
+            "192.168.1.30".to_string(),
+            crate::store::DeviceMeta {
+                qos_profile: "bulk".to_string(),
+                ..Default::default()
+            },
+        );
+        store.device_registry.insert(
+            "192.168.1.40".to_string(),
+            crate::store::DeviceMeta {
+                qos_profile: "normal".to_string(),
+                ..Default::default()
+            },
+        );
+        store.device_registry.insert(
+            "fd00::50".to_string(),
+            crate::store::DeviceMeta {
+                qos_profile: "gaming".to_string(),
+                ..Default::default()
+            },
+        );
+
+        let active_rules = build_device_qos_nft_rules(&store, 1500).expect("active rules expected");
+        assert!(active_rules.contains("table inet tachyon_qos"));
+        assert!(active_rules.contains("ip saddr 192.168.1.10 ip dscp set ef"));
+        assert!(active_rules.contains("ip daddr 192.168.1.10 ip dscp set ef"));
+        assert!(active_rules.contains("ip saddr 192.168.1.20 ip dscp set cs4"));
+        assert!(active_rules.contains("ip saddr 192.168.1.30 ip dscp set cs1"));
+        assert!(active_rules.contains("ip6 saddr fd00::50 ip6 dscp set cs4"));
+        assert!(!active_rules.contains("192.168.1.40"));
+
+        let after_expiry =
+            build_device_qos_nft_rules(&store, 2000).expect("non-boost rules remain");
+        assert!(!after_expiry.contains("192.168.1.10"));
+        assert!(after_expiry.contains("192.168.1.20"));
     }
 }

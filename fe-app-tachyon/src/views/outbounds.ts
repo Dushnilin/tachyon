@@ -2562,7 +2562,10 @@ function createOutboundGroupsAndProberPanel(sectionRef) {
           ) {
             return true;
           }
-          if (typeof s.balancer_settings === 'string' && s.balancer_settings.includes(gid)) {
+          if (
+            typeof s.balancer_settings === 'string' &&
+            s.balancer_settings.includes(gid)
+          ) {
             try {
               const bmap = JSON.parse(s.balancer_settings);
               if (bmap && typeof bmap === 'object') {

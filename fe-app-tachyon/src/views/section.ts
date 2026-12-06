@@ -16136,7 +16136,8 @@ function createSectionContent(section) {
         uci.get(UCI_PACKAGE, sectionId, 'outbound_group_levels'),
       );
       if (secOverride.length > 0 || legacySec.length > 0) {
-        const cnt = secOverride.length > 0 ? secOverride.length : legacySec.length;
+        const cnt =
+          secOverride.length > 0 ? secOverride.length : legacySec.length;
         return `${_('Tiers')}: ${cnt} (${_('section override')})`;
       }
       if (balLevels.length > 0) {
@@ -16237,7 +16238,9 @@ function createSectionContent(section) {
         };
         const inheritedSummaryText = balLevels.length
           ? `${balLevels.map(resolveTierChoiceLabel).join(' → ')} (${_('Changes made to the balancer apply automatically')})`
-          : _('No shared tiers configured on this balancer yet. Configure shared tiers on the Balancers page or enable a section override below.');
+          : _(
+              'No shared tiers configured on this balancer yet. Configure shared tiers on the Balancers page or enable a section override below.',
+            );
 
         const defaults =
           balType === 'priority'
