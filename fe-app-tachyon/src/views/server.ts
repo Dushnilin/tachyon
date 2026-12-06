@@ -986,7 +986,11 @@ function ensureProtocolDefaults(sectionId, protocol, forceProtocolDefaults) {
   setDefault(sectionId, 'enabled', '1');
   setDefault(sectionId, 'label', sectionId);
   setDefault(sectionId, 'routing_mode', 'rules');
-  setDefault(sectionId, 'open_firewall_port', '1');
+  setDefault(
+    sectionId,
+    'open_firewall_port',
+    protocol === 'tailscale' || protocol === 'json_inbound' ? '0' : '1',
+  );
 
   if (protocol === 'json_inbound') {
     setValue(sectionId, 'security', getDefaultSecurity(protocol));
@@ -4472,7 +4476,11 @@ function autoConfigureServer(sectionId) {
   setWidgetValue(
     sectionId,
     'open_firewall_port',
-    reverseProxyEnabled ? '0' : '1',
+    reverseProxyEnabled ||
+      protocol === 'json_inbound' ||
+      protocol === 'tailscale'
+      ? '0'
+      : '1',
   );
   if (!reverseProxyEnabled) {
     setWidgetValue(sectionId, 'listen', '0.0.0.0');
@@ -5599,6 +5607,14 @@ function createServerContent(section, options = {}) {
   o.rmempty = false;
   o.modalonly = true;
   addPortProtocolDepends(o, true);
+  o.depends('protocol', 'json_inbound');
+  o.cfgvalue = function (sectionId) {
+    const val = uci.get(UCI_PACKAGE, sectionId, 'open_firewall_port');
+    if (val !== undefined && val !== null && val !== '') {
+      return val;
+    }
+    return getProtocol(sectionId) === 'json_inbound' ? '0' : '1';
+  };
 
   o = section.option(
     form.Value,

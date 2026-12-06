@@ -4717,6 +4717,56 @@ impl InboundServer {
             self.listen_port
         }
     }
+
+    pub fn is_non_wan_listen_addr(addr: &str) -> bool {
+        let clean = addr.trim().trim_start_matches('[').trim_end_matches(']');
+        if clean.eq_ignore_ascii_case("localhost") {
+            return true;
+        }
+        let Ok(ip) = clean.parse::<std::net::IpAddr>() else {
+            return false;
+        };
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback() || v4.is_private() || v4.is_link_local()
+            }
+            std::net::IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                v6.is_loopback() || (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+            }
+        }
+    }
+
+    pub fn effective_firewall_listen_port_proto(&self) -> (String, u16, String) {
+        if !self.protocol.trim().eq_ignore_ascii_case("json_inbound") {
+            return (
+                self.listen.clone(),
+                self.listen_port,
+                self.protocol.clone(),
+            );
+        }
+        let Ok(val) = serde_json::from_str::<Value>(self.inbound_json.trim()) else {
+            return (self.listen.clone(), 0, "json_inbound".to_string());
+        };
+        let listen = val
+            .get("listen")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.listen.clone());
+        let port = val
+            .get("listen_port")
+            .and_then(Value::as_u64)
+            .and_then(|p| u16::try_from(p).ok())
+            .unwrap_or(0);
+        let proto = val
+            .get("type")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "json_inbound".to_string());
+        (listen, port, proto)
+    }
 }
 
 impl RouterStoreData {
@@ -8246,6 +8296,7 @@ impl RouterStoreData {
                         });
 
                     let is_tailscale_proto = proto.eq_ignore_ascii_case("tailscale");
+                    let is_json_inbound_proto = proto.eq_ignore_ascii_case("json_inbound");
                     self.servers.push(InboundServer {
                         id: b.name.clone(),
                         enabled: b.opt("enabled").is_none_or(parse_bool),
@@ -8261,7 +8312,7 @@ impl RouterStoreData {
                             .or_else(|| b.opt("external_port"))
                             .and_then(|s| s.trim().parse::<u16>().ok())
                             .unwrap_or(0),
-                        open_firewall_port: if is_tailscale_proto {
+                        open_firewall_port: if is_tailscale_proto || is_json_inbound_proto {
                             b.opt("open_firewall_port").is_some_and(parse_bool)
                         } else {
                             b.opt("open_firewall_port").is_none_or(parse_bool)
@@ -17844,6 +17895,53 @@ config outbound_source 'warp_wizard'
         assert_eq!(re_rp.public_port, 443);
         assert!(re_rp.behind_reverse_proxy);
         assert!(!re_rp.open_firewall_port);
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_json_inbound_defaults_open_firewall_port_false_across_reimport_issue_631() {
+        let mut store = RouterStoreData::default();
+        let sections = json!({
+            "srv_lan_proxy": {
+                ".type": "server",
+                ".name": "srv_lan_proxy",
+                "enabled": "1",
+                "label": "LAN HTTPS Proxy",
+                "protocol": "json_inbound",
+                "listen": "0.0.0.0",
+                "listen_port": "443",
+                "inbound_json": "{\"type\":\"http\",\"tag\":\"srv-lan\",\"listen\":\"192.168.10.1\",\"listen_port\":8443}"
+            }
+        });
+        store.import_from_json_sections(sections.as_object().unwrap());
+        let srv = store
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_lan_proxy")
+            .expect("json_inbound server");
+        assert!(
+            !srv.open_firewall_port,
+            "json_inbound without explicit open_firewall_port must default to false"
+        );
+        let (eff_listen, eff_port, eff_proto) = srv.effective_firewall_listen_port_proto();
+        assert_eq!(eff_listen, "192.168.10.1");
+        assert_eq!(eff_port, 8443);
+        assert_eq!(eff_proto, "http");
+        assert!(InboundServer::is_non_wan_listen_addr(&eff_listen));
+        assert!(InboundServer::is_non_wan_listen_addr("127.0.0.1"));
+        assert!(InboundServer::is_non_wan_listen_addr("fd00::1"));
+        assert!(!InboundServer::is_non_wan_listen_addr("0.0.0.0"));
+
+        let exported = sync_store_to_json_sections(&store, None);
+        assert_eq!(exported["srv_lan_proxy"]["open_firewall_port"], "0");
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(exported.as_object().unwrap());
+        let srv2 = reimported
+            .servers
+            .iter()
+            .find(|s| s.id == "srv_lan_proxy")
+            .expect("reimported json_inbound");
+        assert!(!srv2.open_firewall_port);
     }
 
     #[tokio::test]

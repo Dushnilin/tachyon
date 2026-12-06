@@ -7446,18 +7446,21 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
 
     #[cfg(feature = "server-inbounds")]
     for srv in store.servers.iter().filter(|s| s.enabled) {
+        let (eff_listen, eff_port, eff_proto) = srv.effective_firewall_listen_port_proto();
         if srv.is_tailscale()
             || !srv.open_firewall_port
-            || srv.listen_port == 0
+            || eff_port == 0
             || srv.is_loopback_listen()
+            || (srv.protocol.trim().eq_ignore_ascii_case("json_inbound")
+                && crate::store::InboundServer::is_non_wan_listen_addr(&eff_listen))
         {
             continue;
         }
         let sec_name = format!("tachyon_srv_{}", sanitize_firewall_section_id(&srv.id));
         let proto = if matches!(
-            srv.protocol.as_str(),
+            eff_proto.as_str(),
             "awg" | "wireguard" | "hysteria2" | "hysteria" | "tuic" | "masque" | "wdtt"
-        ) || (srv.protocol == "trusttunnel" && srv.trusttunnel_quic)
+        ) || (eff_proto == "trusttunnel" && srv.trusttunnel_quic)
         {
             "udp"
         } else {
@@ -7466,15 +7469,16 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
         .to_string();
 
         let range_clean = srv.listen_port_range.trim();
-        let mut port_spec = if !range_clean.is_empty()
-            && range_clean != srv.listen_port.to_string()
+        let mut port_spec = if !srv.protocol.trim().eq_ignore_ascii_case("json_inbound")
+            && !range_clean.is_empty()
+            && range_clean != eff_port.to_string()
             && range_clean
                 .chars()
                 .all(|c| c.is_ascii_digit() || matches!(c, '-' | ' '))
         {
-            format!("{} {range_clean}", srv.listen_port)
+            format!("{eff_port} {range_clean}")
         } else {
-            srv.listen_port.to_string()
+            eff_port.to_string()
         };
         if srv.protocol == "wdtt" && srv.wdtt_raw_port > 0 && srv.wdtt_raw_port != srv.listen_port {
             let raw_s = srv.wdtt_raw_port.to_string();
@@ -10291,6 +10295,65 @@ table inet fw4 {
                     .iter()
                     .any(|a| a.contains("fw_disabled") || a.contains("8443"))),
                 "open_firewall_port=false must never open WAN firewall port: {rp_cmds:?}"
+            );
+
+            // LAN-only json_inbound must never open a WAN port even if open_firewall_port=true;
+            // explicit 0.0.0.0 json_inbound only opens the JSON listen_port when open_firewall_port=true.
+            let mut json_store = RouterStoreData::default();
+            json_store.servers.push(crate::store::InboundServer {
+                id: "json_lan_only".to_string(),
+                enabled: true,
+                protocol: "json_inbound".to_string(),
+                listen: "0.0.0.0".to_string(),
+                listen_port: 443,
+                open_firewall_port: true,
+                inbound_json: r#"{"type":"http","tag":"lan-http","listen":"192.168.10.1","listen_port":8443}"#.to_string(),
+                ..Default::default()
+            });
+            json_store.servers.push(crate::store::InboundServer {
+                id: "json_wan_closed".to_string(),
+                enabled: true,
+                protocol: "json_inbound".to_string(),
+                listen: "0.0.0.0".to_string(),
+                listen_port: 443,
+                open_firewall_port: false,
+                inbound_json: r#"{"type":"vless","tag":"wan-closed","listen":"0.0.0.0","listen_port":14443}"#.to_string(),
+                ..Default::default()
+            });
+            json_store.servers.push(crate::store::InboundServer {
+                id: "json_wan_open".to_string(),
+                enabled: true,
+                protocol: "json_inbound".to_string(),
+                listen: "0.0.0.0".to_string(),
+                listen_port: 443,
+                open_firewall_port: true,
+                inbound_json: r#"{"type":"hysteria2","tag":"wan-open","listen":"0.0.0.0","listen_port":15443}"#.to_string(),
+                ..Default::default()
+            });
+            let json_cmds = build_firewall_sync_commands(&json_store, "");
+            assert!(
+                !json_cmds
+                    .iter()
+                    .any(|c| c.iter().any(|a| a.contains("json_lan_only") || a.contains("8443"))),
+                "LAN-only json_inbound must never open WAN firewall port: {json_cmds:?}"
+            );
+            assert!(
+                !json_cmds
+                    .iter()
+                    .any(|c| c.iter().any(|a| a.contains("json_wan_closed") || a.contains("14443"))),
+                "json_inbound with open_firewall_port=false must not open WAN port: {json_cmds:?}"
+            );
+            assert!(
+                json_cmds
+                    .iter()
+                    .any(|c| c.iter().any(|a| a.contains("dest_port=15443"))),
+                "json_inbound with 0.0.0.0 and open_firewall_port=true must open JSON listen_port: {json_cmds:?}"
+            );
+            assert!(
+                json_cmds
+                    .iter()
+                    .any(|c| c.iter().any(|a| a.contains("proto=udp"))),
+                "json_inbound with type=hysteria2 must infer udp protocol: {json_cmds:?}"
             );
             assert!(
                 rp_cmds
