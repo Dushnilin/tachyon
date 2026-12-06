@@ -562,7 +562,7 @@ fn read_persisted_selector_tags(tags: &mut HashSet<String>) {
         PathBuf::from("/etc/tachyon/selector_state.json"),
     ];
     for sp in sel_paths {
-        if let Ok(raw) = std::fs::read_to_string(&sp)
+        if let Some(raw) = read_bounded_non_symlink_text(&sp, 512 * 1024)
             && let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&raw)
         {
             for v in map.values() {

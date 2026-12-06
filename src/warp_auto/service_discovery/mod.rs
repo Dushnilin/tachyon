@@ -23,7 +23,8 @@ mod cache;
 mod probes;
 mod profiles;
 
-use cache::{CompatibilityMatrix, MatrixLookup, is_near_stale, ttl_for_status};
+pub(super) use cache::CompatibilityMatrix;
+use cache::{MatrixLookup, is_near_stale, ttl_for_status};
 
 #[cfg(test)]
 pub(super) use probes::is_allowed_googlevideo_media_url;
@@ -1091,6 +1092,7 @@ pub(super) async fn evaluate_candidate_services_native(
     net_ctx: &ScanNetworkContext,
     data_dir: &Path,
     scan_budget: &ScanBudgetTracker,
+    shared_matrix: &Arc<Mutex<CompatibilityMatrix>>,
     ctrl: Option<&Arc<ScanControl>>,
     deadline: Instant,
 ) -> ServiceBatchEvalOutcome {
@@ -1125,9 +1127,6 @@ pub(super) async fn evaluate_candidate_services_native(
         };
     }
 
-    let matrix_path =
-        super::types::warp_auto_dir_from_data_dir(data_dir).join("compatibility_matrix.json");
-    let mut matrix = CompatibilityMatrix::load_or_empty(Some(matrix_path), MATRIX_TTL_SECS);
     let v6_flag = if net_ctx.wan6_available {
         "v6=1"
     } else {
@@ -1169,7 +1168,11 @@ pub(super) async fn evaluate_candidate_services_native(
             observed_exit_country: exit_cc,
             observed_egress_ip_hash: egress_ip_hash,
         };
-        if let Some(mut cached) = matrix.get_fresh_eval(&lookup, &prof.profile_version, now_unix) {
+        let cached_opt = shared_matrix
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_fresh_eval(&lookup, &prof.profile_version, now_unix);
+        if let Some(mut cached) = cached_opt {
             let near_stale_ok = if is_near_stale(&cached, now_unix) {
                 if let Some(first_req) = prof
                     .targets
@@ -1206,18 +1209,21 @@ pub(super) async fn evaluate_candidate_services_native(
             if near_stale_ok {
                 if is_near_stale(&cached, now_unix) {
                     cached.checked_unix = now_unix;
-                    matrix.record(
-                        &cand.protocol,
-                        &cand.endpoint,
-                        colo,
-                        colo_cc,
-                        exit_cc,
-                        egress_ip_hash,
-                        &net_ctx.fingerprint,
-                        core_version,
-                        &params_hash,
-                        cached.clone(),
-                    );
+                    shared_matrix
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .record(
+                            &cand.protocol,
+                            &cand.endpoint,
+                            colo,
+                            colo_cc,
+                            exit_cc,
+                            egress_ip_hash,
+                            &net_ctx.fingerprint,
+                            core_version,
+                            &params_hash,
+                            cached.clone(),
+                        );
                 }
                 let status_ok = is_service_eval_passing(&cached, 0);
                 evals.insert(prof.service_id.clone(), cached);
@@ -1321,18 +1327,21 @@ pub(super) async fn evaluate_candidate_services_native(
             budget_exhausted,
         );
         let verified = is_service_eval_passing(&ev, 0);
-        matrix.record(
-            &cand.protocol,
-            &cand.endpoint,
-            colo,
-            colo_cc,
-            exit_cc,
-            egress_ip_hash,
-            &net_ctx.fingerprint,
-            core_version,
-            &params_hash,
-            ev.clone(),
-        );
+        shared_matrix
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record(
+                &cand.protocol,
+                &cand.endpoint,
+                colo,
+                colo_cc,
+                exit_cc,
+                egress_ip_hash,
+                &net_ctx.fingerprint,
+                core_version,
+                &params_hash,
+                ev.clone(),
+            );
         evals.insert(prof.service_id.clone(), ev);
 
         if mode == "and" && !verified {
@@ -1342,8 +1351,6 @@ pub(super) async fn evaluate_candidate_services_native(
         }
     }
 
-    matrix.prune_expired(now_unix);
-    let _ = matrix.save();
     finalize_and_or_any_outcome(OutcomeFinalizeParams {
         profiles: &profiles,
         evals: &mut evals,
@@ -1360,13 +1367,44 @@ pub(super) async fn evaluate_candidate_services_native(
 // Public API Helpers: Catalog, Deploy (Section / urltest Balancer), Safe Export
 // ---------------------------------------------------------------------------
 
-pub async fn get_services_catalog_json(state: &AppState, refresh: bool) -> Value {
-    let data_dir = data_dir_for_state(state);
-    let cache_path = super::types::warp_auto_dir_from_data_dir(&data_dir).join("trs_catalog.json");
+pub(super) fn runtime_matrix_cache_path() -> Option<PathBuf> {
+    super::types::warp_auto_runtime_tmpfs_dir()
+        .ok()
+        .map(|d| d.join("compatibility_matrix.json"))
+}
+
+pub(super) fn runtime_trs_catalog_cache_path() -> Option<PathBuf> {
+    super::types::warp_auto_runtime_tmpfs_dir()
+        .ok()
+        .map(|d| d.join("trs_catalog.json"))
+}
+
+pub(super) fn runtime_trs_json_dir() -> Option<PathBuf> {
+    super::types::warp_auto_runtime_tmpfs_dir()
+        .ok()
+        .map(|d| d.join("trs_json"))
+}
+
+pub(super) fn load_runtime_compatibility_matrix() -> CompatibilityMatrix {
+    CompatibilityMatrix::load_or_empty(runtime_matrix_cache_path(), MATRIX_TTL_SECS)
+}
+
+pub(super) fn flush_runtime_compatibility_matrix(
+    shared_matrix: &Arc<Mutex<CompatibilityMatrix>>,
+    now_unix: i64,
+) {
+    let mut matrix = shared_matrix.lock().unwrap_or_else(|e| e.into_inner());
+    matrix.prune_expired(now_unix);
+    let _ = matrix.save();
+}
+
+pub async fn get_services_catalog_json(_state: &AppState, refresh: bool) -> Value {
+    let cache_path_opt = runtime_trs_catalog_cache_path();
     let mut offline_fallback = false;
     let mut services = curated_catalog_entries();
 
-    let fetched = if refresh || !cache_path.is_file() {
+    let need_fetch = refresh || !cache_path_opt.as_ref().is_some_and(|p| p.is_file());
+    let fetched = if need_fetch {
         direct_curl_fetch_bounded(CATALOG_URL, MAX_JSON_RULESET_BYTES, 6).await
     } else {
         None
@@ -1375,12 +1413,21 @@ pub async fn get_services_catalog_json(state: &AppState, refresh: bool) -> Value
     if let Some(raw) = fetched {
         let parsed = parse_catalog_services_json(&raw);
         if !parsed.is_empty() {
-            let _ = write_bytes_with_mode_if_changed(&cache_path, raw.as_bytes(), 0o600);
+            if let Some(ref cache_path) = cache_path_opt {
+                let is_sym =
+                    std::fs::symlink_metadata(cache_path).is_ok_and(|m| m.file_type().is_symlink());
+                if !is_sym {
+                    let _ = write_bytes_with_mode_if_changed(cache_path, raw.as_bytes(), 0o600);
+                }
+            }
             services = parsed;
         } else {
             offline_fallback = true;
         }
-    } else if let Ok(cached) = std::fs::read_to_string(&cache_path) {
+    } else if let Some(cached) = cache_path_opt
+        .as_ref()
+        .and_then(|cp| read_bounded_non_symlink_text(cp, MAX_JSON_RULESET_BYTES))
+    {
         let parsed = parse_catalog_services_json(&cached);
         if !parsed.is_empty() {
             services = parsed;
@@ -1426,13 +1473,16 @@ pub async fn deploy_warp_auto_slots(core: &Arc<CoreManager>, req: &Value) -> any
 
     let data_dir = data_dir_for_state(&core.state);
     let st_path = super::types::state_file_path(&data_dir, &source_id);
-    let mut candidate = core.state.data.read().await.clone();
-    let Some(src_idx) = candidate
-        .outbound_sources
-        .iter()
-        .position(|s| s.id == source_id && s.source_type == "warp_auto")
-    else {
-        anyhow::bail!("WARP Auto source '{source_id}' not found");
+    let (src_snapshot, preflight_nodes) = {
+        let d = core.state.data.read().await;
+        let Some(src) = d
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == source_id && s.source_type == "warp_auto")
+        else {
+            anyhow::bail!("WARP Auto source '{source_id}' not found");
+        };
+        (src.clone(), src.cached_nodes.clone())
     };
 
     let req_slots: Option<HashSet<u8>> = req.get("slots").and_then(Value::as_array).map(|arr| {
@@ -1441,7 +1491,6 @@ pub async fn deploy_warp_auto_slots(core: &Arc<CoreManager>, req: &Value) -> any
             .collect()
     });
 
-    let src_snapshot = candidate.outbound_sources[src_idx].clone();
     let req_services = normalize_service_ids(&src_snapshot.warp_auto_services);
     let match_mode = normalize_match_mode(&src_snapshot.warp_auto_match_mode);
     let include_partial = req
@@ -1470,76 +1519,123 @@ pub async fn deploy_warp_auto_slots(core: &Arc<CoreManager>, req: &Value) -> any
         })
         .map(|s| s.tag.clone())
         .collect();
-    let effective_tags = if !tags.is_empty() {
-        tags
-    } else if req_services.is_empty() || req_slots.is_some() {
-        candidate.outbound_sources[src_idx]
-            .cached_nodes
-            .iter()
-            .map(|n| n.tag.clone())
-            .collect()
-    } else {
+    if tags.is_empty() && !(req_services.is_empty() || req_slots.is_some()) {
         anyhow::bail!(
             "No active WARP Auto slots match selected service policy for '{source_id}' (run scan or pass slots explicitly)"
         );
-    };
-    if effective_tags.is_empty() {
+    }
+    if tags.is_empty() && preflight_nodes.is_empty() {
         anyhow::bail!("No active WARP Auto slots available to deploy for '{source_id}'");
     }
-
-    let deployed_id: String = if mode == "section" {
-        if target_id.is_empty() {
-            anyhow::bail!("target_id is required when mode == 'section'");
-        }
-        let Some(sec) = candidate.sections.iter_mut().find(|s| s.id == target_id) else {
-            anyhow::bail!("Section '{target_id}' not found");
-        };
-        let prefix = format!("warp-auto-{source_id}-");
-        let keep_and_merge = |list: &mut Vec<String>| {
-            list.retain(|t| !t.starts_with(&prefix));
-            for tag in &effective_tags {
-                if !list.contains(tag) {
-                    list.push(tag.clone());
-                }
-            }
-        };
-        keep_and_merge(&mut sec.section_include_outbounds);
-        keep_and_merge(&mut sec.dashboard_include_outbounds);
-        target_id
-    } else {
-        let bal_id = if target_id.is_empty() {
-            format!("bal_wa_{}", super::types::sanitize_source_id(&source_id))
-        } else {
-            target_id
-        };
-        if let Some(bal) = candidate.balancers.iter_mut().find(|b| b.id == bal_id) {
-            bal.enabled = true;
-            bal.balancer_type = "urltest".to_string();
-            bal.include_servers = effective_tags.clone();
-            if bal.tolerance == 0 {
-                bal.tolerance = 50;
-            }
-        } else {
-            candidate.balancers.push(BalancerConfig {
-                id: bal_id.clone(),
-                enabled: true,
-                name: format!("WARP Auto ({source_id})"),
-                balancer_type: "urltest".to_string(),
-                mode: "least_test".to_string(),
-                tolerance: 50,
-                include_servers: effective_tags.clone(),
-                ..Default::default()
-            });
-        }
-        bal_id
-    };
-
-    if candidate.outbound_sources[src_idx].cached_nodes.is_empty() && !st.slots.is_empty() {
-        candidate.outbound_sources[src_idx].cached_nodes = materialize_cached_nodes(&st.slots);
+    if mode == "section" && target_id.is_empty() {
+        anyhow::bail!("target_id is required when mode == 'section'");
     }
 
-    let _ = crate::config_gen::compile_core_config(&candidate)?;
-    transaction::commit_transaction(&core.state, candidate).await?;
+    let source_id_for_patch = source_id.clone();
+    let mode_for_patch = mode.clone();
+    let target_id_for_patch = target_id.clone();
+    let tags_for_patch = tags.clone();
+    let st_slots = st.slots.clone();
+    let fallback_allowed = req_services.is_empty() || req_slots.is_some();
+
+    let patch_outcome = Box::pin(transaction::commit_patched_transaction_boxed(
+        &core.state,
+        "save",
+        |store| {
+            let Some(src_idx) = store
+                .outbound_sources
+                .iter()
+                .position(|s| s.id == source_id_for_patch && s.source_type == "warp_auto")
+            else {
+                return transaction::StorePatchOutcome::Abort(Err(format!(
+                    "WARP Auto source '{source_id_for_patch}' not found"
+                )));
+            };
+
+            let effective_tags = if !tags_for_patch.is_empty() {
+                tags_for_patch.clone()
+            } else if fallback_allowed {
+                store.outbound_sources[src_idx]
+                    .cached_nodes
+                    .iter()
+                    .map(|n| n.tag.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if effective_tags.is_empty() {
+                return transaction::StorePatchOutcome::Abort(Err(format!(
+                    "No active WARP Auto slots available to deploy for '{source_id_for_patch}'"
+                )));
+            }
+
+            let deployed_id: String = if mode_for_patch == "section" {
+                let Some(sec) = store
+                    .sections
+                    .iter_mut()
+                    .find(|s| s.id == target_id_for_patch)
+                else {
+                    return transaction::StorePatchOutcome::Abort(Err(format!(
+                        "Section '{target_id_for_patch}' not found"
+                    )));
+                };
+                let prefix = format!("warp-auto-{source_id_for_patch}-");
+                let keep_and_merge = |list: &mut Vec<String>| {
+                    list.retain(|t| !t.starts_with(&prefix));
+                    for tag in &effective_tags {
+                        if !list.contains(tag) {
+                            list.push(tag.clone());
+                        }
+                    }
+                };
+                keep_and_merge(&mut sec.section_include_outbounds);
+                keep_and_merge(&mut sec.dashboard_include_outbounds);
+                target_id_for_patch.clone()
+            } else {
+                let bal_id = if target_id_for_patch.is_empty() {
+                    format!(
+                        "bal_wa_{}",
+                        super::types::sanitize_source_id(&source_id_for_patch)
+                    )
+                } else {
+                    target_id_for_patch.clone()
+                };
+                if let Some(bal) = store.balancers.iter_mut().find(|b| b.id == bal_id) {
+                    bal.enabled = true;
+                    bal.balancer_type = "urltest".to_string();
+                    bal.include_servers = effective_tags.clone();
+                    if bal.tolerance == 0 {
+                        bal.tolerance = 50;
+                    }
+                } else {
+                    store.balancers.push(BalancerConfig {
+                        id: bal_id.clone(),
+                        enabled: true,
+                        name: format!("WARP Auto ({source_id_for_patch})"),
+                        balancer_type: "urltest".to_string(),
+                        mode: "least_test".to_string(),
+                        tolerance: 50,
+                        include_servers: effective_tags.clone(),
+                        ..Default::default()
+                    });
+                }
+                bal_id
+            };
+
+            if store.outbound_sources[src_idx].cached_nodes.is_empty() && !st_slots.is_empty() {
+                store.outbound_sources[src_idx].cached_nodes = materialize_cached_nodes(&st_slots);
+            }
+            transaction::StorePatchOutcome::Commit(Ok((deployed_id, effective_tags)))
+        },
+    ))
+    .await?;
+
+    let (deployed_id, effective_tags) = match patch_outcome {
+        transaction::StorePatchOutcome::Commit(Ok(res)) => res,
+        transaction::StorePatchOutcome::Commit(Err(msg))
+        | transaction::StorePatchOutcome::Abort(Err(msg)) => anyhow::bail!("{msg}"),
+        transaction::StorePatchOutcome::Abort(Ok(_)) => unreachable!(),
+    };
     {
         let cur = core.state.data.read().await;
         crate::ubus_bridge::sync_from_store_to_json_and_cache(&cur);

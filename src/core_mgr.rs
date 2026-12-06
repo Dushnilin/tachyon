@@ -2265,7 +2265,20 @@ impl CoreManager {
 
         let seq = CHECK_CANDIDATE_SEQ.fetch_add(1, Ordering::Relaxed);
         let ext = if use_yaml { "yaml" } else { "json" };
-        let guard = CandidateFileGuard(std::env::temp_dir().join(format!(
+        let check_dir = crate::store::runtime_state_dir().join("core-check");
+        if let Ok(meta) = std::fs::symlink_metadata(&check_dir)
+            && (meta.file_type().is_symlink() || !meta.is_dir())
+        {
+            return Err("core check runtime dir is a symlink or non-directory".to_string());
+        }
+        std::fs::create_dir_all(&check_dir)
+            .map_err(|e| format!("failed to prepare check runtime dir: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&check_dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let guard = CandidateFileGuard(check_dir.join(format!(
             "tachyon-core-candidate-{}-{seq}.{ext}",
             std::process::id()
         )));

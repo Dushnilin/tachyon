@@ -1153,3 +1153,106 @@ fn test_parse_ip_addr_global_ipv4_changes_wan_fingerprint() {
     assert_ne!(fp_a, fp_b);
     assert_eq!(hash_wan_routes_and_addrs(&[]), "wan:unknown");
 }
+
+#[tokio::test]
+async fn runtime_caches_never_write_under_data_dir_and_use_tmpfs_or_memory() {
+    let fake_nand_dir = std::env::temp_dir().join(format!(
+        "tachyon_sd_nand_zero_{}_{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&fake_nand_dir).unwrap();
+    let fake_store_path = fake_nand_dir.join("tachyon.json");
+    let app_state = AppState::load_or_create(&fake_store_path).unwrap();
+
+    // Runtime cache paths must live in verified tmpfs runtime dir, never under persistent NAND data_dir.
+    if let Some(mat_path) = runtime_matrix_cache_path() {
+        assert!(!mat_path.starts_with(&fake_nand_dir));
+    }
+    if let Some(cat_path) = runtime_trs_catalog_cache_path() {
+        assert!(!cat_path.starts_with(&fake_nand_dir));
+    }
+    if let Some(trs_dir) = runtime_trs_json_dir() {
+        assert!(!trs_dir.starts_with(&fake_nand_dir));
+    }
+
+    // Remove the store file we created just to count any writes produced by service discovery helpers.
+    let _ = std::fs::remove_file(&fake_store_path);
+    assert_eq!(std::fs::read_dir(&fake_nand_dir).unwrap().count(), 0);
+
+    // Offline catalog lookup + profile resolution must leave NAND data_dir untouched (0 files created).
+    let _cat = get_services_catalog_json(&app_state, false).await;
+    let prof = resolve_service_profile_with_context(&fake_nand_dir, None, "telegram", "").await;
+    assert!(prof.is_some());
+    assert_eq!(
+        std::fs::read_dir(&fake_nand_dir).unwrap().count(),
+        0,
+        "runtime caches must NEVER write files under NAND data_dir"
+    );
+
+    // Verify CompatibilityMatrix supports in-memory-only mode (None path) and single-flush per scan.
+    let mut mem_mat = CompatibilityMatrix::load_or_empty(None, 3600);
+    mem_mat.record(
+        "awg31",
+        "188.114.96.1:2408",
+        "FRA",
+        "DE",
+        "DE",
+        "iph1",
+        "ctx1",
+        "0.7.0",
+        "ph1",
+        ServiceEvalRecord {
+            service_id: "telegram".to_string(),
+            status: STATUS_VERIFIED.to_string(),
+            profile_version: "v1".to_string(),
+            checked_unix: 1000,
+            ..Default::default()
+        },
+    );
+    mem_mat
+        .save()
+        .expect("in-memory matrix save must succeed with 0 disk I/O");
+
+    // Batch/scan-level matrix flush creates file ONLY on explicit flush, not on per-candidate record.
+    let batch_dir = super::super::types::create_private_temp_dir("wa-mat-once").unwrap();
+    let batch_mat_path = batch_dir.join("compatibility_matrix.json");
+    let shared = Arc::new(Mutex::new(CompatibilityMatrix::load_or_empty(
+        Some(batch_mat_path.clone()),
+        3600,
+    )));
+    {
+        let mut guard = shared.lock().unwrap();
+        for i in 1..=3 {
+            guard.record(
+                "awg31",
+                &format!("188.114.96.{i}:2408"),
+                "FRA",
+                "DE",
+                "DE",
+                "iph1",
+                "ctx1",
+                "0.7.0",
+                "ph1",
+                ServiceEvalRecord {
+                    service_id: "telegram".to_string(),
+                    status: STATUS_VERIFIED.to_string(),
+                    profile_version: "v1".to_string(),
+                    checked_unix: 1000,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    assert!(
+        !batch_mat_path.exists(),
+        "recording per-candidate results must stay in RAM until scan flush"
+    );
+    flush_runtime_compatibility_matrix(&shared, 1000);
+    assert!(
+        batch_mat_path.is_file(),
+        "matrix flush must persist once per batch/scan"
+    );
+    let _ = std::fs::remove_dir_all(&batch_dir);
+    let _ = std::fs::remove_dir_all(&fake_nand_dir);
+}

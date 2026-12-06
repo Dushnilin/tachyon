@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -28,9 +28,14 @@ pub use service_discovery::{
     deploy_warp_auto_slots, export_warp_auto_source, get_services_catalog_json,
 };
 pub use types::{
-    cancel_all_active_scans, cancel_warp_auto_scan, delete_warp_auto_state,
-    prune_orphan_state_files, reconcile_pending_state_files,
+    cancel_all_active_scans, cancel_warp_auto_scan, prune_orphan_state_files,
+    reconcile_pending_state_files,
 };
+
+pub fn delete_warp_auto_state(state: &AppState, source_id: &str) {
+    reset_runtime_dial_counters_for_source(source_id);
+    types::delete_warp_auto_state(state, source_id);
+}
 
 use policy::{
     fetch_protected_tags, materialize_cached_nodes, plan_pool_reconciliation_with_protection,
@@ -177,6 +182,12 @@ struct ApplyPoolParams<'a> {
     validate_core_bin: Option<&'a str>,
 }
 
+struct PrevWarpSourceSnapshot {
+    cached_nodes: Vec<crate::store::ParsedProxyNode>,
+    last_updated_unix: i64,
+    sub_last_error: String,
+}
+
 /// Two-phase atomic commit + Core apply + post-apply check + rollback on failure.
 /// Factored so both production scans and fault-injection tests share one state machine.
 async fn apply_reconciled_pool_with_hooks<F, Fut>(
@@ -188,14 +199,42 @@ where
     Fut: std::future::Future<Output = ApplyHookOutcome>,
 {
     // Heap-allocate the state-machine future so multi-stage commits stay well within 512 KiB stacks.
-    Box::pin(apply_reconciled_pool_with_hooks_inner(params, apply_hook)).await
+    Box::pin(apply_reconciled_pool_with_hooks_inner(
+        params,
+        |_, _| std::future::ready(()),
+        apply_hook,
+    ))
+    .await
 }
 
-async fn apply_reconciled_pool_with_hooks_inner<F, Fut>(
+#[cfg(test)]
+async fn apply_reconciled_pool_with_test_hooks<PreF, PreFut, F, Fut>(
     params: ApplyPoolParams<'_>,
+    before_commit_hook: PreF,
     apply_hook: F,
 ) -> anyhow::Result<TwoPhaseCommitResult>
 where
+    PreF: FnMut(usize, u64) -> PreFut + Send,
+    PreFut: std::future::Future<Output = ()> + Send,
+    F: FnOnce(Vec<(u8, String)>) -> Fut,
+    Fut: std::future::Future<Output = ApplyHookOutcome>,
+{
+    Box::pin(apply_reconciled_pool_with_hooks_inner(
+        params,
+        before_commit_hook,
+        apply_hook,
+    ))
+    .await
+}
+
+async fn apply_reconciled_pool_with_hooks_inner<PreF, PreFut, F, Fut>(
+    params: ApplyPoolParams<'_>,
+    before_commit_hook: PreF,
+    apply_hook: F,
+) -> anyhow::Result<TwoPhaseCommitResult>
+where
+    PreF: FnMut(usize, u64) -> PreFut + Send,
+    PreFut: std::future::Future<Output = ()> + Send,
     F: FnOnce(Vec<(u8, String)>) -> Fut,
     Fut: std::future::Future<Output = ApplyHookOutcome>,
 {
@@ -209,38 +248,6 @@ where
         validate_core_bin,
     } = params;
     let new_nodes = materialize_cached_nodes(&next_st.slots);
-    let mut candidate = state.data.read().await.clone();
-    let prev_store = candidate.clone();
-
-    let Some(target_src) = candidate
-        .outbound_sources
-        .iter_mut()
-        .find(|s| s.id == source_id && s.source_type == "warp_auto")
-    else {
-        return Ok(TwoPhaseCommitResult::DiscardedStale);
-    };
-    if source_config_hash(target_src) != scan_hash {
-        return Ok(TwoPhaseCommitResult::DiscardedStale);
-    }
-
-    let mut changed_slot_tags: Vec<(u8, String)> = Vec::new();
-    for slot in &next_st.slots {
-        if slot.health == SlotHealthState::Empty || slot.endpoint.is_empty() {
-            continue;
-        }
-        let changed = prev_st
-            .slots
-            .iter()
-            .find(|p| p.slot == slot.slot)
-            .is_none_or(|p| p.endpoint != slot.endpoint || p.protocol != slot.protocol);
-        if changed {
-            changed_slot_tags.push((slot.slot, slot.tag.clone()));
-        }
-    }
-
-    target_src.cached_nodes = new_nodes;
-    target_src.last_updated_unix = next_st.last_scan_unix;
-    target_src.sub_last_error = next_st.last_error.clone();
 
     let record_error_on_prev = |err_msg: &str| {
         let mut rolled_st = prev_st.clone();
@@ -255,33 +262,127 @@ where
         let _ = save_state_file(st_path, &rolled_st);
     };
 
-    let compiled_cfg = match crate::config_gen::compile_core_config(&candidate) {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            let msg = format!("compile_core_config rejected candidate: {e}");
-            record_error_on_prev(&msg);
-            anyhow::bail!("{msg}");
+    // Compile a transient preview for preflight validation without retaining a stale store snapshot.
+    let (changed_slot_tags, preview_settings, compiled_cfg) = {
+        let preview_opt = {
+            let d = state.data.read().await;
+            d.outbound_sources
+                .iter()
+                .find(|s| s.id == source_id && s.source_type == "warp_auto")
+                .filter(|s| source_config_hash(s) == scan_hash)
+                .map(|_| Box::new(d.clone()))
+        };
+        let Some(mut preview) = preview_opt else {
+            return Ok(TwoPhaseCommitResult::DiscardedStale);
+        };
+        let Some(target_src) = preview
+            .outbound_sources
+            .iter_mut()
+            .find(|s| s.id == source_id && s.source_type == "warp_auto")
+        else {
+            return Ok(TwoPhaseCommitResult::DiscardedStale);
+        };
+
+        let mut changed_slot_tags: Vec<(u8, String)> = Vec::new();
+        for slot in &next_st.slots {
+            if slot.health == SlotHealthState::Empty || slot.endpoint.is_empty() {
+                continue;
+            }
+            let changed = prev_st
+                .slots
+                .iter()
+                .find(|p| p.slot == slot.slot)
+                .is_none_or(|p| p.endpoint != slot.endpoint || p.protocol != slot.protocol);
+            if changed {
+                changed_slot_tags.push((slot.slot, slot.tag.clone()));
+            }
         }
+
+        target_src.cached_nodes = new_nodes.clone();
+        target_src.last_updated_unix = next_st.last_scan_unix;
+        target_src.sub_last_error = next_st.last_error.clone();
+
+        let compiled_cfg = match crate::config_gen::compile_core_config(&preview) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                let msg = format!("compile_core_config rejected candidate: {e}");
+                record_error_on_prev(&msg);
+                anyhow::bail!("{msg}");
+            }
+        };
+        (changed_slot_tags, preview.settings, compiled_cfg)
     };
+
     if let Some(bin) = validate_core_bin
         && !bin.trim().is_empty()
         && Path::new(bin).is_file()
-        && let Err(e) = Box::pin(CoreManager::run_core_check_on_value(bin, &compiled_cfg)).await
     {
-        let msg = format!("tachyon-core check failed before commit: {e}");
-        record_error_on_prev(&msg);
-        anyhow::bail!("{msg}");
+        let eff_core_path = CoreManager::effective_core_config_path_for(state, &preview_settings);
+        let check_res = if crate::store::is_yaml_store_path(&eff_core_path) {
+            Box::pin(CoreManager::run_core_check_on_yaml_value(
+                bin,
+                &compiled_cfg,
+            ))
+            .await
+        } else {
+            Box::pin(CoreManager::run_core_check_on_value(bin, &compiled_cfg)).await
+        };
+        if let Err(e) = check_res {
+            let msg = format!("tachyon-core check failed before commit: {e}");
+            record_error_on_prev(&msg);
+            anyhow::bail!("{msg}");
+        }
     }
 
     let pending_path = pending_state_file_path(st_path);
     save_state_file(&pending_path, next_st)?;
 
-    if let Err(e) = Box::pin(transaction::commit_transaction(state, candidate)).await {
-        let _ = std::fs::remove_file(&pending_path);
-        let msg = e.to_string();
-        record_error_on_prev(&msg);
-        return Err(e);
-    }
+    let patch_outcome = match Box::pin(transaction::commit_patched_transaction_boxed_core(
+        state,
+        "warp_auto",
+        transaction::MAX_PATCH_GENERATION_RETRIES,
+        before_commit_hook,
+        |store| {
+            let Some(target_src) = store
+                .outbound_sources
+                .iter_mut()
+                .find(|s| s.id == source_id && s.source_type == "warp_auto")
+            else {
+                return transaction::StorePatchOutcome::Abort(None);
+            };
+            if source_config_hash(target_src) != scan_hash {
+                return transaction::StorePatchOutcome::Abort(None);
+            }
+            let prev_snapshot = PrevWarpSourceSnapshot {
+                cached_nodes: target_src.cached_nodes.clone(),
+                last_updated_unix: target_src.last_updated_unix,
+                sub_last_error: target_src.sub_last_error.clone(),
+            };
+            target_src.cached_nodes = new_nodes.clone();
+            target_src.last_updated_unix = next_st.last_scan_unix;
+            target_src.sub_last_error = next_st.last_error.clone();
+            transaction::StorePatchOutcome::Commit(Some(prev_snapshot))
+        },
+    ))
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            let _ = std::fs::remove_file(&pending_path);
+            let msg = e.to_string();
+            record_error_on_prev(&msg);
+            return Err(e);
+        }
+    };
+
+    let prev_snapshot = match patch_outcome {
+        transaction::StorePatchOutcome::Commit(Some(prev)) => prev,
+        transaction::StorePatchOutcome::Commit(None) | transaction::StorePatchOutcome::Abort(_) => {
+            let _ = std::fs::remove_file(&pending_path);
+            return Ok(TwoPhaseCommitResult::DiscardedStale);
+        }
+    };
+
     {
         let d_now = state.data.read().await;
         crate::ubus_bridge::sync_from_store_to_json_and_cache(&d_now);
@@ -306,7 +407,26 @@ where
                 }
                 ApplyHookOutcome::Ok => unreachable!(),
             };
-            let _ = Box::pin(transaction::commit_transaction(state, prev_store)).await;
+            // Targeted rollback mutates only this source's slot fields on the latest live store,
+            // preserving concurrent subscription refreshes and user settings edits.
+            let _ = Box::pin(transaction::commit_patched_transaction_boxed(
+                state,
+                "auto_rollback",
+                |store| {
+                    let Some(target_src) = store
+                        .outbound_sources
+                        .iter_mut()
+                        .find(|s| s.id == source_id && s.source_type == "warp_auto")
+                    else {
+                        return transaction::StorePatchOutcome::Abort(());
+                    };
+                    target_src.cached_nodes = prev_snapshot.cached_nodes.clone();
+                    target_src.last_updated_unix = prev_snapshot.last_updated_unix;
+                    target_src.sub_last_error = prev_snapshot.sub_last_error.clone();
+                    transaction::StorePatchOutcome::Commit(())
+                },
+            ))
+            .await;
             {
                 let d_now = state.data.read().await;
                 crate::ubus_bridge::sync_from_store_to_json_and_cache(&d_now);
@@ -649,6 +769,9 @@ async fn scan_and_reconcile_source_with_reg(
     let tier =
         service_discovery::ResourceTier::parse_or_auto(&src_snapshot.warp_auto_resource_tier);
     let scan_budget = service_discovery::ScanBudgetTracker::for_tier(tier);
+    let shared_matrix = Arc::new(StdMutex::new(
+        service_discovery::load_runtime_compatibility_matrix(),
+    ));
     let wan_route_fp = tokio::task::spawn_blocking(service_discovery::detect_wan_route_fingerprint)
         .await
         .unwrap_or_else(|_| "wan:unknown".to_string());
@@ -683,6 +806,7 @@ async fn scan_and_reconcile_source_with_reg(
             core_version: &core_version,
             net_ctx: &net_ctx,
             scan_budget: &scan_budget,
+            matrix: &shared_matrix,
         })
         .await;
         filtered_geo += res.filtered_geo;
@@ -722,6 +846,7 @@ async fn scan_and_reconcile_source_with_reg(
                 core_version: &core_version,
                 net_ctx: &net_ctx,
                 scan_budget: &scan_budget,
+                matrix: &shared_matrix,
             })
             .await;
             filtered_geo += res.filtered_geo;
@@ -792,6 +917,7 @@ async fn scan_and_reconcile_source_with_reg(
             core_version: &core_version,
             net_ctx: &retry_net_ctx,
             scan_budget: &scan_budget,
+            matrix: &shared_matrix,
         })
         .await;
         filtered_geo += res.filtered_geo;
@@ -801,6 +927,8 @@ async fn scan_and_reconcile_source_with_reg(
         bytes_downloaded += res.bytes_downloaded;
         all_verified.extend(res.verified);
     }
+
+    service_discovery::flush_runtime_compatibility_matrix(&shared_matrix, unix_now_secs());
 
     if let Some(reason) = aborted_msg {
         let msg = if reason == "cancelled_by_user" {
@@ -998,6 +1126,7 @@ async fn scan_and_reconcile_source_with_reg(
                     );
                 }
                 Ok(TwoPhaseCommitResult::Applied) => {
+                    reset_runtime_dial_counters_for_slots(&st.slots);
                     let mut live = core.state.live.write().await;
                     live.push_event(
                         "info",
@@ -1052,11 +1181,16 @@ async fn scan_and_reconcile_source_with_reg(
                             slot.discord_ok = spare.discord_ok;
                             slot.telegram_ok = spare.telegram_ok;
                             slot.custom_url_ok = spare.custom_url_ok;
+                            slot.service_evaluations = spare.service_evaluations.clone();
+                            slot.service_match_mode = spare.service_match_mode.clone();
+                            slot.service_and_matched = spare.service_and_matched;
+                            slot.service_any_matched = spare.service_any_matched;
                             slot.health = SlotHealthState::Healthy;
                             slot.fail_streak = 0;
                             slot.degraded_streak = 0;
                             slot.last_dial_ok = 0;
                             slot.last_dial_fail = 0;
+                            reset_runtime_dial_counters_for_slots(std::slice::from_ref(slot));
                             slot.last_verified_unix = spare.verified_unix.max(now_s);
                             slot.last_replaced_unix = now_s;
                             slot.last_error.clear();
@@ -1097,24 +1231,35 @@ pub async fn set_slot_pinned(
     slot_num: u8,
     pinned: bool,
 ) -> anyhow::Result<WarpAutoPublicStatus> {
-    let mut candidate = core.state.data.read().await.clone();
-    let Some(src) = candidate
-        .outbound_sources
-        .iter_mut()
-        .find(|s| s.id == source_id && s.source_type == "warp_auto")
-    else {
-        anyhow::bail!("Источник WARP Auto '{source_id}' не найден");
-    };
-    if pinned {
-        if !src.warp_auto_pinned_slots.contains(&slot_num) {
-            src.warp_auto_pinned_slots.push(slot_num);
-            src.warp_auto_pinned_slots.sort_unstable();
+    let patch_outcome = Box::pin(transaction::commit_patched_transaction_boxed(
+        &core.state,
+        "save",
+        |store| {
+            let Some(src) = store
+                .outbound_sources
+                .iter_mut()
+                .find(|s| s.id == source_id && s.source_type == "warp_auto")
+            else {
+                return transaction::StorePatchOutcome::Abort(None);
+            };
+            if pinned {
+                if !src.warp_auto_pinned_slots.contains(&slot_num) {
+                    src.warp_auto_pinned_slots.push(slot_num);
+                    src.warp_auto_pinned_slots.sort_unstable();
+                }
+            } else {
+                src.warp_auto_pinned_slots.retain(|&s| s != slot_num);
+            }
+            transaction::StorePatchOutcome::Commit(Some(src.clone()))
+        },
+    ))
+    .await?;
+    let src_clone = match patch_outcome {
+        transaction::StorePatchOutcome::Commit(Some(src)) => src,
+        transaction::StorePatchOutcome::Commit(None) | transaction::StorePatchOutcome::Abort(_) => {
+            anyhow::bail!("Источник WARP Auto '{source_id}' не найден");
         }
-    } else {
-        src.warp_auto_pinned_slots.retain(|&s| s != slot_num);
-    }
-    let src_clone = src.clone();
-    transaction::commit_transaction(&core.state, candidate).await?;
+    };
 
     let (section_selected, failover_bound) = {
         let d_now = core.state.data.read().await;
@@ -1140,15 +1285,46 @@ pub async fn set_slot_pinned(
     ))
 }
 
-/// Evaluates delta `dial_ok`/`dial_fail` since the previous sample (resetting baselines when `core_pid`
-/// changes or cumulative counters wrap/reset) so long-running nodes are never penalized by historical totals.
-/// Returns `(mutated, needs_scan)`.
-pub fn update_slot_health_from_runtime_metrics(
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct RuntimeDialBaseline {
+    pub core_pid: u32,
+    pub dial_ok: u64,
+    pub dial_fail: u64,
+}
+
+static RUNTIME_DIAL_COUNTERS: OnceLock<StdMutex<HashMap<String, RuntimeDialBaseline>>> =
+    OnceLock::new();
+
+fn runtime_dial_counters() -> &'static StdMutex<HashMap<String, RuntimeDialBaseline>> {
+    RUNTIME_DIAL_COUNTERS.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn reset_runtime_dial_counters_for_slots(slots: &[WarpSlotState]) {
+    if let Ok(mut guard) = runtime_dial_counters().lock() {
+        for slot in slots {
+            guard.remove(&slot.tag);
+        }
+    }
+}
+
+fn reset_runtime_dial_counters_for_source(source_id: &str) {
+    let prefix = format!("warp-auto-{source_id}-");
+    if let Ok(mut guard) = runtime_dial_counters().lock() {
+        guard.retain(|tag, _| !tag.starts_with(&prefix));
+    }
+}
+
+/// Evaluates delta `dial_ok`/`dial_fail` in RAM (`RUNTIME_DIAL_COUNTERS` or caller-provided map)
+/// without writing persistent state JSON on steady-state counter ticks.
+/// Returns `(persist_mutated, needs_scan)` — `persist_mutated` is true only when `slot.health`
+/// or `slot.fail_streak` changes.
+pub(super) fn tick_slot_metrics_in_memory(
+    counters: &mut HashMap<String, RuntimeDialBaseline>,
     st: &mut WarpAutoStateFile,
     hm: &HashMap<String, Value>,
     core_pid: u32,
 ) -> (bool, bool) {
-    let mut mutated = false;
+    let mut persist_mutated = false;
     let mut should_scan = false;
     for slot in &mut st.slots {
         let Some(h) = hm.get(&slot.tag) else {
@@ -1158,35 +1334,47 @@ pub fn update_slot_health_from_runtime_metrics(
         let dial_fail = h.get("dial_fail").and_then(Value::as_u64).unwrap_or(0);
         let wg_up = h.get("wg_up").and_then(Value::as_bool);
 
-        let pid_changed =
-            core_pid != 0 && slot.last_core_pid != 0 && slot.last_core_pid != core_pid;
-        let counters_reset = dial_ok < slot.last_dial_ok || dial_fail < slot.last_dial_fail;
-        let has_baseline = slot.last_core_pid != 0 && !pid_changed && !counters_reset;
+        let effective_pid = if core_pid == 0 { 1 } else { core_pid };
+        let Some(prev) = counters.get(&slot.tag).copied() else {
+            counters.insert(
+                slot.tag.clone(),
+                RuntimeDialBaseline {
+                    core_pid: effective_pid,
+                    dial_ok,
+                    dial_fail,
+                },
+            );
+            continue;
+        };
 
-        if core_pid != 0 && slot.last_core_pid != core_pid {
-            slot.last_core_pid = core_pid;
-            mutated = true;
-        }
-
-        if !has_baseline {
-            if slot.last_dial_ok != dial_ok || slot.last_dial_fail != dial_fail {
-                slot.last_dial_ok = dial_ok;
-                slot.last_dial_fail = dial_fail;
-                mutated = true;
-            }
-            if slot.last_core_pid == 0 {
-                slot.last_core_pid = if core_pid == 0 { 1 } else { core_pid };
-            }
+        let pid_changed = core_pid != 0 && prev.core_pid != 0 && prev.core_pid != core_pid;
+        let counters_reset = dial_ok < prev.dial_ok || dial_fail < prev.dial_fail;
+        if pid_changed || counters_reset {
+            counters.insert(
+                slot.tag.clone(),
+                RuntimeDialBaseline {
+                    core_pid: effective_pid,
+                    dial_ok,
+                    dial_fail,
+                },
+            );
             continue;
         }
 
-        let delta_ok = dial_ok.saturating_sub(slot.last_dial_ok);
-        let delta_fail = dial_fail.saturating_sub(slot.last_dial_fail);
-        slot.last_dial_ok = dial_ok;
-        slot.last_dial_fail = dial_fail;
-        if delta_ok > 0 || delta_fail > 0 {
-            mutated = true;
-        }
+        let delta_ok = dial_ok.saturating_sub(prev.dial_ok);
+        let delta_fail = dial_fail.saturating_sub(prev.dial_fail);
+        counters.insert(
+            slot.tag.clone(),
+            RuntimeDialBaseline {
+                core_pid: if core_pid != 0 {
+                    core_pid
+                } else {
+                    prev.core_pid
+                },
+                dial_ok,
+                dial_fail,
+            },
+        );
 
         let looks_bad = (wg_up == Some(false) && delta_fail > delta_ok && delta_fail >= 2)
             || (delta_fail >= 3 && delta_ok == 0);
@@ -1198,14 +1386,28 @@ pub fn update_slot_health_from_runtime_metrics(
             } else {
                 SlotHealthState::Suspect
             };
-            mutated = true;
+            persist_mutated = true;
         } else if delta_ok > 0 && slot.fail_streak > 0 {
             slot.fail_streak = 0;
             slot.health = SlotHealthState::Healthy;
-            mutated = true;
+            persist_mutated = true;
         }
     }
-    (mutated, should_scan)
+    (persist_mutated, should_scan)
+}
+
+/// Evaluates delta `dial_ok`/`dial_fail` since the previous sample using process-local RAM baselines
+/// so long-running nodes avoid periodic NAND rewrites on steady-state dial counter increments.
+/// Returns `(persist_mutated, needs_scan)`.
+pub fn update_slot_health_from_runtime_metrics(
+    st: &mut WarpAutoStateFile,
+    hm: &HashMap<String, Value>,
+    core_pid: u32,
+) -> (bool, bool) {
+    let mut guard = runtime_dial_counters()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    tick_slot_metrics_in_memory(&mut guard, st, hm, core_pid)
 }
 
 /// Periodic conservative maintenance tick called from `CoreManager::spawn_background_loop`.
