@@ -95,9 +95,14 @@ const mocks = vi.hoisted(() => {
 
 import { renderRouteExplainModal } from '../partials/renderRouteExplainModal';
 import {
+  FULL_EDITION_CAPABILITIES,
+  LIGHT_EDITION_CAPABILITIES,
+} from '../../../helpers/edition';
+import {
   runtimeClient,
   type RouteExplainResult,
 } from '../../../services/runtimeClient';
+import { store } from '../../../services/store.service';
 
 function collectText(node: any): string {
   if (!node || typeof node !== 'object') return String(node ?? '');
@@ -219,6 +224,13 @@ describe('renderRouteExplainModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.showModal.mockReset();
+    store.set({
+      diagnosticsSystemInfo: {
+        ...store.get().diagnosticsSystemInfo,
+        tachyon_edition: 'full',
+        edition_capabilities: { ...FULL_EDITION_CAPABILITIES },
+      },
+    });
     vi.spyOn(runtimeClient, 'explainRoute').mockResolvedValue(
       makeMockRouteReport(),
     );
@@ -334,5 +346,70 @@ describe('renderRouteExplainModal', () => {
       expect(text).toContain('vless-nl');
       expect(text).toContain('42 ms');
     });
+  });
+
+  it('renders preflight route conflicts and explicit Undetermined badge when reported by config_plan', async () => {
+    vi.spyOn(runtimeClient, 'getConfigPlan').mockResolvedValueOnce({
+      valid: true,
+      restart_impact: 'hot_reload',
+      errors: [],
+      warnings: ['Shadowed section'],
+      route_warnings: [
+        {
+          code: 'match_all_shadow',
+          severity: 'warning',
+          section_id: 'sec_block',
+          shadowed_by: 'sec_all',
+          sample: 'match_all',
+          message: 'Shadowed by match_all',
+        },
+      ],
+      route_regressions: [
+        {
+          target: 'unlisted-probe.example',
+          before_section: 'sec_proxy',
+          before_outbound: 'proxy',
+          after_section: 'unknown',
+          after_outbound: 'direct',
+          undetermined: true,
+          reason: 'undetermined after change: ruleset not readable',
+        },
+      ],
+    });
+
+    renderRouteExplainModal('youtube.com');
+
+    await vi.waitFor(() => {
+      const content = getModalContent();
+      const guard = findByClass(content, 'tachyon-route-preflight-guard')[0];
+      expect(guard).toBeDefined();
+      const text = collectText(guard);
+      expect(text).toContain('Preflight route conflicts');
+      expect(text).toContain('match_all_shadow');
+      expect(text).toContain('sec_block');
+      expect(text).toContain('Undetermined');
+    });
+  });
+
+  it('omits preflight route guard checks in Light edition', async () => {
+    store.set({
+      diagnosticsSystemInfo: {
+        ...store.get().diagnosticsSystemInfo,
+        tachyon_edition: 'light',
+        edition_capabilities: { ...LIGHT_EDITION_CAPABILITIES },
+      },
+    });
+    const planSpy = vi.spyOn(runtimeClient, 'getConfigPlan');
+
+    renderRouteExplainModal('youtube.com');
+
+    await vi.waitFor(() => {
+      expect(mocks.showModal).toHaveBeenCalledTimes(1);
+    });
+    expect(planSpy).not.toHaveBeenCalled();
+    const content = getModalContent();
+    expect(findByClass(content, 'tachyon-route-preflight-guard')).toHaveLength(
+      0,
+    );
   });
 });

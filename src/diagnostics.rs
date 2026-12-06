@@ -5549,6 +5549,19 @@ fn client_matches_entry(
     false
 }
 
+/// Deterministic offline route explanation helper for `route_guard` preflight without `/proc` reads.
+#[cfg(feature = "monitoring-full")]
+pub(crate) fn explain_route_static(store: &RouterStoreData, target: &str) -> RouteExplainResult {
+    explain_route_with_mac_table(
+        store,
+        "192.168.1.100",
+        target,
+        443,
+        "tcp",
+        &MacIpTable::default(),
+    )
+}
+
 /// Trace packet route across `RouterStoreData` (`route_explain`).
 #[cfg(any(feature = "mcp", test))]
 pub fn explain_route(
@@ -5696,10 +5709,12 @@ fn section_has_inline_route_matchers(sec: &crate::store::RoutingSection) -> bool
         || !sec.domains.is_empty()
         || !sec.user_domains.is_empty()
         || !sec.user_subnets.is_empty()
+        || !sec.asn_list.is_empty()
         || !sec.geoip_codes.is_empty()
         || !sec.geosite_codes.is_empty()
         || !sec.ports.is_empty()
         || !sec.source_ip_cidr.is_empty()
+        || !sec.source_inbounds.is_empty()
         || !sec.source_ports.is_empty()
         || !sec.protocol.is_empty()
         || !sec.dscp.is_empty()

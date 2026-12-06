@@ -63,6 +63,9 @@ export function renderAiChatModal() {}
 export function applyDnsPathPresentation(_data, state, description) { return { state, description }; }
 export function getDnsPathDoctorItems() { return []; }
 `,
+    'src/tachyon/tabs/diagnostic/partials/routePreflightGuard': `
+export function mountRoutePreflightGuard() { return null; }
+`,
     'src/tachyon/tabs/monitoring/dnsBlockStatsPanel': `
 export function renderDnsBlockStatsBody() {
   return typeof E === 'function' ? E('div', {}) : null;

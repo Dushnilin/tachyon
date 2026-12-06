@@ -27,6 +27,8 @@ mod net_stack;
 mod net_stack_iptables;
 mod platform;
 mod platform_keenetic;
+#[cfg(feature = "monitoring-full")]
+mod route_guard;
 mod simple_regex;
 #[cfg(feature = "smart-detect")]
 mod smart_detect;

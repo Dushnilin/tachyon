@@ -8717,6 +8717,9 @@ msgstr "Префикс, добавляемый к серверам этой по
 msgid "Prefix text"
 msgstr "Текст префикса"
 
+msgid "Preflight route conflicts"
+msgstr "Предварительные конфликты маршрутов"
+
 msgid "Preparing"
 msgstr "Подготовка"
 
@@ -12496,6 +12499,9 @@ msgstr "Magic-заголовок пакета недогрузки (H4)"
 
 msgid "Underload packet header (H3)"
 msgstr "Заголовок пакета под нагрузкой (H3)"
+
+msgid "Undetermined"
+msgstr "Не определено"
 
 msgid "Undo"
 msgstr "Отменить"

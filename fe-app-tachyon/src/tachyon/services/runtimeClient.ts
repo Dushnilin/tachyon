@@ -404,6 +404,29 @@ export class RuntimeClient {
     }
   }
 
+  async getConfigPlan(): Promise<Tachyon.ConfigPlanReport | null> {
+    if (
+      typeof __TACHYON_EDITION__ === 'string' &&
+      __TACHYON_EDITION__ !== 'full'
+    ) {
+      return null;
+    }
+    try {
+      const res = await executeShellCommand({
+        command: this.binaryPath,
+        args: ['config_plan'],
+        timeout: 10000,
+      });
+      if ((res.code ?? 0) !== 0 && !res.stdout) {
+        return null;
+      }
+      return parseJsonStdout<Tachyon.ConfigPlanReport | null>(res.stdout, null);
+    } catch (err) {
+      logger.error('[RUNTIME_CLIENT] getConfigPlan error:', err);
+      return null;
+    }
+  }
+
   async explainRoute(
     client: string,
     target: string,

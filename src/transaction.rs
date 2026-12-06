@@ -886,6 +886,12 @@ pub struct ConfigPlanReport {
     pub restart_impact: String,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+    #[cfg(feature = "monitoring-full")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_warnings: Vec<crate::route_guard::RouteGuardFinding>,
+    #[cfg(feature = "monitoring-full")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_regressions: Vec<crate::route_guard::RouteRegressionDiff>,
     pub summary: Value,
 }
 
@@ -1131,6 +1137,12 @@ pub(crate) fn analyze_config_plan_with_compiled(
             }
         }
     }
+    #[cfg(feature = "monitoring-full")]
+    let route_warnings = crate::route_guard::analyze_route_guard(candidate, &prepared_sources);
+    #[cfg(feature = "monitoring-full")]
+    for rw in &route_warnings {
+        warnings.push(rw.message.clone());
+    }
     drop(prepared_sources);
 
     // Check inbound server port collisions and Tailscale network options
@@ -1279,6 +1291,10 @@ pub(crate) fn analyze_config_plan_with_compiled(
         restart_impact: "hot_reload".to_string(),
         errors,
         warnings,
+        #[cfg(feature = "monitoring-full")]
+        route_warnings,
+        #[cfg(feature = "monitoring-full")]
+        route_regressions: Vec::new(),
         summary: json!({
             "sections_total": candidate.sections.len(),
             "sections_enabled": candidate.sections.iter().filter(|s| s.enabled).count(),
@@ -1297,6 +1313,17 @@ pub(crate) fn analyze_config_plan_with_compiled(
 /// rule shadowing, and server section cascade invariants).
 pub fn analyze_config_plan(candidate: &RouterStoreData) -> ConfigPlanReport {
     analyze_config_plan_with_compiled(candidate).0
+}
+
+/// Analyze `candidate` while also computing bounded route regression diffs against `current`.
+#[cfg(feature = "monitoring-full")]
+pub fn analyze_config_plan_with_diff(
+    current: &RouterStoreData,
+    candidate: &RouterStoreData,
+) -> (ConfigPlanReport, Option<Value>) {
+    let (mut report, compiled) = analyze_config_plan_with_compiled(candidate);
+    report.route_regressions = crate::route_guard::diff_route_regressions(current, candidate);
+    (report, compiled)
 }
 
 /// Enforce the server-section cascade rule from `08_UCI_CONFIGURATION_SCHEMA.md`:
