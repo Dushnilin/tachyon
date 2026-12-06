@@ -467,6 +467,9 @@ msgstr "Автоподбор Adaptive 3.0 (auto_tune)"
 msgid "Adaptive L3 Desync & Address Scoreboard"
 msgstr "Таблица адаптивного L3 Desync и адресов"
 
+msgid "Adaptive Probe Scheduling"
+msgstr ""
+
 msgid "Adaptive Repeat Restriction"
 msgstr "Ограничение при повторных запросах"
 
@@ -1063,6 +1066,9 @@ msgstr "Задайте вопрос ИИ-ассистенту..."
 
 msgid "Assigned Devices (MAC / IP)"
 msgstr "Назначенные устройства (MAC / IP)"
+
+msgid "Assist (Bounded Safe Recovery)"
+msgstr ""
 
 msgid "At least 4 characters"
 msgstr "Минимум 4 символа"
@@ -3392,6 +3398,9 @@ msgstr "Устройства, изолированные в качестве г�
 msgid "Devices, IPs & Ports"
 msgstr "Устройства, IP и порты"
 
+msgid "Diagnostic (Observe Only)"
+msgstr ""
+
 msgid "Diagnostic check completed"
 msgstr "Диагностическая проверка завершена"
 
@@ -4210,6 +4219,9 @@ msgstr "Исключенные из Smart Detect домены"
 
 msgid "Excluded servers"
 msgstr "Исключённые серверы"
+
+msgid "Executed / Skipped / Restores:"
+msgstr ""
 
 msgid "Exit Country"
 msgstr "Страна выхода"
@@ -7934,8 +7946,14 @@ msgstr "Обнаруженные тестовые запросы"
 msgid "Off"
 msgstr "Выкл"
 
+msgid "Off (15s fixed)"
+msgstr ""
+
 msgid "Off (Allow)"
 msgstr "Выкл (Разрешить)"
+
+msgid "Off (Default)"
+msgstr ""
 
 msgid "Off (require password or token)"
 msgstr "Выкл (требовать пароль или токен)"
@@ -8870,6 +8888,9 @@ msgstr "Проверить все серверы"
 msgid "Probe error"
 msgstr "Ошибка проверки"
 
+msgid "Probe scheduler:"
+msgstr ""
+
 msgid "Probed"
 msgstr "Проверено"
 
@@ -9296,6 +9317,9 @@ msgstr "Красный"
 msgid "Redirect every LAN DNS query (port 53) to the router resolver, refuse DNS-over-TLS (853) and block well-known DNS-over-HTTPS resolvers, so clients with their own DNS cannot bypass domain sections. Excluded clients are not affected."
 msgstr "Перенаправлять любые DNS-запросы из LAN (порт 53) на резолвер роутера, отклонять DNS-over-TLS (853) и блокировать известные DNS-over-HTTPS резолверы, чтобы клиенты со своим DNS не обходили доменные секции. На исключённых клиентов не действует."
 
+msgid "Reduces idle diagnostic polling with backoff (WAN/DNS up to 60s, diagnostic up to 300s) while snapping to 15s on faults and preserving 5s Native Priority failover intact."
+msgstr ""
+
 msgid "Refill"
 msgstr "Сброс"
 
@@ -9670,6 +9694,9 @@ msgstr "Выполнен откат к предыдущей версии"
 
 msgid "Rolling back"
 msgstr "Выполняется откат"
+
+msgid "Root cause:"
+msgstr ""
 
 msgid "Rose"
 msgstr "Розовый"
@@ -10648,6 +10675,12 @@ msgstr "Сервис / Цель"
 
 msgid "Service Control"
 msgstr "Управление службой"
+
+msgid "Service Health & Adaptive Probes"
+msgstr ""
+
+msgid "Service Health Mode"
+msgstr ""
 
 msgid "Service Lists"
 msgstr "Списки сервисов"
@@ -12196,6 +12229,9 @@ msgstr "Трассировка правил маршрутизации..."
 
 msgid "Tracked addresses"
 msgstr "Отслеживаемых адресов"
+
+msgid "Tracks causal section and root-cause telemetry (WAN vs DNS vs firewall vs node leaf) without interfering with manual pins or Kill Switch. Assist mode additionally clears stalled flows when a healthy backup exists."
+msgstr ""
 
 msgid "Traffic"
 msgstr "Трафик"

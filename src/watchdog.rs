@@ -88,6 +88,29 @@ pub struct WatchdogState {
     pub cached_store_generation: u64,
     pub cached_wan6_available: bool,
     pub cached_desired_digest: String,
+    #[cfg(feature = "monitoring-full")]
+    pub monitoring: Box<WatchdogMonitoringState>,
+}
+
+#[cfg(feature = "monitoring-full")]
+#[derive(Debug)]
+pub struct WatchdogMonitoringState {
+    pub service_health: crate::service_health::ServiceHealthEngine,
+    pub adaptive_probes: crate::adaptive_probes::AdaptiveProbeScheduler,
+    pub cached_sh_store_generation: u64,
+    pub cached_sh_snap: Option<Arc<crate::service_health::ServiceHealthStoreSnap>>,
+}
+
+#[cfg(feature = "monitoring-full")]
+impl Default for WatchdogMonitoringState {
+    fn default() -> Self {
+        Self {
+            service_health: crate::service_health::ServiceHealthEngine::new(),
+            adaptive_probes: crate::adaptive_probes::AdaptiveProbeScheduler::new(),
+            cached_sh_store_generation: u64::MAX,
+            cached_sh_snap: None,
+        }
+    }
 }
 
 impl Default for WatchdogState {
@@ -113,6 +136,8 @@ impl Default for WatchdogState {
             cached_store_generation: u64::MAX,
             cached_wan6_available: false,
             cached_desired_digest: String::new(),
+            #[cfg(feature = "monitoring-full")]
+            monitoring: Box::default(),
         }
     }
 }
@@ -642,6 +667,32 @@ pub(crate) fn compute_yaml_desired_digest_with_wan6(
         .unwrap_or_default()
 }
 
+#[inline(never)]
+async fn compute_cold_yaml_calibration(
+    core: &CoreManager,
+    need_disk_digest: bool,
+    has_disk_digest: bool,
+    is_yaml_cfg: bool,
+    wan6_available: bool,
+) -> Option<String> {
+    if need_disk_digest && has_disk_digest && is_yaml_cfg {
+        let cold = core
+            .watchdog
+            .lock()
+            .await
+            .last_applied_desired_digest
+            .is_empty();
+        if cold {
+            let store_guard = core.state.data.read().await;
+            return Some(compute_yaml_desired_digest_with_wan6(
+                &store_guard,
+                wan6_available,
+            ));
+        }
+    }
+    None
+}
+
 pub(crate) fn calibrate_cold_yaml_watchdog_if_needed(
     wd: &mut WatchdogState,
     is_yaml: bool,
@@ -877,233 +928,556 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
     let now = unix_now_secs();
     let store_gen = core.state.store_generation();
     let wan6_available = crate::store::detect_wan6_runtime_available();
-    let cached_digest_opt = {
-        let wd = core.watchdog.lock().await;
-        wd.cached_digest_if_valid(store_gen, wan6_available)
-    };
-    let (
-        desired_digest,
-        enable_watchdog,
-        core_config_path,
-        dns_target,
-        memory_limit_mb,
-        recomputed,
-    ) = {
-        let store_guard = core.state.data.read().await;
-        let enable = store_guard.settings.enable_watchdog;
-        let (digest, did_recompute) = if core_alive && enable {
-            if let Some(hit) = cached_digest_opt {
-                (hit, false)
-            } else {
-                (
-                    compute_desired_digest_with_wan6(&store_guard, wan6_available),
-                    true,
-                )
-            }
-        } else {
-            (String::new(), false)
-        };
-        let target = watchdog_dns_probe_target_for(
-            crate::platform::detect_platform(),
-            &store_guard.settings,
-        );
-        (
-            digest,
-            enable,
-            CoreManager::effective_core_config_path_for(&core.state, &store_guard.settings)
-                .to_string_lossy()
-                .into_owned(),
-            target,
-            store_guard.settings.memory_limit_mb,
-            did_recompute,
-        )
-    };
-    if recomputed && !desired_digest.is_empty() {
-        let mut wd = core.watchdog.lock().await;
-        wd.cached_store_generation = store_gen;
-        wd.cached_wan6_available = wan6_available;
-        wd.cached_desired_digest = desired_digest.clone();
+
+    #[cfg(not(feature = "monitoring-full"))]
+    let mut pre =
+        run_watchdog_prep_light_boxed(core, core_alive, now, store_gen, wan6_available).await;
+    #[cfg(feature = "monitoring-full")]
+    let mut pre =
+        run_watchdog_prep_full_boxed(core, core_alive, now, store_gen, wan6_available).await;
+
+    if core_alive && !pre.manual_stop {
+        Box::pin(core.tick_priority_desync_failover()).await;
     }
-    let desired_digest_snapshot = desired_digest.clone();
 
-    let bin_path_str = Box::pin(core.resolve_bin_path()).await;
-    let binary_check = check_core_binary_integrity(Path::new(&bin_path_str));
-    let (core_binary_ok, core_binary_error) = match &binary_check {
-        Ok(()) => (true, String::new()),
-        Err(e) => (false, e.clone()),
-    };
+    if !pre.enable_watchdog || pre.manual_stop {
+        return;
+    }
 
-    // Real WAN TCP connect + local DNS UDP A probes (parallel, short timeout, zero shell)
-    let wan_targets = default_wan_targets();
-    let ((wan_ok, wan_ms), (dns_probe_ok, dns_ms)) = tokio::join!(
-        Box::pin(probe_wan_health(&wan_targets)),
-        Box::pin(probe_local_dns_health(
+    let escalated = run_watchdog_escalations_boxed(core, core_alive, now, &mut pre).await;
+
+    #[cfg(feature = "monitoring-full")]
+    if core_alive && pre.wan_healthy && !escalated {
+        finalize_monitoring_full_boxed(core, now, pre.dns_healthy, &pre).await;
+    }
+    #[cfg(not(feature = "monitoring-full"))]
+    let _ = escalated;
+}
+
+struct WatchdogPreL0 {
+    desired_digest_snapshot: String,
+    applied_digest: String,
+    enable_watchdog: bool,
+    core_binary_ok: bool,
+    bin_path_str: String,
+    memory_limit_mb: u32,
+    reload_in_progress: bool,
+    config_drift: bool,
+    pressure_level: String,
+    fakeip_v4_used: u64,
+    dns_cache_entries: u64,
+    manual_stop: bool,
+    wan_healthy: bool,
+    dns_healthy: bool,
+    core_hyst_healthy: bool,
+    wd_state_label: String,
+    lkg_observing: bool,
+    safe_minimal_active: bool,
+    #[cfg(feature = "monitoring-full")]
+    firewall_ok: bool,
+    #[cfg(feature = "monitoring-full")]
+    recommendations: Vec<crate::service_health::AssistRecommendation>,
+    #[cfg(feature = "monitoring-full")]
+    ap_probe_targets: Vec<crate::adaptive_probes::ProbeTarget>,
+}
+
+#[cfg(not(feature = "monitoring-full"))]
+#[inline(never)]
+fn run_watchdog_prep_light_boxed<'a>(
+    core: &'a CoreManager,
+    core_alive: bool,
+    now: i64,
+    store_gen: u64,
+    wan6_available: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Box<WatchdogPreL0>> + Send + 'a>> {
+    Box::pin(async move {
+        let cached_digest_opt = {
+            let wd = core.watchdog.lock().await;
+            wd.cached_digest_if_valid(store_gen, wan6_available)
+        };
+        let (
+            desired_digest,
+            enable_watchdog,
+            core_config_path,
             dns_target,
-            "connectivitycheck.gstatic.com"
-        ))
-    );
-
-    let (health_res, anomalies_res, flight_res) = if core_alive {
-        tokio::join!(
-            Box::pin(core.get_core_health()),
-            Box::pin(core.get_core_anomalies()),
-            Box::pin(core.get_core_flight_filtered(true, None, 20)),
-        )
-    } else {
-        (
-            Err(anyhow::anyhow!("core stopped")),
-            Err(anyhow::anyhow!("core stopped")),
-            Err(anyhow::anyhow!("core stopped")),
-        )
-    };
-
-    let health_val = health_res.ok();
-    let applied_digest = health_val
-        .as_ref()
-        .and_then(|h| h.pointer("/config_state/digest"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let config_ready = health_val
-        .as_ref()
-        .and_then(|h| h.pointer("/config_state/ready"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let reload_in_progress = match core.reload_lock.try_lock() {
-        Ok(guard) => {
-            drop(guard);
-            false
-        }
-        Err(_) => true,
-    };
-    let need_disk_digest = core_alive
-        && config_ready
-        && !reload_in_progress
-        && !desired_digest.is_empty()
-        && !applied_digest.is_empty()
-        && desired_digest != applied_digest;
-    let disk_digest = if need_disk_digest {
-        read_disk_config_digest(&core_config_path)
-    } else {
-        None
-    };
-    let is_yaml_cfg = crate::store::is_yaml_store_path(Path::new(&core_config_path));
-    let cold_yaml_calibration = if need_disk_digest && disk_digest.is_some() && is_yaml_cfg {
-        let cold = core
-            .watchdog
-            .lock()
-            .await
-            .last_applied_desired_digest
-            .is_empty();
-        if cold {
+            memory_limit_mb,
+            did_recompute,
+        ) = {
             let store_guard = core.state.data.read().await;
-            Some(compute_yaml_desired_digest_with_wan6(
-                &store_guard,
-                wan6_available,
+            let enable = store_guard.settings.enable_watchdog;
+            let (digest, did_recompute) = if core_alive && enable {
+                if let Some(hit) = cached_digest_opt {
+                    (hit, false)
+                } else {
+                    (
+                        compute_desired_digest_with_wan6(&store_guard, wan6_available),
+                        true,
+                    )
+                }
+            } else {
+                (String::new(), false)
+            };
+            let target = watchdog_dns_probe_target_for(
+                crate::platform::detect_platform(),
+                &store_guard.settings,
+            );
+            (
+                digest,
+                enable,
+                CoreManager::effective_core_config_path_for(&core.state, &store_guard.settings)
+                    .to_string_lossy()
+                    .into_owned(),
+                target,
+                store_guard.settings.memory_limit_mb,
+                did_recompute,
+            )
+        };
+        if did_recompute && !desired_digest.is_empty() {
+            let mut wd = core.watchdog.lock().await;
+            wd.cached_store_generation = store_gen;
+            wd.cached_wan6_available = wan6_available;
+            wd.cached_desired_digest = desired_digest.clone();
+        }
+        let desired_digest_snapshot = desired_digest.clone();
+
+        let bin_path_str = Box::pin(core.resolve_bin_path()).await;
+        let binary_check = check_core_binary_integrity(Path::new(&bin_path_str));
+        let (core_binary_ok, core_binary_error) = match &binary_check {
+            Ok(()) => (true, String::new()),
+            Err(e) => (false, e.clone()),
+        };
+
+        let wan_targets = default_wan_targets();
+        let ((wan_ok, wan_ms), (dns_probe_ok, dns_ms)) = tokio::join!(
+            Box::pin(probe_wan_health(&wan_targets)),
+            Box::pin(probe_local_dns_health(
+                dns_target,
+                "connectivitycheck.gstatic.com"
             ))
+        );
+
+        let (health_res, anomalies_res, flight_res) = if core_alive {
+            tokio::join!(
+                Box::pin(core.get_core_health()),
+                Box::pin(core.get_core_anomalies()),
+                Box::pin(core.get_core_flight_filtered(true, None, 20)),
+            )
+        } else {
+            (
+                Err(anyhow::anyhow!("core stopped")),
+                Err(anyhow::anyhow!("core stopped")),
+                Err(anyhow::anyhow!("core stopped")),
+            )
+        };
+
+        let health_val = health_res.ok();
+        let applied_digest = health_val
+            .as_ref()
+            .and_then(|h| h.pointer("/config_state/digest"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let config_ready = health_val
+            .as_ref()
+            .and_then(|h| h.pointer("/config_state/ready"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let reload_in_progress = match core.reload_lock.try_lock() {
+            Ok(guard) => {
+                drop(guard);
+                false
+            }
+            Err(_) => true,
+        };
+        let need_disk_digest = core_alive
+            && config_ready
+            && !reload_in_progress
+            && !desired_digest.is_empty()
+            && !applied_digest.is_empty()
+            && desired_digest != applied_digest;
+        let disk_digest = if need_disk_digest {
+            read_disk_config_digest(&core_config_path)
         } else {
             None
-        }
-    } else {
-        None
-    };
-    let config_drift = if reload_in_progress {
-        false
-    } else {
-        let mut wd = core.watchdog.lock().await;
-        if let Some(yaml_desired) = cold_yaml_calibration {
-            calibrate_cold_yaml_watchdog_if_needed(
+        };
+        let is_yaml_cfg = crate::store::is_yaml_store_path(Path::new(&core_config_path));
+        let cold_yaml_calibration = Box::pin(compute_cold_yaml_calibration(
+            core,
+            need_disk_digest,
+            disk_digest.is_some(),
+            is_yaml_cfg,
+            wan6_available,
+        ))
+        .await;
+        let config_drift = if reload_in_progress {
+            false
+        } else {
+            let mut wd = core.watchdog.lock().await;
+            if let Some(yaml_desired) = cold_yaml_calibration {
+                calibrate_cold_yaml_watchdog_if_needed(
+                    &mut wd,
+                    is_yaml_cfg,
+                    &desired_digest,
+                    disk_digest.as_deref(),
+                    || yaml_desired,
+                );
+            }
+            detect_config_drift(
                 &mut wd,
-                is_yaml_cfg,
+                core_alive,
+                config_ready,
                 &desired_digest,
+                &applied_digest,
                 disk_digest.as_deref(),
-                || yaml_desired,
-            );
-        }
-        detect_config_drift(
-            &mut wd,
-            core_alive,
-            config_ready,
-            &desired_digest,
-            &applied_digest,
-            disk_digest.as_deref(),
-        )
-    };
+            )
+        };
 
+        let parsed = extract_core_health_scalars(health_val.as_ref(), core_alive);
+        let anomalies_count = anomalies_res
+            .as_ref()
+            .ok()
+            .and_then(|a| a.get("count").and_then(Value::as_u64))
+            .unwrap_or(0) as usize;
+        let recent_flight_failures = flight_res
+            .as_ref()
+            .ok()
+            .and_then(|f| f.get("count").and_then(Value::as_u64))
+            .unwrap_or(0) as usize;
+
+        let manual_stop = core.is_manually_stopped();
+        let (
+            wan_healthy,
+            dns_healthy,
+            core_hyst_healthy,
+            wan_streak,
+            dns_streak,
+            core_streak,
+            restarts_10m,
+        ) = {
+            let mut wd = core.watchdog.lock().await;
+            if core_alive {
+                wd.last_failed_lkg_rollback_key = None;
+            }
+            let w = wd.wan.record(wan_ok);
+            let d = wd.dns.record(core_alive && dns_probe_ok);
+            let c = wd.core.record(core_alive || manual_stop);
+            let r10 = wd.restarts_in_window(now);
+            (
+                w,
+                d,
+                c,
+                wd.wan.fail_streak,
+                wd.dns.fail_streak,
+                wd.core.fail_streak,
+                r10,
+            )
+        };
+
+        let blackboxes = list_blackboxes();
+        let wd_state_label = build_wd_state_label(
+            manual_stop,
+            wan_healthy,
+            core_hyst_healthy,
+            dns_healthy,
+            config_drift,
+        );
+
+        let (lkg_observing, safe_minimal_active) = {
+            let mut live = core.state.live.write().await;
+            write_common_live_fields(
+                &mut live,
+                wan_healthy,
+                dns_healthy,
+                wan_ms,
+                dns_ms,
+                wan_streak,
+                dns_streak,
+                core_streak,
+                &parsed,
+                desired_digest,
+                applied_digest.clone(),
+                config_drift,
+                core_binary_ok,
+                core_binary_error,
+                restarts_10m,
+                anomalies_count,
+                recent_flight_failures,
+                blackboxes,
+                wd_state_label.clone(),
+            );
+            (live.lkg_observing, live.safe_minimal_active)
+        };
+
+        Box::pin(maybe_tick_wan_failover(
+            core,
+            core_alive && !manual_stop,
+            now,
+        ))
+        .await;
+        if !core_alive && !manual_stop {
+            let store_snapshot = Box::new(core.state.data.read().await.clone());
+            let _ = net_stack::hold_kill_switch(&store_snapshot).await;
+        }
+
+        Box::new(WatchdogPreL0 {
+            desired_digest_snapshot,
+            applied_digest,
+            enable_watchdog,
+            core_binary_ok,
+            bin_path_str,
+            memory_limit_mb,
+            reload_in_progress,
+            config_drift,
+            pressure_level: parsed.pressure_level,
+            fakeip_v4_used: parsed.fakeip_v4_used,
+            dns_cache_entries: parsed.dns_cache_entries,
+            manual_stop,
+            wan_healthy,
+            dns_healthy,
+            core_hyst_healthy,
+            wd_state_label,
+            lkg_observing,
+            safe_minimal_active,
+        })
+    })
+}
+
+#[cfg(feature = "monitoring-full")]
+#[inline(never)]
+fn run_watchdog_prep_full_boxed<'a>(
+    core: &'a CoreManager,
+    core_alive: bool,
+    now: i64,
+    store_gen: u64,
+    wan6_available: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Box<WatchdogPreL0>> + Send + 'a>> {
+    Box::pin(async move {
+        let mut mon_inputs =
+            load_watchdog_tick_inputs_full_boxed(core, core_alive, store_gen, wan6_available).await;
+        let desired_digest = std::mem::take(&mut mon_inputs.desired_digest);
+        let enable_watchdog = mon_inputs.enable_watchdog;
+        let core_config_path = std::mem::take(&mut mon_inputs.core_config_path);
+        let memory_limit_mb = mon_inputs.memory_limit_mb;
+        let desired_digest_snapshot = desired_digest.clone();
+
+        let bin_path_str = Box::pin(core.resolve_bin_path()).await;
+        let binary_check = check_core_binary_integrity(Path::new(&bin_path_str));
+        let (core_binary_ok, core_binary_error) = match &binary_check {
+            Ok(()) => (true, String::new()),
+            Err(e) => (false, e.clone()),
+        };
+
+        let mut mon_polls = gather_monitoring_polls_full_boxed(
+            core,
+            core_alive,
+            &desired_digest,
+            &core_config_path,
+            &mon_inputs,
+        )
+        .await;
+        let (wan_ms, dns_ms, health_val, applied_digest, reload_in_progress, config_drift) = (
+            mon_polls.wan_ms,
+            mon_polls.dns_ms,
+            mon_polls.health_val.take(),
+            std::mem::take(&mut mon_polls.applied_digest),
+            mon_polls.reload_in_progress,
+            mon_polls.config_drift,
+        );
+        let parsed = extract_core_health_scalars(health_val.as_ref(), core_alive);
+        let manual_stop = core.is_manually_stopped();
+
+        let mut mon_eval = {
+            let mut wd = core.watchdog.lock().await;
+            eval_monitoring_full_locked(
+                &mut wd,
+                now,
+                core_alive,
+                manual_stop,
+                &mon_inputs,
+                mon_polls,
+                health_val.as_ref(),
+            )
+        };
+        drop(health_val);
+        drop(mon_inputs);
+
+        let blackboxes = list_blackboxes();
+        let wd_state_label = build_wd_state_label(
+            manual_stop,
+            mon_eval.wan_healthy,
+            mon_eval.core_hyst_healthy,
+            mon_eval.dns_healthy,
+            config_drift,
+        );
+
+        let (lkg_observing, safe_minimal_active) = {
+            let mut live = core.state.live.write().await;
+            write_common_live_fields(
+                &mut live,
+                mon_eval.wan_healthy,
+                mon_eval.dns_healthy,
+                wan_ms,
+                dns_ms,
+                mon_eval.wan_streak,
+                mon_eval.dns_streak,
+                mon_eval.core_streak,
+                &parsed,
+                desired_digest,
+                applied_digest.clone(),
+                config_drift,
+                core_binary_ok,
+                core_binary_error,
+                mon_eval.restarts_10m,
+                mon_eval.anomalies_count,
+                mon_eval.recent_flight_failures,
+                blackboxes,
+                wd_state_label.clone(),
+            );
+            live.service_health = std::mem::take(&mut mon_eval.sh_summary);
+            live.adaptive_probe_stats = std::mem::take(&mut mon_eval.ap_stats);
+            (live.lkg_observing, live.safe_minimal_active)
+        };
+
+        Box::pin(maybe_tick_wan_failover(
+            core,
+            core_alive && !manual_stop,
+            now,
+        ))
+        .await;
+        if !core_alive && !manual_stop {
+            let store_snapshot = Box::new(core.state.data.read().await.clone());
+            let _ = net_stack::hold_kill_switch(&store_snapshot).await;
+        }
+
+        Box::new(WatchdogPreL0 {
+            desired_digest_snapshot,
+            applied_digest,
+            enable_watchdog,
+            core_binary_ok,
+            bin_path_str,
+            memory_limit_mb,
+            reload_in_progress,
+            config_drift,
+            pressure_level: parsed.pressure_level,
+            fakeip_v4_used: parsed.fakeip_v4_used,
+            dns_cache_entries: parsed.dns_cache_entries,
+            manual_stop,
+            wan_healthy: mon_eval.wan_healthy,
+            dns_healthy: mon_eval.dns_healthy,
+            core_hyst_healthy: mon_eval.core_hyst_healthy,
+            wd_state_label,
+            lkg_observing,
+            safe_minimal_active,
+            firewall_ok: mon_eval.firewall_ok,
+            recommendations: std::mem::take(&mut mon_eval.recommendations),
+            ap_probe_targets: std::mem::take(&mut mon_eval.ap_probe_targets),
+        })
+    })
+}
+
+struct ParsedHealthScalars {
+    pressure_level: String,
+    fd_open: u64,
+    fd_limit: u64,
+    reload_count: u64,
+    pool_purges: u64,
+    inbound_cap_drops: u64,
+    fakeip_v4_used: u64,
+    fakeip_v4_cap: u64,
+    fakeip_evictions: u64,
+    udp_nat_active: u64,
+    udp_nat_evictions: u64,
+    dns_cache_entries: u64,
+    dns_cache_hits: u64,
+    dns_cache_misses: u64,
+    dns_upstream_errors: u64,
+    outbound_health: Vec<OutboundHealthEntry>,
+}
+
+fn build_wd_state_label(
+    manual_stop: bool,
+    wan_healthy: bool,
+    core_hyst_healthy: bool,
+    dns_healthy: bool,
+    config_drift: bool,
+) -> String {
+    if manual_stop {
+        "manual_stop"
+    } else if !wan_healthy {
+        "wan_down"
+    } else if !core_hyst_healthy || !dns_healthy {
+        "degraded"
+    } else if config_drift {
+        "config_drift"
+    } else {
+        "healthy"
+    }
+    .to_string()
+}
+
+#[inline(never)]
+fn extract_core_health_scalars(
+    health_val: Option<&Value>,
+    core_alive: bool,
+) -> ParsedHealthScalars {
     let pressure_level = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/memory/pressure_level"))
         .and_then(Value::as_str)
         .unwrap_or(if core_alive { "normal" } else { "stopped" })
         .to_string();
     let fd_open = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/fds/open"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let fd_limit = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/fds/soft_limit"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let reload_count = health_val
-        .as_ref()
         .and_then(|h| h.get("reload_count"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let pool_purges = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/memory/pool_purges_total"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let inbound_cap_drops = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/connections/inbound_cap_drops"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
-
     let fakeip_v4_used = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/dns/fakeip/v4_used"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let fakeip_v4_cap = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/dns/fakeip/v4_cap"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let fakeip_evictions = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/dns/fakeip/evictions"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let udp_nat_active = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/udp_nat/active"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let udp_nat_evictions = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/udp_nat/evictions_total"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let dns_cache_entries = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/dns/cache_entries"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let dns_cache_hits = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/dns/cache_hits"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let dns_cache_misses = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/dns/cache_misses"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let dns_upstream_errors: u64 = health_val
-        .as_ref()
         .and_then(|h| h.pointer("/dns/servers"))
         .and_then(Value::as_array)
         .map(|arr| {
@@ -1112,9 +1486,7 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
                 .sum()
         })
         .unwrap_or(0);
-
     let outbound_health: Vec<OutboundHealthEntry> = health_val
-        .as_ref()
         .and_then(|h| h.get("outbounds"))
         .and_then(Value::as_array)
         .map(|arr| {
@@ -1158,443 +1530,1177 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
                 .collect()
         })
         .unwrap_or_default();
-
-    let anomalies_count = anomalies_res
-        .as_ref()
-        .ok()
-        .and_then(|a| a.get("count").and_then(Value::as_u64))
-        .unwrap_or(0) as usize;
-    let recent_flight_failures = flight_res
-        .as_ref()
-        .ok()
-        .and_then(|f| f.get("count").and_then(Value::as_u64))
-        .unwrap_or(0) as usize;
-
-    let manual_stop = core.is_manually_stopped();
-    let (
-        wan_healthy,
-        dns_healthy,
-        core_hyst_healthy,
-        wan_streak,
-        dns_streak,
-        core_streak,
-        restarts_10m,
-    ) = {
-        let mut wd = core.watchdog.lock().await;
-        if core_alive {
-            wd.last_failed_lkg_rollback_key = None;
-        }
-        let w = wd.wan.record(wan_ok);
-        let d = wd.dns.record(core_alive && dns_probe_ok);
-        let c = wd.core.record(core_alive || manual_stop);
-        let r10 = wd.restarts_in_window(now);
-        (
-            w,
-            d,
-            c,
-            wd.wan.fail_streak,
-            wd.dns.fail_streak,
-            wd.core.fail_streak,
-            r10,
-        )
-    };
-
-    let blackboxes = list_blackboxes();
-    let mut wd_state_label = if manual_stop {
-        "manual_stop"
-    } else if !wan_healthy {
-        "wan_down"
-    } else if !core_hyst_healthy || !dns_healthy {
-        "degraded"
-    } else if config_drift {
-        "config_drift"
-    } else {
-        "healthy"
+    ParsedHealthScalars {
+        pressure_level,
+        fd_open,
+        fd_limit,
+        reload_count,
+        pool_purges,
+        inbound_cap_drops,
+        fakeip_v4_used,
+        fakeip_v4_cap,
+        fakeip_evictions,
+        udp_nat_active,
+        udp_nat_evictions,
+        dns_cache_entries,
+        dns_cache_hits,
+        dns_cache_misses,
+        dns_upstream_errors,
+        outbound_health,
     }
-    .to_string();
+}
 
-    let (lkg_observing, safe_minimal_active) = {
-        let mut live = core.state.live.write().await;
-        live.wan_healthy = wan_healthy;
-        live.dns_healthy = dns_healthy;
-        live.wan_probe_ms = wan_ms;
-        live.dns_probe_ms = dns_ms;
-        live.wan_fail_streak = wan_streak;
-        live.dns_fail_streak = dns_streak;
-        live.core_fail_streak = core_streak;
-        live.core_pressure_level = pressure_level.clone();
-        live.core_fd_open = fd_open;
-        live.core_fd_limit = fd_limit;
-        live.core_reload_count = reload_count;
-        live.core_pool_purges = pool_purges;
-        live.core_inbound_cap_drops = inbound_cap_drops;
-        live.fakeip_v4_used = fakeip_v4_used;
-        live.fakeip_v4_cap = fakeip_v4_cap;
-        live.fakeip_evictions = fakeip_evictions;
-        live.udp_nat_active = udp_nat_active;
-        live.udp_nat_evictions = udp_nat_evictions;
-        live.dns_cache_entries = dns_cache_entries;
-        live.dns_cache_hits = dns_cache_hits;
-        live.dns_cache_misses = dns_cache_misses;
-        live.dns_upstream_errors = dns_upstream_errors;
-        live.desired_config_digest = desired_digest;
-        live.applied_config_digest = applied_digest.clone();
-        live.config_drift = config_drift;
-        live.core_binary_ok = core_binary_ok;
-        live.core_binary_error = core_binary_error.clone();
-        live.watchdog_restarts_10m = restarts_10m;
-        live.outbound_health = outbound_health;
-        live.anomalies_count = anomalies_count;
-        live.recent_flight_failures = recent_flight_failures;
-        live.blackboxes = blackboxes;
-        live.watchdog_state = wd_state_label.clone();
-        (live.lkg_observing, live.safe_minimal_active)
-    };
+#[allow(clippy::too_many_arguments)]
+fn write_common_live_fields(
+    live: &mut crate::store::LiveTelemetry,
+    wan_healthy: bool,
+    dns_healthy: bool,
+    wan_ms: u64,
+    dns_ms: u64,
+    wan_streak: u32,
+    dns_streak: u32,
+    core_streak: u32,
+    parsed: &ParsedHealthScalars,
+    desired_digest: String,
+    applied_digest: String,
+    config_drift: bool,
+    core_binary_ok: bool,
+    core_binary_error: String,
+    restarts_10m: u32,
+    anomalies_count: usize,
+    recent_flight_failures: usize,
+    blackboxes: Vec<BlackboxSummary>,
+    wd_state_label: String,
+) {
+    live.wan_healthy = wan_healthy;
+    live.dns_healthy = dns_healthy;
+    live.wan_probe_ms = wan_ms;
+    live.dns_probe_ms = dns_ms;
+    live.wan_fail_streak = wan_streak;
+    live.dns_fail_streak = dns_streak;
+    live.core_fail_streak = core_streak;
+    live.core_pressure_level = parsed.pressure_level.clone();
+    live.core_fd_open = parsed.fd_open;
+    live.core_fd_limit = parsed.fd_limit;
+    live.core_reload_count = parsed.reload_count;
+    live.core_pool_purges = parsed.pool_purges;
+    live.core_inbound_cap_drops = parsed.inbound_cap_drops;
+    live.fakeip_v4_used = parsed.fakeip_v4_used;
+    live.fakeip_v4_cap = parsed.fakeip_v4_cap;
+    live.fakeip_evictions = parsed.fakeip_evictions;
+    live.udp_nat_active = parsed.udp_nat_active;
+    live.udp_nat_evictions = parsed.udp_nat_evictions;
+    live.dns_cache_entries = parsed.dns_cache_entries;
+    live.dns_cache_hits = parsed.dns_cache_hits;
+    live.dns_cache_misses = parsed.dns_cache_misses;
+    live.dns_upstream_errors = parsed.dns_upstream_errors;
+    live.desired_config_digest = desired_digest;
+    live.applied_config_digest = applied_digest;
+    live.config_drift = config_drift;
+    live.core_binary_ok = core_binary_ok;
+    live.core_binary_error = core_binary_error;
+    live.watchdog_restarts_10m = restarts_10m;
+    live.outbound_health = parsed.outbound_health.clone();
+    live.anomalies_count = anomalies_count;
+    live.recent_flight_failures = recent_flight_failures;
+    live.blackboxes = blackboxes;
+    live.watchdog_state = wd_state_label;
+}
 
-    Box::pin(maybe_tick_wan_failover(
-        core,
-        core_alive && !manual_stop,
-        now,
-    ))
-    .await;
-
-    if core_alive && !manual_stop {
-        Box::pin(core.tick_priority_desync_failover()).await;
-    }
-
-    if !core_alive && !manual_stop {
-        let store_snapshot = core.state.data.read().await.clone();
-        let _ = net_stack::hold_kill_switch(&store_snapshot).await;
-    }
-
-    if !enable_watchdog || manual_stop {
-        return;
-    }
-
-    // Escalation suppression: never restart core/DNS when WAN is down
-    if !wan_healthy {
-        let should_log = core
-            .watchdog
-            .lock()
-            .await
-            .cooldown_ready("wan_down_log", now, 60);
-        if should_log {
-            core.state.live.write().await.push_event(
-                "warn",
-                "watchdog",
-                "WAN unreachable: suppressing core/DNS restart escalations",
-            );
-        }
-        return;
-    }
-
-    let mut action_taken: Option<&'static str> = None;
-
-    if !core_alive && !core_hyst_healthy {
-        let data_dir = core
-            .state
-            .path
-            .parent()
-            .unwrap_or_else(|| Path::new("data"))
-            .to_path_buf();
-        let has_bin_backup = snapshots::read_backup_meta(&data_dir, "tachyon-core").is_some();
-
-        if !core_binary_ok && has_bin_backup {
-            let allow = core
+#[inline(never)]
+fn run_watchdog_escalations_boxed<'a>(
+    core: &'a CoreManager,
+    core_alive: bool,
+    now: i64,
+    pre: &'a mut WatchdogPreL0,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+    Box::pin(async move {
+        // Escalation suppression: never restart core/DNS when WAN is down
+        if !pre.wan_healthy {
+            let should_log = core
                 .watchdog
                 .lock()
                 .await
-                .cooldown_ready("l5_bin_rollback", now, 60);
-            if allow {
-                let target_bin = PathBuf::from(&bin_path_str);
-                let dd = data_dir.clone();
-                let res = tokio::task::spawn_blocking(move || {
-                    snapshots::rollback_binary(&dd, "tachyon-core", &target_bin)
-                })
-                .await;
-                if matches!(res, Ok(Ok(_))) {
-                    let start_res = boxed_core_start(core).await;
-                    if let (Some(act), Some(lbl)) = l5_binary_rollback_outcome(&start_res) {
-                        action_taken = Some(act);
-                        wd_state_label = lbl.to_string();
-                    } else if let Err(err) = start_res {
-                        core.state.live.write().await.push_event(
-                            "warn",
-                            "watchdog",
-                            &format!("L5 binary rollback core start failed: {err}"),
-                        );
-                    }
-                }
-            }
-        } else if (lkg_observing
-            || core.watchdog.lock().await.restarts_in_window(now)
-                >= CIRCUIT_BREAKER_MAX_RESTARTS as u32)
-            && core.state.lkg_path.exists()
-        {
-            let (act, lbl) = attempt_l4_lkg_rollback_with(
-                core,
-                now,
-                &desired_digest_snapshot,
-                |c| boxed_capture_blackbox(c, "core_crash_lkg_rollback"),
-                |c| {
-                    boxed_rollback_lkg(
-                        c,
-                        "Автооткат watchdog: ядро остановилось после изменения конфига",
-                    )
-                },
-            )
-            .await;
-            action_taken = act;
-            if let Some(new_lbl) = lbl {
-                wd_state_label = new_lbl;
-            }
-        } else {
-            let allow_restart =
-                core.watchdog
-                    .lock()
-                    .await
-                    .cooldown_ready("l3_core_restart", now, 20);
-            if allow_restart {
-                let _ = boxed_capture_blackbox(core, "core_down").await;
-                let tripped = core.watchdog.lock().await.record_restart(now);
-                if tripped && core.state.lkg_path.exists() {
-                    let rollback_key =
-                        current_lkg_rollback_key(core, &desired_digest_snapshot).await;
-                    let suppressed = core
-                        .watchdog
-                        .lock()
-                        .await
-                        .last_failed_lkg_rollback_key
-                        .as_deref()
-                        == Some(rollback_key.as_str());
-                    if suppressed {
-                        wd_state_label = "lkg_rollback_failed".to_string();
-                    } else {
-                        match boxed_rollback_lkg(
-                            core,
-                            "Автооткат watchdog: частые перезапуски ядра",
-                        )
-                        .await
-                        {
-                            Ok(true) => {
-                                core.watchdog.lock().await.last_failed_lkg_rollback_key = None;
-                                action_taken = Some("L4_circuit_breaker_lkg_rollback");
-                            }
-                            Ok(false) | Err(_) => {
-                                let post_key = current_lkg_rollback_key(core, "").await;
-                                core.watchdog.lock().await.last_failed_lkg_rollback_key =
-                                    Some(post_key);
-                                wd_state_label = "lkg_rollback_failed".to_string();
-                            }
-                        }
-                    }
-                } else if boxed_core_start(core).await.is_ok() {
-                    action_taken = Some("L3_core_restart");
-                }
-            }
-        }
-    } else if core_alive {
-        // A legacy notrack table silently breaks every core dial (DNS, DoH, rule-sets,
-        // proxy upstream). Purge it before any restart/flush so it cannot escalate.
-        let allow_purge =
-            core.watchdog
-                .lock()
-                .await
-                .cooldown_ready("l1_bypass_notrack_purge", now, 120);
-        if allow_purge && net_stack::purge_legacy_bypass_notrack().await {
-            core.state.live.write().await.push_event(
-                "warn",
-                "watchdog",
-                "Удалена устаревшая nft-таблица tachyon_raw: notrack обрывал исходящие соединения ядра",
-            );
-            action_taken = Some("L1_bypass_notrack_purge");
-        }
-
-        if !reload_in_progress && should_trigger_drift_reload(config_drift, safe_minimal_active) {
-            let (allow, prev_streak) = {
-                let mut wd = core.watchdog.lock().await;
-                if wd.drift_confirm_ticks < 2 {
-                    (false, wd.drift_reload_streak)
-                } else {
-                    let prev = wd.drift_reload_streak;
-                    (
-                        should_allow_drift_reload(
-                            &mut wd,
-                            &desired_digest_snapshot,
-                            &applied_digest,
-                            now,
-                        ),
-                        prev,
-                    )
-                }
-            };
-            if allow && boxed_core_reload(core).await.is_ok() {
-                {
-                    let mut wd = core.watchdog.lock().await;
-                    wd.drift_reload_streak = prev_streak;
-                    mark_drift_reload_executed(&mut wd, &desired_digest_snapshot, &applied_digest);
-                }
-                core.state.live.write().await.config_drift = false;
-                action_taken = Some("L2_config_drift_reload");
-            }
-        }
-
-        let core_rss_bytes = core.state.live.read().await.core_rss_bytes;
-        let effective_limit_mb = crate::core_mgr::CoreManager::effective_core_memory_limit_mb(
-            memory_limit_mb,
-            crate::core_mgr::CoreManager::read_total_ram_kb(),
-        );
-        let limit_for_threshold_mb = if effective_limit_mb > 0 {
-            effective_limit_mb
-        } else {
-            memory_limit_mb
-        };
-        let rss_over_configured = core_rss_bytes > 0
-            && limit_for_threshold_mb > 0
-            && core_rss_bytes >= u64::from(limit_for_threshold_mb) * 1024 * 1024 * 80 / 100;
-        let rss_over_sys = if !rss_over_configured && core_rss_bytes >= 24 * 1024 * 1024 {
-            let sys = Box::pin(crate::sys_info::collect_system_info()).await;
-            sys.mem_total_bytes > 0 && sys.mem_used_bytes * 100 >= sys.mem_total_bytes * 85
-        } else {
-            false
-        };
-        let rss_over_limit = rss_over_configured || rss_over_sys;
-        if pressure_level == "critical"
-            || (pressure_level == "elevated" && (dns_cache_entries > 4096 || fakeip_v4_used > 3000))
-            || rss_over_limit
-        {
-            let allow = core
-                .watchdog
-                .lock()
-                .await
-                .cooldown_ready("l1_memory_trim", now, 60);
-            if allow
-                && Box::pin(core.clash_request("POST", "/tachyon/memory/trim", Some("{}")))
-                    .await
-                    .is_ok()
-            {
-                action_taken = Some("L1_memory_trim");
-                let msg = format_memory_trim_event_message(
-                    &pressure_level,
-                    core_rss_bytes,
-                    memory_limit_mb,
-                    limit_for_threshold_mb,
+                .cooldown_ready("wan_down_log", now, 60);
+            if should_log {
+                core.state.live.write().await.push_event(
+                    "warn",
+                    "watchdog",
+                    "WAN unreachable: suppressing core/DNS restart escalations",
                 );
-                core.state
-                    .live
-                    .write()
-                    .await
-                    .push_event("info", "watchdog", &msg);
             }
+            return false;
         }
 
-        if crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables {
-            let proxy_mode = core.state.data.read().await.settings.proxy_mode.clone();
-            let fw_ok = net_stack::check_nft_table_active_for_mode(&proxy_mode).await;
-            if !fw_ok {
-                let allow =
-                    core.watchdog
-                        .lock()
-                        .await
-                        .cooldown_ready("l1_iptables_reconcile", now, 15);
-                if allow {
-                    let store_snapshot = Box::new(core.state.data.read().await.clone());
-                    if Box::pin(net_stack::reconcile_network_stack(&store_snapshot))
-                        .await
-                        .is_ok()
-                    {
-                        let restored =
-                            net_stack::check_nft_table_active_for_mode(&proxy_mode).await;
-                        core.state.live.write().await.nft_table_active = restored;
-                        action_taken = Some("L1_iptables_reconcile");
-                    }
-                }
-            }
-        }
+        let desired_digest_snapshot = &pre.desired_digest_snapshot;
+        let applied_digest = &pre.applied_digest;
+        let core_binary_ok = pre.core_binary_ok;
+        let bin_path_str = &pre.bin_path_str;
+        let memory_limit_mb = pre.memory_limit_mb;
+        let reload_in_progress = pre.reload_in_progress;
+        let config_drift = pre.config_drift;
+        let pressure_level = &pre.pressure_level;
+        let fakeip_v4_used = pre.fakeip_v4_used;
+        let dns_cache_entries = pre.dns_cache_entries;
+        let dns_healthy = pre.dns_healthy;
+        let core_hyst_healthy = pre.core_hyst_healthy;
+        let lkg_observing = pre.lkg_observing;
+        let safe_minimal_active = pre.safe_minimal_active;
+        let mut wd_state_label = pre.wd_state_label.clone();
 
-        if !dns_healthy {
-            let last_flush = core.watchdog.lock().await.last_dns_flush_ts;
-            if now.saturating_sub(last_flush) > 45 {
+        let mut action_taken: Option<&'static str> = None;
+
+        if !core_alive && !core_hyst_healthy {
+            let data_dir = core
+                .state
+                .path
+                .parent()
+                .unwrap_or_else(|| Path::new("data"))
+                .to_path_buf();
+            let has_bin_backup = snapshots::read_backup_meta(&data_dir, "tachyon-core").is_some();
+
+            if !core_binary_ok && has_bin_backup {
                 let allow = core
                     .watchdog
                     .lock()
                     .await
-                    .cooldown_ready("l1_dns_flush", now, 30);
+                    .cooldown_ready("l5_bin_rollback", now, 60);
                 if allow {
-                    core.watchdog.lock().await.last_dns_flush_ts = now;
-                    let _ = boxed_capture_blackbox(core, "dns_unhealthy").await;
-                    if Box::pin(core.flush_core_dns("all")).await.is_ok() {
-                        action_taken = Some("L1_dns_flush");
+                    let target_bin = PathBuf::from(&bin_path_str);
+                    let dd = data_dir.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        snapshots::rollback_binary(&dd, "tachyon-core", &target_bin)
+                    })
+                    .await;
+                    if matches!(res, Ok(Ok(_))) {
+                        let start_res = boxed_core_start(core).await;
+                        if let (Some(act), Some(lbl)) = l5_binary_rollback_outcome(&start_res) {
+                            action_taken = Some(act);
+                            wd_state_label = lbl.to_string();
+                        } else if let Err(err) = start_res {
+                            core.state.live.write().await.push_event(
+                                "warn",
+                                "watchdog",
+                                &format!("L5 binary rollback core start failed: {err}"),
+                            );
+                        }
                     }
                 }
-            } else if lkg_observing && core.state.lkg_path.exists() {
-                let allow =
-                    core.watchdog
-                        .lock()
-                        .await
-                        .cooldown_ready("l4_dns_lkg_rollback", now, 60);
-                if allow {
-                    let rb_res = boxed_rollback_lkg(
-                        core,
-                        "Автооткат watchdog: сбой DNS после изменения конфига",
-                    )
-                    .await;
-                    if let Some(act) = l4_dns_rollback_action(&rb_res) {
-                        action_taken = Some(act);
-                    }
+            } else if (lkg_observing
+                || core.watchdog.lock().await.restarts_in_window(now)
+                    >= CIRCUIT_BREAKER_MAX_RESTARTS as u32)
+                && core.state.lkg_path.exists()
+            {
+                let (act, lbl) = attempt_l4_lkg_rollback_with(
+                    core,
+                    now,
+                    desired_digest_snapshot,
+                    |c| boxed_capture_blackbox(c, "core_crash_lkg_rollback"),
+                    |c| {
+                        boxed_rollback_lkg(
+                            c,
+                            "Автооткат watchdog: ядро остановилось после изменения конфига",
+                        )
+                    },
+                )
+                .await;
+                action_taken = act;
+                if let Some(new_lbl) = lbl {
+                    wd_state_label = new_lbl;
                 }
             } else {
-                let allow =
+                let allow_restart =
                     core.watchdog
                         .lock()
                         .await
-                        .cooldown_ready("l3_dns_core_restart", now, 60);
-                if allow {
+                        .cooldown_ready("l3_core_restart", now, 20);
+                if allow_restart {
+                    let _ = boxed_capture_blackbox(core, "core_down").await;
                     let tripped = core.watchdog.lock().await.record_restart(now);
                     if tripped && core.state.lkg_path.exists() {
-                        let (act, lbl) = attempt_l4_lkg_rollback_with(
+                        let rollback_key =
+                            current_lkg_rollback_key(core, desired_digest_snapshot).await;
+                        let suppressed = core
+                            .watchdog
+                            .lock()
+                            .await
+                            .last_failed_lkg_rollback_key
+                            .as_deref()
+                            == Some(rollback_key.as_str());
+                        if suppressed {
+                            wd_state_label = "lkg_rollback_failed".to_string();
+                        } else {
+                            match boxed_rollback_lkg(
+                                core,
+                                "Автооткат watchdog: частые перезапуски ядра",
+                            )
+                            .await
+                            {
+                                Ok(true) => {
+                                    core.watchdog.lock().await.last_failed_lkg_rollback_key = None;
+                                    action_taken = Some("L4_circuit_breaker_lkg_rollback");
+                                }
+                                Ok(false) | Err(_) => {
+                                    let post_key = current_lkg_rollback_key(core, "").await;
+                                    core.watchdog.lock().await.last_failed_lkg_rollback_key =
+                                        Some(post_key);
+                                    wd_state_label = "lkg_rollback_failed".to_string();
+                                }
+                            }
+                        }
+                    } else if boxed_core_start(core).await.is_ok() {
+                        action_taken = Some("L3_core_restart");
+                    }
+                }
+            }
+        } else if core_alive {
+            // A legacy notrack table silently breaks every core dial (DNS, DoH, rule-sets,
+            // proxy upstream). Purge it before any restart/flush so it cannot escalate.
+            let allow_purge =
+                core.watchdog
+                    .lock()
+                    .await
+                    .cooldown_ready("l1_bypass_notrack_purge", now, 120);
+            if allow_purge && net_stack::purge_legacy_bypass_notrack().await {
+                core.state.live.write().await.push_event(
+                "warn",
+                "watchdog",
+                "Удалена устаревшая nft-таблица tachyon_raw: notrack обрывал исходящие соединения ядра",
+            );
+                action_taken = Some("L1_bypass_notrack_purge");
+            }
+
+            if !reload_in_progress && should_trigger_drift_reload(config_drift, safe_minimal_active)
+            {
+                let (allow, prev_streak) = {
+                    let mut wd = core.watchdog.lock().await;
+                    if wd.drift_confirm_ticks < 2 {
+                        (false, wd.drift_reload_streak)
+                    } else {
+                        let prev = wd.drift_reload_streak;
+                        (
+                            should_allow_drift_reload(
+                                &mut wd,
+                                desired_digest_snapshot,
+                                applied_digest,
+                                now,
+                            ),
+                            prev,
+                        )
+                    }
+                };
+                if allow && boxed_core_reload(core).await.is_ok() {
+                    {
+                        let mut wd = core.watchdog.lock().await;
+                        wd.drift_reload_streak = prev_streak;
+                        mark_drift_reload_executed(
+                            &mut wd,
+                            desired_digest_snapshot,
+                            applied_digest,
+                        );
+                    }
+                    core.state.live.write().await.config_drift = false;
+                    action_taken = Some("L2_config_drift_reload");
+                }
+            }
+
+            let core_rss_bytes = core.state.live.read().await.core_rss_bytes;
+            let effective_limit_mb = crate::core_mgr::CoreManager::effective_core_memory_limit_mb(
+                memory_limit_mb,
+                crate::core_mgr::CoreManager::read_total_ram_kb(),
+            );
+            let limit_for_threshold_mb = if effective_limit_mb > 0 {
+                effective_limit_mb
+            } else {
+                memory_limit_mb
+            };
+            let rss_over_configured = core_rss_bytes > 0
+                && limit_for_threshold_mb > 0
+                && core_rss_bytes >= u64::from(limit_for_threshold_mb) * 1024 * 1024 * 80 / 100;
+            let rss_over_sys = if !rss_over_configured && core_rss_bytes >= 24 * 1024 * 1024 {
+                let sys = Box::pin(crate::sys_info::collect_system_info()).await;
+                sys.mem_total_bytes > 0 && sys.mem_used_bytes * 100 >= sys.mem_total_bytes * 85
+            } else {
+                false
+            };
+            let rss_over_limit = rss_over_configured || rss_over_sys;
+            if pressure_level == "critical"
+                || (pressure_level == "elevated"
+                    && (dns_cache_entries > 4096 || fakeip_v4_used > 3000))
+                || rss_over_limit
+            {
+                let allow = core
+                    .watchdog
+                    .lock()
+                    .await
+                    .cooldown_ready("l1_memory_trim", now, 60);
+                if allow
+                    && Box::pin(core.clash_request("POST", "/tachyon/memory/trim", Some("{}")))
+                        .await
+                        .is_ok()
+                {
+                    action_taken = Some("L1_memory_trim");
+                    let msg = format_memory_trim_event_message(
+                        pressure_level,
+                        core_rss_bytes,
+                        memory_limit_mb,
+                        limit_for_threshold_mb,
+                    );
+                    core.state
+                        .live
+                        .write()
+                        .await
+                        .push_event("info", "watchdog", &msg);
+                }
+            }
+
+            if crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables {
+                let proxy_mode = core.state.data.read().await.settings.proxy_mode.clone();
+                let fw_ok = net_stack::check_nft_table_active_for_mode(&proxy_mode).await;
+                if !fw_ok {
+                    let allow =
+                        core.watchdog
+                            .lock()
+                            .await
+                            .cooldown_ready("l1_iptables_reconcile", now, 15);
+                    if allow {
+                        let store_snapshot = Box::new(core.state.data.read().await.clone());
+                        if Box::pin(net_stack::reconcile_network_stack(&store_snapshot))
+                            .await
+                            .is_ok()
+                        {
+                            let restored =
+                                net_stack::check_nft_table_active_for_mode(&proxy_mode).await;
+                            core.state.live.write().await.nft_table_active = restored;
+                            action_taken = Some("L1_iptables_reconcile");
+                        }
+                    }
+                }
+            }
+
+            if !dns_healthy {
+                let last_flush = core.watchdog.lock().await.last_dns_flush_ts;
+                if now.saturating_sub(last_flush) > 45 {
+                    let allow = core
+                        .watchdog
+                        .lock()
+                        .await
+                        .cooldown_ready("l1_dns_flush", now, 30);
+                    if allow {
+                        core.watchdog.lock().await.last_dns_flush_ts = now;
+                        let _ = boxed_capture_blackbox(core, "dns_unhealthy").await;
+                        if Box::pin(core.flush_core_dns("all")).await.is_ok() {
+                            action_taken = Some("L1_dns_flush");
+                        }
+                    }
+                } else if lkg_observing && core.state.lkg_path.exists() {
+                    let allow =
+                        core.watchdog
+                            .lock()
+                            .await
+                            .cooldown_ready("l4_dns_lkg_rollback", now, 60);
+                    if allow {
+                        let rb_res = boxed_rollback_lkg(
                             core,
-                            now,
-                            &desired_digest_snapshot,
-                            |c| boxed_capture_blackbox(c, "dns_circuit_breaker_lkg_rollback"),
-                            |c| {
-                                boxed_rollback_lkg(
-                                    c,
-                                    "Автооткат watchdog: частые перезапуски из-за сбоя DNS",
-                                )
-                            },
+                            "Автооткат watchdog: сбой DNS после изменения конфига",
                         )
                         .await;
-                        action_taken = act;
-                        if let Some(new_lbl) = lbl {
-                            wd_state_label = new_lbl;
+                        if let Some(act) = l4_dns_rollback_action(&rb_res) {
+                            action_taken = Some(act);
                         }
-                    } else if !tripped && boxed_core_start(core).await.is_ok() {
-                        action_taken = Some("L3_dns_core_restart");
+                    }
+                } else {
+                    let allow =
+                        core.watchdog
+                            .lock()
+                            .await
+                            .cooldown_ready("l3_dns_core_restart", now, 60);
+                    if allow {
+                        let tripped = core.watchdog.lock().await.record_restart(now);
+                        if tripped && core.state.lkg_path.exists() {
+                            let (act, lbl) = attempt_l4_lkg_rollback_with(
+                                core,
+                                now,
+                                desired_digest_snapshot,
+                                |c| boxed_capture_blackbox(c, "dns_circuit_breaker_lkg_rollback"),
+                                |c| {
+                                    boxed_rollback_lkg(
+                                        c,
+                                        "Автооткат watchdog: частые перезапуски из-за сбоя DNS",
+                                    )
+                                },
+                            )
+                            .await;
+                            action_taken = act;
+                            if let Some(new_lbl) = lbl {
+                                wd_state_label = new_lbl;
+                            }
+                        } else if !tripped && boxed_core_start(core).await.is_ok() {
+                            action_taken = Some("L3_dns_core_restart");
+                        }
                     }
                 }
             }
         }
-    }
 
-    if let Some(action) = action_taken {
-        {
-            let mut wd = core.watchdog.lock().await;
-            wd.last_escalation = action.to_string();
-            wd.last_escalation_ts = now;
+        if let Some(action) = action_taken {
+            {
+                let mut wd = core.watchdog.lock().await;
+                wd.last_escalation = action.to_string();
+                wd.last_escalation_ts = now;
+            }
+            let mut live = core.state.live.write().await;
+            live.watchdog_state = wd_state_label;
+            live.watchdog_last_action = action.to_string();
+            live.watchdog_last_action_ts = now;
+            live.push_event(
+                "warn",
+                "watchdog",
+                &format!("Watchdog action executed: {action}"),
+            );
+        } else if wd_state_label == "lkg_rollback_failed" {
+            core.state.live.write().await.watchdog_state = wd_state_label;
         }
-        let mut live = core.state.live.write().await;
-        live.watchdog_state = wd_state_label;
-        live.watchdog_last_action = action.to_string();
-        live.watchdog_last_action_ts = now;
-        live.push_event(
-            "warn",
-            "watchdog",
-            &format!("Watchdog action executed: {action}"),
+        action_taken.is_some()
+    })
+}
+
+#[cfg(feature = "monitoring-full")]
+struct WatchdogInputsFull {
+    desired_digest: String,
+    enable_watchdog: bool,
+    core_config_path: String,
+    dns_target: SocketAddr,
+    memory_limit_mb: u32,
+    sh_mode: crate::service_health::ServiceHealthMode,
+    ap_enabled: bool,
+    proxy_mode: String,
+    sh_snap: Option<Arc<crate::service_health::ServiceHealthStoreSnap>>,
+    prev_wan_healthy: bool,
+    prev_dns_healthy: bool,
+    wan6_available: bool,
+}
+
+#[cfg(feature = "monitoring-full")]
+struct MonitoringPollsFull {
+    core_pid: Option<u32>,
+    core_uptime_secs: u64,
+    firewall_ok: bool,
+    prev_anomalies_count: usize,
+    prev_flight_failures: usize,
+    wan_ok: bool,
+    wan_ms: u64,
+    dns_probe_ok: bool,
+    dns_ms: u64,
+    health_val: Option<Value>,
+    anomalies_res: anyhow::Result<Value>,
+    flight_res: anyhow::Result<Value>,
+    failover_val: Option<Value>,
+    applied_digest: String,
+    reload_in_progress: bool,
+    config_drift: bool,
+    passive_fault: bool,
+    probe_plan: crate::adaptive_probes::ProbeTickPlan,
+}
+
+#[cfg(feature = "monitoring-full")]
+struct MonitoringEvalFull {
+    anomalies_count: usize,
+    recent_flight_failures: usize,
+    wan_healthy: bool,
+    dns_healthy: bool,
+    core_hyst_healthy: bool,
+    wan_streak: u32,
+    dns_streak: u32,
+    core_streak: u32,
+    restarts_10m: u32,
+    firewall_ok: bool,
+    sh_summary: crate::service_health::ServiceHealthSummary,
+    ap_stats: crate::adaptive_probes::AdaptiveProbeStats,
+    recommendations: Vec<crate::service_health::AssistRecommendation>,
+    ap_probe_targets: Vec<crate::adaptive_probes::ProbeTarget>,
+}
+
+#[cfg(feature = "monitoring-full")]
+#[inline(never)]
+fn load_watchdog_tick_inputs_full_boxed<'a>(
+    core: &'a CoreManager,
+    core_alive: bool,
+    store_gen: u64,
+    wan6_available: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Box<WatchdogInputsFull>> + Send + 'a>> {
+    Box::pin(async move {
+        let (cached_digest_opt, cached_sh_opt, prev_wan_healthy, prev_dns_healthy) = {
+            let wd = core.watchdog.lock().await;
+            let sh_hit = (wd.monitoring.cached_sh_store_generation == store_gen)
+                .then(|| wd.monitoring.cached_sh_snap.clone())
+                .flatten();
+            (
+                wd.cached_digest_if_valid(store_gen, wan6_available),
+                sh_hit,
+                wd.wan.healthy,
+                wd.dns.healthy,
+            )
+        };
+        let (
+            desired_digest,
+            enable_watchdog,
+            core_config_path,
+            dns_target,
+            memory_limit_mb,
+            recomputed,
+            sh_mode,
+            ap_enabled,
+            proxy_mode,
+            sh_snap,
+            sh_rebuilt,
+        ) = {
+            let store_guard = core.state.data.read().await;
+            let enable = store_guard.settings.enable_watchdog;
+            let (digest, did_recompute) = if core_alive && enable {
+                if let Some(hit) = cached_digest_opt {
+                    (hit, false)
+                } else {
+                    (
+                        compute_desired_digest_with_wan6(&store_guard, wan6_available),
+                        true,
+                    )
+                }
+            } else {
+                (String::new(), false)
+            };
+            let target = watchdog_dns_probe_target_for(
+                crate::platform::detect_platform(),
+                &store_guard.settings,
+            );
+            let sh_mode = crate::service_health::ServiceHealthMode::parse(
+                &store_guard.settings.service_health_mode,
+            );
+            let ap_enabled = store_guard.settings.adaptive_probes_enabled;
+            let proxy_mode = store_guard.settings.proxy_mode.clone();
+            let (snap_opt, rebuilt) = if sh_mode != crate::service_health::ServiceHealthMode::Off {
+                if let Some(hit) = cached_sh_opt {
+                    (Some(hit), false)
+                } else {
+                    (
+                        Some(Arc::new(
+                            crate::service_health::ServiceHealthStoreSnap::from_store(&store_guard),
+                        )),
+                        true,
+                    )
+                }
+            } else {
+                (None, false)
+            };
+            (
+                digest,
+                enable,
+                CoreManager::effective_core_config_path_for(&core.state, &store_guard.settings)
+                    .to_string_lossy()
+                    .into_owned(),
+                target,
+                store_guard.settings.memory_limit_mb,
+                did_recompute,
+                sh_mode,
+                ap_enabled,
+                proxy_mode,
+                snap_opt,
+                rebuilt,
+            )
+        };
+        if (recomputed && !desired_digest.is_empty()) || sh_rebuilt {
+            let mut wd = core.watchdog.lock().await;
+            if recomputed && !desired_digest.is_empty() {
+                wd.cached_store_generation = store_gen;
+                wd.cached_wan6_available = wan6_available;
+                wd.cached_desired_digest = desired_digest.clone();
+            }
+            if sh_rebuilt {
+                wd.monitoring.cached_sh_store_generation = store_gen;
+                wd.monitoring.cached_sh_snap = sh_snap.clone();
+            }
+        }
+        Box::new(WatchdogInputsFull {
+            desired_digest,
+            enable_watchdog,
+            core_config_path,
+            dns_target,
+            memory_limit_mb,
+            sh_mode,
+            ap_enabled,
+            proxy_mode,
+            sh_snap,
+            prev_wan_healthy,
+            prev_dns_healthy,
+            wan6_available,
+        })
+    })
+}
+
+#[cfg(feature = "monitoring-full")]
+#[inline(never)]
+fn gather_monitoring_polls_full_boxed<'a>(
+    core: &'a CoreManager,
+    core_alive: bool,
+    desired_digest: &'a str,
+    core_config_path: &'a str,
+    inputs: &'a WatchdogInputsFull,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Box<MonitoringPollsFull>> + Send + 'a>> {
+    Box::pin(async move {
+        let now = unix_now_secs();
+        let (
+            core_pid,
+            core_uptime_secs,
+            nft_table_active,
+            prev_wan_ms,
+            prev_dns_ms,
+            prev_anomalies_count,
+            prev_flight_failures,
+        ) = {
+            let live = core.state.live.read().await;
+            (
+                live.core_pid,
+                live.core_uptime_secs,
+                live.nft_table_active,
+                live.wan_probe_ms,
+                live.dns_probe_ms,
+                live.anomalies_count,
+                live.recent_flight_failures,
+            )
+        };
+        let firewall_ok = !should_reconcile_firewall_chains(
+            crate::platform::firewall_kind(),
+            &inputs.proxy_mode,
+            nft_table_active,
         );
-    } else if wd_state_label == "lkg_rollback_failed" {
-        core.state.live.write().await.watchdog_state = wd_state_label;
+        let health_res = if core_alive {
+            Box::pin(core.get_core_health()).await
+        } else {
+            Err(anyhow::anyhow!("core stopped"))
+        };
+        let health_val = health_res.ok();
+        let applied_digest = health_val
+            .as_ref()
+            .and_then(|h| h.pointer("/config_state/digest"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let config_ready = health_val
+            .as_ref()
+            .and_then(|h| h.pointer("/config_state/ready"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let reload_in_progress = match core.reload_lock.try_lock() {
+            Ok(guard) => {
+                drop(guard);
+                false
+            }
+            Err(_) => true,
+        };
+        let need_disk_digest = core_alive
+            && config_ready
+            && !reload_in_progress
+            && !desired_digest.is_empty()
+            && !applied_digest.is_empty()
+            && desired_digest != applied_digest;
+        let disk_digest = if need_disk_digest {
+            read_disk_config_digest(core_config_path)
+        } else {
+            None
+        };
+        let is_yaml_cfg = crate::store::is_yaml_store_path(Path::new(core_config_path));
+        let cold_yaml_calibration = if reload_in_progress {
+            None
+        } else {
+            Box::pin(compute_cold_yaml_calibration(
+                core,
+                need_disk_digest,
+                disk_digest.is_some(),
+                is_yaml_cfg,
+                inputs.wan6_available,
+            ))
+            .await
+        };
+        let (config_drift, passive_fault, probe_plan) = {
+            let mut wd = core.watchdog.lock().await;
+            let cfg_drift = if reload_in_progress {
+                false
+            } else {
+                if let Some(yaml_desired) = cold_yaml_calibration {
+                    calibrate_cold_yaml_watchdog_if_needed(
+                        &mut wd,
+                        is_yaml_cfg,
+                        desired_digest,
+                        disk_digest.as_deref(),
+                        || yaml_desired,
+                    );
+                }
+                detect_config_drift(
+                    &mut wd,
+                    core_alive,
+                    config_ready,
+                    desired_digest,
+                    &applied_digest,
+                    disk_digest.as_deref(),
+                )
+            };
+            let pf = if inputs.ap_enabled {
+                wd.monitoring.adaptive_probes.detect_passive_fault(
+                    core_pid,
+                    health_val.as_ref(),
+                    cfg_drift,
+                    !firewall_ok,
+                )
+            } else {
+                false
+            };
+            let plan = wd.monitoring.adaptive_probes.plan_tick(
+                now,
+                inputs.ap_enabled,
+                pf,
+                inputs.prev_wan_healthy,
+                inputs.prev_dns_healthy,
+                core_alive,
+            );
+            (cfg_drift, pf, plan)
+        };
+        let mut poll_out = gather_adaptive_polls_boxed(
+            core,
+            AdaptivePollReq {
+                core_alive,
+                dns_target: inputs.dns_target,
+                prev_wan_healthy: inputs.prev_wan_healthy,
+                prev_wan_ms,
+                prev_dns_healthy: inputs.prev_dns_healthy,
+                prev_dns_ms,
+                sh_active: inputs.sh_mode != crate::service_health::ServiceHealthMode::Off,
+            },
+            &probe_plan,
+        )
+        .await;
+        Box::new(MonitoringPollsFull {
+            core_pid,
+            core_uptime_secs,
+            firewall_ok,
+            prev_anomalies_count,
+            prev_flight_failures,
+            wan_ok: poll_out.wan_ok,
+            wan_ms: poll_out.wan_ms,
+            dns_probe_ok: poll_out.dns_ok,
+            dns_ms: poll_out.dns_ms,
+            health_val,
+            anomalies_res: std::mem::replace(
+                &mut poll_out.anomalies_res,
+                Err(anyhow::anyhow!("moved")),
+            ),
+            flight_res: std::mem::replace(&mut poll_out.flight_res, Err(anyhow::anyhow!("moved"))),
+            failover_val: poll_out.failover_val.take(),
+            applied_digest,
+            reload_in_progress,
+            config_drift,
+            passive_fault,
+            probe_plan,
+        })
+    })
+}
+
+#[cfg(feature = "monitoring-full")]
+#[inline(never)]
+fn eval_monitoring_full_locked(
+    wd: &mut WatchdogState,
+    now: i64,
+    core_alive: bool,
+    manual_stop: bool,
+    inputs: &WatchdogInputsFull,
+    polls: Box<MonitoringPollsFull>,
+    health_val: Option<&Value>,
+) -> Box<MonitoringEvalFull> {
+    if core_alive {
+        wd.last_failed_lkg_rollback_key = None;
     }
+    let anomalies_val = polls.anomalies_res.as_ref().ok();
+    let flight_val = polls.flight_res.as_ref().ok();
+    let anomalies_count = if polls.probe_plan.run_deep_core_polls || !core_alive {
+        anomalies_val
+            .and_then(|a| a.get("count").and_then(Value::as_u64))
+            .unwrap_or(0) as usize
+    } else {
+        polls.prev_anomalies_count
+    };
+    let recent_flight_failures = if polls.probe_plan.run_deep_core_polls || !core_alive {
+        flight_val
+            .and_then(|f| f.get("count").and_then(Value::as_u64))
+            .unwrap_or(0) as usize
+    } else {
+        polls.prev_flight_failures
+    };
+    let w = if polls.probe_plan.run_wan_dns_probes {
+        wd.wan.record(polls.wan_ok)
+    } else {
+        wd.wan.healthy
+    };
+    let d = if !core_alive {
+        wd.dns.record(false)
+    } else if polls.probe_plan.run_wan_dns_probes {
+        wd.dns.record(polls.dns_probe_ok)
+    } else {
+        wd.dns.healthy
+    };
+    let c = wd.core.record(core_alive || manual_stop);
+    let r10 = wd.restarts_in_window(now);
+    wd.monitoring
+        .adaptive_probes
+        .update_failover_backup_state(polls.failover_val.as_ref());
+    wd.monitoring.adaptive_probes.record_probe_outcome(
+        now,
+        w,
+        d,
+        polls.passive_fault,
+        polls.probe_plan.run_wan_dns_probes,
+        polls.probe_plan.run_deep_core_polls,
+    );
+    let sh_eval = if let Some(ref snap) = inputs.sh_snap {
+        wd.monitoring
+            .service_health
+            .evaluate(crate::service_health::ServiceHealthInput {
+                now,
+                mode: inputs.sh_mode,
+                settings: &snap.settings,
+                sections: &snap.sections,
+                core_running: core_alive,
+                core_pid: polls.core_pid,
+                core_uptime_secs: polls.core_uptime_secs,
+                wan_healthy: w,
+                dns_healthy: d,
+                firewall_ok: polls.firewall_ok,
+                health_val,
+                anomalies_val,
+                flight_val,
+                failover_val: polls.failover_val.as_ref(),
+            })
+    } else {
+        wd.monitoring.service_health.evaluate_off(
+            now,
+            w,
+            d,
+            polls.firewall_ok,
+            polls.core_pid,
+            polls.core_uptime_secs,
+        )
+    };
+    let ap_probe_targets = if inputs.ap_enabled
+        && core_alive
+        && (polls.probe_plan.run_priority_restore_probes
+            || polls.probe_plan.run_outbound_probes
+            || !w)
+    {
+        let candidates = crate::adaptive_probes::collect_probe_candidates(
+            polls.failover_val.as_ref(),
+            &sh_eval.summary,
+            polls.probe_plan.run_outbound_probes && polls.probe_plan.run_deep_core_polls,
+        );
+        wd.monitoring
+            .adaptive_probes
+            .select_bounded_targets(now, w, &candidates)
+    } else {
+        Vec::new()
+    };
+    let ap_stats =
+        wd.monitoring
+            .adaptive_probes
+            .stats(inputs.ap_enabled, w, inputs.sh_mode.as_str());
+    Box::new(MonitoringEvalFull {
+        anomalies_count,
+        recent_flight_failures,
+        wan_healthy: w,
+        dns_healthy: d,
+        core_hyst_healthy: c,
+        wan_streak: wd.wan.fail_streak,
+        dns_streak: wd.dns.fail_streak,
+        core_streak: wd.core.fail_streak,
+        restarts_10m: r10,
+        firewall_ok: polls.firewall_ok,
+        sh_summary: sh_eval.summary,
+        ap_stats,
+        recommendations: sh_eval.recommendations,
+        ap_probe_targets,
+    })
+}
+
+#[cfg(feature = "monitoring-full")]
+#[inline(never)]
+fn finalize_monitoring_full_boxed<'a>(
+    core: &'a CoreManager,
+    now: i64,
+    dns_healthy: bool,
+    pre: &'a WatchdogPreL0,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        if dns_healthy && pre.firewall_ok && !pre.recommendations.is_empty() {
+            execute_service_health_assist_boxed(core, now, &pre.recommendations).await;
+        }
+        if !pre.ap_probe_targets.is_empty() {
+            execute_adaptive_outbound_probes_boxed(
+                core,
+                now,
+                dns_healthy && pre.firewall_ok,
+                &pre.ap_probe_targets,
+            )
+            .await;
+        }
+    })
+}
+
+#[cfg(feature = "monitoring-full")]
+struct AdaptivePollReq {
+    core_alive: bool,
+    dns_target: SocketAddr,
+    prev_wan_healthy: bool,
+    prev_wan_ms: u64,
+    prev_dns_healthy: bool,
+    prev_dns_ms: u64,
+    sh_active: bool,
+}
+
+#[cfg(feature = "monitoring-full")]
+struct AdaptivePollOutcome {
+    wan_ok: bool,
+    wan_ms: u64,
+    dns_ok: bool,
+    dns_ms: u64,
+    anomalies_res: anyhow::Result<Value>,
+    flight_res: anyhow::Result<Value>,
+    failover_val: Option<Value>,
+}
+
+#[cfg(feature = "monitoring-full")]
+#[inline(never)]
+fn gather_adaptive_polls_boxed<'a>(
+    core: &'a CoreManager,
+    req: AdaptivePollReq,
+    plan: &'a crate::adaptive_probes::ProbeTickPlan,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Box<AdaptivePollOutcome>> + Send + 'a>> {
+    Box::pin(async move {
+        let wan_targets = default_wan_targets();
+        let wan_fut = Box::pin(async {
+            if plan.run_wan_dns_probes {
+                Box::pin(probe_wan_health(&wan_targets)).await
+            } else {
+                (req.prev_wan_healthy, req.prev_wan_ms)
+            }
+        });
+        let dns_fut = Box::pin(async {
+            if plan.run_wan_dns_probes {
+                Box::pin(probe_local_dns_health(
+                    req.dns_target,
+                    "connectivitycheck.gstatic.com",
+                ))
+                .await
+            } else {
+                (req.prev_dns_healthy, req.prev_dns_ms)
+            }
+        });
+        let anom_fut = Box::pin(async {
+            if req.core_alive && plan.run_deep_core_polls {
+                Box::pin(core.get_core_anomalies()).await
+            } else {
+                Err(anyhow::anyhow!("skipped"))
+            }
+        });
+        let flight_fut = Box::pin(async {
+            if req.core_alive && plan.run_deep_core_polls {
+                Box::pin(core.get_core_flight_filtered(true, None, 20)).await
+            } else {
+                Err(anyhow::anyhow!("skipped"))
+            }
+        });
+        let failover_fut = Box::pin(async {
+            let need_failover = req.core_alive
+                && (plan.run_deep_core_polls
+                    || plan.run_priority_restore_probes
+                    || (req.sh_active && plan.run_wan_dns_probes));
+            if need_failover {
+                Some(Box::pin(core.get_core_failover()).await)
+            } else {
+                None
+            }
+        });
+        let ((wan_ok, wan_ms), (dns_ok, dns_ms), anomalies_res, flight_res, failover_val) =
+            tokio::join!(wan_fut, dns_fut, anom_fut, flight_fut, failover_fut);
+        Box::new(AdaptivePollOutcome {
+            wan_ok,
+            wan_ms,
+            dns_ok,
+            dns_ms,
+            anomalies_res,
+            flight_res,
+            failover_val,
+        })
+    })
+}
+
+#[cfg(feature = "monitoring-full")]
+#[inline(never)]
+fn execute_service_health_assist_boxed<'a>(
+    core: &'a CoreManager,
+    now: i64,
+    recommendations: &'a [crate::service_health::AssistRecommendation],
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        use crate::service_health::AssistRecommendation;
+
+        let proxies_resp = Box::pin(core.clash_request("GET", "/proxies", None))
+            .await
+            .ok();
+        let proxies_map = proxies_resp
+            .as_ref()
+            .and_then(|v| v.get("proxies"))
+            .and_then(Value::as_object);
+
+        for rec in recommendations {
+            match rec {
+                AssistRecommendation::ResetStalledLeaf {
+                    section_id,
+                    selector_tag,
+                    failed_leaf,
+                    cause,
+                } => {
+                    if Box::pin(core.reset_core_outbound(failed_leaf, true, Some(10_000)))
+                        .await
+                        .is_ok()
+                    {
+                        let action_str = format!("reset_stalled_leaf:{section_id}:{failed_leaf}");
+                        let mut wd = core.watchdog.lock().await;
+                        wd.monitoring.service_health.record_assist_executed(
+                            now,
+                            section_id,
+                            &action_str,
+                        );
+                        drop(wd);
+                        let mut live = core.state.live.write().await;
+                        live.push_event(
+                            "info",
+                            "service_health",
+                            &format!(
+                                "Reset stalled sockets on '{failed_leaf}' in '{selector_tag}' ({cause})"
+                            ),
+                        );
+                    }
+                }
+                AssistRecommendation::RecoverSectionSelector {
+                    section_id,
+                    selector_tag,
+                    failed_leaf,
+                    cause,
+                } => {
+                    let _ =
+                        Box::pin(core.reset_core_outbound(failed_leaf, true, Some(10_000))).await;
+                    let auto_bal = format!("bal-{section_id}-auto-failover");
+                    let mut target_choice: Option<String> = None;
+                    if let Some(map) = proxies_map
+                        && let Some(all_arr) = map
+                            .get(selector_tag)
+                            .and_then(|e| e.get("all"))
+                            .and_then(Value::as_array)
+                    {
+                        let members: Vec<&str> = all_arr.iter().filter_map(Value::as_str).collect();
+                        if members.contains(&auto_bal.as_str()) {
+                            target_choice = Some(auto_bal);
+                        } else {
+                            for cand in members {
+                                if cand == failed_leaf
+                                    || cand == selector_tag
+                                    || cand.eq_ignore_ascii_case("direct")
+                                    || cand.eq_ignore_ascii_case("block")
+                                {
+                                    continue;
+                                }
+                                if Box::pin(core.probe_single_node_e2e_delay(cand)).await > 0 {
+                                    target_choice = Some(cand.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(choice) = target_choice {
+                        let encoded = crate::store::url_encode_component(selector_tag);
+                        let payload = json!({ "name": choice }).to_string();
+                        if Box::pin(core.clash_request(
+                            "PUT",
+                            &format!("/proxies/{encoded}"),
+                            Some(&payload),
+                        ))
+                        .await
+                        .is_ok()
+                        {
+                            let action_str =
+                                format!("recover_selector:{section_id}:{failed_leaf}->{choice}");
+                            let mut wd = core.watchdog.lock().await;
+                            wd.monitoring.service_health.record_assist_executed(
+                                now,
+                                section_id,
+                                &action_str,
+                            );
+                            drop(wd);
+                            let mut live = core.state.live.write().await;
+                            live.push_event(
+                                "info",
+                                "service_health",
+                                &format!(
+                                    "Recovered selector '{selector_tag}' from '{failed_leaf}' to '{choice}' ({cause})"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[cfg(feature = "monitoring-full")]
+#[inline(never)]
+fn execute_adaptive_outbound_probes_boxed<'a>(
+    core: &'a CoreManager,
+    now: i64,
+    allow_priority_restore: bool,
+    targets: &'a [crate::adaptive_probes::ProbeTarget],
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    Box::pin(async move {
+        for target in targets {
+            if let Some(group_tag) = target.restore_group.as_deref() {
+                if !allow_priority_restore {
+                    continue;
+                }
+                let e2e_ms = Box::pin(core.probe_single_node_e2e_delay(&target.tag)).await;
+                let should_restore = {
+                    let mut wd = core.watchdog.lock().await;
+                    wd.monitoring
+                        .adaptive_probes
+                        .record_restore_probe_and_confirm(
+                            now,
+                            group_tag,
+                            e2e_ms,
+                            target.quarantine_rem_s,
+                        )
+                };
+                if should_restore {
+                    let _ = Box::pin(core.restore_core_failover(group_tag)).await;
+                    let mut live = core.state.live.write().await;
+                    live.push_event(
+                        "info",
+                        "adaptive_probes",
+                        &format!(
+                            "Confirmed E2E recovery of primary '{}' (rtt={}ms); restored Priority failover group '{}'",
+                            target.tag, e2e_ms, group_tag
+                        ),
+                    );
+                }
+            } else {
+                let _ = Box::pin(core.probe_single_node_rtt(&target.tag)).await;
+            }
+        }
+    })
 }
 
 #[inline(never)]
@@ -3182,5 +4288,139 @@ default dev pppoe-wan scope link
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_global_settings_service_health_and_adaptive_probes_roundtrip_defaults() {
+        let mut base = serde_json::to_value(crate::store::GlobalSettings::default())
+            .expect("serialize default settings");
+        if let Some(map) = base.as_object_mut() {
+            map.remove("service_health_mode");
+            map.remove("adaptive_probes_enabled");
+            map.insert("lang".to_string(), json!("en"));
+        }
+        let bare: crate::store::GlobalSettings = serde_json::from_value(base)
+            .expect("legacy settings without monitoring-full keys should default cleanly");
+        assert_eq!(bare.service_health_mode, "off");
+        assert!(!bare.adaptive_probes_enabled);
+
+        let mut with_full = serde_json::to_value(bare).expect("re-serialize bare settings");
+        if let Some(map) = with_full.as_object_mut() {
+            map.insert("service_health_mode".to_string(), json!("assist"));
+            map.insert("adaptive_probes_enabled".to_string(), json!(true));
+        }
+        let populated: crate::store::GlobalSettings = serde_json::from_value(with_full)
+            .expect("explicit monitoring-full fields must deserialize in both Full and Light");
+        assert_eq!(populated.service_health_mode, "assist");
+        assert!(populated.adaptive_probes_enabled);
+        let serialized = serde_json::to_string(&populated).expect("serialize settings");
+        let reparsed: crate::store::GlobalSettings =
+            serde_json::from_str(&serialized).expect("round-trip reparsed settings");
+        assert_eq!(reparsed.service_health_mode, "assist");
+        assert!(reparsed.adaptive_probes_enabled);
+
+        // Unified tachyon.yaml Full -> Light -> Full round-trip
+        let mut full_store = crate::store::RouterStoreData::factory_defaults();
+        full_store.settings.service_health_mode = "assist".to_string();
+        full_store.settings.adaptive_probes_enabled = true;
+        let full_yaml_map = crate::store::build_unified_tachyon_yaml_map(&full_store);
+        let full_yaml = crate::yaml_codec::to_yaml_string(&Value::Object(full_yaml_map));
+
+        let (mut light_store, _) = crate::store::parse_store_from_str_tolerant(&full_yaml)
+            .expect("parse unified tachyon.yaml in Light");
+        assert_eq!(light_store.settings.service_health_mode, "assist");
+        assert!(light_store.settings.adaptive_probes_enabled);
+
+        let light_form_payload = serde_json::json!({
+            "settings": {
+                ".type": "settings",
+                ".name": "settings",
+                "log_level": "warn"
+            }
+        });
+        light_store.import_from_json_sections(light_form_payload.as_object().unwrap());
+        assert_eq!(light_store.settings.service_health_mode, "assist");
+        assert!(light_store.settings.adaptive_probes_enabled);
+
+        let light_yaml_map = crate::store::build_unified_tachyon_yaml_map(&light_store);
+        let light_yaml = crate::yaml_codec::to_yaml_string(&Value::Object(light_yaml_map));
+        let (restored_full, _) = crate::store::parse_store_from_str_tolerant(&light_yaml)
+            .expect("re-parse unified tachyon.yaml back in Full");
+        assert_eq!(restored_full.settings.service_health_mode, "assist");
+        assert!(restored_full.settings.adaptive_probes_enabled);
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    #[test]
+    fn test_watchdog_service_health_snapshot_cache_and_adaptive_fault_snap() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_1".to_string(),
+            enabled: true,
+            name: "Primary".to_string(),
+            source_type: "proxy_links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-2222-4333-8444-555555555555@127.0.0.1:20443?encryption=none#Leaf-Only".to_string(),
+            ],
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_single".to_string(),
+            enabled: true,
+            label: "Single".to_string(),
+            connection_type: "proxy".to_string(),
+            action: "proxy".to_string(),
+            outbound_source_refs: vec!["src_1".to_string()],
+            ..Default::default()
+        });
+
+        let snap = std::sync::Arc::new(crate::service_health::ServiceHealthStoreSnap::from_store(
+            &store,
+        ));
+        let single_sec = snap
+            .sections
+            .iter()
+            .find(|s| s.id == "sec_single")
+            .expect("sec_single present in snapshot");
+        assert_eq!(single_sec.fallback_single_outbound, "Leaf-Only");
+        assert!(!single_sec.has_backup_candidates);
+
+        let mut wd = WatchdogState {
+            monitoring: Box::new(WatchdogMonitoringState {
+                cached_sh_store_generation: 7,
+                cached_sh_snap: Some(snap),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(
+            wd.monitoring
+                .cached_sh_snap
+                .as_ref()
+                .is_some_and(|s| s.sections.iter().any(|sec| sec.id == "sec_single"))
+        );
+
+        // Verify passive fault detection snaps adaptive scheduler cleanly on firewall drift.
+        let p0 = wd
+            .monitoring
+            .adaptive_probes
+            .plan_tick(1000, true, false, true, true, true);
+        assert!(p0.run_wan_dns_probes);
+        wd.monitoring
+            .adaptive_probes
+            .record_probe_outcome(1000, true, true, false, true, true);
+        assert_eq!(wd.monitoring.adaptive_probes.current_interval_secs, 30);
+
+        let pf = wd
+            .monitoring
+            .adaptive_probes
+            .detect_passive_fault(Some(42), None, false, true);
+        assert!(pf);
+        let p_snap = wd
+            .monitoring
+            .adaptive_probes
+            .plan_tick(1015, true, pf, true, true, true);
+        assert_eq!(p_snap.current_interval_secs, 15);
+        assert_eq!(p_snap.reason, "fault_snap");
     }
 }

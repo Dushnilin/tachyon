@@ -16091,7 +16091,8 @@ async fn execute_cli_part_routes_state(
                 "critical"
             };
             if method == "stability_status" {
-                json!({
+                #[allow(unused_mut)]
+                let mut res = json!({
                     "timestamp": now,
                     "score": score,
                     "grade": grade,
@@ -16106,7 +16107,16 @@ async fn execute_cli_part_routes_state(
                     "healthy_servers": healthy_srv,
                     "total_servers": total_srv,
                     "avg_latency_ms": avg_lat
-                })
+                });
+                #[cfg(feature = "monitoring-full")]
+                if let Some(map) = res.as_object_mut() {
+                    map.insert("service_health".to_string(), json!(live.service_health));
+                    map.insert(
+                        "adaptive_probes".to_string(),
+                        json!(live.adaptive_probe_stats),
+                    );
+                }
+                res
             } else {
                 let mut sec_counts = Map::new();
                 for sec in &d.sections {
@@ -16191,7 +16201,8 @@ async fn execute_cli_part_routes_state(
                     );
                 }
 
-                json!({
+                #[allow(unused_mut)]
+                let mut report = json!({
                     "timestamp": now,
                     "health": {
                         "score": score,
@@ -16260,7 +16271,16 @@ async fn execute_cli_part_routes_state(
                         "sections": sec_counts
                     },
                     "recent_incidents": recent_incidents
-                })
+                });
+                #[cfg(feature = "monitoring-full")]
+                if let Some(map) = report.as_object_mut() {
+                    map.insert("service_health".to_string(), json!(live.service_health));
+                    map.insert(
+                        "adaptive_probes".to_string(),
+                        json!(live.adaptive_probe_stats),
+                    );
+                }
+                report
             }
         }
         _ => json!({

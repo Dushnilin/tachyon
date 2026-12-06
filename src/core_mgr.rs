@@ -5274,6 +5274,32 @@ impl CoreManager {
         0
     }
 
+    /// Pure end-to-end delay probe via `tachyon-core` `GET /proxies/:name/delay` with NO raw TCP fallback.
+    /// Used by Layer-2 Priority restore confirmation so broken-tunnel nodes whose TCP port accepts connections
+    /// never trigger premature failover restoration.
+    #[cfg(feature = "monitoring-full")]
+    pub async fn probe_single_node_e2e_delay(&self, tag: &str) -> u32 {
+        let latency_url = {
+            let d = self.state.data.read().await;
+            d.settings.latency_test_url.clone()
+        };
+        let encoded = crate::store::url_encode_component(tag);
+        let encoded_url = crate::store::url_encode_component(&latency_url);
+        let path = format!("/proxies/{encoded}/delay?url={encoded_url}&timeout=3500");
+        if let Ok(resp) = self.clash_request("GET", &path, None).await
+            && let Some(ms) = resp.get("delay").and_then(Value::as_u64)
+            && ms > 0
+        {
+            let ms_u32 = ms as u32;
+            let mut live = self.state.live.write().await;
+            if live.node_latencies_ms.len() < 1024 || live.node_latencies_ms.contains_key(tag) {
+                live.node_latencies_ms.insert(tag.to_string(), ms_u32);
+            }
+            return ms_u32;
+        }
+        0
+    }
+
     /// Probe exit IP of a specific outbound node via `tachyon-core` `GET /proxies/:name/exit`.
     pub async fn probe_node_exit_ip(&self, tag: &str) -> Value {
         let encoded = crate::store::url_encode_component(tag);
