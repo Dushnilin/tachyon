@@ -1,5 +1,6 @@
 import type { Tachyon } from '../../../types';
 import { getMeta } from '../helpers/getMeta';
+import { applyDnsPathPresentation } from './dnsPathDoctorPresentation';
 
 type DnsCheckState = 'error' | 'success' | 'warning';
 
@@ -36,9 +37,12 @@ export function getDnsCheckPresentation(data: Tachyon.DnsCheckResult) {
     ? _('DHCP is managed manually')
     : _('DHCP has DNS server');
 
+  const { state: effectiveState, description: effectiveDescription } =
+    applyDnsPathPresentation(data, state, description);
+
   return {
-    state,
-    description,
+    state: effectiveState,
+    description: effectiveDescription,
     dhcpItemState,
     dhcpItemKey,
   };

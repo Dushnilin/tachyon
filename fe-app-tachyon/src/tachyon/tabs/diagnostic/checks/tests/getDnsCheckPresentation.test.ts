@@ -1,4 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  FULL_EDITION_CAPABILITIES,
+  LIGHT_EDITION_CAPABILITIES,
+} from '../../../../helpers/edition';
+import { store } from '../../../../services/store.service';
 import { getDnsCheckPresentation } from '../getDnsCheckPresentation';
 
 const baseDnsResult = {
@@ -17,6 +22,16 @@ const baseDnsResult = {
 };
 
 describe('getDnsCheckPresentation', () => {
+  beforeEach(() => {
+    store.set({
+      diagnosticsSystemInfo: {
+        ...store.get().diagnosticsSystemInfo,
+        tachyon_edition: 'full',
+        edition_capabilities: { ...FULL_EDITION_CAPABILITIES },
+      },
+    });
+  });
+
   it('keeps manual DHCP mode as a warning instead of a DNS failure', () => {
     expect(
       getDnsCheckPresentation({
@@ -37,6 +52,53 @@ describe('getDnsCheckPresentation', () => {
       description: 'Issues detected',
       dhcpItemState: 'error',
       dhcpItemKey: 'DHCP has DNS server',
+    });
+  });
+
+  it('flags SERVFAIL / FakeIP collision / unresolved truncated in Full edition', () => {
+    expect(
+      getDnsCheckPresentation({
+        ...baseDnsResult,
+        dhcp_config_status: 1,
+        dns_path_classification: 'servfail',
+        fakeip_collision: true,
+      }),
+    ).toMatchObject({
+      state: 'warning',
+      description: 'Checks passed (servfail)',
+    });
+
+    expect(
+      getDnsCheckPresentation({
+        ...baseDnsResult,
+        dhcp_config_status: 1,
+        dns_path_classification: 'truncated',
+        dns_path_tcp_fallback_ok: false,
+      }),
+    ).toMatchObject({
+      state: 'warning',
+      description: 'Checks passed (truncated)',
+    });
+  });
+
+  it('ignores DNS Path Doctor extra fields in Light edition', () => {
+    store.set({
+      diagnosticsSystemInfo: {
+        ...store.get().diagnosticsSystemInfo,
+        tachyon_edition: 'light',
+        edition_capabilities: { ...LIGHT_EDITION_CAPABILITIES },
+      },
+    });
+    expect(
+      getDnsCheckPresentation({
+        ...baseDnsResult,
+        dhcp_config_status: 1,
+        dns_path_classification: 'servfail',
+        fakeip_collision: true,
+      }),
+    ).toMatchObject({
+      state: 'success',
+      description: 'Checks passed',
     });
   });
 });
