@@ -553,11 +553,24 @@ fn hardened_ssrf_and_temp_core_private_ip_rules() {
     );
     let rules = cfg["route"]["rules"].as_array().unwrap();
     assert_eq!(rules[0]["action"], "sniff");
-    assert_eq!(rules[1]["action"], "resolve");
-    assert_eq!(rules[2]["ip_is_private"], true);
+    assert_eq!(rules[1]["ip_is_private"], true);
+    assert_eq!(rules[1]["action"], "reject");
     assert_eq!(rules[2]["action"], "reject");
-    assert_eq!(rules[3]["action"], "reject");
-    assert!(rules[3]["ip_cidr"].as_array().unwrap().len() >= 10);
+    assert!(rules[2]["ip_cidr"].as_array().unwrap().len() >= 10);
+    assert_eq!(rules[3]["inbound"], json!(["in-0"]));
+    assert_eq!(rules[3]["outbound"], "direct");
+    assert!(
+        !rules
+            .iter()
+            .any(|r| r.get("action").and_then(|v| v.as_str()) == Some("resolve")),
+        "temp probe config must not force direct DNS resolve before proxy outbound rules"
+    );
+    assert_eq!(
+        cfg["route"]["default_mark"],
+        json!(crate::net_stack::BYPASS_FWMARK_U32)
+    );
+    assert_eq!(cfg["route"]["auto_detect_interface"], json!(true));
+    assert_eq!(cfg["dns"]["servers"][0]["server_port"], json!(53));
 }
 
 #[test]
@@ -2650,4 +2663,153 @@ async fn w03_r01_generation_retry_applies_patch_without_losing_concurrent_update
     drop(d);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn temp_probe_core_config_tun_and_mwan3_settings_and_443_priority() {
+    let mut settings = crate::store::GlobalSettings {
+        proxy_mode: "tun".to_string(),
+        ..Default::default()
+    };
+    let tun_route = ProbeCoreRouteSettings::from_settings(&settings);
+    assert_eq!(tun_route.default_mark, 8226);
+    assert!(tun_route.auto_detect_interface);
+
+    settings.proxy_mode = "tproxy".to_string();
+    settings.mwan3_compat = true;
+    let mwan_route = ProbeCoreRouteSettings::from_settings(&settings);
+    assert_eq!(mwan_route.default_mark, crate::net_stack::BYPASS_FWMARK_U32);
+    assert!(!mwan_route.auto_detect_interface);
+
+    settings.mwan3_compat = false;
+    settings.enable_output_network_interface = true;
+    settings.output_network_interface = "eth0.2".to_string();
+    let iface_route = ProbeCoreRouteSettings::from_settings(&settings);
+    assert!(!iface_route.auto_detect_interface);
+    assert_eq!(iface_route.default_interface.as_deref(), Some("eth0.2"));
+
+    let cfg = build_temp_probe_core_config_with_route(
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        39002,
+        &iface_route,
+    );
+    assert_eq!(cfg["route"]["default_interface"], json!("eth0.2"));
+    assert_eq!(cfg["route"]["auto_detect_interface"], json!(false));
+
+    let mut src = sample_src("wa_prio");
+    src.warp_auto_protocol = "auto".to_string();
+    let cands = generate_candidate_endpoints(&src, 6);
+    let mq: Vec<&CandidateEndpoint> = cands.iter().filter(|c| c.protocol == "masque").collect();
+    assert_eq!(mq.len(), 6);
+    assert_eq!(mq[0].port, 443);
+    assert_eq!(mq[1].port, 443);
+    assert_eq!(mq[2].port, 8443);
+    assert_eq!(mq[3].port, 8443);
+
+    let mq_h2: Vec<&CandidateEndpoint> =
+        cands.iter().filter(|c| c.protocol == "masque-h2").collect();
+    assert_eq!(mq_h2.len(), 6);
+    assert!(mq_h2.iter().all(|c| c.port == 443));
+}
+
+#[tokio::test]
+async fn curl_availability_tcp_wan_probe_and_post_apply_404_retry_checks() {
+    assert!(
+        !check_curl_available_with_bin("/nonexistent/tachyon-missing-curl-bin").await,
+        "missing curl binary must be detected cleanly"
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let open_addr = listener.local_addr().unwrap();
+    let accept_task = tokio::spawn(async move {
+        let _ = listener.accept().await;
+    });
+
+    let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_addr = closed_listener.local_addr().unwrap();
+    drop(closed_listener);
+
+    assert!(!check_tcp_wan_probe(&[closed_addr], Duration::from_millis(200)).await);
+    assert!(check_tcp_wan_probe(&[closed_addr, open_addr], Duration::from_millis(500)).await);
+    let _ = accept_task.await;
+
+    assert!(should_retry_post_apply_404(
+        "clash api GET /proxies/warp-auto-s-1/delay returned HTTP 404: {\"message\":\"Resource not found\"}"
+    ));
+    assert!(!should_retry_post_apply_404(
+        "clash api GET /proxies/warp-auto-s-1/delay returned HTTP 504: Timeout"
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn verify_candidates_batch_isolated_exits_fast_on_early_core_exit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let td = super::types::create_private_temp_dir("wa-early-exit").unwrap();
+    let fake_core = td.join("fake-core.sh");
+    std::fs::write(
+        &fake_core,
+        "#!/bin/sh\necho 'fatal: mock config error secret=Bearer ABCDEF123456' >&2\nexit 2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_core, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let src = sample_src("wa_early");
+    let cand = CandidateEndpoint {
+        protocol: "masque".to_string(),
+        endpoint: "162.159.198.1:443".to_string(),
+        host: "162.159.198.1".to_string(),
+        port: 443,
+        sni: DEFAULT_MASQUE_SNI.to_string(),
+    };
+    let bundle = WarpAccountBundle {
+        masque_private_key: "MQ_PRIV".to_string(),
+        masque_peer_public_key: "MQ_PUB".to_string(),
+        ..Default::default()
+    };
+    let settings = crate::store::GlobalSettings::default();
+    let route_settings = ProbeCoreRouteSettings::from_settings(&settings);
+    let net_ctx = super::service_discovery::compute_network_context_hash(
+        &settings, &src, false, "wan:test", &bundle,
+    );
+    let budget = super::service_discovery::ScanBudgetTracker::for_tier(
+        super::service_discovery::ResourceTier::Low,
+    );
+    let matrix = Arc::new(std::sync::Mutex::new(
+        super::service_discovery::CompatibilityMatrix::default(),
+    ));
+
+    let t0 = Instant::now();
+    let stats = verify_candidates_batch_isolated(BatchProbeParams {
+        core_bin: &fake_core.to_string_lossy(),
+        src: &src,
+        batch: std::slice::from_ref(&cand),
+        bundle: &bundle,
+        early_stop_at: 1,
+        base_checked: 0,
+        total_candidates: 1,
+        base_found: 0,
+        ctrl: None,
+        deadline: Instant::now() + Duration::from_secs(10),
+        data_dir: &td,
+        core_version: "0.7.3",
+        route_settings: &route_settings,
+        net_ctx: &net_ctx,
+        scan_budget: &budget,
+        matrix: &matrix,
+    })
+    .await;
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "early exit must abort quickly instead of spinning 40x120ms, took {elapsed:?}"
+    );
+    let err = stats.startup_error.expect("startup_error must be captured");
+    assert!(err.contains("exited early"), "unexpected error: {err}");
+    assert!(!err.contains("ABCDEF123456"), "secret must be redacted");
+    let _ = std::fs::remove_dir_all(&td);
 }
