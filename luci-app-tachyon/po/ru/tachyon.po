@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 23:14+0300\n"
-"PO-Revision-Date: 2026-12-05 23:14+0300\n"
+"POT-Creation-Date: 2026-12-06 05:12+0300\n"
+"PO-Revision-Date: 2026-12-06 05:12+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -8102,9 +8102,6 @@ msgstr "Необязательный адрес SOCKS5-прокси (host:port, 
 msgid "Optional UDP port to expose this endpoint as a Tailscale peer relay server. Not yet supported by tachyon-core (leave empty)."
 msgstr "Дополнительный UDP-порт для работы этого узла в роли ретранслятора Tailscale. Пока не поддерживается tachyon-core (оставьте пустым)."
 
-msgid "Optional WARP endpoint scanner accelerator"
-msgstr "Опциональный сканер конечных точек WARP"
-
 msgid "Optional additional URLs to probe simultaneously with Health Check URL. If no server passes 100% of URLs, Fallback mode selects the server with the highest number of reachable URLs (> 0)."
 msgstr "Дополнительные URL для одновременной проверки вместе с основным URL. Если ни один сервер не проходит 100% URL, резервный режим (Fallback) выберет сервер с наибольшим числом доступных URL (> 0)."
 
@@ -9397,9 +9394,6 @@ msgstr "Удалить серверы, чьи имена соответству�
 
 msgid "Remove the specified servers from this level."
 msgstr "Удалить указанные серверы с этого уровня."
-
-msgid "Remove this optional component package? Built-in functionality continues to work."
-msgstr ""
 
 msgid "Removed"
 msgstr "Удалено"
@@ -13001,6 +12995,9 @@ msgstr "Токен доступа WARP"
 msgid "WARP Account ID"
 msgstr "ID аккаунта WARP"
 
+msgid "WARP Auto sources"
+msgstr "источники WARP Auto"
+
 msgid "WARP Endpoint Host"
 msgstr "Адрес эндпоинта WARP"
 
@@ -13927,6 +13924,12 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Optional WARP endpoint scanner accelerator"
+msgstr "Опциональный сканер конечных точек WARP"
+
+msgid "Remove this optional component package? Built-in functionality continues to work."
+msgstr ""
 
 msgid "Adaptive 2.0 Auto-Learning (auto_tune)"
 msgstr "Автоподбор Adaptive 2.0 (auto_tune)"

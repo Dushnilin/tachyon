@@ -24,10 +24,6 @@ function getEmptyUpdatesActions(): StoreType['updatesActions'] {
     tachyonCoreInstall: { loading: false },
     tachyonCoreReinstall: { loading: false },
     tachyonCoreRollback: { loading: false },
-    warpScannerCheck: { loading: false },
-    warpScannerInstall: { loading: false },
-    warpScannerReinstall: { loading: false },
-    warpScannerRemove: { loading: false },
   };
 }
 

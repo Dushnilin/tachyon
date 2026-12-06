@@ -1120,7 +1120,10 @@ pub async fn run_ai_doctor_v4_with_endpoint(
         .filter_map(|i| serde_json::to_value(i).ok())
         .collect();
 
+    #[cfg(feature = "warp-auto")]
     let warp_auto_status = crate::warp_auto::get_public_status(state, None).await;
+    #[cfg(not(feature = "warp-auto"))]
+    let warp_auto_status = Value::Null;
     let redacted_context = crypto_gen::redact_json_value(&json!({
         "platform_info": {
             "platform": sys.platform,

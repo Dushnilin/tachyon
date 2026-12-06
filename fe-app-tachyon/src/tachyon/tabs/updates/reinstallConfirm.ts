@@ -7,7 +7,7 @@ import {
 export function shouldConfirmComponentAction(
   action: Pick<ComponentActionButton, 'action'>,
 ): boolean {
-  return action.action === 'reinstall' || action.action === 'remove';
+  return action.action === 'reinstall';
 }
 
 export function confirmReinstallAction(
@@ -15,14 +15,13 @@ export function confirmReinstallAction(
   onConfirm: () => void,
 ): void {
   const cardTitle = getComponentCardTitle(action.component);
-  const isRemove = action.action === 'remove';
   const cancelBtn = renderButton({
     text: _('Cancel'),
     onClick: () => ui.hideModal(),
   });
   const confirmBtn = renderButton({
-    classNames: [isRemove ? 'cbi-button-negative' : 'cbi-button-save'],
-    text: isRemove ? _('Remove') : _('Reinstall'),
+    classNames: ['cbi-button-save'],
+    text: _('Reinstall'),
     onClick: () => {
       ui.hideModal();
       onConfirm();
@@ -33,13 +32,9 @@ export function confirmReinstallAction(
     E(
       'p',
       { style: 'margin: 0 0 16px; line-height: 1.5;' },
-      isRemove
-        ? _(
-            'Remove this optional component package? Built-in functionality continues to work.',
-          )
-        : _(
-            'Reinstall the current component package? The service will restart briefly during installation.',
-          ),
+      _(
+        'Reinstall the current component package? The service will restart briefly during installation.',
+      ),
     ),
     E(
       'div',
@@ -51,8 +46,5 @@ export function confirmReinstallAction(
     ),
   ]);
 
-  ui.showModal(
-    `${isRemove ? _('Remove') : _('Reinstall')} ${cardTitle}`,
-    modalBody,
-  );
+  ui.showModal(`${_('Reinstall')} ${cardTitle}`, modalBody);
 }

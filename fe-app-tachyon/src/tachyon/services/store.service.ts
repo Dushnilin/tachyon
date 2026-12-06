@@ -264,8 +264,6 @@ export interface StoreType {
     tachyon_core_repo_url?: string;
     tachyon_core_backup_version?: string;
     tachyon_core_backup_time?: number;
-    warp_scanner_installed?: number;
-    warp_scanner_version?: string;
     active_engine?: string;
     server_inbounds_enabled_count: number;
     direct_bypass_enabled?: number;
@@ -332,10 +330,6 @@ export interface StoreType {
     tachyonCoreInstall: { loading: boolean };
     tachyonCoreReinstall: { loading: boolean };
     tachyonCoreRollback: { loading: boolean };
-    warpScannerCheck: { loading: boolean };
-    warpScannerInstall: { loading: boolean };
-    warpScannerReinstall: { loading: boolean };
-    warpScannerRemove: { loading: boolean };
   };
   updatesChecks: Record<
     Tachyon.ComponentName,

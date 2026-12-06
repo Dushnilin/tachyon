@@ -160,14 +160,9 @@ export const initialDiagnosticStore: Pick<
     tachyonCoreInstall: { loading: false },
     tachyonCoreReinstall: { loading: false },
     tachyonCoreRollback: { loading: false },
-    warpScannerCheck: { loading: false },
-    warpScannerInstall: { loading: false },
-    warpScannerReinstall: { loading: false },
-    warpScannerRemove: { loading: false },
   },
   updatesChecks: {
     tachyon: { status: null, latest_version: '', release_url: '' },
     'tachyon-core': { status: null, latest_version: '', release_url: '' },
-    'warp-scanner': { status: null, latest_version: '', release_url: '' },
   },
 };

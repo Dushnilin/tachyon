@@ -4501,98 +4501,61 @@ async fn try_fast_core_and_crypto(
             }
         },
         "warp_auto_status" => {
-            let id_opt = rest.first().map(|s| s.trim()).filter(|s| !s.is_empty());
-            let payload = crate::warp_auto::get_public_status(state, id_opt).await;
-            let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-            Some((0, format!("{s}\n"), String::new()))
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let id_opt = rest.first().map(|s| s.trim()).filter(|s| !s.is_empty());
+                let payload = crate::warp_auto::get_public_status(state, id_opt).await;
+                let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
         }
         "warp_auto_scan" => {
-            let id = rest.first().map(|s| s.trim()).unwrap_or("");
-            let force = rest.get(1).is_some_and(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "force"
-                )
-            });
-            let async_mode = rest.get(2).is_some_and(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "async"
-                )
-            });
-            if async_mode {
-                let payload = crate::warp_auto::start_warp_auto_scan_async(core, id, force).await;
-                let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-                let code = if payload.get("ok").and_then(Value::as_bool) == Some(true) {
-                    0
-                } else {
-                    1
-                };
-                return Some((code, format!("{s}\n"), String::new()));
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
             }
-            match Box::pin(crate::warp_auto::run_warp_auto_scan_target(core, id, force)).await {
-                Ok(payload) => {
-                    {
-                        let d_now = state.data.read().await;
-                        sync_section_cache(&d_now);
-                    }
+            #[cfg(feature = "warp-auto")]
+            {
+                let id = rest.first().map(|s| s.trim()).unwrap_or("");
+                let force = rest.get(1).is_some_and(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "force"
+                    )
+                });
+                let async_mode = rest.get(2).is_some_and(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "async"
+                    )
+                });
+                if async_mode {
+                    let payload =
+                        crate::warp_auto::start_warp_auto_scan_async(core, id, force).await;
                     let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-                    Some((0, format!("{s}\n"), String::new()))
+                    let code = if payload.get("ok").and_then(Value::as_bool) == Some(true) {
+                        0
+                    } else {
+                        1
+                    };
+                    return Some((code, format!("{s}\n"), String::new()));
                 }
-                Err(e) => {
-                    let msg = e.to_string();
-                    let s = serde_json::to_string(&json!({
-                        "success": false,
-                        "ok": false,
-                        "error": msg,
-                    }))
-                    .unwrap_or_else(|_| "{\"success\":false}".to_string());
-                    Some((1, format!("{s}\n"), format!("{msg}\n")))
-                }
-            }
-        }
-        "warp_auto_cancel" => {
-            let id = rest.first().map(|s| s.trim()).unwrap_or("");
-            let cancelled = crate::warp_auto::cancel_warp_auto_scan(id);
-            let s = serde_json::to_string(&json!({
-                "success": true,
-                "ok": true,
-                "cancelled": cancelled,
-                "source_id": id,
-            }))
-            .unwrap_or_else(|_| "{\"ok\":true}".to_string());
-            Some((0, format!("{s}\n"), String::new()))
-        }
-        "warp_auto_pin_slot" => {
-            let id = rest.first().map(|s| s.trim()).unwrap_or("");
-            let slot: u8 = rest.get(1).and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-            let pinned = rest.get(2).is_none_or(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            });
-            if id.is_empty() || slot == 0 {
-                let s = serde_json::to_string(&json!({
-                    "success": false,
-                    "ok": false,
-                    "error": "Usage: warp_auto_pin_slot <source_id> <slot> [1|0]",
-                }))
-                .unwrap_or_else(|_| "{\"success\":false}".to_string());
-                Some((1, format!("{s}\n"), String::new()))
-            } else {
-                match Box::pin(crate::warp_auto::set_slot_pinned(core, id, slot, pinned)).await {
-                    Ok(st) => {
+                match Box::pin(crate::warp_auto::run_warp_auto_scan_target(core, id, force)).await {
+                    Ok(payload) => {
                         {
                             let d_now = state.data.read().await;
                             sync_section_cache(&d_now);
                         }
-                        let s = serde_json::to_string(&json!({
-                            "success": true,
-                            "ok": true,
-                            "source": st,
-                        }))
-                        .unwrap_or_else(|_| "{}".to_string());
+                        let s =
+                            serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
                         Some((0, format!("{s}\n"), String::new()))
                     }
                     Err(e) => {
@@ -4608,54 +4571,159 @@ async fn try_fast_core_and_crypto(
                 }
             }
         }
-        "warp_auto_services" => {
-            let refresh = rest.first().is_some_and(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "refresh"
-                )
-            });
-            let payload =
-                Box::pin(crate::warp_auto::get_services_catalog_json(state, refresh)).await;
-            let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-            Some((0, format!("{s}\n"), String::new()))
+        "warp_auto_cancel" => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let id = rest.first().map(|s| s.trim()).unwrap_or("");
+                let cancelled = crate::warp_auto::cancel_warp_auto_scan(id);
+                let s = serde_json::to_string(&json!({
+                    "success": true,
+                    "ok": true,
+                    "cancelled": cancelled,
+                    "source_id": id,
+                }))
+                .unwrap_or_else(|_| "{\"ok\":true}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
         }
-        "warp_auto_deploy" => {
-            let raw_json = rest.first().map(|s| s.trim()).unwrap_or("{}");
-            let val = serde_json::from_str::<Value>(raw_json).unwrap_or_else(|_| json!({}));
-            match Box::pin(crate::warp_auto::deploy_warp_auto_slots(core, &val)).await {
-                Ok(payload) => {
-                    let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-                    Some((0, format!("{s}\n"), String::new()))
-                }
-                Err(e) => {
-                    let msg = e.to_string();
+        "warp_auto_pin_slot" => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let id = rest.first().map(|s| s.trim()).unwrap_or("");
+                let slot: u8 = rest.get(1).and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+                let pinned = rest.get(2).is_none_or(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    )
+                });
+                if id.is_empty() || slot == 0 {
                     let s = serde_json::to_string(&json!({
                         "success": false,
                         "ok": false,
-                        "error": msg,
+                        "error": "Usage: warp_auto_pin_slot <source_id> <slot> [1|0]",
                     }))
                     .unwrap_or_else(|_| "{\"success\":false}".to_string());
-                    Some((1, format!("{s}\n"), format!("{msg}\n")))
+                    Some((1, format!("{s}\n"), String::new()))
+                } else {
+                    match Box::pin(crate::warp_auto::set_slot_pinned(core, id, slot, pinned)).await
+                    {
+                        Ok(st) => {
+                            {
+                                let d_now = state.data.read().await;
+                                sync_section_cache(&d_now);
+                            }
+                            let s = serde_json::to_string(&json!({
+                                "success": true,
+                                "ok": true,
+                                "source": st,
+                            }))
+                            .unwrap_or_else(|_| "{}".to_string());
+                            Some((0, format!("{s}\n"), String::new()))
+                        }
+                        Err(e) => {
+                            let msg = e.to_string();
+                            let s = serde_json::to_string(&json!({
+                                "success": false,
+                                "ok": false,
+                                "error": msg,
+                            }))
+                            .unwrap_or_else(|_| "{\"success\":false}".to_string());
+                            Some((1, format!("{s}\n"), format!("{msg}\n")))
+                        }
+                    }
+                }
+            }
+        }
+        "warp_auto_services" => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let refresh = rest.first().is_some_and(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "refresh"
+                    )
+                });
+                let payload =
+                    Box::pin(crate::warp_auto::get_services_catalog_json(state, refresh)).await;
+                let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+        }
+        "warp_auto_deploy" => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let raw_json = rest.first().map(|s| s.trim()).unwrap_or("{}");
+                let val = serde_json::from_str::<Value>(raw_json).unwrap_or_else(|_| json!({}));
+                match Box::pin(crate::warp_auto::deploy_warp_auto_slots(core, &val)).await {
+                    Ok(payload) => {
+                        let s =
+                            serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                        Some((0, format!("{s}\n"), String::new()))
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let s = serde_json::to_string(&json!({
+                            "success": false,
+                            "ok": false,
+                            "error": msg,
+                        }))
+                        .unwrap_or_else(|_| "{\"success\":false}".to_string());
+                        Some((1, format!("{s}\n"), format!("{msg}\n")))
+                    }
                 }
             }
         }
         "warp_auto_export" => {
-            let id = rest.first().map(|s| s.trim()).unwrap_or("");
-            match Box::pin(crate::warp_auto::export_warp_auto_source(state, id)).await {
-                Ok(payload) => {
-                    let s = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-                    Some((0, format!("{s}\n"), String::new()))
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    let s = serde_json::to_string(&json!({
-                        "success": false,
-                        "ok": false,
-                        "error": msg,
-                    }))
-                    .unwrap_or_else(|_| "{\"success\":false}".to_string());
-                    Some((1, format!("{s}\n"), format!("{msg}\n")))
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let id = rest.first().map(|s| s.trim()).unwrap_or("");
+                match Box::pin(crate::warp_auto::export_warp_auto_source(state, id)).await {
+                    Ok(payload) => {
+                        let s =
+                            serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                        Some((0, format!("{s}\n"), String::new()))
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let s = serde_json::to_string(&json!({
+                            "success": false,
+                            "ok": false,
+                            "error": msg,
+                        }))
+                        .unwrap_or_else(|_| "{\"success\":false}".to_string());
+                        Some((1, format!("{s}\n"), format!("{msg}\n")))
+                    }
                 }
             }
         }
@@ -5128,12 +5196,14 @@ fn build_preserved_full_config_json(d: &crate::store::RouterStoreData) -> Value 
     let guest_mode_enabled = d.is_guest_mode_enabled();
     let telegram_enabled = d.is_telegram_enabled();
     let hosts_lists = d.settings.hosts_list_urls.len();
+    let (warp_auto_sources, enabled_warp_auto_sources) = d.preserved_warp_auto_sources_counts();
     let total_items = servers
         + profiles
         + schedules
         + usize::from(guest_mode_enabled)
         + usize::from(telegram_enabled)
-        + hosts_lists;
+        + hosts_lists
+        + warp_auto_sources;
     json!({
         "has_preserved": total_items > 0,
         "servers": servers,
@@ -5143,6 +5213,8 @@ fn build_preserved_full_config_json(d: &crate::store::RouterStoreData) -> Value 
         "guest_mode_enabled": guest_mode_enabled,
         "telegram_enabled": telegram_enabled,
         "hosts_lists": hosts_lists,
+        "warp_auto_sources": warp_auto_sources,
+        "enabled_warp_auto_sources": enabled_warp_auto_sources,
     })
 }
 
@@ -5675,13 +5747,17 @@ async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
         obj.insert("byedpi_installed".to_string(), json!(0));
         obj.insert("wdtt_installed".to_string(), json!(0));
         obj.insert("olcrtc_installed".to_string(), json!(0));
-        let warp_scanner_ver = crate::warp_auto::detect_scanner_version();
-        let warp_scanner_installed = i32::from(crate::warp_auto::detect_scanner_binary().is_some());
-        obj.insert(
-            "warp_scanner_installed".to_string(),
-            json!(warp_scanner_installed),
-        );
-        obj.insert("warp_scanner_version".to_string(), json!(warp_scanner_ver));
+        #[cfg(feature = "warp-auto")]
+        {
+            let warp_scanner_ver = crate::warp_auto::detect_scanner_version().await;
+            let warp_scanner_installed =
+                i32::from(crate::warp_auto::detect_scanner_binary().is_some());
+            obj.insert(
+                "warp_scanner_installed".to_string(),
+                json!(warp_scanner_installed),
+            );
+            obj.insert("warp_scanner_version".to_string(), json!(warp_scanner_ver));
+        }
         obj.insert("ram_total_mb".to_string(), json!(sys.memory_total_mb));
         obj.insert(
             "ram_free_mb".to_string(),
@@ -16546,6 +16622,7 @@ async fn sync_uci_to_rust_store_inner(
                     persist_json_sections(&store);
                 }
             }
+            #[cfg(feature = "warp-auto")]
             crate::warp_auto::prune_orphan_state_files(state, &candidate);
             sync_section_cache(&candidate);
             let next_update_channel = crate::updater::normalize_update_channel(

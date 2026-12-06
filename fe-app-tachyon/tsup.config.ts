@@ -77,6 +77,20 @@ export function renderSwitchEvent() {
 }
 export function openSwitchHistory() {}
 `,
+    'src/helpers/warpAutoServiceUi': `
+export const FALLBACK_SERVICE_CATALOG = [];
+export function parseServiceCsv() { return []; }
+export function formatServiceCsv() { return ''; }
+export function filterServiceCatalog() { return []; }
+export function classifyServiceBadge() { return { label: '', tone: 'muted' }; }
+export function summarizePoolServiceMatches() {
+  return { qualified: 0, partial: 0, stale: 0, untested: 0 };
+}
+export function formatWarpAutoErrorBanner(raw) {
+  return { title: String(raw || ''), details: '' };
+}
+export function buildDeployPayload() { return {}; }
+`,
 };
 
 const lightStubbedKeys = new Set<string>();

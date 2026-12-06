@@ -47,7 +47,7 @@ pub async fn get_public_status(state: &AppState, source_id: Option<&str>) -> Val
         collect_all_public_statuses(state, &d)
     };
     let scanner_path = detect_scanner_binary().unwrap_or_default();
-    let scanner_version = detect_scanner_version();
+    let scanner_version = detect_scanner_version().await;
     let scanner_compatible =
         !scanner_version.is_empty() && is_compatible_scanner_version(&scanner_version);
     let filter_id = source_id.map(str::trim).filter(|s| !s.is_empty());
@@ -547,7 +547,7 @@ async fn scan_and_reconcile_source_with_reg(
     let scanner_mode = ScannerBackend::parse(&src_snapshot.warp_auto_scanner);
     let scanner_bin = detect_scanner_binary();
     let scanner_ver = if scanner_bin.is_some() {
-        detect_scanner_version()
+        detect_scanner_version().await
     } else {
         String::new()
     };

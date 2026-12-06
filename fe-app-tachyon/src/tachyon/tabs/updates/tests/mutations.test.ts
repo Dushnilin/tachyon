@@ -63,23 +63,4 @@ describe('computeSystemInfoMutation', () => {
     expect(nextSystemInfo.tachyon_core_tailscale).toBe(1);
     expect(nextSystemInfo.tachyon_core_cert_pin).toBe(1);
   });
-
-  it('updates warp-scanner state on install and remove', () => {
-    const installed = computeSystemInfoMutation(initialSystemInfo, {
-      component: 'warp-scanner',
-      action: 'install',
-      current_version: '0.15.0',
-      latest_version: '0.15.0',
-    }).nextSystemInfo;
-    expect(installed.warp_scanner_installed).toBe(1);
-    expect(installed.warp_scanner_version).toBe('0.15.0');
-
-    const removed = computeSystemInfoMutation(installed, {
-      component: 'warp-scanner',
-      action: 'remove',
-      current_version: 'not installed',
-    }).nextSystemInfo;
-    expect(removed.warp_scanner_installed).toBe(0);
-    expect(removed.warp_scanner_version).toBe('not installed');
-  });
 });

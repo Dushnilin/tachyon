@@ -50,6 +50,11 @@ export function buildPreservedSummaryItems(
       `${tr('списки hosts', 'hosts lists')}: ${preserved.hosts_lists}`,
     );
   }
+  if ((preserved.warp_auto_sources || 0) > 0) {
+    items.push(
+      `${tr('источники WARP Auto', 'WARP Auto sources')}: ${preserved.warp_auto_sources}`,
+    );
+  }
   return items;
 }
 
