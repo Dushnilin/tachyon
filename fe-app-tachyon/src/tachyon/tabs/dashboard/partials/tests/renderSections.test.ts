@@ -1,5 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
+import { store } from '../../../../services/store.service';
+import { LIGHT_EDITION_CAPABILITIES } from '../../../../helpers/edition';
 
 class MockMutationObserver {
   observe() {}
@@ -133,6 +135,7 @@ describe('renderSections', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    store.reset(['diagnosticsSystemInfo']);
   });
 
   it('renders service section without serviceStatus as a clean service card without latency button', () => {
@@ -2034,5 +2037,131 @@ describe('renderSections', () => {
       expect(labels).toContain(expectedLabel);
       expect(labels).not.toContain('AWG / WG');
     }
+  });
+
+  it('renders subscription guard warning banner with impacted sections in full and omits impacted sections in light', () => {
+    const guardedSection = {
+      code: 'proxy',
+      sectionName: 'proxy',
+      displayName: 'Proxy Section',
+      action: 'connection',
+      withTagSelect: true,
+      subscriptionSourceCount: 1,
+      subscriptionMetadata: [
+        {
+          sourceId: 'sub_main',
+          sourceSection: 'proxy-subscription-1',
+          sourceIndex: 1,
+          title: 'Main Feed',
+          guardStatus: 'kept_lkg_partial_shrink',
+          guardReason:
+            'Kept 8 cached LKG nodes instead of 1 partial/corrupt nodes',
+          impactedSections: ['proxy', 'streaming'],
+        },
+      ],
+      outbounds: [
+        {
+          code: 'n1',
+          displayName: 'Node 1',
+          type: 'vless',
+          latency: 40,
+          selected: true,
+          sourceGroup: 'sub:1',
+        },
+      ],
+    } as any;
+
+    const el = renderSections({
+      loading: false,
+      failed: false,
+      section: guardedSection,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+    });
+
+    const guardAlert = el.querySelector(
+      '.tachyon_dashboard-page__subscription-meta__guard-alert',
+    );
+    expect(guardAlert).not.toBeNull();
+    expect(guardAlert?.textContent).toContain('Kept 8 cached LKG nodes');
+    expect(guardAlert?.textContent).toContain('proxy, streaming');
+
+    store.set({
+      diagnosticsSystemInfo: {
+        ...store.get().diagnosticsSystemInfo,
+        tachyon_edition: 'light',
+        edition_capabilities: LIGHT_EDITION_CAPABILITIES,
+      },
+    });
+    const lightEl = renderSections({
+      loading: false,
+      failed: false,
+      section: guardedSection,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+    });
+    const lightGuardAlert = lightEl.querySelector(
+      '.tachyon_dashboard-page__subscription-meta__guard-alert',
+    );
+    expect(lightGuardAlert).not.toBeNull();
+    expect(lightGuardAlert?.textContent).toContain('Kept 8 cached LKG nodes');
+    expect(lightGuardAlert?.textContent).not.toContain('proxy, streaming');
+
+    store.reset(['diagnosticsSystemInfo']);
+    const healthyEl = renderSections({
+      loading: false,
+      failed: false,
+      section: {
+        code: 'proxy',
+        sectionName: 'proxy',
+        displayName: 'Proxy Section',
+        action: 'connection',
+        withTagSelect: true,
+        subscriptionSourceCount: 1,
+        subscriptionMetadata: [
+          {
+            sourceId: 'sub_main',
+            sourceSection: 'proxy-subscription-1',
+            sourceIndex: 1,
+            title: 'Main Feed',
+          },
+        ],
+        outbounds: [
+          {
+            code: 'n1',
+            displayName: 'Node 1',
+            type: 'vless',
+            latency: 40,
+            selected: true,
+            sourceGroup: 'sub:1',
+          },
+        ],
+      } as any,
+      onTestLatency: vi.fn(),
+      onChooseOutbound: vi.fn(),
+      onCopyOutbound: vi.fn(),
+      onShowUrlTestInfo: vi.fn(),
+      onShowPriorityInfo: vi.fn(),
+      onUpdateSubscription: vi.fn(),
+      latencyFetching: false,
+      subscriptionUpdating: false,
+    });
+    expect(
+      healthyEl.querySelector(
+        '.tachyon_dashboard-page__subscription-meta__guard-alert',
+      ),
+    ).toBeNull();
   });
 });

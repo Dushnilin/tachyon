@@ -3148,6 +3148,12 @@ pub struct OutboundSource {
     pub sub_expire_unix: i64,
     #[serde(default)]
     pub sub_last_error: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sub_guard_status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sub_guard_reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_impacted_sections: Vec<String>,
     #[serde(default)]
     pub cached_nodes: Vec<ParsedProxyNode>,
     #[serde(default)]
@@ -7511,6 +7517,9 @@ impl RouterStoreData {
                                 src.sub_total_bytes = prev.sub_total_bytes;
                                 src.sub_expire_unix = prev.sub_expire_unix;
                                 src.sub_last_error = prev.sub_last_error.clone();
+                                src.sub_guard_status = prev.sub_guard_status.clone();
+                                src.sub_guard_reason = prev.sub_guard_reason.clone();
+                                src.sub_impacted_sections = prev.sub_impacted_sections.clone();
                                 src.last_updated_unix = prev.last_updated_unix;
                                 if src.sub_preferred_user_agent.is_empty() {
                                     src.sub_preferred_user_agent =
@@ -18499,5 +18508,147 @@ config outbound_source 'awg_legacy_res'
             .find(|s| s.id == "awg_res")
             .unwrap();
         assert_eq!(s1_re.wg_reserved, "98, 154, 54");
+    }
+
+    #[tokio::test]
+    async fn test_yaml_sub_guard_fields_persist_across_full_light_full_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-yaml-sub-guard-flf-{}-{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let yaml_path = dir.join("tachyon.yaml");
+
+        // Seed a Full-authored unified tachyon.yaml containing sub_guard_* metadata,
+        // cached_nodes, Data Plane sections, and Full-only sections (`servers`, `profiles`, `telegram`).
+        let mut seed = RouterStoreData::factory_defaults();
+        seed.settings.tun_mtu = 1420;
+        seed.outbound_sources.push(OutboundSource {
+            id: "sub_guard".to_string(),
+            enabled: true,
+            name: "MainSub".to_string(),
+            source_type: "subscription".to_string(),
+            subscription_urls: vec!["https://example.invalid/sub".to_string()],
+            sub_title: "LKG Feed".to_string(),
+            sub_guard_status: "kept_lkg_partial_shrink".to_string(),
+            sub_guard_reason: "Kept 6 cached LKG nodes instead of 1 partial/corrupt nodes"
+                .to_string(),
+            sub_impacted_sections: vec!["Main".to_string(), "Streaming".to_string()],
+            cached_nodes: vec![ParsedProxyNode {
+                tag: "sub-node-1".to_string(),
+                protocol: "vless".to_string(),
+                server: "203.0.113.10".to_string(),
+                server_port: 443,
+                country: "DE".to_string(),
+                raw_uri: "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443#sub-node-1"
+                    .to_string(),
+                outbound_json: serde_json::json!({
+                    "type": "vless",
+                    "tag": "sub-node-1",
+                    "server": "203.0.113.10",
+                    "server_port": 443,
+                    "uuid": "11111111-1111-1111-1111-111111111111"
+                }),
+            }],
+            ..Default::default()
+        });
+        if let Some(main_sec) = seed.sections.first_mut() {
+            main_sec.enabled = true;
+            main_sec.outbound_source_refs = vec!["sub_guard".to_string()];
+        }
+        let mut doc = build_unified_tachyon_yaml_map(&seed);
+        doc.insert(
+            "upstreams".to_string(),
+            serde_json::json!([{ "id": "dp-preserved-node", "type": "direct" }]),
+        );
+        if let Some(router_obj) = doc.get_mut("router").and_then(Value::as_object_mut) {
+            router_obj.insert(
+                "servers".to_string(),
+                serde_json::json!([{
+                    "id": "srv-full-only",
+                    "enabled": true,
+                    "label": "Full Inbound",
+                    "protocol": "vless",
+                    "listen_port": 8443
+                }]),
+            );
+        }
+        if let Some(policies_obj) = doc.get_mut("policies").and_then(Value::as_object_mut) {
+            policies_obj.insert(
+                "profiles".to_string(),
+                serde_json::json!([{
+                    "id": "prof-full-only",
+                    "enabled": true,
+                    "name": "Kids"
+                }]),
+            );
+        }
+        doc.insert(
+            "telegram".to_string(),
+            serde_json::json!({ "enabled": true, "router_name": "TestRouter" }),
+        );
+        let full_yaml = crate::yaml_codec::to_yaml_string(&Value::Object(doc));
+        std::fs::write(&yaml_path, full_yaml).unwrap();
+
+        let state = AppState::load_or_create(&yaml_path).expect("load unified yaml");
+        {
+            let mut d = state.data.write().await;
+            let src = d
+                .outbound_sources
+                .iter()
+                .find(|s| s.id == "sub_guard")
+                .expect("sub_guard source");
+            assert_eq!(src.sub_guard_status, "kept_lkg_partial_shrink");
+            assert!(src.sub_guard_reason.contains("Kept 6 cached LKG nodes"));
+            assert_eq!(
+                src.sub_impacted_sections,
+                vec!["Main".to_string(), "Streaming".to_string()]
+            );
+            assert_eq!(src.cached_nodes.len(), 1);
+            assert_eq!(d.preserved_servers_counts().0, 1);
+            assert_eq!(d.preserved_profiles_count(), 1);
+            assert!(d.is_telegram_enabled());
+            d.settings.tun_mtu = 1408;
+        }
+        assert!(state.save().await.unwrap());
+
+        let saved_raw = std::fs::read_to_string(&yaml_path).unwrap();
+        assert!(saved_raw.contains("dp-preserved-node"));
+        assert!(saved_raw.contains("srv-full-only"));
+        assert!(saved_raw.contains("prof-full-only"));
+        assert!(saved_raw.contains("kept_lkg_partial_shrink"));
+        assert!(saved_raw.contains("Streaming"));
+
+        let reloaded = AppState::load_or_create(&yaml_path).expect("reload after save");
+        {
+            let mut d = reloaded.data.write().await;
+            let src = d
+                .outbound_sources
+                .iter_mut()
+                .find(|s| s.id == "sub_guard")
+                .expect("reloaded sub_guard source");
+            assert_eq!(src.sub_guard_status, "kept_lkg_partial_shrink");
+            assert_eq!(
+                src.sub_impacted_sections,
+                vec!["Main".to_string(), "Streaming".to_string()]
+            );
+            assert_eq!(src.cached_nodes[0].tag, "sub-node-1");
+
+            // Clearing guard fields omits them cleanly from tachyon.yaml without touching other fields.
+            src.sub_guard_status.clear();
+            src.sub_guard_reason.clear();
+            src.sub_impacted_sections.clear();
+        }
+        assert!(reloaded.save().await.unwrap());
+        let cleared_raw = std::fs::read_to_string(&yaml_path).unwrap();
+        assert!(!cleared_raw.contains("sub_guard_status"));
+        assert!(!cleared_raw.contains("sub_guard_reason"));
+        assert!(!cleared_raw.contains("sub_impacted_sections"));
+        assert!(cleared_raw.contains("dp-preserved-node"));
+        assert!(cleared_raw.contains("srv-full-only"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

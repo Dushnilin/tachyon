@@ -5399,7 +5399,7 @@ impl CoreManager {
         cur
     }
 
-    /// Parse raw subscription content into usable nodes and return the count of dropped `.invalid` / unsupported-client stubs.
+    /// Parse raw subscription content into usable nodes and return `(nodes, dropped_invalid_stubs)`.
     pub(crate) fn parse_subscription_payload_with_stats(
         raw: &str,
     ) -> (Vec<ParsedProxyNode>, usize) {
@@ -5411,6 +5411,29 @@ impl CoreManager {
         raw: &str,
     ) -> (Vec<ParsedProxyNode>, usize, usize) {
         Self::parse_subscription_payload_depth_full(raw, 0)
+    }
+
+    /// Parse raw subscription content returning `(nodes, dropped_invalid_stubs, malformed_lines)`.
+    #[cfg(test)]
+    pub(crate) fn parse_subscription_payload_detailed(
+        raw: &str,
+    ) -> (Vec<ParsedProxyNode>, usize, usize) {
+        let (nodes, stubs, _dropped_total, unparsed_skipped) =
+            Self::parse_subscription_payload_depth_all(raw, 0);
+        (nodes, stubs, unparsed_skipped)
+    }
+
+    fn parse_subscription_payload_all_stats(
+        raw: &str,
+    ) -> (Vec<ParsedProxyNode>, usize, usize, usize) {
+        let (nodes, stubs, dropped_total, unparsed_skipped) =
+            Self::parse_subscription_payload_depth_all(raw, 0);
+        (
+            nodes,
+            stubs,
+            unparsed_skipped,
+            dropped_total + unparsed_skipped,
+        )
     }
 
     fn is_proxy_uri_or_token_line(line: &str) -> bool {
@@ -5473,17 +5496,26 @@ impl CoreManager {
         raw: &str,
         depth: usize,
     ) -> (Vec<ParsedProxyNode>, usize, usize) {
+        let (nodes, stubs, dropped_total, unparsed_skipped) =
+            Self::parse_subscription_payload_depth_all(raw, depth);
+        (nodes, stubs, dropped_total + unparsed_skipped)
+    }
+
+    fn parse_subscription_payload_depth_all(
+        raw: &str,
+        depth: usize,
+    ) -> (Vec<ParsedProxyNode>, usize, usize, usize) {
         if depth > 4 {
-            return (Vec::new(), 0, 0);
+            return (Vec::new(), 0, 0, 0);
         }
         let cleaned_bom = raw.trim_start_matches('\u{feff}').trim();
         if cleaned_bom.is_empty() {
-            return (Vec::new(), 0, 0);
+            return (Vec::new(), 0, 0, 0);
         }
 
         let unwrapped = Self::unwrap_subscription_entry(cleaned_bom);
         if unwrapped != cleaned_bom {
-            return Self::parse_subscription_payload_depth_full(&unwrapped, depth + 1);
+            return Self::parse_subscription_payload_depth_all(&unwrapped, depth + 1);
         }
 
         let stripped_body = strip_subscription_comment_wrapper(cleaned_bom);
@@ -5575,6 +5607,7 @@ impl CoreManager {
             }
             if !line_nodes.is_empty() {
                 out = line_nodes;
+                // Only treat unparsed lines as malformed/skipped when at least one URI parsed cleanly.
                 unparsed_skipped += line_skipped;
             }
         }
@@ -5589,10 +5622,13 @@ impl CoreManager {
                     let decoded_str = decode_text_lossy_with_bom(&decoded_bytes);
                     let decoded_trim = decoded_str.trim_start_matches('\u{feff}').trim();
                     if !decoded_trim.is_empty() && decoded_trim != candidate_str {
-                        let (sub_nodes, sub_stubs, sub_skipped) =
-                            Self::parse_subscription_payload_depth_full(decoded_trim, depth + 1);
-                        if !sub_nodes.is_empty() || sub_stubs > 0 || sub_skipped > 0 {
-                            return (sub_nodes, sub_stubs, sub_skipped);
+                        let (sub_nodes, sub_stubs, sub_dropped, sub_unparsed) =
+                            Self::parse_subscription_payload_depth_all(decoded_trim, depth + 1);
+                        if !sub_nodes.is_empty()
+                            || sub_stubs > 0
+                            || (sub_dropped + sub_unparsed) > 0
+                        {
+                            return (sub_nodes, sub_stubs, sub_dropped, sub_unparsed);
                         }
                     }
                 }
@@ -5675,7 +5711,7 @@ impl CoreManager {
         for node in &mut out {
             config_gen::assign_unique_node_tag(node, &mut taken_tags);
         }
-        (out, dropped_invalid_stubs, dropped_total + unparsed_skipped)
+        (out, dropped_invalid_stubs, dropped_total, unparsed_skipped)
     }
 
     pub(crate) fn normalize_core_subscription_outbounds(
@@ -6094,14 +6130,6 @@ impl CoreManager {
             None
         };
 
-        struct SubFetchResult {
-            id: String,
-            nodes: Vec<ParsedProxyNode>,
-            skipped_count: usize,
-            last_fetch_err: Option<String>,
-            updated_src: Box<crate::store::OutboundSource>,
-        }
-
         let mut fetched_results: Vec<SubFetchResult> = Vec::new();
         for orig_src in &snapshot.sources {
             let mut src = Box::new(orig_src.as_ref().clone());
@@ -6179,6 +6207,8 @@ impl CoreManager {
             let mut taken_tags: HashSet<String> = HashSet::new();
             let mut skipped_count = 0usize;
             let mut last_fetch_err: Option<String> = None;
+            let mut parse_issues = 0usize;
+            let mut failed_entries = 0usize;
 
             if !src.merged_subscription_ids.is_empty() && entries.is_empty() {
                 let mut seen_ids = HashSet::from([src.id.clone()]);
@@ -6241,6 +6271,7 @@ impl CoreManager {
                     }
                     match res {
                         Ok((core_nodes, stubs, core_meta, ua_used)) => {
+                            parse_issues = parse_issues.saturating_add(stubs);
                             had_successful_entry = true;
                             merge_sub_source_metadata(&mut fresh_meta, &core_meta);
                             if !ua_used.is_empty() && ua_used != "inline" {
@@ -6258,6 +6289,7 @@ impl CoreManager {
                             );
                         }
                         Err(err_str) => {
+                            failed_entries += 1;
                             if last_fetch_err.is_none() {
                                 last_fetch_err = Some(format!("{entry}: {err_str}"));
                             }
@@ -6276,6 +6308,7 @@ impl CoreManager {
                     .await
                     {
                         Ok((core_nodes, stubs, core_meta)) => {
+                            parse_issues = parse_issues.saturating_add(stubs);
                             had_successful_entry = true;
                             merge_sub_source_metadata(&mut fresh_meta, &core_meta);
                             skipped_count += stubs;
@@ -6290,10 +6323,13 @@ impl CoreManager {
                         Err(err_str) => {
                             // Local payloads must keep parsing when the core
                             // binary is unavailable.
-                            let (fallback_nodes, _stubs, parse_skipped) =
-                                Self::parse_subscription_payload_with_full_stats(&payload);
+                            let (fallback_nodes, stubs, malformed, parse_skipped) =
+                                Self::parse_subscription_payload_all_stats(&payload);
+                            parse_issues =
+                                parse_issues.saturating_add(stubs).saturating_add(malformed);
                             skipped_count += parse_skipped;
                             if fallback_nodes.is_empty() {
+                                failed_entries += 1;
                                 if last_fetch_err.is_none() {
                                     last_fetch_err = Some(format!("{entry}: {err_str}"));
                                 }
@@ -6313,7 +6349,9 @@ impl CoreManager {
             }
 
             if !nodes.is_empty() {
-                last_fetch_err = None;
+                if failed_entries == 0 && parse_issues == 0 {
+                    last_fetch_err = None;
+                }
                 if had_successful_entry {
                     apply_refreshed_sub_metadata(&mut final_src, &fresh_meta, true);
                 }
@@ -6323,162 +6361,152 @@ impl CoreManager {
                 id: src.id.clone(),
                 nodes,
                 skipped_count,
+                parse_issues,
+                failed_entries,
                 last_fetch_err,
                 updated_src: src,
             });
         }
 
-        // Re-read fresh state right before committing so concurrent config edits are preserved.
+        const MAX_STALE_RETRIES: usize = 3;
         let finish_ts = unix_now_secs().max(now);
-        let mut candidate = Box::new(self.state.data.read().await.clone());
+        let mut applied_source_ids: Vec<String> = Vec::new();
         let mut updated_sources = 0usize;
         let mut total_accepted = 0usize;
         let mut total_skipped = 0usize;
-        let mut persist_needed = false;
         let mut core_reload_needed = false;
-        let mut mem_updates: Vec<(String, i64, String, u64, u64, String)> = Vec::new();
+        let mut committed = false;
 
-        for res in fetched_results {
-            let Some(src) = candidate
-                .outbound_sources
-                .iter_mut()
-                .find(|s| s.id == res.id && s.source_type == "subscription")
-            else {
-                continue;
-            };
-            // The ID alone is not enough: a request may have been in flight
-            // while its source was edited. Do not apply old nodes or metadata.
-            if !snapshot
-                .sources
-                .iter()
-                .any(|original| subscription_request_unchanged(original.as_ref(), src))
-            {
-                continue;
+        // Fast path: check read-only whether any source needs disk persistence before cloning `RouterStoreData`.
+        let needs_persist_initial = {
+            let guard = self.state.data.read().await;
+            sub_results_need_persist(&guard, &snapshot, &fetched_results)
+        };
+        if !needs_persist_initial {
+            let mut d = self.state.data.write().await;
+            if !sub_results_need_persist(&d, &snapshot, &fetched_results) {
+                let outcome =
+                    apply_fetched_sub_results(&mut d, &snapshot, &fetched_results, finish_ts);
+                updated_sources = outcome.updated_sources;
+                total_accepted = outcome.accepted_nodes;
+                total_skipped = outcome.skipped_nodes;
+                applied_source_ids = outcome.applied_source_ids;
+                self.state.bump_generation();
+                crate::ubus_bridge::sync_from_store_to_json_and_cache(&d);
+                committed = true;
             }
-            if !res.nodes.is_empty() {
-                let static_meta_changed = src.sub_title != res.updated_src.sub_title
-                    || src.sub_support_url != res.updated_src.sub_support_url
-                    || src.sub_web_page_url != res.updated_src.sub_web_page_url
-                    || src.sub_announce != res.updated_src.sub_announce
-                    || src.sub_total_bytes != res.updated_src.sub_total_bytes
-                    || src.sub_expire_unix != res.updated_src.sub_expire_unix
-                    || src.sub_preferred_user_agent != res.updated_src.sub_preferred_user_agent
-                    || (src.subscription_update_interval.trim().is_empty()
-                        && !res
-                            .updated_src
-                            .subscription_update_interval
-                            .trim()
-                            .is_empty());
+        }
 
-                src.sub_title = res.updated_src.sub_title;
-                src.sub_support_url = res.updated_src.sub_support_url;
-                src.sub_web_page_url = res.updated_src.sub_web_page_url;
-                src.sub_announce = res.updated_src.sub_announce;
-                src.sub_upload_bytes = res.updated_src.sub_upload_bytes;
-                src.sub_download_bytes = res.updated_src.sub_download_bytes;
-                src.sub_total_bytes = res.updated_src.sub_total_bytes;
-                src.sub_expire_unix = res.updated_src.sub_expire_unix;
-                if src.sub_preferred_user_agent != res.updated_src.sub_preferred_user_agent {
-                    src.sub_preferred_user_agent = res.updated_src.sub_preferred_user_agent;
-                }
-                if src.subscription_update_interval.trim().is_empty()
-                    && !res
-                        .updated_src
-                        .subscription_update_interval
-                        .trim()
-                        .is_empty()
+        if !committed {
+            for attempt in 0..MAX_STALE_RETRIES {
+                let (expected_generation, expected_fingerprint, mut candidate) = {
+                    let guard = self.state.data.read().await;
+                    if !sub_results_need_persist(&guard, &snapshot, &fetched_results) {
+                        drop(guard);
+                        let mut d = self.state.data.write().await;
+                        if !sub_results_need_persist(&d, &snapshot, &fetched_results) {
+                            let outcome = apply_fetched_sub_results(
+                                &mut d,
+                                &snapshot,
+                                &fetched_results,
+                                finish_ts,
+                            );
+                            updated_sources = outcome.updated_sources;
+                            total_accepted = outcome.accepted_nodes;
+                            total_skipped = outcome.skipped_nodes;
+                            applied_source_ids = outcome.applied_source_ids;
+                            self.state.bump_generation();
+                            crate::ubus_bridge::sync_from_store_to_json_and_cache(&d);
+                            committed = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    (
+                        self.state.store_generation(),
+                        transaction::compute_store_fingerprint(&guard),
+                        Box::new(guard.clone()),
+                    )
+                };
+                let outcome = apply_fetched_sub_results(
+                    &mut candidate,
+                    &snapshot,
+                    &fetched_results,
+                    finish_ts,
+                );
+                updated_sources = outcome.updated_sources;
+                total_accepted = outcome.accepted_nodes;
+                total_skipped = outcome.skipped_nodes;
+                core_reload_needed = outcome.core_reload_needed;
+                applied_source_ids = outcome.applied_source_ids;
+
+                let precondition = transaction::CommitPrecondition {
+                    expected_generation,
+                    expected_fingerprint,
+                };
+                match boxed_fut(|| {
+                    transaction::commit_transaction_boxed_checked(
+                        &self.state,
+                        candidate,
+                        "subscription",
+                        precondition,
+                    )
+                })
+                .await
                 {
-                    src.subscription_update_interval = res.updated_src.subscription_update_interval;
+                    Ok(_) => {
+                        let current = self.state.data.read().await;
+                        crate::ubus_bridge::sync_from_store_to_json_and_cache(&current);
+                        committed = true;
+                        break;
+                    }
+                    Err(e)
+                        if e.downcast_ref::<transaction::StaleTransactionError>()
+                            .is_some() =>
+                    {
+                        if attempt + 1 < MAX_STALE_RETRIES {
+                            continue;
+                        }
+                        self.state.live.write().await.push_event(
+                            "warn",
+                            "subscription",
+                            "Subscription commit skipped after concurrent config updates (concurrent edits preserved)",
+                        );
+                        return Ok(SubscriptionRefreshStats::default());
+                    }
+                    Err(e) => {
+                        self.state.live.write().await.push_event(
+                            "warn",
+                            "subscription",
+                            &format!(
+                                "Subscription state commit skipped (in-memory timestamp kept): {e:#}"
+                            ),
+                        );
+                        return Err(e);
+                    }
                 }
-
-                let nodes_changed = !nodes_materially_equal(&src.cached_nodes, &res.nodes);
-                if nodes_changed {
-                    core_reload_needed = true;
-                }
-                if nodes_changed || static_meta_changed {
-                    persist_needed = true;
-                }
-                total_accepted += res.nodes.len();
-                total_skipped += res.skipped_count;
-                src.cached_nodes = res.nodes;
-                src.last_updated_unix = finish_ts;
-                src.sub_last_error.clear();
-                updated_sources += 1;
-            } else {
-                total_skipped += res.skipped_count;
-                src.sub_last_error = res.last_fetch_err.unwrap_or_else(|| {
-                    "Не удалось загрузить или разобрать узлы подписки".to_string()
-                });
             }
-            mem_updates.push((
-                src.id.clone(),
-                src.last_updated_unix,
-                src.sub_last_error.clone(),
-                src.sub_upload_bytes,
-                src.sub_download_bytes,
-                src.sub_preferred_user_agent.clone(),
-            ));
+        }
+
+        if committed
+            && core_reload_needed
+            && !self.is_manually_stopped()
+            && let Err(err) = boxed_fut(|| self.apply_or_reload()).await
+        {
+            eprintln!("[tachyon] subscription refresh apply_or_reload failed: {err:#}");
+            self.state.live.write().await.push_event(
+                "warn",
+                "subscription",
+                &format!("Перезагрузка ядра после обновления подписки не выполнена: {err:#}"),
+            );
         }
 
         // A discarded response must not delay the next refresh of the edited source.
-        {
+        if committed && !applied_source_ids.is_empty() {
             let mut attempts = self.sub_last_attempt.lock().await;
-            for (id, ..) in &mem_updates {
-                attempts.insert(id.clone(), finish_ts);
+            for id in applied_source_ids {
+                attempts.insert(id, finish_ts);
             }
-        }
-
-        if persist_needed {
-            if let Err(e) = boxed_fut(|| {
-                transaction::commit_transaction_with_source(
-                    &self.state,
-                    (*candidate).clone(),
-                    "subscription",
-                )
-            })
-            .await
-            {
-                self.state.live.write().await.push_event(
-                    "warn",
-                    "subscription",
-                    &format!("Subscription state commit skipped (in-memory timestamp kept): {e:#}"),
-                );
-                return Err(e);
-            }
-            crate::ubus_bridge::sync_from_store_to_json_and_cache(&candidate);
-            if core_reload_needed
-                && !self.is_manually_stopped()
-                && let Err(err) = boxed_fut(|| self.apply_or_reload()).await
-            {
-                eprintln!("[tachyon] subscription refresh apply_or_reload failed: {err:#}");
-                self.state.live.write().await.push_event(
-                    "warn",
-                    "subscription",
-                    &format!("Перезагрузка ядра после обновления подписки не выполнена: {err:#}"),
-                );
-            }
-        } else if !mem_updates.is_empty() {
-            let mut d = self.state.data.write().await;
-            for (id, ts, err, up, down, pref_ua) in mem_updates {
-                if let Some(src) = d
-                    .outbound_sources
-                    .iter_mut()
-                    .find(|s| s.id == id && s.source_type == "subscription")
-                    && snapshot
-                        .sources
-                        .iter()
-                        .any(|original| subscription_request_unchanged(original.as_ref(), src))
-                {
-                    src.last_updated_unix = ts;
-                    src.sub_last_error = err;
-                    src.sub_upload_bytes = up;
-                    src.sub_download_bytes = down;
-                    src.sub_preferred_user_agent = pref_ua;
-                }
-            }
-            crate::ubus_bridge::sync_from_store_to_json_and_cache(&d);
-            drop(d);
-            self.state.bump_generation();
         }
         Ok(SubscriptionRefreshStats {
             updated_sources,
@@ -9601,6 +9629,254 @@ fn nodes_materially_equal(
     old_fps == new_fps
 }
 
+struct SubFetchResult {
+    id: String,
+    nodes: Vec<ParsedProxyNode>,
+    skipped_count: usize,
+    parse_issues: usize,
+    failed_entries: usize,
+    last_fetch_err: Option<String>,
+    updated_src: Box<crate::store::OutboundSource>,
+}
+
+struct ApplySubOutcome {
+    updated_sources: usize,
+    accepted_nodes: usize,
+    skipped_nodes: usize,
+    persist_needed: bool,
+    core_reload_needed: bool,
+    applied_source_ids: Vec<String>,
+}
+
+enum SubResultDisposition {
+    KeepLkgEmpty,
+    KeepLkgPartialShrink,
+    Accept {
+        persist_needed: bool,
+        core_reload_needed: bool,
+    },
+    RecordEmptyNoLkg,
+}
+
+fn static_sub_metadata_changed(
+    src: &crate::store::OutboundSource,
+    updated: &crate::store::OutboundSource,
+) -> bool {
+    src.sub_title != updated.sub_title
+        || src.sub_support_url != updated.sub_support_url
+        || src.sub_web_page_url != updated.sub_web_page_url
+        || src.sub_announce != updated.sub_announce
+        || src.sub_total_bytes != updated.sub_total_bytes
+        || src.sub_expire_unix != updated.sub_expire_unix
+        || src.sub_preferred_user_agent != updated.sub_preferred_user_agent
+        || (src.subscription_update_interval.trim().is_empty()
+            && !updated.subscription_update_interval.trim().is_empty())
+}
+
+fn evaluate_sub_result_disposition(
+    src: &crate::store::OutboundSource,
+    res: &SubFetchResult,
+) -> SubResultDisposition {
+    let prev_count = src.cached_nodes.len();
+    let new_count = res.nodes.len();
+    let issue_total = res.parse_issues.saturating_add(res.failed_entries);
+    let severe_shrink = prev_count >= 3 && new_count.saturating_mul(2) <= prev_count;
+    let partial_corrupt_shrink =
+        prev_count > 0 && new_count > 0 && issue_total > 0 && severe_shrink;
+
+    if new_count == 0 && prev_count > 0 {
+        SubResultDisposition::KeepLkgEmpty
+    } else if partial_corrupt_shrink {
+        SubResultDisposition::KeepLkgPartialShrink
+    } else if new_count > 0 {
+        let nodes_changed = !nodes_materially_equal(&src.cached_nodes, &res.nodes);
+        let static_meta_changed = static_sub_metadata_changed(src, &res.updated_src);
+        let guard_cleared = !src.sub_guard_status.is_empty()
+            || !src.sub_guard_reason.is_empty()
+            || !src.sub_impacted_sections.is_empty();
+        SubResultDisposition::Accept {
+            persist_needed: nodes_changed || static_meta_changed || guard_cleared,
+            core_reload_needed: nodes_changed,
+        }
+    } else {
+        SubResultDisposition::RecordEmptyNoLkg
+    }
+}
+
+fn sub_results_need_persist(
+    store: &crate::store::RouterStoreData,
+    snapshot: &SubscriptionRefreshSnapshot,
+    fetched_results: &[SubFetchResult],
+) -> bool {
+    for res in fetched_results {
+        let Some(src) = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == res.id && s.source_type == "subscription")
+        else {
+            continue;
+        };
+        if !snapshot
+            .sources
+            .iter()
+            .any(|original| subscription_request_unchanged(original.as_ref(), src))
+        {
+            continue;
+        }
+        if matches!(
+            evaluate_sub_result_disposition(src, res),
+            SubResultDisposition::Accept {
+                persist_needed: true,
+                ..
+            }
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Apply fetched subscription results to `candidate` with conservative LKG shrink/corrupt protection.
+#[inline(never)]
+fn apply_fetched_sub_results(
+    candidate: &mut crate::store::RouterStoreData,
+    snapshot: &SubscriptionRefreshSnapshot,
+    fetched_results: &[SubFetchResult],
+    finish_ts: i64,
+) -> ApplySubOutcome {
+    let mut outcome = ApplySubOutcome {
+        updated_sources: 0,
+        accepted_nodes: 0,
+        skipped_nodes: 0,
+        persist_needed: false,
+        core_reload_needed: false,
+        applied_source_ids: Vec::new(),
+    };
+
+    for res in fetched_results {
+        let disposition = {
+            let Some(src) = candidate
+                .outbound_sources
+                .iter()
+                .find(|s| s.id == res.id && s.source_type == "subscription")
+            else {
+                continue;
+            };
+            if !snapshot
+                .sources
+                .iter()
+                .any(|original| subscription_request_unchanged(original.as_ref(), src))
+            {
+                continue;
+            }
+            evaluate_sub_result_disposition(src, res)
+        };
+
+        #[cfg(feature = "monitoring-full")]
+        let impacted_sections = if matches!(
+            disposition,
+            SubResultDisposition::KeepLkgEmpty | SubResultDisposition::KeepLkgPartialShrink
+        ) {
+            crate::ubus_bridge::collect_impacted_sections_for_source(candidate, &res.id)
+        } else {
+            Vec::new()
+        };
+        #[cfg(not(feature = "monitoring-full"))]
+        let impacted_sections = Vec::new();
+
+        let Some(src) = candidate
+            .outbound_sources
+            .iter_mut()
+            .find(|s| s.id == res.id && s.source_type == "subscription")
+        else {
+            continue;
+        };
+
+        let prev_count = src.cached_nodes.len();
+        let new_count = res.nodes.len();
+        let issue_total = res.parse_issues.saturating_add(res.failed_entries);
+
+        match disposition {
+            SubResultDisposition::KeepLkgEmpty => {
+                // Keep both cached LKG nodes and provider metadata intact when refresh yields 0 nodes.
+                let reason = format!(
+                    "Kept {prev_count} cached LKG nodes: refresh returned 0 usable nodes ({issue_total} parse/fetch issues)"
+                );
+                src.sub_guard_status = "kept_lkg_empty".to_string();
+                src.sub_guard_reason = reason.clone();
+                src.sub_impacted_sections = impacted_sections;
+                src.sub_last_error = res.last_fetch_err.clone().unwrap_or(reason);
+                outcome.skipped_nodes += res.skipped_count;
+            }
+            SubResultDisposition::KeepLkgPartialShrink => {
+                // Keep both cached LKG nodes and provider metadata intact on partial/corrupt shrink.
+                let reason = format!(
+                    "Kept {prev_count} cached LKG nodes instead of {new_count} partial/corrupt nodes ({issue_total} parse/fetch issues)"
+                );
+                src.sub_guard_status = "kept_lkg_partial_shrink".to_string();
+                src.sub_guard_reason = reason.clone();
+                src.sub_impacted_sections = impacted_sections;
+                src.sub_last_error = res.last_fetch_err.clone().unwrap_or(reason);
+                outcome.skipped_nodes += res.skipped_count;
+            }
+            SubResultDisposition::Accept {
+                persist_needed,
+                core_reload_needed,
+            } => {
+                src.sub_title = res.updated_src.sub_title.clone();
+                src.sub_support_url = res.updated_src.sub_support_url.clone();
+                src.sub_web_page_url = res.updated_src.sub_web_page_url.clone();
+                src.sub_announce = res.updated_src.sub_announce.clone();
+                src.sub_upload_bytes = res.updated_src.sub_upload_bytes;
+                src.sub_download_bytes = res.updated_src.sub_download_bytes;
+                src.sub_total_bytes = res.updated_src.sub_total_bytes;
+                src.sub_expire_unix = res.updated_src.sub_expire_unix;
+                if src.sub_preferred_user_agent != res.updated_src.sub_preferred_user_agent {
+                    src.sub_preferred_user_agent = res.updated_src.sub_preferred_user_agent.clone();
+                }
+                if src.subscription_update_interval.trim().is_empty()
+                    && !res
+                        .updated_src
+                        .subscription_update_interval
+                        .trim()
+                        .is_empty()
+                {
+                    src.subscription_update_interval =
+                        res.updated_src.subscription_update_interval.clone();
+                }
+                if core_reload_needed {
+                    outcome.core_reload_needed = true;
+                }
+                if persist_needed {
+                    outcome.persist_needed = true;
+                    src.cached_nodes = res.nodes.clone();
+                }
+                src.last_updated_unix = finish_ts;
+                src.sub_last_error.clear();
+                src.sub_guard_status.clear();
+                src.sub_guard_reason.clear();
+                src.sub_impacted_sections.clear();
+                outcome.updated_sources += 1;
+                outcome.accepted_nodes += res.nodes.len();
+                outcome.skipped_nodes += res.skipped_count;
+            }
+            SubResultDisposition::RecordEmptyNoLkg => {
+                src.sub_guard_status.clear();
+                src.sub_guard_reason.clear();
+                src.sub_impacted_sections.clear();
+                src.sub_last_error = res.last_fetch_err.clone().unwrap_or_else(|| {
+                    "Не удалось загрузить или разобрать узлы подписки".to_string()
+                });
+                outcome.skipped_nodes += res.skipped_count;
+            }
+        }
+
+        outcome.applied_source_ids.push(src.id.clone());
+    }
+
+    outcome
+}
+
 fn parse_http_url_host_port(url: &str) -> Option<(String, u16)> {
     let trimmed = url.trim();
     let (default_port, after_scheme) = if let Some(rest) = trimmed.strip_prefix("https://") {
@@ -10673,6 +10949,9 @@ mod core_mgr_tests {
         updated.sub_upload_bytes = 12;
         updated.sub_download_bytes = 34;
         updated.sub_last_error = "old error".into();
+        updated.sub_guard_status = "kept_lkg_empty".into();
+        updated.sub_guard_reason = "reason".into();
+        updated.sub_impacted_sections = vec!["Main".into()];
         updated.last_updated_unix = 123;
         assert!(subscription_request_unchanged(&original, &updated));
     }
@@ -13900,6 +14179,355 @@ mod core_mgr_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn test_parse_subscription_payload_detailed_counts_malformed_lines() {
+        let payload = concat!(
+            "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443?encryption=none#DE1\n",
+            "vless://22222222-2222-2222-2222-222222222222@203.0.113.11:443?encryption=none#NL2\n",
+            "not_a_proxy_line\n",
+            "vmess://not_valid_base64!!!\n",
+        );
+        let (nodes, stubs, malformed) = CoreManager::parse_subscription_payload_detailed(payload);
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(stubs, 0);
+        assert_eq!(malformed, 2);
+    }
+
+    #[test]
+    fn test_subscription_shrink_guard_preserves_lkg_and_allows_clean_shrink() {
+        let mk_node = |idx: usize| ParsedProxyNode {
+            tag: format!("DE-{idx}"),
+            protocol: "vless".to_string(),
+            server: format!("203.0.113.{}", 10 + idx),
+            server_port: 443,
+            country: "DE".to_string(),
+            raw_uri: format!(
+                "vless://11111111-1111-1111-1111-111111111111@203.0.113.{}:443?encryption=none#DE-{idx}",
+                10 + idx
+            ),
+            outbound_json: json!({
+                "type": "vless",
+                "tag": format!("DE-{idx}"),
+                "server": format!("203.0.113.{}", 10 + idx),
+                "server_port": 443,
+                "uuid": "11111111-1111-1111-1111-111111111111",
+            }),
+        };
+
+        let cached_six: Vec<ParsedProxyNode> = (1..=6).map(mk_node).collect();
+        let mut store = crate::store::RouterStoreData::default();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "sub_guard".to_string(),
+            enabled: true,
+            name: "MainSub".to_string(),
+            source_type: "subscription".to_string(),
+            subscription_urls: vec!["https://example.invalid/sub".to_string()],
+            sub_title: "LKG Title".to_string(),
+            sub_expire_unix: 1_900_000_000,
+            sub_total_bytes: 100_000,
+            cached_nodes: cached_six,
+            last_updated_unix: 1000,
+            ..Default::default()
+        });
+        store.sections[0].enabled = true;
+        store.sections[0].outbound_source_refs = vec!["sub_guard".to_string()];
+
+        let snap = build_subscription_refresh_snapshot(&store, "sub_guard");
+        let base_src = Box::new(snap.sources[0].as_ref().clone());
+
+        // 1. Empty return with existing LKG keeps all 6 nodes, LKG metadata, and guard diagnostics
+        let mut cand_empty = store.clone();
+        assert!(!sub_results_need_persist(
+            &cand_empty,
+            &snap,
+            &[SubFetchResult {
+                id: "sub_guard".to_string(),
+                nodes: Vec::new(),
+                skipped_count: 0,
+                parse_issues: 0,
+                failed_entries: 1,
+                last_fetch_err: Some("HTTP 502".to_string()),
+                updated_src: base_src.clone(),
+            }]
+        ));
+        let out_empty = apply_fetched_sub_results(
+            &mut cand_empty,
+            &snap,
+            &[SubFetchResult {
+                id: "sub_guard".to_string(),
+                nodes: Vec::new(),
+                skipped_count: 0,
+                parse_issues: 0,
+                failed_entries: 1,
+                last_fetch_err: Some("HTTP 502".to_string()),
+                updated_src: base_src.clone(),
+            }],
+            2000,
+        );
+        assert_eq!(out_empty.updated_sources, 0);
+        assert!(!out_empty.persist_needed);
+        let s_empty = cand_empty
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_guard")
+            .unwrap();
+        assert_eq!(s_empty.cached_nodes.len(), 6);
+        assert_eq!(s_empty.sub_expire_unix, 1_900_000_000);
+        assert_eq!(s_empty.sub_title, "LKG Title");
+        assert_eq!(s_empty.sub_guard_status, "kept_lkg_empty");
+        #[cfg(feature = "monitoring-full")]
+        assert!(!s_empty.sub_impacted_sections.is_empty());
+        #[cfg(not(feature = "monitoring-full"))]
+        assert!(s_empty.sub_impacted_sections.is_empty());
+
+        // 2. Severe partial/corrupt shrink (6 -> 2 with parse issues) keeps LKG 6 nodes AND LKG metadata (#693 parity)
+        let mut partial_meta_src = base_src.clone();
+        partial_meta_src.sub_expire_unix = 0;
+        partial_meta_src.sub_total_bytes = 0;
+        partial_meta_src.sub_title = "Error Page".to_string();
+        let mut cand_corrupt = store.clone();
+        let corrupt_res = [SubFetchResult {
+            id: "sub_guard".to_string(),
+            nodes: vec![mk_node(1), mk_node(2)],
+            skipped_count: 0,
+            parse_issues: 3,
+            failed_entries: 0,
+            last_fetch_err: None,
+            updated_src: partial_meta_src,
+        }];
+        assert!(!sub_results_need_persist(
+            &cand_corrupt,
+            &snap,
+            &corrupt_res
+        ));
+        let out_corrupt = apply_fetched_sub_results(&mut cand_corrupt, &snap, &corrupt_res, 2100);
+        assert_eq!(out_corrupt.updated_sources, 0);
+        assert!(!out_corrupt.persist_needed);
+        let s_corrupt = cand_corrupt
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_guard")
+            .unwrap();
+        assert_eq!(s_corrupt.cached_nodes.len(), 6);
+        assert_eq!(s_corrupt.sub_expire_unix, 1_900_000_000);
+        assert_eq!(s_corrupt.sub_total_bytes, 100_000);
+        assert_eq!(s_corrupt.sub_title, "LKG Title");
+        assert_eq!(s_corrupt.sub_guard_status, "kept_lkg_partial_shrink");
+        assert!(
+            s_corrupt
+                .sub_guard_reason
+                .contains("Kept 6 cached LKG nodes")
+        );
+        #[cfg(feature = "monitoring-full")]
+        assert!(!s_corrupt.sub_impacted_sections.is_empty());
+
+        // 3. Clean provider shrink (6 -> 3 with 0 issues) updates cleanly & clears guard fields
+        cand_corrupt.outbound_sources.iter_mut().for_each(|s| {
+            if s.id == "sub_guard" {
+                s.sub_guard_status = "kept_lkg_partial_shrink".to_string();
+                s.sub_guard_reason = "old".to_string();
+                s.sub_impacted_sections = vec![store.sections[0].id.clone()];
+            }
+        });
+        let clean_res = [SubFetchResult {
+            id: "sub_guard".to_string(),
+            nodes: vec![mk_node(1), mk_node(2), mk_node(3)],
+            skipped_count: 0,
+            parse_issues: 0,
+            failed_entries: 0,
+            last_fetch_err: None,
+            updated_src: base_src,
+        }];
+        assert!(sub_results_need_persist(&cand_corrupt, &snap, &clean_res));
+        let out_clean = apply_fetched_sub_results(&mut cand_corrupt, &snap, &clean_res, 2200);
+        assert_eq!(out_clean.updated_sources, 1);
+        assert!(out_clean.persist_needed);
+        assert!(out_clean.core_reload_needed);
+        let s_clean = cand_corrupt
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "sub_guard")
+            .unwrap();
+        assert_eq!(s_clean.cached_nodes.len(), 3);
+        assert!(s_clean.sub_guard_status.is_empty());
+        assert!(s_clean.sub_guard_reason.is_empty());
+        assert!(s_clean.sub_impacted_sections.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_subscription_refresh_preserves_concurrent_save_repeated() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+        for round in 0..10usize {
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_sub_conc_{}_{}_{}",
+                std::process::id(),
+                round,
+                crate::crypto_gen::generate_hex(3)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let sub_file = dir.join("sub.txt");
+            std::fs::write(
+                &sub_file,
+                format!(
+                    "vless://11111111-1111-1111-1111-111111111111@203.0.113.20:443?encryption=none#R{round}-A\n\
+                     vless://22222222-2222-2222-2222-222222222222@203.0.113.21:443?encryption=none#R{round}-B\n"
+                ),
+            )
+            .expect("write local sub");
+
+            let state = AppState::load_or_create(dir.join("store.json")).expect("load state");
+            {
+                let mut d = state.data.write().await;
+                d.settings.core_config_path =
+                    dir.join("tachyon-core.json").to_string_lossy().to_string();
+                d.settings.core_bin_path = dir
+                    .join("missing-tachyon-core")
+                    .to_string_lossy()
+                    .to_string();
+                d.outbound_sources.push(crate::store::OutboundSource {
+                    id: "sub_conc".to_string(),
+                    enabled: true,
+                    name: "ConcSub".to_string(),
+                    source_type: "subscription".to_string(),
+                    subscription_urls: vec![sub_file.to_string_lossy().to_string()],
+                    ..Default::default()
+                });
+                d.sections[0].enabled = true;
+                d.sections[0].outbound_source_refs = vec!["sub_conc".to_string()];
+                d.sections[0].active_selected_tag = format!("R{round}-A");
+            }
+            let base = { state.data.read().await.clone() };
+            transaction::commit_transaction(&state, base)
+                .await
+                .expect("seed store");
+
+            let mgr = Arc::new(CoreManager::new(Arc::clone(&state)));
+            mgr.set_manual_stop(true);
+            let mgr_task = Arc::clone(&mgr);
+            let state_task = Arc::clone(&state);
+
+            let refresh_fut =
+                tokio::spawn(async move { mgr_task.refresh_subscription_source("sub_conc").await });
+            let edit_fut = tokio::spawn(async move {
+                let mut cand = state_task.data.read().await.clone();
+                cand.sections[0].label = format!("EditedLabel-{round}");
+                transaction::commit_transaction(&state_task, cand).await
+            });
+
+            let (r_res, e_res) = tokio::join!(refresh_fut, edit_fut);
+            let updated = r_res.expect("refresh join").expect("refresh ok");
+            e_res.expect("edit join").expect("edit ok");
+
+            let final_d = state.data.read().await;
+            assert_eq!(
+                final_d.sections[0].label,
+                format!("EditedLabel-{round}"),
+                "concurrent edit lost on round {round}"
+            );
+            assert_eq!(
+                final_d.sections[0].active_selected_tag,
+                format!("R{round}-A"),
+                "active node selection lost on round {round}"
+            );
+            let src = final_d
+                .outbound_sources
+                .iter()
+                .find(|s| s.id == "sub_conc")
+                .expect("sub present");
+            assert_eq!(
+                src.cached_nodes.len(),
+                2,
+                "subscription nodes missing on round {round} (updated={updated})"
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_subscription_refresh_noop_and_corrupt_preserve_lkg_without_store_write() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sub_lkg_fast_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let sub_file = dir.join("sub.txt");
+        let valid_body = concat!(
+            "vless://11111111-1111-1111-1111-111111111111@203.0.113.20:443?encryption=none#Node-1\n",
+            "vless://22222222-2222-2222-2222-222222222222@203.0.113.21:443?encryption=none#Node-2\n",
+            "vless://33333333-3333-3333-3333-333333333333@203.0.113.22:443?encryption=none#Node-3\n",
+            "vless://44444444-4444-4444-4444-444444444444@203.0.113.23:443?encryption=none#Node-4\n",
+        );
+        std::fs::write(&sub_file, valid_body).expect("write valid sub");
+
+        let store_path = dir.join("store.json");
+        let state = AppState::load_or_create(&store_path).expect("load state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_config_path =
+                dir.join("tachyon-core.json").to_string_lossy().to_string();
+            d.settings.core_bin_path = dir
+                .join("missing-tachyon-core")
+                .to_string_lossy()
+                .to_string();
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "sub_lkg".to_string(),
+                enabled: true,
+                name: "LkgSub".to_string(),
+                source_type: "subscription".to_string(),
+                subscription_urls: vec![sub_file.to_string_lossy().to_string()],
+                ..Default::default()
+            });
+            d.sections[0].enabled = true;
+            d.sections[0].outbound_source_refs = vec!["sub_lkg".to_string()];
+            d.sections[0].active_selected_tag = "Node-2".to_string();
+        }
+        let base = { state.data.read().await.clone() };
+        transaction::commit_transaction(&state, base)
+            .await
+            .expect("seed");
+
+        let mgr = Arc::new(CoreManager::new(Arc::clone(&state)));
+        mgr.set_manual_stop(true);
+        assert_eq!(mgr.refresh_subscription_source("sub_lkg").await.unwrap(), 1);
+        let seeded_bytes = std::fs::read(&store_path).expect("read seeded store");
+
+        // No-op refresh with unchanged nodes must succeed without touching store.json on disk.
+        assert_eq!(mgr.refresh_subscription_source("sub_lkg").await.unwrap(), 1);
+        assert_eq!(std::fs::read(&store_path).unwrap(), seeded_bytes);
+
+        // Corrupt shrink (4 -> 1 + 3 malformed lines) must keep all 4 LKG nodes & active selection without disk write.
+        std::fs::write(
+            &sub_file,
+            concat!(
+                "vless://11111111-1111-1111-1111-111111111111@203.0.113.20:443?encryption=none#Node-1\n",
+                "bad-line-1\n",
+                "bad-line-2\n",
+                "bad-line-3\n",
+            ),
+        )
+        .expect("write corrupt sub");
+        assert_eq!(mgr.refresh_subscription_source("sub_lkg").await.unwrap(), 0);
+        assert_eq!(std::fs::read(&store_path).unwrap(), seeded_bytes);
+        {
+            let d = state.data.read().await;
+            let src = d
+                .outbound_sources
+                .iter()
+                .find(|s| s.id == "sub_lkg")
+                .unwrap();
+            assert_eq!(src.cached_nodes.len(), 4);
+            assert_eq!(src.sub_guard_status, "kept_lkg_partial_shrink");
+            assert_eq!(d.sections[0].active_selected_tag, "Node-2");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn base64_encode_std(bytes: &[u8]) -> String {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         STANDARD.encode(bytes)
@@ -14125,5 +14753,116 @@ mod core_mgr_tests {
                 "encrypted link rejected by is_remote_or_wrapper_sub_entry: {enc_scheme}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_subscription_guard_yaml_persists_and_clears_without_flash_churn() {
+        let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_sub_guard_yaml_{}_{}",
+            std::process::id(),
+            crate::crypto_gen::generate_hex(4)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let sub_file = dir.join("sub.txt");
+        let valid_body = concat!(
+            "vless://11111111-1111-1111-1111-111111111111@203.0.113.20:443?encryption=none#Node-1\n",
+            "vless://22222222-2222-2222-2222-222222222222@203.0.113.21:443?encryption=none#Node-2\n",
+            "vless://33333333-3333-3333-3333-333333333333@203.0.113.22:443?encryption=none#Node-3\n",
+            "vless://44444444-4444-4444-4444-444444444444@203.0.113.23:443?encryption=none#Node-4\n",
+        );
+        std::fs::write(&sub_file, valid_body).expect("write valid sub");
+
+        let yaml_path = dir.join("tachyon.yaml");
+        let state = AppState::load_or_create(&yaml_path).expect("load yaml state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_config_path =
+                dir.join("tachyon-core.json").to_string_lossy().to_string();
+            d.settings.core_bin_path = dir
+                .join("missing-tachyon-core")
+                .to_string_lossy()
+                .to_string();
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "sub_yaml_guard".to_string(),
+                enabled: true,
+                name: "YamlGuardSub".to_string(),
+                source_type: "subscription".to_string(),
+                subscription_urls: vec![sub_file.to_string_lossy().to_string()],
+                ..Default::default()
+            });
+            d.sections[0].enabled = true;
+            d.sections[0].outbound_source_refs = vec!["sub_yaml_guard".to_string()];
+            d.sections[0].active_selected_tag = "Node-2".to_string();
+        }
+        let base = { state.data.read().await.clone() };
+        transaction::commit_transaction(&state, base)
+            .await
+            .expect("seed yaml");
+
+        let mgr = Arc::new(CoreManager::new(Arc::clone(&state)));
+        mgr.set_manual_stop(true);
+        assert_eq!(
+            mgr.refresh_subscription_source("sub_yaml_guard")
+                .await
+                .unwrap(),
+            1
+        );
+        let seeded_yaml = std::fs::read(&yaml_path).expect("read seeded tachyon.yaml");
+
+        // Corrupt shrink keeps LKG cached_nodes and records guard fields without writing tachyon.yaml.
+        std::fs::write(
+            &sub_file,
+            concat!(
+                "vless://11111111-1111-1111-1111-111111111111@203.0.113.20:443?encryption=none#Node-1\n",
+                "bad-line-1\n",
+                "bad-line-2\n",
+                "bad-line-3\n",
+            ),
+        )
+        .expect("write corrupt sub");
+        assert_eq!(
+            mgr.refresh_subscription_source("sub_yaml_guard")
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(std::fs::read(&yaml_path).unwrap(), seeded_yaml);
+
+        // Explicit save persists sub_guard_* into tachyon.yaml across cold reload.
+        assert!(state.save().await.unwrap());
+        let guarded_yaml = std::fs::read_to_string(&yaml_path).unwrap();
+        assert!(guarded_yaml.contains("kept_lkg_partial_shrink"));
+        let reloaded = AppState::load_or_create(&yaml_path).expect("reload guarded yaml");
+        {
+            let d = reloaded.data.read().await;
+            let src = d
+                .outbound_sources
+                .iter()
+                .find(|s| s.id == "sub_yaml_guard")
+                .unwrap();
+            assert_eq!(src.cached_nodes.len(), 4);
+            assert_eq!(src.sub_guard_status, "kept_lkg_partial_shrink");
+            #[cfg(feature = "monitoring-full")]
+            assert!(!src.sub_impacted_sections.is_empty());
+        }
+
+        // Subsequent clean refresh persists cleared guard fields back into tachyon.yaml.
+        std::fs::write(&sub_file, valid_body).expect("restore valid sub");
+        let mgr2 = Arc::new(CoreManager::new(Arc::clone(&reloaded)));
+        mgr2.set_manual_stop(true);
+        assert_eq!(
+            mgr2.refresh_subscription_source("sub_yaml_guard")
+                .await
+                .unwrap(),
+            1
+        );
+        let cleared_yaml = std::fs::read_to_string(&yaml_path).unwrap();
+        assert!(!cleared_yaml.contains("sub_guard_status"));
+        assert!(!cleared_yaml.contains("sub_guard_reason"));
+        assert!(!cleared_yaml.contains("sub_impacted_sections"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

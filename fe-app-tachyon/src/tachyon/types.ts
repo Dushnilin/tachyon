@@ -525,6 +525,9 @@ export namespace Tachyon {
     sourceSection?: string;
     sourceId?: string;
     hidden?: boolean;
+    guardStatus?: string;
+    guardReason?: string;
+    impactedSections?: string[];
   }
 
   type RuleAction =
