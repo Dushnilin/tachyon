@@ -13095,6 +13095,15 @@ function createSectionContent(section) {
     // Parse INI-style .conf into { sectionName: { key: value } }
     const parseConf = (text) => {
       const out = {};
+      const multiKeys = new Set([
+        'address',
+        'local_address',
+        'ip',
+        'client_ip',
+        'allowedips',
+        'allowed_ips',
+        'dns',
+      ]);
       let cur = null;
       for (const raw of text.split(/\r?\n/)) {
         const line = raw.trim();
@@ -13114,6 +13123,17 @@ function createSectionContent(section) {
             const commentIdx = val.search(/[#;]/);
             if (commentIdx >= 0) val = val.slice(0, commentIdx).trim();
           }
+          if (!val) continue;
+          const kl = key.toLowerCase();
+          if (multiKeys.has(kl)) {
+            const prevKey = Object.keys(out[cur]).find(
+              (k) => k.toLowerCase() === kl,
+            );
+            if (prevKey) {
+              out[cur][prevKey] = `${out[cur][prevKey]}, ${val}`;
+              continue;
+            }
+          }
           out[cur][key] = val;
         }
       }
@@ -13123,7 +13143,7 @@ function createSectionContent(section) {
     // Add /32 or /128 prefix if missing; join with space
     const normalizeAddr = (str) =>
       str
-        .split(',')
+        .split(/[\s,]+/)
         .map((s) => s.trim())
         .filter(Boolean)
         .map((a) =>
@@ -13535,25 +13555,6 @@ function createSectionContent(section) {
   o.value('3.1', 'AmneziaWG 3.1');
   o.depends('action', 'awg');
   o.write = function (section_id, formvalue) {
-    if (formvalue === '2.0') {
-      uci.unset(UCI_PACKAGE, section_id, 'awg_header_protection_key');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_content_padding_addition');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_rekey_after_time');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_rekey_timeout');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_reject_after_time');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_keepalive_timeout');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_max_handshake_attempts');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_random_trailers');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_disable_cookies');
-    } else if (formvalue === '3.0') {
-      uci.unset(UCI_PACKAGE, section_id, 'awg_rekey_after_time');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_rekey_timeout');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_reject_after_time');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_keepalive_timeout');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_max_handshake_attempts');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_random_trailers');
-      uci.unset(UCI_PACKAGE, section_id, 'awg_disable_cookies');
-    }
     return uci.set(UCI_PACKAGE, section_id, 'awg_version', formvalue);
   };
 

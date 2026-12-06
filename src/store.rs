@@ -494,6 +494,26 @@ where
     }
 }
 
+fn deserialize_string_or_string_list<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(deserializer)?;
+    match v {
+        serde_json::Value::Null => Ok(String::new()),
+        serde_json::Value::String(s) => Ok(s),
+        serde_json::Value::Array(arr) => {
+            let parts: Vec<String> = arr
+                .into_iter()
+                .filter_map(|item| item.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect();
+            Ok(parts.join(", "))
+        }
+        _ => Ok(String::new()),
+    }
+}
+
 fn default_retention_24() -> u32 {
     24
 }
@@ -2627,7 +2647,7 @@ pub struct OutboundSource {
     pub wg_peer_public_key: String,
     #[serde(default)]
     pub wg_preshared_key: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_or_string_list")]
     pub wg_local_address: String,
     #[serde(default, alias = "awg_reserved")]
     pub wg_reserved: String,
@@ -2707,6 +2727,12 @@ pub struct OutboundSource {
     pub warp_device_id: String,
     #[serde(default)]
     pub warp_access_token: String,
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "deserialize_string_or_string_list"
+    )]
+    pub warp_local_address: String,
     #[serde(default)]
     pub warp_ipv4: String,
     #[serde(default)]
@@ -7045,6 +7071,7 @@ impl RouterStoreData {
                         hop_interval_max: b.opt("hop_interval_max").unwrap_or("").to_string(),
                         warp_device_id: b.opt("warp_device_id").unwrap_or("").to_string(),
                         warp_access_token: b.opt("warp_access_token").unwrap_or("").to_string(),
+                        warp_local_address: b.csv_list_any(&["warp_local_address"]).join(", "),
                         warp_ipv4: b.opt("warp_ipv4").unwrap_or("").to_string(),
                         warp_ipv6: b.opt("warp_ipv6").unwrap_or("").to_string(),
                         warp_peer_public_key: b
@@ -9548,6 +9575,8 @@ fn struct_to_json_section<T: Serialize>(
                                 | "daily_time_limit"
                                 | "daily_traffic_limit"
                                 | "bandwidth_limit_mbps"
+                                | "wg_mtu"
+                                | "warp_mtu"
                         );
                     if !omit_zero {
                         obj.insert(out_key.to_string(), Value::String(n.to_string()));
@@ -9941,13 +9970,11 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         let is_awg_src = src.source_type.eq_ignore_ascii_case("awg");
         let is_warp_src = src.source_type.eq_ignore_ascii_case("warp");
         if is_awg_src {
-            let addrs: Vec<Value> = src
-                .wg_local_address
-                .split([',', ' ', '\t', '\r', '\n'])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| json!(s))
-                .collect();
+            let normalized = crate::config_gen::normalize_wg_local_addresses(
+                std::slice::from_ref(&src.wg_local_address),
+                "",
+            );
+            let addrs: Vec<Value> = normalized.into_iter().map(|s| json!(s)).collect();
             if !addrs.is_empty() {
                 src_extra.push(("awg_local_address", Value::Array(addrs)));
             }
@@ -9956,26 +9983,27 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             }
         }
         if is_warp_src {
-            let raw_sources: &[&str] =
-                if !src.warp_ipv4.trim().is_empty() || !src.warp_ipv6.trim().is_empty() {
-                    &[src.warp_ipv4.as_str(), src.warp_ipv6.as_str()]
-                } else {
-                    &[src.wg_local_address.as_str()]
-                };
-            let mut seen_addrs: Vec<String> = Vec::new();
-            for raw in raw_sources {
-                for tok in raw.split([',', ' ', '\t', '\r', '\n']) {
-                    let trimmed = tok.trim();
-                    if !trimmed.is_empty() && !seen_addrs.iter().any(|existing| existing == trimmed)
-                    {
-                        seen_addrs.push(trimmed.to_string());
-                    }
+            let normalized = if !src.warp_local_address.trim().is_empty() {
+                let mut cand = vec![src.warp_local_address.clone()];
+                if !src.warp_local_address.contains(':') && !src.warp_ipv6.trim().is_empty() {
+                    cand.push(src.warp_ipv6.clone());
                 }
-            }
-            if !seen_addrs.is_empty() {
+                crate::config_gen::normalize_wg_local_addresses(&cand, "")
+            } else if !src.warp_ipv4.trim().is_empty() || !src.warp_ipv6.trim().is_empty() {
+                crate::config_gen::normalize_wg_local_addresses(
+                    &[src.warp_ipv4.clone(), src.warp_ipv6.clone()],
+                    "",
+                )
+            } else {
+                crate::config_gen::normalize_wg_local_addresses(
+                    std::slice::from_ref(&src.wg_local_address),
+                    "",
+                )
+            };
+            if !normalized.is_empty() {
                 src_extra.push((
                     "warp_local_address",
-                    Value::Array(seen_addrs.into_iter().map(|s| json!(s)).collect()),
+                    Value::Array(normalized.into_iter().map(|s| json!(s)).collect()),
                 ));
             }
         }
@@ -9984,12 +10012,18 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             "desync" | "zapret" | "zapret2"
         );
         let src_skip: &[&str] = if is_desync_src {
-            &["cached_nodes"]
+            &["cached_nodes", "warp_local_address"]
         } else {
-            &["cached_nodes", "nfqws2_opt", "nfqws_opt", "byedpi_cmd_opts"]
+            &[
+                "cached_nodes",
+                "warp_local_address",
+                "nfqws2_opt",
+                "nfqws_opt",
+                "byedpi_cmd_opts",
+            ]
         };
         let src_omit: &[&str] = if is_desync_src {
-            &["url"]
+            &["url", "awg_local_address", "warp_local_address"]
         } else if is_awg_src {
             &[
                 "url",
@@ -9998,6 +10032,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 "byedpi_cmd_opts",
                 "awg_local_address",
                 "awg_reserved",
+                "warp_local_address",
             ]
         } else if is_warp_src {
             &[
@@ -10006,6 +10041,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 "nfqws_opt",
                 "byedpi_cmd_opts",
                 "warp_local_address",
+                "awg_local_address",
             ]
         } else {
             &[
@@ -10037,6 +10073,8 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 "warp_auto_services",
                 "warp_auto_match_mode",
                 "warp_auto_resource_tier",
+                "awg_local_address",
+                "warp_local_address",
             ]
         };
         out.insert(
@@ -10636,14 +10674,26 @@ fn extract_uci_source_port_specs(
     (single_port, ports)
 }
 
-fn extract_uci_wg_endpoint(b: &LegacyUciBlock) -> String {
-    if let Some(ep) = b.opt_any(&["wg_endpoint", "awg_endpoint"]) {
+fn extract_uci_wg_endpoint(b: &LegacyUciBlock, prefer_awg: bool) -> String {
+    if let Some(ep) = b.opt_any(if prefer_awg {
+        &["awg_endpoint", "wg_endpoint"]
+    } else {
+        &["wg_endpoint", "awg_endpoint"]
+    }) {
         return ep.to_string();
     }
-    let Some(host) = b.opt_any(&["awg_server_address", "wg_server", "wg_server_address"]) else {
+    let Some(host) = b.opt_any(if prefer_awg {
+        &["awg_server_address", "wg_server", "wg_server_address"]
+    } else {
+        &["wg_server", "wg_server_address", "awg_server_address"]
+    }) else {
         return String::new();
     };
-    let port = b.opt_u16(&["awg_server_port", "wg_server_port", "server_port", "port"]);
+    let port = b.opt_nonzero_u16(if prefer_awg {
+        &["awg_server_port", "wg_server_port", "server_port", "port"]
+    } else {
+        &["wg_server_port", "awg_server_port", "server_port", "port"]
+    });
     if port > 0 {
         if host.contains(':') && !host.starts_with('[') {
             format!("[{host}]:{port}")
@@ -10846,38 +10896,56 @@ fn fill_outbound_source_from_uci_block(
         }
     }
     if !from_section || matches!(st, "wireguard" | "awg" | "warp") {
+        let prefer_awg = st == "awg";
         if src.wg_endpoint.trim().is_empty() {
-            let ep = extract_uci_wg_endpoint(b);
+            let ep = extract_uci_wg_endpoint(b, prefer_awg);
             if !ep.is_empty() {
                 src.wg_endpoint = ep;
             }
         }
         if src.wg_private_key.is_empty()
-            && let Some(v) = b.opt_any(&["wg_private_key", "awg_private_key", "private_key"])
+            && let Some(v) = b.opt_any(if prefer_awg {
+                &["awg_private_key", "wg_private_key", "private_key"]
+            } else {
+                &["wg_private_key", "awg_private_key", "private_key"]
+            })
         {
             src.wg_private_key = v.to_string();
         }
         if src.wg_peer_public_key.is_empty()
-            && let Some(v) = b.opt_any(&[
-                "wg_peer_public_key",
-                "awg_peer_public_key",
-                "awg_public_key",
-                "peer_public_key",
-            ])
+            && let Some(v) = b.opt_any(if prefer_awg {
+                &[
+                    "awg_peer_public_key",
+                    "awg_public_key",
+                    "wg_peer_public_key",
+                    "peer_public_key",
+                ]
+            } else {
+                &[
+                    "wg_peer_public_key",
+                    "awg_peer_public_key",
+                    "awg_public_key",
+                    "peer_public_key",
+                ]
+            })
         {
             src.wg_peer_public_key = v.to_string();
         }
         if src.wg_preshared_key.is_empty()
-            && let Some(v) = b.opt_any(&["wg_preshared_key", "awg_preshared_key", "preshared_key"])
+            && let Some(v) = b.opt_any(if prefer_awg {
+                &["awg_preshared_key", "wg_preshared_key", "preshared_key"]
+            } else {
+                &["wg_preshared_key", "awg_preshared_key", "preshared_key"]
+            })
         {
             src.wg_preshared_key = v.to_string();
         }
         if src.wg_local_address.is_empty() {
-            if st == "awg"
+            let raw_addrs = if st == "awg"
                 && (b.lists.contains_key("awg_local_address")
                     || b.options.contains_key("awg_local_address"))
             {
-                src.wg_local_address = b.csv_list("awg_local_address").join(", ");
+                b.csv_list("awg_local_address")
             } else {
                 let keys: &[&str] = if st == "awg" {
                     &[
@@ -10902,9 +10970,11 @@ fn fill_outbound_source_from_uci_block(
                         "local_address",
                     ]
                 };
-                if let Some(v) = b.csv_any(keys) {
-                    src.wg_local_address = v;
-                }
+                b.csv_list_any(keys)
+            };
+            if !raw_addrs.is_empty() {
+                src.wg_local_address =
+                    crate::config_gen::normalize_wg_local_addresses(&raw_addrs, "").join(", ");
             }
         }
         if src.wg_reserved.is_empty() {
@@ -10924,7 +10994,11 @@ fn fill_outbound_source_from_uci_block(
             }
         }
         if src.wg_mtu == 0 {
-            src.wg_mtu = b.opt_u16(&["wg_mtu", "awg_mtu", "mtu"]);
+            src.wg_mtu = b.opt_nonzero_u16(if prefer_awg {
+                &["awg_mtu", "wg_mtu", "mtu"]
+            } else {
+                &["wg_mtu", "awg_mtu", "mtu"]
+            });
         }
         if src.awg_version.is_empty()
             && let Some(v) = b.opt_any(&["awg_version"])
@@ -11071,7 +11145,7 @@ fn fill_outbound_source_from_uci_block(
             src.awg_max_handshake_attempts = v.to_string();
         }
     }
-    if !from_section || st == "warp" {
+    if matches!(st, "warp" | "masque") {
         if src.warp_private_key.is_empty()
             && let Some(v) = b.opt_any(&["warp_private_key", "awg_private_key"])
         {
@@ -11090,72 +11164,62 @@ fn fill_outbound_source_from_uci_block(
         if b.lists.contains_key("warp_local_address")
             || b.options.contains_key("warp_local_address")
         {
-            // `warp_local_address` is the authoritative UI key; split into IPv4/IPv6
-            // and override stale `warp_ipv4`/`warp_ipv6`/`wg_local_address`.
             let mut addrs = b.csv_list("warp_local_address");
-            let mut v4_addrs: Vec<String> = Vec::new();
-            let mut v6_addrs: Vec<String> = Vec::new();
-            for addr in &addrs {
-                if addr.contains(':') {
-                    v6_addrs.push(addr.clone());
-                } else {
-                    v4_addrs.push(addr.clone());
-                }
-            }
-            // Connection wizard writes scalar `option warp_local_address <ipv4>` alongside
-            // separate `option warp_ipv6 <ipv6>` (without `warp_ipv4` or list form): preserve IPv6.
-            if v6_addrs.is_empty()
-                && !b.lists.contains_key("warp_local_address")
+            if !b.lists.contains_key("warp_local_address")
                 && !b.options.contains_key("warp_ipv4")
+                && !addrs.is_empty()
                 && !src.warp_ipv6.trim().is_empty()
+                && !addrs.iter().any(|a| a.contains(':'))
             {
-                for tok in src.warp_ipv6.split([',', ' ', '\t', '\r', '\n']) {
-                    let trimmed = tok.trim();
-                    if !trimmed.is_empty() {
-                        if !v6_addrs.iter().any(|existing| existing == trimmed) {
-                            v6_addrs.push(trimmed.to_string());
-                        }
-                        if !addrs.iter().any(|existing| existing == trimmed) {
-                            addrs.push(trimmed.to_string());
-                        }
-                    }
-                }
+                addrs.push(src.warp_ipv6.clone());
             }
-            src.warp_ipv4 = v4_addrs.join(", ");
-            src.warp_ipv6 = v6_addrs.join(", ");
-            src.wg_local_address = addrs.join(", ");
+            let normalized = crate::config_gen::normalize_wg_local_addresses(&addrs, "");
+            src.warp_local_address = normalized.join(", ");
+            src.warp_ipv4 = normalized
+                .iter()
+                .filter(|a| !a.contains(':'))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            src.warp_ipv6 = normalized
+                .iter()
+                .filter(|a| a.contains(':'))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            src.wg_local_address = src.warp_local_address.clone();
         } else if src.warp_ipv4.trim().is_empty()
             && src.warp_ipv6.trim().is_empty()
             && !src.wg_local_address.trim().is_empty()
         {
-            let mut v4_addrs: Vec<String> = Vec::new();
-            let mut v6_addrs: Vec<String> = Vec::new();
-            for tok in src.wg_local_address.split([',', ' ', '\t', '\r', '\n']) {
-                let trimmed = tok.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if trimmed.contains(':') {
-                    v6_addrs.push(trimmed.to_string());
-                } else {
-                    v4_addrs.push(trimmed.to_string());
+            let normalized = crate::config_gen::normalize_wg_local_addresses(
+                std::slice::from_ref(&src.wg_local_address),
+                "",
+            );
+            src.warp_local_address = normalized.join(", ");
+            src.warp_ipv4 = normalized
+                .iter()
+                .filter(|a| !a.contains(':'))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            src.warp_ipv6 = normalized
+                .iter()
+                .filter(|a| a.contains(':'))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+        } else if !src.warp_ipv4.trim().is_empty() || !src.warp_ipv6.trim().is_empty() {
+            let normalized = crate::config_gen::normalize_wg_local_addresses(
+                &[src.warp_ipv4.clone(), src.warp_ipv6.clone()],
+                "",
+            );
+            if !normalized.is_empty() {
+                src.warp_local_address = normalized.join(", ");
+                if src.wg_local_address.trim().is_empty() {
+                    src.wg_local_address = src.warp_local_address.clone();
                 }
             }
-            src.warp_ipv4 = v4_addrs.join(", ");
-            src.warp_ipv6 = v6_addrs.join(", ");
-        } else if src.wg_local_address.trim().is_empty()
-            && (!src.warp_ipv4.trim().is_empty() || !src.warp_ipv6.trim().is_empty())
-        {
-            let mut combined: Vec<String> = Vec::new();
-            for raw in [&src.warp_ipv4, &src.warp_ipv6] {
-                for tok in raw.split([',', ' ', '\t', '\r', '\n']) {
-                    let trimmed = tok.trim();
-                    if !trimmed.is_empty() && !combined.iter().any(|existing| existing == trimmed) {
-                        combined.push(trimmed.to_string());
-                    }
-                }
-            }
-            src.wg_local_address = combined.join(", ");
         }
     }
     if (!from_section || st == "mieru")
@@ -11262,6 +11326,21 @@ impl LegacyUciBlock {
         keys.iter()
             .find_map(|k| self.opt(k).and_then(|v| v.trim().parse::<u16>().ok()))
             .unwrap_or(0)
+    }
+    fn opt_nonzero_u16(&self, keys: &[&str]) -> u16 {
+        keys.iter()
+            .find_map(|k| {
+                self.opt(k)
+                    .and_then(|v| v.trim().parse::<u16>().ok())
+                    .filter(|&n| n > 0)
+            })
+            .unwrap_or(0)
+    }
+    fn csv_list_any(&self, keys: &[&str]) -> Vec<String> {
+        keys.iter()
+            .map(|k| self.csv_list(k))
+            .find(|v| !v.is_empty())
+            .unwrap_or_default()
     }
     fn opt_str(&self, key: &str) -> String {
         self.opt(key).unwrap_or("").to_string()
@@ -18225,5 +18304,200 @@ config outbound_source 'warp_wizard'
         assert!(raw_yaml.contains("warp-auto-wa_yaml-1"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_issue689_multi_address_uci_roundtrip_and_wg_mtu_shadowing() {
+        let uci = r#"
+config outbound_source 'SenkoDigitalDE'
+	option name 'SenkoDigitalDE'
+	option enabled '1'
+	option source_type 'awg'
+	option awg_version '3.0'
+	option awg_server_address '198.51.100.10'
+	option awg_server_port '51820'
+	option awg_private_key 'cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ='
+	option awg_peer_public_key 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI='
+	list awg_local_address '10.200.0.6/32'
+	list awg_local_address '2001:db8:cafe:1f8e:10:200:0:6/128'
+	option awg_mtu '1420'
+	option wg_local_address '10.200.0.6/32'
+	option wg_mtu '1420'
+
+config outbound_source 'WARP'
+	option name 'WARP'
+	option enabled '1'
+	option source_type 'awg'
+	option awg_version '3.1'
+	option awg_server_address '198.51.100.20'
+	option awg_server_port '2408'
+	option awg_private_key 'cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ='
+	option awg_peer_public_key 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI='
+	list awg_local_address '172.16.0.2/32'
+	list awg_local_address '2606:4700:110:8000::6131/128'
+	list awg_local_address '10.8.1.2/32'
+	option awg_mtu '1280'
+	option wg_endpoint '198.51.100.20:2408'
+	option wg_local_address '172.16.0.2/32'
+	option wg_mtu '0'
+
+config outbound_source 'test_warp'
+	option name 'test-warp'
+	option enabled '1'
+	option source_type 'warp'
+	list warp_local_address '172.16.0.2/32'
+	list warp_local_address 'fd00:4700:110:8000::8443/128'
+	option warp_private_key 'cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ='
+	option warp_peer_public_key 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo='
+	option warp_server '198.51.100.30'
+	option warp_server_port '2408'
+	option warp_reserved '98,154,54'
+	option warp_mtu '1280'
+"#;
+        let blocks = parse_legacy_uci_blocks(uci);
+        let mut store = RouterStoreData::default();
+        store.import_from_blocks_with_cache(&blocks, Path::new("/nonexistent"));
+
+        let senko = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "SenkoDigitalDE")
+            .expect("SenkoDigitalDE");
+        assert!(
+            senko.wg_local_address.contains("10.200.0.6/32")
+                && senko
+                    .wg_local_address
+                    .contains("2001:db8:cafe:1f8e:10:200:0:6/128"),
+            "SenkoDigitalDE must preserve both IPv4 and IPv6 addresses, got: {}",
+            senko.wg_local_address
+        );
+        assert!(
+            senko.warp_private_key.is_empty(),
+            "awg source must not copy awg_private_key into warp_private_key"
+        );
+
+        let warp_awg = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "WARP")
+            .expect("WARP");
+        assert!(
+            warp_awg.wg_local_address.contains("172.16.0.2/32")
+                && warp_awg
+                    .wg_local_address
+                    .contains("2606:4700:110:8000::6131/128")
+                && warp_awg.wg_local_address.contains("10.8.1.2/32"),
+            "WARP awg source must preserve all 3 addresses, got: {}",
+            warp_awg.wg_local_address
+        );
+        assert_eq!(
+            warp_awg.wg_mtu, 1280,
+            "wg_mtu='0' must not shadow awg_mtu='1280'"
+        );
+
+        let test_warp = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "test_warp")
+            .expect("test_warp");
+        assert_eq!(test_warp.warp_ipv4, "172.16.0.2/32");
+        assert_eq!(test_warp.warp_ipv6, "fd00:4700:110:8000::8443/128");
+
+        let sections = sync_store_to_json_sections(&store, None);
+        assert_eq!(
+            sections["WARP"]["wg_mtu"], "1280",
+            "WARP must export resolved non-zero mtu instead of 0"
+        );
+        assert!(
+            sections["test_warp"].get("wg_mtu").is_none(),
+            "zero wg_mtu must be omitted on export"
+        );
+        assert_eq!(
+            sections["SenkoDigitalDE"]["awg_local_address"],
+            serde_json::json!(["10.200.0.6/32", "2001:db8:cafe:1f8e:10:200:0:6/128"])
+        );
+        assert_eq!(
+            sections["test_warp"]["warp_local_address"],
+            serde_json::json!(["172.16.0.2/32", "fd00:4700:110:8000::8443/128"])
+        );
+
+        let mut store_reimported = RouterStoreData::default();
+        store_reimported.import_from_json_sections(sections.as_object().unwrap());
+        let warp2 = store_reimported
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "WARP")
+            .unwrap();
+        assert!(
+            warp2
+                .wg_local_address
+                .contains("2606:4700:110:8000::6131/128")
+        );
+        assert_eq!(warp2.wg_mtu, 1280);
+
+        let arr_src: OutboundSource = serde_json::from_value(serde_json::json!({
+            "id": "legacy_arr",
+            "name": "Legacy Arr",
+            "source_type": "awg",
+            "wg_local_address": ["10.8.0.2/32", "fd00::2/128"]
+        }))
+        .expect("deserialize array wg_local_address");
+        assert_eq!(arr_src.wg_local_address, "10.8.0.2/32, fd00::2/128");
+    }
+
+    #[test]
+    fn test_issue689_awg_reserved_and_warp_uci_roundtrip() {
+        let uci = r#"
+config outbound_source 'awg_res'
+	option name 'AWG Reserved'
+	option enabled '1'
+	option source_type 'awg'
+	option awg_server_address '198.51.100.10'
+	option awg_server_port '51820'
+	option awg_private_key 'PRIV'
+	option awg_peer_public_key 'PUB'
+	list awg_local_address '172.16.0.2/32'
+	option awg_reserved '98,154,54'
+
+config outbound_source 'awg_legacy_res'
+	option name 'AWG Legacy Reserved'
+	option enabled '1'
+	option source_type 'awg'
+	option awg_server_address '198.51.100.11'
+	option awg_server_port '51820'
+	option awg_private_key 'PRIV2'
+	option awg_peer_public_key 'PUB2'
+	list awg_local_address '172.16.0.3/32'
+	option reserved 'Ypo2'
+"#;
+        let blocks = parse_legacy_uci_blocks(uci);
+        let mut store = RouterStoreData::default();
+        store.import_from_blocks_with_cache(&blocks, Path::new("/nonexistent"));
+
+        let s1 = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_res")
+            .expect("awg_res");
+        assert_eq!(s1.wg_reserved, "98, 154, 54");
+
+        let s2 = store
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_legacy_res")
+            .expect("awg_legacy_res");
+        assert_eq!(s2.wg_reserved, "Ypo2");
+
+        let sections = sync_store_to_json_sections(&store, None);
+        assert_eq!(sections["awg_res"]["awg_reserved"], "98, 154, 54");
+
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(sections.as_object().unwrap());
+        let s1_re = reimported
+            .outbound_sources
+            .iter()
+            .find(|s| s.id == "awg_res")
+            .unwrap();
+        assert_eq!(s1_re.wg_reserved, "98, 154, 54");
     }
 }

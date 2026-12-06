@@ -56,9 +56,13 @@ export {
   applyAmneziaConfTextUpdate,
   applyAmneziaFileUpload,
   dedupeAmneziaEntries,
+  detectAwgVersionFromConf,
+  extractWarpAwgFields,
   parseAmneziaEntryMeta,
+  parseAwgConfigText,
   promoteAmneziaEntryToPrimary,
   removeAmneziaEntryAt,
+  splitWgAddresses,
 } from './helpers/amneziaConfigList';
 export {
   applyMasqueBatchImportToSource,

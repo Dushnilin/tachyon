@@ -1062,6 +1062,7 @@ export namespace Tachyon {
     countries?: Record<string, string>;
     transports?: Record<string, string>;
     protocols?: Record<string, string>;
+    protocol_labels?: Record<string, string>;
     securities?: Record<string, string>;
     ports?: Record<string, string>;
     details?: Record<string, string>;

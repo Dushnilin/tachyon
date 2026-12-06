@@ -466,8 +466,8 @@ export function parseNodeProtocolBreakdown(
     !hasTransportRow &&
     (proto === 'WIREGUARD' ||
       proto === 'AWG' ||
-      proto === 'AMNEZIAWG' ||
-      proto === 'WARP')
+      proto.startsWith('AMNEZIAWG') ||
+      proto.startsWith('WARP'))
   ) {
     rows.push({ label: _('Transport'), value: 'UDP' });
   }

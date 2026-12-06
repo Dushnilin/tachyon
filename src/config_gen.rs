@@ -969,16 +969,11 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
             {
                 obj.insert("pre_shared_key".into(), json!(psk.trim()));
             }
-            let addrs: Vec<String> = params
+            let addrs = params
                 .get("address")
-                .map(|raw| {
-                    raw.split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(String::from)
-                        .collect()
-                })
-                .filter(|v: &Vec<String>| !v.is_empty())
+                .or_else(|| params.get("local_address"))
+                .or_else(|| params.get("ip"))
+                .map(|raw| normalize_wg_local_addresses(std::slice::from_ref(raw), "10.0.0.2/32"))
                 .unwrap_or_else(|| vec!["10.0.0.2/32".to_string()]);
             obj.insert("local_address".into(), json!(addrs));
             if let Some(mtu) = params
@@ -988,14 +983,10 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
             {
                 obj.insert("mtu".into(), json!(mtu));
             }
-            if let Some(res_raw) = params.get("reserved").filter(|s| !s.trim().is_empty()) {
-                let bytes: Vec<u8> = res_raw
-                    .split(',')
-                    .filter_map(|p| p.trim().parse::<u8>().ok())
-                    .collect();
-                if !bytes.is_empty() {
-                    obj.insert("reserved".into(), json!(bytes));
-                }
+            if let Some(res_raw) = params.get("reserved").filter(|s| !s.trim().is_empty())
+                && let Some(bytes) = parse_wg_reserved(res_raw)
+            {
+                obj.insert("reserved".into(), json!(bytes));
             }
             if let Some(ka) = params
                 .get("keepalive")
@@ -3923,13 +3914,7 @@ fn finalize_amnezia_wg_conf(
         && let Some(addr) =
             lookup_json_scalar_str(meta_maps, &["client_ip", "address", "local_address"])
     {
-        let formatted = if addr.contains('/') {
-            addr
-        } else if addr.contains(':') {
-            format!("{addr}/128")
-        } else {
-            format!("{addr}/32")
-        };
+        let formatted = normalize_wg_local_addresses(&[addr], "10.8.0.2/32").join(", ");
         inject_lines.push(format!("Address = {formatted}"));
     }
     if !inject_lines.is_empty()
@@ -4003,13 +3988,7 @@ fn synthesize_wg_conf_from_maps(
         lookup_json_scalar_str(meta_maps, &["client_priv_key", "private_key", "privateKey"])?;
     let addr = lookup_json_scalar_str(meta_maps, &["client_ip", "address", "local_address"])
         .unwrap_or_else(|| "10.8.0.2/32".to_string());
-    let addr_cidr = if addr.contains('/') {
-        addr
-    } else if addr.contains(':') {
-        format!("{addr}/128")
-    } else {
-        format!("{addr}/32")
-    };
+    let addr_cidr = normalize_wg_local_addresses(&[addr], "10.8.0.2/32").join(", ");
     let mut conf = format!("[Interface]\nPrivateKey = {priv_key}\nAddress = {addr_cidr}\n");
     if let Some(dns1) = lookup_json_scalar_str(meta_maps, &["dns1", "dns"]) {
         conf.push_str(&format!("DNS = {dns1}\n"));
@@ -6773,46 +6752,21 @@ pub(crate) fn build_source_outbounds(src: &OutboundSource) -> Vec<(String, Value
         .collect()
 }
 
-fn split_wg_local_addresses(raw: &str, default_addr: &str) -> Vec<String> {
-    let mut addrs: Vec<String> = Vec::new();
-    for tok in raw.split([',', ' ', '\t', '\r', '\n']) {
-        let trimmed = tok.trim();
-        if !trimmed.is_empty() && !addrs.iter().any(|existing| existing == trimmed) {
-            addrs.push(trimmed.to_string());
-        }
-    }
-    if addrs.is_empty() {
-        vec![default_addr.to_string()]
-    } else {
-        addrs
-    }
-}
-
-fn insert_wg_reserved_field(obj: &mut Map<String, Value>, raw: &str) {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    let clean = trimmed.trim_start_matches('[').trim_end_matches(']');
-    let bytes: Vec<u8> = clean
-        .split([',', ' ', '\t'])
-        .filter_map(|t| {
-            let t = t.trim();
-            (!t.is_empty()).then(|| t.parse::<u8>().ok()).flatten()
-        })
-        .collect();
-    if bytes.len() == 3 {
-        obj.insert("reserved".into(), json!(bytes));
-    } else {
-        obj.insert("reserved".into(), json!(trimmed));
-    }
-}
-
-fn apply_awg_obfuscation_fields(
+fn apply_wg_keepalive_and_awg_from_source(
     src: &OutboundSource,
     obj: &mut Map<String, Value>,
     emit_warp_defaults: bool,
+    force_awg: bool,
+    reserved_raw: &str,
 ) {
+    let ka_trimmed = src.awg_keepalive.trim();
+    if !ka_trimmed.is_empty()
+        && ka_trimmed != "0"
+        && let Some(ka_val) = parse_awg_int_or_range(ka_trimmed)
+    {
+        obj.insert("persistent_keepalive_interval".into(), ka_val);
+    }
+
     let hpk = src.awg_header_protection_key.trim();
     let has_hpk = is_valid_non_zero_awg_hpk(hpk);
     let has_explicit_awg = !src.awg_version.trim().is_empty()
@@ -6849,7 +6803,7 @@ fn apply_awg_obfuscation_fields(
         .iter()
         .any(|s| !s.trim().is_empty() && s.trim() != "0");
 
-    if has_explicit_awg || src.source_type.eq_ignore_ascii_case("awg") {
+    if has_explicit_awg || force_awg {
         let (eff_jmin, eff_jmax) = normalize_awg_jmin_jmax(src.awg_jmin, src.awg_jmax);
         if src.awg_jc > 0 || eff_jmin > 0 || eff_jmax > 0 {
             obj.insert("jc".into(), json!(src.awg_jc));
@@ -6941,7 +6895,7 @@ fn apply_awg_obfuscation_fields(
                 obj.insert(r_key.into(), val);
             }
         }
-    } else if emit_warp_defaults && src.warp_fake_packets.trim().is_empty() {
+    } else if emit_warp_defaults {
         obj.insert("jc".into(), json!(4));
         obj.insert("jmin".into(), json!(40));
         obj.insert("jmax".into(), json!(70));
@@ -6951,6 +6905,13 @@ fn apply_awg_obfuscation_fields(
         obj.insert("h2".into(), json!(2));
         obj.insert("h3".into(), json!(3));
         obj.insert("h4".into(), json!(4));
+    }
+
+    if !obj.contains_key("header_protection_key")
+        && wg_h1_allows_reserved(obj.get("h1"))
+        && let Some(bytes) = parse_wg_reserved(reserved_raw)
+    {
+        obj.insert("reserved".into(), json!(bytes));
     }
 }
 
@@ -7018,14 +6979,16 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             if !src.wg_preshared_key.trim().is_empty() {
                 obj.insert("pre_shared_key".into(), json!(src.wg_preshared_key.trim()));
             }
-            let local_addrs = split_wg_local_addresses(&src.wg_local_address, "10.8.0.2/32");
+            let local_addrs = normalize_wg_local_addresses(
+                std::slice::from_ref(&src.wg_local_address),
+                "10.8.0.2/32",
+            );
             obj.insert("local_address".into(), json!(local_addrs));
             let reserved_raw = if !src.wg_reserved.trim().is_empty() {
                 &src.wg_reserved
             } else {
                 &src.warp_reserved
             };
-            insert_wg_reserved_field(&mut obj, reserved_raw);
             if src.wg_mtu > 0 {
                 obj.insert("mtu".into(), json!(src.wg_mtu));
             }
@@ -7035,14 +6998,13 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             if !src.hop_interval.is_empty() {
                 obj.insert("hop_interval".into(), json!(src.hop_interval));
             }
-            let ka_trimmed = src.awg_keepalive.trim();
-            if !ka_trimmed.is_empty()
-                && ka_trimmed != "0"
-                && let Some(ka_val) = parse_awg_int_or_range(ka_trimmed)
-            {
-                obj.insert("persistent_keepalive_interval".into(), ka_val);
-            }
-            apply_awg_obfuscation_fields(src, &mut obj, false);
+            apply_wg_keepalive_and_awg_from_source(
+                src,
+                &mut obj,
+                false,
+                src.source_type.eq_ignore_ascii_case("awg"),
+                reserved_raw,
+            );
             out.push((tag, Value::Object(obj)));
         }
         "amnezia_config" => {
@@ -7188,7 +7150,10 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
                 let tag = format!("awg-{}", src.id);
                 let (host, port) = split_host_port(&src.wg_endpoint, 51820)
                     .unwrap_or_else(|| ("127.0.0.1".to_string(), 51820));
-                let local_addrs = split_wg_local_addresses(&src.wg_local_address, "10.8.0.2/32");
+                let local_addrs = normalize_wg_local_addresses(
+                    std::slice::from_ref(&src.wg_local_address),
+                    "10.8.0.2/32",
+                );
                 let mut obj = Map::new();
                 obj.insert("type".into(), json!("wireguard"));
                 obj.insert("tag".into(), json!(tag));
@@ -7197,8 +7162,13 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
                 obj.insert("private_key".into(), json!(src.wg_private_key));
                 obj.insert("peer_public_key".into(), json!(src.wg_peer_public_key));
                 obj.insert("local_address".into(), json!(local_addrs));
-                insert_wg_reserved_field(&mut obj, &src.wg_reserved);
-                apply_awg_obfuscation_fields(src, &mut obj, false);
+                apply_wg_keepalive_and_awg_from_source(
+                    src,
+                    &mut obj,
+                    false,
+                    false,
+                    &src.wg_reserved,
+                );
                 out.push((tag, Value::Object(obj)));
             }
         }
@@ -7226,26 +7196,22 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             } else {
                 "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
             };
-            let local_addrs = if !src.warp_ipv4.trim().is_empty()
-                || !src.warp_ipv6.trim().is_empty()
-            {
-                let mut addrs: Vec<String> = Vec::new();
-                for raw in [&src.warp_ipv4, &src.warp_ipv6] {
-                    for tok in raw.split([',', ' ', '\t', '\r', '\n']) {
-                        let trimmed = tok.trim();
-                        if !trimmed.is_empty() && !addrs.iter().any(|existing| existing == trimmed)
-                        {
-                            addrs.push(trimmed.to_string());
-                        }
-                    }
+            let local_addrs = if !src.warp_local_address.trim().is_empty() {
+                let mut cand = vec![src.warp_local_address.clone()];
+                if !src.warp_local_address.contains(':') && !src.warp_ipv6.trim().is_empty() {
+                    cand.push(src.warp_ipv6.clone());
                 }
-                if addrs.is_empty() {
-                    vec!["172.16.0.2/32".to_string()]
-                } else {
-                    addrs
-                }
+                normalize_wg_local_addresses(&cand, "172.16.0.2/32")
+            } else if !src.warp_ipv4.trim().is_empty() || !src.warp_ipv6.trim().is_empty() {
+                normalize_wg_local_addresses(
+                    &[src.warp_ipv4.clone(), src.warp_ipv6.clone()],
+                    "172.16.0.2/32",
+                )
             } else {
-                split_wg_local_addresses(&src.wg_local_address, "172.16.0.2/32")
+                normalize_wg_local_addresses(
+                    std::slice::from_ref(&src.wg_local_address),
+                    "172.16.0.2/32",
+                )
             };
             let mut obj = Map::new();
             obj.insert("type".into(), json!("wireguard"));
@@ -7270,36 +7236,7 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             } else {
                 &src.wg_reserved
             };
-            insert_wg_reserved_field(&mut obj, reserved_raw);
-            let ka_trimmed = src.awg_keepalive.trim();
-            if !ka_trimmed.is_empty()
-                && ka_trimmed != "0"
-                && let Some(ka_val) = parse_awg_int_or_range(ka_trimmed)
-            {
-                obj.insert("persistent_keepalive_interval".into(), ka_val);
-            }
-            apply_awg_obfuscation_fields(src, &mut obj, true);
-            if !src.warp_fake_packets.trim().is_empty() {
-                obj.insert("fake_packets".into(), json!(src.warp_fake_packets.trim()));
-                if !src.warp_fake_packets_size.trim().is_empty() {
-                    obj.insert(
-                        "fake_packets_size".into(),
-                        json!(src.warp_fake_packets_size.trim()),
-                    );
-                }
-                if !src.warp_fake_packets_delay.trim().is_empty() {
-                    obj.insert(
-                        "fake_packets_delay".into(),
-                        json!(src.warp_fake_packets_delay.trim()),
-                    );
-                }
-                if !src.warp_fake_packets_mode.trim().is_empty() {
-                    obj.insert(
-                        "fake_packets_mode".into(),
-                        json!(src.warp_fake_packets_mode.trim()),
-                    );
-                }
-            }
+            apply_wg_keepalive_and_awg_from_source(src, &mut obj, true, false, reserved_raw);
             out.push((tag, Value::Object(obj)));
         }
         "warp_auto" => {
@@ -12120,6 +12057,98 @@ fn parse_awg_int_or_range(raw: &str) -> Option<Value> {
     None
 }
 
+fn normalize_single_wg_cidr(token: &str) -> Option<String> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((ip_part, prefix_part)) = trimmed.split_once('/') {
+        let ip = ip_part.trim().parse::<std::net::IpAddr>().ok()?;
+        let prefix = prefix_part.trim().parse::<u8>().ok()?;
+        let max_prefix = if ip.is_ipv4() { 32 } else { 128 };
+        if prefix > max_prefix {
+            return None;
+        }
+        return Some(format!("{ip}/{prefix}"));
+    }
+    let ip = trimmed.parse::<std::net::IpAddr>().ok()?;
+    let prefix = if ip.is_ipv4() { 32 } else { 128 };
+    Some(format!("{ip}/{prefix}"))
+}
+
+fn wg_cidr_is_ipv4(cidr: &str) -> Option<bool> {
+    let ip_str = cidr.split_once('/').map_or(cidr, |(ip, _)| ip).trim();
+    ip_str
+        .parse::<std::net::IpAddr>()
+        .ok()
+        .map(|ip| ip.is_ipv4())
+}
+
+/// Split, validate, deduplicate, and order WireGuard/AmneziaWG/WARP local tunnel CIDRs.
+///
+/// Ensures `endpoints[].address[0..2]` holds mixed IP families (`[v4, v6, ...]` or `[v6, v4, ...]`)
+/// whenever both families are present in a 3+ entry list (working around a `tachyon-core`
+/// runtime drop when `[0]` and `[1]` share an IP family).
+pub(crate) fn normalize_wg_local_addresses(raw: &[String], fallback: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in raw {
+        for part in entry.split([',', ' ', '\t', '\r', '\n']) {
+            if let Some(norm) = normalize_single_wg_cidr(part)
+                && !out.iter().any(|existing: &String| existing == &norm)
+            {
+                out.push(norm);
+            }
+        }
+    }
+    if out.is_empty() && !fallback.trim().is_empty() {
+        if let Some(norm) = normalize_single_wg_cidr(fallback) {
+            out.push(norm);
+        } else {
+            out.push(fallback.trim().to_string());
+        }
+    }
+    if out.len() >= 3
+        && let (Some(f0), Some(f1)) = (wg_cidr_is_ipv4(&out[0]), wg_cidr_is_ipv4(&out[1]))
+        && f0 == f1
+        && let Some(opp_idx) = (2..out.len()).find(|&idx| wg_cidr_is_ipv4(&out[idx]) == Some(!f0))
+    {
+        let opp = out.remove(opp_idx);
+        out.insert(1, opp);
+    }
+    out
+}
+
+/// Parse WireGuard/WARP `reserved` (3 bytes in decimal CSV/space/bracket or 3-byte Base64).
+pub(crate) fn parse_wg_reserved(raw: &str) -> Option<[u8; 3]> {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains(',') || trimmed.contains(' ') {
+        let mut bytes = Vec::with_capacity(3);
+        for part in trimmed.split([',', ' ']).filter(|p| !p.trim().is_empty()) {
+            bytes.push(part.trim().parse::<u8>().ok()?);
+        }
+        return bytes.try_into().ok();
+    }
+    let decoded = decode_b64_flex(trimmed)?;
+    decoded.try_into().ok()
+}
+
+/// Reserved bytes only work when header protection is disabled and H1 stays default/1.
+fn wg_h1_allows_reserved(h1: Option<&Value>) -> bool {
+    match h1 {
+        None => true,
+        Some(Value::Number(n)) => matches!(n.as_u64(), Some(0 | 1)),
+        Some(Value::String(s)) => matches!(s.trim(), "" | "0" | "1"),
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 struct WgPeerDraft {
     pub_key: String,
@@ -12171,8 +12200,9 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
     conf: &str,
 ) -> Vec<(String, Value)> {
     let mut priv_key = String::new();
-    let mut addresses: Vec<String> = Vec::new();
+    let mut raw_addresses: Vec<String> = Vec::new();
     let mut mtu: u16 = 0;
+    let mut reserved: Option<[u8; 3]> = None;
     let mut iface_keepalive: Option<Value> = None;
     let mut jc: Option<i64> = None;
     let mut jmin: Option<i64> = None;
@@ -12323,6 +12353,9 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
                             peer.keepalive =
                                 parse_awg_int_or_range(val).filter(|v| v.as_u64() != Some(0));
                         }
+                        "reserved" => {
+                            reserved = parse_wg_reserved(val);
+                        }
                         _ => {}
                     }
                 }
@@ -12390,12 +12423,7 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
                             parse_awg_int_or_range(val).filter(|v| v.as_u64() != Some(0));
                     }
                     "address" | "local_address" | "ip" | "client_ip" => {
-                        for part in val.split(',') {
-                            let p = part.trim();
-                            if !p.is_empty() && !addresses.iter().any(|existing| existing == p) {
-                                addresses.push(p.to_string());
-                            }
-                        }
+                        raw_addresses.push(val.to_string());
                     }
                     "mtu" => mtu = val.parse().unwrap_or(0),
                     "jc" => jc = val.parse().ok(),
@@ -12442,9 +12470,14 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
                     "maxhandshakeattempts" | "max_handshake_attempts" => {
                         max_handshake_attempts = parse_awg_int_or_range(val);
                     }
+                    "reserved" => {
+                        reserved = parse_wg_reserved(val);
+                    }
                     "headerprotectionkey" | "header_protection_key" => {
                         if decode_b64_flex(val).is_some_and(|b| b.len() == 32) {
-                            header_protection_key = Some(val.to_string());
+                            if is_valid_non_zero_awg_hpk(val) {
+                                header_protection_key = Some(val.to_string());
+                            }
                         } else {
                             return Vec::new();
                         }
@@ -12458,9 +12491,7 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
     if (has_socks5_section && !has_wg_section) || priv_key.is_empty() {
         return Vec::new();
     }
-    if addresses.is_empty() {
-        addresses.push("10.8.0.2/32".to_string());
-    }
+    let addresses = normalize_wg_local_addresses(&raw_addresses, "10.8.0.2/32");
     if header_protection_key.is_some() {
         for slot in [&mut s1, &mut s2, &mut s3, &mut s4] {
             if slot.is_none_or(|v| v < 12) {
@@ -12568,6 +12599,12 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
         }
         if let Some(ka) = keepalive {
             obj.insert("persistent_keepalive_interval".into(), ka);
+        }
+        if let Some(res) = reserved
+            && header_protection_key.is_none()
+            && wg_h1_allows_reserved(h1.as_ref())
+        {
+            obj.insert("reserved".into(), json!(res));
         }
         if has_awg {
             if let Some(v) = jc {
@@ -15394,13 +15431,25 @@ fn normalize_wireguard_endpoint_map(endpoint: &mut Map<String, Value>) {
         endpoint.entry("address").or_insert(address);
     }
     if let Some(addresses) = endpoint.get_mut("address").and_then(Value::as_array_mut) {
-        for entry in addresses {
-            if let Some(ip) = entry
-                .as_str()
-                .and_then(|raw| raw.parse::<std::net::IpAddr>().ok())
-            {
-                let prefix = if ip.is_ipv4() { 32 } else { 128 };
-                *entry = json!(format!("{ip}/{prefix}"));
+        let raw_strs: Vec<String> = addresses
+            .iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect();
+        if raw_strs.len() == addresses.len() && !raw_strs.is_empty() {
+            let normalized = normalize_wg_local_addresses(&raw_strs, "");
+            if !normalized.is_empty() {
+                *addresses = normalized.into_iter().map(Value::String).collect();
+            }
+        } else {
+            for entry in addresses {
+                if let Some(ip) = entry
+                    .as_str()
+                    .and_then(|raw| raw.parse::<std::net::IpAddr>().ok())
+                {
+                    let prefix = if ip.is_ipv4() { 32 } else { 128 };
+                    *entry = json!(format!("{ip}/{prefix}"));
+                }
             }
         }
     }
@@ -15430,10 +15479,25 @@ fn normalize_wireguard_endpoint_map(endpoint: &mut Map<String, Value>) {
         json!([legacy_peer])
     });
     if let Some(peers) = peers.as_array_mut() {
-        for peer in peers.iter_mut().filter_map(Value::as_object_mut) {
+        for (idx, peer) in peers
+            .iter_mut()
+            .filter_map(Value::as_object_mut)
+            .enumerate()
+        {
             for (legacy, native) in [("server", "address"), ("server_port", "port")] {
                 if let Some(value) = peer.remove(legacy) {
                     peer.entry(native).or_insert(value);
+                }
+            }
+            if idx == 0 {
+                for native in [
+                    "pre_shared_key",
+                    "persistent_keepalive_interval",
+                    "reserved",
+                ] {
+                    if let Some(value) = legacy_peer.get(native) {
+                        peer.entry(native).or_insert_with(|| value.clone());
+                    }
                 }
             }
         }
@@ -25446,9 +25510,13 @@ fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
             let mut peers = Vec::new();
             for c in &active_clients {
                 if !c.wg_public_key.trim().is_empty() {
+                    let client_allowed = normalize_wg_local_addresses(
+                        std::slice::from_ref(&c.wg_client_ip),
+                        "10.8.0.2/32",
+                    );
                     peers.push(json!({
                         "public_key": c.wg_public_key.trim(),
-                        "allowed_ips": [if c.wg_client_ip.trim().is_empty() { "10.8.0.2/32" } else { c.wg_client_ip.trim() }],
+                        "allowed_ips": client_allowed,
                         "pre_shared_key": srv.awg_preshared_key,
                         "persistent_keepalive_interval": srv.awg_keepalive.max(25)
                     }));
@@ -25458,9 +25526,13 @@ fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
                 if srv.awg_peer_public_key.is_empty() {
                     return None;
                 }
+                let fallback_allowed = normalize_wg_local_addresses(
+                    std::slice::from_ref(&srv.awg_client_address),
+                    "10.8.0.2/32",
+                );
                 peers.push(json!({
                     "public_key": srv.awg_peer_public_key,
-                    "allowed_ips": [if srv.awg_client_address.is_empty() { "10.8.0.2/32" } else { &srv.awg_client_address }],
+                    "allowed_ips": fallback_allowed,
                     "pre_shared_key": srv.awg_preshared_key,
                     "persistent_keepalive_interval": srv.awg_keepalive.max(25)
                 }));
@@ -25477,7 +25549,7 @@ fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
                 "type": "wireguard",
                 "tag": tag,
                 "listen_port": srv.listen_port,
-                "address": split_wg_local_addresses(&srv.awg_local_address, "10.8.0.1/24"),
+                "address": normalize_wg_local_addresses(std::slice::from_ref(&srv.awg_local_address), "10.8.0.1/24"),
                 "private_key": srv.awg_private_key,
                 "mtu": srv.awg_mtu.max(1280),
                 "peers": peers,
@@ -39880,5 +39952,312 @@ mod reserved_outbound_tag_tests {
             }),
             "AWG-Beta must remain selectable via selector alias pointing to AWG-Alpha"
         );
+    }
+
+    #[test]
+    fn test_issue689_multi_address_wg_awg_warp_normalization() {
+        let mut store = RouterStoreData::factory_defaults();
+        let make_awg = |idx: usize, id: &str, addrs: &str| OutboundSource {
+            id: id.to_string(),
+            enabled: true,
+            name: format!("src-{idx}"),
+            source_type: "awg".to_string(),
+            wg_endpoint: format!("198.51.100.{}:51820", 10 + idx),
+            wg_private_key: "cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=".to_string(),
+            wg_peer_public_key: "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=".to_string(),
+            wg_local_address: addrs.to_string(),
+            awg_jc: 4,
+            awg_jmin: 40,
+            awg_jmax: 70,
+            ..Default::default()
+        };
+
+        let cases = [
+            ("c01_v4", "172.16.0.2/32", vec!["172.16.0.2/32"]),
+            ("c02_v6", "fd00::2/128", vec!["fd00::2/128"]),
+            (
+                "c03_v4_v6",
+                "172.16.0.2/32, fd00:4700:110:8000::6131/128",
+                vec!["172.16.0.2/32", "fd00:4700:110:8000::6131/128"],
+            ),
+            (
+                "c04_v6_v4",
+                "fd00:4700:110:8000::6131/128, 172.16.0.2/32",
+                vec!["fd00:4700:110:8000::6131/128", "172.16.0.2/32"],
+            ),
+            (
+                "c05_multi_v4",
+                "172.16.0.2/32, 10.8.1.2/32",
+                vec!["172.16.0.2/32", "10.8.1.2/32"],
+            ),
+            (
+                "c06_multi_v6",
+                "2001:db8:10::2/128, fd00:10::2/128",
+                vec!["2001:db8:10::2/128", "fd00:10::2/128"],
+            ),
+            (
+                "c07_multi_v4_v6",
+                "172.16.0.2/32, 10.8.1.2/32, fd00:4700:110:8000::6131/128, 2001:db8:10::6131/128",
+                vec![
+                    "172.16.0.2/32",
+                    "fd00:4700:110:8000::6131/128",
+                    "10.8.1.2/32",
+                    "2001:db8:10::6131/128",
+                ],
+            ),
+            (
+                "c08_bare_and_cidrs",
+                "10.200.0.6/24, 198.51.100.14, 2001:db8:cafe::6/64, fd00:cafe::6",
+                vec![
+                    "10.200.0.6/24",
+                    "2001:db8:cafe::6/64",
+                    "198.51.100.14/32",
+                    "fd00:cafe::6/128",
+                ],
+            ),
+            (
+                "c09_whitespace",
+                "192.0.2.2/32 ,\t 2001:db8:10::2/128\n10.8.2.2/32",
+                vec!["192.0.2.2/32", "2001:db8:10::2/128", "10.8.2.2/32"],
+            ),
+            (
+                "c10_invalid",
+                "999.999.999.999/32, not-an-ip, 2001:db8::gggg/128, 192.0.2.2/33",
+                vec!["10.8.0.2/32"],
+            ),
+            (
+                "c11_dups",
+                "172.16.0.2/32, 172.16.0.2/32, 2001:db8:10::2/128, 2001:db8:10::2/128",
+                vec!["172.16.0.2/32", "2001:db8:10::2/128"],
+            ),
+            ("c12_empty", "   ,  ", vec!["10.8.0.2/32"]),
+            (
+                "c13_mixed",
+                "172.16.0.2/32, invalid-ip, 2001:db8:10::2/128, 10.0.0.1/99",
+                vec!["172.16.0.2/32", "2001:db8:10::2/128"],
+            ),
+        ];
+
+        for (idx, (id, addrs, _)) in cases.iter().enumerate() {
+            store.outbound_sources.push(make_awg(idx, id, addrs));
+            store.sections.push(RoutingSection {
+                id: format!("sec_{id}"),
+                enabled: true,
+                label: id.to_string(),
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec![id.to_string()],
+                user_domains: vec![format!("{id}.example.org")],
+                ..Default::default()
+            });
+        }
+
+        store.outbound_sources.push(OutboundSource {
+            id: "amnezia_fallback".to_string(),
+            enabled: true,
+            source_type: "amnezia_config".to_string(),
+            wg_endpoint: "198.51.100.11:51820".to_string(),
+            wg_private_key: "cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=".to_string(),
+            wg_peer_public_key: "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=".to_string(),
+            wg_local_address: "10.9.0.2/32, fd00:9::2/128".to_string(),
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "sec_amz_fb".to_string(),
+            enabled: true,
+            label: "sec_amz_fb".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["amnezia_fallback".to_string()],
+            user_domains: vec!["amzfb.example.org".to_string()],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config_with_wan6(&store, true).expect("compile dualstack cfg");
+        let eps = cfg["endpoints"].as_array().expect("endpoints array");
+        for (id, _, expected) in &cases {
+            let tag = format!("wg-{id}");
+            let ep = eps
+                .iter()
+                .find(|e| e["tag"] == tag)
+                .unwrap_or_else(|| panic!("missing endpoint {tag}"));
+            assert_eq!(ep["address"], json!(expected), "case {id} mismatch");
+        }
+        let amz_ep = eps
+            .iter()
+            .find(|e| e["tag"] == "awg-amnezia_fallback")
+            .expect("amnezia_fallback ep");
+        assert_eq!(amz_ep["address"], json!(["10.9.0.2/32", "fd00:9::2/128"]));
+
+        let conf = "\
+[Interface]
+PrivateKey = cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=
+Address = 172.16.0.2/32 , 10.8.1.2/32
+Address = 2001:db8:10::2/128\tbad-ip
+[Peer]
+PublicKey = QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
+Endpoint = 198.51.100.10:51820
+";
+        let parsed = parse_amnezia_conf_outbounds_with_prefix("conf_multi", conf);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(
+            parsed[0].1["local_address"],
+            json!(["172.16.0.2/32", "2001:db8:10::2/128", "10.8.1.2/32"])
+        );
+    }
+
+    #[test]
+    fn test_issue689_reserved_warp_awg_and_zero_hpk_safety() {
+        assert_eq!(parse_wg_reserved("98,154,54"), Some([98, 154, 54]));
+        assert_eq!(parse_wg_reserved("[98, 154, 54]"), Some([98, 154, 54]));
+        assert_eq!(parse_wg_reserved("98 154 54"), Some([98, 154, 54]));
+        assert_eq!(parse_wg_reserved("Ypo2"), Some([98, 154, 54]));
+        assert_eq!(parse_wg_reserved("1,2"), None);
+        assert_eq!(parse_wg_reserved("1,2,3,4"), None);
+        assert_eq!(parse_wg_reserved("not-base64!"), None);
+
+        let mut store = RouterStoreData::factory_defaults();
+        store.outbound_sources.push(OutboundSource {
+            id: "awg_res_ok".to_string(),
+            enabled: true,
+            source_type: "awg".to_string(),
+            wg_endpoint: "198.51.100.2:51820".to_string(),
+            wg_private_key: "cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=".to_string(),
+            wg_peer_public_key: "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=".to_string(),
+            wg_local_address: "172.16.0.2/32, fd00::2/128".to_string(),
+            wg_reserved: "98,154,54".to_string(),
+            awg_jc: 4,
+            awg_jmin: 40,
+            awg_jmax: 70,
+            awg_h1: "1".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(OutboundSource {
+            id: "awg_res_h1".to_string(),
+            enabled: true,
+            source_type: "awg".to_string(),
+            wg_endpoint: "198.51.100.3:51820".to_string(),
+            wg_private_key: "cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=".to_string(),
+            wg_peer_public_key: "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=".to_string(),
+            wg_local_address: "172.16.0.3/32".to_string(),
+            wg_reserved: "98,154,54".to_string(),
+            awg_h1: "12345".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(OutboundSource {
+            id: "awg_res_hpk".to_string(),
+            enabled: true,
+            source_type: "awg".to_string(),
+            wg_endpoint: "198.51.100.4:51820".to_string(),
+            wg_private_key: "cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=".to_string(),
+            wg_peer_public_key: "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=".to_string(),
+            wg_local_address: "172.16.0.4/32".to_string(),
+            wg_reserved: "98,154,54".to_string(),
+            awg_header_protection_key: "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(OutboundSource {
+            id: "warp_awg".to_string(),
+            enabled: true,
+            source_type: "warp".to_string(),
+            warp_server: "162.159.192.1".to_string(),
+            warp_server_port: 2408,
+            warp_private_key: "cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=".to_string(),
+            warp_peer_public_key: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=".to_string(),
+            warp_local_address: "172.16.0.2/32, fd00::2/128".to_string(),
+            warp_mtu: 1280,
+            warp_reserved: "Ypo2".to_string(),
+            warp_fake_packets: "5-10".to_string(),
+            warp_fake_packets_size: "40-100".to_string(),
+            warp_fake_packets_delay: "20-250".to_string(),
+            warp_fake_packets_mode: "m4".to_string(),
+            awg_keepalive: "25".to_string(),
+            awg_jc: 4,
+            awg_jmin: 40,
+            awg_jmax: 70,
+            awg_h1: "1".to_string(),
+            awg_i1: "<b 0xc700000001>".to_string(),
+            awg_content_padding_addition: "10".to_string(),
+            ..Default::default()
+        });
+        for id in ["awg_res_ok", "awg_res_h1", "awg_res_hpk", "warp_awg"] {
+            store.sections.push(RoutingSection {
+                id: format!("sec_{id}"),
+                enabled: true,
+                label: id.to_string(),
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec![id.to_string()],
+                user_domains: vec![format!("{id}.example.org")],
+                ..Default::default()
+            });
+        }
+
+        let cfg = compile_core_config_with_wan6(&store, true).expect("compile cfg");
+        let eps = cfg["endpoints"].as_array().expect("endpoints");
+
+        let ep_ok = eps.iter().find(|e| e["tag"] == "wg-awg_res_ok").unwrap();
+        assert_eq!(ep_ok["peers"][0]["reserved"], json!([98, 154, 54]));
+
+        let ep_h1 = eps.iter().find(|e| e["tag"] == "wg-awg_res_h1").unwrap();
+        assert!(ep_h1["peers"][0].get("reserved").is_none());
+
+        let ep_hpk = eps.iter().find(|e| e["tag"] == "wg-awg_res_hpk").unwrap();
+        assert!(ep_hpk["peers"][0].get("reserved").is_none());
+
+        let ep_warp = eps.iter().find(|e| e["tag"] == "warp-warp_awg").unwrap();
+        assert_eq!(ep_warp["peers"][0]["reserved"], json!([98, 154, 54]));
+        assert_eq!(
+            ep_warp["peers"][0]["persistent_keepalive_interval"],
+            json!(25)
+        );
+        assert_eq!(ep_warp["jc"], json!(4));
+        assert_eq!(ep_warp["jmin"], json!(40));
+        assert_eq!(ep_warp["jmax"], json!(70));
+        assert_eq!(ep_warp["s1"], json!(0));
+        assert_eq!(ep_warp["s2"], json!(0));
+        assert_eq!(ep_warp["h1"], json!(1));
+        assert_eq!(ep_warp["i1"], json!("<b 0xc700000001>"));
+        assert_eq!(ep_warp["content_padding_addition"], json!(10));
+        assert!(ep_warp.get("fake_packets").is_none());
+        assert!(ep_warp.get("fake_packets_size").is_none());
+        assert!(ep_warp.get("fake_packets_delay").is_none());
+        assert!(ep_warp.get("fake_packets_mode").is_none());
+
+        let conf_zero_hpk = "\
+[Interface]
+PrivateKey = cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=
+Address = 172.16.0.2/32, fd00::2/128
+Reserved = 98, 154, 54
+HeaderProtectionKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+[Peer]
+PublicKey = QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
+Endpoint = 198.51.100.10:51820
+";
+        let parsed_zero = parse_amnezia_conf_outbounds_with_prefix("conf_zero_hpk", conf_zero_hpk);
+        assert_eq!(parsed_zero.len(), 1);
+        assert!(parsed_zero[0].1.get("header_protection_key").is_none());
+        assert_eq!(parsed_zero[0].1["reserved"], json!([98, 154, 54]));
+
+        let conf_non_legacy_h1 = "\
+[Interface]
+PrivateKey = cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=
+Address = 172.16.0.2/32
+H1 = 123456
+Reserved = 98, 154, 54
+[Peer]
+PublicKey = QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
+Endpoint = 198.51.100.10:51820
+";
+        let parsed_h1 = parse_amnezia_conf_outbounds_with_prefix("conf_h1", conf_non_legacy_h1);
+        assert_eq!(parsed_h1.len(), 1);
+        assert!(parsed_h1[0].1.get("reserved").is_none());
+
+        let uri_node = parse_proxy_uri(
+            "wireguard://cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ%3D@198.51.100.10:51820?publickey=QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI%3D&address=172.16.0.2%2F32&reserved=Ypo2#wg-res",
+            0,
+        )
+        .expect("parse wireguard uri");
+        assert_eq!(uri_node.outbound_json["reserved"], json!([98, 154, 54]));
     }
 }

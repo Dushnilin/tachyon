@@ -6283,6 +6283,76 @@ fn build_outbound_metadata_and_links(
     build_outbound_metadata_and_links_with_prepared(store, section, include_links, &prepared)
 }
 
+/// Classify WireGuard-family outbounds into canonical protocol id and display label
+/// without guessing AmneziaWG versions when none were configured or detected.
+pub(crate) fn classify_wireguard_family_protocol(
+    src: &crate::store::OutboundSource,
+    out_val: &Value,
+) -> (&'static str, String) {
+    let has_v31 = out_val.get("random_trailers").and_then(Value::as_bool) == Some(true)
+        || out_val.get("disable_cookies").and_then(Value::as_bool) == Some(true)
+        || [
+            "rekey_after_time",
+            "rekey_timeout",
+            "reject_after_time",
+            "keepalive_timeout",
+            "max_handshake_attempts",
+        ]
+        .iter()
+        .any(|k| out_val.get(*k).is_some_and(|v| !v.is_null()));
+
+    let has_v30 = out_val
+        .get("header_protection_key")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        || out_val
+            .get("content_padding_addition")
+            .is_some_and(|v| !v.is_null());
+
+    let has_any_awg = has_v31
+        || has_v30
+        || [
+            "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "i1", "i2", "i3",
+            "i4", "i5", "j1", "j2", "j3", "itime",
+        ]
+        .iter()
+        .any(|k| out_val.get(*k).is_some_and(|v| !v.is_null()));
+
+    let st = src.source_type.trim().to_ascii_lowercase();
+    if st == "warp" {
+        let label = if has_any_awg {
+            "WARP (AWG)".to_string()
+        } else {
+            "WARP".to_string()
+        };
+        return ("warp", label);
+    }
+
+    if st == "awg" {
+        let ver = src.awg_version.trim();
+        let label = if has_v31 || ver == "3.1" {
+            "AmneziaWG 3.1".to_string()
+        } else if has_v30 || ver == "3.0" {
+            "AmneziaWG 3.0".to_string()
+        } else if !ver.is_empty() {
+            format!("AmneziaWG {ver}")
+        } else {
+            "AmneziaWG".to_string()
+        };
+        return ("amneziawg", label);
+    }
+
+    if has_v31 {
+        ("amneziawg", "AmneziaWG 3.1".to_string())
+    } else if has_v30 {
+        ("amneziawg", "AmneziaWG 3.0".to_string())
+    } else if has_any_awg {
+        ("amneziawg", "AmneziaWG".to_string())
+    } else {
+        ("wireguard", "WireGuard".to_string())
+    }
+}
+
 fn build_outbound_metadata_and_links_with_prepared(
     store: &crate::store::RouterStoreData,
     section: &str,
@@ -6293,6 +6363,7 @@ fn build_outbound_metadata_and_links_with_prepared(
     let mut countries = Map::new();
     let mut transports = Map::new();
     let mut protocols = Map::new();
+    let mut protocol_labels = Map::new();
     let mut securities = Map::new();
     let mut prefixes = Map::new();
     let mut ports = Map::new();
@@ -6412,24 +6483,17 @@ fn build_outbound_metadata_and_links_with_prepared(
             }
             if src.source_type == "interface" {
                 let detected_proto = detect_openwrt_interface_protocol(&src.interface_name);
+                let label = match detected_proto.as_str() {
+                    "amneziawg" => "AmneziaWG",
+                    "wireguard" => "WireGuard",
+                    other => other,
+                };
                 protocols
                     .entry(tag.clone())
                     .or_insert_with(|| json!(detected_proto));
-            } else if src.source_type.eq_ignore_ascii_case("awg")
-                || src.source_type.eq_ignore_ascii_case("amneziawg")
-                || src.source_type.eq_ignore_ascii_case("amnezia_config")
-            {
-                let out_type = out_val.get("type").and_then(Value::as_str).unwrap_or("");
-                let proto = if out_type.is_empty() || out_type == "wireguard" {
-                    "amneziawg"
-                } else {
-                    out_type
-                };
-                protocols.entry(tag.clone()).or_insert_with(|| json!(proto));
-            } else if src.source_type.eq_ignore_ascii_case("warp") {
-                protocols
+                protocol_labels
                     .entry(tag.clone())
-                    .or_insert_with(|| json!("warp"));
+                    .or_insert_with(|| json!(label));
             } else if let Some(node) = cached_match
                 && src.source_type == "warp_auto"
             {
@@ -6447,7 +6511,17 @@ fn build_outbound_metadata_and_links_with_prepared(
                     .entry(tag.clone())
                     .or_insert_with(|| json!(proto_label));
             } else if let Some(proto) = out_val.get("type").and_then(Value::as_str) {
-                protocols.entry(tag.clone()).or_insert_with(|| json!(proto));
+                if proto == "wireguard" {
+                    let (canonical, label) = classify_wireguard_family_protocol(src, out_val);
+                    protocols
+                        .entry(tag.clone())
+                        .or_insert_with(|| json!(canonical));
+                    protocol_labels
+                        .entry(tag.clone())
+                        .or_insert_with(|| json!(label));
+                } else {
+                    protocols.entry(tag.clone()).or_insert_with(|| json!(proto));
+                }
             }
             if let Some(tr) = out_val.pointer("/transport/type").and_then(Value::as_str)
                 && !tr.is_empty()
@@ -6495,6 +6569,7 @@ fn build_outbound_metadata_and_links_with_prepared(
         "countries": countries,
         "transports": transports,
         "protocols": protocols,
+        "protocol_labels": protocol_labels,
         "securities": securities,
         "prefixes": prefixes,
         "ports": ports,
@@ -15631,7 +15706,7 @@ async fn execute_cli_part_routes_state(
                         }
                         let ms_opt = live.node_latencies_ms.get(tag).copied();
                         let ms = ms_opt.unwrap_or(0);
-                        let proto = out_val
+                        let raw_type = out_val
                             .get("type")
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
@@ -15641,8 +15716,14 @@ async fn execute_cli_part_routes_state(
                                 } else {
                                     &src.source_type
                                 }
-                            })
-                            .to_string();
+                            });
+                        let (proto, protocol_label) = if raw_type == "wireguard" {
+                            let (canonical, label) =
+                                classify_wireguard_family_protocol(src, out_val);
+                            (canonical.to_string(), Some(label))
+                        } else {
+                            (raw_type.to_string(), None)
+                        };
                         if ms > 0 {
                             sum_lat += u64::from(ms);
                             measured_cnt += 1;
@@ -15669,7 +15750,7 @@ async fn execute_cli_part_routes_state(
                                 .unwrap_or(0)
                                 + 1
                         );
-                        entries.push(json!({
+                        let mut entry = json!({
                             "tag": tag,
                             "name": tag,
                             "type": proto,
@@ -15687,7 +15768,11 @@ async fn execute_cli_part_routes_state(
                             "max_latency": ms,
                             "jitter": 0,
                             "success_rate": if ms > 0 { 100 } else { 0 }
-                        }));
+                        });
+                        if let (Some(lbl), Some(obj)) = (protocol_label, entry.as_object_mut()) {
+                            obj.insert("protocol_label".to_string(), json!(lbl));
+                        }
+                        entries.push(entry);
                     }
                 }
             }
@@ -24485,5 +24570,242 @@ tls=TLSv1.3
         assert_eq!(obj["tun_stack"], json!("mixed"));
         assert_eq!(obj["tun_interface"], json!("tun0"));
         assert_eq!(obj["dns_type"], json!("doh"));
+    }
+
+    fn build_issue689_protocol_label_store() -> Box<crate::store::RouterStoreData> {
+        let mut store = Box::new(crate::store::RouterStoreData::default());
+        store.outbound_sources.clear();
+        store.sections.clear();
+
+        let mk_key = "cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=".to_string();
+        let mk_pub = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=".to_string();
+        let hpk = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=".to_string();
+
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_wg".to_string(),
+            enabled: true,
+            name: "Plain WG".to_string(),
+            source_type: "wireguard".to_string(),
+            wg_endpoint: "198.51.100.1:51820".to_string(),
+            wg_private_key: mk_key.clone(),
+            wg_peer_public_key: mk_pub.clone(),
+            wg_local_address: "10.8.0.2/32".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_awg_unspec".to_string(),
+            enabled: true,
+            name: "AWG Unspec".to_string(),
+            source_type: "awg".to_string(),
+            wg_endpoint: "198.51.100.2:51820".to_string(),
+            wg_private_key: mk_key.clone(),
+            wg_peer_public_key: mk_pub.clone(),
+            wg_local_address: "10.8.0.3/32".to_string(),
+            awg_jc: 4,
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_awg_20".to_string(),
+            enabled: true,
+            name: "AWG 2.0 Explicit".to_string(),
+            source_type: "awg".to_string(),
+            wg_endpoint: "198.51.100.3:51820".to_string(),
+            wg_private_key: mk_key.clone(),
+            wg_peer_public_key: mk_pub.clone(),
+            wg_local_address: "10.8.0.4/32".to_string(),
+            awg_version: "2.0".to_string(),
+            awg_jc: 4,
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_awg_30".to_string(),
+            enabled: true,
+            name: "AWG 3.0 HPK".to_string(),
+            source_type: "awg".to_string(),
+            wg_endpoint: "198.51.100.4:51820".to_string(),
+            wg_private_key: mk_key.clone(),
+            wg_peer_public_key: mk_pub.clone(),
+            wg_local_address: "10.8.0.5/32".to_string(),
+            awg_header_protection_key: hpk.clone(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_awg_31".to_string(),
+            enabled: true,
+            name: "AWG 3.1 RT".to_string(),
+            source_type: "awg".to_string(),
+            wg_endpoint: "198.51.100.5:51820".to_string(),
+            wg_private_key: mk_key.clone(),
+            wg_peer_public_key: mk_pub.clone(),
+            wg_local_address: "10.8.0.6/32".to_string(),
+            awg_random_trailers: true,
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_warp_awg".to_string(),
+            enabled: true,
+            name: "WARP AWG".to_string(),
+            source_type: "warp".to_string(),
+            warp_private_key: mk_key.clone(),
+            warp_peer_public_key: mk_pub.clone(),
+            warp_local_address: "172.16.0.3/32".to_string(),
+            awg_jc: 4,
+            ..Default::default()
+        });
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "s_mix".to_string(),
+            enabled: true,
+            name: "Mixed Confs".to_string(),
+            source_type: "amnezia_config".to_string(),
+            amnezia_configs: vec![
+                serde_json::json!({
+                    "name": "Mixed Plain WG",
+                    "config": format!(
+                        "[Interface]\nPrivateKey = {mk_key}\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = {mk_pub}\nEndpoint = 198.51.100.6:51820"
+                    )
+                })
+                .to_string(),
+                serde_json::json!({
+                    "name": "Mixed AWG 3.0",
+                    "config": format!(
+                        "[Interface]\nPrivateKey = {mk_key}\nAddress = 10.9.0.3/32\nHeaderProtectionKey = {hpk}\n[Peer]\nPublicKey = {mk_pub}\nEndpoint = 198.51.100.7:51820"
+                    )
+                })
+                .to_string(),
+            ],
+            ..Default::default()
+        });
+
+        store.sections.push(crate::store::RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec![
+                "s_wg".to_string(),
+                "s_awg_unspec".to_string(),
+                "s_awg_20".to_string(),
+                "s_awg_30".to_string(),
+                "s_awg_31".to_string(),
+                "s_warp_awg".to_string(),
+                "s_mix".to_string(),
+            ],
+            ..Default::default()
+        });
+        store
+    }
+
+    #[test]
+    fn test_issue689_wireguard_family_protocol_metadata_classification() {
+        let store = build_issue689_protocol_label_store();
+
+        let (proto_wg, lbl_wg) = classify_wireguard_family_protocol(
+            &store.outbound_sources[0],
+            &json!({ "type": "wireguard", "tag": "wg-s_wg" }),
+        );
+        assert_eq!((proto_wg, lbl_wg.as_str()), ("wireguard", "WireGuard"));
+
+        let (proto_warp_plain, lbl_warp_plain) = classify_wireguard_family_protocol(
+            &store.outbound_sources[5],
+            &json!({ "type": "wireguard", "tag": "warp-plain" }),
+        );
+        assert_eq!(
+            (proto_warp_plain, lbl_warp_plain.as_str()),
+            ("warp", "WARP")
+        );
+
+        let meta = read_pure_rust_outbound_metadata(&store, "Main");
+        assert_eq!(meta["protocols"]["wg-s_wg"], json!("wireguard"));
+        assert_eq!(meta["protocol_labels"]["wg-s_wg"], json!("WireGuard"));
+
+        assert_eq!(meta["protocols"]["wg-s_awg_unspec"], json!("amneziawg"));
+        assert_eq!(
+            meta["protocol_labels"]["wg-s_awg_unspec"],
+            json!("AmneziaWG")
+        );
+
+        assert_eq!(meta["protocols"]["wg-s_awg_20"], json!("amneziawg"));
+        assert_eq!(
+            meta["protocol_labels"]["wg-s_awg_20"],
+            json!("AmneziaWG 2.0")
+        );
+
+        assert_eq!(meta["protocols"]["wg-s_awg_30"], json!("amneziawg"));
+        assert_eq!(
+            meta["protocol_labels"]["wg-s_awg_30"],
+            json!("AmneziaWG 3.0")
+        );
+
+        assert_eq!(meta["protocols"]["wg-s_awg_31"], json!("amneziawg"));
+        assert_eq!(
+            meta["protocol_labels"]["wg-s_awg_31"],
+            json!("AmneziaWG 3.1")
+        );
+
+        assert_eq!(meta["protocols"]["warp-s_warp_awg"], json!("warp"));
+        assert_eq!(
+            meta["protocol_labels"]["warp-s_warp_awg"],
+            json!("WARP (AWG)")
+        );
+
+        assert_eq!(
+            meta["protocol_labels"]["Mixed Plain WG"],
+            json!("WireGuard")
+        );
+        assert_eq!(
+            meta["protocol_labels"]["Mixed AWG 3.0"],
+            json!("AmneziaWG 3.0")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_issue689_wireguard_family_protocol_summary_cli() {
+        let _test_uci_guard = test_uci_snapshot_lock().lock().await;
+        tokio::spawn(async move {
+            let store = build_issue689_protocol_label_store();
+            let dir = std::env::temp_dir().join(format!(
+                "tachyon_issue689_server_stats_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let store_path = dir.join("tachyon.json");
+            let state = AppState::load_or_create(&store_path).unwrap();
+            {
+                let mut d = state.data.write().await;
+                *d = (*store).clone();
+            }
+            let core = CoreManager::new(Arc::clone(&state));
+            let (code, stdout, stderr) = Box::pin(execute_tachyon_cli(
+                &["server_stats".to_string()],
+                &state,
+                &core,
+            ))
+            .await;
+            assert_eq!(code, 0, "stderr: {stderr}");
+            let stats: Value = serde_json::from_str(stdout.trim()).unwrap();
+            let servers = stats["servers"].as_array().expect("servers array");
+            let find_srv = |tag: &str| {
+                servers
+                    .iter()
+                    .find(|s| s["tag"] == tag)
+                    .unwrap_or_else(|| panic!("missing server {tag}"))
+            };
+            assert_eq!(find_srv("wg-s_wg")["protocol_label"], json!("WireGuard"));
+            assert_eq!(find_srv("wg-s_wg")["type"], json!("wireguard"));
+            assert_eq!(
+                find_srv("wg-s_awg_31")["protocol_label"],
+                json!("AmneziaWG 3.1")
+            );
+            assert_eq!(find_srv("wg-s_awg_31")["type"], json!("amneziawg"));
+            assert_eq!(
+                find_srv("warp-s_warp_awg")["protocol_label"],
+                json!("WARP (AWG)")
+            );
+            assert_eq!(find_srv("warp-s_warp_awg")["type"], json!("warp"));
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await
+        .expect("join protocol summary task");
     }
 }
