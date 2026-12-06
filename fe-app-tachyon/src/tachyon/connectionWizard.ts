@@ -379,8 +379,9 @@ const TRAFFIC_PRESETS: Array<{
   },
   {
     id: 'gaming',
-    labelRu: 'Заблокированные игры (Roblox, Brawl Stars/Supercell, EA, FACEIT)',
-    labelEn: 'Blocked Games (Roblox, Supercell, EA/Origin, FACEIT)',
+    labelRu:
+      'Игры с ограничениями (Roblox, Brawl Stars/Supercell, EA App, FACEIT)',
+    labelEn: 'Restricted Games (Roblox, Supercell, EA App, FACEIT)',
     domains: ['roblox', 'supercell', 'origin', 'faceit'],
   },
   {
@@ -392,7 +393,11 @@ const TRAFFIC_PRESETS: Array<{
       'docker',
       'cloudflare',
       'cloudfront',
+      'aws',
+      'gcp',
+      'akamai',
       'fastly',
+      'cdn_web_assets',
       'hetzner',
       'ovh',
       'digitalocean',
@@ -575,7 +580,11 @@ const TACHYON_LIST_CATEGORIES: Array<{
       'hodca',
       'cloudflare',
       'cloudfront',
+      'aws',
+      'gcp',
+      'akamai',
       'fastly',
+      'cdn_web_assets',
       'hetzner',
       'ovh',
       'digitalocean',
@@ -600,6 +609,8 @@ const TACHYON_LIST_CATEGORIES: Array<{
       'tor',
       'porn',
       'ads_hagezi_pro',
+      'ads_hagezi_light',
+      'oisd_big',
       'android_ads_block',
       'telemetry_mobile_block',
       'gambling_block',
@@ -657,8 +668,8 @@ const DIRECT_BYPASS_PRESETS: Array<{
   },
   {
     key: 'origin',
-    labelRu: 'EA / Origin (Apex Legends, Battlefield, EA FC)',
-    labelEn: 'EA / Origin (Apex Legends, Battlefield, EA FC)',
+    labelRu: 'EA App (ex-Origin): Apex Legends, Battlefield, EA FC',
+    labelEn: 'EA App (ex-Origin): Apex Legends, Battlefield, EA FC',
   },
   {
     key: 'faceit',
@@ -687,9 +698,21 @@ const DIRECT_BYPASS_PRESETS: Array<{
     labelEn: 'RU Whitelist (Gosuslugi, Banks, Ozon, WB, Yandex, VK)',
   },
   {
+    key: 'ru_banks_gov',
+    labelRu:
+      'Банки РФ, Госуслуги и маркетплейсы (компактный список для роутеров)',
+    labelEn: 'RU Banks, Gov & Marketplaces (compact router list)',
+  },
+  {
     key: 'ru_only_inside',
     labelRu: 'Строго из РФ (Госпорталы, суды, ЕМИАС, ЖКХ — блок с VPN)',
     labelEn: 'Strictly Inside RU (Gov portals, courts, EMIAS)',
+  },
+  {
+    key: 'kz_inside',
+    labelRu:
+      'Казахстан (внутри): банки Kaspi, Halyk, Freedom, eGov и сервисы РК',
+    labelEn: 'Kazakhstan (inside): Kaspi, Halyk, Freedom, eGov & KZ services',
   },
   {
     key: 'ru_domains',
@@ -705,6 +728,11 @@ const DIRECT_BYPASS_PRESETS: Array<{
     key: 'push',
     labelRu: 'Push-уведомления (Apple APNs, Google FCM, Xiaomi, Huawei)',
     labelEn: 'Push Notifications (Apple APNs, Google FCM, Xiaomi, Huawei)',
+  },
+  {
+    key: 'os_updates_cdn',
+    labelRu: 'Обновления ОС и OTA (Windows Update, Apple, Android напрямую)',
+    labelEn: 'OS Updates & OTA (Windows Update, Apple, Android direct)',
   },
   {
     key: 'captive_ntp_stun',

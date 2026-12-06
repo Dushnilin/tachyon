@@ -27,9 +27,12 @@ export const DOMAIN_LIST_OPTIONS = {
   refilter: 'Re:filter',
   russia_outside: 'Россия (снаружи)',
   ru_whitelist: 'Белый список РФ (Direct)',
+  ru_banks_gov: 'Банки РФ, Госуслуги и маркетплейсы — компактный (Direct)',
   ru_domains: 'Рунет и СНГ (Direct)',
   ru_only_inside: 'Только из РФ (Direct)',
+  kz_inside: 'Казахстан (внутри): Kaspi, Halyk, eGov (Direct)',
   push: 'Push-уведомления (Direct)',
+  os_updates_cdn: 'Обновления ОС и OTA: Windows, Apple, Android (Direct)',
   steam_cdn: 'Steam CDN и загрузка игр (Direct)',
   consoles_cdn:
     'CDN загрузок приставок: Xbox, PSN, Nintendo, Quest, SteamOS (Direct)',
@@ -60,7 +63,7 @@ export const DOMAIN_LIST_OPTIONS = {
   soundcloud_music: 'SoundCloud, Deezer, Tidal и Genius',
   podcasts_radio: 'Подкасты, онлайн-радио и Audible',
   netflix: 'Netflix',
-  streaming_west: 'Disney+, Max (HBO), Prime Video, Hulu и Plex',
+  streaming_west: 'Disney+, HBO Max, Prime Video, Hulu и Plex',
   tmdb_metadata: 'Постеры и базы фильмов (TMDB, IMDb, TheTVDB)',
   rutracker_lampa: 'RuTracker, Lampa, KinoPub и Flibusta',
   books_archives: 'Wayback Machine, Sci-Hub, LibGen и Z-Library',
@@ -90,7 +93,7 @@ export const DOMAIN_LIST_OPTIONS = {
   blizzard: 'Battle.net (Blizzard / WoW / Overwatch / Diablo)',
   callofduty: 'Call of Duty и Demonware (Warzone / Black Ops 6)',
   riot: 'Riot Games (Valorant / LoL)',
-  origin: 'EA / Origin (EA App / Apex / BF)',
+  origin: 'EA App (ex-Origin): Apex / Battlefield / EA FC',
   xbox: 'Xbox Live, Game Pass, вход Microsoft и Bethesda',
   playstation: 'PlayStation Network (PSN / PS5 / PS4 / Portal + AS33353)',
   nintendo: 'Nintendo Switch / Switch 2 (eShop / Switch Online / NPLN)',
@@ -114,7 +117,7 @@ export const DOMAIN_LIST_OPTIONS = {
   chess_boardgames: 'Chess.com, Lichess, GeoGuessr, D&D Beyond и Roll20',
   game_backends: 'Сетевые движки игр и войс-чат (Photon, Vivox, PlayFab)',
   gaming_mods_stats:
-    'Менеджеры модов, оверлеи и стат-трекеры (Thunderstore, Overwolf, OP.GG)',
+    'Менеджеры модов, оверлеи и стат-трекеры (Thunderstore, Overwolf, Wand, OP.GG)',
   roblox: 'Roblox',
   supercell: 'Supercell (Brawl Stars / Clash)',
   escapefromtarkov: 'Escape from Tarkov',
@@ -154,7 +157,12 @@ export const DOMAIN_LIST_OPTIONS = {
     'Публичные шифрованные DNS (DoH / DoT: 1.1.1.1, 8.8.8.8, Quad9, AdGuard)',
   cloudflare: 'Cloudflare (CDN и подсети)',
   cloudfront: 'Amazon CloudFront (CDN подсети)',
+  aws: 'Amazon Web Services / AWS (подсети ДЦ)',
+  gcp: 'Google Cloud Platform / GCP (подсети ДЦ)',
+  akamai: 'Akamai CDN (подсети ДЦ)',
   fastly: 'Fastly CDN',
+  cdn_web_assets:
+    'Веб-CDN, шрифты и статика (jsDelivr, cdnjs, unpkg, Google Fonts)',
   hetzner: 'Hetzner (подсети ДЦ)',
   ovh: 'OVHcloud (подсети ДЦ)',
   digitalocean: 'DigitalOcean (подсети ДЦ)',
@@ -178,6 +186,8 @@ export const DOMAIN_LIST_OPTIONS = {
   tor: 'Tor и анонимайзеры',
   porn: 'Сайты 18+ (Adult)',
   ads_hagezi_pro: 'Реклама и трекеры (Block)',
+  ads_hagezi_light: 'Реклама и трекеры — Hagezi Light (Block)',
+  oisd_big: 'Реклама и трекеры — OISD Big (Block)',
   android_ads_block: 'Реклама в играх и приложениях Android (Block)',
   gambling_block: 'Казино, букмекеры и слоты (Block)',
   phishing_malware_block: 'Фишинг, скам и вредоносные сайты (Block)',
@@ -188,7 +198,8 @@ export const DOMAIN_LIST_OPTIONS = {
     'Emerging Threats, Spamhaus DROP и FireHOL Level 2 (Block)',
   hagezi_tif_ip_block:
     'HaGeZi Threat Intelligence IP и FireHOL Webclient (Block)',
-  botnet_attackers_ip_block: 'IPsum, CINS Army и Binary Defense (Block)',
+  botnet_attackers_ip_block:
+    'IPsum, CINS Army, FireHOL Abusers 1d и GreenSnow (Block)',
 };
 
 export const DOMAIN_LIST_HINTS: Record<string, string> = {
@@ -214,11 +225,17 @@ export const DOMAIN_LIST_HINTS: Record<string, string> = {
     '[Маршрут: В Прокси с IP РФ (из-за рубежа) или Direct (в РФ)] Сервисы РФ: Госуслуги, банки, Ozon, WB, Кинопоиск, Иви, Wink, РЖД',
   ru_whitelist:
     '[Маршрут: Напрямую (Direct)] Госуслуги, ФНС, банки РФ (Сбер, Т-Банк, Альфа, ВТБ), Ozon, WB, Авито, Яндекс, VK, РЖД, капчи и корневые сертификаты',
+  ru_banks_gov:
+    '[Маршрут: Напрямую (Direct)] Компактный список ключевых банков РФ, СБП, государственных порталов и крупных площадок (Ozon, Wildberries, Авито) для роутеров с ограниченным объёмом памяти',
   ru_domains:
     '[Маршрут: Напрямую (Direct)] Все национальные зоны (.ru, .рф, .su, .by, .kz) и домены компаний РФ (Яндекс, VK, Mail.ru, Kaspersky, 1С, 2ГИС)',
   ru_only_inside:
     '[Маршрут: Строго Напрямую (Direct)] Госпорталы, банки, суды, ЕМИАС и сервисы ЖКХ РФ, жёстко блокирующие вход с зарубежных и VPN IP-адресов',
+  kz_inside:
+    '[Маршрут: Напрямую (Direct — для пользователей в Казахстане)] Локальные банки (Kaspi, Halyk, Freedom), государственные порталы (eGov), операторы связи и популярные онлайн-сервисы Республики Казахстан',
   push: '[Маршрут: Напрямую (Direct)] Серверы мобильных и системных push-уведомлений: Apple APNs, Google FCM, Huawei, Xiaomi, Samsung, Windows WNS',
+  os_updates_cdn:
+    '[Маршрут: Напрямую (Direct)] Домены серверов обновлений Windows Update, Apple iOS/macOS Software Update и Android OTA для прямой загрузки крупных системных пакетов без нагрузки на туннель',
   steam_cdn:
     '[Маршрут: Напрямую (Direct) — ставить ВЫШЕ правила Steam!] Контент-серверы скачивания игр и обновлений Steam (steamcontent.com, steampipe.akamaized.net, dl.steam.ksyna.com, steamserver.net) и других игровых лаунчеров. Поставьте этот список в Direct выше основного списка Steam (Proxy): магазин, смена региона, инвентарь и торговая площадка будут работать через VPN, а 100-гигабайтные игры будут качаться напрямую на полной скорости вашего провайдера!',
   consoles_cdn:
@@ -274,7 +291,7 @@ export const DOMAIN_LIST_HINTS: Record<string, string> = {
   netflix:
     '[Маршрут: Только в Прокси / VPN — геоблок по IP] Онлайн-кинотеатр, видеопотоки и статика (netflix.com, nflxvideo.net, nflximg.net, nflxext.com, fast.com)',
   streaming_west:
-    '[Маршрут: Только в Прокси / VPN — геоблок по IP] Западные стриминговые сервисы и медиасерверы: Disney+ (disneyplus.com, bamgrid.com), Max / HBO (max.com, hbomax.com), Amazon Prime Video (primevideo.com, aiv-cdn.net), Hulu, Paramount+, Peacock, MUBI и облако домашнего медиасервера Plex (plex.tv, plex.direct)',
+    '[Маршрут: Только в Прокси / VPN — геоблок по IP] Западные стриминговые сервисы и медиасерверы: Disney+ (disneyplus.com, bamgrid.com), HBO Max (max.com, hbomax.com), Amazon Prime Video (primevideo.com, aiv-cdn.net), Hulu, Paramount+, Peacock, MUBI и облако домашнего медиасервера Plex (plex.tv, plex.direct)',
   tmdb_metadata:
     '[Маршрут: В Прокси / VPN или Desync] Базы метаданных, обложек, актёров и описаний фильмов и музыки: The Movie Database (themoviedb.org, image.tmdb.org, api.themoviedb.org — ограничены в РФ, из-за чего в Lampa, Plex, Kodi, Jellyfin и Infuse пропадают постеры!), TheTVDB, IMDb, Trakt.tv, Fanart.tv, OpenSubtitles, Last.fm, MusicBrainz и Discogs',
   rutracker_lampa:
@@ -332,7 +349,7 @@ export const DOMAIN_LIST_HINTS: Record<string, string> = {
     '[Маршрут: В Прокси / VPN (устраняет ошибки HUENEME-NEGEV / TRAVIS-RILEA и вечный цикл «Обновление завершено. Требуется перезапуск»)] Полный список доменов и 805 IP-подсетей матчей Call of Duty для Steam, Battle.net, Xbox Game Pass и PlayStation: шлюзы матчмейкинга и лобби Demonware (demonware.net + AS60229), CDN микропатчей и шейдеров Beenox (d2cyf1jgpkmugk.cloudfront.net, fastdl/content.callofduty.com, cod-live-updates.activision.com, blzstatic.com) и игровые серверы Warzone',
   riot: '[Маршрут: В Прокси / VPN или Direct] Valorant, League of Legends, TFT, Riot Client и Vanguard (riotgames.com, playvalorant.com, leagueoflegends.com, pvp.net)',
   origin:
-    '[Маршрут: В Прокси / VPN] EA App, Origin, Apex Legends, Battlefield, EA Sports FC и Sims (ea.com, origin.com, tnt-ea.com, apexlegends.com)',
+    '[Маршрут: В Прокси / VPN] EA App (ex-Origin), Apex Legends, Battlefield, EA Sports FC и The Sims (ea.com, origin.com, tnt-ea.com, apexlegends.com)',
   xbox: '[Маршрут: В Прокси / VPN] Экосистема Xbox и игровых студий Microsoft / Bethesda: xbox.com, xboxlive.com, xboxlive.net, gamepass.com, xboxservices.com, xboxcloudgaming.com, домены входа Microsoft для консоли (login.live.com, account.live.com, account.microsoft.com, login.microsoftonline.com, msauth.net), Forza, Halo, Sea of Thieves, Flight Simulator и Bethesda',
   playstation:
     '[Маршрут: В Прокси / VPN] Сетевые сервисы и подсети Sony Interactive Entertainment (AS33353): playstation.com, playstation.net, playstationnetwork.com, sonyentertainmentnetwork.com, авторизация ca.account.sony.com / my.account.sony.com, Remote Play и Cloud Streaming (gaikai.com, playstation-cloud.com), CDN dl.playstation.net и студии PSN',
@@ -371,11 +388,11 @@ export const DOMAIN_LIST_HINTS: Record<string, string> = {
   game_backends:
     '[Маршрут: В Прокси / VPN (с UDP) или Desync] Сетевая инфраструктура сотен мультиплеерных игр и внутриигрового голосового чата: войс-движок Vivox (vivox.com, unity3d.com — чинит голосовой чат в Valorant, PUBG, LoL, Fortnite, Overwatch 2, Rainbow Six), облако кооп-игр Photon Engine (photonengine.com, exitgames.com + UDP-подсети — чинит Phasmophobia, R.E.P.O., Content Warning, Lethal Company, VRChat, Among Us), Azure PlayFab (playfabapi.com — Helldivers 2, Sea of Thieves, Minecraft) и Epic Online Services (epicgames.dev)',
   gaming_mods_stats:
-    '[Маршрут: В Прокси / VPN] Платформы моддинга, игровых оверлеев, трейнеров и киберспортивной статистики, часто недоступные из РФ из-за фильтрации Cloudflare и геоблока: Thunderstore Mod Manager / r2modman (thunderstore.io, gcdn.thunderstore.io), Overwolf (overwolf.com), WeMod, ModDB, GameBanana, SteamDB, Tracker.gg, OP.GG, U.GG, Mobalytics, Dotabuff, OpenDota, Stratz, Leetify, Maxroll, Wowhead, Poe.ninja и HLTV.org',
+    '[Маршрут: В Прокси / VPN] Платформы моддинга, игровых оверлеев, трейнеров и киберспортивной статистики, часто недоступные из РФ из-за фильтрации Cloudflare и геоблока: Thunderstore Mod Manager / r2modman (thunderstore.io, gcdn.thunderstore.io), Overwolf (overwolf.com), Wand (ex-WeMod), ModDB, GameBanana, SteamDB, Tracker.gg, OP.GG, U.GG, Mobalytics, Dotabuff, OpenDota, Stratz, Leetify, Maxroll, Wowhead, Poe.ninja и HLTV.org',
   roblox:
     '[Маршрут: В Прокси / VPN или Desync] Игровая платформа, лаунчер, Roblox Studio и игровые IP-подсети (roblox.com, rbxcdn.com, robloxlabs.com)',
   supercell:
-    '[Маршрут: Только в Прокси / VPN — геоблок по IP] Brawl Stars, Clash Royale, Clash of Clans, Squad Busters и авторизация Supercell ID (маршрутизация через внешний регион для РФ и РБ)',
+    '[Маршрут: Только в Прокси / VPN — геоблок по IP] Brawl Stars, Clash Royale, Clash of Clans, Hay Day, mo.co и авторизация Supercell ID (маршрутизация через внешний регион для РФ и РБ)',
   escapefromtarkov:
     '[Маршрут: В Прокси / VPN или Direct] Лаунчер, сайт, API профилей и серверы Battlestate Games (escapefromtarkov.com, tarkov.com, battlestategames.com)',
   faceit:
@@ -430,10 +447,16 @@ export const DOMAIN_LIST_HINTS: Record<string, string> = {
     '[Маршрут: В Прокси / VPN или Desync] IPv4/IPv6-подсети и домены Cloudflare CDN (десинхронизация пакетов для TLS ECH и сайтов за Cloudflare на транзитных узлах)',
   cloudfront:
     '[Маршрут: В Прокси / VPN] IP-подсети глобальной CDN-сети Amazon CloudFront (AWS), часто попадающие под веерную фильтрацию',
+  aws: '[Маршрут: В Прокси / VPN] Официальные публичные IPv4/IPv6-подсети облачной инфраструктуры Amazon Web Services (EC2, S3 и др.) за вычетом диапазонов CloudFront',
+  gcp: '[Маршрут: В Прокси / VPN] Официальные IPv4/IPv6-подсети облачной платформы Google Cloud Platform (cloud.json + AS396982)',
+  akamai:
+    '[Маршрут: В Прокси / VPN] Публичные IPv4/IPv6-подсети сети доставки контента Akamai Technologies по данным BGP (AS20940, AS16625)',
   fastly:
-    '[Маршрут: В Прокси / VPN] Домены и подсети CDN-провайдера Fastly (fastly.net, fastlylb.net, fsdn.com), используемого множеством зарубежных сайтов',
+    '[Маршрут: В Прокси / VPN] Домены и BGP-подсети CDN-провайдера Fastly (fastly.net, fastlylb.net, AS54113), используемого множеством зарубежных сайтов',
+  cdn_web_assets:
+    '[Маршрут: В Прокси / VPN] Публичные CDN статических веб-ресурсов, JavaScript-библиотек и шрифтов (jsDelivr, cdnjs, unpkg, Google Fonts, esm.sh) для корректной загрузки интерфейса зарубежных сайтов',
   hetzner:
-    '[Маршрут: В Прокси / VPN] IP-подсети европейских датацентров Hetzner (Германия и Финляндия), фильтруемые на транзитных узлах целыми диапазонами',
+    '[Маршрут: В Прокси / VPN] IP-подсети датацентров Hetzner (Германия, Финляндия, США и Сингапур), фильтруемые на транзитных узлах целыми диапазонами',
   ovh: '[Маршрут: В Прокси / VPN] IP-подсети европейских датацентров OVHcloud, на которых размещены игровые серверы и веб-проекты',
   digitalocean:
     '[Маршрут: В Прокси / VPN] IP-подсети облачного хостинга DigitalOcean, большая часть которых ограничена или фильтруется в РФ',
@@ -462,6 +485,10 @@ export const DOMAIN_LIST_HINTS: Record<string, string> = {
   porn: '[Маршрут: В Прокси / VPN или Desync] Крупнейшие сайты и видео-CDN 18+: Pornhub, XVideos, xHamster, OnlyFans, Fansly, Chaturbate',
   ads_hagezi_pro:
     '[Маршрут: Блокировать (Block)] Комплексная фильтрация рекламных сетей, аналитики, трекеров и фишинга Hagezi Multi PRO',
+  ads_hagezi_light:
+    '[Маршрут: Блокировать (Block)] Облегчённый список фильтрации рекламных сетей и счётчиков аналитики (Hagezi Multi Light) с минимальным потреблением памяти для слабых роутеров',
+  oisd_big:
+    '[Маршрут: Блокировать (Block)] Популярный список фильтрации рекламы и трекеров OISD Big со сбалансированной фильтрацией и минимумом ложных срабатываний',
   android_ads_block:
     '[Маршрут: Блокировать (Block)] Вырезает полноэкранную видеорекламу между уровнями в мобильных играх и баннеры внутри бесплатных приложений на Android (StevenBlack Hosts + AdGuard Mobile Ads + все главные рекламные SDK: Google AdMob, Unity Ads, AppLovin MAX, IronSource LevelPlay, Vungle/Liftoff, Mintegral, Chartboost, Pangle, InMobi, AdColony, Tapjoy, Bigo Ads, BidMachine, Яндекс Реклама / Mobile Ads SDK и VK MyTarget)',
   gambling_block:
@@ -479,7 +506,7 @@ export const DOMAIN_LIST_HINTS: Record<string, string> = {
   hagezi_tif_ip_block:
     '[Маршрут: Блокировать (Block)] Расширенный исходящий список опасных IP-адресов и подсетей (аналог профилей hagezi и webclient в banIP): серверы распространения вредоносного ПО, крипто-дрейнеров, троянов, командные узлы C2 и вредоносные веб-узлы по данным HaGeZi Threat Intelligence IP Feed и FireHOL Webclient. Блокирует прямое подключение по IP даже при обращениях мимо системного DNS.',
   botnet_attackers_ip_block:
-    '[Маршрут: Блокировать (Block)] Сводный список IP-адресов с подтверждённой вредоносной активностью по данным десятков независимых сенсоров и ханипотов (аналог профилей ipsum, cinsscore и binarydefense в banIP): IPsum (Level 3+), CINS Army (Sentinel IPS) и Binary Defense ATIF.',
+    '[Маршрут: Блокировать (Block)] Сводный список IP-адресов с подтверждённой вредоносной активностью по данным десятков независимых сенсоров и ханипотов: IPsum (Level 3+), CINS Army (Sentinel IPS), FireHOL Abusers 1d и GreenSnow.',
 };
 
 export const DNS_SERVERS_BY_PROTOCOL: Record<string, Record<string, string>> = {

@@ -1077,7 +1077,11 @@ export function renderCommunityListServiceIcon(
       'linux_repos',
       'cloudflare',
       'cloudfront',
+      'aws',
+      'gcp',
+      'akamai',
       'fastly',
+      'cdn_web_assets',
       'hetzner',
       'ovh',
       'digitalocean',
@@ -1127,6 +1131,8 @@ export function renderCommunityListServiceIcon(
   if (
     [
       'ads_hagezi_pro',
+      'ads_hagezi_light',
+      'oisd_big',
       'android_ads_block',
       'telemetry_mobile_block',
       'gambling_block',
@@ -1150,9 +1156,12 @@ export function renderCommunityListServiceIcon(
     [
       'russia_outside',
       'ru_whitelist',
+      'ru_banks_gov',
       'ru_domains',
       'ru_only_inside',
+      'kz_inside',
       'push',
+      'os_updates_cdn',
       'captive_ntp_stun',
     ].includes(k)
   ) {

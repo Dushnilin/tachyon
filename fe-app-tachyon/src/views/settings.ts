@@ -8515,6 +8515,9 @@ function createSettingsContent(section, capabilities) {
     const sdIpOnlyPresets = new Set([
       'cloudflare',
       'cloudfront',
+      'aws',
+      'gcp',
+      'akamai',
       'hetzner',
       'ovh',
       'digitalocean',
