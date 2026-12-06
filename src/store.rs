@@ -4727,9 +4727,7 @@ impl InboundServer {
             return false;
         };
         match ip {
-            std::net::IpAddr::V4(v4) => {
-                v4.is_loopback() || v4.is_private() || v4.is_link_local()
-            }
+            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
             std::net::IpAddr::V6(v6) => {
                 let seg0 = v6.segments()[0];
                 v6.is_loopback() || (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
@@ -4739,11 +4737,7 @@ impl InboundServer {
 
     pub fn effective_firewall_listen_port_proto(&self) -> (String, u16, String) {
         if !self.protocol.trim().eq_ignore_ascii_case("json_inbound") {
-            return (
-                self.listen.clone(),
-                self.listen_port,
-                self.protocol.clone(),
-            );
+            return (self.listen.clone(), self.listen_port, self.protocol.clone());
         }
         let Ok(val) = serde_json::from_str::<Value>(self.inbound_json.trim()) else {
             return (self.listen.clone(), 0, "json_inbound".to_string());

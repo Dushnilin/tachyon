@@ -10307,7 +10307,9 @@ table inet fw4 {
                 listen: "0.0.0.0".to_string(),
                 listen_port: 443,
                 open_firewall_port: true,
-                inbound_json: r#"{"type":"http","tag":"lan-http","listen":"192.168.10.1","listen_port":8443}"#.to_string(),
+                inbound_json:
+                    r#"{"type":"http","tag":"lan-http","listen":"192.168.10.1","listen_port":8443}"#
+                        .to_string(),
                 ..Default::default()
             });
             json_store.servers.push(crate::store::InboundServer {
@@ -10317,7 +10319,9 @@ table inet fw4 {
                 listen: "0.0.0.0".to_string(),
                 listen_port: 443,
                 open_firewall_port: false,
-                inbound_json: r#"{"type":"vless","tag":"wan-closed","listen":"0.0.0.0","listen_port":14443}"#.to_string(),
+                inbound_json:
+                    r#"{"type":"vless","tag":"wan-closed","listen":"0.0.0.0","listen_port":14443}"#
+                        .to_string(),
                 ..Default::default()
             });
             json_store.servers.push(crate::store::InboundServer {
@@ -10332,15 +10336,15 @@ table inet fw4 {
             });
             let json_cmds = build_firewall_sync_commands(&json_store, "");
             assert!(
-                !json_cmds
+                !json_cmds.iter().any(|c| c
                     .iter()
-                    .any(|c| c.iter().any(|a| a.contains("json_lan_only") || a.contains("8443"))),
+                    .any(|a| a.contains("json_lan_only") || a.contains("8443"))),
                 "LAN-only json_inbound must never open WAN firewall port: {json_cmds:?}"
             );
             assert!(
-                !json_cmds
+                !json_cmds.iter().any(|c| c
                     .iter()
-                    .any(|c| c.iter().any(|a| a.contains("json_wan_closed") || a.contains("14443"))),
+                    .any(|a| a.contains("json_wan_closed") || a.contains("14443"))),
                 "json_inbound with open_firewall_port=false must not open WAN port: {json_cmds:?}"
             );
             assert!(
@@ -11429,13 +11433,15 @@ table inet TachyonTable {
         store_uncached.settings.fakeip_enabled = true;
         store_uncached.settings.selective_tproxy = true;
         store_uncached.settings.rulesets_dir = dir_str.clone();
-        store_uncached.conditions.push(crate::store::TrafficCondition {
-            id: "cond_sub".to_string(),
-            enabled: true,
-            condition_type: "atomic".to_string(),
-            remote_subnet_lists: vec![remote_lst_url.to_string()],
-            ..Default::default()
-        });
+        store_uncached
+            .conditions
+            .push(crate::store::TrafficCondition {
+                id: "cond_sub".to_string(),
+                enabled: true,
+                condition_type: "atomic".to_string(),
+                remote_subnet_lists: vec![remote_lst_url.to_string()],
+                ..Default::default()
+            });
         store_uncached.sections.push(crate::store::RoutingSection {
             id: "sec_sub".to_string(),
             enabled: true,
@@ -11447,10 +11453,12 @@ table inet TachyonTable {
         assert!(!selective_tproxy_active(&store_uncached));
 
         // 3. Cached remote .lst and .json and local .trs -> stay in selective TProxy with CIDRs materialized!
-        let cached_lst_path = crate::config_gen::remote_plain_ruleset_cache_path(&dir_str, remote_lst_url);
+        let cached_lst_path =
+            crate::config_gen::remote_plain_ruleset_cache_path(&dir_str, remote_lst_url);
         std::fs::write(&cached_lst_path, "203.0.113.0/24\n198.51.100.42\n").expect("write lst");
         let cached_json_path =
-            crate::config_gen::remote_ruleset_cache_path(&dir_str, remote_json_url).expect("json cache path");
+            crate::config_gen::remote_ruleset_cache_path(&dir_str, remote_json_url)
+                .expect("json cache path");
         std::fs::write(
             &cached_json_path,
             r#"{"version":3,"rules":[{"ip_cidr":["192.0.2.0/24"]}]}"#,
@@ -11469,7 +11477,9 @@ table inet TachyonTable {
         let local_trs = dir.join("local-sub.trs");
         std::fs::write(&local_trs, &trs).expect("write trs");
 
-        store_uncached.conditions[0].remote_subnet_lists.push(remote_json_url.to_string());
+        store_uncached.conditions[0]
+            .remote_subnet_lists
+            .push(remote_json_url.to_string());
         store_uncached.conditions[0]
             .rule_set_with_subnets
             .push(local_trs.to_string_lossy().into_owned());
@@ -11478,7 +11488,12 @@ table inet TachyonTable {
             "cached .lst/.json and local .trs must keep selective TProxy active"
         );
         let nft_sel = compile_nftables_ruleset(&store_uncached);
-        for cidr in ["203.0.113.0/24", "198.51.100.42", "192.0.2.0/24", "100.64.0.0/24"] {
+        for cidr in [
+            "203.0.113.0/24",
+            "198.51.100.42",
+            "192.0.2.0/24",
+            "100.64.0.0/24",
+        ] {
             assert!(
                 nft_sel.contains(cidr),
                 "missing materialized CIDR {cidr} in selective nftables:\n{nft_sel}"

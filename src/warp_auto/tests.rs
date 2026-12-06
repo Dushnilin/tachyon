@@ -2024,24 +2024,24 @@ fn verify_tmpfs_dir_with_mounts_rejects_nand_overlay_and_accepts_tmpfs() {
     std::fs::create_dir_all(&dir).unwrap();
     let canonical = std::fs::canonicalize(&dir).unwrap();
 
-    let nand_mounts = format!(
-        "/dev/root /rom squashfs ro 0 0\noverlayfs:/overlay {} overlay rw 0 0\n",
-        canonical.display()
-    );
-    let denied = super::types::verify_tmpfs_dir_with_mounts(&dir, &nand_mounts, true)
-        .expect_err("overlay/NAND mount must be refused when enforcing tmpfs");
-    assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
-
-    let tmpfs_mounts = format!(
-        "overlayfs:/overlay / overlay rw 0 0\ntmpfs {} tmpfs rw,nosuid,nodev 0 0\n",
-        canonical.display()
-    );
-    let accepted = super::types::verify_tmpfs_dir_with_mounts(&dir, &tmpfs_mounts, true)
-        .expect("tmpfs mount must be accepted");
-    assert_eq!(accepted, canonical);
-
     #[cfg(unix)]
     {
+        let nand_mounts = format!(
+            "/dev/root /rom squashfs ro 0 0\noverlayfs:/overlay {} overlay rw 0 0\n",
+            canonical.display()
+        );
+        let denied = super::types::verify_tmpfs_dir_with_mounts(&dir, &nand_mounts, true)
+            .expect_err("overlay/NAND mount must be refused when enforcing tmpfs");
+        assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
+
+        let tmpfs_mounts = format!(
+            "overlayfs:/overlay / overlay rw 0 0\ntmpfs {} tmpfs rw,nosuid,nodev 0 0\n",
+            canonical.display()
+        );
+        let accepted = super::types::verify_tmpfs_dir_with_mounts(&dir, &tmpfs_mounts, true)
+            .expect("tmpfs mount must be accepted");
+        assert_eq!(accepted, canonical);
+
         let link = dir.with_file_name(format!(
             "tachyon_wa_tmpfs_link_{}_{:08x}",
             std::process::id(),
@@ -2052,6 +2052,13 @@ fn verify_tmpfs_dir_with_mounts_rejects_nand_overlay_and_accepts_tmpfs() {
             .expect_err("symlink directory must be refused");
         assert_eq!(sym_err.kind(), std::io::ErrorKind::InvalidInput);
         let _ = std::fs::remove_file(&link);
+    }
+
+    #[cfg(not(unix))]
+    {
+        let accepted = super::types::verify_tmpfs_dir_with_mounts(&dir, "", false)
+            .expect("non-unix tmpfs check disabled must accept canonical temp dir");
+        assert_eq!(accepted, canonical);
     }
 
     let _ = std::fs::remove_dir_all(&dir);

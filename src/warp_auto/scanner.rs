@@ -39,6 +39,7 @@ pub fn is_compatible_scanner_version(ver: &str) -> bool {
     parse_semver_tuple(ver).is_some_and(|v| v >= MIN_COMPATIBLE_SCANNER_VERSION)
 }
 
+#[cfg_attr(not(unix), allow(clippy::needless_bool))]
 pub(super) fn is_regular_executable_file(p: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(p) else {
         return false;

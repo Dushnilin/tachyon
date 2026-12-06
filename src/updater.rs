@@ -5362,8 +5362,8 @@ pub(crate) async fn sync_remote_subnet_rulesets(
         else {
             continue;
         };
-        let tmp_dst = crate::config_gen::remote_ruleset_tmp_path(url)
-            .unwrap_or_else(|| persist_dst.clone());
+        let tmp_dst =
+            crate::config_gen::remote_ruleset_tmp_path(url).unwrap_or_else(|| persist_dst.clone());
         let use_tmp_dir = cfg!(target_os = "linux") && tmp_dst != persist_dst;
         if let Some(parent) = persist_dst.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -5407,7 +5407,11 @@ pub(crate) async fn sync_remote_subnet_rulesets(
             proxy_opt,
             dead_hosts,
             validators,
-            if fmt == Some("source") { "json" } else { "ruleset" },
+            if fmt == Some("source") {
+                "json"
+            } else {
+                "ruleset"
+            },
             validator,
         )
         .await;
@@ -5497,32 +5501,29 @@ pub(crate) async fn sync_missing_remote_plain_lists(
     let mut validators = read_list_validators();
     let total_missing = missing_plain.len() + missing_subnet.len();
     let budget_secs = (6 * total_missing as u64).clamp(6, 18);
-    let outcome = tokio::time::timeout(
-        std::time::Duration::from_secs(budget_secs),
-        async {
-            let p_res = sync_remote_plain_lists(
-                core,
-                &rulesets_dir,
-                &d.settings.github_mirror,
-                proxy_opt.as_deref(),
-                &missing_plain,
-                &mut dead_hosts,
-                &mut validators,
-            )
-            .await;
-            let s_res = sync_remote_subnet_rulesets(
-                core,
-                &rulesets_dir,
-                &d.settings.github_mirror,
-                proxy_opt.as_deref(),
-                &missing_subnet,
-                &mut dead_hosts,
-                &mut validators,
-            )
-            .await;
-            p_res.any_changed || s_res.any_changed
-        },
-    )
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(budget_secs), async {
+        let p_res = sync_remote_plain_lists(
+            core,
+            &rulesets_dir,
+            &d.settings.github_mirror,
+            proxy_opt.as_deref(),
+            &missing_plain,
+            &mut dead_hosts,
+            &mut validators,
+        )
+        .await;
+        let s_res = sync_remote_subnet_rulesets(
+            core,
+            &rulesets_dir,
+            &d.settings.github_mirror,
+            proxy_opt.as_deref(),
+            &missing_subnet,
+            &mut dead_hosts,
+            &mut validators,
+        )
+        .await;
+        p_res.any_changed || s_res.any_changed
+    })
     .await;
     match outcome {
         Ok(changed) => {

@@ -3728,6 +3728,20 @@ mod tests {
             unix_now_secs()
         ));
         std::fs::create_dir_all(&dir).unwrap();
+        let core_cfg_path = dir.join("core-cfg.json");
+        std::fs::write(
+            &core_cfg_path,
+            serde_json::json!({
+                "experimental": {
+                    "clash_api": {
+                        "external_controller": format!("127.0.0.1:{port}"),
+                        "secret": ""
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
         let store_path = dir.join("store.json");
         let cooldown_path = dir.join("seen.json");
         let state = AppState::load_or_create(&store_path).expect("load store");
@@ -3735,7 +3749,7 @@ mod tests {
             let mut d = state.data.write().await;
             d.settings.clash_api_addr = format!("127.0.0.1:{port}");
             d.settings.clash_api_secret.clear();
-            d.settings.core_config_path = dir.join("core-cfg.json").to_string_lossy().into_owned();
+            d.settings.core_config_path = core_cfg_path.to_string_lossy().into_owned();
             d.settings.core_bin_path = dir.join("no-core-bin").to_string_lossy().into_owned();
             d.settings.smart_detect = true;
             d.settings.smart_detect_mode = "plus".to_string();

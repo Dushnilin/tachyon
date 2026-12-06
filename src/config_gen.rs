@@ -24234,7 +24234,10 @@ pub fn remote_ruleset_tmp_path(url: &str) -> Option<std::path::PathBuf> {
     Some(std::path::Path::new("/tmp/tachyon-core/rulesets").join(format!("{tag}.{ext}")))
 }
 
-pub fn find_remote_ruleset_cached_file(rulesets_dir: &str, url: &str) -> Option<std::path::PathBuf> {
+pub fn find_remote_ruleset_cached_file(
+    rulesets_dir: &str,
+    url: &str,
+) -> Option<std::path::PathBuf> {
     if let Some(tmp) = remote_ruleset_tmp_path(url)
         && tmp.is_file()
     {
@@ -39112,17 +39115,17 @@ proxies:
             "185.76.151.0/24",
         ];
         let rules_contain_all_dc = |cfg: &Value| -> bool {
-            cfg["route"]["rules"]
-                .as_array()
-                .is_some_and(|rules| {
-                    rules.iter().any(|r| {
-                        r.get("ip_cidr").and_then(Value::as_array).is_some_and(|arr| {
+            cfg["route"]["rules"].as_array().is_some_and(|rules| {
+                rules.iter().any(|r| {
+                    r.get("ip_cidr")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| {
                             dc_cidrs
                                 .iter()
                                 .all(|cidr| arr.iter().any(|v| v.as_str() == Some(*cidr)))
                         })
-                    })
                 })
+            })
         };
 
         let mut store = RouterStoreData::default();
