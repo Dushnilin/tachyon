@@ -16857,6 +16857,16 @@ fn apply_entware_dns_from_json_sections(
             candidate.settings.entware_dns_port = p;
         }
     }
+    if let Some(port_val) = settings_obj.get("stream_port") {
+        let parsed = match port_val {
+            Value::Number(n) => n.as_u64().and_then(|v| u16::try_from(v).ok()),
+            Value::String(s) => s.trim().parse::<u16>().ok(),
+            _ => None,
+        };
+        if let Some(p) = parsed.filter(|&p| p >= 1) {
+            candidate.settings.stream_port = p;
+        }
+    }
 }
 
 async fn sync_uci_to_rust_store_inner(

@@ -102,6 +102,12 @@ export {
   parseServiceCsv,
   summarizePoolServiceMatches,
 } from './helpers/warpAutoServiceUi';
+export {
+  buildStreamWebUrl,
+  formatStreamCacheSize,
+  normalizeStreamPortInput,
+  summarizeStreamStatus,
+} from './helpers/streamStatusUi';
 export { getProxyUrlName } from './helpers/getProxyUrlName';
 export { formatOutboundType } from './helpers/formatOutboundType';
 export { getProxyUrlTransport } from './helpers/getProxyUrlTransport';

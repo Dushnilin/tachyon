@@ -6855,11 +6855,14 @@ function createOutboundsContent(section) {
         const prog = src && src.scan_progress ? src.scan_progress : null;
         const isRunning = Boolean((prog && prog.running) || scanPending);
 
-        const engineLabel = scannerInstalled
-          ? scannerCompatible
+        const nativeVer = String(
+          (effectivePayload && effectivePayload.native_scanner_version) || '',
+        );
+        const engineLabel =
+          scannerInstalled && scannerCompatible
             ? `WARP Scanner ${scannerVer || 'installed'}`
-            : `WARP Scanner ${scannerVer || ''} (${_tr('несовместим → встроенный', 'incompatible → built-in')})`
-          : _tr('Встроенный движок + Ядро', 'Built-in Core Engine');
+            : _tr('Нативный сканер Pure-Rust', 'Native Pure-Rust Scanner') +
+              (nativeVer ? ` v${nativeVer}` : '');
 
         const healthyCount = src ? Number(src.healthy_slots || 0) : 0;
         const targetCount = src ? Number(src.target_count || 0) : 0;
@@ -10827,14 +10830,20 @@ function createOutboundsContent(section) {
       'warp_auto_scanner',
       _tr('Бэкенд сканирования WARP Auto', 'WARP Auto Scanner Backend'),
       _tr(
-        '«Авто» использует локально установленный внешний сканер (/usr/bin/tachyon-warp-scanner, >= 0.18.0), если он найден, либо встроенный движок Rust + Ядро.',
-        'Auto uses a locally installed external scanner (/usr/bin/tachyon-warp-scanner, >= 0.18.0) when present, falling back to the built-in Rust + Core engine.',
+        '«Авто» использует встроенный нативный Pure-Rust сканер (реальные Noise/QUIC/TLS пробы) с проверкой через ядро и резервным обращением к внешнему сканеру (/usr/bin/tachyon-warp-scanner), если он установлен.',
+        'Auto uses the built-in native Pure-Rust scanner (real Noise/QUIC/TLS probes) with core verification and optional fallback to an external scanner (/usr/bin/tachyon-warp-scanner) if installed.',
       ),
     );
     o.modalonly = true;
     o.default = 'auto';
     o.value('auto', _tr('Авто (рекомендуется)', 'Auto (Recommended)'));
-    o.value('built_in', _tr('Встроенный Rust + Ядро', 'Built-in Rust + Core'));
+    o.value(
+      'built_in',
+      _tr(
+        'Нативный сканер Pure-Rust + Ядро',
+        'Native Pure-Rust Scanner + Core',
+      ),
+    );
     o.value(
       'warpscout',
       _tr(

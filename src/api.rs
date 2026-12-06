@@ -1925,6 +1925,35 @@ async fn dispatch_api(
                 }
             }
         }
+        ("GET", "/api/stream/status") => {
+            #[cfg(not(feature = "full"))]
+            {
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "full")]
+            {
+                let res = crate::stream_mgr::get_stream_status(state).await;
+                send_json(stream, 200, &res).await
+            }
+        }
+        ("POST", "/api/stream/action") => {
+            #[cfg(not(feature = "full"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "full")]
+            {
+                let action = serde_json::from_slice::<Value>(body)
+                    .ok()
+                    .and_then(|v| v.get("action").and_then(Value::as_str).map(str::to_string))
+                    .unwrap_or_default();
+                match crate::stream_mgr::run_stream_service_action(state, &action).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
         ("POST", "/api/balancers/save") => {
             let Ok(bal) = serde_json::from_slice::<BalancerConfig>(body) else {
                 return send_json(stream, 400, &json!({"error": "invalid balancer"})).await;
@@ -5145,6 +5174,31 @@ fn apply_settings_save_payload(
         None
     };
 
+    let parsed_stream_port = if let Some(port_val) = src.get("stream_port") {
+        let parsed = match port_val {
+            Value::Number(n) => n.as_u64().and_then(|v| u16::try_from(v).ok()),
+            Value::String(s) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    Some(8090)
+                } else {
+                    t.parse::<u16>().ok()
+                }
+            }
+            _ => None,
+        };
+        match parsed {
+            Some(p) if p >= 1 => Some(p),
+            _ => {
+                return Err(
+                    "Invalid stream_port: expected an integer in range 1..=65535.".to_string(),
+                );
+            }
+        }
+    } else {
+        None
+    };
+
     // The UI writes `disable_quic` as the off/tunneled/all enum while the store keeps
     // a boolean flag plus `disable_quic_mode`: map the enum instead of failing the whole
     // settings schema, and reject unknown values naming the offending field.
@@ -5203,6 +5257,10 @@ fn apply_settings_save_payload(
             } else if k == "entware_dns_port" {
                 if let Some(p) = parsed_entware_dns_port {
                     dst.insert("entware_dns_port".to_string(), json!(p));
+                }
+            } else if k == "stream_port" {
+                if let Some(p) = parsed_stream_port {
+                    dst.insert("stream_port".to_string(), json!(p));
                 }
             } else if k == "disable_quic" && quic_pair.is_some() {
                 // Normalized after the merge: the explicit enum wins over a stale mode.
@@ -5286,6 +5344,9 @@ fn apply_settings_save_payload(
         ubus_bridge::normalize_entware_dns_mode(&updated.entware_dns_mode).to_string();
     if updated.entware_dns_port == 0 {
         updated.entware_dns_port = 1053;
+    }
+    if updated.stream_port == 0 {
+        updated.stream_port = 8090;
     }
     updated.subscription_engine = "core".to_string();
     updated.cache_path = crate::store::sanitize_cache_path(&updated.cache_path);

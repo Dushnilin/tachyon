@@ -13,11 +13,15 @@ use crate::snapshots::data_dir_for_state;
 use crate::store::{AppState, unix_now_secs};
 use crate::transaction;
 
+mod native_scanner;
 mod policy;
 mod probe;
 mod scanner;
 mod service_discovery;
 mod types;
+pub(crate) mod wg_noise;
+
+pub use native_scanner::{NativeScanOptions, format_native_scan_json, run_native_warp_scan};
 
 pub use policy::{
     collect_all_public_statuses, hydrate_source_cached_nodes, validate_custom_probe_url,
@@ -37,6 +41,7 @@ pub fn delete_warp_auto_state(state: &AppState, source_id: &str) {
     types::delete_warp_auto_state(state, source_id);
 }
 
+use native_scanner::run_native_warp_accelerator;
 use policy::{
     fetch_protected_tags, materialize_cached_nodes, plan_pool_reconciliation_with_protection,
     rank_verified_candidates, snapshot_protection_parts, source_config_hash,
@@ -64,6 +69,8 @@ pub async fn get_public_status(state: &AppState, source_id: Option<&str>) -> Val
     json!({
         "ok": true,
         "success": true,
+        "native_scanner_available": true,
+        "native_scanner_version": env!("CARGO_PKG_VERSION"),
         "scanner_installed": !scanner_path.is_empty(),
         "scanner_path": scanner_path,
         "scanner_version": scanner_version,
@@ -662,68 +669,101 @@ async fn scan_and_reconcile_source_with_reg(
         }
     }
 
-    // 4. Candidate discovery (optional compatible tachyon-warp-scanner or built-in pool)
+    // 4. Candidate discovery (native Pure-Rust UDP/AWG/QUIC scanner, optional external scanner, or built-in pool)
     ctrl.set_phase("discovery");
     let scanner_mode = ScannerBackend::parse(&src_snapshot.warp_auto_scanner);
-    let scanner_bin = detect_scanner_binary();
-    let scanner_ver = if scanner_bin.is_some() {
-        detect_scanner_version().await
-    } else {
-        String::new()
-    };
-    let scanner_compat = scanner_bin.is_some() && is_compatible_scanner_version(&scanner_ver);
-
     let mut candidates = Vec::new();
     let mut scanner_used = "built_in".to_string();
     let mut non_fatal_scanner_note = String::new();
-    if matches!(
-        scanner_mode,
-        ScannerBackend::Auto | ScannerBackend::Warpscout
-    ) && let Some(ref sbin) = scanner_bin
-    {
-        if !scanner_compat {
-            non_fatal_scanner_note = format!(
-                "Внешний сканер v'{scanner_ver}' несовместим (требуется >= 0.18.0) — использован встроенный движок"
-            );
-            if scanner_mode == ScannerBackend::Warpscout {
-                anyhow::bail!("{non_fatal_scanner_note}");
+
+    if matches!(scanner_mode, ScannerBackend::Auto | ScannerBackend::BuiltIn) {
+        match run_native_warp_accelerator(
+            &src_snapshot,
+            &probe_bundle,
+            Some(&ctrl),
+            deadline,
+            needed_slots.saturating_add(6),
+        )
+        .await
+        {
+            Ok(native_cands) if !native_cands.is_empty() => {
+                scanner_used = "native".to_string();
+                candidates = native_cands;
             }
-        } else {
-            match run_warpscout_accelerator(
-                sbin,
-                &src_snapshot,
-                &probe_bundle,
-                Some(&ctrl),
-                deadline,
-            )
-            .await
-            {
-                Ok(ws_cands) if !ws_cands.is_empty() => {
-                    scanner_used = "warpscout".to_string();
-                    candidates = ws_cands;
+            Ok(_) => {
+                if ctrl.is_cancelled() {
+                    anyhow::bail!("Сканирование WARP Auto отменено пользователем");
                 }
-                Ok(_) => {
-                    if scanner_mode == ScannerBackend::Warpscout {
-                        anyhow::bail!("Внешний сканер не нашёл рабочих кандидатов");
-                    }
-                    non_fatal_scanner_note =
-                        "Внешний сканер вернул 0 кандидатов — откат на встроенный движок"
-                            .to_string();
+            }
+            Err(e) => {
+                if ctrl.is_cancelled() {
+                    anyhow::bail!("Сканирование WARP Auto отменено пользователем");
                 }
-                Err(e) => {
-                    if ctrl.is_cancelled() {
-                        anyhow::bail!("Сканирование WARP Auto отменено пользователем");
-                    }
-                    if scanner_mode == ScannerBackend::Warpscout {
-                        anyhow::bail!("Ошибка внешнего сканера: {e}");
-                    }
-                    non_fatal_scanner_note =
-                        format!("Ошибка внешнего сканера ({e}) — откат на встроенный движок");
-                }
+                non_fatal_scanner_note =
+                    format!("Нативный сканер завершился с предупреждением ({e})");
             }
         }
-    } else if scanner_mode == ScannerBackend::Warpscout && scanner_bin.is_none() {
-        anyhow::bail!("Выбран внешний сканер, но пакет tachyon-warp-scanner не установлен");
+    }
+
+    if candidates.is_empty()
+        && matches!(
+            scanner_mode,
+            ScannerBackend::Auto | ScannerBackend::Warpscout
+        )
+    {
+        let scanner_bin = detect_scanner_binary();
+        let scanner_ver = if scanner_bin.is_some() {
+            detect_scanner_version().await
+        } else {
+            String::new()
+        };
+        let scanner_compat = scanner_bin.is_some() && is_compatible_scanner_version(&scanner_ver);
+
+        if let Some(ref sbin) = scanner_bin {
+            if !scanner_compat {
+                non_fatal_scanner_note = format!(
+                    "Внешний сканер v'{scanner_ver}' несовместим (требуется >= 0.18.0) — использован встроенный движок"
+                );
+                if scanner_mode == ScannerBackend::Warpscout {
+                    anyhow::bail!("{non_fatal_scanner_note}");
+                }
+            } else {
+                match run_warpscout_accelerator(
+                    sbin,
+                    &src_snapshot,
+                    &probe_bundle,
+                    Some(&ctrl),
+                    deadline,
+                )
+                .await
+                {
+                    Ok(ws_cands) if !ws_cands.is_empty() => {
+                        scanner_used = "external".to_string();
+                        candidates = ws_cands;
+                    }
+                    Ok(_) => {
+                        if scanner_mode == ScannerBackend::Warpscout {
+                            anyhow::bail!("Внешний сканер не нашёл рабочих кандидатов");
+                        }
+                        non_fatal_scanner_note =
+                            "Внешний сканер вернул 0 кандидатов — откат на встроенный движок"
+                                .to_string();
+                    }
+                    Err(e) => {
+                        if ctrl.is_cancelled() {
+                            anyhow::bail!("Сканирование WARP Auto отменено пользователем");
+                        }
+                        if scanner_mode == ScannerBackend::Warpscout {
+                            anyhow::bail!("Ошибка внешнего сканера: {e}");
+                        }
+                        non_fatal_scanner_note =
+                            format!("Ошибка внешнего сканера ({e}) — откат на встроенный движок");
+                    }
+                }
+            }
+        } else if scanner_mode == ScannerBackend::Warpscout {
+            anyhow::bail!("Выбран внешний сканер, но пакет tachyon-warp-scanner не установлен");
+        }
     }
 
     if candidates.is_empty() {

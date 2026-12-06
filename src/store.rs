@@ -392,6 +392,10 @@ fn default_entware_dns_port() -> u16 {
     1053
 }
 
+fn default_stream_port() -> u16 {
+    8090
+}
+
 fn default_dns_ttl() -> u32 {
     60
 }
@@ -1595,6 +1599,8 @@ pub struct GlobalSettings {
     pub service_health_mode: String,
     #[serde(default)]
     pub adaptive_probes_enabled: bool,
+    #[serde(default = "default_stream_port")]
+    pub stream_port: u16,
 }
 
 impl Default for GlobalSettings {
@@ -1874,6 +1880,7 @@ impl Default for GlobalSettings {
             preferred_core_edition: String::new(),
             service_health_mode: default_off_str(),
             adaptive_probes_enabled: false,
+            stream_port: default_stream_port(),
         }
     }
 }

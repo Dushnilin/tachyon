@@ -38,6 +38,8 @@ mod simple_regex;
 mod smart_detect;
 mod snapshots;
 mod store;
+#[cfg(feature = "full")]
+mod stream_mgr;
 #[cfg(feature = "switch-history")]
 mod switch_history;
 mod sys_info;
@@ -347,6 +349,156 @@ fn detach_daemon_session() {
     let _ = unsafe { setsid() };
 }
 
+#[cfg(feature = "warp-auto")]
+fn parse_warp_scan_cli_args(
+    args: &[String],
+) -> anyhow::Result<(bool, warp_auto::NativeScanOptions, bool)> {
+    let mut sub = "scan";
+    let mut idx = 0usize;
+    if let Some(first) = args.first()
+        && !first.starts_with('-')
+    {
+        sub = first.as_str();
+        idx = 1;
+    }
+    if matches!(sub, "version" | "-v" | "--version") {
+        let as_json = args.iter().any(|a| a == "--json" || a == "-json");
+        return Ok((true, warp_auto::NativeScanOptions::default(), as_json));
+    }
+    if sub != "scan" {
+        anyhow::bail!(
+            "usage: tachyon warp-scan [version|scan] [--protocol awg31|wg|masque|masque-h2] [--limit N] [--candidates N] [--timeout-ms MS] [--rounds N] [--sni HOST] [--i1 SPEC] [--target IP:PORT] [--json]"
+        );
+    }
+
+    let mut opts = warp_auto::NativeScanOptions::default();
+    let mut as_json = false;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--json" | "-json" => {
+                as_json = true;
+                idx += 1;
+            }
+            "-no-report" => {
+                idx += 1;
+            }
+            "--protocol" | "-p" => {
+                let v = args
+                    .get(idx + 1)
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --protocol"))?;
+                opts.protocol = v.clone();
+                idx += 2;
+            }
+            "--limit" | "--count" | "-n" => {
+                let v = args
+                    .get(idx + 1)
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --limit"))?;
+                opts.max_results = v.parse::<usize>()?.clamp(1, 64);
+                idx += 2;
+            }
+            "--candidates" => {
+                let v = args
+                    .get(idx + 1)
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --candidates"))?;
+                opts.max_candidates = v.parse::<usize>()?.clamp(1, 512);
+                idx += 2;
+            }
+            "--timeout-ms" => {
+                let v = args
+                    .get(idx + 1)
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --timeout-ms"))?;
+                let ms = v.parse::<u64>()?.clamp(100, 10_000);
+                opts.per_probe_timeout = Duration::from_millis(ms);
+                idx += 2;
+            }
+            "--rounds" => {
+                let v = args
+                    .get(idx + 1)
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --rounds"))?;
+                opts.rounds = v.parse::<usize>()?.clamp(1, 5);
+                idx += 2;
+            }
+            "--sni" | "-masque-sni" => {
+                let v = args
+                    .get(idx + 1)
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --sni"))?;
+                opts.sni = v.clone();
+                idx += 2;
+            }
+            "--i1" | "-i1" => {
+                let v = args
+                    .get(idx + 1)
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --i1"))?;
+                opts.i1 = v.clone();
+                idx += 2;
+            }
+            "--target" | "-t" => {
+                let v = args
+                    .get(idx + 1)
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --target"))?;
+                opts.custom_targets.push(v.clone());
+                idx += 2;
+            }
+            "--account" | "-a" | "-jt" => {
+                // Optional legacy flag compatibility
+                idx += 2;
+            }
+            other => {
+                anyhow::bail!("unknown warp-scan option: {other}");
+            }
+        }
+    }
+    Ok((false, opts, as_json))
+}
+
+#[cfg(feature = "warp-auto")]
+fn run_warp_scan_cli(args: &[String]) -> anyhow::Result<()> {
+    let (is_version, mut opts, as_json) = parse_warp_scan_cli_args(args)?;
+    if is_version {
+        if as_json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "scanner": "native",
+                    "version": crate::store::TACHYON_VERSION,
+                })
+            );
+        } else {
+            println!("{}", crate::store::TACHYON_VERSION);
+        }
+        return Ok(());
+    }
+
+    opts.deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let has_custom = !opts.custom_targets.is_empty();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(2)
+        .thread_stack_size(512 * 1024)
+        .enable_all()
+        .build()?;
+    let results = rt.block_on(warp_auto::run_native_warp_scan(opts.clone(), !has_custom))?;
+
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&warp_auto::format_native_scan_json(
+                &results,
+                results.len(),
+            ))?
+        );
+    } else if results.is_empty() {
+        println!("No reachable WARP endpoints found.");
+    } else {
+        for r in &results {
+            println!(
+                "{} proto={} rtt={}ms jitter={}ms loss={:.0}%",
+                r.endpoint, r.protocol, r.rtt_ms, r.jitter_ms, r.loss_pct
+            );
+        }
+    }
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     sys_info::init_daemon_start_time();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -369,6 +521,16 @@ fn main() -> anyhow::Result<()> {
             println!("tachyon {}", crate::store::TACHYON_VERSION);
         }
         return Ok(());
+    }
+    if matches!(subcommand_early, "warp-scan" | "warp_scan") {
+        #[cfg(feature = "warp-auto")]
+        {
+            return run_warp_scan_cli(&args[1..]);
+        }
+        #[cfg(not(feature = "warp-auto"))]
+        {
+            anyhow::bail!("warp-scan requires tachyon full edition");
+        }
     }
     if !is_local_cli_subcommand(subcommand_early)
         && let Some((code, stdout, stderr)) = try_forward_cli_to_daemon(&args)
@@ -1039,5 +1201,31 @@ mod tests {
             .await
             .expect("SIGHUP must be delivered within timeout");
         assert!(recv.is_some());
+    }
+
+    #[cfg(feature = "warp-auto")]
+    #[test]
+    fn test_parse_warp_scan_cli_args() {
+        let args_ver = vec!["version".to_string(), "--json".to_string()];
+        let (is_ver, _opts, as_json) = parse_warp_scan_cli_args(&args_ver).unwrap();
+        assert!(is_ver);
+        assert!(as_json);
+
+        let args_scan = vec![
+            "scan".to_string(),
+            "--protocol".to_string(),
+            "masque".to_string(),
+            "--limit".to_string(),
+            "4".to_string(),
+            "--target".to_string(),
+            "162.159.198.1:443".to_string(),
+            "--json".to_string(),
+        ];
+        let (is_ver, opts, as_json) = parse_warp_scan_cli_args(&args_scan).unwrap();
+        assert!(!is_ver);
+        assert!(as_json);
+        assert_eq!(opts.protocol, "masque");
+        assert_eq!(opts.max_results, 4);
+        assert_eq!(opts.custom_targets, vec!["162.159.198.1:443".to_string()]);
     }
 }

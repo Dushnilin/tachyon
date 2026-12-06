@@ -36,19 +36,24 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
-        run: cargo fmt --all --check
+        run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path crates/tachyon-stream/Cargo.toml --check
 
       - name: Run Clippy
         run: |
           cargo clippy --all-targets -- -D warnings
           cargo clippy --all-targets --no-default-features --features light -- -D warnings
+          cargo clippy --manifest-path crates/tachyon-stream/Cargo.toml --all-targets -- -D warnings
 
       - name: Run unit tests
         run: |
           cargo test --all-targets --locked --no-run
           cargo test --all-targets --locked --no-run --no-default-features --features light
+          cargo test --manifest-path crates/tachyon-stream/Cargo.toml --all-targets --locked --no-run
           RUST_MIN_STACK=524288 cargo test --all-targets --locked
           RUST_MIN_STACK=524288 cargo test --all-targets --locked --no-default-features --features light
+          RUST_MIN_STACK=524288 cargo test --manifest-path crates/tachyon-stream/Cargo.toml --all-targets --locked
 
       - name: Verify service-probe integration prerequisites
         run: |
@@ -70,12 +75,20 @@ jobs:
               printf '%s\n' "$bad" >&2
               exit 1
             fi
+            bad_stream="$(cargo tree --manifest-path crates/tachyon-stream/Cargo.toml --target "$target" -e normal,build --prefix none \
+              | grep -E '^(cc|cmake|bindgen|ring|aws-lc(-[A-Za-z0-9-]+)?|openssl(-src)?|libz(-sys)?|[A-Za-z0-9_-]+-sys) v' \
+              || true)"
+            if [[ -n "$bad_stream" ]]; then
+              echo "Non-pure-Rust dependencies found in tachyon-stream for ${target}:" >&2
+              printf '%s\n' "$bad_stream" >&2
+              exit 1
+            fi
           done
 
       - name: Verify MIPS32 64-bit atomic compatibility
         run: |
           set -euo pipefail
-          bad="$(grep -rnE --include='*.rs' '(^|[^A-Za-z0-9_])Atomic[UI]64([^A-Za-z0-9_]|$)' src/ \
+          bad="$(grep -rnE --include='*.rs' '(^|[^A-Za-z0-9_])Atomic[UI]64([^A-Za-z0-9_]|$)' src/ crates/tachyon-stream/src/ \
             | grep -v -E '^src/store\.rs:.*std::sync::atomic::AtomicU64' \
             || true)"
           if [[ -n "$bad" ]]; then
@@ -86,12 +99,10 @@ jobs:
 
       - name: Check musl cross-compilation targets
         run: |
-          cargo check --locked --target x86_64-unknown-linux-musl
-          cargo check --locked --target i686-unknown-linux-musl
-          cargo check --locked --target aarch64-unknown-linux-musl
-          cargo check --locked --target armv7-unknown-linux-musleabihf
-          cargo check --locked --target arm-unknown-linux-musleabi
-          cargo check --locked --target riscv64gc-unknown-linux-musl
+          for target in x86_64-unknown-linux-musl i686-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf arm-unknown-linux-musleabi riscv64gc-unknown-linux-musl; do
+            cargo check --locked --target "$target"
+            cargo check --manifest-path crates/tachyon-stream/Cargo.toml --locked --target "$target"
+          done
 
       - name: Build and package real ARMv6/ARMv7 release binaries
         env:
@@ -155,7 +166,9 @@ jobs:
             install.sh \
             uninstall.sh \
             openwrt/tachyon.init \
+            openwrt/tachyon-stream.init \
             entware/S99tachyon \
+            entware/S98tachyon-stream \
             entware/ndm/netfilter.d/100-tachyon.sh \
             entware/ndm/ifstatechanged.d/100-tachyon.sh \
             entware/ndm/fs.d/100-tachyon.sh \
@@ -163,6 +176,7 @@ jobs:
 
       - name: Verify packager script syntax and packaging tests
         run: |
-          python3 -m py_compile tools/build_openwrt_pkg.py tools/build_entware_pkg.py
+          python3 -m py_compile tools/build_openwrt_pkg.py tools/build_entware_pkg.py tools/build_stream_pkg.py
           python3 tools/test_entware_pkg.py
           python3 tools/test_openwrt_pkg.py
+          python3 tools/test_stream_pkg.py

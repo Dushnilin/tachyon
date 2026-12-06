@@ -6298,6 +6298,260 @@ function createSettingsContent(section, capabilities) {
     }
   };
 
+  /* @tachyon-full-only:start */
+  if (typeof main.isLightEdition !== 'function' || !main.isLightEdition()) {
+    o = section.taboption(
+      'services',
+      form.Value,
+      'stream_port',
+      _tr('Порт Tachyon Stream', 'Tachyon Stream Port'),
+      _tr(
+        'Локальный HTTP-порт встроенного стримера Tachyon Stream (диапазон 1..65535, по умолчанию: 8090).',
+        'Local HTTP/Range port for the Tachyon Stream service (range 1..65535, default: 8090).',
+      ),
+    );
+    o.default = '8090';
+    o.placeholder = '8090';
+    o.datatype = 'port';
+    o.rmempty = false;
+    o.retain = true;
+    o.validate = function (_section_id, value) {
+      const normalized =
+        typeof main.normalizeStreamPortInput === 'function'
+          ? main.normalizeStreamPortInput(value)
+          : (() => {
+              const txt = String(value ?? '').trim();
+              if (!txt) return 8090;
+              const n = Number(txt);
+              return /^[0-9]+$/.test(txt) && n >= 1 && n <= 65535 ? n : null;
+            })();
+      if (normalized === null) {
+        return _tr(
+          'Укажите корректный порт от 1 до 65535.',
+          'Specify a valid port between 1 and 65535.',
+        );
+      }
+      return true;
+    };
+
+    o = section.taboption(
+      'services',
+      form.DummyValue,
+      '_tachyon_stream_panel',
+      _tr('Служба Tachyon Stream', 'Tachyon Stream Service'),
+    );
+    o.cfgvalue = function () {
+      return '';
+    };
+    o.renderWidget = function () {
+      const card = E('div', {
+        id: 'tachyon-stream-status-card',
+        style:
+          'border:1px solid var(--border,rgba(128,128,128,.22));border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:10px;background:var(--background-color-low,rgba(128,128,128,.04));',
+      });
+
+      const headerRow = E('div', {
+        style:
+          'display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;',
+      });
+
+      const badgeWrap = E('span', {
+        style:
+          'display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:13px;',
+      });
+      const dot = E('span', {
+        style:
+          'display:inline-block;width:9px;height:9px;border-radius:50%;background:#71717a;',
+      });
+      const badgeLabel = E('span', {}, _tr('Проверка…', 'Checking…'));
+      badgeWrap.appendChild(dot);
+      badgeWrap.appendChild(badgeLabel);
+
+      const detailLine = E(
+        'span',
+        {
+          style:
+            'font-size:12px;opacity:.82;font-variant-numeric:tabular-nums;',
+        },
+        _tr('Опрос /api/stream/status…', 'Querying /api/stream/status…'),
+      );
+
+      headerRow.appendChild(badgeWrap);
+      headerRow.appendChild(detailLine);
+
+      const actionsRow = E('div', {
+        style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;',
+      });
+
+      const btnStart = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button cbi-button-action',
+        },
+        _tr('Запустить', 'Start'),
+      );
+      const btnRestart = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+        },
+        _tr('Перезапустить', 'Restart'),
+      );
+      const btnStop = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button cbi-button-negative',
+        },
+        _tr('Остановить', 'Stop'),
+      );
+      const btnRefresh = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+        },
+        _tr('Обновить', 'Refresh'),
+      );
+      const openLink = E(
+        'a',
+        {
+          href: '#',
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          class: 'btn cbi-button',
+          style: 'text-decoration:none;',
+        },
+        _tr('Открыть веб-панель', 'Open Web Panel'),
+      );
+
+      actionsRow.appendChild(btnStart);
+      actionsRow.appendChild(btnRestart);
+      actionsRow.appendChild(btnStop);
+      actionsRow.appendChild(btnRefresh);
+      actionsRow.appendChild(openLink);
+
+      const errNote = E('div', {
+        style:
+          'font-size:12px;color:var(--danger,#ef4444);display:none;line-height:1.4;',
+      });
+
+      card.appendChild(headerRow);
+      card.appendChild(actionsRow);
+      card.appendChild(errNote);
+
+      const isRuLang = () => _tr('1', '0') === '1';
+
+      const setButtonsBusy = (busy) => {
+        btnStart.disabled = busy;
+        btnRestart.disabled = busy;
+        btnStop.disabled = busy;
+        btnRefresh.disabled = busy;
+      };
+
+      const renderStatus = (payload) => {
+        const host =
+          typeof window !== 'undefined' && window.location
+            ? window.location.hostname
+            : '127.0.0.1';
+        const summary =
+          typeof main.summarizeStreamStatus === 'function'
+            ? main.summarizeStreamStatus(payload, isRuLang(), host)
+            : {
+                stateKind: payload?.running ? 'running' : 'stopped',
+                badgeLabel: payload?.running
+                  ? _tr('Работает', 'Running')
+                  : _tr('Остановлен', 'Stopped'),
+                detailLine: `Port ${payload?.port || 8090}`,
+                port: payload?.port || 8090,
+                webUrl:
+                  typeof main.buildStreamWebUrl === 'function'
+                    ? main.buildStreamWebUrl(host, payload?.port || 8090)
+                    : `http://${host}:${payload?.port || 8090}/`,
+              };
+
+        badgeLabel.textContent = summary.badgeLabel;
+        detailLine.textContent = summary.detailLine;
+        openLink.setAttribute('href', summary.webUrl);
+
+        if (summary.stateKind === 'running') {
+          dot.style.background = 'var(--success,#22c55e)';
+          btnStart.style.display = 'none';
+          btnRestart.style.display = '';
+          btnStop.style.display = '';
+        } else if (summary.stateKind === 'stopped') {
+          dot.style.background = '#f59e0b';
+          btnStart.style.display = '';
+          btnRestart.style.display = '';
+          btnStop.style.display = 'none';
+        } else {
+          dot.style.background = '#71717a';
+          btnStart.style.display = 'none';
+          btnRestart.style.display = 'none';
+          btnStop.style.display = 'none';
+        }
+      };
+
+      const fetchStatus = async () => {
+        errNote.style.display = 'none';
+        errNote.textContent = '';
+        try {
+          const res = await fetch('/api/stream/status', {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data) {
+            throw new Error((data && data.error) || `HTTP ${res.status}`);
+          }
+          renderStatus(data);
+        } catch (err) {
+          badgeLabel.textContent = _tr('Нет связи с API', 'API unavailable');
+          detailLine.textContent = '';
+          dot.style.background = '#71717a';
+          errNote.textContent = String((err && err.message) || err || '');
+          errNote.style.display = errNote.textContent ? '' : 'none';
+        }
+      };
+
+      const runAction = async (action) => {
+        setButtonsBusy(true);
+        errNote.style.display = 'none';
+        errNote.textContent = '';
+        try {
+          const res = await fetch('/api/stream/action', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action }),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data || data.ok === false) {
+            throw new Error((data && data.error) || `HTTP ${res.status}`);
+          }
+          renderStatus(data);
+        } catch (err) {
+          errNote.textContent = String((err && err.message) || err || '');
+          errNote.style.display = errNote.textContent ? '' : 'none';
+        } finally {
+          setButtonsBusy(false);
+        }
+      };
+
+      btnStart.addEventListener('click', () => void runAction('start'));
+      btnRestart.addEventListener('click', () => void runAction('restart'));
+      btnStop.addEventListener('click', () => void runAction('stop'));
+      btnRefresh.addEventListener('click', () => void fetchStatus());
+
+      void fetchStatus();
+      return card;
+    };
+  }
+  /* @tachyon-full-only:end */
+
   o = section.taboption(
     'updates',
     form.Flag,

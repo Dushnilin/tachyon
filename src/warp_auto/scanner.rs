@@ -1,4 +1,4 @@
-//! Optional WarpScout / tachyon-warp-scanner binary detection, semver validation, and accelerator.
+//! Optional external WARP endpoint scanner binary detection, semver validation, and accelerator.
 
 use std::path::Path;
 use std::process::Stdio;
