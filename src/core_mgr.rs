@@ -5580,14 +5580,15 @@ impl CoreManager {
     }
 
     /// Preview whether applying the current store will be `noop`, `in_place` (zero-downtime), or `restart_required`.
+    #[inline(never)]
     pub async fn preview_reload_plan_for_store(
         &self,
         store: &crate::store::RouterStoreData,
     ) -> Value {
         let wan6 = crate::store::probe_wan6_runtime_state();
-        let (mut cfg_val, _) = self
-            .compile_or_safe_minimal_with_wan6(store, Some(wan6.wan6_available))
-            .await;
+        let (mut cfg_val, _) =
+            boxed_fut(|| self.compile_or_safe_minimal_with_wan6(store, Some(wan6.wan6_available)))
+                .await;
         if let Err(e) = crate::yaml_codec::apply_overlay_file_to_value(
             &mut cfg_val,
             &store.settings.core_overlay_path,
@@ -5611,7 +5612,7 @@ impl CoreManager {
         };
         let core_running = { self.state.live.read().await.core_running };
         let static_plan = crate::transaction::analyze_config_plan(store);
-        if core_running && let Ok(mut plan) = self.plan_core_reload(&body).await {
+        if core_running && let Ok(mut plan) = boxed_fut(|| self.plan_core_reload(&body)).await {
             let mode = plan
                 .get("mode")
                 .and_then(Value::as_str)
@@ -16392,7 +16393,7 @@ mod core_mgr_tests {
             .enable_all()
             .build()
             .expect("build tokio rt");
-        rt.block_on(async {
+        rt.block_on(boxed_fut(|| async {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             use tokio::net::TcpListener;
 
@@ -16542,8 +16543,8 @@ mod core_mgr_tests {
                 }
             });
 
-            let snap = { state.data.read().await.clone() };
-            let plan = mgr.preview_reload_plan_for_store(&snap).await;
+            let snap = Box::new(state.data.read().await.clone());
+            let plan = boxed_fut(|| mgr.preview_reload_plan_for_store(&snap)).await;
             assert_eq!(plan["mode"], json!("in_place"));
             assert_eq!(plan["zero_downtime"], json!(true));
 
@@ -16578,7 +16579,7 @@ mod core_mgr_tests {
 
             srv.abort();
             let _ = std::fs::remove_dir_all(&dir);
-        });
+        }));
     }
 
     #[test]

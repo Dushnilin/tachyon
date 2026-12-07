@@ -1034,8 +1034,8 @@ async fn dispatch_api(
             Err(e) => send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await,
         },
         ("POST", "/api/core/reload-plan") | ("GET", "/api/core/reload-plan") => {
-            let candidate = state.data.read().await.clone();
-            let plan = core.preview_reload_plan_for_store(&candidate).await;
+            let candidate = Box::new(state.data.read().await.clone());
+            let plan = Box::pin(core.preview_reload_plan_for_store(&candidate)).await;
             send_json(stream, 200, &plan).await
         }
         ("GET", "/api/core/mode") => {
