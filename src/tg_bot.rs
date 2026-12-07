@@ -50,9 +50,9 @@ pub(crate) fn tg_route_alert_stamp_file() -> std::path::PathBuf {
 fn tg_notified_updates_file() -> std::path::PathBuf {
     #[cfg(all(target_os = "linux", not(test)))]
     {
-        return crate::platform::paths()
+        crate::platform::paths()
             .data_dir
-            .join("tg_notified_updates.json");
+            .join("tg_notified_updates.json")
     }
     #[cfg(not(all(target_os = "linux", not(test))))]
     {

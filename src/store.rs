@@ -2291,6 +2291,8 @@ pub struct RoutingSection {
     pub mixed_proxy_password: String,
     #[serde(default)]
     pub dns_type: String,
+    #[serde(default, alias = "dns_query_mode")]
+    pub dns_upstream_mode: String,
     #[serde(default)]
     pub routed_dns_enabled: bool,
     #[serde(default)]
@@ -8146,6 +8148,11 @@ impl RouterStoreData {
                             .unwrap_or("")
                             .to_string(),
                         dns_type: b.opt("dns_type").unwrap_or("").to_string(),
+                        dns_upstream_mode: b
+                            .opt("dns_upstream_mode")
+                            .or_else(|| b.opt("dns_query_mode"))
+                            .unwrap_or("")
+                            .to_string(),
                         routed_dns_enabled: b.opt("routed_dns_enabled").is_some_and(parse_bool),
                         routed_dns_use_global: b
                             .opt("routed_dns_use_global")
@@ -12926,6 +12933,7 @@ pub fn sanitize_duplicate_alias_keys(val: &mut Value) -> usize {
         ("exclude_domains", &["excluded_domains"]),
         ("fully_routed_ips", &["client_ips"]),
         ("routed_dns_servers", &["routed_dns_server"]),
+        ("dns_upstream_mode", &["dns_query_mode"]),
         ("active_selected_tag", &["selected_node_tag"]),
         ("tailscale_use_exit_node", &["tailscale_exit_node"]),
     ];
@@ -16460,6 +16468,7 @@ config outbound_source 'awg31_src'
                 "connection_type": "dns",
                 "enabled": "1",
                 "dns_type": "dot",
+                "dns_upstream_mode": "parallel",
                 "dns_server": ["1.1.1.1"]
             }
         });
@@ -16485,6 +16494,7 @@ config outbound_source 'awg31_src'
             .find(|s| s.id == "custom_dot")
             .expect("custom_dot section");
         assert_eq!(sec_dot.dns_type, "dot");
+        assert_eq!(sec_dot.dns_upstream_mode, "parallel");
         assert_eq!(sec_dot.dns_servers, vec!["1.1.1.1".to_string()]);
 
         let synced_scalar = sync_store_to_json_sections(&store, Some(&scalar_json));
@@ -16493,6 +16503,7 @@ config outbound_source 'awg31_src'
             serde_json::json!(["https://dns.google/dns-query"])
         );
         assert_eq!(synced_scalar["custom_dot"]["dns_type"], "dot");
+        assert_eq!(synced_scalar["custom_dot"]["dns_upstream_mode"], "parallel");
         assert_eq!(
             synced_scalar["custom_dot"]["dns_server"],
             serde_json::json!(["1.1.1.1"])

@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-07 17:54+0300\n"
-"PO-Revision-Date: 2026-12-07 17:54+0300\n"
+"POT-Creation-Date: 2026-12-07 18:35+0300\n"
+"PO-Revision-Date: 2026-12-07 18:35+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -568,6 +568,9 @@ msgstr "Добавить источник серверов"
 
 msgid "Add at least one DNS server"
 msgstr "Добавьте как минимум один DNS-сервер"
+
+msgid "Add at least one DNS server or enable WAN ISP DNS"
+msgstr "Добавьте хотя бы один DNS-сервер или включите WAN DNS провайдера"
 
 msgid "Add exclude keyword"
 msgstr "Добавить слово для исключения"
@@ -3116,6 +3119,9 @@ msgstr "Протокол DNS"
 msgid "DNS protocol used by the resolver"
 msgstr "Протокол DNS, используемый резолвером"
 
+msgid "DNS query mode"
+msgstr "Режим опроса DNS"
+
 msgid "DNS requests through section"
 msgstr "DNS-запросы через секцию"
 
@@ -3145,6 +3151,9 @@ msgstr "DNS-сервер, используемый резолвером"
 
 msgid "DNS server used to obtain IP addresses for upstream DNS and proxies. If multiple servers are selected, a timeout switches to a backup."
 msgstr "DNS-сервер для получения IP-адресов для вышестоящих DNS и прокси. Если выбрано несколько серверов, при таймауте происходит переключение на резервный."
+
+msgid "DNS servers used by this section. Multiple servers enable automatic failover. Protocol prefix is supported: udp://, tcp://, tls://, https://, quic://, h3://, tdns:// (including IPv6 addresses like udp://[308:84:68:55::]:53)."
+msgstr "DNS-серверы для доменов этой секции. Несколько серверов дают автоматическое переключение при сбоях. Поддерживаются префиксы протоколов: udp://, tcp://, tls://, https://, quic://, h3://, tdns:// (включая IPv6-адреса вида udp://[308:84:68:55::]:53)."
 
 msgid "DNS speed test"
 msgstr "Проверка скорости DNS"
@@ -4993,6 +5002,9 @@ msgstr "Самый быстрый"
 
 msgid "Fastest (Lowest RTT)"
 msgstr "Стандартный URLTest (минимальный RTT)"
+
+msgid "Fastest (prefer lowest latency server)"
+msgstr "Самый быстрый (выбор сервера с минимальной задержкой)"
 
 msgid "Files"
 msgstr "Файлы"
@@ -8513,6 +8525,12 @@ msgstr "Логин панели"
 msgid "Parallel (fast failover, ≤3 s)"
 msgstr "Параллельный (быстрый failover, ≤3 с)"
 
+msgid "Parallel (query all servers simultaneously, faster)"
+msgstr "Параллельно (запрос всем серверам сразу, быстрее)"
+
+msgid "Parallel queries all configured servers simultaneously (faster). Sequential tries servers one by one until the first answer."
+msgstr "Параллельно — запрос всем серверам сразу, быстрее. Последовательно — по очереди до первого ответа."
+
 msgid "Parental Control"
 msgstr "Родительский контроль"
 
@@ -10750,6 +10768,9 @@ msgstr "Отдельный логин и пароль"
 
 msgid "Sequential (one active at a time)"
 msgstr "Последовательный (один активный)"
+
+msgid "Sequential (try servers one by one until first reply)"
+msgstr "Последовательно (по очереди до первого ответа)"
 
 msgid "Sequential: failover to the next server after N failures. Parallel: aggressive failover — switches in seconds (1 failure = switch), best if your ISP blocks DoH/DoT."
 msgstr "Последовательный: переключение на следующий сервер после N сбоев. Параллельный: быстрый failover — переключается за секунды (1 сбой = переключение), оптимально при блокировках DoH/DoT провайдером."

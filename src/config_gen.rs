@@ -19842,6 +19842,37 @@ fn compile_core_config_with_rt_dir(
                 "server": "dns-safesearch"
             }));
         }
+        let wan_dns = if section_dns_plans.is_empty() {
+            Vec::new()
+        } else {
+            get_wan_dns_servers()
+        };
+        let eff_dns_strategy = crate::store::effective_dns_strategy(&store.settings, ipv6_state);
+        let expand_v4_mapped = has_source_dns && ipv6_active;
+        // Explicit custom DNS sections (e.g. IPv6 overlay resolvers) must evaluate before
+        // the global `!ipv6_active` AAAA -> NOERROR rule so AAAA lookups still reach them.
+        if !section_dns_plans.is_empty() {
+            let mut custom_ctx = CustomDnsEmitCtx {
+                store,
+                cond_map,
+                section_outbound_tags,
+                rule_sets,
+                seen_rule_sets,
+                dns_servers_vec: &mut dns_servers_vec,
+                dns_rules_vec: &mut dns_rules_vec,
+                ipv6_active,
+                bind_default_iface_pre,
+                out_iface_pre,
+                wan_dns: &wan_dns,
+                eff_dns_strategy: &eff_dns_strategy,
+                expand_v4_mapped,
+            };
+            for plan in section_dns_plans {
+                if let SectionDnsPlan::CustomDns(sec) = plan {
+                    emit_custom_dns_plan(&mut custom_ctx, sec, true);
+                }
+            }
+        }
         if !ipv6_active {
             dns_rules_vec.push(json!({
                 "query_type": ["AAAA"],
@@ -19871,133 +19902,25 @@ fn compile_core_config_with_rt_dir(
             ));
         }
         if !section_dns_plans.is_empty() {
-            let wan_dns = get_wan_dns_servers();
-            let eff_dns_strategy =
-                crate::store::effective_dns_strategy(&store.settings, ipv6_state);
-            let expand_v4_mapped = has_source_dns && ipv6_active;
             for plan in section_dns_plans {
                 match plan {
                     SectionDnsPlan::CustomDns(sec) => {
-                        let (servers, wan_set, has_explicit) = resolve_section_dns_servers_ex(
-                            sec,
-                            &wan_dns,
-                            ipv6_active,
-                            &eff_dns_strategy,
-                            !store.settings.dns_dhcp_fallback,
-                        );
-                        let mut target_is_wan_or_plain = false;
-                        let target_server_tag = if servers.is_empty() {
-                            if sec.dns_use_wan && store.settings.dns_dhcp_fallback {
-                                target_is_wan_or_plain = true;
-                                let base_tag = format!("dns-sec-{}", sec.id);
-                                let mut dhcp_entry = json!({
-                                    "type": "dhcp",
-                                    "tag": base_tag
-                                });
-                                if bind_default_iface_pre {
-                                    dhcp_entry["interface"] = json!(out_iface_pre);
-                                }
-                                dns_servers_vec.push(dhcp_entry);
-                                base_tag
-                            } else if store.settings.fakeip_enabled
-                                && (sec.disable_fakeip
-                                    || sec.action == "dns"
-                                    || sec.connection_type == "dns")
-                            {
-                                "dns-remote".to_string()
-                            } else {
-                                continue;
-                            }
-                        } else {
-                            let configured_type = if !sec.dns_type.trim().is_empty() {
-                                sec.dns_type.trim()
-                            } else if !sec.routed_dns_type.trim().is_empty() {
-                                sec.routed_dns_type.trim()
-                            } else {
-                                "udp"
-                            };
-                            let detour = if sec.dns_detour_enabled {
-                                let target = sec.dns_detour_section.trim();
-                                section_outbound_tags
-                                    .get(target)
-                                    .map(String::as_str)
-                                    .or((!target.is_empty()).then_some(target))
-                                    .filter(|d| !d.is_empty() && *d != "direct")
-                            } else {
-                                None
-                            };
-                            let base_tag = format!("dns-sec-{}", sec.id);
-                            if servers.len() == 1 {
-                                let srv_val = &servers[0];
-                                let eff_type = if wan_set.contains(srv_val)
-                                    || (sec.dns_use_wan && !has_explicit)
-                                {
-                                    "udp"
-                                } else {
-                                    infer_dns_entry_type(srv_val, configured_type)
-                                };
-                                if matches!(eff_type, "udp" | "tcp") && detour.is_none() {
-                                    target_is_wan_or_plain = true;
-                                }
-                                dns_servers_vec.push(build_dns_server_entry(
-                                    &base_tag, eff_type, srv_val, detour,
-                                ));
-                                base_tag
-                            } else {
-                                let mut server_tags = Vec::with_capacity(servers.len());
-                                for (i, srv_val) in servers.iter().enumerate() {
-                                    let tag_name = format!("{base_tag}-{}", i + 1);
-                                    let eff_type = if wan_set.contains(srv_val)
-                                        || (sec.dns_use_wan && !has_explicit)
-                                    {
-                                        "udp"
-                                    } else {
-                                        infer_dns_entry_type(srv_val, configured_type)
-                                    };
-                                    if matches!(eff_type, "udp" | "tcp") && detour.is_none() {
-                                        target_is_wan_or_plain = true;
-                                    }
-                                    dns_servers_vec.push(build_dns_server_entry(
-                                        &tag_name, eff_type, srv_val, detour,
-                                    ));
-                                    server_tags.push(tag_name);
-                                }
-                                dns_servers_vec.push(json!({
-                                    "type": "group",
-                                    "tag": base_tag,
-                                    "mode": "stable",
-                                    "error_ttl": "30s",
-                                    "timeout": "8s",
-                                    "servers": server_tags
-                                }));
-                                base_tag
-                            }
-                        };
-                        let before_len = dns_rules_vec.len();
-                        collect_custom_dns_section_rules(
-                            sec,
-                            &target_server_tag,
-                            store.settings.dns_rewrite_ttl,
+                        let mut custom_ctx = CustomDnsEmitCtx {
+                            store,
                             cond_map,
-                            &store.settings.rulesets_dir,
-                            &store.settings.github_mirror,
+                            section_outbound_tags,
                             rule_sets,
                             seen_rule_sets,
+                            dns_servers_vec: &mut dns_servers_vec,
+                            dns_rules_vec: &mut dns_rules_vec,
                             ipv6_active,
-                            false,
+                            bind_default_iface_pre,
+                            out_iface_pre,
+                            wan_dns: &wan_dns,
+                            eff_dns_strategy: &eff_dns_strategy,
                             expand_v4_mapped,
-                            &mut dns_rules_vec,
-                        );
-                        if store.settings.dns_response_guard
-                            && target_is_wan_or_plain
-                            && target_server_tag != "dns-remote"
-                        {
-                            wrap_dns_rules_with_match_response(
-                                &mut dns_rules_vec,
-                                before_len,
-                                &store.settings,
-                            );
-                        }
+                        };
+                        emit_custom_dns_plan(&mut custom_ctx, sec, false);
                     }
                     SectionDnsPlan::BypassRealIp {
                         sec,
@@ -20054,10 +19977,14 @@ fn compile_core_config_with_rt_dir(
                                 dns_servers_vec.push(entry);
                                 server_tags.push(tag_name);
                             }
+                            let routed_mode = resolve_dns_group_mode_str(
+                                &sec.dns_upstream_mode,
+                                &store.settings.dns_upstream_mode,
+                            );
                             dns_servers_vec.push(json!({
                                 "type": "group",
                                 "tag": base_tag,
-                                "mode": "stable",
+                                "mode": routed_mode,
                                 "error_ttl": "30s",
                                 "timeout": "8s",
                                 "servers": server_tags
@@ -20533,18 +20460,162 @@ fn compile_core_config_with_rt_dir(
     Ok(root_cfg)
 }
 
-fn resolve_dns_group_mode(store: &RouterStoreData) -> &'static str {
-    match store
-        .settings
-        .dns_upstream_mode
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
+struct CustomDnsEmitCtx<'a> {
+    store: &'a RouterStoreData,
+    cond_map: &'a HashMap<&'a str, &'a TrafficCondition>,
+    section_outbound_tags: &'a HashMap<String, String>,
+    rule_sets: &'a mut Vec<Value>,
+    seen_rule_sets: &'a mut HashMap<String, bool>,
+    dns_servers_vec: &'a mut Vec<Value>,
+    dns_rules_vec: &'a mut Vec<Value>,
+    ipv6_active: bool,
+    bind_default_iface_pre: bool,
+    out_iface_pre: &'a str,
+    wan_dns: &'a [String],
+    eff_dns_strategy: &'a str,
+    expand_v4_mapped: bool,
+}
+
+#[inline(never)]
+fn emit_custom_dns_plan(
+    ctx: &mut CustomDnsEmitCtx<'_>,
+    sec: &RoutingSection,
+    require_explicit: bool,
+) {
+    let (servers, wan_set, has_explicit) = resolve_section_dns_servers_ex(
+        sec,
+        ctx.wan_dns,
+        ctx.ipv6_active,
+        ctx.eff_dns_strategy,
+        !ctx.store.settings.dns_dhcp_fallback,
+    );
+    if has_explicit != require_explicit {
+        return;
+    }
+    let mut target_is_wan_or_plain = false;
+    let target_server_tag = if servers.is_empty() {
+        if sec.dns_use_wan && ctx.store.settings.dns_dhcp_fallback {
+            target_is_wan_or_plain = true;
+            let base_tag = format!("dns-sec-{}", sec.id);
+            let mut dhcp_entry = json!({
+                "type": "dhcp",
+                "tag": base_tag
+            });
+            if ctx.bind_default_iface_pre {
+                dhcp_entry["interface"] = json!(ctx.out_iface_pre);
+            }
+            ctx.dns_servers_vec.push(dhcp_entry);
+            base_tag
+        } else if ctx.store.settings.fakeip_enabled
+            && (sec.disable_fakeip || sec.action == "dns" || sec.connection_type == "dns")
+        {
+            "dns-remote".to_string()
+        } else {
+            return;
+        }
+    } else {
+        let configured_type = if !sec.dns_type.trim().is_empty() {
+            sec.dns_type.trim()
+        } else if !sec.routed_dns_type.trim().is_empty() {
+            sec.routed_dns_type.trim()
+        } else {
+            "udp"
+        };
+        let detour = if sec.dns_detour_enabled {
+            let target = sec.dns_detour_section.trim();
+            ctx.section_outbound_tags
+                .get(target)
+                .map(String::as_str)
+                .or((!target.is_empty()).then_some(target))
+                .filter(|d| !d.is_empty() && *d != "direct")
+        } else {
+            None
+        };
+        let base_tag = format!("dns-sec-{}", sec.id);
+        if servers.len() == 1 {
+            let srv_val = &servers[0];
+            let eff_type = if wan_set.contains(srv_val) || (sec.dns_use_wan && !has_explicit) {
+                "udp"
+            } else {
+                infer_dns_entry_type(srv_val, configured_type)
+            };
+            if matches!(eff_type, "udp" | "tcp")
+                && detour.is_none()
+                && !extract_host_only(srv_val).contains(':')
+            {
+                target_is_wan_or_plain = true;
+            }
+            ctx.dns_servers_vec
+                .push(build_dns_server_entry(&base_tag, eff_type, srv_val, detour));
+            base_tag
+        } else {
+            let mut server_tags = Vec::with_capacity(servers.len());
+            for (i, srv_val) in servers.iter().enumerate() {
+                let tag_name = format!("{base_tag}-{}", i + 1);
+                let eff_type = if wan_set.contains(srv_val) || (sec.dns_use_wan && !has_explicit) {
+                    "udp"
+                } else {
+                    infer_dns_entry_type(srv_val, configured_type)
+                };
+                if matches!(eff_type, "udp" | "tcp")
+                    && detour.is_none()
+                    && !extract_host_only(srv_val).contains(':')
+                {
+                    target_is_wan_or_plain = true;
+                }
+                ctx.dns_servers_vec
+                    .push(build_dns_server_entry(&tag_name, eff_type, srv_val, detour));
+                server_tags.push(tag_name);
+            }
+            let sec_mode = resolve_dns_group_mode_str(
+                &sec.dns_upstream_mode,
+                &ctx.store.settings.dns_upstream_mode,
+            );
+            ctx.dns_servers_vec.push(json!({
+                "type": "group",
+                "tag": base_tag,
+                "mode": sec_mode,
+                "error_ttl": "30s",
+                "timeout": "8s",
+                "servers": server_tags
+            }));
+            base_tag
+        }
+    };
+    let before_len = ctx.dns_rules_vec.len();
+    collect_custom_dns_section_rules(
+        sec,
+        &target_server_tag,
+        ctx.store.settings.dns_rewrite_ttl,
+        ctx.cond_map,
+        &ctx.store.settings.rulesets_dir,
+        &ctx.store.settings.github_mirror,
+        ctx.rule_sets,
+        ctx.seen_rule_sets,
+        ctx.ipv6_active,
+        false,
+        ctx.expand_v4_mapped,
+        ctx.dns_rules_vec,
+    );
+    if ctx.store.settings.dns_response_guard
+        && target_is_wan_or_plain
+        && target_server_tag != "dns-remote"
     {
+        wrap_dns_rules_with_match_response(ctx.dns_rules_vec, before_len, &ctx.store.settings);
+    }
+}
+
+fn resolve_dns_group_mode_str(raw: &str, fallback: &str) -> &'static str {
+    let picked = if raw.trim().is_empty() { fallback } else { raw };
+    match picked.trim().to_ascii_lowercase().as_str() {
         "parallel" => "parallel",
         "fastest" => "fastest",
         _ => "stable",
     }
+}
+
+fn resolve_dns_group_mode(store: &RouterStoreData) -> &'static str {
+    resolve_dns_group_mode_str(&store.settings.dns_upstream_mode, "sequential")
 }
 
 fn is_valid_lists_download_outbound(tag: &str) -> bool {
@@ -22553,6 +22624,8 @@ fn infer_dns_entry_type<'a>(raw_server: &str, configured_type: &'a str) -> &'a s
     let lower = raw_server.trim().to_ascii_lowercase();
     if lower.starts_with("tdns://") {
         "tdns"
+    } else if lower.starts_with("h3://") || lower.starts_with("doh3://") {
+        "h3"
     } else if lower.starts_with("https://") {
         "doh"
     } else if lower.starts_with("tls://") || lower.starts_with("dot://") {
@@ -22868,9 +22941,13 @@ fn build_dns_server_entry(
                 "server_port": extract_url_port(raw_server, 53),
             })
         }
-        "doh" | "https" => {
+        "doh" | "https" | "h3" | "doh3" => {
             let mut o = json!({
-                "type": "https",
+                "type": if matches!(eff_type.trim().to_ascii_lowercase().as_str(), "h3" | "doh3") {
+                    "h3"
+                } else {
+                    "https"
+                },
                 "tag": tag,
                 "server": host,
                 "server_port": extract_url_port(raw_server, 443),
@@ -22893,6 +22970,12 @@ fn build_dns_server_entry(
             "server": host,
             "server_port": extract_url_port(raw_server, 784),
             "tls": make_tls(),
+        }),
+        "tcp" => json!({
+            "type": "tcp",
+            "tag": tag,
+            "server": host,
+            "server_port": extract_url_port(raw_server, 53),
         }),
         _ => json!({
             "type": "udp",
@@ -43731,5 +43814,113 @@ Endpoint = 198.51.100.10:51820
                 "safe config failed for setting={setting:?}"
             );
         }
+    }
+
+    #[test]
+    fn custom_dns_section_ipv6_overlay_parallel_bypasses_global_aaaa_block_and_supports_tcp_h3() {
+        let mut store = RouterStoreData::default();
+        store.settings.ipv6_mode = "disabled".to_string();
+        store.settings.dns_response_guard = true;
+        store.settings.dns_upstream_mode = "sequential".to_string();
+        store.sections = vec![
+            RoutingSection {
+                id: "alfis_dns".to_string(),
+                enabled: true,
+                label: "AlfisDNS".to_string(),
+                action: "dns".to_string(),
+                connection_type: "dns".to_string(),
+                dns_type: "udp".to_string(),
+                dns_upstream_mode: "parallel".to_string(),
+                dns_servers: vec![
+                    "udp://[308:84:68:55::]:53".to_string(),
+                    "udp://[308:25:40:bd::]:53".to_string(),
+                    "udp://[308:62:45:62::]:53".to_string(),
+                    "udp://[308:c8:48:45::]:53".to_string(),
+                ],
+                domains: vec![".ygg".to_string()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "tcp_h3_dns".to_string(),
+                enabled: true,
+                label: "TCPH3DNS".to_string(),
+                action: "dns".to_string(),
+                connection_type: "dns".to_string(),
+                dns_type: "udp".to_string(),
+                dns_upstream_mode: "parallel".to_string(),
+                dns_servers: vec![
+                    "tcp://[308:84:68:55::]:53".to_string(),
+                    "h3://dns.google/dns-query".to_string(),
+                ],
+                domains: vec!["h3.example".to_string()],
+                ..Default::default()
+            },
+        ];
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile config");
+        let dns_servers = cfg["dns"]["servers"].as_array().unwrap();
+        let expected_v6 = [
+            "308:84:68:55::",
+            "308:25:40:bd::",
+            "308:62:45:62::",
+            "308:c8:48:45::",
+        ];
+        for (i, host) in expected_v6.iter().enumerate() {
+            let tag = format!("dns-sec-alfis_dns-{}", i + 1);
+            let srv = dns_servers
+                .iter()
+                .find(|s| s["tag"] == tag)
+                .unwrap_or_else(|| panic!("missing {tag}"));
+            assert_eq!(srv["type"], "udp");
+            assert_eq!(srv["server"], *host);
+            assert_eq!(srv["server_port"], 53);
+        }
+        let alfis_group = dns_servers
+            .iter()
+            .find(|s| s["tag"] == "dns-sec-alfis_dns")
+            .expect("alfis group");
+        assert_eq!(alfis_group["type"], "group");
+        assert_eq!(alfis_group["mode"], "parallel");
+
+        let tcp_srv = dns_servers
+            .iter()
+            .find(|s| s["tag"] == "dns-sec-tcp_h3_dns-1")
+            .expect("tcp ipv6 srv");
+        assert_eq!(tcp_srv["type"], "tcp");
+        assert_eq!(tcp_srv["server"], "308:84:68:55::");
+        assert_eq!(tcp_srv["server_port"], 53);
+
+        let h3_srv = dns_servers
+            .iter()
+            .find(|s| s["tag"] == "dns-sec-tcp_h3_dns-2")
+            .expect("h3 srv");
+        assert_eq!(h3_srv["type"], "h3");
+        assert_eq!(h3_srv["server"], "dns.google");
+        assert_eq!(h3_srv["server_port"], 443);
+        assert_eq!(h3_srv["path"], "/dns-query");
+
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        let idx_alfis = dns_rules
+            .iter()
+            .position(|r| {
+                r["server"] == "dns-sec-alfis_dns" && r["domain_suffix"] == json!([".ygg"])
+            })
+            .expect("alfis dns route rule");
+        let idx_global_aaaa = dns_rules
+            .iter()
+            .position(|r| {
+                r["query_type"] == json!(["AAAA"])
+                    && r["action"] == "predefined"
+                    && r["rcode"] == "NOERROR"
+            })
+            .expect("global AAAA NOERROR rule");
+        assert!(
+            idx_alfis < idx_global_aaaa,
+            "explicit custom DNS rule ({idx_alfis}) must precede global AAAA block ({idx_global_aaaa})"
+        );
+        assert!(
+            dns_rules[idx_alfis].get("match_response").is_none(),
+            "explicit custom DNS must not be wrapped by dns_response_guard"
+        );
     }
 }

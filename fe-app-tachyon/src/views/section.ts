@@ -11277,13 +11277,32 @@ function createSectionContent(section) {
     form.DynamicList,
     'dns_server',
     _('DNS server'),
-    _('DNS server used by the resolver'),
+    _(
+      'DNS servers used by this section. Multiple servers enable automatic failover. Protocol prefix is supported: udp://, tcp://, tls://, https://, quic://, h3://, tdns:// (including IPv6 addresses like udp://[308:84:68:55::]:53).',
+    ),
   );
   o.depends('action', 'dns');
   o.optional = true;
   o.rmempty = true;
   o.placeholder = _('Optional when WAN DNS is enabled');
   o.modalonly = true;
+  o.validate = function (section_id: string, value: string) {
+    const normalized = `${value || ''}`.trim();
+    if (!normalized) {
+      const wanCb = document.getElementById(
+        `widget.cbid.${UCI_PACKAGE}.${section_id}.dns_use_wan`,
+      ) as HTMLInputElement | null;
+      const useWan = wanCb
+        ? wanCb.checked
+        : uci.get(UCI_PACKAGE, section_id, 'dns_use_wan') === '1';
+      if (useWan || optionListValues(this, section_id).length > 0) {
+        return true;
+      }
+      return _('Add at least one DNS server or enable WAN ISP DNS');
+    }
+    const validation = main.validateDNS(normalized);
+    return validation.valid ? true : validation.message;
+  };
   configureLiveDynamicListChoices(
     o,
     (section_id) => {
@@ -11306,6 +11325,10 @@ function createSectionContent(section) {
     if (newType !== oldType) {
       const widget = perRuleDnsWidgets.get(section_id);
       if (widget) {
+        const oldPresetServers = Object.keys(
+          main.DNS_SERVERS_BY_PROTOCOL[oldType] ||
+            main.DNS_SERVERS_BY_PROTOCOL.udp,
+        );
         const servers =
           main.DNS_SERVERS_BY_PROTOCOL[newType] ||
           main.DNS_SERVERS_BY_PROTOCOL.udp;
@@ -11321,7 +11344,15 @@ function createSectionContent(section) {
         const useWan = wanCb
           ? wanCb.checked
           : uci.get(UCI_PACKAGE, section_id, 'dns_use_wan') === '1';
-        if (!useWan) {
+        const currentValues = L.toArray(
+          typeof widget.getValue === 'function' ? widget.getValue() : [],
+        )
+          .map((item) => `${item || ''}`.trim())
+          .filter(Boolean);
+        const isOnlyOldPresets =
+          currentValues.length === 0 ||
+          currentValues.every((item) => oldPresetServers.includes(item));
+        if (!useWan && isOnlyOldPresets) {
           widget.setValue(defaultServers);
         }
       }
@@ -11329,6 +11360,26 @@ function createSectionContent(section) {
 
     notifyDashboardFilterChoiceWidgets(section_id);
   };
+
+  o = section.taboption(
+    'settings',
+    form.ListValue,
+    'dns_upstream_mode',
+    _('DNS query mode'),
+    _(
+      'Parallel queries all configured servers simultaneously (faster). Sequential tries servers one by one until the first answer.',
+    ),
+  );
+  o.depends('action', 'dns');
+  o.value('parallel', _('Parallel (query all servers simultaneously, faster)'));
+  o.value(
+    'sequential',
+    _('Sequential (try servers one by one until first reply)'),
+  );
+  o.value('fastest', _('Fastest (prefer lowest latency server)'));
+  o.default = 'parallel';
+  o.rmempty = false;
+  o.modalonly = true;
 
   o = section.taboption(
     'settings',

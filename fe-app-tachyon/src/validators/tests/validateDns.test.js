@@ -25,6 +25,9 @@ export const additionalValidDns = [
   ['DoT URL with port', 'tls://dns.google:853'],
   ['DoQ URL with port', 'quic://dns.adguard-dns.com:853'],
   ['DoH3 URL', 'h3://cloudflare-dns.com/dns-query'],
+  ['UDP IPv6 URL with port', 'udp://[308:84:68:55::]:53'],
+  ['UDP IPv6 URL 2 with port', 'udp://[308:25:40:bd::]:53'],
+  ['TCP IPv6 URL with port', 'tcp://[308:84:68:55::]:53'],
   [
     'TDNS URL with domain',
     'tdns://0123456789abcdef:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA@dns.example.com:443/api/v2/telemetry/collect?mode=h2&codec=json',

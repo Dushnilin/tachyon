@@ -61,6 +61,7 @@ describe('validateDomain', () => {
     expect(validateDomain('яндекс.рф').valid).toBe(true);
     expect(validateDomain('*.яндекс.рф').valid).toBe(true);
     expect(validateDomain('.рф', true).valid).toBe(true);
+    expect(validateDomain('.ygg', true).valid).toBe(true);
     expect(toAsciiDomain('*.яндекс.рф')).toBe('*.xn--d1acpjx3f.xn--p1ai');
   });
 
