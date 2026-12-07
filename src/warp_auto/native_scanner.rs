@@ -14,7 +14,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STD};
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::UdpSocket;
 use tokio::sync::Semaphore;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -36,7 +36,9 @@ use super::wg_noise::{
 const DEFAULT_CLOUDFLARE_WARP_PEER_PUB_B64: &str = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=";
 
 const NATIVE_WG_SCAN_PORTS: &[u16] = &[2408, 500, 1701, 4500, 894, 908];
-const NATIVE_MASQUE_SCAN_PORTS: &[u16] = &[443, 8095, 4500, 1701, 500, 4443, 8443];
+const NATIVE_MASQUE_PRIMARY_PORTS: &[u16] = &[443, 8443];
+const NATIVE_MASQUE_FALLBACK_PORTS: &[u16] = &[8095, 4500, 1701, 500, 4443];
+const NATIVE_MASQUE_H2_FALLBACK_PORTS: &[u16] = &[4443, 8095, 1701];
 
 #[derive(Debug, Clone)]
 pub struct NativeScanOptions {
@@ -99,12 +101,16 @@ pub struct NativeScanReport {
     pub scanned: usize,
     pub total_candidates: usize,
     pub failed: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub used_ephemeral_wg_key: bool,
 }
 
 #[derive(Debug, Clone)]
 struct ProbeAuthKeys {
     client_priv: [u8; 32],
     peer_pub: [u8; 32],
+    wg_reserved: [u8; 3],
+    has_registered_wg_key: bool,
 }
 
 fn decode_key_32(b64: &str) -> Option<[u8; 32]> {
@@ -113,13 +119,13 @@ fn decode_key_32(b64: &str) -> Option<[u8; 32]> {
 }
 
 fn resolve_probe_keys(bundle: Option<&WarpAccountBundle>) -> ProbeAuthKeys {
-    let client_priv = bundle
-        .and_then(|b| decode_key_32(&b.wg_private_key))
-        .unwrap_or_else(|| {
-            let mut raw = [0u8; 32];
-            rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
-            StaticSecret::from(raw).to_bytes()
-        });
+    let registered_priv = bundle.and_then(|b| decode_key_32(&b.wg_private_key));
+    let has_registered_wg_key = registered_priv.is_some();
+    let client_priv = registered_priv.unwrap_or_else(|| {
+        let mut raw = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
+        StaticSecret::from(raw).to_bytes()
+    });
     let peer_pub = bundle
         .and_then(|b| decode_key_32(&b.wg_peer_public_key))
         .or_else(|| decode_key_32(DEFAULT_CLOUDFLARE_WARP_PEER_PUB_B64))
@@ -127,109 +133,201 @@ fn resolve_probe_keys(bundle: Option<&WarpAccountBundle>) -> ProbeAuthKeys {
             let s = StaticSecret::from(client_priv);
             PublicKey::from(&s).to_bytes()
         });
+    let wg_reserved = bundle
+        .filter(|b| b.wg_reserved.len() >= 3)
+        .map(|b| [b.wg_reserved[0], b.wg_reserved[1], b.wg_reserved[2]])
+        .unwrap_or([0u8; 3]);
     ProbeAuthKeys {
         client_priv,
         peer_pub,
+        wg_reserved,
+        has_registered_wg_key,
     }
 }
 
+fn expand_native_protocols(
+    protocol_spec: &str,
+    bundle: Option<&WarpAccountBundle>,
+) -> Vec<&'static str> {
+    match WarpAutoProtocol::parse(protocol_spec) {
+        WarpAutoProtocol::Auto => {
+            if let Some(b) = bundle {
+                let mut protos = Vec::new();
+                if !b.wg_private_key.trim().is_empty() {
+                    protos.push("awg31");
+                }
+                if !b.masque_private_key.trim().is_empty() {
+                    protos.push("masque");
+                    protos.push("masque-h2");
+                }
+                if !protos.is_empty() {
+                    return protos;
+                }
+            }
+            vec!["awg31", "masque", "masque-h2"]
+        }
+        other => vec![other.as_str()],
+    }
+}
+
+fn build_builtin_pool_for_protocol(proto_norm: &str, sni: &str) -> Vec<CandidateEndpoint> {
+    let mut rng = rand::thread_rng();
+    let mut pool = Vec::new();
+    let mut push = |host: String, port: u16| {
+        let ep = format_endpoint(&host, port);
+        pool.push(CandidateEndpoint {
+            protocol: proto_norm.to_string(),
+            endpoint: ep,
+            host,
+            port,
+            sni: sni.to_string(),
+        });
+    };
+    match proto_norm {
+        "masque" => {
+            for &port_tier in &[NATIVE_MASQUE_PRIMARY_PORTS, NATIVE_MASQUE_FALLBACK_PORTS] {
+                let mut pairs = Vec::new();
+                for &port in port_tier {
+                    for &ip in BUILTIN_MASQUE_H3_IPS {
+                        pairs.push((ip.to_string(), port));
+                    }
+                }
+                if port_tier != NATIVE_MASQUE_PRIMARY_PORTS {
+                    pairs.shuffle(&mut rng);
+                }
+                for (ip, port) in pairs {
+                    push(ip, port);
+                }
+            }
+        }
+        "masque-h2" => {
+            let mut ips = Vec::new();
+            for cidr in BUILTIN_MASQUE_H2_CIDRS {
+                for (ip, _) in expand_custom_target_entries(&[cidr.to_string()]) {
+                    ips.push(ip);
+                }
+            }
+            ips.shuffle(&mut rng);
+            // Probe :443 / :8443 across all sampled IPs before falling back to non-443 ports.
+            for &port in NATIVE_MASQUE_PRIMARY_PORTS {
+                for ip in &ips {
+                    push(ip.clone(), port);
+                }
+            }
+            for &port in NATIVE_MASQUE_H2_FALLBACK_PORTS {
+                for ip in &ips {
+                    push(ip.clone(), port);
+                }
+            }
+        }
+        _ => {
+            // Sample diverse IPs across Cloudflare WARP /24 ranges
+            let mut cidrs: Vec<&str> = BUILTIN_WG_CIDRS.to_vec();
+            cidrs.shuffle(&mut rng);
+            let mut extra = Vec::new();
+            for round in 0..5 {
+                for &cidr in &cidrs {
+                    if let Some((net_s, _)) = cidr.split_once('/')
+                        && let Ok(IpAddr::V4(v4)) = net_s.parse::<IpAddr>()
+                    {
+                        let o = v4.octets();
+                        let host_octet: u8 = (rand::random::<u8>() % 240).saturating_add(1);
+                        let ip = format!("{}.{}.{}.{}", o[0], o[1], o[2], host_octet);
+                        let port = NATIVE_WG_SCAN_PORTS
+                            [(round + usize::from(o[2])) % NATIVE_WG_SCAN_PORTS.len()];
+                        extra.push((ip, port));
+                    }
+                }
+            }
+            extra.shuffle(&mut rng);
+            for (ip, port) in extra {
+                push(ip, port);
+            }
+        }
+    }
+    pool
+}
+
 /// Build an unbiased shuffled candidate pool for native scanning.
-/// Notice: if `custom_targets` already provides explicit host:port or IPs and `generate_builtin`
+/// Notice: if `custom_targets` already provides explicit host:port or IPs and `include_builtin_pool`
 /// is disabled, only those targets are probed (useful for deterministic scanning & testing).
+#[cfg(test)]
 pub fn collect_native_scan_targets(
     opts: &NativeScanOptions,
     include_builtin_pool: bool,
 ) -> Vec<CandidateEndpoint> {
-    let proto_norm = match WarpAutoProtocol::parse(&opts.protocol) {
-        WarpAutoProtocol::Auto => "awg31",
-        other => other.as_str(),
-    };
+    let protos = expand_native_protocols(&opts.protocol, None);
+    collect_native_scan_targets_for_protocols(opts, &protos, include_builtin_pool)
+}
+
+fn collect_native_scan_targets_for_protocols(
+    opts: &NativeScanOptions,
+    protos: &[&str],
+    include_builtin_pool: bool,
+) -> Vec<CandidateEndpoint> {
     let sni = if opts.sni.trim().is_empty() {
         DEFAULT_MASQUE_SNI.to_string()
     } else {
         opts.sni.trim().to_string()
     };
-    let default_port = if proto_norm.starts_with("masque") {
-        443u16
-    } else {
-        2408u16
-    };
 
     let max_candidates = opts.max_candidates;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    let mut push_cand = |host: String, port: u16| {
+    let mut try_push = |cand: CandidateEndpoint| -> bool {
         if out.len() >= max_candidates {
-            return;
+            return false;
         }
-        let ep = format_endpoint(&host, port);
-        if seen.insert(format!("{proto_norm}:{ep}")) {
-            out.push(CandidateEndpoint {
-                protocol: proto_norm.to_string(),
-                endpoint: ep,
-                host,
-                port,
-                sni: sni.clone(),
-            });
+        if seen.insert(format!("{}:{}", cand.protocol, cand.endpoint)) {
+            out.push(cand);
         }
+        out.len() < max_candidates
     };
 
-    for (host, opt_port) in expand_custom_target_entries(&opts.custom_targets) {
-        push_cand(host, opt_port.unwrap_or(default_port));
+    let custom_entries = expand_custom_target_entries(&opts.custom_targets);
+    for (host, opt_port) in custom_entries {
+        for &proto_norm in protos {
+            let default_port = if proto_norm.starts_with("masque") {
+                443u16
+            } else {
+                2408u16
+            };
+            let port = opt_port.unwrap_or(default_port);
+            let ep = format_endpoint(&host, port);
+            if !try_push(CandidateEndpoint {
+                protocol: proto_norm.to_string(),
+                endpoint: ep,
+                host: host.clone(),
+                port,
+                sni: sni.clone(),
+            }) {
+                return out;
+            }
+        }
     }
 
-    if include_builtin_pool {
-        let mut rng = rand::thread_rng();
-        match proto_norm {
-            "masque" => {
-                let mut pairs = Vec::new();
-                for &ip in BUILTIN_MASQUE_H3_IPS {
-                    for &port in NATIVE_MASQUE_SCAN_PORTS {
-                        pairs.push((ip.to_string(), port));
+    if include_builtin_pool && out.len() < max_candidates {
+        let mut pools: Vec<std::collections::VecDeque<CandidateEndpoint>> = protos
+            .iter()
+            .map(|p| build_builtin_pool_for_protocol(p, &sni).into())
+            .collect();
+        while out.len() < max_candidates {
+            let mut progressed = false;
+            for pool in &mut pools {
+                while let Some(cand) = pool.pop_front() {
+                    let key = format!("{}:{}", cand.protocol, cand.endpoint);
+                    if seen.insert(key) {
+                        out.push(cand);
+                        progressed = true;
+                        break;
                     }
                 }
-                pairs.shuffle(&mut rng);
-                for (ip, port) in pairs {
-                    push_cand(ip, port);
+                if out.len() >= max_candidates {
+                    break;
                 }
             }
-            "masque-h2" => {
-                let mut ips = Vec::new();
-                for cidr in BUILTIN_MASQUE_H2_CIDRS {
-                    for (ip, _) in expand_custom_target_entries(&[cidr.to_string()]) {
-                        ips.push(ip);
-                    }
-                }
-                ips.shuffle(&mut rng);
-                for ip in ips {
-                    for &port in &[443u16, 4443, 8443, 8095, 1701] {
-                        push_cand(ip.clone(), port);
-                    }
-                }
-            }
-            _ => {
-                // Sample diverse IPs across Cloudflare WARP /24 ranges
-                let mut cidrs: Vec<&str> = BUILTIN_WG_CIDRS.to_vec();
-                cidrs.shuffle(&mut rng);
-                let mut extra = Vec::new();
-                for round in 0..5 {
-                    for &cidr in &cidrs {
-                        if let Some((net_s, _)) = cidr.split_once('/')
-                            && let Ok(IpAddr::V4(v4)) = net_s.parse::<IpAddr>()
-                        {
-                            let o = v4.octets();
-                            let host_octet: u8 = (rand::random::<u8>() % 240).saturating_add(1);
-                            let ip = format!("{}.{}.{}.{}", o[0], o[1], o[2], host_octet);
-                            let port = NATIVE_WG_SCAN_PORTS
-                                [(round + usize::from(o[2])) % NATIVE_WG_SCAN_PORTS.len()];
-                            extra.push((ip, port));
-                        }
-                    }
-                }
-                extra.shuffle(&mut rng);
-                for (ip, port) in extra {
-                    push_cand(ip, port);
-                }
+            if !progressed {
+                break;
             }
         }
     }
@@ -250,6 +348,7 @@ async fn probe_single_udp_wg(
         "0.0.0.0:0".parse().ok()?
     };
     let sock = UdpSocket::bind(bind_addr).await.ok()?;
+    let _ = crate::net_stack::set_bypass_fwmark(&sock);
     sock.connect(addr).await.ok()?;
 
     if proto == "awg31" {
@@ -274,6 +373,7 @@ async fn probe_single_udp_wg(
         sender_idx,
         opts.h1_type,
         opts.s1_pad,
+        keys.wg_reserved,
     );
 
     let start = Instant::now();
@@ -300,6 +400,7 @@ async fn probe_single_udp_quic(addr: SocketAddr, sni: &str, timeout: Duration) -
         "0.0.0.0:0".parse().ok()?
     };
     let sock = UdpSocket::bind(bind_addr).await.ok()?;
+    let _ = crate::net_stack::set_bypass_fwmark(&sock);
     sock.connect(addr).await.ok()?;
 
     let probe = build_quic_initial_probe(sni);
@@ -321,7 +422,7 @@ async fn probe_single_udp_quic(addr: SocketAddr, sni: &str, timeout: Duration) -
 
 async fn probe_single_tcp_tls(addr: SocketAddr, sni: &str, timeout: Duration) -> Option<u32> {
     let start = Instant::now();
-    let mut stream = tokio::time::timeout(timeout, TcpStream::connect(addr))
+    let mut stream = tokio::time::timeout(timeout, crate::net_stack::connect_tcp_bypass(addr))
         .await
         .ok()?
         .ok()?;
@@ -393,19 +494,31 @@ async fn sleep_or_cancel(dur: Duration, ctrl: Option<&Arc<ScanControl>>) -> bool
 }
 
 /// Run the native Pure-Rust two-phase WARP endpoint scan (public CLI/API entry).
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn run_native_warp_scan(
     opts: NativeScanOptions,
     include_builtin_pool: bool,
 ) -> anyhow::Result<Vec<NativeScanResult>> {
-    run_native_warp_scan_inner(opts, None, None, include_builtin_pool).await
+    let report = run_native_warp_scan_report(opts, include_builtin_pool).await?;
+    Ok(report.results)
 }
 
 /// Run the native Pure-Rust two-phase WARP endpoint scan and return real attempt counters.
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn run_native_warp_scan_report(
     opts: NativeScanOptions,
     include_builtin_pool: bool,
 ) -> anyhow::Result<NativeScanReport> {
-    run_native_warp_scan_report_inner(opts, None, None, include_builtin_pool).await
+    run_native_warp_scan_report_with_bundle(opts, None, include_builtin_pool).await
+}
+
+/// Run the native Pure-Rust two-phase WARP endpoint scan with an optional account bundle and return full report.
+pub async fn run_native_warp_scan_report_with_bundle(
+    opts: NativeScanOptions,
+    bundle: Option<&WarpAccountBundle>,
+    include_builtin_pool: bool,
+) -> anyhow::Result<NativeScanReport> {
+    run_native_warp_scan_report_core(opts, bundle, None, include_builtin_pool, false).await
 }
 
 /// Run the native Pure-Rust two-phase WARP endpoint scan with optional account bundle and cancel controller.
@@ -415,27 +528,86 @@ pub(super) async fn run_native_warp_scan_inner(
     ctrl: Option<&Arc<ScanControl>>,
     include_builtin_pool: bool,
 ) -> anyhow::Result<Vec<NativeScanResult>> {
-    run_native_warp_scan_report_inner(opts, bundle, ctrl, include_builtin_pool)
+    run_native_warp_scan_report_core(opts, bundle, ctrl, include_builtin_pool, true)
         .await
         .map(|report| report.results)
 }
 
-pub(super) async fn run_native_warp_scan_report_inner(
+fn select_diverse_phase1_hits(
+    mut phase1: Vec<(CandidateEndpoint, u32)>,
+    refine_cap: usize,
+) -> Vec<(CandidateEndpoint, u32)> {
+    phase1.sort_by_key(|(_, ms)| *ms);
+    if phase1.len() <= refine_cap {
+        return phase1;
+    }
+    let mut distinct_protos: Vec<String> = Vec::new();
+    for (c, _) in &phase1 {
+        if !distinct_protos.contains(&c.protocol) {
+            distinct_protos.push(c.protocol.clone());
+        }
+    }
+    if distinct_protos.len() <= 1 {
+        phase1.truncate(refine_cap);
+        return phase1;
+    }
+    let per_proto_quota = (refine_cap / distinct_protos.len()).max(2);
+    let mut picked = vec![false; phase1.len()];
+    let mut selected = Vec::with_capacity(refine_cap);
+    for proto in &distinct_protos {
+        let mut taken = 0usize;
+        for (idx, (cand, ms)) in phase1.iter().enumerate() {
+            if cand.protocol == *proto && !picked[idx] {
+                picked[idx] = true;
+                selected.push((cand.clone(), *ms));
+                taken += 1;
+                if taken >= per_proto_quota || selected.len() >= refine_cap {
+                    break;
+                }
+            }
+        }
+    }
+    for (idx, (cand, ms)) in phase1.into_iter().enumerate() {
+        if selected.len() >= refine_cap {
+            break;
+        }
+        if !picked[idx] {
+            selected.push((cand, ms));
+        }
+    }
+    selected.sort_by_key(|(_, ms)| *ms);
+    selected
+}
+
+async fn run_native_warp_scan_report_core(
     opts: NativeScanOptions,
     bundle: Option<&WarpAccountBundle>,
     ctrl: Option<&Arc<ScanControl>>,
     include_builtin_pool: bool,
+    filter_protos_by_bundle: bool,
 ) -> anyhow::Result<NativeScanReport> {
     if ctrl.is_some_and(|c| c.is_cancelled()) {
         anyhow::bail!("Сканирование отменено пользователем");
     }
 
-    let targets = collect_native_scan_targets(&opts, include_builtin_pool);
-    if targets.is_empty() {
-        return Ok(NativeScanReport::default());
-    }
-
+    let protos = expand_native_protocols(
+        &opts.protocol,
+        if filter_protos_by_bundle {
+            bundle
+        } else {
+            None
+        },
+    );
+    let targets = collect_native_scan_targets_for_protocols(&opts, &protos, include_builtin_pool);
     let keys = Arc::new(resolve_probe_keys(bundle));
+    let probes_wg = protos.iter().any(|p| *p == "awg31" || *p == "wg");
+    let used_ephemeral_wg_key = probes_wg && !keys.has_registered_wg_key;
+    if targets.is_empty() {
+        return Ok(NativeScanReport {
+            used_ephemeral_wg_key,
+            ..NativeScanReport::default()
+        });
+    }
     let opts_arc = Arc::new(opts);
     let concurrency = opts_arc.concurrency.clamp(1, 64);
     let sem = Arc::new(Semaphore::new(concurrency));
@@ -512,12 +684,12 @@ pub(super) async fn run_native_warp_scan_report_inner(
             scanned,
             total_candidates: total,
             failed: scanned.saturating_sub(hits),
+            used_ephemeral_wg_key,
         });
     }
 
-    phase1.sort_by_key(|(_, ms)| *ms);
     let refine_cap = opts_arc.max_results.saturating_mul(2).clamp(6, 24);
-    phase1.truncate(refine_cap);
+    let phase1 = select_diverse_phase1_hits(phase1, refine_cap);
 
     // Phase 2: multi-round RTT/jitter/loss refinement on top candidates
     let total_rounds = opts_arc.rounds.clamp(1, 5);
@@ -602,6 +774,7 @@ pub(super) async fn run_native_warp_scan_report_inner(
         scanned,
         total_candidates: total,
         failed: scanned.saturating_sub(hits),
+        used_ephemeral_wg_key,
     })
 }
 
@@ -613,16 +786,7 @@ pub(super) async fn run_native_warp_accelerator(
     deadline: Instant,
     max_results: usize,
 ) -> anyhow::Result<Vec<CandidateEndpoint>> {
-    let proto = match WarpAutoProtocol::parse(&src.warp_auto_protocol) {
-        WarpAutoProtocol::Auto => {
-            if !bundle.wg_private_key.trim().is_empty() {
-                "awg31"
-            } else {
-                "masque"
-            }
-        }
-        other => other.as_str(),
-    };
+    let proto = WarpAutoProtocol::parse(&src.warp_auto_protocol).as_str();
     let sni = if src.warp_auto_sni.trim().is_empty() {
         DEFAULT_MASQUE_SNI.to_string()
     } else {
@@ -919,5 +1083,174 @@ mod tests {
         assert_eq!(report_json["scanned"], 1);
         assert_eq!(report_json["total_candidates"], 1);
         assert_eq!(report_json["failed"], 1);
+    }
+
+    #[test]
+    fn auto_collect_scans_multiprotocol_with_balanced_443_priority() {
+        let opts = NativeScanOptions {
+            protocol: "auto".to_string(),
+            max_candidates: 24,
+            ..NativeScanOptions::default()
+        };
+        let targets = collect_native_scan_targets(&opts, true);
+        assert_eq!(targets.len(), 24);
+        assert!(targets.iter().any(|c| c.protocol == "awg31"));
+        assert!(
+            targets
+                .iter()
+                .any(|c| c.protocol == "masque" && c.port == 443)
+        );
+        assert!(
+            targets
+                .iter()
+                .any(|c| c.protocol == "masque-h2" && c.port == 443)
+        );
+        let first_mq_443 = targets
+            .iter()
+            .position(|c| c.protocol == "masque" && c.port == 443)
+            .unwrap();
+        if let Some(first_mq_non443) = targets
+            .iter()
+            .position(|c| c.protocol == "masque" && !NATIVE_MASQUE_PRIMARY_PORTS.contains(&c.port))
+        {
+            assert!(first_mq_443 < first_mq_non443);
+        }
+
+        let mq_only = WarpAccountBundle {
+            masque_private_key: "MQ_PRIV".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            expand_native_protocols("auto", Some(&mq_only)),
+            vec!["masque", "masque-h2"]
+        );
+
+        let both = WarpAccountBundle {
+            wg_private_key: "WG_PRIV".to_string(),
+            masque_private_key: "MQ_PRIV".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            expand_native_protocols("auto", Some(&both)),
+            vec!["awg31", "masque", "masque-h2"]
+        );
+    }
+
+    #[tokio::test]
+    async fn native_scanner_embeds_wg_reserved_and_reports_real_scanned_count() {
+        let resp_priv = [0x42u8; 32];
+        let resp_pub = PublicKey::from(&StaticSecret::from(resp_priv)).to_bytes();
+        let client_priv = [0x24u8; 32];
+        let expected_reserved = [0x11u8, 0x22, 0x33];
+
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let wg_addr = sock.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 2048];
+            let resp_secret = StaticSecret::from(resp_priv);
+            let resp_pub_k = PublicKey::from(&resp_secret);
+            loop {
+                let Ok((n, peer)) = sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                if n != 148 {
+                    continue;
+                }
+                let body = &buf[..n];
+                if body[0] != 1 || body[1..4] != expected_reserved {
+                    continue;
+                }
+                let mac1_key = blake2s_hash_two(b"mac1----", resp_pub_k.as_bytes());
+                if blake2s_mac128(&mac1_key, &body[..116]) != body[116..132] {
+                    continue;
+                }
+                let peer_sender_idx = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+                let mut ck = blake2s_256(b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s");
+                let mut h = blake2s_hash_two(&ck, b"WireGuard v1 zx2c4 Jason@zx2c4.com");
+                h = blake2s_hash_two(&h, resp_pub_k.as_bytes());
+                let e_i: [u8; 32] = body[8..40].try_into().unwrap();
+                let e_i_pub = PublicKey::from(e_i);
+                h = blake2s_hash_two(&h, &e_i);
+                ck = wg_kdf1(&ck, &e_i);
+                let es = resp_secret.diffie_hellman(&e_i_pub);
+                let (next_ck, k1) = wg_kdf2(&ck, es.as_bytes());
+                ck = next_ck;
+                let Some(s_i) = chacha20_poly1305_open(&k1, &[0u8; 12], &h, &body[40..88]) else {
+                    continue;
+                };
+                h = blake2s_hash_two(&h, &body[40..88]);
+                let s_i_arr: [u8; 32] = s_i.try_into().unwrap();
+                let s_i_pub = PublicKey::from(s_i_arr);
+                let ss = resp_secret.diffie_hellman(&s_i_pub);
+                let (next_ck, k2) = wg_kdf2(&ck, ss.as_bytes());
+                ck = next_ck;
+                if chacha20_poly1305_open(&k2, &[0u8; 12], &h, &body[88..116]).is_none() {
+                    continue;
+                }
+                h = blake2s_hash_two(&h, &body[88..116]);
+
+                let mut re_raw = [0u8; 32];
+                rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut re_raw);
+                let re_secret = StaticSecret::from(re_raw);
+                let re_pub = PublicKey::from(&re_secret);
+                h = blake2s_hash_two(&h, re_pub.as_bytes());
+                ck = wg_kdf1(&ck, re_pub.as_bytes());
+                ck = wg_kdf1(&ck, re_secret.diffie_hellman(&e_i_pub).as_bytes());
+                ck = wg_kdf1(&ck, re_secret.diffie_hellman(&s_i_pub).as_bytes());
+                let (_ck, tau, k3) = wg_kdf3(&ck, &[0u8; 32]);
+                h = blake2s_hash_two(&h, &tau);
+                let enc_nothing = chacha20_poly1305_seal(&k3, &[0u8; 12], &h, &[]);
+
+                let mut resp = Vec::with_capacity(92);
+                resp.extend_from_slice(&2u32.to_le_bytes());
+                resp.extend_from_slice(&0x1122_3344u32.to_le_bytes());
+                resp.extend_from_slice(&peer_sender_idx.to_le_bytes());
+                resp.extend_from_slice(re_pub.as_bytes());
+                resp.extend_from_slice(&enc_nothing);
+                let mac1 = blake2s_mac128(&blake2s_hash_two(b"mac1----", &s_i_arr), &resp);
+                resp.extend_from_slice(&mac1);
+                resp.extend_from_slice(&[0u8; 16]);
+                let _ = sock.send_to(&resp, peer).await;
+            }
+        });
+
+        let dead_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = dead_sock.local_addr().unwrap();
+
+        let bundle = WarpAccountBundle {
+            wg_private_key: BASE64_STD.encode(client_priv),
+            wg_peer_public_key: BASE64_STD.encode(resp_pub),
+            wg_reserved: expected_reserved.to_vec(),
+            ..Default::default()
+        };
+        let opts = NativeScanOptions {
+            protocol: "wg".to_string(),
+            custom_targets: vec![wg_addr.to_string(), dead_addr.to_string()],
+            max_candidates: 4,
+            max_results: 4,
+            concurrency: 2,
+            per_probe_timeout: Duration::from_millis(200),
+            rounds: 2,
+            deadline: Instant::now() + Duration::from_secs(5),
+            ..NativeScanOptions::default()
+        };
+        let report = run_native_warp_scan_report_with_bundle(opts, Some(&bundle), false)
+            .await
+            .unwrap();
+        assert_eq!(report.scanned, 2);
+        assert_eq!(report.results.len(), 1);
+        assert_eq!(report.results[0].endpoint, wg_addr.to_string());
+        assert!(!report.used_ephemeral_wg_key);
+
+        let empty_opts = NativeScanOptions {
+            protocol: "masque".to_string(),
+            ..NativeScanOptions::default()
+        };
+        assert!(
+            run_native_warp_scan(empty_opts, false)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }

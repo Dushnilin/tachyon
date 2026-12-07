@@ -3105,3 +3105,169 @@ async fn test_bot_v1_commands_and_admin_remove_guards() {
     assert!(last_del.text.contains("[!]"));
     assert_eq!(env.state.data.read().await.telegram.admin_ids, vec![1001]);
 }
+
+#[test]
+fn test_subscription_notifications_use_display_name_and_skip_unchanged_refreshes() {
+    let mut d = RouterStoreData::default();
+    d.telegram.enabled = true;
+    d.telegram.notify_subscription = true;
+    d.outbound_sources.clear();
+    d.outbound_sources.push(crate::store::OutboundSource {
+        id: "source_1".to_string(),
+        name: "Мой VPN".to_string(),
+        source_type: "subscription".to_string(),
+        last_updated_unix: 100,
+        cached_nodes: vec![crate::store::ParsedProxyNode {
+            tag: "n1".to_string(),
+            server: "1.1.1.1".to_string(),
+            server_port: 443,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+
+    let mut obs = BotEventObserver::default();
+    // Initial snapshot sets baseline without notification
+    assert!(collect_subscription_notifications(&mut obs, &d, true).is_empty());
+    obs.initialized = true;
+
+    // Periodic refresh bumps timestamp only, node list unchanged -> 0 notifications
+    d.outbound_sources[0].last_updated_unix = 200;
+    assert!(collect_subscription_notifications(&mut obs, &d, true).is_empty());
+
+    // Actual node list change -> 1 notification with source.name instead of source_1 (#733)
+    d.outbound_sources[0].last_updated_unix = 300;
+    d.outbound_sources[0]
+        .cached_nodes
+        .push(crate::store::ParsedProxyNode {
+            tag: "n2".to_string(),
+            server: "2.2.2.2".to_string(),
+            server_port: 443,
+            ..Default::default()
+        });
+    let updated = collect_subscription_notifications(&mut obs, &d, true);
+    assert_eq!(updated.len(), 1);
+    assert!(updated[0].1.contains("Мой VPN"), "{}", updated[0].1);
+    assert!(!updated[0].1.contains("source_1"), "{}", updated[0].1);
+
+    // Error -> uses display name; recovery with same nodes emits 1 notification
+    d.outbound_sources[0].sub_last_error = "timeout".to_string();
+    let erred = collect_subscription_notifications(&mut obs, &d, true);
+    assert_eq!(erred.len(), 1);
+    assert!(erred[0].1.contains("Мой VPN"), "{}", erred[0].1);
+    assert!(!erred[0].1.contains("source_1"), "{}", erred[0].1);
+
+    d.outbound_sources[0].sub_last_error.clear();
+    d.outbound_sources[0].last_updated_unix = 400;
+    let recovered = collect_subscription_notifications(&mut obs, &d, true);
+    assert_eq!(recovered.len(), 1);
+}
+
+#[test]
+fn test_switch_dedup_across_ticks_shared_balancer_and_admin_ids() {
+    assert_eq!(
+        crate::store::dedup_admin_ids([1001, 2002, 1001, 0, -3003, 2002]),
+        vec![1001, 2002, -3003]
+    );
+
+    let mut d = RouterStoreData::default();
+    d.telegram.enabled = true;
+    d.telegram.notify_server_switch = true;
+    d.balancers = vec![crate::store::BalancerConfig {
+        id: "shared_prio".to_string(),
+        name: "Shared Priority".to_string(),
+        balancer_type: "priority".to_string(),
+        ..Default::default()
+    }];
+    d.sections = vec![
+        RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            label: "Main".to_string(),
+            action: "connection".to_string(),
+            balancer_refs: vec!["shared_prio".to_string()],
+            active_selected_tag: "node_a".to_string(),
+            ..Default::default()
+        },
+        RoutingSection {
+            id: "YouTube".to_string(),
+            enabled: true,
+            label: "YouTube".to_string(),
+            action: "connection".to_string(),
+            balancer_refs: vec!["shared_prio".to_string()],
+            ..Default::default()
+        },
+    ];
+
+    let mut obs = BotEventObserver {
+        initialized: true,
+        ..Default::default()
+    };
+    obs.section_active_nodes
+        .insert("Main".to_string(), "node_a".to_string());
+
+    // Baseline clash map
+    let px_base = json!({
+        "sel-Main": { "now": "bal-Main-shared_prio" },
+        "bal-Main-shared_prio": { "now": "node_a" },
+        "sel-YouTube": { "now": "bal-YouTube-shared_prio" },
+        "bal-YouTube-shared_prio": { "now": "node_a" }
+    });
+    let empty_switched = std::collections::HashSet::new();
+    assert!(
+        collect_clash_node_switch_notifications_at(
+            &mut obs,
+            &d,
+            px_base.as_object().unwrap(),
+            &empty_switched,
+            true,
+            1_000,
+        )
+        .is_empty()
+    );
+
+    // 1) Shared balancer switches node_a -> node_b across 2 sections -> only 1 notice
+    let px_next = json!({
+        "sel-Main": { "now": "bal-Main-shared_prio" },
+        "bal-Main-shared_prio": { "now": "node_b" },
+        "sel-YouTube": { "now": "bal-YouTube-shared_prio" },
+        "bal-YouTube-shared_prio": { "now": "node_b" }
+    });
+    let shared_notices = collect_clash_node_switch_notifications_at(
+        &mut obs,
+        &d,
+        px_next.as_object().unwrap(),
+        &empty_switched,
+        true,
+        1_030,
+    );
+    assert_eq!(shared_notices.len(), 1);
+
+    // 2) Manual store switch at t=1100 followed by Clash poll on NEXT tick (t=1102, empty store_switched) -> 0 duplicate
+    d.sections[0].active_selected_tag = "node_c".to_string();
+    let (_sw, store_notices) =
+        collect_section_store_switch_notifications_at(&mut obs, &d, true, 1_100);
+    assert_eq!(store_notices.len(), 1);
+    let px_manual = json!({
+        "sel-Main": { "now": "node_c" },
+        "sel-YouTube": { "now": "bal-YouTube-shared_prio" },
+        "bal-YouTube-shared_prio": { "now": "node_b" }
+    });
+    let next_tick_clash = collect_clash_node_switch_notifications_at(
+        &mut obs,
+        &d,
+        px_manual.as_object().unwrap(),
+        &empty_switched,
+        true,
+        1_102,
+    );
+    assert!(
+        next_tick_clash.is_empty(),
+        "next tick clash poll must not duplicate store switch: {next_tick_clash:?}"
+    );
+
+    // 3) Observer recent_notices deduplicates identical message within 60s
+    assert!(obs.should_emit_deduped_notice("subscription", "msg1", 2_000));
+    assert!(!obs.should_emit_deduped_notice("subscription", "msg1", 2_010));
+    assert!(obs.should_emit_deduped_notice("subscription", "msg1", 2_065));
+}

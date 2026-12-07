@@ -1212,7 +1212,7 @@ pub struct GlobalSettings {
     pub web_base_path: String,
     #[serde(default)]
     pub luci_launcher_url: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub luci_launcher_auto_open: bool,
     pub admin_user: String,
     pub admin_pass_hash: String,
@@ -1745,7 +1745,7 @@ impl Default for GlobalSettings {
             listen_port: 1680,
             web_base_path: "/".to_string(),
             luci_launcher_url: String::new(),
-            luci_launcher_auto_open: true,
+            luci_launcher_auto_open: false,
             admin_user: "admin".to_string(),
             admin_pass_hash: String::new(),
             admin_pass_salt: String::new(),
@@ -4223,6 +4223,18 @@ fn default_daily_report_hour() -> u8 {
 #[cfg(feature = "tg-bot")]
 fn default_alert_cooldown_secs() -> u32 {
     300
+}
+
+#[cfg(feature = "tg-bot")]
+pub(crate) fn dedup_admin_ids(ids: impl IntoIterator<Item = i64>) -> Vec<i64> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for id in ids {
+        if id != 0 && seen.insert(id) {
+            out.push(id);
+        }
+    }
+    out
 }
 
 #[cfg(feature = "tg-bot")]
@@ -6840,11 +6852,12 @@ impl RouterStoreData {
                     if id_tokens.is_empty() {
                         id_tokens = b.list("admin_id");
                     }
-                    self.telegram.admin_ids = id_tokens
-                        .iter()
-                        .flat_map(|s| s.split([',', ' ']))
-                        .filter_map(|s| s.trim().parse::<i64>().ok())
-                        .collect();
+                    self.telegram.admin_ids = dedup_admin_ids(
+                        id_tokens
+                            .iter()
+                            .flat_map(|s| s.split([',', ' ']))
+                            .filter_map(|s| s.trim().parse::<i64>().ok()),
+                    );
                     self.telegram.router_name = b.opt("router_name").unwrap_or("").to_string();
                     self.telegram.poll_interval = b
                         .opt("poll_interval")
@@ -7112,174 +7125,7 @@ impl RouterStoreData {
                     });
                     imported += 1;
                 }
-                "balancer" | "urltest" | "priority_group" => {
-                    let check_interval = b
-                        .opt("check_interval")
-                        .or_else(|| b.opt("interval"))
-                        .map(parse_duration_secs)
-                        .unwrap_or(180);
-                    let default_btype = if b.kind == "priority_group" {
-                        "priority"
-                    } else {
-                        "urltest"
-                    };
-                    let balancer_type = b.opt("balancer_type").unwrap_or(default_btype).to_string();
-                    let default_mode = if balancer_type == "priority" {
-                        "priority"
-                    } else {
-                        "least_test"
-                    };
-                    let bal_name = b.opt("name").unwrap_or(&b.name).to_string();
-                    let sec_ref = b.opt("section").unwrap_or("");
-                    let bal_id = if b.kind == "urltest"
-                        && (b.name.is_empty() || b.name.starts_with("cfg"))
-                    {
-                        let expected = format!("bal_{sec_ref}_{bal_name}");
-                        let dup_in_blocks = blocks.iter().any(|other| {
-                            other.kind == "balancer"
-                                && (other.name == expected
-                                    || (other.opt("name").unwrap_or(&other.name) == bal_name
-                                        && other.opt("balancer_type").unwrap_or("urltest")
-                                            == "urltest"))
-                        });
-                        if dup_in_blocks
-                            || self.balancers.iter().any(|existing| {
-                                existing.id == expected || existing.name == bal_name
-                            })
-                        {
-                            continue;
-                        }
-                        if sec_ref.is_empty() {
-                            format!("bal_{}", bal_name.to_ascii_lowercase().replace(' ', "_"))
-                        } else {
-                            expected
-                        }
-                    } else {
-                        b.name.clone()
-                    };
-                    let balancer_mode = if balancer_type.eq_ignore_ascii_case("priority") {
-                        "priority".to_string()
-                    } else {
-                        b.opt("mode").unwrap_or(default_mode).to_string()
-                    };
-                    let default_interrupt = default_balancer_interrupt_exist_connections(
-                        &balancer_type,
-                        &balancer_mode,
-                    );
-                    let default_pick_fastest = balancer_type.eq_ignore_ascii_case("priority");
-                    let (detect_server_country, detect_server_country_mode) =
-                        parse_detect_server_country_uci(b.opt("detect_server_country"));
-                    balancer_section_links.push((bal_id.clone(), b.list("section")));
-                    self.balancers.push(BalancerConfig {
-                        id: bal_id,
-                        enabled: b.opt("enabled").is_none_or(parse_bool),
-                        name: bal_name,
-                        balancer_type,
-                        mode: balancer_mode,
-                        testing_url: b
-                            .opt("testing_url")
-                            .or_else(|| b.opt("health_url"))
-                            .or_else(|| b.opt("url"))
-                            .unwrap_or("https://www.gstatic.com/generate_204")
-                            .to_string(),
-                        testing_urls: b.list("testing_urls"),
-                        multi_url_strategy: b
-                            .opt("multi_url_strategy")
-                            .or_else(|| b.opt("url_aggregation"))
-                            .unwrap_or("")
-                            .to_string(),
-                        check_interval,
-                        check_interval_jitter: b
-                            .opt("check_interval_jitter")
-                            .and_then(|s| s.trim().trim_end_matches('%').trim().parse().ok())
-                            .unwrap_or(0),
-                        urltest_active_check_interval: b
-                            .opt("urltest_active_check_interval")
-                            .or_else(|| {
-                                if b.kind == "urltest" {
-                                    b.opt("interval")
-                                } else {
-                                    None
-                                }
-                            })
-                            .unwrap_or("")
-                            .to_string(),
-                        idle_timeout: b.opt("idle_timeout").unwrap_or("").to_string(),
-                        tolerance: b
-                            .opt("tolerance")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(50),
-                        sticky_hash: b
-                            .opt("sticky_hash")
-                            .or_else(|| b.opt("sticky_hash_field"))
-                            .unwrap_or("")
-                            .to_string(),
-                        quota_mib: b.opt("quota_mib").and_then(|s| s.parse().ok()).unwrap_or(0),
-                        fallback_section: b.opt("fallback_section").unwrap_or("").to_string(),
-                        balancer_pool: b.list("balancer_pool"),
-                        passive_check: b.opt("passive_check").is_none_or(parse_bool),
-                        interrupt_exist_connections: b
-                            .opt("interrupt_exist_connections")
-                            .map(parse_bool)
-                            .unwrap_or(default_interrupt),
-                        health_urls: b.list("health_urls"),
-                        active_check_interval: b
-                            .opt("active_check_interval")
-                            .unwrap_or("15s")
-                            .to_string(),
-                        check_timeout: b.opt("check_timeout").unwrap_or("2s").to_string(),
-                        recovery_check_interval: b
-                            .opt("recovery_check_interval")
-                            .unwrap_or("30s")
-                            .to_string(),
-                        pick_fastest: b
-                            .opt("pick_fastest")
-                            .map(parse_bool)
-                            .unwrap_or(default_pick_fastest),
-                        switch_to_faster_same_priority: b
-                            .opt("switch_to_faster_same_priority")
-                            .is_some_and(parse_bool),
-                        fastest_check_interval: b
-                            .opt("fastest_check_interval")
-                            .unwrap_or("10m")
-                            .to_string(),
-                        filter_mode: b.opt("filter_mode").unwrap_or("").to_string(),
-                        detect_server_country,
-                        detect_server_country_mode,
-                        pin_dashboard: b.opt("pin_dashboard").is_some_and(parse_bool),
-                        include_proxy_parameters: b
-                            .opt("include_proxy_parameters")
-                            .is_some_and(parse_bool),
-                        exclude_proxy_parameters: b
-                            .opt("exclude_proxy_parameters")
-                            .is_some_and(parse_bool),
-                        include_prefixes: b.list("include_prefixes"),
-                        include_country_flags: b
-                            .merge_lists("include_countries", "include_country_flags"),
-                        include_servers: b.merge_raw_lists("include_outbounds", "include_servers"),
-                        include_regex: b.raw_list("include_regex"),
-                        include_name_regex: b.opt("include_name_regex").unwrap_or("").to_string(),
-                        include_protocols: b.list("include_protocols"),
-                        include_transports: b.list("include_transports"),
-                        include_security_types: b
-                            .merge_lists("include_securities", "include_security_types"),
-                        include_ports: b.list("include_ports"),
-                        exclude_prefixes: b.list("exclude_prefixes"),
-                        exclude_country_flags: b
-                            .merge_lists("exclude_countries", "exclude_country_flags"),
-                        exclude_servers: b.merge_raw_lists("exclude_outbounds", "exclude_servers"),
-                        exclude_regex: b.raw_list("exclude_regex"),
-                        exclude_name_regex: b.opt("exclude_name_regex").unwrap_or("").to_string(),
-                        exclude_protocols: b.list("exclude_protocols"),
-                        exclude_transports: b.list("exclude_transports"),
-                        exclude_security_types: b
-                            .merge_lists("exclude_securities", "exclude_security_types"),
-                        exclude_ports: b.list("exclude_ports"),
-                        outbound_group_levels: b.list("outbound_group_levels"),
-                        ..Default::default()
-                    });
-                    imported += 1;
-                }
+                "balancer" | "urltest" | "priority_group" => {}
                 "outbound_source" => {
                     let stype = b.opt("source_type").unwrap_or("subscription").to_string();
                     let mut urls = b.list("subscription_urls");
@@ -9174,7 +9020,17 @@ impl RouterStoreData {
                 }
             }
         }
-        imported += self.apply_legacy_priority_and_links_migration(blocks, &balancer_section_links);
+        let mut legacy_balancer_aliases: HashMap<String, String> = HashMap::new();
+        imported += self.import_balancer_blocks_from_uci(
+            blocks,
+            &mut balancer_section_links,
+            &mut legacy_balancer_aliases,
+        );
+        imported += self.apply_legacy_priority_and_links_migration(
+            blocks,
+            &balancer_section_links,
+            &legacy_balancer_aliases,
+        );
         self.reconcile_masque_node_renames(&prev_sources);
         self.apply_relax_probe_intervals_v1();
         self.apply_fail_closed_auto_defaults();
@@ -9185,10 +9041,237 @@ impl RouterStoreData {
         imported
     }
 
+    #[inline(never)]
+    fn import_balancer_blocks_from_uci(
+        &mut self,
+        blocks: &[LegacyUciBlock],
+        balancer_section_links: &mut Vec<(String, Vec<String>)>,
+        legacy_balancer_aliases: &mut HashMap<String, String>,
+    ) -> usize {
+        let parse_bool = |v: &str| v == "1" || v.eq_ignore_ascii_case("true") || v == "yes";
+        let mut imported = 0usize;
+
+        let parse_one = |b: &LegacyUciBlock,
+                         bal_id: String,
+                         bal_name: String,
+                         balancer_type: String| {
+            let check_interval = b
+                .opt("check_interval")
+                .or_else(|| b.opt("interval"))
+                .map(parse_duration_secs)
+                .unwrap_or(180);
+            let default_mode = if balancer_type.eq_ignore_ascii_case("priority") {
+                "priority"
+            } else {
+                "least_test"
+            };
+            let balancer_mode = if balancer_type.eq_ignore_ascii_case("priority") {
+                "priority".to_string()
+            } else {
+                b.opt("mode").unwrap_or(default_mode).to_string()
+            };
+            let default_interrupt =
+                default_balancer_interrupt_exist_connections(&balancer_type, &balancer_mode);
+            let default_pick_fastest = balancer_type.eq_ignore_ascii_case("priority");
+            let (detect_server_country, detect_server_country_mode) =
+                parse_detect_server_country_uci(b.opt("detect_server_country"));
+            Box::new(BalancerConfig {
+                id: bal_id,
+                enabled: b.opt("enabled").is_none_or(parse_bool),
+                name: bal_name,
+                balancer_type,
+                mode: balancer_mode,
+                testing_url: b
+                    .opt("testing_url")
+                    .or_else(|| b.opt("health_url"))
+                    .or_else(|| b.opt("url"))
+                    .unwrap_or("https://www.gstatic.com/generate_204")
+                    .to_string(),
+                testing_urls: b.list("testing_urls"),
+                multi_url_strategy: b
+                    .opt("multi_url_strategy")
+                    .or_else(|| b.opt("url_aggregation"))
+                    .unwrap_or("")
+                    .to_string(),
+                check_interval,
+                check_interval_jitter: b
+                    .opt("check_interval_jitter")
+                    .and_then(|s| s.trim().trim_end_matches('%').trim().parse().ok())
+                    .unwrap_or(0),
+                urltest_active_check_interval: b
+                    .opt("urltest_active_check_interval")
+                    .or_else(|| {
+                        if b.kind == "urltest" {
+                            b.opt("interval")
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or("")
+                    .to_string(),
+                idle_timeout: b.opt("idle_timeout").unwrap_or("").to_string(),
+                tolerance: b
+                    .opt("tolerance")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(50),
+                sticky_hash: b
+                    .opt("sticky_hash")
+                    .or_else(|| b.opt("sticky_hash_field"))
+                    .unwrap_or("")
+                    .to_string(),
+                quota_mib: b.opt("quota_mib").and_then(|s| s.parse().ok()).unwrap_or(0),
+                fallback_section: b.opt("fallback_section").unwrap_or("").to_string(),
+                balancer_pool: b.list("balancer_pool"),
+                passive_check: b.opt("passive_check").is_none_or(parse_bool),
+                interrupt_exist_connections: b
+                    .opt("interrupt_exist_connections")
+                    .map(parse_bool)
+                    .unwrap_or(default_interrupt),
+                health_urls: b.list("health_urls"),
+                active_check_interval: b.opt("active_check_interval").unwrap_or("15s").to_string(),
+                check_timeout: b.opt("check_timeout").unwrap_or("2s").to_string(),
+                recovery_check_interval: b
+                    .opt("recovery_check_interval")
+                    .unwrap_or("30s")
+                    .to_string(),
+                pick_fastest: b
+                    .opt("pick_fastest")
+                    .map(parse_bool)
+                    .unwrap_or(default_pick_fastest),
+                switch_to_faster_same_priority: b
+                    .opt("switch_to_faster_same_priority")
+                    .is_some_and(parse_bool),
+                fastest_check_interval: b
+                    .opt("fastest_check_interval")
+                    .unwrap_or("10m")
+                    .to_string(),
+                filter_mode: b.opt("filter_mode").unwrap_or("").to_string(),
+                detect_server_country,
+                detect_server_country_mode,
+                pin_dashboard: b.opt("pin_dashboard").is_some_and(parse_bool),
+                include_proxy_parameters: b.opt("include_proxy_parameters").is_some_and(parse_bool),
+                exclude_proxy_parameters: b.opt("exclude_proxy_parameters").is_some_and(parse_bool),
+                include_prefixes: b.list("include_prefixes"),
+                include_country_flags: b.merge_lists("include_countries", "include_country_flags"),
+                include_servers: b.merge_raw_lists("include_outbounds", "include_servers"),
+                include_regex: b.raw_list("include_regex"),
+                include_name_regex: b.opt("include_name_regex").unwrap_or("").to_string(),
+                include_protocols: b.list("include_protocols"),
+                include_transports: b.list("include_transports"),
+                include_security_types: b
+                    .merge_lists("include_securities", "include_security_types"),
+                include_ports: b.list("include_ports"),
+                exclude_prefixes: b.list("exclude_prefixes"),
+                exclude_country_flags: b.merge_lists("exclude_countries", "exclude_country_flags"),
+                exclude_servers: b.merge_raw_lists("exclude_outbounds", "exclude_servers"),
+                exclude_regex: b.raw_list("exclude_regex"),
+                exclude_name_regex: b.opt("exclude_name_regex").unwrap_or("").to_string(),
+                exclude_protocols: b.list("exclude_protocols"),
+                exclude_transports: b.list("exclude_transports"),
+                exclude_security_types: b
+                    .merge_lists("exclude_securities", "exclude_security_types"),
+                exclude_ports: b.list("exclude_ports"),
+                outbound_group_levels: b.list("outbound_group_levels"),
+                ..Default::default()
+            })
+        };
+
+        // Pass A: import canonical 2.0 `balancer` blocks first so legacy blocks never shadow or duplicate them.
+        for b in blocks.iter().filter(|b| b.kind == "balancer") {
+            let balancer_type = b.opt("balancer_type").unwrap_or("urltest").to_string();
+            let bal_name = b.opt("name").unwrap_or(&b.name).to_string();
+            let sec_ref = b.opt("section").unwrap_or("").trim();
+            let bal_id = if !b.name.trim().is_empty() {
+                b.name.clone()
+            } else if sec_ref.is_empty() {
+                format!(
+                    "bal_{}",
+                    bal_name.trim().to_ascii_lowercase().replace(' ', "_")
+                )
+            } else {
+                format!("bal_{sec_ref}_{bal_name}")
+            };
+            let sec_links = b.list("section");
+            if let Some(existing) = self.balancers.iter().find(|e| e.id == bal_id) {
+                if !sec_links.is_empty() {
+                    balancer_section_links.push((existing.id.clone(), sec_links));
+                }
+                continue;
+            }
+            balancer_section_links.push((bal_id.clone(), sec_links));
+            self.balancers
+                .push(*parse_one(b, bal_id, bal_name, balancer_type));
+            imported += 1;
+        }
+
+        // Pass B: import legacy `urltest` / `priority_group` only if no equivalent balancer already exists (#731).
+        for b in blocks
+            .iter()
+            .filter(|b| matches!(b.kind.as_str(), "urltest" | "priority_group"))
+        {
+            let default_btype = if b.kind == "priority_group" {
+                "priority"
+            } else {
+                "urltest"
+            };
+            let balancer_type = b.opt("balancer_type").unwrap_or(default_btype).to_string();
+            let bal_name = b.opt("name").unwrap_or(&b.name).to_string();
+            let sec_ref = b.opt("section").unwrap_or("").trim();
+            let sec_links = b.list("section");
+            let expected_id = if sec_ref.is_empty() {
+                format!(
+                    "bal_{}",
+                    bal_name.trim().to_ascii_lowercase().replace(' ', "_")
+                )
+            } else {
+                format!("bal_{sec_ref}_{bal_name}")
+            };
+            let norm_name = bal_name.trim();
+            let canonical_id = self
+                .balancers
+                .iter()
+                .find(|existing| {
+                    (!b.name.is_empty() && existing.id == b.name)
+                        || existing.id == expected_id
+                        || (existing.balancer_type.eq_ignore_ascii_case(&balancer_type)
+                            && !norm_name.is_empty()
+                            && existing.name.trim().eq_ignore_ascii_case(norm_name))
+                })
+                .map(|existing| existing.id.clone());
+
+            if let Some(canon_id) = canonical_id {
+                if !b.name.is_empty() && b.name != canon_id {
+                    legacy_balancer_aliases.insert(b.name.clone(), canon_id.clone());
+                }
+                if !sec_links.is_empty() {
+                    balancer_section_links.push((canon_id, sec_links));
+                }
+                continue;
+            }
+
+            let bal_id = if b.kind == "urltest" && (b.name.is_empty() || b.name.starts_with("cfg"))
+            {
+                expected_id
+            } else if !b.name.trim().is_empty() {
+                b.name.clone()
+            } else {
+                expected_id
+            };
+            balancer_section_links.push((bal_id.clone(), sec_links));
+            self.balancers
+                .push(*parse_one(b, bal_id, bal_name, balancer_type));
+            imported += 1;
+        }
+
+        imported
+    }
+
+    #[inline(never)]
     fn apply_legacy_priority_and_links_migration(
         &mut self,
         blocks: &[LegacyUciBlock],
         balancer_section_links: &[(String, Vec<String>)],
+        legacy_balancer_aliases: &HashMap<String, String>,
     ) -> usize {
         let mut added = 0usize;
         let push_unique = |vec: &mut Vec<String>, item: String| {
@@ -9431,16 +9514,20 @@ impl RouterStoreData {
         levels_by_group.sort_by_key(|(idx, order, _)| (*order, *idx));
 
         for (_, _, b) in levels_by_group {
-            let group_id = b.opt("group").map(str::trim).unwrap_or("");
-            if group_id.is_empty() {
+            let raw_group_id = b.opt("group").map(str::trim).unwrap_or("");
+            if raw_group_id.is_empty() {
                 continue;
             }
+            let group_id = legacy_balancer_aliases
+                .get(raw_group_id)
+                .map(String::as_str)
+                .unwrap_or(raw_group_id);
             let Some(bal_idx) = self.balancers.iter().position(|bal| bal.id == group_id) else {
                 continue;
             };
             let mut linked_sec_ids: Vec<String> = Vec::new();
             for (bid, srefs) in balancer_section_links {
-                if bid == group_id {
+                if bid == group_id || bid == raw_group_id {
                     for sid in srefs {
                         push_unique(&mut linked_sec_ids, sid.clone());
                     }
@@ -9535,19 +9622,25 @@ impl RouterStoreData {
                     }
                 });
 
-            self.balancers[bal_idx]
+            if !self.balancers[bal_idx]
                 .priority_levels
-                .push(PriorityLevelConfig {
-                    name: lvl_name.clone(),
-                    direct: is_direct,
-                    filter_mode: filter_mode.clone(),
-                    include_countries: include_countries.clone(),
-                    exclude_countries: exclude_countries.clone(),
-                    include_servers: include_servers.clone(),
-                    exclude_servers: exclude_servers.clone(),
-                    include_regex: include_regex.join("\n"),
-                    exclude_regex: exclude_regex.join("\n"),
-                });
+                .iter()
+                .any(|lvl| lvl.name == lvl_name)
+            {
+                self.balancers[bal_idx]
+                    .priority_levels
+                    .push(PriorityLevelConfig {
+                        name: lvl_name.clone(),
+                        direct: is_direct,
+                        filter_mode: filter_mode.clone(),
+                        include_countries: include_countries.clone(),
+                        exclude_countries: exclude_countries.clone(),
+                        include_servers: include_servers.clone(),
+                        exclude_servers: exclude_servers.clone(),
+                        include_regex: include_regex.join("\n"),
+                        exclude_regex: exclude_regex.join("\n"),
+                    });
+            }
 
             if is_direct {
                 if lvl_enabled {
@@ -18503,6 +18596,7 @@ config outbound_source 'warp_wizard'
         store_cleared.import_from_json_sections(cleared.as_object().unwrap());
         assert_eq!(store_cleared.settings.luci_launcher_url, "");
         assert!(store_cleared.settings.luci_launcher_auto_open);
+        assert!(!GlobalSettings::default().luci_launcher_auto_open);
     }
 
     #[cfg(feature = "server-inbounds")]
@@ -19524,5 +19618,117 @@ config outbound_source 'awg_legacy_res'
         );
         assert_eq!(reimported.settings.server_subscription_scheme, "http");
         assert_eq!(reimported.settings.server_subscription_port, 8443);
+    }
+
+    #[test]
+    fn test_uci_migration_dedups_legacy_priority_and_urltest_against_balancer() {
+        let uci_legacy_first = r#"
+config section 'Main'
+	option enabled '1'
+	option label 'Main'
+	option action 'proxy'
+
+config priority_group 'pg_main'
+	option name 'Priority Main'
+	option section 'Main'
+
+config priority_level 'lvl_1'
+	option group 'pg_main'
+	option order '1'
+	option name 'Tier 1'
+	list include_countries 'NL'
+
+config urltest 'legacy_auto'
+	option name 'Auto Main'
+	option section 'Main'
+	option interval '3m'
+
+config balancer 'bal_Main_prio'
+	option name 'Priority Main'
+	option balancer_type 'priority'
+	option mode 'priority'
+	list section 'Main'
+
+config balancer 'bal_Main_auto'
+	option name 'Auto Main'
+	option balancer_type 'urltest'
+	option mode 'least_test'
+	list section 'Main'
+"#;
+        let mut s1 = RouterStoreData::default();
+        let blocks1 = parse_legacy_uci_blocks(uci_legacy_first);
+        s1.import_from_blocks_with_cache(&blocks1, std::path::Path::new("/nonexistent"));
+        assert_eq!(
+            s1.balancers.len(),
+            2,
+            "legacy before balancer must not create duplicate balancers: {:?}",
+            s1.balancers
+                .iter()
+                .map(|b| (&b.id, &b.name, &b.balancer_type))
+                .collect::<Vec<_>>()
+        );
+        let prio1 = s1
+            .balancers
+            .iter()
+            .find(|b| b.id == "bal_Main_prio")
+            .expect("canonical priority");
+        assert_eq!(prio1.priority_levels.len(), 1);
+        assert_eq!(prio1.outbound_group_levels, vec!["lvl_1".to_string()]);
+        let main1 = s1.sections.iter().find(|s| s.id == "Main").unwrap();
+        assert_eq!(
+            main1.balancer_refs,
+            vec!["bal_Main_prio".to_string(), "bal_Main_auto".to_string()]
+        );
+
+        let uci_balancer_first = r#"
+config section 'Main'
+	option enabled '1'
+	option label 'Main'
+	option action 'proxy'
+
+config balancer 'bal_Main_prio'
+	option name 'Priority Main'
+	option balancer_type 'priority'
+	option mode 'priority'
+	list section 'Main'
+
+config balancer 'bal_Main_auto'
+	option name 'Auto Main'
+	option balancer_type 'urltest'
+	option mode 'least_test'
+	list section 'Main'
+
+config priority_group 'pg_main'
+	option name 'Priority Main'
+	option section 'Main'
+
+config priority_level 'lvl_1'
+	option group 'pg_main'
+	option order '1'
+	option name 'Tier 1'
+	list include_countries 'NL'
+
+config urltest 'legacy_auto'
+	option name 'Auto Main'
+	option section 'Main'
+	option interval '3m'
+"#;
+        let mut s2 = RouterStoreData::default();
+        let blocks2 = parse_legacy_uci_blocks(uci_balancer_first);
+        s2.import_from_blocks_with_cache(&blocks2, std::path::Path::new("/nonexistent"));
+        assert_eq!(
+            s2.balancers.len(),
+            2,
+            "balancer before legacy must not create duplicate balancers: {:?}",
+            s2.balancers
+                .iter()
+                .map(|b| (&b.id, &b.name, &b.balancer_type))
+                .collect::<Vec<_>>()
+        );
+        let main2 = s2.sections.iter().find(|s| s.id == "Main").unwrap();
+        assert_eq!(
+            main2.balancer_refs,
+            vec!["bal_Main_prio".to_string(), "bal_Main_auto".to_string()]
+        );
     }
 }

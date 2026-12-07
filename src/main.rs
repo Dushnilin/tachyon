@@ -405,8 +405,9 @@ enum WarpScanCliAction {
         as_json: bool,
     },
     Scan {
-        opts: warp_auto::NativeScanOptions,
+        opts: Box<warp_auto::NativeScanOptions>,
         as_json: bool,
+        account_path: Option<std::path::PathBuf>,
     },
 }
 
@@ -419,7 +420,8 @@ fn warp_scan_cli_help_text() -> &'static str {
         "  version          Print tachyon warp-scan version\n",
         "  help, -h, --help Show this help message\n\n",
         "Options:\n",
-        "  --protocol, -p <PROTO>   awg31 | wg | masque | masque-h2\n",
+        "  --protocol, -p <PROTO>   auto | awg31 | wg | masque | masque-h2 (auto probes awg31 + masque + masque-h2)\n",
+        "  --account, -a <FILE>     Path to WARP account JSON (WarpAuto state, WarpAccountBundle, or Cloudflare JSON)\n",
         "  --limit, --count, -n N   Max working endpoints to return (1..64)\n",
         "  --candidates N           Max candidate endpoints to probe (1..512)\n",
         "  --timeout-ms MS          Per-probe timeout in milliseconds (100..10000)\n",
@@ -457,6 +459,7 @@ fn parse_warp_scan_cli_args(args: &[String]) -> anyhow::Result<WarpScanCliAction
 
     let mut opts = warp_auto::NativeScanOptions::default();
     let mut as_json = false;
+    let mut account_path: Option<std::path::PathBuf> = None;
     while idx < args.len() {
         match args[idx].as_str() {
             "-h" | "--help" | "help" => {
@@ -526,24 +529,272 @@ fn parse_warp_scan_cli_args(args: &[String]) -> anyhow::Result<WarpScanCliAction
                 opts.custom_targets.push(v.clone());
                 idx += 2;
             }
-            "--account" | "-a" | "-jt" => {
-                // Optional legacy flag compatibility
+            "--account" | "-a" => {
+                let v = args
+                    .get(idx + 1)
+                    .ok_or_else(|| anyhow::anyhow!("missing value for --account"))?;
+                account_path = Some(std::path::PathBuf::from(v));
                 idx += 2;
+            }
+            "-jt" => {
+                // Optional legacy flag compatibility
+                idx += if idx + 1 < args.len() { 2 } else { 1 };
             }
             other => {
                 anyhow::bail!("unknown warp-scan option: {other}");
             }
         }
     }
-    Ok(WarpScanCliAction::Scan { opts, as_json })
+    Ok(WarpScanCliAction::Scan {
+        opts: Box::new(opts),
+        as_json,
+        account_path,
+    })
+}
+
+#[cfg(feature = "warp-auto")]
+fn parse_warp_reserved_json_value(val: &serde_json::Value) -> Option<Vec<u8>> {
+    if let Some(s) = val.as_str() {
+        if let Some(bytes) = config_gen::parse_wg_reserved(s) {
+            return Some(bytes.to_vec());
+        }
+        use base64::Engine as _;
+        if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(s.trim())
+            && raw.len() >= 3
+        {
+            return Some(raw[..3].to_vec());
+        }
+    } else if let Some(arr) = val.as_array()
+        && arr.len() >= 3
+    {
+        let mut out = Vec::with_capacity(3);
+        for item in arr.iter().take(3) {
+            let byte = item.as_u64().and_then(|n| u8::try_from(n).ok())?;
+            out.push(byte);
+        }
+        return Some(out);
+    }
+    None
+}
+
+#[cfg(feature = "warp-auto")]
+fn extract_bundle_from_value(val: &serde_json::Value) -> Option<core_mgr::WarpAccountBundle> {
+    let wg_priv = val
+        .get("wg_private_key")
+        .or_else(|| val.get("private_key"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let wg_peer = val
+        .get("wg_peer_public_key")
+        .or_else(|| val.get("peer_public_key"))
+        .or_else(|| val.pointer("/config/peers/0/public_key"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let wg_reserved = val
+        .get("wg_reserved")
+        .or_else(|| val.get("reserved"))
+        .or_else(|| val.get("client_id"))
+        .or_else(|| val.pointer("/config/client_id"))
+        .and_then(parse_warp_reserved_json_value)
+        .unwrap_or_default();
+    let mq_priv = val
+        .get("masque_private_key")
+        .or_else(|| val.pointer("/masque/private_key"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mq_peer = val
+        .get("masque_peer_public_key")
+        .or_else(|| val.pointer("/masque/peer_public_key"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    if wg_priv.is_empty() && mq_priv.is_empty() {
+        return None;
+    }
+
+    Some(core_mgr::WarpAccountBundle {
+        wg_private_key: wg_priv,
+        wg_peer_public_key: wg_peer,
+        wg_reserved,
+        masque_private_key: mq_priv,
+        masque_peer_public_key: mq_peer,
+        ..Default::default()
+    })
+}
+
+#[cfg(feature = "warp-auto")]
+fn merge_warp_bundle_fields(
+    dst: &mut core_mgr::WarpAccountBundle,
+    src: &core_mgr::WarpAccountBundle,
+) {
+    if dst.wg_private_key.is_empty() && !src.wg_private_key.is_empty() {
+        dst.wg_device_id = src.wg_device_id.clone();
+        dst.wg_access_token = src.wg_access_token.clone();
+        dst.wg_private_key = src.wg_private_key.clone();
+        dst.wg_peer_public_key = src.wg_peer_public_key.clone();
+        dst.wg_ipv4 = src.wg_ipv4.clone();
+        dst.wg_ipv6 = src.wg_ipv6.clone();
+        dst.wg_reserved = src.wg_reserved.clone();
+    }
+    if dst.masque_private_key.is_empty() && !src.masque_private_key.is_empty() {
+        dst.masque_device_id = src.masque_device_id.clone();
+        dst.masque_access_token = src.masque_access_token.clone();
+        dst.masque_private_key = src.masque_private_key.clone();
+        dst.masque_peer_public_key = src.masque_peer_public_key.clone();
+        dst.masque_ipv4 = src.masque_ipv4.clone();
+        dst.masque_ipv6 = src.masque_ipv6.clone();
+    }
+}
+
+#[cfg(feature = "warp-auto")]
+fn parse_warp_account_bundle_json(raw: &str) -> anyhow::Result<core_mgr::WarpAccountBundle> {
+    let val: serde_json::Value = serde_json::from_str(raw)?;
+    let mut merged = core_mgr::WarpAccountBundle::default();
+    if let Some(pw) = val.get("probe_wg_account")
+        && let Some(b) = extract_bundle_from_value(pw)
+    {
+        merge_warp_bundle_fields(&mut merged, &b);
+    }
+    if let Some(mq) = val.get("masque_shared")
+        && let Some(b) = extract_bundle_from_value(mq)
+    {
+        merge_warp_bundle_fields(&mut merged, &b);
+    }
+    if let Some(slots) = val.get("slots").and_then(serde_json::Value::as_array) {
+        for slot in slots {
+            if let Some(acct) = slot.get("account")
+                && let Some(b) = extract_bundle_from_value(acct)
+            {
+                merge_warp_bundle_fields(&mut merged, &b);
+            }
+        }
+    }
+    if !merged.wg_private_key.is_empty() || !merged.masque_private_key.is_empty() {
+        return Ok(merged);
+    }
+    extract_bundle_from_value(&val)
+        .ok_or_else(|| anyhow::anyhow!("account JSON does not contain WG or MASQUE credentials"))
+}
+
+#[cfg(feature = "warp-auto")]
+fn read_bounded_non_symlink_json_file(
+    path: &std::path::Path,
+    max_bytes: usize,
+) -> anyhow::Result<String> {
+    use std::io::Read as _;
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        anyhow::bail!(
+            "refusing non-regular or symlink account file: {}",
+            path.display()
+        );
+    }
+    let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    if meta.len() > limit {
+        anyhow::bail!("account file exceeds {max_bytes} bytes: {}", path.display());
+    }
+    let file = std::fs::File::open(path)?;
+    let mut raw = String::new();
+    file.take(limit.saturating_add(1))
+        .read_to_string(&mut raw)?;
+    if raw.len() > max_bytes {
+        anyhow::bail!("account file exceeds {max_bytes} bytes: {}", path.display());
+    }
+    Ok(raw)
+}
+
+#[cfg(feature = "warp-auto")]
+fn load_warp_account_bundle_from_file(
+    path: &std::path::Path,
+) -> anyhow::Result<core_mgr::WarpAccountBundle> {
+    const MAX_ACCOUNT_FILE_BYTES: usize = 4 * 1024 * 1024;
+    let raw = read_bounded_non_symlink_json_file(path, MAX_ACCOUNT_FILE_BYTES)?;
+    parse_warp_account_bundle_json(&raw)
+}
+
+#[cfg(feature = "warp-auto")]
+fn find_cached_warp_account_in_data_dir(
+    data_dir: &std::path::Path,
+) -> Option<core_mgr::WarpAccountBundle> {
+    let wa_dir = data_dir.join("warp-auto");
+    if let Ok(rd) = std::fs::read_dir(&wa_dir) {
+        let mut paths: Vec<std::path::PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension().and_then(|e| e.to_str()) == Some("json")
+                    && !p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with(".pending"))
+            })
+            .collect();
+        paths.sort();
+        for p in paths {
+            if let Ok(bundle) = load_warp_account_bundle_from_file(&p)
+                && !bundle.wg_private_key.trim().is_empty()
+            {
+                return Some(bundle);
+            }
+        }
+    }
+
+    for store_file in ["tachyon.yaml", "tachyon.json"] {
+        let path = data_dir.join(store_file);
+        if let Ok(raw) = read_bounded_non_symlink_json_file(&path, 8 * 1024 * 1024)
+            && let Ok((parsed, _)) = store::parse_store_from_str_tolerant(&raw)
+        {
+            for src in parsed.outbound_sources.iter().filter(|s| s.enabled) {
+                let priv_key = if !src.warp_private_key.trim().is_empty() {
+                    src.warp_private_key.trim()
+                } else {
+                    src.wg_private_key.trim()
+                };
+                if priv_key.is_empty() {
+                    continue;
+                }
+                if !matches!(src.source_type.as_str(), "warp" | "awg" | "wg") {
+                    continue;
+                }
+                let peer_pub = if !src.warp_peer_public_key.trim().is_empty() {
+                    src.warp_peer_public_key.trim().to_string()
+                } else {
+                    src.wg_peer_public_key.trim().to_string()
+                };
+                let res_raw = if !src.warp_reserved.trim().is_empty() {
+                    src.warp_reserved.trim()
+                } else {
+                    src.wg_reserved.trim()
+                };
+                let wg_reserved = config_gen::parse_wg_reserved(res_raw)
+                    .map(|b| b.to_vec())
+                    .unwrap_or_default();
+                return Some(core_mgr::WarpAccountBundle {
+                    wg_private_key: priv_key.to_string(),
+                    wg_peer_public_key: peer_pub,
+                    wg_reserved,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    None
 }
 
 #[cfg(feature = "warp-auto")]
 fn run_warp_scan_cli(args: &[String]) -> anyhow::Result<()> {
-    match parse_warp_scan_cli_args(args)? {
+    let (mut opts, as_json, account_path) = match parse_warp_scan_cli_args(args)? {
         WarpScanCliAction::Help => {
             print!("{}", warp_scan_cli_help_text());
-            Ok(())
+            return Ok(());
         }
         WarpScanCliAction::Version { as_json } => {
             if as_json {
@@ -557,51 +808,65 @@ fn run_warp_scan_cli(args: &[String]) -> anyhow::Result<()> {
             } else {
                 println!("{}", crate::store::TACHYON_VERSION);
             }
-            Ok(())
+            return Ok(());
         }
-        WarpScanCliAction::Scan { mut opts, as_json } => {
-            opts.deadline = std::time::Instant::now() + Duration::from_secs(30);
-            let has_custom = !opts.custom_targets.is_empty();
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .max_blocking_threads(2)
-                .thread_stack_size(512 * 1024)
-                .enable_all()
-                .build()?;
-            let report = rt.block_on(warp_auto::run_native_warp_scan_report(
-                opts.clone(),
-                !has_custom,
-            ))?;
+        WarpScanCliAction::Scan {
+            opts,
+            as_json,
+            account_path,
+        } => (*opts, as_json, account_path),
+    };
 
-            if as_json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&warp_auto::format_native_scan_report_json(
-                        &report,
-                    ))?
-                );
-            } else if report.results.is_empty() {
-                println!(
-                    "No reachable WARP endpoints found (scanned {}/{} candidates, {} failed).",
-                    report.scanned, report.total_candidates, report.failed
-                );
-            } else {
-                for r in &report.results {
-                    println!(
-                        "{} proto={} rtt={}ms jitter={}ms loss={:.0}%",
-                        r.endpoint, r.protocol, r.rtt_ms, r.jitter_ms, r.loss_pct
-                    );
-                }
-                println!(
-                    "Scanned {}/{} candidates ({} working, {} failed).",
-                    report.scanned,
-                    report.total_candidates,
-                    report.results.len(),
-                    report.failed
-                );
-            }
-            Ok(())
-        }
+    let bundle = match account_path {
+        Some(path) => Some(load_warp_account_bundle_from_file(&path)?),
+        None => find_cached_warp_account_in_data_dir(&resolve_effective_data_dir()),
+    };
+
+    opts.deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let has_custom = !opts.custom_targets.is_empty();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(2)
+        .thread_stack_size(512 * 1024)
+        .enable_all()
+        .build()?;
+    let report = rt.block_on(warp_auto::run_native_warp_scan_report_with_bundle(
+        opts.clone(),
+        bundle.as_ref(),
+        !has_custom,
+    ))?;
+
+    if report.used_ephemeral_wg_key {
+        eprintln!(
+            "[warn] No registered WARP WG account provided (--account) or cached in data dir; probing WG/AWG31 with an unregistered ephemeral key (Cloudflare WARP endpoints may ignore handshakes)."
+        );
     }
+
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&warp_auto::format_native_scan_report_json(&report))?
+        );
+    } else if report.results.is_empty() {
+        println!(
+            "No reachable WARP endpoints found (scanned {}/{} candidates, {} failed).",
+            report.scanned, report.total_candidates, report.failed
+        );
+    } else {
+        for r in &report.results {
+            println!(
+                "{} proto={} rtt={}ms jitter={}ms loss={:.0}%",
+                r.endpoint, r.protocol, r.rtt_ms, r.jitter_ms, r.loss_pct
+            );
+        }
+        println!(
+            "Scanned {}/{} candidates ({} working, {} failed).",
+            report.scanned,
+            report.total_candidates,
+            report.results.len(),
+            report.failed
+        );
+    }
+    Ok(())
 }
 
 fn main() -> anyhow::Result<()> {
@@ -1530,7 +1795,9 @@ mod tests {
         let args_scan = vec![
             "scan".to_string(),
             "--protocol".to_string(),
-            "masque".to_string(),
+            "auto".to_string(),
+            "--account".to_string(),
+            "/tmp/test_acct.json".to_string(),
             "--limit".to_string(),
             "4".to_string(),
             "--candidates".to_string(),
@@ -1540,14 +1807,60 @@ mod tests {
             "--json".to_string(),
         ];
         match parse_warp_scan_cli_args(&args_scan).unwrap() {
-            WarpScanCliAction::Scan { opts, as_json } => {
+            WarpScanCliAction::Scan {
+                opts,
+                as_json,
+                account_path,
+            } => {
                 assert!(as_json);
-                assert_eq!(opts.protocol, "masque");
+                assert_eq!(opts.protocol, "auto");
                 assert_eq!(opts.max_results, 4);
                 assert_eq!(opts.max_candidates, 16);
                 assert_eq!(opts.custom_targets, vec!["162.159.198.1:443".to_string()]);
+                assert_eq!(
+                    account_path.as_deref(),
+                    Some(std::path::Path::new("/tmp/test_acct.json"))
+                );
             }
             other => panic!("unexpected action: {other:?}"),
         }
+    }
+
+    #[cfg(feature = "warp-auto")]
+    #[test]
+    fn test_parse_warp_account_bundle_formats_and_data_dir_cache() {
+        let flat = serde_json::json!({
+            "private_key": "PRIV_FLAT=",
+            "peer_public_key": "PEER_FLAT=",
+            "client_id": "ESIz"
+        });
+        let b1 = parse_warp_account_bundle_json(&flat.to_string()).unwrap();
+        assert_eq!(b1.wg_private_key, "PRIV_FLAT=");
+        assert_eq!(b1.wg_peer_public_key, "PEER_FLAT=");
+        assert_eq!(b1.wg_reserved, vec![0x11, 0x22, 0x33]);
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_cli_acct_test_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(dir.join("warp-auto")).unwrap();
+        let state_json = serde_json::json!({
+            "source_id": "src_warp_auto",
+            "probe_wg_account": {
+                "wg_private_key": "PRIV_STATE=",
+                "wg_peer_public_key": "PEER_STATE=",
+                "wg_reserved": [7, 8, 9]
+            }
+        });
+        std::fs::write(
+            dir.join("warp-auto/src_warp_auto.json"),
+            state_json.to_string(),
+        )
+        .unwrap();
+        let cached = find_cached_warp_account_in_data_dir(&dir).unwrap();
+        assert_eq!(cached.wg_private_key, "PRIV_STATE=");
+        assert_eq!(cached.wg_reserved, vec![7, 8, 9]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

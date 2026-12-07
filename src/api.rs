@@ -2157,9 +2157,11 @@ async fn dispatch_api(
                     }
                 }
             }
-            src.last_updated_unix = unix_now_secs();
-            let src_id = src.id.clone();
             let is_sub = src.source_type == "subscription" && src.cached_nodes.is_empty();
+            if !is_sub {
+                src.last_updated_unix = unix_now_secs();
+            }
+            let src_id = src.id.clone();
             let mut candidate = state.data.read().await.clone();
             if let Some(existing) = candidate
                 .outbound_sources
@@ -3195,10 +3197,11 @@ async fn dispatch_api(
             }
             #[cfg(feature = "tg-bot")]
             {
-                let Ok(tg) = serde_json::from_slice::<TgBotConfig>(body) else {
+                let Ok(mut tg) = serde_json::from_slice::<TgBotConfig>(body) else {
                     return send_json(stream, 400, &json!({"error": "invalid telegram config"}))
                         .await;
                 };
+                tg.admin_ids = crate::store::dedup_admin_ids(tg.admin_ids);
                 let mut candidate = state.data.read().await.clone();
                 let proxy_changed =
                     candidate.telegram.bot_proxy_section.trim() != tg.bot_proxy_section.trim();

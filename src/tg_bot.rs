@@ -1181,7 +1181,7 @@ pub(crate) fn submit_update_available_notice(
     let outbox_dir = tg_outbox_dir();
     let dedup = format!("upd_{comp}_{latest}");
     let mut queued = false;
-    for &cid in &d.telegram.admin_ids {
+    for cid in crate::store::dedup_admin_ids(d.telegram.admin_ids.iter().copied()) {
         if submit_outbox_notice_in(&outbox_dir, token, cid, &text, Some(&dedup)).is_ok() {
             queued = true;
         }
@@ -1226,6 +1226,15 @@ pub(crate) fn should_emit_notification_at(
 }
 
 pub fn notify_if_enabled(d: &crate::store::RouterStoreData, kind: &str, text: &str) {
+    notify_if_enabled_with_wake(d, kind, text, true);
+}
+
+fn notify_if_enabled_with_wake(
+    d: &crate::store::RouterStoreData,
+    kind: &str,
+    text: &str,
+    wake_loop: bool,
+) {
     if !d.telegram.enabled || text.trim().is_empty() {
         return;
     }
@@ -1235,7 +1244,7 @@ pub fn notify_if_enabled(d: &crate::store::RouterStoreData, kind: &str, text: &s
         0
     };
     if should_emit_notification_at(d, kind, text, local_secs) {
-        queue_or_send_notification(text);
+        queue_or_send_notification_with_wake(text, wake_loop);
     }
 }
 
@@ -1268,10 +1277,10 @@ pub(crate) fn queue_plain_outbox_notice_in(outbox_dir: &std::path::Path, text: &
     true
 }
 
-pub fn queue_or_send_notification(text: impl Into<String>) {
+fn queue_or_send_notification_with_wake(text: impl Into<String>, wake_loop: bool) {
     let msg = text.into();
     let outbox = tg_outbox_dir();
-    if queue_plain_outbox_notice_in(&outbox, &msg) {
+    if queue_plain_outbox_notice_in(&outbox, &msg) && wake_loop {
         notify_bot_wakeup();
     }
 }
@@ -1352,7 +1361,7 @@ async fn drain_telegram_outbox(
         }
         let html = format_outbox_html(&raw_text, header);
         let mut any_ok = false;
-        for &chat_id in admins {
+        for chat_id in crate::store::dedup_admin_ids(admins.iter().copied()) {
             if transport::send_tg_message(
                 token,
                 chat_id,
@@ -1905,6 +1914,36 @@ async fn check_and_notify_finished_jobs(
 
 const SEEN_EVENT_KEY_CAP: usize = crate::store::MAX_EVENTS_RING * 4;
 const SEEN_HONEYPOT_KEY_CAP: usize = 512;
+const RECENT_NOTICE_DEDUP_SECS: i64 = 60;
+const STORE_SWITCH_CLASH_SUPPRESS_SECS: i64 = 45;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct SubObservedState {
+    pub(crate) updated_unix: i64,
+    pub(crate) last_error: String,
+    pub(crate) nodes_fingerprint: String,
+}
+
+fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    h
+}
+
+pub(crate) fn subscription_nodes_fingerprint(src: &crate::store::OutboundSource) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for node in &src.cached_nodes {
+        h = fnv1a_update(h, node.tag.as_bytes());
+        h = fnv1a_update(h, b"|");
+        h = fnv1a_update(h, node.server.as_bytes());
+        h = fnv1a_update(h, b"|");
+        h = fnv1a_update(h, &node.server_port.to_le_bytes());
+        h = fnv1a_update(h, b"\n");
+    }
+    format!("{}:{h:016x}", src.cached_nodes.len())
+}
 
 #[derive(Default)]
 pub(crate) struct BotEventObserver {
@@ -1918,7 +1957,7 @@ pub(crate) struct BotEventObserver {
     last_dns_healthy: bool,
     section_active_nodes: HashMap<String, String>,
     clash_active_nodes: HashMap<String, String>,
-    sub_state: HashMap<String, (i64, String)>,
+    sub_state: HashMap<String, SubObservedState>,
     parental_blocked: HashMap<String, bool>,
     smart_detect_domain_count: usize,
     smart_detect_domains: HashSet<String>,
@@ -1929,6 +1968,8 @@ pub(crate) struct BotEventObserver {
     pub(crate) last_crash_alerts: HashMap<String, i64>,
     pub(crate) last_restart_alerts: HashMap<String, i64>,
     pub(crate) last_switch_alerts: HashMap<String, (i64, u32)>,
+    store_switched_at: HashMap<String, i64>,
+    recent_notices: HashMap<String, i64>,
 }
 
 impl BotEventObserver {
@@ -1968,12 +2009,48 @@ impl BotEventObserver {
         let cd = self.effective_cooldown();
         Self::should_emit_rate_limited(&mut self.last_restart_alerts, key, now, cd)
     }
+
+    pub(crate) fn should_emit_deduped_notice(&mut self, kind: &str, text: &str, now: i64) -> bool {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let key = format!("{kind}\0{trimmed}");
+        Self::should_emit_rate_limited(
+            &mut self.recent_notices,
+            &key,
+            now,
+            RECENT_NOTICE_DEDUP_SECS,
+        )
+    }
 }
 
+fn emit_observed_notice(
+    obs: &mut BotEventObserver,
+    d: &RouterStoreData,
+    kind: &str,
+    text: &str,
+    now: i64,
+) {
+    if obs.should_emit_deduped_notice(kind, text, now) {
+        notify_if_enabled_with_wake(d, kind, text, false);
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn collect_section_store_switch_notifications(
     obs: &mut BotEventObserver,
     d: &RouterStoreData,
     ru: bool,
+) -> (HashSet<String>, Vec<(&'static str, String)>) {
+    collect_section_store_switch_notifications_at(obs, d, ru, unix_now_secs())
+}
+
+pub(crate) fn collect_section_store_switch_notifications_at(
+    obs: &mut BotEventObserver,
+    d: &RouterStoreData,
+    ru: bool,
+    now: i64,
 ) -> (HashSet<String>, Vec<(&'static str, String)>) {
     let mut switched_sections = HashSet::new();
     let mut notices = Vec::new();
@@ -2009,6 +2086,10 @@ pub(crate) fn collect_section_store_switch_notifications(
                 )
             };
             switched_sections.insert(sec.id.clone());
+            obs.store_switched_at.insert(sec.id.clone(), now);
+            let sel_key = format!("{}::sel-{}", sec.id, sec.id);
+            obs.clash_active_nodes
+                .insert(sel_key, sec.active_selected_tag.clone());
             notices.push(("server_switch", txt));
         }
         if !sec.active_selected_tag.is_empty() {
@@ -2068,6 +2149,7 @@ pub(crate) fn collect_clash_node_switch_notifications_at(
     now: i64,
 ) -> Vec<(&'static str, String)> {
     let mut notices = Vec::new();
+    let mut seen_switches_in_pass: HashSet<(String, String, String)> = HashSet::new();
     let tag_map = crate::ubus_bridge::build_telemetry_tag_display_map(d);
     for sec in &d.sections {
         let sel_tag = format!("sel-{}", sec.id);
@@ -2113,20 +2195,37 @@ pub(crate) fn collect_clash_node_switch_notifications_at(
         let Some((active_group, resolved_node)) = active_pair else {
             continue;
         };
+        let track_key = format!("{}::{}", sec.id, active_group);
+        let prev_opt = obs.clash_active_nodes.get(&track_key).cloned();
+        let sec_prefix = format!("{}::", sec.id);
+        obs.clash_active_nodes
+            .retain(|k, _| !k.starts_with(&sec_prefix) || k == &track_key);
+
         if is_per_flow_balancer_group(d, &sec.id, &active_group) {
-            obs.clash_active_nodes
-                .insert(format!("{}::{}", sec.id, active_group), resolved_node);
+            obs.clash_active_nodes.insert(track_key, resolved_node);
             continue;
         }
+        let store_recently_switched = store_switched_sections.contains(&sec.id)
+            || obs
+                .store_switched_at
+                .get(&sec.id)
+                .is_some_and(|&ts| now.saturating_sub(ts) < STORE_SWITCH_CLASH_SUPPRESS_SECS);
         let switch_cd = obs.effective_cooldown();
-        let track_key = format!("{}::{}", sec.id, active_group);
-        if let Some(prev) = obs.clash_active_nodes.get(&track_key)
-            && prev != &resolved_node
-            && !store_switched_sections.contains(&sec.id)
+        if let Some(prev) = prev_opt
+            && prev != resolved_node
+            && !store_recently_switched
             && d.telegram.notify_server_switch
         {
-            let suppress = if let Some((last_ts, suppressed)) =
-                obs.last_switch_alerts.get_mut(&track_key)
+            let shared_group = active_group
+                .strip_prefix(&format!("bal-{}-", sec.id))
+                .map(|bal_id| format!("bal:{bal_id}"))
+                .unwrap_or_else(|| active_group.clone());
+            let already_notified_shared =
+                !seen_switches_in_pass.insert((shared_group, prev, resolved_node.clone()));
+            let suppress = if already_notified_shared {
+                obs.last_switch_alerts.insert(track_key.clone(), (now, 0));
+                true
+            } else if let Some((last_ts, suppressed)) = obs.last_switch_alerts.get_mut(&track_key)
                 && now.saturating_sub(*last_ts) < switch_cd
             {
                 *suppressed = suppressed.saturating_add(1);
@@ -2333,6 +2432,72 @@ pub(crate) fn collect_observed_event_notifications(
     (out, emitted_restart)
 }
 
+pub(crate) fn collect_subscription_notifications(
+    obs: &mut BotEventObserver,
+    d: &RouterStoreData,
+    ru: bool,
+) -> Vec<(&'static str, String)> {
+    let mut cur_sub_state = HashMap::new();
+    let mut notices = Vec::new();
+    for src in &d.outbound_sources {
+        if src.source_type != "subscription" {
+            continue;
+        }
+        let state = SubObservedState {
+            updated_unix: src.last_updated_unix,
+            last_error: src.sub_last_error.clone(),
+            nodes_fingerprint: subscription_nodes_fingerprint(src),
+        };
+        if obs.initialized
+            && let Some(prev) = obs.sub_state.get(&src.id)
+        {
+            let label = if src.name.trim().is_empty() {
+                src.id.as_str()
+            } else {
+                src.name.trim()
+            };
+            if state.last_error != prev.last_error && !state.last_error.is_empty() {
+                let txt = if ru {
+                    format!(
+                        "<b>Подписка <code>{}</code>:</b> ошибка обновления — {}",
+                        escape_html(label),
+                        escape_html(&state.last_error)
+                    )
+                } else {
+                    format!(
+                        "<b>Subscription <code>{}</code>:</b> update error — {}",
+                        escape_html(label),
+                        escape_html(&state.last_error)
+                    )
+                };
+                notices.push(("subscription", txt));
+            } else if state.last_error.is_empty()
+                && (!prev.last_error.is_empty()
+                    || (state.updated_unix > prev.updated_unix
+                        && (state.nodes_fingerprint != prev.nodes_fingerprint
+                            || (prev.updated_unix == 0 && !src.cached_nodes.is_empty()))))
+            {
+                let nodes_cnt = src.cached_nodes.len();
+                let txt = if ru {
+                    format!(
+                        "<b>Подписка <code>{}</code>:</b> обновлена (узлов: {nodes_cnt})",
+                        escape_html(label)
+                    )
+                } else {
+                    format!(
+                        "<b>Subscription <code>{}</code>:</b> updated ({nodes_cnt} nodes)",
+                        escape_html(label)
+                    )
+                };
+                notices.push(("subscription", txt));
+            }
+        }
+        cur_sub_state.insert(src.id.clone(), state);
+    }
+    obs.sub_state = cur_sub_state;
+    notices
+}
+
 async fn observe_and_notify_events(
     obs: &mut BotEventObserver,
     state: &Arc<AppState>,
@@ -2355,16 +2520,6 @@ async fn observe_and_notify_events(
     let now = unix_now_secs();
     let ru = is_ru(&d);
     obs.alert_cooldown_secs = i64::from(d.telegram.alert_cooldown_secs.clamp(30, 86_400));
-
-    let mut cur_sub_state = HashMap::new();
-    for src in &d.outbound_sources {
-        if src.source_type == "subscription" {
-            cur_sub_state.insert(
-                src.id.clone(),
-                (src.last_updated_unix, src.sub_last_error.clone()),
-            );
-        }
-    }
 
     let mut cur_parental = HashMap::new();
     for prof in &d.profiles {
@@ -2418,7 +2573,7 @@ async fn observe_and_notify_events(
                     .insert(sec.id.clone(), sec.active_selected_tag.clone());
             }
         }
-        obs.sub_state = cur_sub_state;
+        let _ = collect_subscription_notifications(obs, &d, ru);
         obs.parental_blocked = cur_parental;
         obs.smart_detect_domain_count = cur_smart_count;
         obs.smart_detect_domains = cur_smart_domains.into_iter().collect();
@@ -2430,7 +2585,7 @@ async fn observe_and_notify_events(
     let (event_notices, emitted_restart) =
         collect_observed_event_notifications(obs, &events, now, ru);
     for (kind, txt) in event_notices {
-        notify_if_enabled(&d, kind, &txt);
+        emit_observed_notice(obs, &d, kind, &txt, now);
     }
 
     if !emitted_restart
@@ -2450,7 +2605,7 @@ async fn observe_and_notify_events(
                 core_pid.unwrap_or(0)
             )
         };
-        notify_if_enabled(&d, "restart", &txt);
+        emit_observed_notice(obs, &d, "restart", &txt, now);
     }
     if obs.last_core_running && !core_running {
         let txt = if ru {
@@ -2458,7 +2613,7 @@ async fn observe_and_notify_events(
         } else {
             "<b>Warning:</b> <code>tachyon-core</code> process stopped"
         };
-        notify_if_enabled(&d, "crash", txt);
+        emit_observed_notice(obs, &d, "crash", txt, now);
     }
     obs.last_core_pid = core_pid;
     obs.last_core_running = core_running;
@@ -2481,7 +2636,7 @@ async fn observe_and_notify_events(
                     escape_html(&hit.reason)
                 )
             };
-            notify_if_enabled(&d, "honeypot", &txt);
+            emit_observed_notice(obs, &d, "honeypot", &txt, now);
         }
     }
 
@@ -2498,9 +2653,9 @@ async fn observe_and_notify_events(
             "<b>WAN:</b> uplink unreachable"
         };
         if d.telegram.notify_wan {
-            notify_if_enabled(&d, "wan", txt);
+            emit_observed_notice(obs, &d, "wan", txt, now);
         } else if d.settings.wan_failover_enabled {
-            notify_if_enabled(&d, "failover", txt);
+            emit_observed_notice(obs, &d, "failover", txt, now);
         }
         obs.last_wan_healthy = wan_healthy;
     }
@@ -2511,14 +2666,14 @@ async fn observe_and_notify_events(
         } else {
             "<b>DNS:</b> local resolver <code>127.0.0.42:53</code> unavailable — DNS leak risk"
         };
-        notify_if_enabled(&d, "dns_leak", txt);
+        emit_observed_notice(obs, &d, "dns_leak", txt, now);
     }
     obs.last_dns_healthy = dns_healthy;
 
     let (store_switched_sections, store_notices) =
-        collect_section_store_switch_notifications(obs, &d, ru);
+        collect_section_store_switch_notifications_at(obs, &d, ru, now);
     for (kind, txt) in store_notices {
-        notify_if_enabled(&d, kind, &txt);
+        emit_observed_notice(obs, &d, kind, &txt, now);
     }
 
     if core_running
@@ -2537,51 +2692,14 @@ async fn observe_and_notify_events(
                 ru,
                 now,
             ) {
-                notify_if_enabled(&d, kind, &txt);
+                emit_observed_notice(obs, &d, kind, &txt, now);
             }
         }
     }
 
-    for (sid, (ts, err)) in &cur_sub_state {
-        if let Some((prev_ts, prev_err)) = obs.sub_state.get(sid) {
-            if err != prev_err && !err.is_empty() {
-                let txt = if ru {
-                    format!(
-                        "<b>Подписка <code>{}</code>:</b> ошибка обновления — {}",
-                        escape_html(sid),
-                        escape_html(err)
-                    )
-                } else {
-                    format!(
-                        "<b>Subscription <code>{}</code>:</b> update error — {}",
-                        escape_html(sid),
-                        escape_html(err)
-                    )
-                };
-                notify_if_enabled(&d, "subscription", &txt);
-            } else if ts > prev_ts && err.is_empty() {
-                let nodes_cnt = d
-                    .outbound_sources
-                    .iter()
-                    .find(|s| &s.id == sid)
-                    .map(|s| s.cached_nodes.len())
-                    .unwrap_or(0);
-                let txt = if ru {
-                    format!(
-                        "<b>Подписка <code>{}</code>:</b> обновлена (узлов: {nodes_cnt})",
-                        escape_html(sid)
-                    )
-                } else {
-                    format!(
-                        "<b>Subscription <code>{}</code>:</b> updated ({nodes_cnt} nodes)",
-                        escape_html(sid)
-                    )
-                };
-                notify_if_enabled(&d, "subscription", &txt);
-            }
-        }
+    for (kind, txt) in collect_subscription_notifications(obs, &d, ru) {
+        emit_observed_notice(obs, &d, kind, &txt, now);
     }
-    obs.sub_state = cur_sub_state;
 
     for (pid, &blocked) in &cur_parental {
         if obs.parental_blocked.get(pid).copied() == Some(false) && blocked {
@@ -2596,7 +2714,7 @@ async fn observe_and_notify_events(
                     escape_html(pid)
                 )
             };
-            notify_if_enabled(&d, "parental", &txt);
+            emit_observed_notice(obs, &d, "parental", &txt, now);
         }
     }
     obs.parental_blocked = cur_parental;
@@ -2639,7 +2757,7 @@ async fn observe_and_notify_events(
                 "<b>Smart Detect:</b> added {added} domain(s){dom_preview} (total {cur_smart_count})"
             )
         };
-        notify_if_enabled(&d, "smart_detect", &txt);
+        emit_observed_notice(obs, &d, "smart_detect", &txt, now);
     }
     obs.smart_detect_domain_count = cur_smart_count;
     obs.smart_detect_domains = cur_smart_set;
@@ -2668,7 +2786,7 @@ async fn observe_and_notify_events(
                         escape_html(cp)
                     )
                 };
-                notify_if_enabled(&d, "cert", &txt);
+                emit_observed_notice(obs, &d, "cert", &txt, now);
             }
         }
     }
@@ -2750,7 +2868,7 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
                 (
                     is_bot_effectively_running(&d),
                     d.telegram.bot_token.trim().to_string(),
-                    d.telegram.admin_ids.clone(),
+                    crate::store::dedup_admin_ids(d.telegram.admin_ids.iter().copied()),
                     u64::from(d.telegram.poll_interval).clamp(1, 300),
                     is_ru(&d),
                     build_message_header(&d),

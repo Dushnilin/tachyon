@@ -32,22 +32,10 @@ return view.extend({
 			.toLowerCase()
 			.indexOf('ru') === 0;
 
-		var popupOpened = false;
-		try {
-			var win = window.open(targetUrl, '_blank', 'noopener,noreferrer');
-			if (win) {
-				popupOpened = true;
-			}
-		} catch (e) {}
-
 		var titleText = 'Tachyon';
-		var descText = popupOpened
-			? (isRu
-				? 'Веб-панель Tachyon открыта в новой вкладке браузера.'
-				: 'Tachyon web panel has been opened in a new browser tab.')
-			: (isRu
-				? 'Нажмите кнопку ниже, чтобы открыть веб-панель управления Tachyon.'
-				: 'Click the button below to open the Tachyon control panel.');
+		var descText = isRu
+			? 'Нажмите кнопку ниже, чтобы открыть веб-панель управления Tachyon.'
+			: 'Click the button below to open the Tachyon control panel.';
 		var openNewTabLabel = isRu ? 'Открыть в новой вкладке' : 'Open in new tab';
 		var openHereLabel = isRu ? 'Открыть в этой вкладке' : 'Open in current tab';
 

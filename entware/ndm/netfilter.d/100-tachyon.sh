@@ -63,6 +63,12 @@ _rules_fingerprint() {
         if command -v nft >/dev/null 2>&1; then
             nft list table inet TachyonTable 2>/dev/null || true
         fi
+        if command -v ip >/dev/null 2>&1; then
+            ip -4 rule show 2>/dev/null | grep -E '0x0?4000000|0x10000000|lookup (100|tachyon)' || true
+            ip -4 route show table 100 2>/dev/null || true
+            ip -6 rule show 2>/dev/null | grep -E '0x0?4000000|0x10000000|lookup (100|tachyon)' || true
+            ip -6 route show table 100 2>/dev/null || true
+        fi
     )"
     [ -n "$_rules" ] || return 0
     printf '%s\n' "$_rules" | md5sum 2>/dev/null | cut -d' ' -f1
@@ -80,6 +86,11 @@ _partial_flush_detected() {
             if ! iptables -t mangle -S 2>/dev/null | grep -q 'TACHYON_'; then
                 if iptables -t nat -S 2>/dev/null | grep -q 'TACHYON_' || \
                    (command -v ip6tables >/dev/null 2>&1 && ip6tables -t mangle -S 2>/dev/null | grep -q 'TACHYON_'); then
+                    return 0
+                fi
+            fi
+            if command -v ip >/dev/null 2>&1; then
+                if ! ip -4 rule show 2>/dev/null | grep -qE '0x0?4000000.*lookup (100|tachyon)'; then
                     return 0
                 fi
             fi

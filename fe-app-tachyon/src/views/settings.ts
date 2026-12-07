@@ -6158,7 +6158,7 @@ function createSettingsContent(section, capabilities) {
       'Automatically open the Tachyon web panel in a new tab when visiting Services -> Tachyon in LuCI. Disable to show manual launch buttons only.',
     ),
   );
-  o.default = '1';
+  o.default = '0';
   o.rmempty = false;
 
   o = section.taboption(

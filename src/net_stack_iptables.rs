@@ -20,11 +20,12 @@ use tokio::process::Command;
 use crate::net_stack::{
     BYPASS_FWMARK, DIRECT_PROBE_SKGID, FPTN_TUNNEL_BYPASS_MARK, ROUTER_TPROXY_FWMARK,
     ROUTER_TPROXY_FWMARK_MASKED, TAILSCALE_DAEMON_BYPASS_MARK, TPROXY_FWMARK, TPROXY_FWMARK_MASKED,
-    TPROXY_PORT, TPROXY_ROUTE_TABLE, TPROXY6_LISTEN_ADDR, cleanup_policy_rules,
-    cleanup_policy_rules_for, collect_bypass_macs, collect_managed_lan_ifaces,
-    collect_parental_blocked_macs, collect_proxy_udp_ports, collect_tailscale_bypass_ifaces,
-    direct_fallback_veto, embedded_tailscale_enabled, ensure_bridge_netfilter_disabled,
-    has_source_aware_dns, kill_switch_source_interfaces, native_tailscale_enabled, run_checked_ip,
+    TPROXY_PORT, TPROXY_ROUTE_TABLE, TPROXY_RULE_PRIO_LAN, TPROXY_RULE_PRIO_LO,
+    TPROXY_RULE_PRIO_ROUTER, TPROXY6_LISTEN_ADDR, cleanup_policy_rules, cleanup_policy_rules_for,
+    collect_bypass_macs, collect_managed_lan_ifaces, collect_parental_blocked_macs,
+    collect_proxy_udp_ports, collect_tailscale_bypass_ifaces, direct_fallback_veto,
+    embedded_tailscale_enabled, ensure_bridge_netfilter_disabled, has_source_aware_dns,
+    kill_switch_source_interfaces, native_tailscale_enabled, run_checked_ip,
     run_status_with_timeout, sanitize_iface_name, try_modprobe_quiet,
 };
 #[cfg(feature = "parental")]
@@ -2098,11 +2099,68 @@ static LAST_CAPS_INITIALIZED: std::sync::atomic::AtomicBool =
 static LAST_CAPS_SOCKET_MATCH: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 static LAST_CAPS_REDIRECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static LAST_CAPS_ADDRTYPE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 static IPTABLES_CHECK_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> =
     std::sync::OnceLock::new();
 
+const TPROXY_MANGLE_INPUT_ACCEPT_ARGS: [&str; 11] = [
+    "-m",
+    "mark",
+    "--mark",
+    TPROXY_FWMARK_MASKED,
+    "-m",
+    "addrtype",
+    "!",
+    "--dst-type",
+    "LOCAL",
+    "-j",
+    "ACCEPT",
+];
+
 fn iptables_check_lock() -> &'static tokio::sync::Mutex<()> {
     IPTABLES_CHECK_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn line_matches_tproxy_mangle_input_accept(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.starts_with("-A INPUT ") || !trimmed.ends_with(" -j ACCEPT") {
+        return false;
+    }
+    let has_mark = trimmed.contains("--mark 0x04000000/0x04000000")
+        || trimmed.contains("--mark 0x4000000/0x4000000");
+    let has_non_local = trimmed.contains("-m addrtype ! --dst-type LOCAL")
+        || (trimmed.contains("-m addrtype") && trimmed.contains("! --dst-type LOCAL"));
+    has_mark && has_non_local
+}
+
+pub(crate) fn mangle_input_accept_is_first(mangle_s: &str) -> bool {
+    let first_input = mangle_s
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("-A INPUT "));
+    first_input.is_some_and(line_matches_tproxy_mangle_input_accept)
+}
+
+async fn ensure_tproxy_mangle_input_accept_first(bin: &str) -> bool {
+    if let Ok(existing) = run_iptables_output(bin, &["-t", "mangle", "-S", "INPUT"]).await {
+        let count = existing
+            .lines()
+            .filter(|l| line_matches_tproxy_mangle_input_accept(l))
+            .count();
+        if count == 1 && mangle_input_accept_is_first(&existing) {
+            return true;
+        }
+    }
+    remove_iptables_jump_all(bin, "mangle", "INPUT", &TPROXY_MANGLE_INPUT_ACCEPT_ARGS).await;
+    let mut insert_args = Vec::with_capacity(TPROXY_MANGLE_INPUT_ACCEPT_ARGS.len() + 5);
+    insert_args.extend(["-t", "mangle", "-I", "INPUT", "1"]);
+    insert_args.extend_from_slice(&TPROXY_MANGLE_INPUT_ACCEPT_ARGS);
+    run_iptables_status(bin, &insert_args).await
+}
+
+async fn remove_tproxy_mangle_input_accept(bin: &str) {
+    remove_iptables_jump_all(bin, "mangle", "INPUT", &TPROXY_MANGLE_INPUT_ACCEPT_ARGS).await;
 }
 
 async fn ensure_iptables_jump(bin: &str, table: &str, chain: &str, rule_args: &[&str]) -> bool {
@@ -2176,7 +2234,7 @@ async fn apply_tproxy_policy_routes(
         "table",
         "main",
         "pref",
-        "99",
+        TPROXY_RULE_PRIO_LO,
     ])
     .await?;
     run_checked_ip(&[
@@ -2187,7 +2245,7 @@ async fn apply_tproxy_policy_routes(
         "table",
         TPROXY_ROUTE_TABLE,
         "pref",
-        "100",
+        TPROXY_RULE_PRIO_LAN,
     ])
     .await?;
     run_checked_ip(&[
@@ -2198,7 +2256,7 @@ async fn apply_tproxy_policy_routes(
         "table",
         TPROXY_ROUTE_TABLE,
         "pref",
-        "101",
+        TPROXY_RULE_PRIO_ROUTER,
     ])
     .await?;
     run_checked_ip(&[
@@ -2225,7 +2283,7 @@ async fn apply_tproxy_policy_routes(
             "table",
             "main",
             "pref",
-            "99",
+            TPROXY_RULE_PRIO_LO,
         ])
         .await;
         let _ = run_checked_ip(&[
@@ -2237,7 +2295,7 @@ async fn apply_tproxy_policy_routes(
             "table",
             TPROXY_ROUTE_TABLE,
             "pref",
-            "100",
+            TPROXY_RULE_PRIO_LAN,
         ])
         .await;
         let _ = run_checked_ip(&[
@@ -2249,7 +2307,7 @@ async fn apply_tproxy_policy_routes(
             "table",
             TPROXY_ROUTE_TABLE,
             "pref",
-            "101",
+            TPROXY_RULE_PRIO_ROUTER,
         ])
         .await;
         let _ = run_checked_ip(&[
@@ -2397,6 +2455,7 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
     // 1. Atomic ipset restore (if kernel xt_set is active; fail clearly if ipset binary is absent)
     LAST_CAPS_SOCKET_MATCH.store(caps.has_socket_match, std::sync::atomic::Ordering::Relaxed);
     LAST_CAPS_REDIRECT.store(caps.has_redirect, std::sync::atomic::Ordering::Relaxed);
+    LAST_CAPS_ADDRTYPE.store(caps.has_addrtype, std::sync::atomic::Ordering::Relaxed);
     LAST_CAPS_INITIALIZED.store(true, std::sync::atomic::Ordering::Relaxed);
     if let Some(ipset_bin) = resolve_required_ipset_bin(&caps, || {
         find_bin_with_path_fallback(IPSET_BIN_CANDIDATES, "ipset")
@@ -2431,6 +2490,10 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
         )
         .await;
         remove_iptables_jump_all(ipt_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"]).await;
+        remove_tproxy_mangle_input_accept(ipt_bin).await;
+        if let Some(ip6_bin) = caps.ip6tables_bin.as_deref() {
+            remove_tproxy_mangle_input_accept(ip6_bin).await;
+        }
         ensure_required_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await?;
         ensure_required_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
             .await?;
@@ -2462,6 +2525,11 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
             &["-j", "TACHYON_PREROUTING"],
         )
         .await?;
+        if caps.has_addrtype {
+            ensure_tproxy_mangle_input_accept_first(ipt_bin).await;
+        } else {
+            remove_tproxy_mangle_input_accept(ipt_bin).await;
+        }
         if caps.has_socket_match {
             ensure_required_iptables_jump(
                 ipt_bin,
@@ -2527,6 +2595,11 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
                 &["-j", "TACHYON_PREROUTING"],
             )
             .await;
+            if caps.has_addrtype {
+                ensure_tproxy_mangle_input_accept_first(ip6_bin).await;
+            } else {
+                remove_tproxy_mangle_input_accept(ip6_bin).await;
+            }
             if caps.has_socket_match {
                 ensure_iptables_jump(
                     ip6_bin,
@@ -2569,6 +2642,7 @@ pub async fn reconcile_iptables_network_stack(store: &RouterStoreData) -> anyhow
 }
 
 async fn teardown_family_iptables(bin: &str) {
+    remove_tproxy_mangle_input_accept(bin).await;
     remove_iptables_jump_all(
         bin,
         "mangle",
@@ -2770,6 +2844,29 @@ pub(crate) fn evaluate_iptables_s_family(
     require_divert: bool,
     require_dns_nat: bool,
 ) -> (bool, Vec<String>) {
+    evaluate_iptables_s_family_ext(
+        family,
+        proxy_mode,
+        mangle_s,
+        filter_s,
+        nat_s,
+        require_divert,
+        require_dns_nat,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_iptables_s_family_ext(
+    family: &str,
+    proxy_mode: &str,
+    mangle_s: &str,
+    filter_s: &str,
+    nat_s: Option<&str>,
+    require_divert: bool,
+    require_dns_nat: bool,
+    require_mangle_input_accept: bool,
+) -> (bool, Vec<String>) {
     let mut missing = Vec::new();
     let mode = proxy_mode.trim().to_ascii_lowercase();
     if mode == "socks" {
@@ -2841,6 +2938,11 @@ pub(crate) fn evaluate_iptables_s_family(
             "TACHYON_OUTPUT",
             &mut missing,
         );
+        if require_mangle_input_accept && !mangle_input_accept_is_first(mangle_s) {
+            missing.push(format!(
+                "{family} mangle: INPUT[1] non-LOCAL TProxy mark ACCEPT"
+            ));
+        }
         check_required_jump(
             family,
             "filter",
@@ -2980,6 +3082,14 @@ fn effective_require_divert_and_dns_nat(mangle_s: &str) -> (bool, bool) {
     (socket_ok, redirect_ok)
 }
 
+fn effective_require_mangle_input_accept() -> bool {
+    if LAST_CAPS_INITIALIZED.load(std::sync::atomic::Ordering::Relaxed) {
+        return LAST_CAPS_ADDRTYPE.load(std::sync::atomic::Ordering::Relaxed);
+    }
+    let matches_raw = std::fs::read_to_string("/proc/net/ip_tables_matches").unwrap_or_default();
+    !matches_raw.trim().is_empty() && proc_table_contains_token(&matches_raw, "addrtype")
+}
+
 /// Inspect active `TACHYON_*` iptables/ip6tables chains and jumps with detailed failure context.
 pub async fn inspect_iptables_active(proxy_mode: &str, check_ipv6: bool) -> IptablesActiveCheck {
     if cfg!(not(target_os = "linux")) || proxy_mode.trim().eq_ignore_ascii_case("socks") {
@@ -3004,9 +3114,10 @@ pub async fn inspect_iptables_active(proxy_mode: &str, check_ipv6: bool) -> Ipta
     let (v4_bin, v4_tables, mut errors) = read_family_tables_s("IPv4", &v4_cands, false).await;
 
     let mut missing = Vec::new();
+    let req_mangle_input = effective_require_mangle_input_accept();
     let ipv4_ok = if let Some((ref mangle_s, ref filter_s, ref nat_s)) = v4_tables {
         let (req_divert, req_dns_nat) = effective_require_divert_and_dns_nat(mangle_s);
-        let (ok, fam_missing) = evaluate_iptables_s_family(
+        let (ok, fam_missing) = evaluate_iptables_s_family_ext(
             "IPv4",
             proxy_mode,
             mangle_s,
@@ -3014,6 +3125,7 @@ pub async fn inspect_iptables_active(proxy_mode: &str, check_ipv6: bool) -> Ipta
             nat_s.as_deref(),
             req_divert,
             req_dns_nat,
+            req_mangle_input,
         );
         missing.extend(fam_missing);
         ok
@@ -3040,7 +3152,7 @@ pub async fn inspect_iptables_active(proxy_mode: &str, check_ipv6: bool) -> Ipta
                 ipv6_ok = false;
             } else if let Some((ref mangle_s, ref filter_s, ref nat_s)) = v6_tables {
                 let (req_divert, req_dns_nat) = effective_require_divert_and_dns_nat(mangle_s);
-                let (ok, fam_missing) = evaluate_iptables_s_family(
+                let (ok, fam_missing) = evaluate_iptables_s_family_ext(
                     "IPv6",
                     proxy_mode,
                     mangle_s,
@@ -3048,6 +3160,7 @@ pub async fn inspect_iptables_active(proxy_mode: &str, check_ipv6: bool) -> Ipta
                     nat_s.as_deref(),
                     req_divert,
                     req_dns_nat,
+                    req_mangle_input,
                 );
                 missing.extend(fam_missing);
                 ipv6_ok = ok;
@@ -3055,7 +3168,29 @@ pub async fn inspect_iptables_active(proxy_mode: &str, check_ipv6: bool) -> Ipta
         }
     }
 
-    let active = ipv4_ok && (!ipv6_checked || ipv6_ok) && errors.is_empty();
+    let is_tproxy_mode = {
+        let mode = proxy_mode.trim().to_ascii_lowercase();
+        match mode.as_str() {
+            "tproxy" | "redirect" => true,
+            "tun" | "socks" => false,
+            _ => v4_tables
+                .as_ref()
+                .is_some_and(|(m, _, _)| iptables_s_has_chain(m, "TACHYON_PREROUTING")),
+        }
+    };
+    let policy_routing_ok = if is_tproxy_mode {
+        let ok = crate::net_stack::inspect_tproxy_policy_routing_active(check_ipv6).await;
+        if !ok {
+            missing.push(
+                "policy routing: TProxy RPDB rules or table 100 local route missing".to_string(),
+            );
+        }
+        ok
+    } else {
+        true
+    };
+
+    let active = ipv4_ok && (!ipv6_checked || ipv6_ok) && policy_routing_ok && errors.is_empty();
     IptablesActiveCheck {
         active,
         ipv4_ok,
@@ -3885,5 +4020,58 @@ Chain TACHYON_OUTPUT (1 references)
         assert!(is_missing_table_error(
             "ip6tables v1.4.21: can't initialize ip6tables table `nat': Table does not exist (do you need to insmod?)"
         ));
+    }
+
+    #[test]
+    fn test_mangle_input_accept_first_position_guard() {
+        let first_ok = "\
+-P INPUT ACCEPT
+-N TACHYON_DIVERT
+-N TACHYON_OUTPUT
+-N TACHYON_PREROUTING
+-A PREROUTING -p tcp -m socket -j TACHYON_DIVERT
+-A PREROUTING -j TACHYON_PREROUTING
+-A INPUT -m mark --mark 0x4000000/0x4000000 -m addrtype ! --dst-type LOCAL -j ACCEPT
+-A INPUT -j _NDM_HTTPS_GUARD
+-A OUTPUT -j TACHYON_OUTPUT
+";
+        let filter_ok = "-P INPUT ACCEPT\n-P FORWARD ACCEPT\n-N TACHYON_FORWARD\n-A FORWARD -j TACHYON_FORWARD\n";
+        let nat_ok = "-P PREROUTING ACCEPT\n-N TACHYON_DNS_NAT\n-A PREROUTING -j TACHYON_DNS_NAT\n";
+
+        let (ok, missing) = evaluate_iptables_s_family_ext(
+            "IPv4",
+            "tproxy",
+            first_ok,
+            filter_ok,
+            Some(nat_ok),
+            true,
+            true,
+            true,
+        );
+        assert!(ok, "missing={missing:?}");
+
+        let buried_mangle = "\
+-P INPUT ACCEPT
+-N TACHYON_DIVERT
+-N TACHYON_OUTPUT
+-N TACHYON_PREROUTING
+-A PREROUTING -p tcp -m socket -j TACHYON_DIVERT
+-A PREROUTING -j TACHYON_PREROUTING
+-A INPUT -j _NDM_HTTPS_GUARD
+-A INPUT -m mark --mark 0x04000000/0x04000000 -m addrtype ! --dst-type LOCAL -j ACCEPT
+-A OUTPUT -j TACHYON_OUTPUT
+";
+        let (buried_ok, buried_missing) = evaluate_iptables_s_family_ext(
+            "IPv4",
+            "tproxy",
+            buried_mangle,
+            filter_ok,
+            Some(nat_ok),
+            true,
+            true,
+            true,
+        );
+        assert!(!buried_ok);
+        assert!(buried_missing.iter().any(|m| m.contains("INPUT[1]")));
     }
 }

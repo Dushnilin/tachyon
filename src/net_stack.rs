@@ -23,6 +23,12 @@ pub const BYPASS_FWMARK: &str = "0x40000000";
 pub const BYPASS_FWMARK_U32: u32 = 0x4000_0000;
 pub const DIRECT_PROBE_SKGID: u32 = 65533;
 pub const TPROXY_ROUTE_TABLE: &str = "100";
+/// RPDB rule priorities for TProxy policy routing. Placed cleanly below 100/101 so
+/// firmware rules sharing priorities 100/101 cannot collide with or evict them while
+/// preserving `iif lo -> main` before LAN and router `table 100` lookups.
+pub(crate) const TPROXY_RULE_PRIO_LO: &str = "97";
+pub(crate) const TPROXY_RULE_PRIO_LAN: &str = "98";
+pub(crate) const TPROXY_RULE_PRIO_ROUTER: &str = "99";
 pub const TAILSCALE_TUNNEL_BYPASS_MARK_MASK: &str = "0x00340000";
 pub const TAILSCALE_DAEMON_BYPASS_MARK: &str = "0x00080000";
 pub const TPROXY_FWMARK_MASKED: &str = "0x04000000/0x04000000";
@@ -7187,7 +7193,7 @@ async fn apply_tproxy_policy_rules_for_family(ip6: bool) -> anyhow::Result<()> {
         r101.push("-6");
         rt.push("-6");
     }
-    // Rule pref 99 answers reverse-path `iif lo` checks for LAN packets (`0x04000000`)
+    // Rule PRIO_LO answers reverse-path `iif lo` checks for LAN packets (`0x04000000`)
     // from `main` when `net.ipv4.conf.all.src_valid_mark=1` (e.g. Tailscale netfilter mode).
     r99.extend([
         "rule",
@@ -7199,7 +7205,7 @@ async fn apply_tproxy_policy_rules_for_family(ip6: bool) -> anyhow::Result<()> {
         "table",
         "main",
         "pref",
-        "99",
+        TPROXY_RULE_PRIO_LO,
     ]);
     r100.extend([
         "rule",
@@ -7209,7 +7215,7 @@ async fn apply_tproxy_policy_rules_for_family(ip6: bool) -> anyhow::Result<()> {
         "table",
         TPROXY_ROUTE_TABLE,
         "pref",
-        "100",
+        TPROXY_RULE_PRIO_LAN,
     ]);
     r101.extend([
         "rule",
@@ -7219,7 +7225,7 @@ async fn apply_tproxy_policy_rules_for_family(ip6: bool) -> anyhow::Result<()> {
         "table",
         TPROXY_ROUTE_TABLE,
         "pref",
-        "101",
+        TPROXY_RULE_PRIO_ROUTER,
     ]);
     rt.extend([
         "route",
@@ -8618,6 +8624,88 @@ pub(crate) async fn run_status_with_timeout(
     }
 }
 
+async fn run_ip_stdout_with_timeout(args: &[&str], timeout: std::time::Duration) -> Option<String> {
+    let mut cmd = Command::new("ip");
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.kill_on_drop(true);
+    let out = tokio::time::timeout(timeout, cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub(crate) fn has_tproxy_rpdb_rules(rules_output: &str) -> bool {
+    let mut has_lan_rule = false;
+    let mut has_router_rule = false;
+    for raw in rules_output.lines() {
+        let line = raw.trim().to_ascii_lowercase();
+        if !(line.contains("lookup 100") || line.contains("lookup tachyon")) {
+            continue;
+        }
+        let has_iif_lo = line.contains("iif lo");
+        if !has_iif_lo && (line.contains("0x4000000") || line.contains("0x04000000")) {
+            has_lan_rule = true;
+        }
+        if line.contains("0x10000000") {
+            has_router_rule = true;
+        }
+    }
+    has_lan_rule && has_router_rule
+}
+
+pub(crate) fn has_tproxy_local_route(route_output: &str, ipv6: bool) -> bool {
+    let any_cidr = if ipv6 { "::/0" } else { "0.0.0.0/0" };
+    route_output.lines().any(|raw| {
+        let line = raw.trim().to_ascii_lowercase();
+        line.starts_with("local ")
+            && line.contains("dev lo")
+            && (line.contains("default") || line.contains(any_cidr))
+    })
+}
+
+pub(crate) async fn inspect_tproxy_policy_routing_active(check_ipv6: bool) -> bool {
+    if cfg!(not(target_os = "linux")) {
+        return true;
+    }
+    let to = std::time::Duration::from_secs(3);
+    let Some(v4_rules) = run_ip_stdout_with_timeout(&["rule", "show"], to).await else {
+        return false;
+    };
+    if !has_tproxy_rpdb_rules(&v4_rules) {
+        return false;
+    }
+    let Some(v4_routes) =
+        run_ip_stdout_with_timeout(&["route", "show", "table", TPROXY_ROUTE_TABLE], to).await
+    else {
+        return false;
+    };
+    if !has_tproxy_local_route(&v4_routes, false) {
+        return false;
+    }
+    if check_ipv6 {
+        let Some(v6_rules) = run_ip_stdout_with_timeout(&["-6", "rule", "show"], to).await else {
+            return false;
+        };
+        if !has_tproxy_rpdb_rules(&v6_rules) {
+            return false;
+        }
+        let Some(v6_routes) =
+            run_ip_stdout_with_timeout(&["-6", "route", "show", "table", TPROXY_ROUTE_TABLE], to)
+                .await
+        else {
+            return false;
+        };
+        if !has_tproxy_local_route(&v6_routes, true) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Check if `table inet TachyonTable` (or iptables `TACHYON_*` hooks on Entware) is currently loaded in the kernel.
 pub async fn check_nft_table_active() -> bool {
     check_nft_table_active_for_mode("").await
@@ -8635,9 +8723,17 @@ pub async fn check_nft_table_active_for_mode(proxy_mode: &str) -> bool {
     cmd.args(["list", "table", "inet", "TachyonTable"])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    run_status_with_timeout(&mut cmd, std::time::Duration::from_secs(5))
+    let nft_ok = run_status_with_timeout(&mut cmd, std::time::Duration::from_secs(5))
         .await
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|s| s.success());
+    if !nft_ok {
+        return false;
+    }
+    if proxy_mode.trim().eq_ignore_ascii_case("tproxy") {
+        let ipv6_active = crate::store::load_cached_wan6_runtime_state().wan6_available;
+        return inspect_tproxy_policy_routing_active(ipv6_active).await;
+    }
+    true
 }
 
 #[cfg(test)]
@@ -12157,5 +12253,41 @@ fe80::/64 dev br0 proto kernel metric 256
             parse_main_non_default_cidrs(main_v6, true),
             vec!["fd12:3456::/64".to_string(), "fe80::/64".to_string()]
         );
+    }
+
+    #[test]
+    fn test_tproxy_rpdb_and_local_route_detection() {
+        // Firmware rules at 100/101 alone must FAIL TProxy RPDB detection (#729).
+        let ndm_only = "\
+0:\tfrom all lookup local
+97:\tfrom all iif lo fwmark 0x4000000/0x4000000 lookup main
+100:\tfrom all fwmark 0xffffaab lookup 4098
+101:\tfrom all fwmark 0xffffaab lookup unspec blackhole
+32766:\tfrom all lookup main
+";
+        assert!(!has_tproxy_rpdb_rules(ndm_only));
+
+        let valid_rules = "\
+0:\tfrom all lookup local
+97:\tfrom all iif lo fwmark 0x4000000/0x4000000 lookup main
+98:\tfrom all fwmark 0x4000000/0x4000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+100:\tfrom all fwmark 0xffffaab lookup 4098
+";
+        assert!(has_tproxy_rpdb_rules(valid_rules));
+
+        assert!(has_tproxy_local_route(
+            "local default dev lo scope host\n",
+            false
+        ));
+        assert!(has_tproxy_local_route(
+            "local 0.0.0.0/0 dev lo proto kernel scope host\n",
+            false
+        ));
+        assert!(!has_tproxy_local_route("", false));
+        assert!(has_tproxy_local_route(
+            "local ::/0 dev lo metric 1024\n",
+            true
+        ));
     }
 }

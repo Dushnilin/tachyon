@@ -341,8 +341,8 @@ export function renderSafeUpdateBanner(opts: {
   const toggleInput = E('input', {
     id: 'tachyon-safe-update-toggle',
     type: 'checkbox',
-    checked: snap.safe_update_enabled,
-    disabled: busy,
+    checked: snap.safe_update_enabled || undefined,
+    disabled: busy || undefined,
   }) as HTMLInputElement;
   toggleInput.checked = snap.safe_update_enabled;
   toggleInput.addEventListener('change', () => {
@@ -358,14 +358,14 @@ export function renderSafeUpdateBanner(opts: {
     {
       id: 'tachyon-safe-update-window',
       class: 'cbi-input-select',
-      disabled: busy,
+      disabled: busy || undefined,
     },
     [5, 10, 15].map((mins) =>
       E(
         'option',
         {
           value: String(mins),
-          selected: snap.safe_update_confirm_mins === mins,
+          selected: snap.safe_update_confirm_mins === mins || undefined,
         },
         `${mins} ${tr('мин', 'min')}`,
       ),

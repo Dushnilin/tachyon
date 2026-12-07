@@ -509,12 +509,15 @@ fn current_tai64n() -> [u8; 12] {
 }
 
 /// Build a WireGuard (or AWG when `s1_pad > 0` or `h1_type != 1`) Noise_IKpsk2 handshake initiation.
+/// When `h1_type == 1` and `reserved != [0, 0, 0]`, embeds Cloudflare WARP's 3-byte `reserved` (`client_id`)
+/// into packet header bytes `[1..4]` before computing `mac1`.
 pub fn build_wg_handshake_initiation(
     client_priv: &[u8; 32],
     peer_pub: &[u8; 32],
     sender_index: u32,
     h1_type: u32,
     s1_pad: usize,
+    reserved: [u8; 3],
 ) -> (Vec<u8>, WgInitiationState) {
     let client_secret = StaticSecret::from(*client_priv);
     let client_pub = PublicKey::from(&client_secret);
@@ -554,8 +557,12 @@ pub fn build_wg_handshake_initiation(
     h = blake2s_hash_two(&h, &encrypted_ts);
 
     // Core 148-byte WireGuard Handshake Initiation
+    let mut header = h1_type.to_le_bytes();
+    if h1_type == 1 && reserved != [0, 0, 0] {
+        header[1..4].copy_from_slice(&reserved);
+    }
     let mut body = Vec::with_capacity(148);
-    body.extend_from_slice(&h1_type.to_le_bytes());
+    body.extend_from_slice(&header);
     body.extend_from_slice(&sender_index.to_le_bytes());
     body.extend_from_slice(eph_bytes);
     body.extend_from_slice(&encrypted_static);
@@ -1274,7 +1281,7 @@ mod tests {
 
         // Standard WireGuard (H1=1, H2=2, S1=0, S2=0)
         let (init, state) =
-            build_wg_handshake_initiation(&client_priv, &resp_pub, 0x1234_5678, 1, 0);
+            build_wg_handshake_initiation(&client_priv, &resp_pub, 0x1234_5678, 1, 0, [0, 0, 0]);
         assert_eq!(init.len(), 148);
         let resp = build_mock_wg_response(&init, &resp_priv, 1, 0, 2, 0);
         assert!(verify_wg_handshake_response(&resp, &state, 2, 0));
@@ -1288,19 +1295,44 @@ mod tests {
         let other_priv = [0x33u8; 32];
         let other_pub = PublicKey::from(&StaticSecret::from(other_priv)).to_bytes();
         let (init_other, _other_state) =
-            build_wg_handshake_initiation(&client_priv, &other_pub, 0x1234_5678, 1, 0);
+            build_wg_handshake_initiation(&client_priv, &other_pub, 0x1234_5678, 1, 0, [0, 0, 0]);
         let wrong_resp = build_mock_wg_response(&init_other, &other_priv, 1, 0, 2, 0);
         assert!(!verify_wg_handshake_response(&wrong_resp, &state, 2, 0));
 
         // AmneziaWG (custom H1/H2 and padding S1=16, S2=12)
-        let (awg_init, awg_state) =
-            build_wg_handshake_initiation(&client_priv, &resp_pub, 0x9988_7766, 1001, 16);
+        let (awg_init, awg_state) = build_wg_handshake_initiation(
+            &client_priv,
+            &resp_pub,
+            0x9988_7766,
+            1001,
+            16,
+            [0, 0, 0],
+        );
         assert_eq!(awg_init.len(), 164);
         let awg_resp = build_mock_wg_response(&awg_init, &resp_priv, 1001, 16, 2002, 12);
         assert!(verify_wg_handshake_response(
             &awg_resp, &awg_state, 2002, 12
         ));
         assert!(!verify_wg_handshake_response(&awg_resp, &awg_state, 2, 12));
+
+        // Cloudflare WARP reserved bytes (`client_id`) embedded in [1..4] and covered by mac1
+        let reserved = [0x12, 0x34, 0x56];
+        let (warp_init, warp_state) =
+            build_wg_handshake_initiation(&client_priv, &resp_pub, 0x5566_7788, 1, 0, reserved);
+        assert_eq!(warp_init.len(), 148);
+        assert_eq!(&warp_init[0..4], &[1, 0x12, 0x34, 0x56]);
+        let mac1_key = blake2s_hash_two(WG_MAC1_LABEL, &resp_pub);
+        assert_eq!(
+            blake2s_mac128(&mac1_key, &warp_init[..116]),
+            warp_init[116..132]
+        );
+        // Response verification still works cleanly when initiation carried reserved bytes
+        let mut norm_for_mock = warp_init.clone();
+        norm_for_mock[1..4].copy_from_slice(&[0, 0, 0]);
+        let norm_mac1 = blake2s_mac128(&mac1_key, &norm_for_mock[..116]);
+        norm_for_mock[116..132].copy_from_slice(&norm_mac1);
+        let warp_resp = build_mock_wg_response(&norm_for_mock, &resp_priv, 1, 0, 2, 0);
+        assert!(verify_wg_handshake_response(&warp_resp, &warp_state, 2, 0));
     }
 
     #[test]

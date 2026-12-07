@@ -270,4 +270,49 @@ describe('safeUpdateBanner', () => {
     );
     expect(getSafeUpdateSnapshot().safe_update_confirm_mins).toBe(15);
   });
+
+  it('omits disabled attribute when not busy and sets it when busy', () => {
+    setSafeUpdateSnapshotForTest({
+      loaded: true,
+      safe_update_enabled: true,
+      safe_update_confirm_mins: 10,
+      pending: true,
+      remaining_secs: 120,
+      state: {
+        component: 'tachyon-core',
+        target_version: '0.7.4',
+        previous_version: '0.7.3',
+        started_at: 1000,
+        deadline_at: 1600,
+        confirm_mins: 10,
+        status: 'pending',
+      },
+    });
+
+    const enabledEl = renderSafeUpdateBanner({
+      disabled: false,
+    }) as unknown as FakeElement;
+    const enabledToggle = enabledEl.querySelector(
+      '#tachyon-safe-update-toggle',
+    );
+    const enabledWindow = enabledEl.querySelector(
+      '#tachyon-safe-update-window',
+    );
+    expect(enabledToggle?.attrs.disabled).toBeUndefined();
+    expect(enabledWindow?.attrs.disabled).toBeUndefined();
+    for (const btn of findAllButtons(enabledEl)) {
+      expect(btn.attrs.disabled).toBeUndefined();
+    }
+
+    const busyEl = renderSafeUpdateBanner({
+      disabled: true,
+    }) as unknown as FakeElement;
+    const busyToggle = busyEl.querySelector('#tachyon-safe-update-toggle');
+    const busyWindow = busyEl.querySelector('#tachyon-safe-update-window');
+    expect(busyToggle?.attrs.disabled).toBe('true');
+    expect(busyWindow?.attrs.disabled).toBe('true');
+    for (const btn of findAllButtons(busyEl)) {
+      expect(btn.attrs.disabled).toBe('true');
+    }
+  });
 });
