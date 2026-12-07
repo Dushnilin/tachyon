@@ -19722,18 +19722,12 @@ pub fn compile_safe_minimal_core_config_with_wan6(
             safe_boot_ips.push((host, port));
         }
     }
-    let safe_boot_uses_dhcp = safe_boot_ips.is_empty() && store.settings.dns_dhcp_fallback;
-    if safe_boot_ips.is_empty() && !safe_boot_uses_dhcp {
+    if safe_boot_ips.is_empty() {
         safe_boot_ips.push(("77.88.8.8".to_string(), 53));
     }
 
     let mut dns_servers_vec: Vec<Value> = Vec::new();
-    if safe_boot_uses_dhcp {
-        dns_servers_vec.push(json!({
-            "type": "dhcp",
-            "tag": "dns-bootstrap"
-        }));
-    } else if safe_boot_ips.len() == 1 {
+    if safe_boot_ips.len() == 1 {
         let (host, port) = &safe_boot_ips[0];
         dns_servers_vec.push(json!({
             "type": "udp",
@@ -19849,33 +19843,18 @@ pub fn compile_safe_minimal_core_config_with_wan6(
         dns_rules_vec.push(boot_rule);
     }
 
-    let mut safe_dns_map = Map::new();
-    safe_dns_map.insert("servers".into(), Value::Array(dns_servers_vec));
-    safe_dns_map.insert("rules".into(), Value::Array(dns_rules_vec));
-    safe_dns_map.insert("final".into(), json!("dns-remote"));
-    safe_dns_map.insert(
-        "strategy".into(),
-        json!(if ipv6_active {
-            "prefer_ipv4"
-        } else {
-            "ipv4_only"
-        }),
-    );
-    safe_dns_map.insert("reverse_mapping".into(), json!(true));
-    if store.settings.dns_optimistic {
-        safe_dns_map.insert("optimistic".into(), json!(true));
-    }
-    if store.settings.dns_serve_stale {
-        safe_dns_map.insert("serve_stale".into(), json!(true));
-    }
-    let safe_cache_path = crate::store::sanitize_cache_path(&store.settings.cache_path);
-
     json!({
         "log": {
             "level": crate::store::normalize_core_log_level(&store.settings.log_level),
             "timestamp": true
         },
-        "dns": Value::Object(safe_dns_map),
+        "dns": {
+            "servers": dns_servers_vec,
+            "rules": dns_rules_vec,
+            "final": "dns-remote",
+            "strategy": if ipv6_active { "prefer_ipv4" } else { "ipv4_only" },
+            "reverse_mapping": true
+        },
         "endpoints": [],
         "inbounds": [primary_inbound, dns_inbound],
         "outbounds": [
@@ -19894,12 +19873,6 @@ pub fn compile_safe_minimal_core_config_with_wan6(
             "default_domain_resolver": "dns-remote"
         },
         "experimental": {
-            "cache_file": {
-                "enabled": true,
-                "path": safe_cache_path,
-                "store_fakeip": store.settings.fakeip_enabled,
-                "store_rdrc": store.settings.store_rdrc
-            },
             "clash_api": Value::Object(clash_api_obj)
         }
     })
@@ -21073,6 +21046,9 @@ fn emit_tunnel_vpn_dns_servers_and_rules(
     }
 
     let mut register_tunnel = |ep_tag: &str, dns_type: &str| {
+        let Some(doms) = tag_domains.get(ep_tag).filter(|d| !d.is_empty()) else {
+            return;
+        };
         let safe_ep = safe_tailscale_id(ep_tag);
         let prefix = if dns_type == "openvpn" { "ovpn" } else { "oc" };
         let dns_tag = format!("dns-{prefix}-{safe_ep}");
@@ -21088,15 +21064,11 @@ fn emit_tunnel_vpn_dns_servers_and_rules(
                 "accept_default_resolvers": accept_default
             }));
         }
-        if let Some(doms) = tag_domains.get(ep_tag)
-            && !doms.is_empty()
-        {
-            dns_rules_vec.push(json!({
-                "action": "route",
-                "domain_suffix": doms,
-                "server": dns_tag
-            }));
-        }
+        dns_rules_vec.push(json!({
+            "action": "route",
+            "domain_suffix": doms,
+            "server": dns_tag
+        }));
     };
 
     for ep in endpoints {
@@ -42296,5 +42268,73 @@ Endpoint = 198.51.100.10:51820
                 && r["override_port"] == json!(8443)
                 && r["udp_timeout"] == json!("45s")
         }));
+    }
+
+    #[test]
+    fn test_tunnel_vpn_dns_not_emitted_without_configured_domains() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.outbound_sources.push(OutboundSource {
+            id: "out_gp_nodom".to_string(),
+            enabled: true,
+            name: "SubOpenConnect".to_string(),
+            source_type: "openconnect".to_string(),
+            server: "vpn.example.org".to_string(),
+            server_port: 443,
+            username: "u".to_string(),
+            password: "p".to_string(),
+            ..Default::default()
+        });
+        store.outbound_sources.push(OutboundSource {
+            id: "out_ovpn_nodom".to_string(),
+            enabled: true,
+            name: "SubOpenVPN".to_string(),
+            source_type: "openvpn".to_string(),
+            server: "ovpn.example.org".to_string(),
+            server_port: 1194,
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "sec_sub".to_string(),
+            enabled: true,
+            label: "Sub".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["out_gp_nodom".to_string(), "out_ovpn_nodom".to_string()],
+            user_domains: vec!["example.com".to_string()],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config(&store).expect("compile config without tunnel split-dns");
+        let dns_servers = cfg["dns"]["servers"].as_array().unwrap();
+        assert!(
+            !dns_servers
+                .iter()
+                .any(|s| matches!(s["type"].as_str(), Some("openconnect" | "openvpn"))),
+            "must not emit openconnect/openvpn dns servers when split-DNS domains are empty: {dns_servers:?}"
+        );
+    }
+
+    #[test]
+    fn test_safe_minimal_stays_strictly_minimal() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.dns_optimistic = true;
+        store.settings.dns_serve_stale = true;
+        store.settings.store_rdrc = true;
+        store.settings.dns_dhcp_fallback = true;
+        store.settings.bootstrap_dns_servers.clear();
+
+        let safe = compile_safe_minimal_core_config(&store);
+        let servers = safe["dns"]["servers"].as_array().unwrap();
+        assert!(
+            !servers.iter().any(|s| s["type"] == "dhcp"),
+            "safe_minimal must not depend on dhcp dns server: {servers:?}"
+        );
+        assert!(servers.iter().any(|s| s["tag"] == "dns-bootstrap"
+            && s["type"] == "udp"
+            && s["server"] == "77.88.8.8"));
+        assert!(safe["dns"].get("optimistic").is_none());
+        assert!(safe["dns"].get("serve_stale").is_none());
+        assert!(safe["experimental"].get("cache_file").is_none());
+        assert!(safe["experimental"]["clash_api"].is_object());
     }
 }

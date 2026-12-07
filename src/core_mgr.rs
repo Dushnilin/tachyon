@@ -1595,8 +1595,46 @@ impl CoreManager {
         let pattern = format!("{key}[");
         let idx = reason.find(&pattern)?;
         let rest = &reason[idx + pattern.len()..];
-        let end = rest.find(']')?;
-        rest[..end].trim().parse::<usize>().ok()
+        let trimmed = rest.trim_start();
+        let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            return None;
+        }
+        let after = trimmed.get(digits.len()..)?.trim_start();
+        if after.starts_with(']') || after.starts_with(':') {
+            digits.parse::<usize>().ok()
+        } else {
+            None
+        }
+    }
+
+    fn rule_obj_has_matcher_besides(
+        obj: &serde_json::Map<String, Value>,
+        removed_key: &str,
+    ) -> bool {
+        obj.keys().any(|k| {
+            k != removed_key
+                && !matches!(
+                    k.as_str(),
+                    "action"
+                        | "inbound"
+                        | "auth_user"
+                        | "outbound"
+                        | "server"
+                        | "to"
+                        | "type"
+                        | "mode"
+                        | "invert"
+                        | "reject_unresolved_direct"
+                        | "override_address"
+                        | "override_port"
+                        | "udp_timeout"
+                        | "rewrite_ttl"
+                        | "disable_cache"
+                        | "strategy"
+                        | "rcode"
+                )
+        })
     }
 
     fn extract_unknown_field_name(norm: &str) -> Option<String> {
@@ -1618,6 +1656,47 @@ impl CoreManager {
     fn strip_optional_unknown_fields(cfg_val: &mut Value, reason: &str) -> bool {
         let norm = Self::normalize_unknown_field_reason(reason);
         let mut changed = false;
+        if norm.to_ascii_lowercase().contains("not implemented yet")
+            && norm.contains("dns.servers")
+            && let Some(idx) = Self::extract_bracket_index(&norm, "servers")
+        {
+            let removed_tag = cfg_val
+                .pointer_mut("/dns/servers")
+                .and_then(Value::as_array_mut)
+                .and_then(|arr| {
+                    if idx < arr.len() {
+                        let tag = arr[idx]
+                            .get("tag")
+                            .or_else(|| arr[idx].get("id"))
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string);
+                        arr.remove(idx);
+                        tag
+                    } else {
+                        None
+                    }
+                });
+            if let Some(tag) = removed_tag {
+                if let Some(srvs) = cfg_val
+                    .pointer_mut("/dns/servers")
+                    .and_then(Value::as_array_mut)
+                {
+                    for srv in srvs {
+                        if let Some(members) = srv.get_mut("servers").and_then(Value::as_array_mut)
+                        {
+                            members.retain(|m| m.as_str() != Some(tag.as_str()));
+                        }
+                    }
+                }
+                if let Some(rules) = cfg_val
+                    .pointer_mut("/dns/rules")
+                    .and_then(Value::as_array_mut)
+                {
+                    rules.retain(|r| r.get("server").and_then(Value::as_str) != Some(tag.as_str()));
+                }
+                return true;
+            }
+        }
         for field in ["tcp_profile", "tcp_fragment"] {
             if norm.contains(&format!("json: unknown field \"{field}\""))
                 || norm.contains(&format!("unknown field `{field}`"))
@@ -1642,6 +1721,53 @@ impl CoreManager {
                 "type" | "tag" | "outbounds" | "servers" | "rules" | "inbounds" | "route" | "dns"
             )
         {
+            if field == "reject_unresolved_direct" {
+                if let Some(rules) = cfg_val
+                    .pointer_mut("/route/rules")
+                    .and_then(Value::as_array_mut)
+                {
+                    for item in rules {
+                        if let Some(map) = item.as_object_mut()
+                            && map.remove("reject_unresolved_direct").is_some()
+                        {
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    return true;
+                }
+            }
+            if matches!(field.as_str(), "ip_is_local" | "source_ip_is_local") {
+                if let Some(rules) = cfg_val
+                    .pointer_mut("/route/rules")
+                    .and_then(Value::as_array_mut)
+                {
+                    let before_len = rules.len();
+                    rules.retain_mut(|item| {
+                        let Some(map) = item.as_object_mut() else {
+                            return true;
+                        };
+                        if map.contains_key(&field) {
+                            changed = true;
+                            if Self::rule_obj_has_matcher_besides(map, &field) {
+                                map.remove(&field);
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            true
+                        }
+                    });
+                    if rules.len() != before_len {
+                        changed = true;
+                    }
+                }
+                if changed {
+                    return true;
+                }
+            }
             for array_key in ["outbounds", "endpoints", "inbounds"] {
                 if let Some(idx) = Self::extract_bracket_index(&norm, array_key)
                     && let Some(map) = cfg_val
@@ -1657,6 +1783,28 @@ impl CoreManager {
                 && let Some(map) = cfg_val
                     .pointer_mut(&format!("/dns/servers/{idx}"))
                     .and_then(Value::as_object_mut)
+                && map.remove(&field).is_some()
+            {
+                return true;
+            }
+            if norm.contains("route.rules")
+                && let Some(idx) = Self::extract_bracket_index(&norm, "rules")
+                && let Some(map) = cfg_val
+                    .pointer_mut(&format!("/route/rules/{idx}"))
+                    .and_then(Value::as_object_mut)
+                && map.contains_key(&field)
+                && Self::rule_obj_has_matcher_besides(map, &field)
+                && map.remove(&field).is_some()
+            {
+                return true;
+            }
+            if norm.contains("dns.rules")
+                && let Some(idx) = Self::extract_bracket_index(&norm, "rules")
+                && let Some(map) = cfg_val
+                    .pointer_mut(&format!("/dns/rules/{idx}"))
+                    .and_then(Value::as_object_mut)
+                && map.contains_key(&field)
+                && Self::rule_obj_has_matcher_besides(map, &field)
                 && map.remove(&field).is_some()
             {
                 return true;
@@ -2065,6 +2213,12 @@ impl CoreManager {
             rs_obj.remove("download_detour");
             rs_obj.remove("http_client");
             rs_obj.remove("update_interval");
+            rs_obj.remove("delta_update");
+            rs_obj.remove("initial_path");
+            rs_obj.remove("mmap");
+            rs_obj.remove("cache_interval");
+            rs_obj.remove("cache_file");
+            rs_obj.remove("mode");
             rs_obj.insert("type".into(), json!("local"));
             rs_obj.insert("format".into(), json!("source"));
             rs_obj.insert("path".into(), json!(fallback_json.to_string_lossy()));
@@ -2490,7 +2644,7 @@ impl CoreManager {
             .spawn()
             .map_err(|e| format!("tachyon-core spawn failed: {e:#}"))?;
 
-        for _ in 0..4 {
+        for _ in 0..16 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             if let Ok(Some(status)) = child.try_wait() {
                 let mut early_err = String::new();
@@ -2848,7 +3002,7 @@ impl CoreManager {
             )
         })
         .await;
-        let (cfg_path, prepared_cfg, mut quarantined) = match boxed_fut(|| {
+        let (cfg_path, mut prepared_cfg, mut quarantined) = match boxed_fut(|| {
             self.prepare_and_write_validated_core_config(
                 &store_snapshot,
                 cfg_val,
@@ -2928,86 +3082,110 @@ impl CoreManager {
         {
             Ok(c) => c,
             Err(first_err) if !quarantined.contains_key("_core_runtime") => {
-                safe_minimal_active = true;
-                let (key, label) = Self::attribute_error_to_store_entity(
-                    &first_err,
-                    &prepared_cfg,
-                    &store_snapshot,
-                );
-                let pretty = Self::format_fault_reason(&first_err);
-                quarantined.entry(key).or_insert_with(|| {
-                    format!("{label}: сбой запуска ({pretty}). Включён безопасный режим.")
-                });
-                quarantined
-                    .entry("_core_runtime".to_string())
-                    .or_insert_with(|| {
-                        format!(
-                            "Ядро завершилось при запуске ({pretty}). Выполнен перезапуск в безопасном минимальном режиме (DNS + direct)."
-                        )
-                    });
-                Self::write_section_errors(&quarantined);
-                if self.state.live.read().await.lkg_observing
-                    && !self.auto_rollback_in_flight.load(Ordering::Acquire)
-                {
-                    drop(reload_guard_opt.take());
-                    let early_reason =
-                        format!("Ранний сбой запуска tachyon-core ({pretty}); выполнен автооткат");
-                    match boxed_fut(|| self.auto_rollback_to_working_config(&early_reason, None))
-                        .await
-                    {
-                        Ok(true) => return Ok(()),
-                        Ok(false) => {
-                            self.state.live.write().await.push_event(
-                                "warn",
-                                "core_mgr",
-                                &format!(
-                                    "Ранний сбой запуска tachyon-core ({pretty}); автооткат не применился, запуск в безопасном минимальном режиме"
-                                ),
-                            );
-                        }
-                        Err(rb_err) => {
-                            self.state.live.write().await.push_event(
-                                "warn",
-                                "core_mgr",
-                                &format!(
-                                    "Ранний сбой запуска tachyon-core ({pretty}); ошибка автоотката ({rb_err:#}), запуск в безопасном минимальном режиме"
-                                ),
-                            );
-                        }
+                let mut retried_child = None;
+                let mut patched_cfg = prepared_cfg.clone();
+                if Self::strip_optional_unknown_fields(&mut patched_cfg, &first_err) {
+                    let _ = Self::write_core_runtime_config_if_changed(&cfg_path, &patched_cfg);
+                    if cfg_path == self.state.path {
+                        self.state.refresh_disk_fingerprint();
                     }
-                    reload_guard_opt = Some(self.reload_lock.lock().await);
+                    if let Ok(c) = boxed_fut(|| {
+                        Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit, overlay_path)
+                    })
+                    .await
+                    {
+                        prepared_cfg = patched_cfg;
+                        retried_child = Some(c);
+                    }
                 }
-                self.state.live.write().await.push_event(
-                    "warn",
-                    "core_mgr",
-                    &format!(
-                        "Ранний сбой запуска tachyon-core ({pretty}); повторный запуск в безопасном минимальном режиме"
-                    ),
-                );
-                let safe_cfg = config_gen::compile_safe_minimal_core_config_with_wan6(
-                    &store_snapshot,
-                    startup_wan6.wan6_available,
-                );
-                if let Err(e) = Self::write_core_runtime_config_if_changed(&cfg_path, &safe_cfg) {
-                    cleanup_failed_start(
-                        veto.is_some(),
-                        format!("failed to write safe fallback config: {e:#}"),
-                    )
-                    .await;
-                    return Err(e);
-                }
-                if cfg_path == self.state.path {
-                    self.state.refresh_disk_fingerprint();
-                }
-                match boxed_fut(|| {
-                    Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit, overlay_path)
-                })
-                .await
-                {
-                    Ok(c) => c,
-                    Err(second_err) => {
-                        cleanup_failed_start(veto.is_some(), second_err.clone()).await;
-                        anyhow::bail!("{second_err}");
+                if let Some(c) = retried_child {
+                    c
+                } else {
+                    safe_minimal_active = true;
+                    let (key, label) = Self::attribute_error_to_store_entity(
+                        &first_err,
+                        &prepared_cfg,
+                        &store_snapshot,
+                    );
+                    let pretty = Self::format_fault_reason(&first_err);
+                    quarantined.entry(key).or_insert_with(|| {
+                        format!("{label}: сбой запуска ({pretty}). Включён безопасный режим.")
+                    });
+                    quarantined
+                        .entry("_core_runtime".to_string())
+                        .or_insert_with(|| {
+                            format!(
+                                "Ядро завершилось при запуске ({pretty}). Выполнен перезапуск в безопасном минимальном режиме (DNS + direct)."
+                            )
+                        });
+                    Self::write_section_errors(&quarantined);
+                    if self.state.live.read().await.lkg_observing
+                        && !self.auto_rollback_in_flight.load(Ordering::Acquire)
+                    {
+                        drop(reload_guard_opt.take());
+                        let early_reason = format!(
+                            "Ранний сбой запуска tachyon-core ({pretty}); выполнен автооткат"
+                        );
+                        match boxed_fut(|| {
+                            self.auto_rollback_to_working_config(&early_reason, None)
+                        })
+                        .await
+                        {
+                            Ok(true) => return Ok(()),
+                            Ok(false) => {
+                                self.state.live.write().await.push_event(
+                                    "warn",
+                                    "core_mgr",
+                                    &format!(
+                                        "Ранний сбой запуска tachyon-core ({pretty}); автооткат не применился, запуск в безопасном минимальном режиме"
+                                    ),
+                                );
+                            }
+                            Err(rb_err) => {
+                                self.state.live.write().await.push_event(
+                                    "warn",
+                                    "core_mgr",
+                                    &format!(
+                                        "Ранний сбой запуска tachyon-core ({pretty}); ошибка автоотката ({rb_err:#}), запуск в безопасном минимальном режиме"
+                                    ),
+                                );
+                            }
+                        }
+                        reload_guard_opt = Some(self.reload_lock.lock().await);
+                    }
+                    self.state.live.write().await.push_event(
+                        "warn",
+                        "core_mgr",
+                        &format!(
+                            "Ранний сбой запуска tachyon-core ({pretty}); повторный запуск в безопасном минимальном режиме"
+                        ),
+                    );
+                    let safe_cfg = config_gen::compile_safe_minimal_core_config_with_wan6(
+                        &store_snapshot,
+                        startup_wan6.wan6_available,
+                    );
+                    if let Err(e) = Self::write_core_runtime_config_if_changed(&cfg_path, &safe_cfg)
+                    {
+                        cleanup_failed_start(
+                            veto.is_some(),
+                            format!("failed to write safe fallback config: {e:#}"),
+                        )
+                        .await;
+                        return Err(e);
+                    }
+                    if cfg_path == self.state.path {
+                        self.state.refresh_disk_fingerprint();
+                    }
+                    match boxed_fut(|| {
+                        Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit, overlay_path)
+                    })
+                    .await
+                    {
+                        Ok(c) => c,
+                        Err(second_err) => {
+                            cleanup_failed_start(veto.is_some(), second_err.clone()).await;
+                            anyhow::bail!("{second_err}");
+                        }
                     }
                 }
             }
@@ -16401,5 +16579,147 @@ mod core_mgr_tests {
             srv.abort();
             let _ = std::fs::remove_dir_all(&dir);
         });
+    }
+
+    #[test]
+    fn test_extract_bracket_index_handles_unclosed_dns_servers_format() {
+        assert_eq!(
+            CoreManager::extract_bracket_index(
+                "run: dns section: dns.servers[10: dns server type \"openconnect\" not implemented yet",
+                "servers"
+            ),
+            Some(10)
+        );
+        assert_eq!(
+            CoreManager::extract_bracket_index(
+                "route.rules[3].ip_is_local: json: unknown field \"ip_is_local\"",
+                "rules"
+            ),
+            Some(3)
+        );
+        assert_eq!(
+            CoreManager::extract_bracket_index("dns.servers[abc: bad", "servers"),
+            None
+        );
+    }
+
+    #[test]
+    fn test_strip_optional_unknown_fields_handles_rc6_route_fields_and_unimplemented_dns() {
+        let mut cfg = json!({
+            "dns": {
+                "servers": [
+                    { "type": "openconnect", "tag": "dns-oc-corp", "endpoint": "corp-oc" },
+                    { "type": "udp", "tag": "dns-remote", "server": "1.1.1.1", "server_port": 53 }
+                ],
+                "rules": [
+                    { "action": "route", "domain_suffix": ["corp.internal"], "server": "dns-oc-corp" },
+                    { "action": "route", "domain_suffix": ["example.com"], "server": "dns-remote" }
+                ]
+            },
+            "route": {
+                "rules": [
+                    {
+                        "action": "resolve",
+                        "inbound": ["srv-1"],
+                        "server": "dns-remote",
+                        "reject_unresolved_direct": true
+                    },
+                    {
+                        "action": "reject",
+                        "inbound": ["srv-1"],
+                        "ip_is_local": true
+                    },
+                    {
+                        "action": "reject",
+                        "inbound": ["srv-1"],
+                        "ip_is_local": true,
+                        "ip_cidr": ["10.0.0.0/8"]
+                    }
+                ]
+            }
+        });
+
+        assert!(CoreManager::strip_optional_unknown_fields(
+            &mut cfg,
+            "run: dns section: dns.servers[0: dns server type \"openconnect\" not implemented yet"
+        ));
+        let dns_servers = cfg["dns"]["servers"].as_array().unwrap();
+        assert_eq!(dns_servers.len(), 1);
+        assert_eq!(dns_servers[0]["tag"], json!("dns-remote"));
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        assert_eq!(dns_rules.len(), 1);
+        assert_eq!(dns_rules[0]["server"], json!("dns-remote"));
+
+        assert!(CoreManager::strip_optional_unknown_fields(
+            &mut cfg,
+            "route.rules[0].reject_unresolved_direct: unknown field \"reject_unresolved_direct\""
+        ));
+        assert!(
+            cfg["route"]["rules"][0]
+                .get("reject_unresolved_direct")
+                .is_none()
+        );
+        assert_eq!(cfg["route"]["rules"][0]["action"], json!("resolve"));
+        assert_eq!(cfg["route"]["rules"][0]["server"], json!("dns-remote"));
+
+        assert!(CoreManager::strip_optional_unknown_fields(
+            &mut cfg,
+            "route.rules[1].ip_is_local: json: unknown field \"ip_is_local\""
+        ));
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+        // Standalone `{action: reject, inbound: [srv-1], ip_is_local: true}` must be removed whole
+        // (never turned into catch-all reject), while the rule that also has `ip_cidr` stays.
+        assert_eq!(route_rules.len(), 2);
+        assert_eq!(route_rules[0]["action"], json!("resolve"));
+        assert!(route_rules[1].get("ip_is_local").is_none());
+        assert_eq!(route_rules[1]["ip_cidr"], json!(["10.0.0.0/8"]));
+    }
+
+    #[test]
+    fn test_strip_broken_ruleset_removes_remote_only_fields() {
+        let mut cfg = json!({
+            "route": {
+                "rule_set": [{
+                    "tag": "trs-youtube",
+                    "type": "remote",
+                    "format": "binary",
+                    "url": "https://example.org/youtube.trs",
+                    "initial_path": "/tmp/youtube.trs",
+                    "http_client": "tachyon-direct-download",
+                    "update_interval": "1d",
+                    "delta_update": true,
+                    "mmap": true,
+                    "cache_interval": "1h",
+                    "cache_file": true,
+                    "mode": "mmap"
+                }]
+            }
+        });
+
+        assert!(CoreManager::strip_broken_entity_from_cfg(
+            &mut cfg,
+            "route.rule_set[0]: failed to fetch"
+        ));
+        let rs = cfg["route"]["rule_set"][0].as_object().unwrap();
+        assert_eq!(rs.get("type"), Some(&json!("local")));
+        assert_eq!(rs.get("format"), Some(&json!("source")));
+        assert!(rs.get("path").is_some());
+        for removed in [
+            "url",
+            "download_detour",
+            "http_client",
+            "update_interval",
+            "delta_update",
+            "initial_path",
+            "mmap",
+            "cache_interval",
+            "cache_file",
+            "mode",
+        ] {
+            assert!(
+                !rs.contains_key(removed),
+                "field {removed} must be stripped"
+            );
+        }
     }
 }

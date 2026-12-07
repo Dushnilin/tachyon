@@ -2329,7 +2329,16 @@ fn migrate_rule_to_v1(rule: &Value, is_dns: bool) -> Value {
             .or_else(|| m.get("action").and_then(Value::as_str))
     };
 
-    if let Some(t) = target
+    let action_str = m.get("action").and_then(Value::as_str);
+    let allow_dsl = if is_dns {
+        (m.contains_key("server") && matches!(action_str, None | Some("route")))
+            || (!m.contains_key("server") && action_str == Some("reject"))
+    } else {
+        !m.contains_key("server")
+    };
+
+    if allow_dsl
+        && let Some(t) = target
         && m.get("invert").and_then(Value::as_bool) != Some(true)
         && m.get("type").is_none()
     {
@@ -2398,8 +2407,12 @@ fn migrate_rule_to_v1(rule: &Value, is_dns: bool) -> Value {
     let mut dst = Map::new();
     for (k, v) in m {
         match k.as_str() {
-            "outbound" | "server" => {
+            "outbound" => {
                 dst.insert("to".to_string(), v.clone());
+            }
+            "server" => {
+                let dst_key = if is_dns { "to" } else { "server" };
+                dst.insert(dst_key.to_string(), v.clone());
             }
             "rule_set" => {
                 dst.insert("ruleset".to_string(), v.clone());
@@ -2493,4 +2506,56 @@ pub fn apply_overlay_file_to_value(base: &mut Value, overlay_path: &str) -> anyh
         .ok_or_else(|| anyhow::anyhow!("parse overlay '{clean}': invalid JSON/YAML"))?;
     merge_config_overlay(base, &ov_val);
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_migrate_rule_to_v1_preserves_route_resolve_server_and_dns_evaluate() {
+        let route_with_reject = json!({
+            "action": "resolve",
+            "inbound": ["srv-1"],
+            "server": "dns-remote",
+            "reject_unresolved_direct": true
+        });
+        let migrated_with_reject = migrate_rule_to_v1(&route_with_reject, false);
+        assert!(migrated_with_reject.is_object());
+        assert_eq!(migrated_with_reject["action"], json!("resolve"));
+        assert_eq!(migrated_with_reject["server"], json!("dns-remote"));
+        assert_eq!(migrated_with_reject["listener"], json!(["srv-1"]));
+        assert_eq!(
+            migrated_with_reject["reject_unresolved_direct"],
+            json!(true)
+        );
+        assert!(migrated_with_reject.get("to").is_none());
+
+        let route_plain = json!({
+            "action": "resolve",
+            "inbound": ["srv-1"],
+            "server": "dns-remote"
+        });
+        let migrated_plain = migrate_rule_to_v1(&route_plain, false);
+        assert!(migrated_plain.is_object());
+        assert_eq!(migrated_plain["action"], json!("resolve"));
+        assert_eq!(migrated_plain["server"], json!("dns-remote"));
+        assert_eq!(migrated_plain["listener"], json!(["srv-1"]));
+        assert!(migrated_plain.get("to").is_none());
+
+        let dns_eval = json!({
+            "action": "evaluate",
+            "domain_suffix": ["ru"],
+            "server": "dns-sec-ru"
+        });
+        let migrated_eval = migrate_rule_to_v1(&dns_eval, true);
+        assert!(
+            migrated_eval.is_object(),
+            "evaluate rule must not collapse to compact DSL: {migrated_eval:?}"
+        );
+        assert_eq!(migrated_eval["action"], json!("evaluate"));
+        assert_eq!(migrated_eval["to"], json!("dns-sec-ru"));
+        assert_eq!(migrated_eval["domain_suffix"], json!(["ru"]));
+    }
 }
