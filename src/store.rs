@@ -11687,6 +11687,64 @@ fn fill_outbound_source_from_uci_block(
             src.openconnect_hip_report = true;
         }
     }
+    if !from_section || st == "openvpn" {
+        if src.openvpn_proto.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_proto"])
+        {
+            src.openvpn_proto = v.to_string();
+        }
+        if src.openvpn_cipher.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_cipher"])
+        {
+            src.openvpn_cipher = v.to_string();
+        }
+        if src.openvpn_auth.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_auth"])
+        {
+            src.openvpn_auth = v.to_string();
+        }
+        if src.openvpn_mtu == 0 {
+            let mtu = b.opt_u16(&["openvpn_mtu"]);
+            if mtu > 0 {
+                src.openvpn_mtu = mtu;
+            }
+        }
+        if src.openvpn_ca.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_ca"])
+        {
+            src.openvpn_ca = v.to_string();
+        }
+        if src.openvpn_cert.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_cert"])
+        {
+            src.openvpn_cert = v.to_string();
+        }
+        if src.openvpn_key.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_key"])
+        {
+            src.openvpn_key = v.to_string();
+        }
+        if src.openvpn_tls_auth.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_tls_auth"])
+        {
+            src.openvpn_tls_auth = v.to_string();
+        }
+        if src.openvpn_tls_crypt.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_tls_crypt"])
+        {
+            src.openvpn_tls_crypt = v.to_string();
+        }
+        if src.openvpn_key_direction.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_key_direction"])
+        {
+            src.openvpn_key_direction = v.to_string();
+        }
+        if src.openvpn_config.is_empty()
+            && let Some(v) = b.opt_any(&["openvpn_config"])
+        {
+            src.openvpn_config = v.to_string();
+        }
+    }
     if (!from_section || st == "openvpn" || st == "openconnect") && src.vpn_dns_domains.is_empty() {
         let doms = b.clean_tokens(&["vpn_dns_domains", "dns_domains"]);
         if !doms.is_empty() {
@@ -13565,102 +13623,100 @@ pub(crate) fn write_store_json_if_changed(
 }
 
 impl AppState {
-    pub fn load_or_create(path: impl AsRef<Path>) -> anyhow::Result<Arc<Self>> {
-        let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        let yaml_mode = is_yaml_store_path(&path);
-        let lkg_path = if yaml_mode {
-            path.with_file_name("tachyon.known_good.yaml")
-        } else {
-            path.with_file_name("tachyon.known_good.json")
-        };
-        let legacy_lkg_path = path.with_file_name("tachyon.known_good.json");
-
-        let mut recovery_warning: Option<String> = None;
-        let legacy_json_path = path.with_file_name("tachyon.json");
-
-        // Live legacy `tachyon.json` always takes precedence over stale `tachyon.known_good.json`
-        // (and over an older `tachyon.yaml`, e.g. after a temporary rollback to JSON)
-        // when auto-migrating to unified `tachyon.yaml`.
-        let should_migrate_legacy = yaml_mode
-            && legacy_json_path.try_exists()?
-            && (!path.try_exists()? || file_mtime_ns(&legacy_json_path) > file_mtime_ns(&path));
-        let mut data = if should_migrate_legacy {
-            let legacy_raw = std::fs::read_to_string(&legacy_json_path)?;
-            if let Some(parent) = path.parent() {
-                let backup_dir = parent.join("backup-pre-yaml");
-                let backup_path = backup_dir.join("tachyon.json");
-                let _ = crypto_gen::write_file_if_changed(&backup_path, legacy_raw.as_bytes());
-                if legacy_lkg_path.is_file()
-                    && let Ok(lkg_raw) = std::fs::read(&legacy_lkg_path)
-                {
-                    let _ = crypto_gen::write_file_if_changed(
-                        backup_dir.join("tachyon.known_good.json"),
-                        &lkg_raw,
-                    );
-                }
-                if path.is_file()
-                    && let Ok(prev_yaml) = std::fs::read(&path)
-                {
-                    let _ = crypto_gen::write_file_if_changed(
-                        backup_dir.join("tachyon.yaml.prev"),
-                        &prev_yaml,
-                    );
-                    let _ = std::fs::remove_file(&path);
-                }
-            }
-            let (mut parsed, _) = parse_store_from_str_tolerant(&legacy_raw)?;
-            let _ = normalize_loaded_store_data(&mut parsed, &legacy_raw, &path);
-            let written_yaml = write_store_json_if_changed(&path, &parsed).unwrap_or(false);
-            let _ = write_store_json_if_changed(&lkg_path, &parsed);
-            if path.is_file()
-                && (written_yaml || std::fs::metadata(&path).is_ok_and(|m| m.len() > 0))
+    #[inline(never)]
+    fn load_or_create_migrate_legacy(
+        path: &Path,
+        lkg_path: &Path,
+        legacy_json_path: &Path,
+        legacy_lkg_path: &Path,
+    ) -> anyhow::Result<(Box<RouterStoreData>, Option<String>)> {
+        let legacy_raw = std::fs::read_to_string(legacy_json_path)?;
+        if let Some(parent) = path.parent() {
+            let backup_dir = parent.join("backup-pre-yaml");
+            let backup_path = backup_dir.join("tachyon.json");
+            let _ = crypto_gen::write_file_if_changed(&backup_path, legacy_raw.as_bytes());
+            if legacy_lkg_path.is_file()
+                && let Ok(lkg_raw) = std::fs::read(legacy_lkg_path)
             {
-                let _ = std::fs::remove_file(&legacy_json_path);
-                if legacy_lkg_path.is_file() {
-                    let _ = std::fs::remove_file(&legacy_lkg_path);
-                }
+                let _ = crypto_gen::write_file_if_changed(
+                    backup_dir.join("tachyon.known_good.json"),
+                    &lkg_raw,
+                );
             }
-            recovery_warning = Some(format!(
-                "Автомиграция {} -> {} (резервная копия сохранена в backup-pre-yaml/tachyon.json)",
-                legacy_json_path.display(),
-                path.display()
-            ));
-            parsed
-        } else if path.try_exists()? || lkg_path.try_exists()? {
-            let (raw, mut parsed, needs_rewrite, warn_opt) =
-                recover_or_load_existing_store(&path, &lkg_path)?;
-            recovery_warning = warn_opt;
-            if yaml_mode {
-                hydrate_sub_cache_from_tmpfs(&path, &mut parsed);
+            if path.is_file()
+                && let Ok(prev_yaml) = std::fs::read(path)
+            {
+                let _ = crypto_gen::write_file_if_changed(
+                    backup_dir.join("tachyon.yaml.prev"),
+                    &prev_yaml,
+                );
+                let _ = std::fs::remove_file(path);
             }
-            let migrated = normalize_loaded_store_data(&mut parsed, &raw, &path) || needs_rewrite;
-            if migrated {
-                let _ = write_store_json_if_changed(&path, &parsed);
-            }
-            parsed
-        } else if yaml_mode && legacy_lkg_path.try_exists()? {
-            let (raw, mut parsed, _, warn_opt) =
-                recover_or_load_existing_store(&path, &legacy_lkg_path)?;
-            recovery_warning = warn_opt;
-            hydrate_sub_cache_from_tmpfs(&path, &mut parsed);
-            let _ = normalize_loaded_store_data(&mut parsed, &raw, &path);
-            let _ = write_store_json_if_changed(&path, &parsed);
-            let _ = write_store_json_if_changed(&lkg_path, &parsed);
-            parsed
-        } else {
-            let default_data = RouterStoreData::default();
-            let _ = write_store_json_if_changed(&path, &default_data);
-            default_data
-        };
-        if yaml_mode {
-            hydrate_sub_cache_from_tmpfs(&path, &mut data);
         }
+        let (mut parsed, _) = parse_store_from_str_tolerant(&legacy_raw)?;
+        let _ = normalize_loaded_store_data(&mut parsed, &legacy_raw, path);
+        let written_yaml = write_store_json_if_changed(path, &parsed).unwrap_or(false);
+        let _ = write_store_json_if_changed(lkg_path, &parsed);
+        if path.is_file() && (written_yaml || std::fs::metadata(path).is_ok_and(|m| m.len() > 0)) {
+            let _ = std::fs::remove_file(legacy_json_path);
+            if legacy_lkg_path.is_file() {
+                let _ = std::fs::remove_file(legacy_lkg_path);
+            }
+        }
+        let recovery_warning = Some(format!(
+            "Автомиграция {} -> {} (резервная копия сохранена в backup-pre-yaml/tachyon.json)",
+            legacy_json_path.display(),
+            path.display()
+        ));
+        Ok((Box::new(parsed), recovery_warning))
+    }
 
+    #[inline(never)]
+    fn load_or_create_existing(
+        path: &Path,
+        lkg_path: &Path,
+        yaml_mode: bool,
+    ) -> anyhow::Result<(Box<RouterStoreData>, Option<String>)> {
+        let (raw, mut parsed, needs_rewrite, warn_opt) =
+            recover_or_load_existing_store(path, lkg_path)?;
+        if yaml_mode {
+            hydrate_sub_cache_from_tmpfs(path, &mut parsed);
+        }
+        let migrated = normalize_loaded_store_data(&mut parsed, &raw, path) || needs_rewrite;
+        if migrated {
+            let _ = write_store_json_if_changed(path, &parsed);
+        }
+        Ok((Box::new(parsed), warn_opt))
+    }
+
+    #[inline(never)]
+    fn load_or_create_legacy_lkg(
+        path: &Path,
+        lkg_path: &Path,
+        legacy_lkg_path: &Path,
+    ) -> anyhow::Result<(Box<RouterStoreData>, Option<String>)> {
+        let (raw, mut parsed, _, warn_opt) = recover_or_load_existing_store(path, legacy_lkg_path)?;
+        hydrate_sub_cache_from_tmpfs(path, &mut parsed);
+        let _ = normalize_loaded_store_data(&mut parsed, &raw, path);
+        let _ = write_store_json_if_changed(path, &parsed);
+        let _ = write_store_json_if_changed(lkg_path, &parsed);
+        Ok((Box::new(parsed), warn_opt))
+    }
+
+    #[inline(never)]
+    fn load_or_create_default(path: &Path) -> Box<RouterStoreData> {
+        let default_data = Box::new(RouterStoreData::default());
+        let _ = write_store_json_if_changed(path, &default_data);
+        default_data
+    }
+
+    #[inline(never)]
+    fn build_initial_app_state(
+        path: PathBuf,
+        lkg_path: PathBuf,
+        data: Box<RouterStoreData>,
+        recovery_warning: Option<String>,
+    ) -> Arc<Self> {
         let disk_mtime = file_mtime_ns(&path);
         let disk_sha = file_sha256_hex(&path).unwrap_or_default();
 
@@ -13693,10 +13749,10 @@ impl AppState {
         #[cfg(test)]
         let (loaded_sessions, loaded_users) = (HashMap::new(), HashMap::new());
 
-        Ok(Arc::new(Self {
+        Arc::new(Self {
             path,
             lkg_path,
-            data: RwLock::new(data),
+            data: RwLock::new(*data),
             live: RwLock::new(live),
             sessions: RwLock::new(loaded_sessions),
             session_users: RwLock::new(loaded_users),
@@ -13706,7 +13762,60 @@ impl AppState {
             last_disk_mtime_ns: PortableAtomicU64::new(disk_mtime),
             last_disk_sha256: std::sync::RwLock::new(disk_sha),
             store_generation: PortableAtomicU64::new(1),
-        }))
+        })
+    }
+
+    pub fn load_or_create(path: impl AsRef<Path>) -> anyhow::Result<Arc<Self>> {
+        Self::load_or_create_impl(path.as_ref())
+    }
+
+    #[inline(never)]
+    fn load_or_create_impl(path_ref: &Path) -> anyhow::Result<Arc<Self>> {
+        let path = path_ref.to_path_buf();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let yaml_mode = is_yaml_store_path(&path);
+        let lkg_path = if yaml_mode {
+            path.with_file_name("tachyon.known_good.yaml")
+        } else {
+            path.with_file_name("tachyon.known_good.json")
+        };
+        let legacy_lkg_path = path.with_file_name("tachyon.known_good.json");
+        let legacy_json_path = path.with_file_name("tachyon.json");
+
+        // Live legacy `tachyon.json` always takes precedence over stale `tachyon.known_good.json`
+        // (and over an older `tachyon.yaml`, e.g. after a temporary rollback to JSON)
+        // when auto-migrating to unified `tachyon.yaml`.
+        let should_migrate_legacy = yaml_mode
+            && legacy_json_path.try_exists()?
+            && (!path.try_exists()? || file_mtime_ns(&legacy_json_path) > file_mtime_ns(&path));
+        let (mut data, recovery_warning) = if should_migrate_legacy {
+            Self::load_or_create_migrate_legacy(
+                &path,
+                &lkg_path,
+                &legacy_json_path,
+                &legacy_lkg_path,
+            )?
+        } else if path.try_exists()? || lkg_path.try_exists()? {
+            Self::load_or_create_existing(&path, &lkg_path, yaml_mode)?
+        } else if yaml_mode && legacy_lkg_path.try_exists()? {
+            Self::load_or_create_legacy_lkg(&path, &lkg_path, &legacy_lkg_path)?
+        } else {
+            (Self::load_or_create_default(&path), None)
+        };
+        if yaml_mode {
+            hydrate_sub_cache_from_tmpfs(&path, &mut data);
+        }
+
+        Ok(Self::build_initial_app_state(
+            path,
+            lkg_path,
+            data,
+            recovery_warning,
+        ))
     }
 
     /// Re-read and validate store JSON from disk (e.g. after an external edit via SSH/script).

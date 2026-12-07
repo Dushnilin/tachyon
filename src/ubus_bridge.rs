@@ -3191,6 +3191,9 @@ async fn try_fast_pure_rust_method(
     if let Some(res) = try_fast_core_and_crypto_boxed(method, rest, state, core).await {
         return Some(res);
     }
+    if let Some(res) = try_fast_core_extended_boxed(method, rest, state, core).await {
+        return Some(res);
+    }
     try_fast_diag_and_ruleset_boxed(method, rest, state, core).await
 }
 
@@ -3212,6 +3215,16 @@ fn try_fast_core_and_crypto_boxed<'a>(
     core: &'a Arc<CoreManager>,
 ) -> BoxedCliFuture<'a, Option<CliExecOutput>> {
     Box::pin(try_fast_core_and_crypto(method, rest, state, core))
+}
+
+#[inline(never)]
+fn try_fast_core_extended_boxed<'a>(
+    method: &'a str,
+    rest: &'a [String],
+    state: &'a Arc<AppState>,
+    core: &'a Arc<CoreManager>,
+) -> BoxedCliFuture<'a, Option<CliExecOutput>> {
+    Box::pin(try_fast_core_extended(method, rest, state, core))
 }
 
 #[inline(never)]
@@ -4214,87 +4227,15 @@ async fn try_fast_ui_and_settings(
     }
 }
 
-async fn try_fast_core_and_crypto(
+async fn try_fast_core_extended(
     method: &str,
     rest: &[String],
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> Option<(i32, String, String)> {
     match method {
-        "clash_api" => Box::pin(handle_pure_rust_clash_api(rest, state, core)).await,
-        "core_telemetry_snapshot" => {
-            state.touch_telemetry_access();
-            let val = Box::pin(build_pure_rust_core_telemetry(state, core)).await;
-            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
-            Some((0, format!("{s}\n"), String::new()))
-        }
-        "core_memory_trim" => {
-            let out = match core
-                .clash_request("POST", "/tachyon/memory/trim", Some("{}"))
-                .await
-            {
-                Ok(mut val) => {
-                    if let Some(obj) = val.as_object_mut() {
-                        obj.insert("success".to_string(), json!(true));
-                    }
-                    val
-                }
-                Err(e) => json!({ "success": false, "error": e.to_string() }),
-            };
-            let s = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string());
-            Some((0, format!("{s}\n"), String::new()))
-        }
-        "core_route_recheck" => {
-            let out = match core
-                .clash_request("POST", "/tachyon/route-recheck", Some("{}"))
-                .await
-            {
-                Ok(mut val) => {
-                    if let Some(obj) = val.as_object_mut() {
-                        obj.insert("success".to_string(), json!(true));
-                    }
-                    val
-                }
-                Err(e) => json!({ "success": false, "error": e.to_string() }),
-            };
-            let s = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string());
-            Some((0, format!("{s}\n"), String::new()))
-        }
-        "core_failover_restore" => {
-            let out = match core
-                .clash_request(
-                    "POST",
-                    "/tachyon/failover/restore",
-                    Some("{\"probe\":true}"),
-                )
-                .await
-            {
-                Ok(mut val) => {
-                    if let Some(obj) = val.as_object_mut() {
-                        obj.insert("success".to_string(), json!(true));
-                    }
-                    val
-                }
-                Err(e) => json!({ "success": false, "error": e.to_string() }),
-            };
-            let s = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string());
-            Some((0, format!("{s}\n"), String::new()))
-        }
-        "core_flight_clear" => {
-            let out = match core.clash_request("DELETE", "/tachyon/flight", None).await {
-                Ok(mut val) => {
-                    if let Some(obj) = val.as_object_mut() {
-                        obj.insert("success".to_string(), json!(true));
-                    }
-                    val
-                }
-                Err(e) => json!({ "success": false, "error": e.to_string() }),
-            };
-            let s = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string());
-            Some((0, format!("{s}\n"), String::new()))
-        }
         "core_reload_plan" => {
-            let snap = state.data.read().await.clone();
+            let snap = Box::new(state.data.read().await.clone());
             let val = Box::pin(core.preview_reload_plan_for_store(&snap)).await;
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
@@ -4479,6 +4420,89 @@ async fn try_fast_core_and_crypto(
                 Err(e) => json!({ "success": false, "ok": false, "error": e.to_string() }),
             };
             let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        _ => None,
+    }
+}
+
+async fn try_fast_core_and_crypto(
+    method: &str,
+    rest: &[String],
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> Option<(i32, String, String)> {
+    match method {
+        "clash_api" => Box::pin(handle_pure_rust_clash_api(rest, state, core)).await,
+        "core_telemetry_snapshot" => {
+            state.touch_telemetry_access();
+            let val = Box::pin(build_pure_rust_core_telemetry(state, core)).await;
+            let s = serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "core_memory_trim" => {
+            let out = match core
+                .clash_request("POST", "/tachyon/memory/trim", Some("{}"))
+                .await
+            {
+                Ok(mut val) => {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("success".to_string(), json!(true));
+                    }
+                    val
+                }
+                Err(e) => json!({ "success": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "core_route_recheck" => {
+            let out = match core
+                .clash_request("POST", "/tachyon/route-recheck", Some("{}"))
+                .await
+            {
+                Ok(mut val) => {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("success".to_string(), json!(true));
+                    }
+                    val
+                }
+                Err(e) => json!({ "success": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "core_failover_restore" => {
+            let out = match core
+                .clash_request(
+                    "POST",
+                    "/tachyon/failover/restore",
+                    Some("{\"probe\":true}"),
+                )
+                .await
+            {
+                Ok(mut val) => {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("success".to_string(), json!(true));
+                    }
+                    val
+                }
+                Err(e) => json!({ "success": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
+        "core_flight_clear" => {
+            let out = match core.clash_request("DELETE", "/tachyon/flight", None).await {
+                Ok(mut val) => {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("success".to_string(), json!(true));
+                    }
+                    val
+                }
+                Err(e) => json!({ "success": false, "error": e.to_string() }),
+            };
+            let s = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
         "dns_block_stats" => {
@@ -8309,6 +8333,14 @@ async fn handle_clash_clear_temp_override(
 }
 
 async fn handle_pure_rust_clash_api(
+    rest: &[String],
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> Option<(i32, String, String)> {
+    Box::pin(handle_pure_rust_clash_api_inner(rest, state, core)).await
+}
+
+async fn handle_pure_rust_clash_api_inner(
     rest: &[String],
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,

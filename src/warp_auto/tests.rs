@@ -1141,8 +1141,48 @@ fn partial_slot_failure_and_corrupted_state_json_recovery() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[inline(never)]
+async fn assert_warp_auto_reloaded_sections(store_path: &Path) {
+    // Reload persisted RouterStoreData and verify all non-default warp_auto_* fields survived.
+    let reloaded = AppState::load_or_create(store_path).unwrap();
+    let d = reloaded.data.read().await;
+    let got = &d.outbound_sources[0];
+    assert_eq!(got.warp_auto_protocol, "masque");
+    assert_eq!(got.warp_auto_count, 5);
+    assert_eq!(got.warp_auto_interval_mins, Some(0));
+    assert!(got.warp_auto_replace_degraded);
+    assert_eq!(got.warp_auto_sni, "custom.example");
+    assert_eq!(got.warp_auto_include_colos, vec!["FRA"]);
+    assert_eq!(got.warp_auto_exclude_colos, vec!["DME"]);
+    assert_eq!(got.warp_auto_min_data_kb, 128);
+    assert!(got.warp_auto_check_youtube);
+    assert_eq!(got.warp_auto_check_custom_url, "https://example.org/ok");
+
+    let sections = crate::store::sync_store_to_json_sections(&d, None);
+    assert_eq!(sections["wa_persist"]["warp_auto_count"], "5");
+    assert_eq!(sections["wa_persist"]["warp_auto_replace_degraded"], "1");
+    assert_eq!(sections["wa_persist"]["warp_auto_min_data_kb"], "128");
+    assert_eq!(sections["wa_persist"]["warp_auto_check_youtube"], "1");
+
+    // Clearing include_colos must not resurrect stale value from `existing`.
+    let mut d_cleared = Box::new(d.clone());
+    d_cleared.outbound_sources[0]
+        .warp_auto_include_colos
+        .clear();
+    let sections2 = crate::store::sync_store_to_json_sections(&d_cleared, Some(&sections));
+    assert!(
+        sections2["wa_persist"]
+            .get("warp_auto_include_colos")
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn zero_unrelated_mutation_persistence_and_secret_redaction() {
+    Box::pin(zero_unrelated_mutation_persistence_and_secret_redaction_inner()).await
+}
+
+async fn zero_unrelated_mutation_persistence_and_secret_redaction_inner() {
     let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
     let dir = std::env::temp_dir().join(format!(
         "tachyon_wa_persist_{}_{:08x}",
@@ -1197,40 +1237,7 @@ async fn zero_unrelated_mutation_persistence_and_secret_redaction() {
     }
     state.save().await.unwrap();
 
-    // Reload persisted RouterStoreData and verify all non-default warp_auto_* fields survived.
-    let reloaded = AppState::load_or_create(&store_path).unwrap();
-    {
-        let d = reloaded.data.read().await;
-        let got = &d.outbound_sources[0];
-        assert_eq!(got.warp_auto_protocol, "masque");
-        assert_eq!(got.warp_auto_count, 5);
-        assert_eq!(got.warp_auto_interval_mins, Some(0));
-        assert!(got.warp_auto_replace_degraded);
-        assert_eq!(got.warp_auto_sni, "custom.example");
-        assert_eq!(got.warp_auto_include_colos, vec!["FRA"]);
-        assert_eq!(got.warp_auto_exclude_colos, vec!["DME"]);
-        assert_eq!(got.warp_auto_min_data_kb, 128);
-        assert!(got.warp_auto_check_youtube);
-        assert_eq!(got.warp_auto_check_custom_url, "https://example.org/ok");
-
-        let sections = crate::store::sync_store_to_json_sections(&d, None);
-        assert_eq!(sections["wa_persist"]["warp_auto_count"], "5");
-        assert_eq!(sections["wa_persist"]["warp_auto_replace_degraded"], "1");
-        assert_eq!(sections["wa_persist"]["warp_auto_min_data_kb"], "128");
-        assert_eq!(sections["wa_persist"]["warp_auto_check_youtube"], "1");
-
-        // Clearing include_colos must not resurrect stale value from `existing`.
-        let mut d_cleared = d.clone();
-        d_cleared.outbound_sources[0]
-            .warp_auto_include_colos
-            .clear();
-        let sections2 = crate::store::sync_store_to_json_sections(&d_cleared, Some(&sections));
-        assert!(
-            sections2["wa_persist"]
-                .get("warp_auto_include_colos")
-                .is_none()
-        );
-    }
+    Box::pin(assert_warp_auto_reloaded_sections(&store_path)).await;
 
     // Apply on wa_persist must not mutate unrelated source/section/balancer.
     let mut slot = make_slot(

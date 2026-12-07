@@ -266,7 +266,7 @@ where
     };
 
     // Compile a transient preview for preflight validation without retaining a stale store snapshot.
-    let (changed_slot_tags, preview_settings, compiled_cfg) = {
+    let (changed_slot_tags, eff_core_path, compiled_cfg) = {
         let preview_opt = {
             let d = state.data.read().await;
             d.outbound_sources
@@ -313,14 +313,14 @@ where
                 anyhow::bail!("{msg}");
             }
         };
-        (changed_slot_tags, preview.settings, compiled_cfg)
+        let eff_core_path = CoreManager::effective_core_config_path_for(state, &preview.settings);
+        (changed_slot_tags, eff_core_path, compiled_cfg)
     };
 
     if let Some(bin) = validate_core_bin
         && !bin.trim().is_empty()
         && Path::new(bin).is_file()
     {
-        let eff_core_path = CoreManager::effective_core_config_path_for(state, &preview_settings);
         let check_res = if crate::store::is_yaml_store_path(&eff_core_path) {
             Box::pin(CoreManager::run_core_check_on_yaml_value(
                 bin,
