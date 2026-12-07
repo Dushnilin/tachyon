@@ -466,7 +466,10 @@ export class RuntimeClient {
         }
       }
     } catch (err) {
-      logger.debug('[RUNTIME_CLIENT] previewSectionReorder shell fallback:', err);
+      logger.debug(
+        '[RUNTIME_CLIENT] previewSectionReorder shell fallback:',
+        err,
+      );
     }
 
     if (typeof fetch === 'function') {

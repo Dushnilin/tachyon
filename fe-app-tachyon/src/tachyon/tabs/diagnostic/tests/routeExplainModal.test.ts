@@ -454,9 +454,9 @@ describe('renderRouteExplainModal', () => {
       expect(text).toContain('198.18.0.55');
       expect(text).toContain('93.184.216.34');
       expect(text).toContain('Resolved on remote proxy');
-      expect(
-        findByClass(content, 'tachyon-route-simulation-note').length,
-      ).toBe(1);
+      expect(findByClass(content, 'tachyon-route-simulation-note').length).toBe(
+        1,
+      );
     });
   });
 });

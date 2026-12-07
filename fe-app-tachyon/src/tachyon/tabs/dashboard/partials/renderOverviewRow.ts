@@ -3318,13 +3318,15 @@ export async function confirmAndApplyPolicySectionPriorityMoves(
           E(
             'ul',
             { style: 'margin:0 0 8px 18px;padding:0;font-size:12px;' },
-            routeWarnings.slice(0, 6).map((w) =>
-              E('li', { style: 'margin-bottom:4px;' }, [
-                E('strong', {}, w.code ? `[${w.code}] ` : ''),
-                w.message ||
-                  `${w.section_id || ''} (${w.shadowed_by || ''})`.trim(),
-              ]),
-            ),
+            routeWarnings
+              .slice(0, 6)
+              .map((w) =>
+                E('li', { style: 'margin-bottom:4px;' }, [
+                  E('strong', {}, w.code ? `[${w.code}] ` : ''),
+                  w.message ||
+                    `${w.section_id || ''} (${w.shadowed_by || ''})`.trim(),
+                ]),
+              ),
           ),
         );
       }
@@ -3357,11 +3359,7 @@ export async function confirmAndApplyPolicySectionPriorityMoves(
               }
               if (r.reason) {
                 nodes.push(
-                  E(
-                    'div',
-                    { style: 'font-size:11px;opacity:0.75;' },
-                    r.reason,
-                  ),
+                  E('div', { style: 'font-size:11px;opacity:0.75;' }, r.reason),
                 );
               }
               return E('li', { style: 'margin-bottom:4px;' }, nodes);

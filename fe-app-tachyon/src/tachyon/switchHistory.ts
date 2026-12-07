@@ -266,10 +266,7 @@ export function renderSwitchEvent(event: SwitchEvent) {
         `${tr('оценка стабильности', 'stability cost')} ${p.stability_cost_ms} ${tr('мс', 'ms')}${limitPart}`,
       );
     }
-    add(
-      tr('Итог проверки', 'Probe outcome'),
-      outcomeParts.join(' · '),
-    );
+    add(tr('Итог проверки', 'Probe outcome'), outcomeParts.join(' · '));
   }
   if (event.policy) {
     const pol = event.policy;
@@ -292,10 +289,7 @@ export function renderSwitchEvent(event: SwitchEvent) {
         `${tr('допуск задержки', 'latency tolerance')}: ${pol.tolerance_ms} ${tr('мс', 'ms')}`,
       );
     }
-    add(
-      tr('Параметры политики', 'Policy parameters'),
-      parts.join(' · '),
-    );
+    add(tr('Параметры политики', 'Policy parameters'), parts.join(' · '));
   }
   if (event.old_level != null || event.new_level != null) {
     const levels =

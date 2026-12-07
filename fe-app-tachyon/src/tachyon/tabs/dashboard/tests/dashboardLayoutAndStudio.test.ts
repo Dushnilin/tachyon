@@ -1687,7 +1687,10 @@ xiaomi.com`,
   it('asks confirmation before moving sections when preflight reports conflicts or Undetermined (#736)', async () => {
     const moveMock = vi.fn();
     const uciMock = {
-      sections: vi.fn(() => [{ '.name': 'sec_vpn' }, { '.name': 'bypass_wide' }]),
+      sections: vi.fn(() => [
+        { '.name': 'sec_vpn' },
+        { '.name': 'bypass_wide' },
+      ]),
       move: moveMock,
       save: vi.fn().mockResolvedValue(undefined),
     };
@@ -1731,15 +1734,16 @@ xiaomi.com`,
     };
 
     // 1. Cancel aborts uci.move
-    const cancelPromise = renderOverviewMod.confirmAndApplyPolicySectionPriorityMoves(
-      [{ from: 'bypass_wide', to: 'sec_vpn' }],
-      {
-        uciObj: uciMock,
-        uiObj: uiMock,
-        previewSectionReorder: vi.fn().mockResolvedValue(conflictPlan),
-        onNotify: vi.fn(),
-      },
-    );
+    const cancelPromise =
+      renderOverviewMod.confirmAndApplyPolicySectionPriorityMoves(
+        [{ from: 'bypass_wide', to: 'sec_vpn' }],
+        {
+          uciObj: uciMock,
+          uiObj: uiMock,
+          previewSectionReorder: vi.fn().mockResolvedValue(conflictPlan),
+          onNotify: vi.fn(),
+        },
+      );
     await vi.waitFor(() => {
       expect(uiMock.showModal).toHaveBeenCalledTimes(1);
     });
@@ -1761,15 +1765,16 @@ xiaomi.com`,
     expect(moveMock).not.toHaveBeenCalled();
 
     // 2. Confirm proceeds with uci.move
-    const confirmPromise = renderOverviewMod.confirmAndApplyPolicySectionPriorityMoves(
-      [{ from: 'bypass_wide', to: 'sec_vpn' }],
-      {
-        uciObj: uciMock,
-        uiObj: uiMock,
-        previewSectionReorder: vi.fn().mockResolvedValue(conflictPlan),
-        onNotify: vi.fn(),
-      },
-    );
+    const confirmPromise =
+      renderOverviewMod.confirmAndApplyPolicySectionPriorityMoves(
+        [{ from: 'bypass_wide', to: 'sec_vpn' }],
+        {
+          uciObj: uciMock,
+          uiObj: uiMock,
+          previewSectionReorder: vi.fn().mockResolvedValue(conflictPlan),
+          onNotify: vi.fn(),
+        },
+      );
     await vi.waitFor(() => {
       expect(uiMock.showModal).toHaveBeenCalledTimes(2);
     });

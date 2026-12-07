@@ -928,9 +928,7 @@ export function getSourceCellParts(
   };
 }
 
-export function formatConnectionDnsResolutionLabel(
-  resolution: string,
-): string {
+export function formatConnectionDnsResolutionLabel(resolution: string): string {
   switch (resolution) {
     case 'remote_proxy':
       return tr('удалённый прокси', 'remote proxy');
