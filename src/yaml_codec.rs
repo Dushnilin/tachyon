@@ -1365,8 +1365,6 @@ fn needs_quotes(s: &str) -> bool {
     }
     // Flow indicators anywhere would break a compact flow sequence (`[a, b]`),
     // e.g. a DSL rule `domain:a.com,b.com -> server` emitted inside `[...]`.
-    // Flow indicators anywhere would break a compact flow sequence (`[a, b]`),
-    // e.g. a DSL rule `domain:a.com,b.com -> server` emitted inside `[...]`.
     if s.contains([',', '[', ']', '{', '}']) {
         return true;
     }
@@ -2344,8 +2342,16 @@ fn migrate_rule_to_v1(rule: &Value, is_dns: bool) -> Value {
         !m.contains_key("server")
     };
 
+    let dsl_token_safe = |s: &str| {
+        let trimmed = s.trim();
+        !trimmed.is_empty()
+            && !trimmed.contains([',', '&', '+', '\n', '\r'])
+            && !trimmed.contains("->")
+    };
+
     if allow_dsl
         && let Some(t) = target
+        && dsl_token_safe(t)
         && m.get("invert").and_then(Value::as_bool) != Some(true)
         && m.get("type").is_none()
     {
@@ -2382,14 +2388,21 @@ fn migrate_rule_to_v1(rule: &Value, is_dns: bool) -> Value {
                 break;
             };
             let val_s = match v {
-                Value::String(s) => s.clone(),
+                Value::String(s) => {
+                    if !dsl_token_safe(s) {
+                        convertible = false;
+                        break;
+                    }
+                    s.trim().to_string()
+                }
                 Value::Number(n) => n.to_string(),
                 Value::Array(arr) => {
                     let parts: Vec<String> = arr
                         .iter()
                         .filter_map(|x| {
                             x.as_str()
-                                .map(str::to_string)
+                                .filter(|s| dsl_token_safe(s))
+                                .map(|s| s.trim().to_string())
                                 .or_else(|| x.as_u64().map(|n| n.to_string()))
                         })
                         .collect();
@@ -2579,5 +2592,348 @@ mod tests {
         assert_eq!(migrated_eval["action"], json!("evaluate"));
         assert_eq!(migrated_eval["to"], json!("dns-sec-ru"));
         assert_eq!(migrated_eval["domain_suffix"], json!(["ru"]));
+
+        // Rule values containing DSL separators (',', '&', '+', '->') must stay structured mappings.
+        let keyword_with_sep = json!({
+            "domain_keyword": ["foo&bar,baz+qux->end"],
+            "outbound": "sec-1"
+        });
+        let migrated_sep = migrate_rule_to_v1(&keyword_with_sep, false);
+        assert!(
+            migrated_sep.is_object(),
+            "rule with DSL metacharacters must stay structured: {migrated_sep:?}"
+        );
+        assert_eq!(
+            migrated_sep["domain_keyword"],
+            json!(["foo&bar,baz+qux->end"])
+        );
+        assert_eq!(migrated_sep["to"], json!("sec-1"));
+    }
+
+    fn find_tachyon_core_binary() -> Option<std::path::PathBuf> {
+        if let Some(raw) = std::env::var_os("TACHYON_CORE_BIN") {
+            let p = std::path::PathBuf::from(raw);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for rel in [
+            "../tachyon-core/target/debug/tachyon-core.exe",
+            "../tachyon-core/target/debug/tachyon-core",
+            "../tachyon-core/target/release/tachyon-core.exe",
+            "../tachyon-core/target/release/tachyon-core",
+            "../tachyon-core/target/x86_64-unknown-linux-musl/release/tachyon-core",
+        ] {
+            let p = manifest_dir.join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn compiled_store_yaml_v1_roundtrips_and_passes_real_core_check() {
+        let mut default_store = crate::store::RouterStoreData::default();
+        default_store.settings.dns_type = "doh".to_string();
+        default_store.settings.dns_servers = vec![
+            "https://1.1.1.1/dns-query".to_string(),
+            "https://8.8.8.8/dns-query".to_string(),
+        ];
+
+        let mut multi_store = crate::store::RouterStoreData::default();
+        multi_store.settings.proxy_mode = "tun".to_string();
+        multi_store.settings.dns_type = "dot".to_string();
+        multi_store.settings.dns_servers = vec![
+            "tls://dns.quad9.net".to_string(),
+            "tls://1.1.1.1".to_string(),
+        ];
+        multi_store.settings.fakeip_enabled = true;
+        multi_store.outbound_sources = vec![
+            crate::store::OutboundSource {
+                id: "vless_1".to_string(),
+                enabled: true,
+                source_type: "vless".to_string(),
+                server: "198.51.100.10".to_string(),
+                server_port: 443,
+                uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                tls_sni: "example.com".to_string(),
+                flow: "xtls-rprx-vision".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "vmess_1".to_string(),
+                enabled: true,
+                source_type: "vmess".to_string(),
+                server: "198.51.100.11".to_string(),
+                server_port: 8443,
+                uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                transport: "ws".to_string(),
+                transport_path: "/ws".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "trojan_1".to_string(),
+                enabled: true,
+                source_type: "trojan".to_string(),
+                server: "198.51.100.12".to_string(),
+                server_port: 443,
+                password: "secret-password".to_string(),
+                tls_sni: "trojan.example".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "ss_1".to_string(),
+                enabled: true,
+                source_type: "shadowsocks".to_string(),
+                server: "198.51.100.13".to_string(),
+                server_port: 8388,
+                method: "aes-256-gcm".to_string(),
+                password: "ss-password".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "hy2_1".to_string(),
+                enabled: true,
+                source_type: "hysteria2".to_string(),
+                server: "198.51.100.14".to_string(),
+                server_port: 443,
+                password: "hy2-password".to_string(),
+                tls_sni: "hy2.example".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "tuic_1".to_string(),
+                enabled: true,
+                source_type: "tuic".to_string(),
+                server: "198.51.100.15".to_string(),
+                server_port: 443,
+                uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                password: "tuic-password".to_string(),
+                tls_sni: "tuic.example".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "anytls_1".to_string(),
+                enabled: true,
+                source_type: "anytls".to_string(),
+                server: "198.51.100.16".to_string(),
+                server_port: 443,
+                password: "anytls-password".to_string(),
+                tls_sni: "any.example".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "mieru_1".to_string(),
+                enabled: true,
+                source_type: "mieru".to_string(),
+                server: "198.51.100.17".to_string(),
+                server_port: 8011,
+                username: "u1".to_string(),
+                password: "p1".to_string(),
+                mieru_transport: "UDP".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "tewfai_1".to_string(),
+                enabled: true,
+                source_type: "tewfai".to_string(),
+                server: "198.51.100.18".to_string(),
+                server_port: 443,
+                uuid: "11111111-1111-1111-1111-111111111111".to_string(),
+                tewfai_transport: "tcp,quic".to_string(),
+                tewfai_desync_enabled: true,
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "mtproto_1".to_string(),
+                enabled: true,
+                source_type: "mtproto".to_string(),
+                server: "198.51.100.19".to_string(),
+                server_port: 443,
+                password: "0123456789abcdef0123456789abcdef".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "desync_1".to_string(),
+                enabled: true,
+                source_type: "desync".to_string(),
+                desync_preset: "auto".to_string(),
+                ..Default::default()
+            },
+            crate::store::OutboundSource {
+                id: "sub_1".to_string(),
+                enabled: true,
+                name: "Sub Test".to_string(),
+                source_type: "subscription".to_string(),
+                subscription_urls: vec!["https://sub.example/list?a=1&b=2,3".to_string()],
+                cached_nodes: vec![crate::store::ParsedProxyNode {
+                    tag: "sub_1_node1".to_string(),
+                    protocol: "vless".to_string(),
+                    server: "2001:db8::1".to_string(),
+                    server_port: 443,
+                    country: "NL".to_string(),
+                    raw_uri: "vless://11111111-1111-1111-1111-111111111111@[2001:db8::1]:443?sni=a,b#Node Name [RU]".to_string(),
+                    outbound_json: json!({
+                        "type": "vless",
+                        "tag": "sub_1_node1",
+                        "server": "2001:db8::1",
+                        "server_port": 443,
+                        "uuid": "11111111-1111-1111-1111-111111111111"
+                    }),
+                }],
+                ..Default::default()
+            },
+        ];
+        multi_store.balancers = vec![
+            crate::store::BalancerConfig {
+                id: "bal_auto".to_string(),
+                name: "Auto Balance".to_string(),
+                enabled: true,
+                balancer_type: "urltest".to_string(),
+                mode: "least_test".to_string(),
+                ..Default::default()
+            },
+            crate::store::BalancerConfig {
+                id: "bal_prio".to_string(),
+                name: "Priority Balance".to_string(),
+                enabled: true,
+                balancer_type: "priority".to_string(),
+                mode: "priority".to_string(),
+                ..Default::default()
+            },
+        ];
+        multi_store.sections = vec![crate::store::RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            label: "Main".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            balancer_refs: vec!["bal_auto".to_string()],
+            outbound_source_refs: vec![
+                "vless_1".to_string(),
+                "vmess_1".to_string(),
+                "trojan_1".to_string(),
+                "ss_1".to_string(),
+                "hy2_1".to_string(),
+                "tuic_1".to_string(),
+                "anytls_1".to_string(),
+                "mieru_1".to_string(),
+                "tewfai_1".to_string(),
+                "mtproto_1".to_string(),
+                "desync_1".to_string(),
+                "sub_1".to_string(),
+            ],
+            user_domains: vec![
+                "blocked.example".to_string(),
+                "second.example".to_string(),
+                "keyword:bad&kw,split+me->x".to_string(),
+            ],
+            user_subnets: vec!["2001:db8::/32".to_string()],
+            ..Default::default()
+        }];
+
+        let core_bin = find_tachyon_core_binary();
+        if std::env::var("TACHYON_REQUIRE_CORE_CHECK").as_deref() == Ok("1") {
+            assert!(
+                core_bin.is_some(),
+                "TACHYON_REQUIRE_CORE_CHECK=1 but tachyon-core binary not found (set TACHYON_CORE_BIN)"
+            );
+        }
+
+        let tmp_dir = std::env::temp_dir().join(format!("tachyon_yaml_e2e_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+
+        let mut last_multi_ir = None;
+        for (name, st) in [("default", &default_store), ("multi", &multi_store)] {
+            let ir = crate::config_gen::compile_core_config(st)
+                .unwrap_or_else(|e| panic!("{name}: compile_core_config failed: {e}"));
+            let v1 = migrate_legacy_json_to_tachyon_v1(&ir);
+            let yaml_text = to_yaml_string(&v1);
+            let reparsed = parse_yaml(&yaml_text)
+                .unwrap_or_else(|e| panic!("{name}: parse_yaml failed: {e}\n{yaml_text}"));
+            assert_eq!(reparsed, v1, "{name}: YAML roundtrip mismatch");
+
+            let unified_map = crate::store::build_unified_tachyon_yaml_map(st);
+            for cp_key in ["router", "devices", "policies", "telegram"] {
+                assert!(
+                    unified_map.contains_key(cp_key),
+                    "{name}: unified tachyon.yaml missing control-plane section '{cp_key}'"
+                );
+            }
+            let unified_val = Value::Object(unified_map);
+            let unified_yaml = to_yaml_string(&unified_val);
+            let reparsed_unified = parse_yaml(&unified_yaml).unwrap_or_else(|e| {
+                panic!("{name}: unified parse_yaml failed: {e}\n{unified_yaml}")
+            });
+            assert_eq!(
+                reparsed_unified, unified_val,
+                "{name}: unified tachyon.yaml roundtrip mismatch"
+            );
+
+            if let Some(ref bin) = core_bin {
+                for (kind, text) in [("dp", &yaml_text), ("unified", &unified_yaml)] {
+                    let path = tmp_dir.join(format!("{name}_{kind}.yaml"));
+                    std::fs::write(&path, text.as_bytes()).expect("write yaml");
+                    let out = std::process::Command::new(bin)
+                        .arg("check")
+                        .arg("-c")
+                        .arg(&path)
+                        .output()
+                        .unwrap_or_else(|e| panic!("failed to run {}: {e}", bin.display()));
+                    assert!(
+                        out.status.success(),
+                        "{name} ({kind}): tachyon-core check failed:\nstdout: {}\nstderr: {}\nyaml:\n{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr),
+                        text
+                    );
+                }
+            }
+            if name == "multi" {
+                last_multi_ir = Some(ir);
+            }
+        }
+
+        // Verify write_core_runtime_config_if_changed repairs a corrupted rc.19 unified tachyon.yaml
+        // while keeping router control-plane data intact and passing real tachyon-core check.
+        let repaired_path = tmp_dir.join("repaired_tachyon.yaml");
+        let broken_rc19 = "schema: tachyon/v1\nrouter:\n  custom_marker: keep-me\ndns:\n  rules: [domain:cloudflare-dns.com,dns.google -> dns-bootstrap]\n";
+        std::fs::write(&repaired_path, broken_rc19.as_bytes()).expect("write broken rc.19 yaml");
+        let multi_ir = last_multi_ir.expect("multi IR");
+        let written = crate::core_mgr::CoreManager::write_core_runtime_config_if_changed(
+            &repaired_path,
+            &multi_ir,
+        )
+        .expect("write_core_runtime_config_if_changed must repair broken rc.19 yaml");
+        assert!(written, "repaired unified tachyon.yaml must be written");
+        let repaired_yaml = std::fs::read_to_string(&repaired_path).expect("read repaired yaml");
+        assert!(
+            repaired_yaml.contains("custom_marker: keep-me"),
+            "repaired YAML must keep router control-plane fields: {repaired_yaml}"
+        );
+        assert!(
+            !repaired_yaml.contains("[domain:"),
+            "repaired YAML must quote comma DSL: {repaired_yaml}"
+        );
+        parse_yaml(&repaired_yaml).expect("repaired YAML parses cleanly");
+        if let Some(ref bin) = core_bin {
+            let out = std::process::Command::new(bin)
+                .arg("check")
+                .arg("-c")
+                .arg(&repaired_path)
+                .output()
+                .unwrap_or_else(|e| panic!("failed to run {}: {e}", bin.display()));
+            assert!(
+                out.status.success(),
+                "repaired unified tachyon.yaml failed tachyon-core check:\nstdout: {}\nstderr: {}\nyaml:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+                repaired_yaml
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
