@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -42,9 +42,9 @@ const STALE_JOB_SECS: i64 = 300;
 
 static AUTO_UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static LIST_UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
-static LAST_CORE_CHECK_FAIL_AT: AtomicI64 = AtomicI64::new(0);
-static LAST_TACHYON_CHECK_FAIL_AT: AtomicI64 = AtomicI64::new(0);
-const CHECK_FAIL_BACKOFF_SECS: i64 = 30 * 60;
+static LAST_CORE_CHECK_FAIL_AT: store::PortableAtomicU64 = store::PortableAtomicU64::new(0);
+static LAST_TACHYON_CHECK_FAIL_AT: store::PortableAtomicU64 = store::PortableAtomicU64::new(0);
+const CHECK_FAIL_BACKOFF_SECS: u64 = 30 * 60;
 
 pub fn resolve_known_component(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -6650,12 +6650,15 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
         store::TACHYON_VERSION,
     );
 
+    let now_u64 = u64::try_from(now).unwrap_or(0);
+    let last_core_fail = LAST_CORE_CHECK_FAIL_AT.load(Ordering::Relaxed);
     let core_due = core_stale
-        && now.saturating_sub(LAST_CORE_CHECK_FAIL_AT.load(Ordering::Relaxed))
-            >= CHECK_FAIL_BACKOFF_SECS;
+        && (last_core_fail == 0
+            || now_u64.saturating_sub(last_core_fail) >= CHECK_FAIL_BACKOFF_SECS);
+    let last_tachyon_fail = LAST_TACHYON_CHECK_FAIL_AT.load(Ordering::Relaxed);
     let tachyon_due = tachyon_stale
-        && now.saturating_sub(LAST_TACHYON_CHECK_FAIL_AT.load(Ordering::Relaxed))
-            >= CHECK_FAIL_BACKOFF_SECS;
+        && (last_tachyon_fail == 0
+            || now_u64.saturating_sub(last_tachyon_fail) >= CHECK_FAIL_BACKOFF_SECS);
 
     if core_due || tachyon_due {
         let mut checked_comps: Vec<&'static str> = Vec::new();
@@ -6665,7 +6668,7 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
                 LAST_CORE_CHECK_FAIL_AT.store(0, Ordering::Relaxed);
                 checked_comps.push("sing_box");
             } else {
-                LAST_CORE_CHECK_FAIL_AT.store(now, Ordering::Relaxed);
+                LAST_CORE_CHECK_FAIL_AT.store(now_u64, Ordering::Relaxed);
             }
         }
         if tachyon_due {
@@ -6674,7 +6677,7 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
                 LAST_TACHYON_CHECK_FAIL_AT.store(0, Ordering::Relaxed);
                 checked_comps.push("tachyon");
             } else {
-                LAST_TACHYON_CHECK_FAIL_AT.store(now, Ordering::Relaxed);
+                LAST_TACHYON_CHECK_FAIL_AT.store(now_u64, Ordering::Relaxed);
             }
         }
 
