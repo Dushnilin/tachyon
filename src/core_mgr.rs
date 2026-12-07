@@ -9590,8 +9590,18 @@ impl CoreManager {
                     && meta.qos_boost_until > 0
                     && meta.qos_boost_until <= now_unix
                 {
-                    meta.qos_profile = "normal".to_string();
+                    let restored = meta.qos_base_profile.trim().to_ascii_lowercase();
+                    meta.qos_profile = if !restored.is_empty()
+                        && restored != "boost"
+                        && matches!(restored.as_str(), "normal" | "gaming" | "bulk")
+                    {
+                        restored
+                    } else {
+                        "normal".to_string()
+                    };
+                    meta.qos_base_profile.clear();
                     meta.qos_boost_until = 0;
+                    meta.qos_boost_duration_mins = 0;
                     expired.push(ip.clone());
                 }
             }

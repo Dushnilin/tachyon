@@ -20,7 +20,10 @@ mod service_discovery;
 mod types;
 pub(crate) mod wg_noise;
 
-pub use native_scanner::{NativeScanOptions, format_native_scan_json, run_native_warp_scan};
+pub use native_scanner::{
+    NativeScanOptions, format_native_scan_report_json, run_native_warp_scan,
+    run_native_warp_scan_report,
+};
 
 pub use policy::{
     collect_all_public_statuses, hydrate_source_cached_nodes, validate_custom_probe_url,

@@ -93,6 +93,14 @@ pub struct NativeScanResult {
     pub torn: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NativeScanReport {
+    pub results: Vec<NativeScanResult>,
+    pub scanned: usize,
+    pub total_candidates: usize,
+    pub failed: usize,
+}
+
 #[derive(Debug, Clone)]
 struct ProbeAuthKeys {
     client_priv: [u8; 32],
@@ -392,6 +400,14 @@ pub async fn run_native_warp_scan(
     run_native_warp_scan_inner(opts, None, None, include_builtin_pool).await
 }
 
+/// Run the native Pure-Rust two-phase WARP endpoint scan and return real attempt counters.
+pub async fn run_native_warp_scan_report(
+    opts: NativeScanOptions,
+    include_builtin_pool: bool,
+) -> anyhow::Result<NativeScanReport> {
+    run_native_warp_scan_report_inner(opts, None, None, include_builtin_pool).await
+}
+
 /// Run the native Pure-Rust two-phase WARP endpoint scan with optional account bundle and cancel controller.
 pub(super) async fn run_native_warp_scan_inner(
     opts: NativeScanOptions,
@@ -399,13 +415,24 @@ pub(super) async fn run_native_warp_scan_inner(
     ctrl: Option<&Arc<ScanControl>>,
     include_builtin_pool: bool,
 ) -> anyhow::Result<Vec<NativeScanResult>> {
+    run_native_warp_scan_report_inner(opts, bundle, ctrl, include_builtin_pool)
+        .await
+        .map(|report| report.results)
+}
+
+pub(super) async fn run_native_warp_scan_report_inner(
+    opts: NativeScanOptions,
+    bundle: Option<&WarpAccountBundle>,
+    ctrl: Option<&Arc<ScanControl>>,
+    include_builtin_pool: bool,
+) -> anyhow::Result<NativeScanReport> {
     if ctrl.is_some_and(|c| c.is_cancelled()) {
         anyhow::bail!("Сканирование отменено пользователем");
     }
 
     let targets = collect_native_scan_targets(&opts, include_builtin_pool);
     if targets.is_empty() {
-        return Ok(Vec::new());
+        return Ok(NativeScanReport::default());
     }
 
     let keys = Arc::new(resolve_probe_keys(bundle));
@@ -478,7 +505,14 @@ pub(super) async fn run_native_warp_scan_inner(
         anyhow::bail!("Сканирование отменено пользователем");
     }
     if phase1.is_empty() {
-        return Ok(Vec::new());
+        let scanned = checked.load(Ordering::Relaxed);
+        let hits = found.load(Ordering::Relaxed);
+        return Ok(NativeScanReport {
+            results: Vec::new(),
+            scanned,
+            total_candidates: total,
+            failed: scanned.saturating_sub(hits),
+        });
     }
 
     phase1.sort_by_key(|(_, ms)| *ms);
@@ -561,7 +595,14 @@ pub(super) async fn run_native_warp_scan_inner(
             .then_with(|| a.jitter_ms.cmp(&b.jitter_ms))
     });
     results.truncate(opts_arc.max_results.max(1));
-    Ok(results)
+    let scanned = checked.load(Ordering::Relaxed);
+    let hits = found.load(Ordering::Relaxed);
+    Ok(NativeScanReport {
+        results,
+        scanned,
+        total_candidates: total,
+        failed: scanned.saturating_sub(hits),
+    })
 }
 
 /// Convenience wrapper driven by `OutboundSource` + `WarpAccountBundle` for WARP Auto discovery.
@@ -627,6 +668,7 @@ pub fn to_candidate_endpoints(results: &[NativeScanResult]) -> Vec<CandidateEndp
         .collect()
 }
 
+#[cfg(test)]
 pub fn format_native_scan_json(
     results: &[NativeScanResult],
     scanned_count: usize,
@@ -637,6 +679,18 @@ pub fn format_native_scan_json(
         "version": env!("CARGO_PKG_VERSION"),
         "scanned": scanned_count,
         "working": results,
+    })
+}
+
+pub fn format_native_scan_report_json(report: &NativeScanReport) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1,
+        "scanner": "native",
+        "version": env!("CARGO_PKG_VERSION"),
+        "scanned": report.scanned,
+        "total_candidates": report.total_candidates,
+        "failed": report.failed,
+        "working": report.results,
     })
 }
 
@@ -837,7 +891,33 @@ mod tests {
 
         let ctrl = Arc::new(ScanControl::new(1));
         ctrl.request_cancel();
-        let cancelled = run_native_warp_scan_inner(opts, None, Some(&ctrl), false).await;
+        let cancelled = run_native_warp_scan_inner(opts.clone(), None, Some(&ctrl), false).await;
         assert!(cancelled.is_err());
+
+        // Report with 0 working candidates on closed UDP port still records real scanned/failed counts.
+        let closed_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed_sock.local_addr().unwrap().port();
+        drop(closed_sock);
+        let miss_opts = NativeScanOptions {
+            protocol: "awg31".to_string(),
+            custom_targets: vec![format!("127.0.0.1:{closed_port}")],
+            max_candidates: 1,
+            max_results: 4,
+            concurrency: 1,
+            per_probe_timeout: Duration::from_millis(120),
+            rounds: 1,
+            deadline: Instant::now() + Duration::from_secs(3),
+            ..NativeScanOptions::default()
+        };
+        let report = run_native_warp_scan_report(miss_opts, false).await.unwrap();
+        assert_eq!(report.total_candidates, 1);
+        assert_eq!(report.scanned, 1);
+        assert_eq!(report.failed, 1);
+        assert!(report.results.is_empty());
+
+        let report_json = format_native_scan_report_json(&report);
+        assert_eq!(report_json["scanned"], 1);
+        assert_eq!(report_json["total_candidates"], 1);
+        assert_eq!(report_json["failed"], 1);
     }
 }

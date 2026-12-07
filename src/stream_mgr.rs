@@ -163,6 +163,32 @@ pub async fn probe_stream_daemon_at(host: &str, port: u16) -> StreamDaemonProbe 
     probe
 }
 
+fn build_stream_status_payload(
+    port: u16,
+    bin_path: Option<&Path>,
+    init_path: Option<&Path>,
+    probe: &StreamDaemonProbe,
+) -> Value {
+    let binary_installed = bin_path.is_some();
+    let init_installed = init_path.is_some();
+    let installed = binary_installed && init_installed;
+
+    json!({
+        "available": true,
+        "installed": installed,
+        "binary_installed": binary_installed,
+        "init_installed": init_installed,
+        "binary_path": bin_path.map(|p| p.to_string_lossy().into_owned()),
+        "init_script": init_path.map(|p| p.to_string_lossy().into_owned()),
+        "running": probe.running,
+        "port": port,
+        "version": probe.version,
+        "active_torrents": probe.active_torrents,
+        "active_peers": probe.active_peers,
+        "cached_bytes": probe.cached_bytes,
+    })
+}
+
 /// Inspect local binary installation and live HTTP status of `tachyon-stream`.
 pub async fn get_stream_status(state: &AppState) -> Value {
     let port = {
@@ -176,20 +202,7 @@ pub async fn get_stream_status(state: &AppState) -> Value {
     let bin_path = detect_stream_binary();
     let init_path = detect_stream_init_script();
     let probe = probe_stream_daemon_at("127.0.0.1", port).await;
-    let installed = bin_path.is_some();
-
-    json!({
-        "available": true,
-        "installed": installed,
-        "binary_path": bin_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
-        "init_script": init_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
-        "running": probe.running,
-        "port": port,
-        "version": probe.version,
-        "active_torrents": probe.active_torrents,
-        "active_peers": probe.active_peers,
-        "cached_bytes": probe.cached_bytes,
-    })
+    build_stream_status_payload(port, bin_path.as_deref(), init_path.as_deref(), &probe)
 }
 
 fn validate_stream_action(action: &str) -> Result<&'static str, String> {
@@ -305,5 +318,29 @@ mod tests {
         assert_eq!(validate_stream_action("stop").unwrap(), "stop");
         assert_eq!(validate_stream_action("restart").unwrap(), "restart");
         assert!(validate_stream_action("restart; rm -rf /").is_err());
+    }
+
+    #[test]
+    fn test_stream_status_requires_binary_and_init_script() {
+        let probe = StreamDaemonProbe::default();
+        let only_bin = build_stream_status_payload(
+            8090,
+            Some(Path::new("/usr/bin/tachyon-stream")),
+            None,
+            &probe,
+        );
+        assert_eq!(only_bin["installed"], false);
+        assert_eq!(only_bin["binary_installed"], true);
+        assert_eq!(only_bin["init_installed"], false);
+
+        let complete = build_stream_status_payload(
+            8090,
+            Some(Path::new("/usr/bin/tachyon-stream")),
+            Some(Path::new("/etc/init.d/tachyon-stream")),
+            &probe,
+        );
+        assert_eq!(complete["installed"], true);
+        assert_eq!(complete["binary_installed"], true);
+        assert_eq!(complete["init_installed"], true);
     }
 }

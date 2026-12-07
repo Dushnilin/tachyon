@@ -136,4 +136,59 @@ describe('server reverse-proxy links and inbound metadata', () => {
     expect(items[0].behindReverseProxy).toBe(true);
     expect(items[0].openFirewallPort).toBe(false);
   });
+
+  it('strips CIDR masks from host IPs and honors TLS security for http and mixed', () => {
+    setMockServer('srv_http_tls', {
+      protocol: 'http',
+      security: 'tls',
+      listen_port: '8443',
+      public_host: '203.0.113.10/24',
+      server_username: 'alice',
+      server_password: 'secret',
+    });
+    const httpsLink = serverView.buildClientLink('srv_http_tls');
+    expect(
+      httpsLink.startsWith('https://alice:secret@203.0.113.10:8443#'),
+    ).toBe(true);
+    expect(httpsLink).not.toContain('/24');
+
+    setMockServer('srv_http_plain', {
+      protocol: 'http',
+      security: 'none',
+      listen_port: '8080',
+      public_host: '192.168.1.1/24',
+      server_username: 'bob',
+      server_password: 'pw',
+    });
+    const httpLink = serverView.buildClientLink('srv_http_plain');
+    expect(httpLink.startsWith('http://bob:pw@192.168.1.1:8080#')).toBe(true);
+
+    setMockServer('srv_mixed_tls', {
+      protocol: 'mixed',
+      security: 'tls',
+      listen_port: '9443',
+      public_host: '192.168.1.1/24',
+      server_username: 'carol',
+      server_password: 'pw2',
+    });
+    expect(
+      serverView
+        .buildClientLink('srv_mixed_tls')
+        .startsWith('https://carol:pw2@192.168.1.1:9443#'),
+    ).toBe(true);
+
+    setMockServer('srv_mixed_plain', {
+      protocol: 'mixed',
+      security: 'none',
+      listen_port: '1080',
+      public_host: '192.168.1.1/24',
+      server_username: 'carol',
+      server_password: 'pw2',
+    });
+    expect(
+      serverView
+        .buildClientLink('srv_mixed_plain')
+        .startsWith('socks5://carol:pw2@192.168.1.1:1080#'),
+    ).toBe(true);
+  });
 });

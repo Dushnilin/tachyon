@@ -86,12 +86,18 @@ export function summarizeStreamStatus(
   }
 
   if (payload.installed === false && !payload.running) {
+    const detailLine =
+      payload.binary_path && !payload.init_script
+        ? ru
+          ? `Бинарный файл найден (${payload.binary_path}), но init-скрипт службы tachyon-stream не установлен (порт по умолчанию ${port}).`
+          : `tachyon-stream binary found (${payload.binary_path}), but service init script is missing (default port ${port}).`
+        : ru
+          ? `Ожидаемый бинарный файл tachyon-stream не найден (порт по умолчанию ${port}).`
+          : `tachyon-stream binary not found (default port ${port}).`;
     return {
       stateKind: 'missing',
       badgeLabel: ru ? 'Пакет не установлен' : 'Package not installed',
-      detailLine: ru
-        ? `Ожидаемый бинарный файл tachyon-stream не найден (порт по умолчанию ${port}).`
-        : `tachyon-stream binary not found (default port ${port}).`,
+      detailLine,
       port,
       webUrl,
     };

@@ -1252,6 +1252,30 @@ pub fn count_open_fds(pid: Option<u32>) -> usize {
     }
 }
 
+fn parse_lan_ip_from_network_cfg(net_cfg: &str) -> Option<String> {
+    let mut in_lan = false;
+    for line in net_cfg.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("config interface") {
+            let name = rest.trim().trim_matches(|c| c == '\'' || c == '"');
+            in_lan = name == "lan";
+        } else if in_lan
+            && let Some(rest) = t
+                .strip_prefix("option ipaddr")
+                .or_else(|| t.strip_prefix("list ipaddr"))
+        {
+            let raw = rest.trim().trim_matches(|c| c == '\'' || c == '"');
+            for tok in raw.split_whitespace() {
+                let ip_only = tok.split('/').next().unwrap_or("").trim();
+                if let Ok(std::net::IpAddr::V4(v4)) = ip_only.parse::<std::net::IpAddr>() {
+                    return Some(v4.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Detect router LAN IPv4 and primary outbound WAN IPv4 without process forks.
 pub fn detect_router_ips() -> (String, String) {
     let wan_ip = UdpSocket::bind("0.0.0.0:0")
@@ -1262,23 +1286,10 @@ pub fn detect_router_ips() -> (String, String) {
         .map(|a| a.ip().to_string())
         .unwrap_or_else(|_| "192.168.1.1".to_string());
 
-    let mut lan_ip = String::new();
-    if let Ok(net_cfg) = std::fs::read_to_string("/etc/config/network") {
-        let mut in_lan = false;
-        for line in net_cfg.lines() {
-            let t = line.trim();
-            if let Some(rest) = t.strip_prefix("config interface") {
-                let name = rest.trim().trim_matches(|c| c == '\'' || c == '"');
-                in_lan = name == "lan";
-            } else if in_lan && let Some(rest) = t.strip_prefix("option ipaddr") {
-                let val = rest.trim().trim_matches(|c| c == '\'' || c == '"');
-                if !val.is_empty() {
-                    lan_ip = val.to_string();
-                    break;
-                }
-            }
-        }
-    }
+    let mut lan_ip = std::fs::read_to_string("/etc/config/network")
+        .ok()
+        .and_then(|cfg| parse_lan_ip_from_network_cfg(&cfg))
+        .unwrap_or_default();
     if lan_ip.is_empty() {
         lan_ip = wan_ip.clone();
     }
@@ -1468,5 +1479,39 @@ config host
         assert_eq!(lookup_mac_vendor("д& }.bр"), "");
         assert_eq!(lookup_mac_vendor("яяяяя"), "");
         assert_eq!(lookup_mac_vendor("bc:d0:74:11:22:33"), "Apple");
+    }
+
+    #[test]
+    fn test_parse_lan_ip_from_network_cfg_strips_cidr_and_supports_list() {
+        let cidr_option = r#"
+config interface 'wan'
+	option proto 'dhcp'
+
+config interface 'lan'
+	option device 'br-lan'
+	option ipaddr '192.168.88.1/24'
+"#;
+        assert_eq!(
+            parse_lan_ip_from_network_cfg(cidr_option).as_deref(),
+            Some("192.168.88.1")
+        );
+
+        let list_option = r#"
+config interface 'lan'
+	list ipaddr '10.10.0.1/24'
+"#;
+        assert_eq!(
+            parse_lan_ip_from_network_cfg(list_option).as_deref(),
+            Some("10.10.0.1")
+        );
+
+        let plain_option = r#"
+config interface 'lan'
+	option ipaddr '192.168.1.1'
+"#;
+        assert_eq!(
+            parse_lan_ip_from_network_cfg(plain_option).as_deref(),
+            Some("192.168.1.1")
+        );
     }
 }

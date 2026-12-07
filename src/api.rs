@@ -1342,12 +1342,27 @@ async fn dispatch_api(
                 .await;
             }
             let data_snap = state.data.read().await.clone();
-            let device_meta = data_snap.device_registry.get(ip_trimmed).cloned();
+            let stored_meta = data_snap.device_registry.get(ip_trimmed).cloned();
+            let need_lan_lookup = stored_meta
+                .as_ref()
+                .is_none_or(|m| m.mac.trim().is_empty() || m.custom_name.trim().is_empty());
+            let lan_dev = if need_lan_lookup {
+                crate::sys_info::discover_lan_devices_async()
+                    .await
+                    .into_iter()
+                    .find(|d| d.ip.eq_ignore_ascii_case(ip_trimmed))
+            } else {
+                None
+            };
+            let device_meta =
+                resolve_device_trace_meta(stored_meta.as_ref(), lan_dev.as_ref(), ip_trimmed);
             let matched_sections =
                 build_device_trace_sections(&data_snap, ip_trimmed, device_meta.as_ref());
             let mut tcp_count = 0usize;
             let mut udp_count = 0usize;
             let mut by_outbound: std::collections::BTreeMap<String, usize> =
+                std::collections::BTreeMap::new();
+            let mut by_outbound_labels: std::collections::BTreeMap<String, String> =
                 std::collections::BTreeMap::new();
             let mut active_sample = Vec::new();
             let mut total_active = 0usize;
@@ -1373,14 +1388,24 @@ async fn dispatch_api(
                             } else {
                                 tcp_count += 1;
                             }
-                            let outbound = conn
+                            let chains: Vec<String> = conn
                                 .get("chains")
                                 .and_then(Value::as_array)
-                                .and_then(|arr| arr.last())
-                                .and_then(Value::as_str)
-                                .unwrap_or("DIRECT")
-                                .to_string();
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(String::from)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let (outbound, outbound_label, final_node) =
+                                extract_trace_connection_labels(&data_snap, &chains);
                             *by_outbound.entry(outbound.clone()).or_insert(0) += 1;
+                            by_outbound_labels
+                                .entry(outbound.clone())
+                                .or_insert_with(|| resolve_outbound_label(&data_snap, &outbound));
                             if active_sample.len() < 25 {
                                 let dst_host = meta
                                     .and_then(|m| m.get("host").and_then(Value::as_str))
@@ -1406,6 +1431,9 @@ async fn dispatch_api(
                                     "host": dst_host,
                                     "port": dst_port,
                                     "outbound": outbound,
+                                    "outbound_label": outbound_label,
+                                    "final_node": final_node,
+                                    "chains": chains,
                                     "rule": rule,
                                 }));
                             }
@@ -1417,32 +1445,8 @@ async fn dispatch_api(
                 }
             }
             let now_unix = crate::store::unix_now_secs();
-            let qos_info = match &device_meta {
-                Some(meta) => {
-                    let eff_profile = if meta.qos_profile.trim().is_empty() {
-                        "normal"
-                    } else {
-                        meta.qos_profile.trim()
-                    };
-                    let remaining_secs = if eff_profile.eq_ignore_ascii_case("boost")
-                        && meta.qos_boost_until > now_unix
-                    {
-                        meta.qos_boost_until - now_unix
-                    } else {
-                        0
-                    };
-                    json!({
-                        "profile": eff_profile,
-                        "boost_until": meta.qos_boost_until,
-                        "remaining_secs": remaining_secs,
-                    })
-                }
-                None => json!({
-                    "profile": "normal",
-                    "boost_until": 0,
-                    "remaining_secs": 0,
-                }),
-            };
+            let qos_runtime = crate::net_stack::probe_qos_runtime_status(&data_snap);
+            let qos_info = build_device_qos_info(device_meta.as_ref(), now_unix, qos_runtime);
             let mac_lower = device_meta
                 .as_ref()
                 .map(|m| m.mac.trim().to_ascii_lowercase())
@@ -1491,6 +1495,7 @@ async fn dispatch_api(
                         "tcp_count": tcp_count,
                         "udp_count": udp_count,
                         "by_outbound": by_outbound,
+                        "by_outbound_labels": by_outbound_labels,
                         "sample": active_sample,
                         "error": clash_error,
                     },
@@ -4356,28 +4361,26 @@ async fn dispatch_api(
         ("GET", "/api/devices/qos") => {
             let d = state.data.read().await;
             let now_unix = crate::store::unix_now_secs();
+            let runtime = crate::net_stack::probe_qos_runtime_status(&d);
             let mut devices: Vec<Value> = d
                 .device_registry
                 .iter()
                 .map(|(ip, meta)| {
-                    let profile = if meta.qos_profile.trim().is_empty() {
-                        "normal"
-                    } else {
-                        meta.qos_profile.trim()
-                    };
-                    let remaining_secs = if profile.eq_ignore_ascii_case("boost")
-                        && meta.qos_boost_until > now_unix
-                    {
-                        meta.qos_boost_until - now_unix
-                    } else {
-                        0
-                    };
+                    let (
+                        eff_profile,
+                        base_profile,
+                        boost_until,
+                        boost_duration_mins,
+                        remaining_secs,
+                    ) = effective_device_qos_fields(meta, now_unix);
                     json!({
                         "ip": ip,
                         "custom_name": meta.custom_name,
                         "mac": meta.mac,
-                        "qos_profile": profile,
-                        "qos_boost_until": meta.qos_boost_until,
+                        "qos_profile": eff_profile,
+                        "base_profile": base_profile,
+                        "qos_boost_until": boost_until,
+                        "boost_duration_mins": boost_duration_mins,
                         "remaining_secs": remaining_secs,
                     })
                 })
@@ -4401,6 +4404,7 @@ async fn dispatch_api(
                         "sqm_upload_kbps": d.settings.sqm_upload_kbps,
                         "sqm_interface": d.settings.sqm_interface,
                     },
+                    "runtime": runtime,
                     "devices": devices,
                 }),
             )
@@ -4441,20 +4445,18 @@ async fn dispatch_api(
                     return send_json(stream, 400, &json!({"ok": false, "error": e})).await;
                 }
             };
-            let boost_until = if profile == "boost" && duration_mins > 0 {
-                crate::store::unix_now_secs().saturating_add(duration_mins * 60)
-            } else {
-                0
-            };
+            let now_unix = crate::store::unix_now_secs();
             let mut candidate = state.data.read().await.clone();
             let entry = candidate.device_registry.entry(ip.clone()).or_default();
-            entry.ip = ip.clone();
-            entry.qos_profile = profile.to_string();
-            entry.qos_boost_until = boost_until;
+            let boost_until =
+                apply_device_qos_mutation(entry, &ip, profile, duration_mins, now_unix);
+            let saved_base = entry.qos_base_profile.clone();
+            let saved_dur = entry.qos_boost_duration_mins;
             match commit_and_sync(state, candidate).await {
                 Ok(_) => {
                     let updated = state.data.read().await.clone();
                     crate::net_stack::apply_device_qos_stack(&updated).await;
+                    let runtime = crate::net_stack::probe_qos_runtime_status(&updated);
                     send_json(
                         stream,
                         200,
@@ -4462,7 +4464,10 @@ async fn dispatch_api(
                             "ok": true,
                             "ip": ip,
                             "qos_profile": profile,
+                            "base_profile": saved_base,
                             "qos_boost_until": boost_until,
+                            "boost_duration_mins": saved_dur,
+                            "runtime": runtime,
                         }),
                     )
                     .await
@@ -6860,10 +6865,9 @@ fn parse_qos_duration_minutes(profile: &str, duration_minutes: i64) -> Result<i6
         return Ok(0);
     }
     match duration_minutes {
-        0 => Ok(30),
-        15 | 30 | 60 => Ok(duration_minutes),
+        0 | 15 | 30 | 60 => Ok(duration_minutes),
         other => Err(format!(
-            "Unsupported boost duration '{other}'. Expected 15, 30, or 60 minutes."
+            "Unsupported boost duration '{other}'. Expected 0 (permanent), 15, 30, or 60 minutes."
         )),
     }
 }
@@ -7328,6 +7332,332 @@ fn build_device_trace_sections(
         }));
     }
     out
+}
+
+fn resolve_device_trace_meta(
+    existing: Option<&crate::store::DeviceMeta>,
+    lan_dev: Option<&crate::sys_info::LanDevice>,
+    target_ip: &str,
+) -> Option<crate::store::DeviceMeta> {
+    match (existing, lan_dev) {
+        (Some(meta), dev_opt) => {
+            let mut out = meta.clone();
+            if out.ip.trim().is_empty() {
+                out.ip = target_ip.to_string();
+            }
+            if let Some(dev) = dev_opt {
+                if out.mac.trim().is_empty() && !dev.mac.trim().is_empty() {
+                    out.mac = dev.mac.trim().to_string();
+                }
+                if out.custom_name.trim().is_empty() {
+                    if !dev.custom_name.trim().is_empty() {
+                        out.custom_name = dev.custom_name.trim().to_string();
+                    } else if !dev.hostname.trim().is_empty() {
+                        out.custom_name = dev.hostname.trim().to_string();
+                    }
+                }
+            }
+            Some(out)
+        }
+        (None, Some(dev)) => {
+            let name = if !dev.custom_name.trim().is_empty() {
+                dev.custom_name.trim().to_string()
+            } else {
+                dev.hostname.trim().to_string()
+            };
+            Some(crate::store::DeviceMeta {
+                ip: target_ip.to_string(),
+                mac: dev.mac.trim().to_string(),
+                custom_name: name,
+                qos_profile: "normal".to_string(),
+                ..Default::default()
+            })
+        }
+        (None, None) => None,
+    }
+}
+
+fn match_by_id_or_prefix<'a, T, F>(
+    items: &'a [T],
+    rest: &'a str,
+    get_id: F,
+) -> Option<(&'a T, &'a str)>
+where
+    F: Fn(&T) -> &str,
+{
+    let mut best: Option<(&'a T, usize, &'a str)> = None;
+    for item in items {
+        let id = get_id(item);
+        if id.is_empty() {
+            continue;
+        }
+        let tail_opt = if rest == id {
+            Some("")
+        } else {
+            rest.strip_prefix(id).and_then(|s| s.strip_prefix('-'))
+        };
+        if let Some(tail) = tail_opt
+            && best.is_none_or(|(_, len, _)| id.len() > len)
+        {
+            best = Some((item, id.len(), tail));
+        }
+    }
+    best.map(|(item, _, tail)| (item, tail))
+}
+
+fn resolve_outbound_label(data: &crate::store::RouterStoreData, tag: &str) -> String {
+    let trimmed = tag.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "direct" | "direct-out" => return "Direct".to_string(),
+        "block" | "reject" | "block-out" => return "Block".to_string(),
+        "dns" | "dns-out" => return "DNS".to_string(),
+        _ => {}
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("sec-")
+        && let Some((sec, _)) = match_by_id_or_prefix(&data.sections, rest, |s| s.id.as_str())
+    {
+        return if sec.label.trim().is_empty() {
+            sec.id.clone()
+        } else {
+            sec.label.trim().to_string()
+        };
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("bal-") {
+        if let Some((sec, bal_part)) =
+            match_by_id_or_prefix(&data.sections, rest, |s| s.id.as_str())
+        {
+            let sec_label = if sec.label.trim().is_empty() {
+                sec.id.as_str()
+            } else {
+                sec.label.trim()
+            };
+            if bal_part == "auto-failover" {
+                return format!("{sec_label} (Auto)");
+            }
+            if let Some((bal, _)) =
+                match_by_id_or_prefix(&data.balancers, bal_part, |b| b.id.as_str())
+            {
+                let bal_name = if bal.name.trim().is_empty() {
+                    bal.id.as_str()
+                } else {
+                    bal.name.trim()
+                };
+                return format!("{sec_label} · {bal_name}");
+            }
+            return sec_label.to_string();
+        }
+        if let Some((bal, _)) = match_by_id_or_prefix(&data.balancers, rest, |b| b.id.as_str()) {
+            return if bal.name.trim().is_empty() {
+                bal.id.clone()
+            } else {
+                bal.name.trim().to_string()
+            };
+        }
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("grp-")
+        && let Some((grp, _)) =
+            match_by_id_or_prefix(&data.outbound_groups, rest, |g| g.id.as_str())
+    {
+        return if grp.name.trim().is_empty() {
+            grp.id.clone()
+        } else {
+            grp.name.trim().to_string()
+        };
+    }
+
+    for pfx in [
+        "srv-",
+        "src-",
+        "wg-",
+        "awg-",
+        "warp-",
+        "wdtt-",
+        "fptn-",
+        "tailscale-",
+        "mtproto-",
+        "tor-",
+        "iface-",
+        "desync-",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(pfx)
+            && let Some((src, _)) =
+                match_by_id_or_prefix(&data.outbound_sources, rest, |s| s.id.as_str())
+        {
+            return if src.name.trim().is_empty() {
+                src.id.clone()
+            } else {
+                src.name.trim().to_string()
+            };
+        }
+    }
+
+    if let Some(src) = data.outbound_sources.iter().find(|s| {
+        s.id == trimmed
+            || (!s.source_type.trim().is_empty()
+                && trimmed == format!("{}-{}", s.source_type.trim(), s.id))
+    }) {
+        return if src.name.trim().is_empty() {
+            src.id.clone()
+        } else {
+            src.name.trim().to_string()
+        };
+    }
+    if let Some(grp) = data
+        .outbound_groups
+        .iter()
+        .find(|g| g.id == trimmed || g.name == trimmed)
+    {
+        return if grp.name.trim().is_empty() {
+            grp.id.clone()
+        } else {
+            grp.name.trim().to_string()
+        };
+    }
+
+    trimmed.to_string()
+}
+
+fn is_trace_inbound_chain_tag(tag: &str) -> bool {
+    tag.starts_with("tproxy-")
+        || tag.starts_with("tun-")
+        || tag.starts_with("mixed-")
+        || tag.starts_with("redirect-")
+        || tag.starts_with("srv-")
+        || tag.ends_with("-in")
+}
+
+fn extract_trace_connection_labels(
+    data: &crate::store::RouterStoreData,
+    chains: &[String],
+) -> (String, String, String) {
+    let outbound = chains
+        .last()
+        .cloned()
+        .unwrap_or_else(|| "DIRECT".to_string());
+    if chains.len() > 1 {
+        let route_tag = chains
+            .iter()
+            .find(|c| !is_trace_inbound_chain_tag(c))
+            .cloned()
+            .unwrap_or_else(|| outbound.clone());
+        let outbound_label = resolve_outbound_label(data, &route_tag);
+        let final_node = if route_tag != outbound {
+            resolve_outbound_label(data, &outbound)
+        } else {
+            String::new()
+        };
+        (outbound, outbound_label, final_node)
+    } else {
+        let outbound_label = resolve_outbound_label(data, &outbound);
+        (outbound, outbound_label, String::new())
+    }
+}
+
+fn effective_device_qos_fields(
+    meta: &crate::store::DeviceMeta,
+    now_unix: i64,
+) -> (String, String, i64, u32, i64) {
+    let raw_profile = if meta.qos_profile.trim().is_empty() {
+        "normal".to_string()
+    } else {
+        meta.qos_profile.trim().to_ascii_lowercase()
+    };
+    let raw_base = meta.qos_base_profile.trim().to_ascii_lowercase();
+    if raw_profile == "boost" {
+        if meta.qos_boost_until == 0 {
+            return ("boost".to_string(), raw_base, 0, 0, 0);
+        }
+        if meta.qos_boost_until > now_unix {
+            return (
+                "boost".to_string(),
+                raw_base,
+                meta.qos_boost_until,
+                meta.qos_boost_duration_mins,
+                meta.qos_boost_until - now_unix,
+            );
+        }
+        let restored = if !raw_base.is_empty()
+            && raw_base != "boost"
+            && matches!(raw_base.as_str(), "normal" | "gaming" | "bulk")
+        {
+            raw_base
+        } else {
+            "normal".to_string()
+        };
+        return (restored, String::new(), 0, 0, 0);
+    }
+    (raw_profile, String::new(), 0, 0, 0)
+}
+
+fn build_device_qos_info(
+    device_meta: Option<&crate::store::DeviceMeta>,
+    now_unix: i64,
+    runtime: Value,
+) -> Value {
+    match device_meta {
+        Some(meta) => {
+            let (profile, base_profile, boost_until, boost_duration_mins, remaining_secs) =
+                effective_device_qos_fields(meta, now_unix);
+            json!({
+                "profile": profile,
+                "base_profile": base_profile,
+                "boost_until": boost_until,
+                "boost_duration_mins": boost_duration_mins,
+                "remaining_secs": remaining_secs,
+                "runtime": runtime,
+            })
+        }
+        None => json!({
+            "profile": "normal",
+            "base_profile": "",
+            "boost_until": 0,
+            "boost_duration_mins": 0,
+            "remaining_secs": 0,
+            "runtime": runtime,
+        }),
+    }
+}
+
+fn apply_device_qos_mutation(
+    entry: &mut crate::store::DeviceMeta,
+    ip: &str,
+    profile: &str,
+    duration_mins: i64,
+    now_unix: i64,
+) -> i64 {
+    entry.ip = ip.to_string();
+    if profile == "boost" {
+        if !entry.qos_profile.eq_ignore_ascii_case("boost") {
+            let prev = entry.qos_profile.trim().to_ascii_lowercase();
+            entry.qos_base_profile = if matches!(prev.as_str(), "normal" | "gaming" | "bulk") {
+                prev
+            } else {
+                "normal".to_string()
+            };
+        } else if entry.qos_base_profile.trim().is_empty() {
+            entry.qos_base_profile = "normal".to_string();
+        }
+        entry.qos_profile = "boost".to_string();
+        entry.qos_boost_duration_mins = duration_mins.max(0) as u32;
+        entry.qos_boost_until = if duration_mins > 0 {
+            now_unix.saturating_add(duration_mins * 60)
+        } else {
+            0
+        };
+        entry.qos_boost_until
+    } else {
+        entry.qos_profile = profile.to_string();
+        entry.qos_base_profile.clear();
+        entry.qos_boost_duration_mins = 0;
+        entry.qos_boost_until = 0;
+        0
+    }
 }
 
 #[cfg(test)]
@@ -8869,10 +9199,41 @@ mod tests {
         assert_eq!(validate_qos_profile("BOOST").unwrap(), "boost");
         assert!(validate_qos_profile("turbo").is_err());
 
-        assert_eq!(parse_qos_duration_minutes("boost", 0).unwrap(), 30);
+        assert_eq!(parse_qos_duration_minutes("boost", 0).unwrap(), 0);
         assert_eq!(parse_qos_duration_minutes("boost", 60).unwrap(), 60);
         assert!(parse_qos_duration_minutes("boost", 45).is_err());
         assert_eq!(parse_qos_duration_minutes("gaming", 60).unwrap(), 0);
+
+        let mut meta = crate::store::DeviceMeta {
+            ip: "192.168.1.50".into(),
+            qos_profile: "bulk".into(),
+            ..Default::default()
+        };
+        let until_15 = apply_device_qos_mutation(&mut meta, "192.168.1.50", "boost", 15, 1000);
+        assert_eq!(meta.qos_profile, "boost");
+        assert_eq!(meta.qos_base_profile, "bulk");
+        assert_eq!(meta.qos_boost_duration_mins, 15);
+        assert_eq!(until_15, 1900);
+
+        let (eff_active, base_active, _, dur_active, rem_active) =
+            effective_device_qos_fields(&meta, 1300);
+        assert_eq!(eff_active, "boost");
+        assert_eq!(base_active, "bulk");
+        assert_eq!(dur_active, 15);
+        assert_eq!(rem_active, 600);
+
+        let (eff_expired, base_expired, until_expired, dur_expired, rem_expired) =
+            effective_device_qos_fields(&meta, 2000);
+        assert_eq!(eff_expired, "bulk");
+        assert!(base_expired.is_empty());
+        assert_eq!(until_expired, 0);
+        assert_eq!(dur_expired, 0);
+        assert_eq!(rem_expired, 0);
+
+        let until_perm = apply_device_qos_mutation(&mut meta, "192.168.1.50", "boost", 0, 2100);
+        assert_eq!(until_perm, 0);
+        assert_eq!(meta.qos_boost_duration_mins, 0);
+        assert_eq!(meta.qos_base_profile, "bulk");
 
         let base = crate::store::GlobalSettings::default();
         let saved = apply_settings_save_payload(
@@ -8892,6 +9253,64 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_device_trace_outbound_label_and_device_enrichment() {
+        let mut data = crate::store::RouterStoreData::default();
+        data.sections.push(crate::store::RoutingSection {
+            id: "main".into(),
+            label: "Основной VPN".into(),
+            ..Default::default()
+        });
+        data.balancers.push(crate::store::BalancerConfig {
+            id: "fast".into(),
+            name: "Быстрый выбор".into(),
+            ..Default::default()
+        });
+        data.outbound_groups.push(crate::store::OutboundGroup {
+            id: "streaming".into(),
+            name: "Стриминг".into(),
+            ..Default::default()
+        });
+        data.outbound_sources.push(crate::store::OutboundSource {
+            id: "eu1".into(),
+            name: "Нидерланды 01".into(),
+            source_type: "vless".into(),
+            ..Default::default()
+        });
+
+        assert_eq!(resolve_outbound_label(&data, "direct-out"), "Direct");
+        assert_eq!(resolve_outbound_label(&data, "sec-main"), "Основной VPN");
+        assert_eq!(
+            resolve_outbound_label(&data, "bal-main-fast"),
+            "Основной VPN · Быстрый выбор"
+        );
+        assert_eq!(
+            resolve_outbound_label(&data, "bal-main-auto-failover"),
+            "Основной VPN (Auto)"
+        );
+        assert_eq!(resolve_outbound_label(&data, "grp-streaming"), "Стриминг");
+        assert_eq!(resolve_outbound_label(&data, "src-eu1"), "Нидерланды 01");
+
+        let (raw, label, final_node) = extract_trace_connection_labels(
+            &data,
+            &["tproxy-in".into(), "bal-main-fast".into(), "src-eu1".into()],
+        );
+        assert_eq!(raw, "src-eu1");
+        assert_eq!(label, "Основной VPN · Быстрый выбор");
+        assert_eq!(final_node, "Нидерланды 01");
+
+        let lan = crate::sys_info::LanDevice {
+            ip: "192.168.1.44".into(),
+            mac: "aa:bb:cc:dd:ee:ff".into(),
+            hostname: "apple-tv".into(),
+            ..Default::default()
+        };
+        let resolved = resolve_device_trace_meta(None, Some(&lan), "192.168.1.44").unwrap();
+        assert_eq!(resolved.mac, "aa:bb:cc:dd:ee:ff");
+        assert_eq!(resolved.custom_name, "apple-tv");
+    }
+
+    #[test]
     fn test_proxy_clash_websocket_upgrades_and_relays_frames() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

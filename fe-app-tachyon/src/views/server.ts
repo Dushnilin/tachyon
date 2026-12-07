@@ -418,8 +418,6 @@ function getEffectiveSecurity(sectionId) {
     protocol === 'json_inbound' ||
     protocol === 'awg' ||
     protocol === 'shadowtls' ||
-    protocol === 'http' ||
-    protocol === 'mixed' ||
     protocol === 'mieru' ||
     protocol === 'wdtt'
   ) {
@@ -446,7 +444,16 @@ function getEffectiveSecurity(sectionId) {
 }
 
 function normalizeHost(host) {
-  return `${host || ''}`.trim().replace(/^\[|\]$/g, '');
+  const cleaned = `${host || ''}`.trim().replace(/^\[|\]$/g, '');
+  const slashIdx = cleaned.indexOf('/');
+  if (slashIdx > 0) {
+    const addr = cleaned.slice(0, slashIdx).trim();
+    const mask = cleaned.slice(slashIdx + 1).trim();
+    if (/^\d{1,3}$/.test(mask) && (addr.includes('.') || addr.includes(':'))) {
+      return addr;
+    }
+  }
+  return cleaned;
 }
 
 function getBrowserHost() {
@@ -4148,7 +4155,7 @@ function loadRoutingSectionChoices(option) {
       isRoutingSectionAction(section.action)
     ) {
       seen.add(sectionName);
-      const label = section.label || section.name || sectionName;
+      const label = section?.label || section?.name || sectionName;
       const actionTag = section.action ? ` (${section.action})` : '';
       option.keylist.push(sectionName);
       option.vallist.push(
@@ -5073,7 +5080,7 @@ function autoConfigureServer(sectionId) {
     const serverSections = uci.sections(UCI_PACKAGE, 'server') || [];
     const usedPorts = new Set([1602, 1053, 5354]);
     for (const s of serverSections) {
-      if (s['.name'] === sectionId) continue;
+      if (!s || !s['.name'] || s['.name'] === sectionId) continue;
       const p = uci.get(UCI_PACKAGE, s['.name'], 'listen_port');
       if (!p) continue;
       const tokens = `${p}`.split(/[\s,]+/).filter(Boolean);
@@ -5229,7 +5236,7 @@ function autoConfigureServer(sectionId) {
 
       const usedSubnets = new Set();
       for (const s of serverSections) {
-        if (s['.name'] === sectionId) continue;
+        if (!s || !s['.name'] || s['.name'] === sectionId) continue;
         const la = uci.get(UCI_PACKAGE, s['.name'], 'awg_local_address');
         if (la) usedSubnets.add(la);
       }
@@ -5485,7 +5492,7 @@ function autoConfigureServer(sectionId) {
     } else if (protocol === 'masque') {
       const usedPools = new Set();
       for (const s of serverSections) {
-        if (s['.name'] === sectionId) continue;
+        if (!s || !s['.name'] || s['.name'] === sectionId) continue;
         const p4 = getFirstListValue(s['.name'], 'masque_ipv4_pool');
         if (p4) usedPools.add(p4);
       }
@@ -5522,7 +5529,7 @@ function autoConfigureServer(sectionId) {
       const ocDefaults = getOpenconnectFlavorDefaults(ocFlavor);
       const usedOcAddrs = new Set();
       for (const s of serverSections) {
-        if (s['.name'] === sectionId) continue;
+        if (!s || !s['.name'] || s['.name'] === sectionId) continue;
         const oa = uci.get(UCI_PACKAGE, s['.name'], 'openconnect_address');
         if (oa) usedOcAddrs.add(oa);
       }
@@ -5586,6 +5593,11 @@ function autoConfigureServer(sectionId) {
       );
       setWidgetValue(sectionId, 'server_password', generatePassword());
     } else if (protocol === 'http' || protocol === 'mixed') {
+      const curSecurity = getCurrentOptionValue(sectionId, 'security', 'none');
+      if (curSecurity !== 'none' && curSecurity !== 'tls') {
+        setWidgetValue(sectionId, 'security', 'none');
+      }
+      syncSecurityChoices(sectionId);
       setWidgetValue(
         sectionId,
         'server_username',
@@ -6290,6 +6302,8 @@ function createServerContent(section, options = {}) {
   o.modalonly = true;
   addStreamDepends(o);
   o.depends('protocol', 'hysteria2');
+  o.depends('protocol', 'http');
+  o.depends('protocol', 'mixed');
   o.validate = validateSecurity;
   o.onchange = function (_ev, sectionId, value) {
     if (value === 'reality') {
@@ -7833,35 +7847,37 @@ function showSubscriptionModal(section) {
   });
   all.checked = get('mode') !== 'selected';
   const selected = asList(get('servers'));
-  const choices = servers.map((server) => {
-    const supported = subscriptionServerSupported(server);
-    const active = !['0', 'false'].includes(`${server.enabled ?? '1'}`);
-    const available = supported && active;
-    const checkbox = E('input', {
-      type: 'checkbox',
+  const choices = servers
+    .filter((server) => Boolean(server && server['.name']))
+    .map((server) => {
+      const supported = subscriptionServerSupported(server);
+      const active = !['0', 'false'].includes(`${server.enabled ?? '1'}`);
+      const available = supported && active;
+      const checkbox = E('input', {
+        type: 'checkbox',
+      });
+      checkbox.checked =
+        available && (all.checked || selected.includes(server['.name']));
+      checkbox.disabled = !available || all.checked;
+      const suffix = !supported
+        ? _('No subscription URL')
+        : !active
+          ? _('Disabled')
+          : subscriptionServerProtocol(server);
+      return {
+        id: server['.name'],
+        available,
+        checkbox,
+        node: E(
+          'label',
+          { style: 'display:flex;gap:.5em;align-items:center;margin:.45em 0' },
+          [
+            checkbox,
+            E('span', {}, `${server.label || server['.name']} — ${suffix}`),
+          ],
+        ),
+      };
     });
-    checkbox.checked =
-      available && (all.checked || selected.includes(server['.name']));
-    checkbox.disabled = !available || all.checked;
-    const suffix = !supported
-      ? _('No subscription URL')
-      : !active
-        ? _('Disabled')
-        : subscriptionServerProtocol(server);
-    return {
-      id: server['.name'],
-      available,
-      checkbox,
-      node: E(
-        'label',
-        { style: 'display:flex;gap:.5em;align-items:center;margin:.45em 0' },
-        [
-          checkbox,
-          E('span', {}, `${server.label || server['.name']} — ${suffix}`),
-        ],
-      ),
-    };
-  });
   all.addEventListener('change', () =>
     choices.forEach((choice) => {
       choice.checkbox.disabled = !choice.available || all.checked;

@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-06 21:52+0300\n"
-"PO-Revision-Date: 2026-12-06 21:52+0300\n"
+"POT-Creation-Date: 2026-12-07 04:09+0300\n"
+"PO-Revision-Date: 2026-12-07 04:09+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -112,7 +112,7 @@ msgstr ""
 msgid "-- Select --"
 msgstr ""
 
-#: src/views/conditions.ts:2752
+#: src/views/conditions.ts:2750
 msgid "-- Select Inbound Server --"
 msgstr ""
 
@@ -221,7 +221,7 @@ msgstr ""
 msgid "2-letter ISO codes, e.g. RU, NL, DE"
 msgstr ""
 
-#: src/views/conditions.ts:2901
+#: src/views/conditions.ts:2899
 msgid "2-letter ISO country codes (e.g. ru, us, de, nl). Automatically downloads and caches the corresponding GeoIP rule-sets."
 msgstr ""
 
@@ -1495,7 +1495,7 @@ msgstr ""
 msgid "Apply failed"
 msgstr ""
 
-#: src/views/conditions.ts:2818
+#: src/views/conditions.ts:2816
 #: src/views/section.ts:18998
 msgid "Apply rules of this section only to selected protocols."
 msgstr ""
@@ -2131,7 +2131,7 @@ msgstr ""
 msgid "Beginning of the schedule interval (e.g. 22:00)"
 msgstr ""
 
-#: src/views/conditions.ts:2920
+#: src/views/conditions.ts:2918
 #: src/views/section.ts:18210
 msgid "Belarus (by)"
 msgstr ""
@@ -2219,7 +2219,7 @@ msgstr ""
 msgid "Bind specific domains to target IP addresses (format: domain=IP or IP domain). Applied via local hosts DNS with route priority and selective capture, without excluding these domains from section routing."
 msgstr ""
 
-#: src/views/conditions.ts:2800
+#: src/views/conditions.ts:2798
 #: src/views/section.ts:18965
 #: src/views/section.ts:19000
 msgid "BitTorrent / P2P"
@@ -2902,7 +2902,7 @@ msgstr ""
 msgid "Child"
 msgstr ""
 
-#: src/views/conditions.ts:2917
+#: src/views/conditions.ts:2915
 #: src/views/section.ts:18207
 msgid "China (cn)"
 msgstr ""
@@ -4366,7 +4366,7 @@ msgid "DIRECT (WAN)"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:4334
-#: src/views/conditions.ts:2803
+#: src/views/conditions.ts:2801
 #: src/views/section.ts:18968
 #: src/views/section.ts:19003
 msgid "DNS"
@@ -4630,7 +4630,7 @@ msgstr ""
 msgid "DPI Type"
 msgstr ""
 
-#: src/views/conditions.ts:2873
+#: src/views/conditions.ts:2871
 msgid "DSCP Marks (QoS)"
 msgstr ""
 
@@ -4897,7 +4897,7 @@ msgid "Destination Port (dest_port)"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4764
-#: src/views/conditions.ts:2783
+#: src/views/conditions.ts:2781
 msgid "Destination Ports"
 msgstr ""
 
@@ -6219,12 +6219,12 @@ msgstr ""
 msgid "Exclude matching servers"
 msgstr ""
 
-#: src/views/conditions.ts:2892
+#: src/views/conditions.ts:2890
 #: src/views/section.ts:18134
 msgid "Exclude selected countries"
 msgstr ""
 
-#: src/views/conditions.ts:2893
+#: src/views/conditions.ts:2891
 msgid "Exclude selected countries (route direct)"
 msgstr ""
 
@@ -6255,7 +6255,7 @@ msgstr ""
 msgid "Exclude servers with one of the selected transports from this level."
 msgstr ""
 
-#: src/views/conditions.ts:2844
+#: src/views/conditions.ts:2842
 #: src/views/section.ts:18960
 msgid "Exclude traffic types"
 msgstr ""
@@ -7363,7 +7363,7 @@ msgstr ""
 msgid "Finished with code"
 msgstr ""
 
-#: src/views/conditions.ts:2914
+#: src/views/conditions.ts:2912
 #: src/views/section.ts:18204
 msgid "Finland (fi)"
 msgstr ""
@@ -7536,7 +7536,7 @@ msgstr ""
 msgid "Framing Profile (obfs)"
 msgstr ""
 
-#: src/views/conditions.ts:2913
+#: src/views/conditions.ts:2911
 #: src/views/section.ts:18203
 msgid "France (fr)"
 msgstr ""
@@ -7745,7 +7745,7 @@ msgstr ""
 msgid "GeoIP Countries"
 msgstr ""
 
-#: src/views/conditions.ts:2900
+#: src/views/conditions.ts:2898
 msgid "GeoIP Countries (2-letter ISO)"
 msgstr ""
 
@@ -7753,7 +7753,7 @@ msgstr ""
 msgid "GeoIP Mode"
 msgstr ""
 
-#: src/views/conditions.ts:2883
+#: src/views/conditions.ts:2881
 msgid "GeoIP routing mode"
 msgstr ""
 
@@ -7761,7 +7761,7 @@ msgstr ""
 msgid "GeoSite / GeoIP"
 msgstr ""
 
-#: src/views/conditions.ts:2910
+#: src/views/conditions.ts:2908
 #: src/views/section.ts:18200
 msgid "Germany (de)"
 msgstr ""
@@ -7886,7 +7886,7 @@ msgstr ""
 msgid "HEDGED • HAPPY EYEBALLS"
 msgstr ""
 
-#: src/views/conditions.ts:2804
+#: src/views/conditions.ts:2802
 #: src/views/section.ts:18969
 #: src/views/section.ts:19004
 msgid "HTTP"
@@ -8667,7 +8667,7 @@ msgstr ""
 msgid "Inbound Servers (Capture All Traffic)"
 msgstr ""
 
-#: src/views/conditions.ts:2745
+#: src/views/conditions.ts:2743
 msgid "Inbound Servers (Capture Traffic)"
 msgstr ""
 
@@ -8765,12 +8765,12 @@ msgstr ""
 msgid "Include only matching servers"
 msgstr ""
 
-#: src/views/conditions.ts:2891
+#: src/views/conditions.ts:2889
 #: src/views/section.ts:18135
 msgid "Include selected countries"
 msgstr ""
 
-#: src/views/conditions.ts:2894
+#: src/views/conditions.ts:2892
 msgid "Include selected countries and all other traffic"
 msgstr ""
 
@@ -8778,7 +8778,7 @@ msgstr ""
 msgid "Include selected countries and everything else"
 msgstr ""
 
-#: src/views/conditions.ts:2884
+#: src/views/conditions.ts:2882
 msgid "Include selected countries: route selected GeoIP countries via this section. Exclude selected countries: route all GeoIP traffic except selected countries via this section. Exclude selected countries (route direct): selected GeoIP countries go direct while all other traffic routes via this section. Include selected countries and all other traffic: route both selected countries and any non-excluded traffic via this section."
 msgstr ""
 
@@ -9650,7 +9650,7 @@ msgstr ""
 msgid "JSON outbound settings"
 msgstr ""
 
-#: src/views/conditions.ts:2918
+#: src/views/conditions.ts:2916
 #: src/views/section.ts:18208
 msgid "Japan (jp)"
 msgstr ""
@@ -9728,7 +9728,7 @@ msgstr ""
 msgid "KB"
 msgstr ""
 
-#: src/views/conditions.ts:2921
+#: src/views/conditions.ts:2919
 #: src/views/section.ts:18211
 msgid "Kazakhstan (kz)"
 msgstr ""
@@ -11035,7 +11035,7 @@ msgstr ""
 msgid "Negate the result of this condition."
 msgstr ""
 
-#: src/views/conditions.ts:2911
+#: src/views/conditions.ts:2909
 #: src/views/section.ts:18201
 msgid "Netherlands (nl)"
 msgstr ""
@@ -11713,7 +11713,7 @@ msgstr ""
 msgid "Number of junk packets before handshake (1-10)"
 msgstr ""
 
-#: src/views/conditions.ts:2874
+#: src/views/conditions.ts:2872
 msgid "Numeric (0-63), hex (0x2e), or class name (ef, cs5, af41)."
 msgstr ""
 
@@ -12088,7 +12088,7 @@ msgstr ""
 msgid "Optional routing mark"
 msgstr ""
 
-#: src/views/conditions.ts:2940
+#: src/views/conditions.ts:2938
 msgid "Optional schedule when this condition is active (tachyon-core), e.g. 09:00-18:00 or Mon-Fri 22:00-07:00."
 msgstr ""
 
@@ -13428,7 +13428,7 @@ msgstr ""
 msgid "QR: Token"
 msgstr ""
 
-#: src/views/conditions.ts:2801
+#: src/views/conditions.ts:2799
 #: src/views/section.ts:18966
 #: src/views/section.ts:19001
 msgid "QUIC (HTTP/3)"
@@ -13568,7 +13568,7 @@ msgstr ""
 msgid "RANDOM • POOL"
 msgstr ""
 
-#: src/views/conditions.ts:2807
+#: src/views/conditions.ts:2805
 #: src/views/section.ts:18972
 #: src/views/section.ts:19007
 msgid "RDP"
@@ -14477,7 +14477,7 @@ msgstr ""
 msgid "Route this connection's upstream traffic through another routing Section."
 msgstr ""
 
-#: src/views/conditions.ts:2746
+#: src/views/conditions.ts:2744
 msgid "Route traffic arriving from selected local Inbound servers (created in the Server tab) through this condition/section."
 msgstr ""
 
@@ -14827,7 +14827,7 @@ msgstr ""
 msgid "Runtime state is not on RAM tmpfs — increased USB/flash wear possible"
 msgstr ""
 
-#: src/views/conditions.ts:2908
+#: src/views/conditions.ts:2906
 #: src/views/section.ts:18198
 msgid "Russia (ru)"
 msgstr ""
@@ -14884,7 +14884,7 @@ msgstr ""
 msgid "SOCKS mode does not intercept LAN traffic at all."
 msgstr ""
 
-#: src/views/conditions.ts:2806
+#: src/views/conditions.ts:2804
 #: src/views/section.ts:18971
 #: src/views/section.ts:19006
 msgid "SSH"
@@ -14906,7 +14906,7 @@ msgstr ""
 msgid "STOPPED"
 msgstr ""
 
-#: src/views/conditions.ts:2802
+#: src/views/conditions.ts:2800
 #: src/views/section.ts:18967
 #: src/views/section.ts:19002
 msgid "STUN (P2P Calls)"
@@ -16131,12 +16131,12 @@ msgstr ""
 msgid "Simultaneous check of your public IP address and upstream DNS resolvers to verify network visibility through direct connection and proxy."
 msgstr ""
 
-#: src/views/conditions.ts:2919
+#: src/views/conditions.ts:2917
 #: src/views/section.ts:18209
 msgid "Singapore (sg)"
 msgstr ""
 
-#: src/views/conditions.ts:2784
+#: src/views/conditions.ts:2782
 msgid "Single ports or ranges (e.g. 80, 443, 1000-2000)."
 msgstr ""
 
@@ -16930,7 +16930,7 @@ msgstr ""
 msgid "Suppress non-critical Telegram notifications during the configured night window."
 msgstr ""
 
-#: src/views/conditions.ts:2915
+#: src/views/conditions.ts:2913
 #: src/views/section.ts:18205
 msgid "Sweden (se)"
 msgstr ""
@@ -17194,7 +17194,7 @@ msgstr ""
 msgid "TLS / Donor Probe (probe-tls)"
 msgstr ""
 
-#: src/views/conditions.ts:2805
+#: src/views/conditions.ts:2803
 #: src/views/section.ts:18970
 #: src/views/section.ts:19005
 msgid "TLS / HTTPS"
@@ -18034,7 +18034,7 @@ msgstr ""
 msgid "Time"
 msgstr ""
 
-#: src/views/conditions.ts:2939
+#: src/views/conditions.ts:2937
 msgid "Time Window (Schedule)"
 msgstr ""
 
@@ -18264,12 +18264,12 @@ msgstr ""
 msgid "Traffic limit in GiB (0 = unlimited)"
 msgstr ""
 
-#: src/views/conditions.ts:2845
+#: src/views/conditions.ts:2843
 #: src/views/section.ts:18961
 msgid "Traffic of specified protocols (e.g. BitTorrent, QUIC, STUN) will bypass this section."
 msgstr ""
 
-#: src/views/conditions.ts:2817
+#: src/views/conditions.ts:2815
 #: src/views/section.ts:18997
 msgid "Traffic type filter"
 msgstr ""
@@ -18423,7 +18423,7 @@ msgstr ""
 msgid "Tunnels & Protocols"
 msgstr ""
 
-#: src/views/conditions.ts:2916
+#: src/views/conditions.ts:2914
 #: src/views/section.ts:18206
 msgid "Turkey (tr)"
 msgstr ""
@@ -18618,7 +18618,7 @@ msgstr ""
 msgid "UUID / Password"
 msgstr ""
 
-#: src/views/conditions.ts:2922
+#: src/views/conditions.ts:2920
 #: src/views/section.ts:18212
 msgid "Ukraine (ua)"
 msgstr ""
@@ -18703,12 +18703,12 @@ msgstr ""
 msgid "Unique identifier (letters, digits, underscores)."
 msgstr ""
 
-#: src/views/conditions.ts:2912
+#: src/views/conditions.ts:2910
 #: src/views/section.ts:18202
 msgid "United Kingdom (gb)"
 msgstr ""
 
-#: src/views/conditions.ts:2909
+#: src/views/conditions.ts:2907
 #: src/views/section.ts:18199
 msgid "United States (us)"
 msgstr ""
@@ -20098,7 +20098,7 @@ msgstr ""
 msgid "e.g. reality, tls, none"
 msgstr ""
 
-#: src/views/conditions.ts:2907
+#: src/views/conditions.ts:2905
 msgid "e.g. ru, nl, de"
 msgstr ""
 
@@ -20848,34 +20848,34 @@ msgstr ""
 msgid "✓ No subscription needed for this preset — uses built-in Tachyon Core Desync"
 msgstr ""
 
-#: src/views/conditions.ts:2928
+#: src/views/conditions.ts:2926
 msgid "🇦🇹 Austria (at)"
 msgstr ""
 
-#: src/views/conditions.ts:2927
+#: src/views/conditions.ts:2925
 msgid "🇨🇭 Switzerland (ch)"
 msgstr ""
 
-#: src/views/conditions.ts:2929
+#: src/views/conditions.ts:2927
 msgid "🇨🇿 Czechia (cz)"
 msgstr ""
 
-#: src/views/conditions.ts:2924
+#: src/views/conditions.ts:2922
 msgid "🇪🇪 Estonia (ee)"
 msgstr ""
 
-#: src/views/conditions.ts:2930
+#: src/views/conditions.ts:2928
 msgid "🇭🇰 Hong Kong (hk)"
 msgstr ""
 
-#: src/views/conditions.ts:2926
+#: src/views/conditions.ts:2924
 msgid "🇱🇹 Lithuania (lt)"
 msgstr ""
 
-#: src/views/conditions.ts:2925
+#: src/views/conditions.ts:2923
 msgid "🇱🇻 Latvia (lv)"
 msgstr ""
 
-#: src/views/conditions.ts:2923
+#: src/views/conditions.ts:2921
 msgid "🇵🇱 Poland (pl)"
 msgstr ""

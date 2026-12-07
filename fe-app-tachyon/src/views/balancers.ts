@@ -660,6 +660,14 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function normalizeCachedPoolServerEntry(entry): [string, string] | null {
+  if (!entry) return null;
+  const srvName = Array.isArray(entry) ? entry[0] : entry.value;
+  const srvLabel = Array.isArray(entry) ? entry[1] : entry.label;
+  if (!srvName) return null;
+  return [String(srvName), String(srvLabel || srvName).trim()];
+}
+
 function currentBalancerPriorityTierChoices(
   currentBalancerId,
   selectedValues = [],
@@ -711,9 +719,10 @@ function currentBalancerPriorityTierChoices(
   });
 
   if (cachedPoolChoices && Array.isArray(cachedPoolChoices.servers)) {
-    cachedPoolChoices.servers.forEach(([srvName, srvLabel]) => {
-      if (!srvName) return;
-      const tierName = String(srvLabel || srvName).trim();
+    cachedPoolChoices.servers.forEach((entry) => {
+      const pair = normalizeCachedPoolServerEntry(entry);
+      if (!pair) return;
+      const [srvName, tierName] = pair;
       pushChoice(`srv:${srvName}`, `${_('Server')}: ${tierName}`, {
         tierKind: 'server',
         tierName,
@@ -1287,4 +1296,5 @@ function createBalancersContent(section) {
 export default baseclass.extend({
   configureBalancersSection,
   createBalancersContent,
+  normalizeCachedPoolServerEntry,
 });

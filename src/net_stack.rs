@@ -8276,6 +8276,14 @@ pub(crate) fn effective_sqm_download_kbps(settings: &crate::store::GlobalSetting
     }
 }
 
+fn device_qos_dscp_for_profile(profile: &str) -> Option<&'static str> {
+    match profile.trim().to_ascii_lowercase().as_str() {
+        "gaming" => Some("cs4"),
+        "bulk" => Some("cs1"),
+        _ => None,
+    }
+}
+
 fn device_qos_dscp_for_meta(
     meta: &crate::store::DeviceMeta,
     now_unix: i64,
@@ -8286,12 +8294,10 @@ fn device_qos_dscp_for_meta(
             if meta.qos_boost_until == 0 || meta.qos_boost_until > now_unix {
                 Some("ef")
             } else {
-                None
+                device_qos_dscp_for_profile(&meta.qos_base_profile)
             }
         }
-        "gaming" => Some("cs4"),
-        "bulk" => Some("cs1"),
-        _ => None,
+        other => device_qos_dscp_for_profile(other),
     }
 }
 
@@ -8367,6 +8373,42 @@ pub async fn apply_device_qos_nft(store: &RouterStoreData) {
 pub async fn apply_device_qos_stack(store: &RouterStoreData) {
     apply_device_qos_nft(store).await;
     apply_sqm_qdisc(store).await;
+}
+
+pub fn qos_tc_binary_available() -> bool {
+    if cfg!(not(target_os = "linux")) {
+        return false;
+    }
+    ["/sbin/tc", "/usr/sbin/tc", "/bin/tc", "/usr/bin/tc"]
+        .iter()
+        .any(|p| std::path::Path::new(p).exists())
+}
+
+pub fn probe_qos_runtime_status(store: &RouterStoreData) -> serde_json::Value {
+    let tc_available = qos_tc_binary_available();
+    let sqm_download_kbps = effective_sqm_download_kbps(&store.settings);
+    let sqm_upload_kbps = store.settings.sqm_upload_kbps;
+    let has_sqm_rates = sqm_upload_kbps > 0 || sqm_download_kbps > 0;
+    let sqm_active = store.settings.smart_queue && tc_available && has_sqm_rates;
+    let mode = if sqm_active {
+        if store.settings.qos_cake_diffserv {
+            "sqm_cake"
+        } else {
+            "sqm_fq_codel"
+        }
+    } else {
+        "dscp_only"
+    };
+    serde_json::json!({
+        "tc_available": tc_available,
+        "smart_queue": store.settings.smart_queue,
+        "cake_diffserv": store.settings.qos_cake_diffserv,
+        "sqm_upload_kbps": sqm_upload_kbps,
+        "sqm_download_kbps": sqm_download_kbps,
+        "sqm_active": sqm_active,
+        "dscp_only": !sqm_active,
+        "mode": mode,
+    })
 }
 
 async fn apply_sqm_qdisc(store: &RouterStoreData) {
@@ -12060,6 +12102,28 @@ firewall.tachyon_lan_tun.dest='tachyon'
             build_device_qos_nft_rules(&store, 2000).expect("non-boost rules remain");
         assert!(!after_expiry.contains("192.168.1.10"));
         assert!(after_expiry.contains("192.168.1.20"));
+
+        // Permanent boost (until == 0) never expires, and timed boost restores base_profile DSCP immediately upon expiry.
+        let mut perm_boost = crate::store::DeviceMeta {
+            qos_profile: "boost".to_string(),
+            qos_base_profile: "bulk".to_string(),
+            qos_boost_until: 0,
+            ..Default::default()
+        };
+        assert_eq!(device_qos_dscp_for_meta(&perm_boost, 999_999), Some("ef"));
+        perm_boost.qos_boost_until = 1800;
+        assert_eq!(device_qos_dscp_for_meta(&perm_boost, 1500), Some("ef"));
+        assert_eq!(device_qos_dscp_for_meta(&perm_boost, 1800), Some("cs1"));
+
+        let runtime = probe_qos_runtime_status(&store);
+        assert_eq!(
+            runtime.get("dscp_only").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
+            runtime.get("mode").and_then(|v| v.as_str()),
+            Some("dscp_only")
+        );
     }
 
     #[test]

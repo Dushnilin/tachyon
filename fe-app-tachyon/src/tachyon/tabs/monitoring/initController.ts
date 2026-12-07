@@ -2318,9 +2318,63 @@ async function closeFilteredConnections() {
   }
 }
 
+export function formatBoostRemainingCountdown(remainingSecs: number): string {
+  const s = Math.max(0, Math.floor(remainingSecs));
+  const mm = Math.floor(s / 60);
+  const ss = s % 60;
+  return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+export function isQosPresetActive(
+  activeProfile: string,
+  boostDurationMins: number,
+  remainingSecs: number,
+  presetProfile: string,
+  presetMins: number,
+): boolean {
+  const normActive = (activeProfile || 'normal').trim().toLowerCase();
+  const normPreset = (presetProfile || '').trim().toLowerCase();
+  if (normActive !== normPreset) return false;
+  if (normActive !== 'boost') return true;
+  if (boostDurationMins === presetMins) {
+    return boostDurationMins > 0 || remainingSecs === 0;
+  }
+  return false;
+}
+
+export function formatDeviceTraceOutbound(
+  conn: {
+    outbound?: string;
+    outbound_label?: string;
+    final_node?: string;
+    chains?: string[];
+  },
+  outboundLabels?: Record<string, string>,
+): { primary: string; title: string } {
+  const rawTag = conn.outbound || '-';
+  const label =
+    conn.outbound_label || (outboundLabels && outboundLabels[rawTag]) || rawTag;
+  const finalNode = (conn.final_node || '').trim();
+  const primary =
+    finalNode && finalNode !== label ? `${label} → ${finalNode}` : label;
+  const title =
+    Array.isArray(conn.chains) && conn.chains.length > 0
+      ? conn.chains.join(' → ')
+      : rawTag;
+  return { primary, title };
+}
+
 async function openDeviceTraceModal(initialIp?: string) {
   const uiApi = getMonitoringLuciUi();
   if (!uiApi?.showModal) return;
+
+  let boostCountdownTimer: ReturnType<typeof setInterval> | null = null;
+  const clearBoostCountdown = () => {
+    if (boostCountdownTimer !== null) {
+      clearInterval(boostCountdownTimer);
+      boostCountdownTimer = null;
+    }
+  };
 
   const knownIps = getKnownSourceIps();
   let currentIp =
@@ -2411,6 +2465,7 @@ async function openDeviceTraceModal(initialIp?: string) {
   }
 
   async function loadTrace(ip: string) {
+    clearBoostCountdown();
     const trimmed = ip.trim();
     if (!trimmed) {
       bodyEl.replaceChildren(
@@ -2446,14 +2501,25 @@ async function openDeviceTraceModal(initialIp?: string) {
         ip?: string;
         device?: {
           custom_name?: string;
+          hostname?: string;
           mac?: string;
           note?: string;
           qos_profile?: string;
         } | null;
         qos?: {
           profile?: string;
+          base_profile?: string;
           boost_until?: number;
+          boost_duration_mins?: number;
           remaining_secs?: number;
+          runtime?: {
+            tc_available?: boolean;
+            smart_queue?: boolean;
+            cake_diffserv?: boolean;
+            sqm_active?: boolean;
+            dscp_only?: boolean;
+            mode?: string;
+          };
         };
         matched_sections?: Array<{
           id?: string;
@@ -2466,11 +2532,15 @@ async function openDeviceTraceModal(initialIp?: string) {
           tcp_count?: number;
           udp_count?: number;
           by_outbound?: Record<string, number>;
+          by_outbound_labels?: Record<string, string>;
           sample?: Array<{
             network?: string;
             host?: string;
             port?: string;
             outbound?: string;
+            outbound_label?: string;
+            final_node?: string;
+            chains?: string[];
             rule?: string;
           }>;
         };
@@ -2492,8 +2562,10 @@ async function openDeviceTraceModal(initialIp?: string) {
         return;
       }
 
-      const activeQos = data.qos?.profile || 'normal';
-      const remaining = Number(data.qos?.remaining_secs || 0);
+      const activeQos = (data.qos?.profile || 'normal').toLowerCase();
+      const baseQos = (data.qos?.base_profile || '').toLowerCase();
+      const boostDurationMins = Number(data.qos?.boost_duration_mins || 0);
+      let remaining = Number(data.qos?.remaining_secs || 0);
       const qosPresets: Array<{
         label: string;
         profile: string;
@@ -2502,15 +2574,20 @@ async function openDeviceTraceModal(initialIp?: string) {
         { label: 'Normal', profile: 'normal', mins: 0 },
         { label: 'Gaming', profile: 'gaming', mins: 0 },
         { label: 'Bulk', profile: 'bulk', mins: 0 },
+        { label: 'Boost', profile: 'boost', mins: 0 },
         { label: 'Boost 15m', profile: 'boost', mins: 15 },
         { label: 'Boost 30m', profile: 'boost', mins: 30 },
         { label: 'Boost 60m', profile: 'boost', mins: 60 },
       ];
 
       const qosButtons = qosPresets.map((preset) => {
-        const isCurrent =
-          activeQos.toLowerCase() === preset.profile &&
-          (preset.profile !== 'boost' || remaining > 0);
+        const isCurrent = isQosPresetActive(
+          activeQos,
+          boostDurationMins,
+          remaining,
+          preset.profile,
+          preset.mins,
+        );
         return E(
           'button',
           {
@@ -2537,12 +2614,14 @@ async function openDeviceTraceModal(initialIp?: string) {
         ),
       );
 
+      const outboundLabels = data.connections?.by_outbound_labels || {};
       const outboundEntries = Object.entries(
         data.connections?.by_outbound || {},
-      ).map(([k, v]) => `${k}: ${v}`);
+      ).map(([k, v]) => `${outboundLabels[k] || k}: ${v}`);
 
-      const connRows = (data.connections?.sample || []).map((c) =>
-        E('tr', {}, [
+      const connRows = (data.connections?.sample || []).map((c) => {
+        const { primary, title } = formatDeviceTraceOutbound(c, outboundLabels);
+        return E('tr', {}, [
           E(
             'td',
             { style: 'padding:4px 6px;font-size:12px;' },
@@ -2553,14 +2632,49 @@ async function openDeviceTraceModal(initialIp?: string) {
             { style: 'padding:4px 6px;font-size:12px;' },
             `${c.host || '-'}${c.port ? `:${c.port}` : ''}`,
           ),
-          E(
-            'td',
-            { style: 'padding:4px 6px;font-size:12px;' },
-            c.outbound || '-',
-          ),
+          E('td', { style: 'padding:4px 6px;font-size:12px;', title }, primary),
           E('td', { style: 'padding:4px 6px;font-size:12px;' }, c.rule || '-'),
-        ]),
-      );
+        ]);
+      });
+
+      const formatQosStatusText = (remSecs: number) => {
+        let suffix = '';
+        if (activeQos === 'boost') {
+          if (remSecs > 0) {
+            suffix = ` (${formatBoostRemainingCountdown(remSecs)})`;
+          } else {
+            suffix = ` (${tr('постоянно', 'permanent')})`;
+          }
+          if (baseQos && baseQos !== 'boost') {
+            suffix += ` → ${baseQos}`;
+          }
+        }
+        return `QoS: ${activeQos}${suffix}`;
+      };
+      const qosStatusSpan = E('span', {}, formatQosStatusText(remaining));
+      const runtimeInfo = data.qos?.runtime;
+      const runtimeNotice = runtimeInfo
+        ? E(
+            'div',
+            {
+              style: runtimeInfo.dscp_only
+                ? 'font-size:12px;opacity:0.82;line-height:1.35;'
+                : 'font-size:12px;color:var(--tachyon-success, #16a34a);line-height:1.35;',
+            },
+            runtimeInfo.dscp_only
+              ? tr(
+                  'Режим DSCP-маркировки: пакеты размечаются правилами nftables (для шейпинга/CAKE включите SQM в настройках при наличии tc).',
+                  'DSCP marking mode: packets are marked via nftables (enable SQM in settings with tc installed for CAKE/fq_codel shaping).',
+                )
+              : tr(
+                  `SQM активен (${runtimeInfo.mode === 'sqm_cake' ? 'CAKE diffserv' : 'fq_codel'})`,
+                  `SQM active (${runtimeInfo.mode === 'sqm_cake' ? 'CAKE diffserv' : 'fq_codel'})`,
+                ),
+          )
+        : null;
+
+      const deviceDisplayName =
+        data.device?.custom_name || data.device?.hostname || '-';
 
       const eventItems = (data.events || [])
         .slice(0, 10)
@@ -2588,17 +2702,9 @@ async function openDeviceTraceModal(initialIp?: string) {
               },
               [
                 E('span', {}, `IP: ${data.ip || trimmed}`),
-                E(
-                  'span',
-                  {},
-                  `${tr('Имя', 'Name')}: ${data.device?.custom_name || '-'}`,
-                ),
+                E('span', {}, `${tr('Имя', 'Name')}: ${deviceDisplayName}`),
                 E('span', {}, `MAC: ${data.device?.mac || '-'}`),
-                E(
-                  'span',
-                  {},
-                  `QoS: ${activeQos}${remaining > 0 ? ` (${Math.ceil(remaining / 60)}m)` : ''}`,
-                ),
+                qosStatusSpan,
               ],
             ),
             E(
@@ -2606,6 +2712,7 @@ async function openDeviceTraceModal(initialIp?: string) {
               { style: 'display:flex;flex-wrap:wrap;gap:6px;' },
               qosButtons,
             ),
+            ...(runtimeNotice ? [runtimeNotice] : []),
           ],
         ),
         E('div', { style: 'display:flex;flex-direction:column;gap:6px;' }, [
@@ -2696,6 +2803,20 @@ async function openDeviceTraceModal(initialIp?: string) {
             ]
           : []),
       );
+      if (activeQos === 'boost' && remaining > 0) {
+        boostCountdownTimer = setInterval(() => {
+          if (!bodyEl.isConnected) {
+            clearBoostCountdown();
+            return;
+          }
+          remaining = Math.max(0, remaining - 1);
+          qosStatusSpan.textContent = formatQosStatusText(remaining);
+          if (remaining <= 0) {
+            clearBoostCountdown();
+            void loadTrace(trimmed);
+          }
+        }, 1000);
+      }
     } catch (err) {
       logger.error('[MONITORING]', 'loadTrace failed', err);
       bodyEl.replaceChildren(
@@ -2739,7 +2860,10 @@ async function openDeviceTraceModal(initialIp?: string) {
             {
               type: 'button',
               class: 'btn cbi-button',
-              click: () => uiApi.hideModal?.(),
+              click: () => {
+                clearBoostCountdown();
+                uiApi.hideModal?.();
+              },
             },
             _('Close'),
           ),

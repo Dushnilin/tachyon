@@ -483,6 +483,14 @@ fn default_sub_format() -> String {
     "base64".to_string()
 }
 
+fn default_sub_mode() -> String {
+    "all".to_string()
+}
+
+fn default_sub_scheme() -> String {
+    "https".to_string()
+}
+
 fn default_sub_title() -> String {
     "Tachyon Router".to_string()
 }
@@ -1559,6 +1567,14 @@ pub struct GlobalSettings {
     pub server_subscription_format: String,
     #[serde(default = "default_sub_title")]
     pub server_subscription_title: String,
+    #[serde(default = "default_sub_mode")]
+    pub server_subscription_mode: String,
+    #[serde(default)]
+    pub server_subscription_servers: Vec<String>,
+    #[serde(default = "default_sub_scheme")]
+    pub server_subscription_scheme: String,
+    #[serde(default)]
+    pub server_subscription_port: u16,
 
     #[serde(default = "default_true")]
     pub honeypot_enabled: bool,
@@ -1922,6 +1938,10 @@ impl Default for GlobalSettings {
             server_subscription_host: String::new(),
             server_subscription_format: "base64".to_string(),
             server_subscription_title: "Tachyon Router".to_string(),
+            server_subscription_mode: "all".to_string(),
+            server_subscription_servers: Vec::new(),
+            server_subscription_scheme: "https".to_string(),
+            server_subscription_port: 0,
             honeypot_enabled: true,
             decoy_mode: "none".to_string(),
             auto_heal_enabled: false,
@@ -4073,7 +4093,11 @@ pub struct DeviceMeta {
     #[serde(default)]
     pub qos_profile: String,
     #[serde(default)]
+    pub qos_base_profile: String,
+    #[serde(default)]
     pub qos_boost_until: i64,
+    #[serde(default)]
+    pub qos_boost_duration_mins: u32,
 }
 
 #[cfg(feature = "parental")]
@@ -6746,6 +6770,31 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("server_subscription_title") {
                         self.settings.server_subscription_title = v.to_string();
+                    }
+                    if let Some(v) = b.opt("server_subscription_mode") {
+                        self.settings.server_subscription_mode =
+                            if v.trim().eq_ignore_ascii_case("selected") {
+                                "selected".to_string()
+                            } else {
+                                "all".to_string()
+                            };
+                    }
+                    let sub_srvs = b.list("server_subscription_servers");
+                    if !sub_srvs.is_empty()
+                        || (reset_omitted_fields && has_key("server_subscription_servers"))
+                    {
+                        self.settings.server_subscription_servers = sub_srvs;
+                    }
+                    if let Some(v) = b.opt("server_subscription_scheme") {
+                        let s = v.trim().to_ascii_lowercase();
+                        self.settings.server_subscription_scheme =
+                            if s == "http" { "http" } else { "https" }.to_string();
+                    }
+                    if let Some(v) = b
+                        .opt("server_subscription_port")
+                        .and_then(|s| s.trim().parse::<u16>().ok())
+                    {
+                        self.settings.server_subscription_port = v;
                     }
                     if let Some(v) = b.opt("agent_api_token") {
                         self.settings.agent_api_token = v.to_string();
@@ -19346,5 +19395,25 @@ config outbound_source 'awg_legacy_res'
         assert_eq!(effective_panel_auth_mode_for("luci", true), "custom");
         assert_eq!(effective_panel_auth_mode_for("luci", false), "luci");
         assert_eq!(effective_panel_auth_mode_for("custom", false), "custom");
+    }
+
+    #[test]
+    fn test_server_subscription_selection_uci_roundtrip() {
+        let mut store = RouterStoreData::default();
+        store.settings.server_subscription_mode = "selected".to_string();
+        store.settings.server_subscription_servers = vec!["srv_a".to_string()];
+        store.settings.server_subscription_scheme = "http".to_string();
+        store.settings.server_subscription_port = 8443;
+
+        let synced = sync_store_to_json_sections(&store, None);
+        let mut reimported = RouterStoreData::default();
+        reimported.import_from_json_sections(synced.as_object().expect("sections object"));
+        assert_eq!(reimported.settings.server_subscription_mode, "selected");
+        assert_eq!(
+            reimported.settings.server_subscription_servers,
+            vec!["srv_a".to_string()]
+        );
+        assert_eq!(reimported.settings.server_subscription_scheme, "http");
+        assert_eq!(reimported.settings.server_subscription_port, 8443);
     }
 }

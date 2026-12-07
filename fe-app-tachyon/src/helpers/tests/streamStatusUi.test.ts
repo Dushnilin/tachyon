@@ -57,6 +57,20 @@ describe('streamStatusUi helpers', () => {
     expect(missing.stateKind).toBe('missing');
     expect(missing.badgeLabel).toBe('Package not installed');
 
+    const missingInit = summarizeStreamStatus(
+      {
+        available: true,
+        installed: false,
+        running: false,
+        port: 8090,
+        binary_path: '/usr/bin/tachyon-stream',
+        init_script: null,
+      },
+      false,
+    );
+    expect(missingInit.stateKind).toBe('missing');
+    expect(missingInit.detailLine).toContain('service init script is missing');
+
     const stopped = summarizeStreamStatus(
       {
         available: true,
