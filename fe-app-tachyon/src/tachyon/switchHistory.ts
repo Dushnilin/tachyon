@@ -7,6 +7,28 @@ import { tr } from './helpers/i18n';
 import { callBaseMethod } from './methods/shell/callBaseMethod';
 import { Tachyon } from './types';
 
+export interface SwitchProbeDetails {
+  member?: string;
+  url?: string;
+  checked_at?: string;
+  outcome?: string;
+  category?: string;
+  http_status?: number;
+  latency_ms?: number;
+  elapsed_ms?: number;
+  stability_cost_ms?: number;
+  stability_limit_ms?: number;
+}
+
+export interface SwitchPolicyDetails {
+  mode?: string;
+  tolerance_ms?: number;
+  tolerance_applied?: boolean;
+  priority_cost_limit_ms?: number;
+  url?: string;
+  interval_s?: number;
+}
+
 export interface SwitchEvent {
   timestamp: number;
   group: string;
@@ -17,6 +39,9 @@ export interface SwitchEvent {
   to_display_name?: string;
   reason: string;
   decided_at?: number;
+  trigger?: string;
+  probe?: SwitchProbeDetails;
+  policy?: SwitchPolicyDetails;
   source: string;
   observed: boolean;
   priority?: boolean;
@@ -35,6 +60,31 @@ export interface SwitchEvent {
   primary_healthy?: boolean;
   primary_failures?: number;
   previous_switch_at?: number;
+}
+
+function probeCategoryLabel(category?: string): string {
+  switch (category) {
+    case 'ok':
+      return tr('Успешно', 'Success');
+    case 'timeout':
+      return tr('Таймаут', 'Timeout');
+    case 'connect_refused':
+      return tr('Отказ соединения', 'Connection refused');
+    case 'dial_error':
+      return tr('Ошибка подключения', 'Dial error');
+    case 'tls_error':
+      return tr('Ошибка TLS', 'TLS error');
+    case 'http_error':
+      return tr('HTTP-ответ', 'HTTP response');
+    case 'no_result':
+      return tr('Нет результата', 'No result');
+    case 'stability_cost_exceeded':
+      return tr('Превышен порог стабильности', 'Stability threshold exceeded');
+    case 'quarantined':
+      return tr('Узел в карантине', 'Quarantined');
+    default:
+      return category || '';
+  }
 }
 
 export function reasonLabel(reason: string): string {
@@ -163,6 +213,88 @@ export function renderSwitchEvent(event: SwitchEvent) {
     add(
       tr('Время решения ядра', 'Core decision time'),
       dateLabel(event.decided_at),
+    );
+  }
+  if (event.trigger) {
+    const triggerLabels: Record<string, string> = {
+      probe: tr('Периодическая проверка', 'Periodic probe'),
+      passive_failure: tr('Отказ живого соединения', 'Live connection failure'),
+      early_abort: tr('Ранний обрыв потока', 'Early stream abort'),
+      api_restore: tr('Ручной возврат через API', 'Manual API restore'),
+      api_select: tr('Ручной выбор через API', 'Manual API select'),
+    };
+    add(
+      tr('Триггер переключения', 'Switch trigger'),
+      triggerLabels[event.trigger] || event.trigger,
+    );
+  }
+  if (event.probe) {
+    const p = event.probe;
+    const probeMember = p.member
+      ? humanizeRuntimeTag(p.member, undefined, { context: tagCtx })
+      : '';
+    add(tr('Проверявшийся узел', 'Probed node'), probeMember);
+    add(tr('URL проверки', 'Probe URL'), p.url);
+    if (p.checked_at) {
+      const checkedTs = Date.parse(p.checked_at);
+      add(
+        tr('Время проверки', 'Probe time'),
+        Number.isNaN(checkedTs)
+          ? p.checked_at
+          : new Date(checkedTs).toLocaleString(),
+      );
+    }
+    const outcomeParts: string[] = [];
+    if (p.category) outcomeParts.push(probeCategoryLabel(p.category));
+    if (p.http_status != null && p.http_status > 0) {
+      outcomeParts.push(`HTTP ${p.http_status}`);
+    }
+    if (p.latency_ms != null && p.latency_ms > 0) {
+      outcomeParts.push(`${p.latency_ms} ${tr('мс', 'ms')}`);
+    }
+    if (p.elapsed_ms != null && p.elapsed_ms > 0) {
+      outcomeParts.push(
+        `${tr('длительность', 'elapsed')} ${p.elapsed_ms} ${tr('мс', 'ms')}`,
+      );
+    }
+    if (p.stability_cost_ms != null && p.stability_cost_ms > 0) {
+      const limitPart =
+        p.stability_limit_ms != null && p.stability_limit_ms > 0
+          ? ` / ${tr('лимит', 'limit')} ${p.stability_limit_ms} ${tr('мс', 'ms')}`
+          : '';
+      outcomeParts.push(
+        `${tr('оценка стабильности', 'stability cost')} ${p.stability_cost_ms} ${tr('мс', 'ms')}${limitPart}`,
+      );
+    }
+    add(
+      tr('Итог проверки', 'Probe outcome'),
+      outcomeParts.join(' · '),
+    );
+  }
+  if (event.policy) {
+    const pol = event.policy;
+    const parts: string[] = [];
+    if (pol.mode) parts.push(`${tr('режим', 'mode')}: ${pol.mode}`);
+    if (pol.priority_cost_limit_ms != null) {
+      parts.push(
+        `${tr('порог стабильности', 'stability limit')}: ${pol.priority_cost_limit_ms} ${tr('мс', 'ms')}`,
+      );
+    }
+    if (pol.tolerance_applied === false) {
+      parts.push(
+        tr(
+          'допуск задержки не применяется в строгом Priority (выбор по порядку ступени и порогу стабильности)',
+          'latency tolerance is not applied in strict Priority (selection follows tier order and stability limit)',
+        ),
+      );
+    } else if (pol.tolerance_ms != null) {
+      parts.push(
+        `${tr('допуск задержки', 'latency tolerance')}: ${pol.tolerance_ms} ${tr('мс', 'ms')}`,
+      );
+    }
+    add(
+      tr('Параметры политики', 'Policy parameters'),
+      parts.join(' · '),
     );
   }
   if (event.old_level != null || event.new_level != null) {

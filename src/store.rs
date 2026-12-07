@@ -6795,7 +6795,9 @@ impl RouterStoreData {
                     }
                     let sub_srvs = b.list("server_subscription_servers");
                     if !sub_srvs.is_empty()
-                        || (reset_omitted_fields && has_key("server_subscription_servers"))
+                        || has_key("server_subscription_servers")
+                        || (has_key("server_subscription_mode")
+                            && self.settings.server_subscription_mode == "selected")
                     {
                         self.settings.server_subscription_servers = sub_srvs;
                     }
@@ -19629,6 +19631,16 @@ config outbound_source 'awg_legacy_res'
         );
         assert_eq!(reimported.settings.server_subscription_scheme, "http");
         assert_eq!(reimported.settings.server_subscription_port, 8443);
+
+        // Incremental UCI update with selected mode and cleared list must empty server_subscription_servers.
+        let incremental_uci = r#"
+config settings 'settings'
+	option server_subscription_mode 'selected'
+"#;
+        let blocks = parse_legacy_uci_blocks(incremental_uci);
+        reimported.import_from_blocks_impl(&blocks, std::path::Path::new("/nonexistent"), false);
+        assert_eq!(reimported.settings.server_subscription_mode, "selected");
+        assert!(reimported.settings.server_subscription_servers.is_empty());
     }
 
     #[test]

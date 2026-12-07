@@ -75,7 +75,7 @@ import {
   renderTrafficChartCard,
   renderDashboardSectionsAndNodes,
   renderSectionConditionsAndBalancersView,
-  applyPolicySectionPriorityMoves,
+  confirmAndApplyPolicySectionPriorityMoves,
   type PolicySectionMove,
 } from './partials';
 import {
@@ -5679,7 +5679,7 @@ async function handleMovePolicySectionsAbove(
   movingPolicySections = true;
   void renderSectionsWidget(true);
   try {
-    await applyPolicySectionPriorityMoves(moves, {
+    await confirmAndApplyPolicySectionPriorityMoves(moves, {
       onSuccess: async () => {
         await fetchDashboardSections({ force: true });
       },

@@ -9146,14 +9146,23 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
     } else {
         "realip"
     };
+    let (dns_upstream_label, sim_dns_resolution) = resolve_configured_dns_upstream(
+        d,
+        matched_sec,
+        is_direct,
+        is_local,
+        is_excluded_client,
+        is_ip_target,
+        dns_stage_fakeip,
+    );
     let dns_resolver_label =
         if crate::platform::is_entware() && d.settings.entware_dns_mode != "override" {
             format!(
                 "{} (0.0.0.0:{})",
-                d.settings.dns_type, d.settings.entware_dns_port
+                dns_upstream_label, d.settings.entware_dns_port
             )
         } else {
-            d.settings.dns_type.clone()
+            dns_upstream_label.clone()
         };
     let dns_stage_details = if is_local {
         if en {
@@ -9281,6 +9290,27 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
         "runtime_outbound_tag": runtime_outbound_tag,
         "dns_strategy": tr.dns_strategy,
         "runtime_dns_strategy": runtime_dns_strategy,
+        "dns_upstream": dns_upstream_label,
+        "dns_resolution": sim_dns_resolution,
+        "fake_ip": Value::Null,
+        "resolved_ip": Value::Null,
+        "trace_kind": "simulation",
+        "simulation_fields": [
+            "verdict",
+            "action",
+            "section",
+            "outbound",
+            "selected_outbound",
+            "dns_strategy",
+            "dns_upstream",
+            "dns_resolution",
+            "fakeip_active"
+        ],
+        "live_only_fields": [
+            "fake_ip",
+            "resolved_ip",
+            "remote_proxy_resolved_ip"
+        ],
         "ipv6_effective_state": ipv6_state.as_str(),
         "connection_type": tr.connection_type,
         "reason": tr.matched_reason,
@@ -9343,6 +9373,10 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
                 "name": if en { "DNS / FakeIP Decision" } else { "Решение DNS / FakeIP" },
                 "mode": dns_stage_mode,
                 "resolver": dns_resolver_label,
+                "dns_upstream": dns_upstream_label,
+                "dns_resolution": sim_dns_resolution,
+                "fake_ip": Value::Null,
+                "resolved_ip": Value::Null,
                 "fakeip_active": dns_stage_fakeip,
                 "ipv6_effective_state": ipv6_state.as_str(),
                 "runtime_dns_strategy": runtime_dns_strategy,
@@ -9433,6 +9467,179 @@ fn extract_engine_evidence_text(val: Option<&Value>) -> Option<String> {
         Value::Number(n) => Some(n.to_string()),
         Value::Bool(b) => Some(b.to_string()),
         _ => None,
+    }
+}
+
+fn resolve_configured_dns_upstream(
+    d: &RouterStoreData,
+    matched_sec: Option<&crate::store::RoutingSection>,
+    is_direct: bool,
+    is_local: bool,
+    is_excluded_client: bool,
+    is_ip_target: bool,
+    dns_stage_fakeip: bool,
+) -> (String, String) {
+    let (dns_type_raw, servers): (&str, &[String]) = if let Some(sec) = matched_sec {
+        if sec.routed_dns_enabled && !sec.routed_dns_use_global {
+            let t = if sec.routed_dns_type.trim().is_empty() {
+                d.settings.dns_type.as_str()
+            } else {
+                sec.routed_dns_type.as_str()
+            };
+            let s = if sec.routed_dns_servers.is_empty() {
+                d.settings.dns_servers.as_slice()
+            } else {
+                sec.routed_dns_servers.as_slice()
+            };
+            (t, s)
+        } else {
+            let t = if sec.dns_type.trim().is_empty() {
+                d.settings.dns_type.as_str()
+            } else {
+                sec.dns_type.as_str()
+            };
+            let s = if sec.dns_servers.is_empty() {
+                d.settings.dns_servers.as_slice()
+            } else {
+                sec.dns_servers.as_slice()
+            };
+            (t, s)
+        }
+    } else {
+        (
+            d.settings.dns_type.as_str(),
+            d.settings.dns_servers.as_slice(),
+        )
+    };
+    let clean_type = if dns_type_raw.trim().is_empty() {
+        "system"
+    } else {
+        dns_type_raw.trim()
+    };
+    let clean_servers: Vec<&str> = servers
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let upstream_label = if clean_servers.is_empty() {
+        clean_type.to_string()
+    } else {
+        format!("{clean_type} ({})", clean_servers.join(", "))
+    };
+    let dns_resolution = if is_ip_target {
+        "direct_ip"
+    } else if is_direct || is_local || is_excluded_client {
+        "local"
+    } else if dns_stage_fakeip {
+        "remote_proxy"
+    } else {
+        "local"
+    };
+    (upstream_label, dns_resolution.to_string())
+}
+
+fn merge_engine_dns_fields(out: &mut Value, engine_res: &Value, en: bool) {
+    let fake_ip = engine_res
+        .get("fake_ip")
+        .or_else(|| engine_res.get("fakeip"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let dns_upstream = engine_res
+        .get("dns_upstream")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let dns_resolution = engine_res
+        .get("dns_resolution")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let dest_addrs: Vec<String> = engine_res
+        .get("destination_addresses")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let resolved_ip = dest_addrs
+        .iter()
+        .find(|ip| Some(ip.as_str()) != fake_ip.as_deref())
+        .cloned();
+
+    if let Some(ref fip) = fake_ip {
+        out["fake_ip"] = json!(fip);
+    }
+    if let Some(ref rip) = resolved_ip {
+        out["resolved_ip"] = json!(rip);
+        if out
+            .get("dest_ip")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            out["dest_ip"] = json!(rip);
+        }
+    }
+    if let Some(ref up) = dns_upstream {
+        out["dns_upstream"] = json!(up);
+    }
+    if let Some(ref res) = dns_resolution {
+        out["dns_resolution"] = json!(res);
+    }
+    if !dest_addrs.is_empty() {
+        out["destination_addresses"] = json!(dest_addrs);
+    }
+    if let Some(tk) = engine_res.get("trace_kind").and_then(Value::as_str)
+        && !tk.trim().is_empty()
+    {
+        out["trace_kind"] = json!(tk);
+    }
+    if let Some(lof) = engine_res.get("live_only_fields")
+        && lof.is_array()
+    {
+        out["live_only_fields"] = lof.clone();
+    }
+
+    if let Some(stage4) = out
+        .pointer_mut("/stages/4_dns_decision")
+        .and_then(Value::as_object_mut)
+    {
+        if let Some(ref fip) = fake_ip {
+            stage4.insert("fake_ip".to_string(), json!(fip));
+            stage4.insert("fakeip_active".to_string(), json!(true));
+            stage4.insert("mode".to_string(), json!("fakeip"));
+        }
+        if let Some(ref rip) = resolved_ip {
+            stage4.insert("resolved_ip".to_string(), json!(rip));
+        }
+        if !dest_addrs.is_empty() {
+            stage4.insert("destination_addresses".to_string(), json!(dest_addrs));
+        }
+        if let Some(ref up) = dns_upstream {
+            stage4.insert("dns_upstream".to_string(), json!(up));
+            stage4.insert("resolver".to_string(), json!(up));
+        }
+        if let Some(ref res) = dns_resolution {
+            stage4.insert("dns_resolution".to_string(), json!(res));
+            if res == "remote_proxy" {
+                stage4.insert(
+                    "details".to_string(),
+                    json!(if en {
+                        "Domain is handed to the remote proxy (actual IP is resolved on the proxy side)"
+                    } else {
+                        "Домен передаётся удалённому прокси (реальный IP определяется на стороне прокси)"
+                    }),
+                );
+            }
+        }
     }
 }
 
@@ -9700,6 +9907,7 @@ pub fn reconcile_route_trace_with_engine_check(
     };
 
     out["engine_reconciled"] = json!(changed);
+    merge_engine_dns_fields(out, engine_res, en);
 
     if !changed {
         if !evidence_suffix_en.is_empty() {
@@ -15993,6 +16201,83 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert_eq!(ru_trace["engine_reconciled"], true);
         assert_eq!(ru_trace["selected_outbound"], "block");
         assert_eq!(ru_trace["verdict"], "block");
+    }
+
+    #[test]
+    fn test_route_trace_and_reconcile_expose_dns_upstream_fakeip_and_simulation_markers() {
+        let mut store = RouterStoreData::default();
+        store.settings.lang = "en".to_string();
+        store.settings.fakeip_enabled = true;
+        store.settings.dns_type = "doh".to_string();
+        store.settings.dns_servers = vec!["https://1.1.1.1/dns-query".to_string()];
+        store.sections = vec![RoutingSection {
+            id: "dynamic_vpn".to_string(),
+            enabled: true,
+            label: "Dynamic VPN".to_string(),
+            action: "connection".to_string(),
+            connection_type: "vless".to_string(),
+            user_domains: vec!["blocked.example".to_string()],
+            outbound_source_refs: vec!["vless_1".to_string()],
+            ..Default::default()
+        }];
+        store.outbound_sources = vec![crate::store::OutboundSource {
+            id: "vless_1".to_string(),
+            enabled: true,
+            source_type: "vless".to_string(),
+            server: "198.51.100.10".to_string(),
+            server_port: 443,
+            ..Default::default()
+        }];
+
+        let mut trace = build_route_trace_json(
+            &store,
+            "192.168.1.50",
+            "blocked.example",
+            "",
+            443,
+            "tcp",
+            true,
+        );
+        assert_eq!(trace["trace_kind"], "simulation");
+        assert_eq!(trace["dns_upstream"], "doh (https://1.1.1.1/dns-query)");
+        assert_eq!(trace["dns_resolution"], "remote_proxy");
+        assert!(trace["live_only_fields"].is_array());
+        assert_eq!(
+            trace["stages"]["4_dns_decision"]["dns_upstream"],
+            "doh (https://1.1.1.1/dns-query)"
+        );
+
+        let expected_outbound = trace["runtime_outbound_tag"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                trace["selected_outbound"]
+                    .as_str()
+                    .unwrap_or("dynamic_vpn-out")
+            })
+            .to_string();
+        let engine_same = json!({
+            "outbound": expected_outbound,
+            "matched_rule": "domain=blocked.example",
+            "fake_ip": "198.18.0.42",
+            "dns_upstream": "dns-routed",
+            "dns_resolution": "remote_proxy",
+            "destination_addresses": ["198.18.0.42", "93.184.216.34"],
+            "trace_kind": "simulation",
+            "live_only_fields": ["fake_ip", "resolved_ip"]
+        });
+        reconcile_route_trace_with_engine_check(&mut trace, &store, &engine_same, true);
+        assert_eq!(trace["engine_reconciled"], false);
+        assert_eq!(trace["fake_ip"], "198.18.0.42");
+        assert_eq!(trace["resolved_ip"], "93.184.216.34");
+        assert_eq!(trace["dns_upstream"], "dns-routed");
+        assert_eq!(trace["dns_resolution"], "remote_proxy");
+        assert_eq!(trace["stages"]["4_dns_decision"]["fake_ip"], "198.18.0.42");
+        assert_eq!(
+            trace["stages"]["4_dns_decision"]["resolved_ip"],
+            "93.184.216.34"
+        );
+        assert_eq!(trace["stages"]["4_dns_decision"]["resolver"], "dns-routed");
     }
 
     #[test]

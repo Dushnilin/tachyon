@@ -22,11 +22,16 @@ export interface ClashConnectionMetadata {
   chains?: string[];
   destinationIP?: string;
   destinationPort?: string | number;
+  dnsMode?: string;
+  dnsResolution?: string;
+  dnsUpstream?: string;
+  fakeIP?: string;
   host?: string;
   inbound?: string;
   network?: string;
   processPath?: string;
   protocol?: string;
+  resolvedIP?: string;
   sniffProtocol?: string;
   sourceIP?: string;
   sourcePort?: string | number;
@@ -923,15 +928,46 @@ export function getSourceCellParts(
   };
 }
 
+export function formatConnectionDnsResolutionLabel(
+  resolution: string,
+): string {
+  switch (resolution) {
+    case 'remote_proxy':
+      return tr('удалённый прокси', 'remote proxy');
+    case 'local':
+      return tr('локально', 'local');
+    case 'direct_ip':
+      return tr('прямой IP', 'direct IP');
+    default:
+      return resolution;
+  }
+}
+
 export function getTargetCellParts(connection: MonitoredConnection): {
   primary: string;
   destinationIp: string;
+  dnsDetail: string;
+  dnsDetailTooltip: string;
   port: string;
   searchValue: string;
 } {
   const metadata = connection.metadata || {};
   const host = normalizeString(metadata.host);
   const rawDestinationIp = normalizeString(metadata.destinationIP);
+  const fakeIp =
+    normalizeString(metadata.fakeIP) ||
+    (isFakeIpV4(rawDestinationIp) ? rawDestinationIp : '');
+  const rawResolvedIp = normalizeString(metadata.resolvedIP);
+  const resolvedIp =
+    rawResolvedIp ||
+    (rawDestinationIp &&
+    rawDestinationIp !== fakeIp &&
+    !isFakeIpV4(rawDestinationIp) &&
+    rawDestinationIp !== host
+      ? rawDestinationIp
+      : '');
+  const dnsUpstream = normalizeString(metadata.dnsUpstream);
+  const dnsResolution = normalizeString(metadata.dnsResolution);
   const port = normalizeString(metadata.destinationPort);
   const primaryTarget = host || rawDestinationIp;
   const primary = primaryTarget ? formatEndpoint(primaryTarget, port) : '-';
@@ -942,11 +978,57 @@ export function getTargetCellParts(connection: MonitoredConnection): {
         : rawDestinationIp
       : '';
 
+  const dnsParts: string[] = [];
+  if (fakeIp && !destinationIp.includes(fakeIp)) {
+    dnsParts.push(`FakeIP: ${fakeIp}`);
+  }
+  if (dnsUpstream) {
+    dnsParts.push(`DNS: ${dnsUpstream}`);
+  }
+  if (resolvedIp && resolvedIp !== rawDestinationIp) {
+    dnsParts.push(`IP: ${resolvedIp}`);
+  } else if (dnsResolution === 'remote_proxy') {
+    dnsParts.push(tr('DNS: на стороне прокси', 'DNS: remote proxy'));
+  } else if (dnsResolution === 'local' && dnsUpstream) {
+    dnsParts.push(tr('локально', 'local'));
+  }
+
+  const tooltipParts: string[] = [];
+  if (fakeIp) tooltipParts.push(`FakeIP: ${fakeIp}`);
+  if (dnsUpstream) {
+    tooltipParts.push(`${tr('DNS upstream', 'DNS upstream')}: ${dnsUpstream}`);
+  }
+  if (resolvedIp) {
+    tooltipParts.push(`${tr('Реальный IP', 'Resolved IP')}: ${resolvedIp}`);
+  } else if (dnsResolution === 'remote_proxy') {
+    tooltipParts.push(
+      tr(
+        'Передано удалённому прокси — разрешение имени на стороне прокси',
+        'Sent to remote proxy — resolved on the proxy side',
+      ),
+    );
+  }
+  if (dnsResolution) {
+    tooltipParts.push(
+      `${tr('Разрешение DNS', 'DNS resolution')}: ${formatConnectionDnsResolutionLabel(dnsResolution)}`,
+    );
+  }
+
   return {
     primary,
     destinationIp,
+    dnsDetail: dnsParts.join(' · '),
+    dnsDetailTooltip: tooltipParts.join('\n'),
     port,
-    searchValue: [primary, host, rawDestinationIp, port]
+    searchValue: [
+      primary,
+      host,
+      rawDestinationIp,
+      fakeIp,
+      resolvedIp,
+      dnsUpstream,
+      port,
+    ]
       .filter(Boolean)
       .join(' '),
   };

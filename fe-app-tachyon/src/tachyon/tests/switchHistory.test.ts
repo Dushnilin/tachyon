@@ -95,4 +95,37 @@ describe('switchHistory (#485 reasons & human-readable names)', () => {
     expect(fullText).not.toContain('bal-Main-bal_Main_auto');
     expect(fullText).not.toContain('awgconf-src_rtest-1');
   });
+
+  it('renders probe failure category, target URL, and strict priority tolerance policy (#734)', () => {
+    const ev: SwitchEvent = {
+      timestamp: 1_795_500_120,
+      group: 'bal-Main-bal_prio',
+      group_display_name: 'Main Priority',
+      from: 'nl-1',
+      to: 'de-2',
+      reason: 'active_ineligible',
+      source: 'core_failover',
+      observed: true,
+      priority: true,
+      probe: {
+        member: 'nl-1',
+        url: 'https://www.gstatic.com/generate_204',
+        category: 'tls_error',
+        outcome: 'failure',
+        elapsed_ms: 4200,
+      },
+      policy: {
+        mode: 'priority',
+        tolerance_ms: 50,
+        tolerance_applied: false,
+      },
+    };
+
+    const el = renderSwitchEvent(ev);
+    const fullText = collectText(el);
+    expect(fullText).toContain('Ошибка TLS');
+    expect(fullText).toContain('gstatic.com');
+    expect(fullText).toContain('priority');
+    expect(fullText).toContain('допуск задержки не применяется');
+  });
 });

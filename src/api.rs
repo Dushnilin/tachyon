@@ -1026,13 +1026,22 @@ async fn dispatch_api(
             Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
             Err(e) => send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await,
         },
-        ("POST", "/api/core/reload")
-        | ("POST", "/api/core/restart")
-        | ("POST", "/api/agent/v1/reload")
-        | ("POST", "/api/agent/v1/restart") => match core.apply_or_reload().await {
-            Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
-            Err(e) => send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await,
-        },
+        ("POST", "/api/core/reload") | ("POST", "/api/agent/v1/reload") => {
+            match core.apply_or_reload().await {
+                Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
+                Err(e) => {
+                    send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("POST", "/api/core/restart") | ("POST", "/api/agent/v1/restart") => {
+            match core.restart().await {
+                Ok(()) => send_json(stream, 200, &json!({"ok": true})).await,
+                Err(e) => {
+                    send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
         ("POST", "/api/core/reload-plan") | ("GET", "/api/core/reload-plan") => {
             let candidate = Box::new(state.data.read().await.clone());
             let plan = Box::pin(core.preview_reload_plan_for_store(&candidate)).await;
@@ -1119,6 +1128,11 @@ async fn dispatch_api(
                         "dst_ip": meta.get("destinationIP").and_then(Value::as_str).unwrap_or(""),
                         "dst_port": meta.get("destinationPort").and_then(Value::as_str).and_then(|s| s.parse::<u16>().ok()).unwrap_or(443),
                         "host": meta.get("host").and_then(Value::as_str).unwrap_or(""),
+                        "fake_ip": meta.get("fakeIP").and_then(Value::as_str).unwrap_or(""),
+                        "dns_upstream": meta.get("dnsUpstream").and_then(Value::as_str).unwrap_or(""),
+                        "resolved_ip": meta.get("resolvedIP").and_then(Value::as_str).unwrap_or(""),
+                        "dns_resolution": meta.get("dnsResolution").and_then(Value::as_str).unwrap_or(""),
+                        "dns_mode": meta.get("dnsMode").and_then(Value::as_str).unwrap_or(""),
                         "outbound": c.get("chains").and_then(Value::as_array).and_then(|ch| ch.first()).and_then(Value::as_str).unwrap_or("direct"),
                         "rule": c.get("rule").and_then(Value::as_str).unwrap_or(""),
                         "upload": c.get("upload").and_then(Value::as_u64).unwrap_or(0),
@@ -1425,11 +1439,31 @@ async fn dispatch_api(
                                     })
                                     .unwrap_or_default();
                                 let rule = conn.get("rule").and_then(Value::as_str).unwrap_or("");
+                                let fake_ip = meta
+                                    .and_then(|m| m.get("fakeIP").and_then(Value::as_str))
+                                    .unwrap_or("");
+                                let dns_upstream = meta
+                                    .and_then(|m| m.get("dnsUpstream").and_then(Value::as_str))
+                                    .unwrap_or("");
+                                let resolved_ip = meta
+                                    .and_then(|m| m.get("resolvedIP").and_then(Value::as_str))
+                                    .unwrap_or("");
+                                let dns_resolution = meta
+                                    .and_then(|m| m.get("dnsResolution").and_then(Value::as_str))
+                                    .unwrap_or("");
+                                let dst_ip = meta
+                                    .and_then(|m| m.get("destinationIP").and_then(Value::as_str))
+                                    .unwrap_or("");
                                 active_sample.push(json!({
                                     "id": conn.get("id").and_then(Value::as_str).unwrap_or(""),
                                     "network": net,
                                     "host": dst_host,
                                     "port": dst_port,
+                                    "dst_ip": dst_ip,
+                                    "fake_ip": fake_ip,
+                                    "dns_upstream": dns_upstream,
+                                    "resolved_ip": resolved_ip,
+                                    "dns_resolution": dns_resolution,
                                     "outbound": outbound,
                                     "outbound_label": outbound_label,
                                     "final_node": final_node,
@@ -3851,6 +3885,24 @@ async fn dispatch_api(
         }
         ("GET", "/api/diagnostics/config-plan") | ("POST", "/api/agent/v1/config/plan") => {
             handle_config_plan(stream, state, method, body).await
+        }
+        ("POST", "/api/diagnostics/preview-section-reorder") => {
+            let moves: Vec<transaction::SectionMove> =
+                serde_json::from_slice::<Vec<transaction::SectionMove>>(body)
+                    .or_else(|_| {
+                        serde_json::from_slice::<Value>(body).map(|v| {
+                            v.get("moves")
+                                .cloned()
+                                .and_then(|m| serde_json::from_value(m).ok())
+                                .unwrap_or_default()
+                        })
+                    })
+                    .unwrap_or_default();
+            let plan = {
+                let d = state.data.read().await;
+                transaction::preview_section_reorder(&d, &moves)
+            };
+            send_json(stream, 200, &json!({ "plan": plan })).await
         }
         #[cfg(feature = "monitoring-full")]
         ("POST", "/api/diagnostics/config-plan") => {

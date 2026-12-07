@@ -3356,3 +3356,85 @@ fn test_update_available_notice_persists_dedup_across_outbox_drain_and_notifies_
     ));
     let _ = std::fs::remove_dir_all(&dir_path);
 }
+
+#[test]
+fn test_flapping_switch_backoff_caps_spam_and_includes_probe_reason() {
+    let mut d = RouterStoreData::default();
+    d.telegram.enabled = true;
+    d.telegram.notify_server_switch = true;
+    d.balancers = vec![crate::store::BalancerConfig {
+        id: "bal_prio".to_string(),
+        name: "Priority Bal".to_string(),
+        balancer_type: "priority".to_string(),
+        mode: "priority".to_string(),
+        ..Default::default()
+    }];
+    d.sections = vec![RoutingSection {
+        id: "Proxy".to_string(),
+        enabled: true,
+        label: "Proxy".to_string(),
+        action: "connection".to_string(),
+        balancer_refs: vec!["bal_prio".to_string()],
+        ..Default::default()
+    }];
+
+    let mut obs = BotEventObserver::default();
+    let empty = std::collections::HashSet::new();
+    let init = json!({
+        "sel-Proxy": { "now": "bal-Proxy-bal_prio" },
+        "bal-Proxy-bal_prio": { "now": "NodeA" }
+    });
+    assert!(
+        collect_clash_node_switch_notifications_at(
+            &mut obs,
+            &d,
+            init.as_object().unwrap(),
+            &empty,
+            true,
+            1_000,
+        )
+        .is_empty()
+    );
+
+    let mut emitted = Vec::new();
+    for step in 1..=20i64 {
+        let now = 1_000 + step * 180; // every 3 minutes for 1 hour
+        let node = if step % 2 == 1 { "NodeB" } else { "NodeA" };
+        let px = json!({
+            "sel-Proxy": { "now": "bal-Proxy-bal_prio" },
+            "bal-Proxy-bal_prio": {
+                "now": node,
+                "last_switch": {
+                    "from": "NodeA",
+                    "to": node,
+                    "reason": "active_member_ineligible",
+                    "probe": { "category": "timeout" }
+                }
+            }
+        });
+        emitted.extend(collect_clash_node_switch_notifications_at(
+            &mut obs,
+            &d,
+            px.as_object().unwrap(),
+            &empty,
+            true,
+            now,
+        ));
+    }
+    // With exponential backoff (300s -> 600s -> 1200s -> 2400s), 20 switches over 60m emit <= 4 messages.
+    assert!(
+        emitted.len() <= 4,
+        "expected <= 4 alerts, got {}",
+        emitted.len()
+    );
+    assert!(
+        emitted[0].1.contains("таймаут проверки"),
+        "{}",
+        emitted[0].1
+    );
+    assert!(
+        emitted.last().unwrap().1.contains("подавлено переключений"),
+        "{}",
+        emitted.last().unwrap().1
+    );
+}

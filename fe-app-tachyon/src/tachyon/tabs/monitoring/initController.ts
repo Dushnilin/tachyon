@@ -1500,6 +1500,19 @@ function renderConnectionRow(connection: MonitoredConnection) {
       ),
     );
   }
+  if (target.dnsDetail) {
+    hostCellChildren.push(
+      E(
+        'span',
+        {
+          class: 'tachyon_monitoring-page__source-ip',
+          title: target.dnsDetailTooltip,
+          style: 'display: block; font-size: 11px; opacity: 0.72;',
+        },
+        target.dnsDetail,
+      ),
+    );
+  }
 
   const row = E(
     'tr',
@@ -1854,6 +1867,7 @@ function getConnectionRowSignature(connection: MonitoredConnection): string {
   return [
     target.primary,
     target.destinationIp,
+    target.dnsDetail,
     getNetwork(connection),
     getConnectionInterceptionMode(connection),
     getRoute(connection),
@@ -2537,6 +2551,11 @@ async function openDeviceTraceModal(initialIp?: string) {
             network?: string;
             host?: string;
             port?: string;
+            dst_ip?: string;
+            fake_ip?: string;
+            dns_upstream?: string;
+            resolved_ip?: string;
+            dns_resolution?: string;
             outbound?: string;
             outbound_label?: string;
             final_node?: string;
@@ -2621,17 +2640,39 @@ async function openDeviceTraceModal(initialIp?: string) {
 
       const connRows = (data.connections?.sample || []).map((c) => {
         const { primary, title } = formatDeviceTraceOutbound(c, outboundLabels);
+        const dnsInfoParts: string[] = [];
+        if (c.fake_ip) {
+          dnsInfoParts.push(`FakeIP: ${c.fake_ip}`);
+        } else if (c.dst_ip && c.dst_ip !== c.host) {
+          dnsInfoParts.push(`IP: ${c.dst_ip}`);
+        }
+        if (c.dns_upstream) {
+          dnsInfoParts.push(`DNS: ${c.dns_upstream}`);
+        }
+        if (c.resolved_ip && c.resolved_ip !== c.dst_ip) {
+          dnsInfoParts.push(`Resolved: ${c.resolved_ip}`);
+        } else if (c.dns_resolution === 'remote_proxy') {
+          dnsInfoParts.push(tr('DNS: на стороне прокси', 'DNS: remote proxy'));
+        }
+        const hostCellNodes: HTMLElement[] = [
+          E('div', {}, `${c.host || '-'}${c.port ? `:${c.port}` : ''}`),
+        ];
+        if (dnsInfoParts.length > 0) {
+          hostCellNodes.push(
+            E(
+              'div',
+              { style: 'font-size:11px;opacity:0.75;' },
+              dnsInfoParts.join(' · '),
+            ),
+          );
+        }
         return E('tr', {}, [
           E(
             'td',
             { style: 'padding:4px 6px;font-size:12px;' },
             c.network || '-',
           ),
-          E(
-            'td',
-            { style: 'padding:4px 6px;font-size:12px;' },
-            `${c.host || '-'}${c.port ? `:${c.port}` : ''}`,
-          ),
+          E('td', { style: 'padding:4px 6px;font-size:12px;' }, hostCellNodes),
           E('td', { style: 'padding:4px 6px;font-size:12px;', title }, primary),
           E('td', { style: 'padding:4px 6px;font-size:12px;' }, c.rule || '-'),
         ]);

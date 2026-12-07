@@ -5071,6 +5071,25 @@ async fn try_fast_diag_and_ruleset(
             let s = serde_json::to_string(&plan).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
+        "preview_section_reorder" => {
+            let raw = rest.first().map(String::as_str).unwrap_or("[]");
+            let moves: Vec<transaction::SectionMove> =
+                serde_json::from_str::<Vec<transaction::SectionMove>>(raw)
+                    .or_else(|_| {
+                        serde_json::from_str::<Value>(raw).map(|v| {
+                            v.get("moves")
+                                .cloned()
+                                .and_then(|m| serde_json::from_value(m).ok())
+                                .unwrap_or_default()
+                        })
+                    })
+                    .unwrap_or_default();
+            let d = state.data.read().await;
+            let plan = transaction::preview_section_reorder(&d, &moves);
+            let s = serde_json::to_string(&json!({ "plan": plan }))
+                .unwrap_or_else(|_| "{}".to_string());
+            Some((0, format!("{s}\n"), String::new()))
+        }
         "support_bundle" => {
             let bundle = Box::pin(diagnostics::build_support_bundle_with_core(state, core)).await;
             let s = serde_json::to_string(&bundle).unwrap_or_else(|_| "{}".to_string());
@@ -13260,6 +13279,18 @@ async fn handle_config_import(
 }
 
 async fn handle_reload_with_disk_sync(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
+    handle_core_lifecycle_with_disk_sync(state, core, false).await
+}
+
+async fn handle_restart_with_disk_sync(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
+    handle_core_lifecycle_with_disk_sync(state, core, true).await
+}
+
+async fn handle_core_lifecycle_with_disk_sync(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    cold_restart: bool,
+) -> Value {
     let mut reloaded_from_disk = false;
     if state.is_disk_modified_externally() {
         if let Err(e) = state.reload_from_disk().await {
@@ -13274,7 +13305,12 @@ async fn handle_reload_with_disk_sync(state: &Arc<AppState>, core: &Arc<CoreMana
         let d_now = state.data.read().await;
         sync_from_store_to_json_and_cache(&d_now);
     }
-    match Box::pin(core.apply_or_reload()).await {
+    let res = if cold_restart {
+        Box::pin(core.restart()).await
+    } else {
+        Box::pin(core.apply_or_reload()).await
+    };
+    match res {
         Ok(()) => {
             {
                 let d_now = state.data.read().await;
@@ -14057,7 +14093,8 @@ async fn execute_cli_part_components(
             Ok(()) => json!({ "success": true }),
             Err(e) => json!({ "success": false, "error": format!("{e:#}") }),
         },
-        "restart" | "reload" => Box::pin(handle_reload_with_disk_sync(state, core)).await,
+        "restart" => Box::pin(handle_restart_with_disk_sync(state, core)).await,
+        "reload" => Box::pin(handle_reload_with_disk_sync(state, core)).await,
         "enable" | "disable" => {
             let init_script = &crate::platform::paths().init_script;
             if cfg!(target_os = "linux") && !crate::platform::is_entware() && init_script.is_file()
@@ -17129,6 +17166,7 @@ async fn handle_service_action_async(
         match act.as_str() {
             "stop" => core.stop().await.map_err(|e| format!("{e:#}")),
             "start" => core.start().await.map_err(|e| format!("{e:#}")),
+            "restart" => core.restart().await.map_err(|e| format!("{e:#}")),
             _ => core.apply_or_reload().await.map_err(|e| format!("{e:#}")),
         }
     };

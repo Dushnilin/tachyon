@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-07 18:35+0300\n"
-"PO-Revision-Date: 2026-12-07 18:35+0300\n"
+"POT-Creation-Date: 2026-12-07 21:09+0300\n"
+"PO-Revision-Date: 2026-12-07 21:09+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -2627,6 +2627,9 @@ msgstr "Ссылка подключения и QR-код"
 msgid "Connection links (text)"
 msgstr "Ссылки на подключения (текст)"
 
+msgid "Connection refused"
+msgstr "Отказ соединения"
+
 msgid "Connections"
 msgstr "Соединения"
 
@@ -3125,6 +3128,9 @@ msgstr "Режим опроса DNS"
 msgid "DNS requests through section"
 msgstr "DNS-запросы через секцию"
 
+msgid "DNS resolution"
+msgstr "Разрешение DNS"
+
 msgid "DNS resolution failed or returned an invalid address on the upstream path."
 msgstr "Сбой разрешения DNS или некорректный адрес на вышестоящем резолвере."
 
@@ -3179,6 +3185,9 @@ msgstr "DNS через прокси"
 msgid "DNS through section"
 msgstr "DNS через секцию"
 
+msgid "DNS upstream"
+msgstr "DNS-апстрим"
+
 msgid "DNS · TPROXY · Nftables · FakeIP · Outbounds"
 msgstr "DNS · TPROXY · Nftables · FakeIP · Маршруты"
 
@@ -3190,6 +3199,9 @@ msgstr "DNS: Разрешено %s в %s"
 
 msgid "DNS: Resolved to %s (no subnet rules matched)"
 msgstr "DNS: Разрешено в %s (нет совпадений по правилам подсетей)"
+
+msgid "DNS: remote proxy"
+msgstr "DNS: на стороне прокси"
 
 msgid "DOWNLINK (RX)"
 msgstr "ПРИЁМ (RX)"
@@ -3368,6 +3380,9 @@ msgstr "Целевые IP-адреса или подсети CIDR (ip_cidr, на
 msgid "Destination IP addresses or CIDR blocks (ip_cidr, e.g. 141.0.184.86/32) excluded from this section even if matched by domain lists or rules."
 msgstr "Целевые IP-адреса или подсети CIDR (ip_cidr, например 141.0.184.86/32), исключаемые из этой секции даже при совпадении со списками доменов или правилами."
 
+msgid "Destination IPs"
+msgstr "IP назначения"
+
 msgid "Destination Port (dest_port)"
 msgstr "Порт назначения (dest_port)"
 
@@ -3488,6 +3503,9 @@ msgstr "Диагностика завершена с предупреждени�
 msgid "Diagnostics — Address Health"
 msgstr "Диагностика — Адреса (Address Health)"
 
+msgid "Dial error"
+msgstr "Ошибка подключения"
+
 msgid "Diff"
 msgstr "Сравнить"
 
@@ -3514,6 +3532,9 @@ msgstr "Прямое соединение (Direct / Резерв)"
 
 msgid "Direct Connectivity Verified"
 msgstr "Прямая связность подтверждена"
+
+msgid "Direct IP"
+msgstr "Прямой IP"
 
 msgid "Direct IPv4 to Telegram API works"
 msgstr "Прямой доступ IPv4 к Telegram API работает"
@@ -3704,6 +3725,12 @@ msgstr "Списки доменов и IP"
 msgid "Domain lists"
 msgstr "Списки доменов"
 
+msgid "Domain resolution occurs on the remote proxy side"
+msgstr "Разрешение домена происходит на стороне удалённого прокси"
+
+msgid "Domain resolved locally"
+msgstr "Домен разрешён локально"
+
 msgid "Domain test sections"
 msgstr "Секции тестирования доменов"
 
@@ -3859,6 +3886,9 @@ msgstr "ИСКЛЮЧЁН"
 
 msgid "Each entry must be \"proto\", \"proto:port\" or \"proto:port-port\" (tcp/udp), e.g. tcp:6881,udp:6881-6889"
 msgstr "Каждая запись должна быть \"proto\", \"proto:port\" или \"proto:port-port\" (tcp/udp), например: tcp:6881,udp:6881-6889"
+
+msgid "Early stream abort"
+msgstr "Ранний обрыв потока"
 
 msgid "Eco Mode"
 msgstr "Эко-режим"
@@ -5438,6 +5468,9 @@ msgstr "HTTP хосты"
 msgid "HTTP probe paths do not prove DNS packet routing. Transport below is taken from the generated configuration. Engine encryption on the wire is not verified by the independent DoH probe."
 msgstr "Маршрут HTTP-пробы не доказывает маршрут DNS-пакетов. Ниже показан протокол из сгенерированного конфига. Независимая DoH-проба не подтверждает шифрование трафика самого движка."
 
+msgid "HTTP response"
+msgstr "HTTP-ответ"
+
 msgid "HTTP/HTTPS subscription link imported into the global connection pool."
 msgstr "Ссылка на подписку HTTP/HTTPS, импортируемая в глобальный пул подключений."
 
@@ -6953,6 +6986,9 @@ msgstr "Живая телеметрия потока данных за 60 сек
 msgid "Live check"
 msgstr "Live-проверка"
 
+msgid "Live connection failure"
+msgstr "Отказ живого соединения"
+
 msgid "Live core check (tachyon-core)"
 msgstr "Живая проверка (tachyon-core)"
 
@@ -6964,6 +7000,9 @@ msgstr "Предпросмотр палитры в реальном времен
 
 msgid "Live preview of how TLS ClientHello and SNI bytes are segmented by the current parameters."
 msgstr "Наглядная схема сегментации байтов TLS ClientHello и SNI при текущих параметрах."
+
+msgid "Live-only fields"
+msgstr "Поля только для живых соединений"
 
 msgid "Load & Uptime"
 msgstr "Нагрузка и аптайм"
@@ -7217,6 +7256,12 @@ msgstr "Управляется Tachyon"
 msgid "Manual"
 msgstr "Вручную"
 
+msgid "Manual API restore"
+msgstr "Ручной возврат через API"
+
+msgid "Manual API select"
+msgstr "Ручной выбор через API"
+
 msgid "Manual Selector on Dashboard"
 msgstr "Ручной выбор на дашборде (Selector)"
 
@@ -7406,8 +7451,8 @@ msgstr "Минимальная задержка в секундах между �
 msgid "Minimum latency difference in milliseconds that triggers switching to a faster server."
 msgstr "Минимальная разница задержки в миллисекундах, при которой происходит переключение на более быстрый сервер."
 
-msgid "Minimum latency difference in ms required to switch servers."
-msgstr "Минимальная разница пинга в мс для переключения на другой сервер."
+msgid "Minimum latency difference in ms required to switch servers. In strict Priority mode without switching to a faster node in the same tier, latency tolerance is not applied."
+msgstr ""
 
 msgid "Minimum size of junk packets"
 msgstr "Минимальный размер мусорных пакетов"
@@ -7490,6 +7535,9 @@ msgstr "Выше по приоритету"
 msgid "Move above"
 msgstr "Поднять выше"
 
+msgid "Move above anyway"
+msgstr "Всё равно поднять выше"
+
 msgid "Move down"
 msgstr "Вниз"
 
@@ -7507,6 +7555,9 @@ msgstr "Вверх"
 
 msgid "Move up (Alt+↑)"
 msgstr "Переместить выше (Alt+↑)"
+
+msgid "Moving Block/Bypass sections above changes rule matching priority and may affect existing routes:"
+msgstr "Поднятие секций Block/Bypass выше изменит порядок сопоставления правил и может затронуть существующие маршруты:"
 
 msgid "Moving..."
 msgstr "Перемещение..."
@@ -7864,6 +7915,9 @@ msgstr "Описание релиза отсутствует."
 
 msgid "No response from rule tracer."
 msgstr "Нет ответа от трассировщика правил."
+
+msgid "No result"
+msgstr "Нет результата"
 
 msgid "No routes"
 msgstr "Нет маршрутов"
@@ -8678,6 +8732,9 @@ msgstr "Переопределение исходящего интерфейса
 msgid "Period"
 msgstr "Период"
 
+msgid "Periodic probe"
+msgstr "Периодическая проверка"
+
 msgid "Periodically check the current level and switch to a faster server even when the current one works."
 msgstr "Периодически проверять текущий уровень и переключаться на более быстрый сервер, даже если текущий работает."
 
@@ -8804,6 +8861,9 @@ msgstr "Маршрутизация по политикам"
 msgid "Policy Summary"
 msgstr "Описание политики"
 
+msgid "Policy parameters"
+msgstr "Параметры политики"
+
 msgid "Polling Interval (seconds)"
 msgstr "Интервал опроса (секунды)"
 
@@ -8866,6 +8926,9 @@ msgstr "Постквантовый (PQC ML-KEM)"
 
 msgid "Post-Quantum Key Exchange (PQC)"
 msgstr "Постквантовый обмен ключами (PQC)"
+
+msgid "Potential section reorder conflicts"
+msgstr "Возможные конфликты при поднятии секций"
 
 msgid "Pre-built index of Tachyon documentation chunks. When enabled, AI Doctor searches relevant docs before generating a diagnosis."
 msgstr "Предварительно собранный индекс фрагментов документации Tachyon. При включении AI Doctor ищет релевантные документы перед постановкой диагноза."
@@ -8932,6 +8995,9 @@ msgstr "Текст префикса"
 
 msgid "Preflight route conflicts"
 msgstr "Предварительные конфликты маршрутов"
+
+msgid "Preflight warnings"
+msgstr "Предупреждения анализатора"
 
 msgid "Preparing"
 msgstr "Подготовка"
@@ -9080,14 +9146,26 @@ msgstr "Проверить"
 msgid "Probe All Servers"
 msgstr "Проверить все серверы"
 
+msgid "Probe URL"
+msgstr "URL проверки"
+
 msgid "Probe error"
 msgstr "Ошибка проверки"
+
+msgid "Probe outcome"
+msgstr "Итог проверки"
 
 msgid "Probe scheduler:"
 msgstr "Планировщик проб:"
 
+msgid "Probe time"
+msgstr "Время проверки"
+
 msgid "Probed"
 msgstr "Проверено"
+
+msgid "Probed node"
+msgstr "Проверявшийся узел"
 
 msgid "Probes DF-bit MTU sizes across 1460..1280 bytes."
 msgstr "Проверяет фрагментацию DF-пакетами в диапазоне 1460..1280 байт."
@@ -9743,6 +9821,15 @@ msgstr "Разрешать реальный IP для маршрутизации
 msgid "Resolve specific domains via a dedicated DoH / DoT / UDP DNS server or ISP WAN DNS"
 msgstr "Разрешение выбранных доменов через выделенный DoH / DoT / UDP DNS-сервер или DNS провайдера с WAN-порта"
 
+msgid "Resolved IP"
+msgstr "Реальный IP"
+
+msgid "Resolved locally"
+msgstr "Разрешается локально"
+
+msgid "Resolved on remote proxy"
+msgstr "Разрешается на удалённом прокси"
+
 msgid "Resolver DNS Server"
 msgstr "DNS-сервер резолвера"
 
@@ -9988,6 +10075,9 @@ msgstr "Маршрутизировать основные DNS-запросы ч�
 
 msgid "Route recheck failed"
 msgstr "Не удалось перепроверить маршруты"
+
+msgid "Route regressions"
+msgstr "Регрессии маршрутов"
 
 msgid "Route remote DoH and DoT upstream queries through the adaptive TCP fragmentation outbound instead of direct WAN."
 msgstr "Направлять удалённые DoH и DoT запросы через адаптивную TCP-фрагментацию вместо прямого WAN."
@@ -10760,6 +10850,9 @@ msgstr "Отправка российских сайтов, банков или 
 msgid "Send fake low-TTL UDP packets before real UDP/QUIC payload"
 msgstr "Отправлять фейковые UDP-пакеты с малым TTL перед реальными данными UDP/QUIC"
 
+msgid "Sent to remote proxy — resolved on the proxy side"
+msgstr "Передано удалённому прокси — разрешение имени на стороне прокси"
+
 msgid "Separate password"
 msgstr "Отдельный пароль"
 
@@ -11111,6 +11204,9 @@ msgstr "Обычный режим"
 msgid "Simple mode: basic settings and quick connection wizard"
 msgstr "Обычный режим: только базовые настройки и быстрый мастер подключений"
 
+msgid "Simulation trace: rule matching, selected outbound and configured DNS upstream are computed without real client traffic."
+msgstr "Симуляция маршрута: правила, выбранный outbound и настроенный DNS-апстрим вычислены без реального клиентского трафика."
+
 msgid "Simultaneous check of your public IP address and upstream DNS resolvers to verify network visibility through direct connection and proxy."
 msgstr "Одновременная проверка внешнего IP-адреса и вышестоящих DNS-резолверов для проверки сетевой видимости через прямое подключение и прокси."
 
@@ -11308,6 +11404,9 @@ msgstr "Стабильность (EWMA + джиттер RFC 3550 + штраф п
 
 msgid "Stability penalties detected on active system:"
 msgstr "Обнаружены штрафы стабильности у активной системы:"
+
+msgid "Stability threshold exceeded"
+msgstr "Превышен порог стабильности"
 
 msgid "Stable releases only"
 msgstr "Только стабильные релизы"
@@ -11678,6 +11777,9 @@ msgstr "Переключить на боковую панель"
 msgid "Switch to top horizontal menu"
 msgstr "Переключить на верхнее меню"
 
+msgid "Switch trigger"
+msgstr "Триггер переключения"
+
 msgid "Switched to a lower tier"
 msgstr "Переход на более низкий уровень"
 
@@ -11902,6 +12004,9 @@ msgstr "Домен TLS SNI"
 
 msgid "TLS certificate error"
 msgstr "Ошибка сертификата TLS"
+
+msgid "TLS error"
+msgstr "Ошибка TLS"
 
 msgid "TLS probe supports the active DoH server; other DNS protocols are not verified."
 msgstr "TLS-проба поддерживает активный DoH-сервер; другие протоколы DNS не проверены."
@@ -13607,6 +13712,9 @@ msgstr "активен"
 msgid "allocated dynamically on demand, not upfront"
 msgstr "выделяется динамически по мере запросов, а не сразу"
 
+msgid "are populated in active Monitoring connections."
+msgstr "заполняются в активных соединениях на вкладке «Мониторинг»."
+
 msgid "atomic group (?>...)"
 msgstr "атомарная группа (?>...)"
 
@@ -13654,6 +13762,9 @@ msgstr "устр."
 
 msgid "dev."
 msgstr "устр."
+
+msgid "direct IP"
+msgstr "прямой IP"
 
 msgid "disabled"
 msgstr "отключено"
@@ -13772,6 +13883,9 @@ msgstr "например, vless, hysteria2, amneziawg"
 msgid "e.g. ws, grpc"
 msgstr "например: ws, grpc"
 
+msgid "elapsed"
+msgstr "длительность"
+
 msgid "en"
 msgstr "ru"
 
@@ -13850,6 +13964,18 @@ msgstr "прослушивается"
 msgid "is unavailable"
 msgstr "недоступно"
 
+msgid "latency tolerance"
+msgstr "допуск задержки"
+
+msgid "latency tolerance is not applied in strict Priority (selection follows tier order and stability limit)"
+msgstr "допуск задержки не применяется в строгом Priority (выбор по порядку ступени и порогу стабильности)"
+
+msgid "limit"
+msgstr "лимит"
+
+msgid "local"
+msgstr "локально"
+
 msgid "lookahead (?=...)"
 msgstr "опережающая проверка (?=...)"
 
@@ -13879,6 +14005,9 @@ msgstr "мин"
 
 msgid "min/day"
 msgstr "мин/день"
+
+msgid "mode"
+msgstr "режим"
 
 msgid "more"
 msgstr "ещё"
@@ -13961,6 +14090,9 @@ msgstr "карантин"
 msgid "remaining"
 msgstr "осталось"
 
+msgid "remote proxy"
+msgstr "удалённый прокси"
+
 msgid "removed"
 msgstr "удалено"
 
@@ -14020,6 +14152,12 @@ msgstr "серв."
 
 msgid "stability (3x)"
 msgstr "стабильность (3x)"
+
+msgid "stability cost"
+msgstr "оценка стабильности"
+
+msgid "stability limit"
+msgstr "порог стабильности"
 
 msgid "stopped"
 msgstr "остановлен"
@@ -14278,6 +14416,9 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Minimum latency difference in ms required to switch servers."
+msgstr "Минимальная разница пинга в мс для переключения на другой сервер."
 
 msgid "AEAD Cipher"
 msgstr "Шифр AEAD"

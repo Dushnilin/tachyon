@@ -412,4 +412,51 @@ describe('renderRouteExplainModal', () => {
       0,
     );
   });
+
+  it('displays DNS upstream, resolution mode, FakeIP/resolved IPs, and simulation notice', async () => {
+    vi.spyOn(runtimeClient, 'explainRoute').mockResolvedValueOnce({
+      success: true,
+      verdict: 'proxied',
+      action: 'proxy',
+      matched_section: 'VPN',
+      outbound: 'sel-vpn',
+      trace_kind: 'simulation',
+      dns_resolution: 'remote_proxy',
+      live_only_fields: ['fake_ip', 'resolved_ip'],
+      stages: {
+        '4_dns_decision': {
+          stage: 4,
+          name: 'DNS / FakeIP Decision',
+          mode: 'fakeip',
+          resolver: 'doh (https://1.1.1.1/dns-query)',
+          dns_upstream: 'dns-routed',
+          dns_resolution: 'remote_proxy',
+          fake_ip: '198.18.0.55',
+          resolved_ip: null,
+          details: 'FakeIP mapping',
+        },
+      },
+      engine_route_check: {
+        outbound: 'sel-vpn',
+        dns_upstream: 'dns-routed',
+        dns_resolution: 'remote_proxy',
+        fake_ip: '198.18.0.55',
+        destination_addresses: ['198.18.0.55', '93.184.216.34'],
+      },
+    });
+
+    renderRouteExplainModal('example.org');
+
+    await vi.waitFor(() => {
+      const content = getModalContent();
+      const text = collectText(content);
+      expect(text).toContain('dns-routed');
+      expect(text).toContain('198.18.0.55');
+      expect(text).toContain('93.184.216.34');
+      expect(text).toContain('Resolved on remote proxy');
+      expect(
+        findByClass(content, 'tachyon-route-simulation-note').length,
+      ).toBe(1);
+    });
+  });
 });

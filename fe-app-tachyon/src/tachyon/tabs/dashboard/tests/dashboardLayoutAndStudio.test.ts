@@ -1683,4 +1683,109 @@ xiaomi.com`,
       (globalThis as any).uci = prevUci;
     }
   });
+
+  it('asks confirmation before moving sections when preflight reports conflicts or Undetermined (#736)', async () => {
+    const moveMock = vi.fn();
+    const uciMock = {
+      sections: vi.fn(() => [{ '.name': 'sec_vpn' }, { '.name': 'bypass_wide' }]),
+      move: moveMock,
+      save: vi.fn().mockResolvedValue(undefined),
+    };
+    let modalChildren: any[] = [];
+    const uiMock = {
+      showModal: vi.fn((_title: string, children: any[]) => {
+        modalChildren = children;
+      }),
+      hideModal: vi.fn(),
+      changes: {
+        init: vi.fn().mockResolvedValue(undefined),
+        apply: vi.fn().mockResolvedValue(undefined),
+      },
+    };
+    const conflictPlan: any = {
+      valid: true,
+      restart_impact: 'hot_reload',
+      errors: [],
+      warnings: [],
+      route_warnings: [
+        {
+          code: 'cidr_conflict',
+          severity: 'warning',
+          section_id: 'sec_vpn',
+          shadowed_by: 'bypass_wide',
+          sample: '10.1.2.3/32',
+          message: 'CIDR shadowed by bypass_wide',
+        },
+      ],
+      route_regressions: [
+        {
+          target: '10.1.2.3',
+          before_section: 'sec_vpn',
+          before_outbound: 'proxy',
+          after_section: 'bypass_wide',
+          after_outbound: 'direct',
+          undetermined: true,
+          reason: 'undetermined geoip rule',
+        },
+      ],
+    };
+
+    // 1. Cancel aborts uci.move
+    const cancelPromise = renderOverviewMod.confirmAndApplyPolicySectionPriorityMoves(
+      [{ from: 'bypass_wide', to: 'sec_vpn' }],
+      {
+        uciObj: uciMock,
+        uiObj: uiMock,
+        previewSectionReorder: vi.fn().mockResolvedValue(conflictPlan),
+        onNotify: vi.fn(),
+      },
+    );
+    await vi.waitFor(() => {
+      expect(uiMock.showModal).toHaveBeenCalledTimes(1);
+    });
+    const modalWrap = createDummyElement('div');
+    modalChildren.forEach((c: any) => modalWrap.appendChild(c));
+    expect(modalWrap.textContent).toContain('Undetermined');
+    expect(modalWrap.textContent).toContain('cidr_conflict');
+    const cancelBtn = modalWrap
+      .querySelectorAll('.cbi-button')
+      .find(
+        (b: any) =>
+          b.getAttribute?.('data-preflight-cancel') === '1' ||
+          b.textContent?.includes('Cancel') ||
+          b.textContent?.includes('Отмена'),
+      );
+    expect(cancelBtn).toBeDefined();
+    cancelBtn.click();
+    expect(await cancelPromise).toBe(false);
+    expect(moveMock).not.toHaveBeenCalled();
+
+    // 2. Confirm proceeds with uci.move
+    const confirmPromise = renderOverviewMod.confirmAndApplyPolicySectionPriorityMoves(
+      [{ from: 'bypass_wide', to: 'sec_vpn' }],
+      {
+        uciObj: uciMock,
+        uiObj: uiMock,
+        previewSectionReorder: vi.fn().mockResolvedValue(conflictPlan),
+        onNotify: vi.fn(),
+      },
+    );
+    await vi.waitFor(() => {
+      expect(uiMock.showModal).toHaveBeenCalledTimes(2);
+    });
+    const confirmWrap = createDummyElement('div');
+    modalChildren.forEach((c: any) => confirmWrap.appendChild(c));
+    const confirmBtn = confirmWrap
+      .querySelectorAll('.cbi-button')
+      .find(
+        (b: any) =>
+          b.getAttribute?.('data-preflight-confirm') === '1' ||
+          b.textContent?.includes('Move above anyway') ||
+          b.textContent?.includes('Всё равно поднять выше'),
+      );
+    expect(confirmBtn).toBeDefined();
+    confirmBtn.click();
+    expect(await confirmPromise).toBe(true);
+    expect(moveMock).toHaveBeenCalledWith('tachyon', 'bypass_wide', 'sec_vpn');
+  });
 });

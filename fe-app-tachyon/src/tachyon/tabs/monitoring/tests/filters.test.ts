@@ -1075,4 +1075,49 @@ describe('monitoring filters and resolution', () => {
       'client-vpn',
     ]);
   });
+
+  it('exposes fakeIP, dnsUpstream, resolvedIP and dnsResolution in target parts and search', () => {
+    const fakeIpRemoteConn: MonitoredConnection = {
+      id: 'fakeip-remote',
+      dataSource: 'core',
+      lastSeenAt: 1000,
+      chains: ['sec_vpn-out'],
+      metadata: {
+        network: 'tcp',
+        sourceIP: '192.168.1.50',
+        destinationIP: '198.18.0.42',
+        destinationPort: '443',
+        host: 'blocked.example',
+        fakeIP: '198.18.0.42',
+        dnsUpstream: 'dns-routed',
+        dnsResolution: 'remote_proxy',
+      },
+    };
+    const fakeParts = getTargetCellParts(fakeIpRemoteConn);
+    expect(fakeParts.destinationIp).toBe('198.18.0.42 (FakeIP)');
+    expect(fakeParts.dnsDetail).toContain('DNS: dns-routed');
+    expect(fakeParts.dnsDetailTooltip).toContain('198.18.0.42');
+    expect(fakeParts.searchValue).toContain('dns-routed');
+
+    const localResolvedConn: MonitoredConnection = {
+      id: 'local-resolved',
+      dataSource: 'core',
+      lastSeenAt: 1000,
+      chains: ['sec_vpn-out'],
+      metadata: {
+        network: 'tcp',
+        sourceIP: '192.168.1.50',
+        destinationIP: '198.18.0.42',
+        destinationPort: '443',
+        host: 'resolved.example',
+        fakeIP: '198.18.0.42',
+        resolvedIP: '93.184.216.34',
+        dnsUpstream: 'dns-default',
+        dnsResolution: 'local',
+      },
+    };
+    const localParts = getTargetCellParts(localResolvedConn);
+    expect(localParts.dnsDetail).toContain('IP: 93.184.216.34');
+    expect(localParts.searchValue).toContain('93.184.216.34');
+  });
 });

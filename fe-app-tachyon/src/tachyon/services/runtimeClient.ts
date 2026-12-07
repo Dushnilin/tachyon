@@ -99,6 +99,11 @@ export interface RouteExplainStages {
     name: string;
     mode: string;
     resolver: string;
+    dns_upstream?: string;
+    dns_resolution?: string;
+    fake_ip?: string | null;
+    resolved_ip?: string | null;
+    destination_addresses?: string[];
     fakeip_active?: boolean;
     details: string;
   };
@@ -159,7 +164,12 @@ export interface EngineRouteCheckResult {
   outbound_type?: string;
   is_direct?: boolean;
   fakeip?: boolean;
+  fake_ip?: string | null;
+  dns_upstream?: string;
+  dns_resolution?: string;
   destination_addresses?: string[];
+  trace_kind?: string;
+  live_only_fields?: string[];
   probe?: {
     routed?: EngineRouteProbeEntry;
     direct?: EngineRouteProbeEntry;
@@ -205,6 +215,14 @@ export interface RouteExplainResult {
   rule_matched?: string;
   outbound?: string;
   selected_outbound?: string;
+  dns_upstream?: string;
+  dns_resolution?: string;
+  fake_ip?: string | null;
+  resolved_ip?: string | null;
+  destination_addresses?: string[];
+  trace_kind?: string;
+  simulation_fields?: string[];
+  live_only_fields?: string[];
   engine_route_check?: EngineRouteCheckResult | null;
 }
 
@@ -425,6 +443,52 @@ export class RuntimeClient {
       logger.error('[RUNTIME_CLIENT] getConfigPlan error:', err);
       return null;
     }
+  }
+
+  async previewSectionReorder(
+    moves: Array<{ from: string; to: string }>,
+  ): Promise<Tachyon.ConfigPlanReport | null> {
+    if (!Array.isArray(moves) || moves.length === 0) {
+      return null;
+    }
+    try {
+      const res = await executeShellCommand({
+        command: this.binaryPath,
+        args: ['preview_section_reorder', JSON.stringify(moves)],
+        timeout: 10000,
+      });
+      if ((res.code ?? 0) === 0 && res.stdout) {
+        const parsed = parseJsonStdout<{
+          plan?: Tachyon.ConfigPlanReport;
+        } | null>(res.stdout, null);
+        if (parsed && parsed.plan) {
+          return parsed.plan;
+        }
+      }
+    } catch (err) {
+      logger.debug('[RUNTIME_CLIENT] previewSectionReorder shell fallback:', err);
+    }
+
+    if (typeof fetch === 'function') {
+      try {
+        const resp = await fetch('/api/diagnostics/preview-section-reorder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ moves }),
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            plan?: Tachyon.ConfigPlanReport;
+          };
+          if (data && data.plan) {
+            return data.plan;
+          }
+        }
+      } catch (err) {
+        logger.debug('[RUNTIME_CLIENT] previewSectionReorder HTTP error:', err);
+      }
+    }
+    return null;
   }
 
   async explainRoute(

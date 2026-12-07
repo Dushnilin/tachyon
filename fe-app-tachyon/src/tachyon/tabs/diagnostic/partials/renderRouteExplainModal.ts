@@ -351,11 +351,27 @@ export function renderRouteExplainModal(initialTarget = 'instagram.com') {
       }
 
       if (s4) {
+        const dnsUp = s4.dns_upstream || s4.resolver || s4.mode;
+        const resMode = s4.dns_resolution || data.dns_resolution || '';
+        const resLabel =
+          resMode === 'remote_proxy'
+            ? _('Resolved on remote proxy')
+            : resMode === 'local'
+              ? _('Resolved locally')
+              : resMode === 'direct_ip'
+                ? _('Direct IP')
+                : '';
+        const dnsDecisionParts = [
+          dnsUp,
+          resLabel ? `(${resLabel})` : '',
+          s4.fake_ip ? `FakeIP: ${s4.fake_ip}` : '',
+          s4.resolved_ip ? `IP: ${s4.resolved_ip}` : '',
+        ].filter(Boolean);
         rows.push(
           renderStageRow(
             4,
             _('DNS Resolution'),
-            s4.resolver || s4.mode,
+            dnsDecisionParts.join(' · '),
             s4.details,
             String(s4.mode || 'direct').toUpperCase(),
             s4.mode === 'fakeip' || s4.mode === 'tachyon_dns'
@@ -508,6 +524,20 @@ export function renderRouteExplainModal(initialTarget = 'instagram.com') {
         !matchesExpectedSectionRuntime &&
         engOutLower !== 'direct';
 
+      const engDnsParts = [
+        eng.dns_upstream ? `${_('DNS upstream')}: ${eng.dns_upstream}` : '',
+        eng.fake_ip ? `FakeIP: ${eng.fake_ip}` : '',
+        Array.isArray(eng.destination_addresses) &&
+        eng.destination_addresses.length > 0
+          ? `${_('Destination IPs')}: ${eng.destination_addresses.join(', ')}`
+          : '',
+        eng.dns_resolution === 'remote_proxy'
+          ? _('Domain resolution occurs on the remote proxy side')
+          : eng.dns_resolution === 'local'
+            ? _('Domain resolved locally')
+            : '',
+      ].filter(Boolean);
+
       resultsContainer.appendChild(
         E(
           'div',
@@ -527,6 +557,9 @@ export function renderRouteExplainModal(initialTarget = 'instagram.com') {
               {},
               `${_('Actual outbound')}: ${engOut || eng.action || '—'}${eng.outbound_type ? ` (${eng.outbound_type})` : ''}`,
             ),
+            engDnsParts.length > 0
+              ? E('div', { style: 'margin-top: 2px;' }, engDnsParts.join(' · '))
+              : E('span'),
             probeParts.length > 0
               ? E('div', { style: 'margin-top: 2px;' }, probeParts.join(' · '))
               : E('span'),
@@ -540,6 +573,24 @@ export function renderRouteExplainModal(initialTarget = 'instagram.com') {
                 )
               : E('span'),
           ],
+        ),
+      );
+    }
+
+    const traceKind = data.trace_kind || data.engine_route_check?.trace_kind;
+    if (traceKind === 'simulation' || Array.isArray(data.live_only_fields)) {
+      const liveFields = Array.isArray(data.live_only_fields)
+        ? data.live_only_fields.join(', ')
+        : 'fake_ip, resolved_ip';
+      resultsContainer.appendChild(
+        E(
+          'div',
+          {
+            class: 'tachyon-route-simulation-note',
+            style:
+              'margin-top: 8px; font-size: 11px; opacity: 0.8; padding: 6px 8px; border: 1px dashed var(--border-color-medium, #d1d5db); border-radius: 6px;',
+          },
+          `${_('Simulation trace: rule matching, selected outbound and configured DNS upstream are computed without real client traffic.')} ${_('Live-only fields')} (${liveFields}) ${_('are populated in active Monitoring connections.')}`,
         ),
       );
     }

@@ -31,6 +31,7 @@ import {
   formatRemainingTtl,
   TempOverrideEntry,
 } from '../../../services/tempOverridesClient';
+import { runtimeClient } from '../../../services/runtimeClient';
 
 export interface KpiRowMetrics {
   activeClients: number;
@@ -3245,6 +3246,179 @@ export async function applyPolicySectionPriorityMoves(
   }
 }
 
+export async function confirmAndApplyPolicySectionPriorityMoves(
+  moves: PolicySectionMove[],
+  deps?: {
+    uciObj?: any;
+    uiObj?: any;
+    onSuccess?: () => Promise<void> | void;
+    onNotify?: (message: string, kind: 'success' | 'error') => void;
+    previewSectionReorder?: (
+      moves: PolicySectionMove[],
+    ) => Promise<Tachyon.ConfigPlanReport | null>;
+  },
+): Promise<boolean> {
+  if (!Array.isArray(moves) || moves.length === 0) {
+    return false;
+  }
+
+  const g = globalThis as any;
+  const uiObj = deps?.uiObj ?? (typeof ui !== 'undefined' ? ui : g.ui);
+  const previewFn =
+    deps?.previewSectionReorder ??
+    ((m: PolicySectionMove[]) => runtimeClient.previewSectionReorder(m));
+
+  let plan: Tachyon.ConfigPlanReport | null = null;
+  try {
+    plan = await previewFn(moves);
+  } catch {
+    plan = null;
+  }
+
+  const routeWarnings = Array.isArray(plan?.route_warnings)
+    ? plan.route_warnings
+    : [];
+  const routeRegressions = Array.isArray(plan?.route_regressions)
+    ? plan.route_regressions
+    : [];
+
+  if (
+    (routeWarnings.length > 0 || routeRegressions.length > 0) &&
+    uiObj &&
+    typeof uiObj.showModal === 'function' &&
+    typeof uiObj.hideModal === 'function'
+  ) {
+    const confirmed = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (choice: boolean) => {
+        if (settled) return;
+        settled = true;
+        uiObj.hideModal();
+        resolve(choice);
+      };
+
+      const children: HTMLElement[] = [
+        E(
+          'p',
+          { style: 'margin:0 0 10px 0;font-size:13px;line-height:1.45;' },
+          tr(
+            'Поднятие секций Block/Bypass выше изменит порядок сопоставления правил и может затронуть существующие маршруты:',
+            'Moving Block/Bypass sections above changes rule matching priority and may affect existing routes:',
+          ),
+        ),
+      ];
+
+      if (routeWarnings.length > 0) {
+        children.push(
+          E(
+            'div',
+            { style: 'font-weight:600;font-size:12px;margin:8px 0 4px 0;' },
+            tr('Предупреждения анализатора', 'Preflight warnings'),
+          ),
+          E(
+            'ul',
+            { style: 'margin:0 0 8px 18px;padding:0;font-size:12px;' },
+            routeWarnings.slice(0, 6).map((w) =>
+              E('li', { style: 'margin-bottom:4px;' }, [
+                E('strong', {}, w.code ? `[${w.code}] ` : ''),
+                w.message ||
+                  `${w.section_id || ''} (${w.shadowed_by || ''})`.trim(),
+              ]),
+            ),
+          ),
+        );
+      }
+
+      if (routeRegressions.length > 0) {
+        children.push(
+          E(
+            'div',
+            { style: 'font-weight:600;font-size:12px;margin:8px 0 4px 0;' },
+            tr('Регрессии маршрутов', 'Route regressions'),
+          ),
+          E(
+            'ul',
+            { style: 'margin:0 0 8px 18px;padding:0;font-size:12px;' },
+            routeRegressions.slice(0, 6).map((r) => {
+              const summaryText = `${r.target}: ${r.before_section} (${r.before_outbound}) → ${r.after_section} (${r.after_outbound})`;
+              const nodes: any[] = [E('span', {}, summaryText)];
+              if (r.undetermined) {
+                nodes.push(
+                  E(
+                    'span',
+                    {
+                      class: 'tachyon-badge-undetermined',
+                      style:
+                        'display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;background:#fff3cd;color:#856404;border:1px solid #ffeeba;',
+                    },
+                    'Undetermined',
+                  ),
+                );
+              }
+              if (r.reason) {
+                nodes.push(
+                  E(
+                    'div',
+                    { style: 'font-size:11px;opacity:0.75;' },
+                    r.reason,
+                  ),
+                );
+              }
+              return E('li', { style: 'margin-bottom:4px;' }, nodes);
+            }),
+          ),
+        );
+      }
+
+      children.push(
+        E(
+          'div',
+          {
+            style:
+              'display:flex;justify-content:flex-end;gap:8px;margin-top:14px;',
+          },
+          [
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'btn cbi-button',
+                'data-preflight-cancel': '1',
+                click: () => finish(false),
+              } as any,
+              tr('Отмена', 'Cancel'),
+            ),
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'btn cbi-button cbi-button-apply',
+                'data-preflight-confirm': '1',
+                click: () => finish(true),
+              } as any,
+              tr('Всё равно поднять выше', 'Move above anyway'),
+            ),
+          ],
+        ),
+      );
+
+      uiObj.showModal(
+        tr(
+          'Возможные конфликты при поднятии секций',
+          'Potential section reorder conflicts',
+        ),
+        children,
+      );
+    });
+
+    if (!confirmed) {
+      return false;
+    }
+  }
+
+  return applyPolicySectionPriorityMoves(moves, deps);
+}
+
 function navigateToRoutingSectionsTab() {
   if (typeof document === 'undefined' || !document.querySelector) {
     return;
@@ -4266,7 +4440,7 @@ export function renderDashboardSectionsAndNodes(
                       if (onMovePolicySectionsAbove) {
                         void onMovePolicySectionsAbove(policyPriority.moves);
                       } else {
-                        void applyPolicySectionPriorityMoves(
+                        void confirmAndApplyPolicySectionPriorityMoves(
                           policyPriority.moves,
                         );
                       }

@@ -2007,6 +2007,13 @@ pub(crate) fn subscription_nodes_fingerprint(src: &crate::store::OutboundSource)
     format!("{}:{h:016x}", src.cached_nodes.len())
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SwitchAlertThrottle {
+    pub(crate) last_sent_at: i64,
+    pub(crate) consecutive_count: u32,
+    pub(crate) suppressed_count: u32,
+}
+
 #[derive(Default)]
 pub(crate) struct BotEventObserver {
     initialized: bool,
@@ -2029,7 +2036,7 @@ pub(crate) struct BotEventObserver {
     pub(crate) alert_cooldown_secs: i64,
     pub(crate) last_crash_alerts: HashMap<String, i64>,
     pub(crate) last_restart_alerts: HashMap<String, i64>,
-    pub(crate) last_switch_alerts: HashMap<String, (i64, u32)>,
+    pub(crate) last_switch_alerts: HashMap<String, SwitchAlertThrottle>,
     store_switched_at: HashMap<String, i64>,
     recent_notices: HashMap<String, i64>,
 }
@@ -2284,24 +2291,45 @@ pub(crate) fn collect_clash_node_switch_notifications_at(
                 .unwrap_or_else(|| active_group.clone());
             let already_notified_shared =
                 !seen_switches_in_pass.insert((shared_group, prev, resolved_node.clone()));
-            let suppress = if already_notified_shared {
-                obs.last_switch_alerts.insert(track_key.clone(), (now, 0));
-                true
-            } else if let Some((last_ts, suppressed)) = obs.last_switch_alerts.get_mut(&track_key)
-                && now.saturating_sub(*last_ts) < switch_cd
-            {
-                *suppressed = suppressed.saturating_add(1);
-                true
+            const SWITCH_FLAP_RESET_SECS: i64 = 1_800;
+            const SWITCH_MAX_BACKOFF_SECS: i64 = 3_600;
+            let (suppress, suppressed_count, next_consecutive) = if already_notified_shared {
+                obs.last_switch_alerts.insert(
+                    track_key.clone(),
+                    SwitchAlertThrottle {
+                        last_sent_at: now,
+                        consecutive_count: 0,
+                        suppressed_count: 0,
+                    },
+                );
+                (true, 0, 0)
+            } else if let Some(entry) = obs.last_switch_alerts.get_mut(&track_key) {
+                let elapsed = now.saturating_sub(entry.last_sent_at);
+                if elapsed >= SWITCH_FLAP_RESET_SECS {
+                    (false, entry.suppressed_count, 0)
+                } else {
+                    let mult = 1i64 << entry.consecutive_count.min(3);
+                    let eff_cd = switch_cd.saturating_mul(mult).min(SWITCH_MAX_BACKOFF_SECS);
+                    if elapsed < eff_cd {
+                        entry.suppressed_count = entry.suppressed_count.saturating_add(1);
+                        (true, 0, entry.consecutive_count)
+                    } else {
+                        let next_c = entry.consecutive_count.saturating_add(1).min(3);
+                        (false, entry.suppressed_count, next_c)
+                    }
+                }
             } else {
-                false
+                (false, 0, 0)
             };
             if !suppress {
-                let suppressed_count = obs
-                    .last_switch_alerts
-                    .get(&track_key)
-                    .map(|(_, c)| *c)
-                    .unwrap_or(0);
-                obs.last_switch_alerts.insert(track_key.clone(), (now, 0));
+                obs.last_switch_alerts.insert(
+                    track_key.clone(),
+                    SwitchAlertThrottle {
+                        last_sent_at: now,
+                        consecutive_count: next_consecutive,
+                        suppressed_count: 0,
+                    },
+                );
                 let sec_label = if !sec.label.trim().is_empty() {
                     sec.label.trim()
                 } else {
@@ -2323,29 +2351,48 @@ pub(crate) fn collect_clash_node_switch_notifications_at(
                     } else {
                         format!(" ({})", escape_html(&group_label))
                     };
+                let probe_suffix = px_map
+                    .get(&active_group)
+                    .and_then(|g| g.get("last_switch"))
+                    .and_then(|ls| ls.get("probe"))
+                    .and_then(|p| p.get("category").and_then(Value::as_str))
+                    .map(|cat| {
+                        let label = switch_probe_category_label(cat, ru);
+                        let code = px_map
+                            .get(&active_group)
+                            .and_then(|g| g.pointer("/last_switch/probe/http_status"))
+                            .and_then(Value::as_u64);
+                        match code {
+                            Some(st) if st > 0 => format!(" [{label} · HTTP {st}]"),
+                            _ => format!(" [{label}]"),
+                        }
+                    })
+                    .unwrap_or_default();
                 let window_suffix = if suppressed_count > 0 {
                     if ru {
-                        format!(" (ещё переключений за 5 мин: +{suppressed_count})")
+                        format!(" (подавлено переключений: +{suppressed_count})")
                     } else {
-                        format!(" (+{suppressed_count} switches in 5m)")
+                        format!(" (+{suppressed_count} suppressed switches)")
                     }
                 } else {
                     String::new()
                 };
                 let txt = if ru {
                     format!(
-                        "<b>Переключение узла:</b> <b>{}</b>{} -> <code>{}</code>{}",
+                        "<b>Переключение узла:</b> <b>{}</b>{} -> <code>{}</code>{}{}",
                         escape_html(sec_label),
                         group_suffix,
                         escape_html(&node_label),
+                        probe_suffix,
                         window_suffix
                     )
                 } else {
                     format!(
-                        "<b>Node Switch:</b> <b>{}</b>{} -> <code>{}</code>{}",
+                        "<b>Node Switch:</b> <b>{}</b>{} -> <code>{}</code>{}{}",
                         escape_html(sec_label),
                         group_suffix,
                         escape_html(&node_label),
+                        probe_suffix,
                         window_suffix
                     )
                 };
@@ -2355,6 +2402,61 @@ pub(crate) fn collect_clash_node_switch_notifications_at(
         obs.clash_active_nodes.insert(track_key, resolved_node);
     }
     notices
+}
+
+fn switch_probe_category_label(cat: &str, ru: bool) -> String {
+    match cat {
+        "timeout" => {
+            if ru {
+                "таймаут проверки".to_string()
+            } else {
+                "probe timeout".to_string()
+            }
+        }
+        "connect_refused" => {
+            if ru {
+                "отказ соединения".to_string()
+            } else {
+                "connection refused".to_string()
+            }
+        }
+        "dial_error" => {
+            if ru {
+                "ошибка подключения".to_string()
+            } else {
+                "dial error".to_string()
+            }
+        }
+        "tls_error" => {
+            if ru {
+                "ошибка TLS".to_string()
+            } else {
+                "TLS error".to_string()
+            }
+        }
+        "http_error" => {
+            if ru {
+                "ошибка HTTP-ответа".to_string()
+            } else {
+                "HTTP error".to_string()
+            }
+        }
+        "stability_cost_exceeded" => {
+            if ru {
+                "превышен порог стабильности".to_string()
+            } else {
+                "stability threshold exceeded".to_string()
+            }
+        }
+        "quarantined" => {
+            if ru {
+                "узел в карантине".to_string()
+            } else {
+                "member quarantined".to_string()
+            }
+        }
+        _ => cat.to_string(),
+    }
 }
 
 fn push_bounded_key(q: &mut VecDeque<String>, key: String, max: usize) -> bool {

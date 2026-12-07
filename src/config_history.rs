@@ -41,6 +41,7 @@ const IGNORED_DIFF_FIELDS: &[&str] = &[
     "sub_announce",
     "legacy_uci_imported",
     "used_minutes_today",
+    "sub_preferred_user_agent",
 ];
 
 static HISTORY_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
@@ -1162,5 +1163,30 @@ mod tests {
         assert_eq!(rem_entry.after, "[160]");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_subscription_metadata_only_changes_do_not_produce_diff_entries() {
+        let mut s0 = RouterStoreData::default();
+        let src = crate::store::OutboundSource {
+            id: "sub_main".to_string(),
+            name: "Main Sub".to_string(),
+            last_updated_unix: 1000,
+            sub_preferred_user_agent: "mihomo".to_string(),
+            ..Default::default()
+        };
+        s0.outbound_sources.push(src);
+
+        let mut s1 = s0.clone();
+        s1.outbound_sources[0].last_updated_unix = 2000;
+        s1.outbound_sources[0].sub_preferred_user_agent = "sing-box".to_string();
+
+        let diffs = compute_store_diff_detailed(&s0, &s1);
+        assert_eq!(
+            diffs.total_changes(),
+            0,
+            "subscription metadata-only changes must be ignored, got {:?}",
+            diffs.entries
+        );
     }
 }

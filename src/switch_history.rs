@@ -49,6 +49,48 @@ pub(crate) enum Source {
     CoreFailover,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct SwitchProbeDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    member: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checked_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latency_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    elapsed_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stability_cost_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stability_limit_ms: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct SwitchPolicyDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tolerance_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tolerance_applied: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority_cost_limit_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interval_s: Option<u64>,
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct Event {
@@ -60,6 +102,12 @@ pub(crate) struct Event {
     reason: Reason,
     #[serde(skip_serializing_if = "Option::is_none")]
     decided_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trigger: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe: Option<SwitchProbeDetails>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy: Option<SwitchPolicyDetails>,
     source: Source,
     observed: bool,
     priority: Option<bool>,
@@ -129,6 +177,80 @@ fn sample_time(value: &str) -> bool {
         && value
             .bytes()
             .all(|c| c.is_ascii_digit() || b"TtZz+-:.".contains(&c))
+}
+
+fn parse_probe_details(raw: Option<&Value>) -> Option<SwitchProbeDetails> {
+    let obj = raw?.as_object()?;
+    let member = obj
+        .get("member")
+        .and_then(Value::as_str)
+        .filter(|s| identifier(s))
+        .map(str::to_owned);
+    let url = obj.get("url").and_then(Value::as_str).and_then(check_url);
+    let checked_at = obj
+        .get("checked_at")
+        .and_then(Value::as_str)
+        .filter(|s| sample_time(s))
+        .map(str::to_owned);
+    let outcome = obj
+        .get("outcome")
+        .and_then(Value::as_str)
+        .filter(|s| identifier(s))
+        .map(str::to_owned);
+    let category = obj
+        .get("category")
+        .and_then(Value::as_str)
+        .filter(|s| identifier(s))
+        .map(str::to_owned);
+    let http_status = obj
+        .get("http_status")
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|&v| v > 0);
+    let latency_ms = obj.get("latency_ms").and_then(number);
+    let elapsed_ms = obj.get("elapsed_ms").and_then(number);
+    let stability_cost_ms = obj.get("stability_cost_ms").and_then(number);
+    let stability_limit_ms = obj.get("stability_limit_ms").and_then(number);
+    if category.is_none() && outcome.is_none() && member.is_none() {
+        return None;
+    }
+    Some(SwitchProbeDetails {
+        member,
+        url,
+        checked_at,
+        outcome,
+        category,
+        http_status,
+        latency_ms,
+        elapsed_ms,
+        stability_cost_ms,
+        stability_limit_ms,
+    })
+}
+
+fn parse_policy_details(raw: Option<&Value>) -> Option<SwitchPolicyDetails> {
+    let obj = raw?.as_object()?;
+    let mode = obj
+        .get("mode")
+        .and_then(Value::as_str)
+        .filter(|s| identifier(s))
+        .map(str::to_owned);
+    let tolerance_ms = obj.get("tolerance_ms").and_then(number);
+    let tolerance_applied = obj.get("tolerance_applied").and_then(Value::as_bool);
+    let priority_cost_limit_ms = obj.get("priority_cost_limit_ms").and_then(number);
+    let url = obj.get("url").and_then(Value::as_str).and_then(check_url);
+    let interval_s = obj.get("interval_s").and_then(Value::as_u64);
+    if mode.is_none() && tolerance_applied.is_none() && tolerance_ms.is_none() {
+        return None;
+    }
+    Some(SwitchPolicyDetails {
+        mode,
+        tolerance_ms,
+        tolerance_applied,
+        priority_cost_limit_ms,
+        url,
+        interval_s,
+    })
 }
 
 fn parse_known_reason(raw: &str) -> Option<Reason> {
@@ -571,12 +693,13 @@ impl Observer {
             );
 
             let from = prev.selected;
-            let (reason, decided_at) = match (
+            let last_switch_obj = status.get("last_switch").and_then(Value::as_object);
+            let (reason, decided_at, trigger, probe) = match (
                 prev.generation.as_deref(),
                 generation.as_deref(),
                 prev.sequence,
                 sequence,
-                status.get("last_switch").and_then(Value::as_object),
+                last_switch_obj,
             ) {
                 (Some(pg), Some(cg), Some(ps), Some(cs), Some(last))
                     if pg == cg && cs == ps.saturating_add(1) =>
@@ -590,13 +713,20 @@ impl Observer {
                     match parsed_reason {
                         Some(r) if ls_from == from && ls_to == to => {
                             let d_at = last.get("timestamp").and_then(parse_decision_timestamp);
-                            (r, d_at)
+                            let trig = last
+                                .get("trigger")
+                                .and_then(Value::as_str)
+                                .filter(|s| identifier(s))
+                                .map(str::to_owned);
+                            let probe = parse_probe_details(last.get("probe"));
+                            (r, d_at, trig, probe)
                         }
-                        _ => (Reason::Unknown, None),
+                        _ => (Reason::Unknown, None, None, None),
                     }
                 }
-                _ => (Reason::Unknown, None),
+                _ => (Reason::Unknown, None, None, None),
             };
+            let policy = parse_policy_details(status.get("policy"));
 
             let (from_delay_ms, from_delay_at) = delay(proxies, status, &from);
             let (to_delay_ms, to_delay_at) = delay(proxies, status, to);
@@ -626,6 +756,9 @@ impl Observer {
                 to: to.to_owned(),
                 reason,
                 decided_at,
+                trigger,
+                probe,
+                policy,
                 source,
                 observed: true,
                 priority: Some(group.priority),
@@ -1587,5 +1720,63 @@ mod tests {
         );
         assert_eq!(evs_better.len(), 1);
         assert!(evs_better[0].reason == Reason::FasterSameTier);
+    }
+
+    #[test]
+    fn core_last_switch_captures_probe_outcome_and_policy_details() {
+        let groups = config();
+        let mut observer = Observer::default();
+        observe(
+            &mut observer,
+            &groups,
+            &json!({"proxies": {"priority": {"now": "A", "switch_generation": "g10", "switch_sequence": 1}}}),
+        );
+        let evs = observe(
+            &mut observer,
+            &groups,
+            &json!({"proxies": {"priority": {
+                "now": "B",
+                "switch_generation": "g10",
+                "switch_sequence": 2,
+                "policy": {
+                    "mode": "priority",
+                    "tolerance_ms": 50,
+                    "tolerance_applied": false,
+                    "priority_cost_limit_ms": 1500,
+                    "url": "https://www.gstatic.com/generate_204",
+                    "interval_s": 180
+                },
+                "last_switch": {
+                    "from": "A",
+                    "to": "B",
+                    "reason": "active_member_ineligible",
+                    "trigger": "probe",
+                    "timestamp": 1700000100,
+                    "probe": {
+                        "member": "A",
+                        "url": "https://www.gstatic.com/generate_204?secret=1",
+                        "checked_at": "2026-12-07T10:00:00Z",
+                        "outcome": "error",
+                        "category": "timeout",
+                        "elapsed_ms": 6000
+                    }
+                }
+            }}}),
+        );
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].trigger.as_deref(), Some("probe"));
+        let probe = evs[0].probe.as_ref().expect("probe");
+        assert_eq!(probe.member.as_deref(), Some("A"));
+        assert_eq!(probe.category.as_deref(), Some("timeout"));
+        assert_eq!(
+            probe.url.as_deref(),
+            Some("https://www.gstatic.com/generate_204")
+        );
+        assert_eq!(probe.elapsed_ms, Some(6000));
+        let policy = evs[0].policy.as_ref().expect("policy");
+        assert_eq!(policy.mode.as_deref(), Some("priority"));
+        assert_eq!(policy.tolerance_applied, Some(false));
+        assert_eq!(policy.tolerance_ms, Some(50));
+        assert_eq!(policy.priority_cost_limit_ms, Some(1500));
     }
 }

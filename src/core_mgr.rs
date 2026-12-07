@@ -2950,6 +2950,11 @@ impl CoreManager {
         self.start_boxed().await
     }
 
+    /// Cold-restart `/usr/bin/tachyon-core`, stopping the running process (fresh PID) and starting a new one.
+    pub async fn restart(&self) -> anyhow::Result<()> {
+        self.start_boxed().await
+    }
+
     #[inline(never)]
     fn start_boxed(
         &self,

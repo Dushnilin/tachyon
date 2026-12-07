@@ -1173,12 +1173,18 @@ function createBalancersContent(section) {
     form.Value,
     'tolerance',
     _('Latency Tolerance (ms)'),
-    _('Minimum latency difference in ms required to switch servers.'),
+    _(
+      'Minimum latency difference in ms required to switch servers. In strict Priority mode without switching to a faster node in the same tier, latency tolerance is not applied.',
+    ),
   );
   o.modalonly = true;
   o.default = '50';
   o.placeholder = '50';
   o.depends('balancer_type', 'urltest');
+  o.depends({
+    balancer_type: 'priority',
+    switch_to_faster_same_priority: '1',
+  });
 
   o = section.option(form.Value, 'idle_timeout', _('Idle Timeout'));
   o.modalonly = true;

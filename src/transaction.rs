@@ -1315,6 +1315,51 @@ pub fn analyze_config_plan(candidate: &RouterStoreData) -> ConfigPlanReport {
     analyze_config_plan_with_compiled(candidate).0
 }
 
+/// Section reorder move (`from` placed immediately before `to`), matching UCI `move(from, to)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionMove {
+    pub from: String,
+    pub to: String,
+}
+
+/// Apply ordered section moves onto a cloned `RouterStoreData` without mutating the caller's store.
+pub fn apply_section_moves(store: &RouterStoreData, moves: &[SectionMove]) -> RouterStoreData {
+    let mut out = store.clone();
+    for m in moves {
+        let from = m.from.trim();
+        let to = m.to.trim();
+        if from.is_empty() || to.is_empty() || from == to {
+            continue;
+        }
+        let Some(from_idx) = out.sections.iter().position(|s| s.id == from) else {
+            continue;
+        };
+        if !out.sections.iter().any(|s| s.id == to) {
+            continue;
+        }
+        let sec = out.sections.remove(from_idx);
+        if let Some(to_idx) = out.sections.iter().position(|s| s.id == to) {
+            out.sections.insert(to_idx, sec);
+        } else {
+            out.sections.push(sec);
+        }
+    }
+    out
+}
+
+/// Preview the config plan and route regressions produced by applying `moves` to `store`.
+pub fn preview_section_reorder(store: &RouterStoreData, moves: &[SectionMove]) -> ConfigPlanReport {
+    let candidate = apply_section_moves(store, moves);
+    #[cfg(feature = "monitoring-full")]
+    {
+        analyze_config_plan_with_diff(store, &candidate).0
+    }
+    #[cfg(not(feature = "monitoring-full"))]
+    {
+        analyze_config_plan(&candidate)
+    }
+}
+
 /// Analyze `candidate` while also computing bounded route regression diffs against `current`.
 #[cfg(feature = "monitoring-full")]
 pub fn analyze_config_plan_with_diff(
@@ -2900,5 +2945,73 @@ mod tests {
         assert!(err2.downcast_ref::<StaleTransactionError>().is_some());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    #[test]
+    fn preview_section_reorder_reports_wide_bypass_conflict_and_undetermined_guard() {
+        let mut store = RouterStoreData::default();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "vless_1".to_string(),
+            enabled: true,
+            source_type: "vless".to_string(),
+            server: "198.51.100.10".to_string(),
+            server_port: 443,
+            ..Default::default()
+        });
+        store.sections = vec![
+            crate::store::RoutingSection {
+                id: "sec_host_vpn".to_string(),
+                enabled: true,
+                label: "Host VPN".to_string(),
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                user_subnets: vec!["10.1.2.3/32".to_string()],
+                outbound_source_refs: vec!["vless_1".to_string()],
+                ..Default::default()
+            },
+            crate::store::RoutingSection {
+                id: "bypass_wide".to_string(),
+                enabled: true,
+                label: "Bypass Wide".to_string(),
+                action: "bypass".to_string(),
+                connection_type: "direct".to_string(),
+                user_subnets: vec!["10.0.0.0/8".to_string()],
+                ..Default::default()
+            },
+            crate::store::RoutingSection {
+                id: "sec_geo".to_string(),
+                enabled: true,
+                label: "Geo Section".to_string(),
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                geoip_codes: vec!["ru".to_string()],
+                outbound_source_refs: vec!["vless_1".to_string()],
+                ..Default::default()
+            },
+        ];
+
+        let moves = vec![SectionMove {
+            from: "bypass_wide".to_string(),
+            to: "sec_host_vpn".to_string(),
+        }];
+        let plan = preview_section_reorder(&store, &moves);
+
+        assert!(
+            plan.route_warnings
+                .iter()
+                .any(|w| w.code == "cidr_conflict" && w.shadowed_by == "bypass_wide"),
+            "expected cidr_conflict warning when moving wide bypass above host VPN: {:?}",
+            plan.route_warnings
+        );
+        assert!(
+            plan.route_regressions.iter().any(|r| {
+                r.before_section == "sec_host_vpn"
+                    && r.after_section == "bypass_wide"
+                    && !r.undetermined
+            }),
+            "expected route regression for 10.1.2.3 moved from sec_host_vpn to bypass_wide: {:?}",
+            plan.route_regressions
+        );
     }
 }
