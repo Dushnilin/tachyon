@@ -1260,6 +1260,34 @@ pub fn serve_luci_shell(subview: Option<&str>, ui_lang: &str) -> String {
       display: inline-flex !important;
       align-items: center !important;
       gap: 8px !important;
+      cursor: pointer;
+    }}
+    .toast-text {{
+      flex: 1 1 auto;
+      min-width: 0;
+      word-break: break-word;
+    }}
+    .toast-close {{
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      margin-left: 4px;
+      padding: 0 2px;
+      background: transparent;
+      border: none;
+      border-radius: 6px;
+      color: inherit;
+      font-size: 16px;
+      line-height: 1;
+      opacity: 0.7;
+      cursor: pointer;
+    }}
+    .toast-close:hover {{
+      opacity: 1;
+      background: rgba(255, 255, 255, 0.1);
     }}
     .tachyon-boot-loader {{
       display: flex;

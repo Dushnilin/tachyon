@@ -2,6 +2,7 @@ import { capSetSize } from '../helpers/capCollectionSize';
 
 const LOG_NOTIFICATION_STORAGE_KEY = 'tachyon:shown-log-error-notifications:v1';
 const MAX_STORED_LOG_NOTIFICATIONS = 500;
+const LOG_NOTIFICATION_BODY_COOLDOWN_MS = 5 * 60 * 1000;
 
 export type TachyonLogNotification =
   | { kind: 'error'; line: string }
@@ -12,9 +13,17 @@ export type TachyonLogNotification =
       version: string;
     };
 
-function getSessionStorage(): Storage | null {
+function getPersistentStorage(): Storage | null {
   if (typeof window === 'undefined') {
     return null;
+  }
+
+  try {
+    if (window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    // Fall back to sessionStorage when localStorage is blocked
   }
 
   try {
@@ -61,6 +70,7 @@ function writeStoredKeys(storage: Storage | null, keys: string[]) {
 // These are operational noise, not actionable errors for the user.
 const SUPPRESSED_LOG_PATTERNS: RegExp[] = [
   /another component action is already running/i,
+  /updates:\s*failed to resolve tachyon release packages/i,
   /subscription dns resolution failed for rule.*retrying in/i,
   /\bstack exited:.*\b(?:keepalive timeout|tunnel closed|idle timeout)\b/i,
 ];
@@ -108,12 +118,29 @@ export function getLogNotificationKey(line: string) {
   return line.trim();
 }
 
+export function normalizeLogNotificationBody(line: string): string {
+  return line
+    .trim()
+    .replace(
+      /^(?:[A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4}\s+(?:[a-z]+\.[a-z]+\s+tachyon:\s*)?|\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s*)/,
+      '',
+    )
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
 export class LogNotificationDeduper {
   private readonly storage: Storage | null;
   private readonly seenKeys: Set<string>;
+  private readonly recentBodies = new Map<string, number>();
+  private readonly nowFn: () => number;
 
-  constructor(storage: Storage | null = getSessionStorage()) {
+  constructor(
+    storage: Storage | null = getPersistentStorage(),
+    nowFn: () => number = Date.now,
+  ) {
     this.storage = storage;
+    this.nowFn = nowFn;
     this.seenKeys = new Set(readStoredKeys(storage));
     capSetSize(this.seenKeys, MAX_STORED_LOG_NOTIFICATIONS);
   }
@@ -127,6 +154,26 @@ export class LogNotificationDeduper {
 
     if (!key || this.seenKeys.has(key)) {
       return false;
+    }
+
+    const now = this.nowFn();
+    const bodyKey = normalizeLogNotificationBody(line);
+    if (bodyKey) {
+      const lastShown = this.recentBodies.get(bodyKey);
+      if (
+        lastShown !== undefined &&
+        now - lastShown < LOG_NOTIFICATION_BODY_COOLDOWN_MS
+      ) {
+        this.seenKeys.add(key);
+        capSetSize(this.seenKeys, MAX_STORED_LOG_NOTIFICATIONS);
+        writeStoredKeys(this.storage, Array.from(this.seenKeys));
+        return false;
+      }
+      this.recentBodies.set(bodyKey, now);
+      if (this.recentBodies.size > MAX_STORED_LOG_NOTIFICATIONS) {
+        const oldest = this.recentBodies.keys().next().value;
+        if (oldest !== undefined) this.recentBodies.delete(oldest);
+      }
     }
 
     this.seenKeys.add(key);

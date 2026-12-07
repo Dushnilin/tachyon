@@ -31,6 +31,7 @@ static TG_POLL_ACTIVE: AtomicBool = AtomicBool::new(false);
 // 0 = follow store `d.telegram.enabled`, 1 = force stopped, 2 = force running
 static TG_RUNTIME_OVERRIDE: AtomicU8 = AtomicU8::new(0);
 static TG_WAKEUP_NOTIFY: Notify = Notify::const_new();
+static UPDATE_NOTICE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static OUTBOX_SEQ: PortableAtomicU64 = PortableAtomicU64::new(0);
 static CB_TOKEN_SEQ: PortableAtomicU64 = PortableAtomicU64::new(1);
 static PROMPT_SEQ: PortableAtomicU64 = PortableAtomicU64::new(1);
@@ -45,6 +46,18 @@ pub(crate) fn tg_heartbeat_file() -> std::path::PathBuf {
 
 pub(crate) fn tg_route_alert_stamp_file() -> std::path::PathBuf {
     crate::store::runtime_state_dir().join("telegram-route-alert.stamp")
+}
+fn tg_notified_updates_file() -> std::path::PathBuf {
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        return crate::platform::paths()
+            .data_dir
+            .join("tg_notified_updates.json");
+    }
+    #[cfg(not(all(target_os = "linux", not(test))))]
+    {
+        crate::store::runtime_state_dir().join("tg_notified_updates.json")
+    }
 }
 pub(crate) const TG_OUTBOX_MAX_FILES: usize = 50;
 pub(crate) const TG_POLL_TIMEOUT_SECS: u64 = 25;
@@ -1161,32 +1174,81 @@ pub(crate) fn format_update_available_notice_text(
     }
 }
 
+pub(crate) fn submit_update_available_notice_in(
+    outbox_dir: &std::path::Path,
+    state_path: &std::path::Path,
+    d: &crate::store::RouterStoreData,
+    comp: &str,
+    current: &str,
+    latest: &str,
+) -> bool {
+    let token = d.telegram.bot_token.trim();
+    let latest_clean = latest.trim();
+    if !d.telegram.enabled
+        || !d.telegram.notify_update_available
+        || token.is_empty()
+        || d.telegram.admin_ids.is_empty()
+        || latest_clean.is_empty()
+        || latest_clean == current.trim()
+        || is_quiet_hours_now(&d.telegram)
+    {
+        return false;
+    }
+
+    let lock = UPDATE_NOTICE_LOCK.get_or_init(|| Mutex::new(()));
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    let canon = crate::updater::canonical_component(comp);
+    let mut notified: std::collections::BTreeMap<String, String> =
+        std::fs::read_to_string(state_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+    if notified.get(canon).map(String::as_str) == Some(latest_clean) {
+        return false;
+    }
+
+    let text = format_update_available_notice_text(comp, current, latest_clean, is_ru(d));
+    let dedup = format!("upd_{canon}_{latest_clean}");
+    let mut queued = false;
+    for cid in crate::store::dedup_admin_ids(d.telegram.admin_ids.iter().copied()) {
+        if submit_outbox_notice_in(outbox_dir, token, cid, &text, Some(&dedup)).is_ok() {
+            queued = true;
+        }
+    }
+    if queued {
+        notified.insert(canon.to_string(), latest_clean.to_string());
+        if let Ok(serialized) = serde_json::to_vec(&notified) {
+            if let Some(parent) = state_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+                set_private_dir_mode(parent);
+            }
+            let tmp = state_path.with_extension(format!("json.tmp.{}", std::process::id()));
+            if std::fs::write(&tmp, &serialized).is_err()
+                || std::fs::rename(&tmp, state_path).is_err()
+            {
+                let _ = std::fs::remove_file(&tmp);
+                let _ = std::fs::write(state_path, &serialized);
+            }
+        }
+    }
+    queued
+}
+
 pub(crate) fn submit_update_available_notice(
     d: &crate::store::RouterStoreData,
     comp: &str,
     current: &str,
     latest: &str,
 ) {
-    let token = d.telegram.bot_token.trim();
-    if !d.telegram.enabled
-        || !d.telegram.notify_update_available
-        || token.is_empty()
-        || d.telegram.admin_ids.is_empty()
-        || latest.trim().is_empty()
-        || is_quiet_hours_now(&d.telegram)
-    {
-        return;
-    }
-    let text = format_update_available_notice_text(comp, current, latest, is_ru(d));
-    let outbox_dir = tg_outbox_dir();
-    let dedup = format!("upd_{comp}_{latest}");
-    let mut queued = false;
-    for cid in crate::store::dedup_admin_ids(d.telegram.admin_ids.iter().copied()) {
-        if submit_outbox_notice_in(&outbox_dir, token, cid, &text, Some(&dedup)).is_ok() {
-            queued = true;
-        }
-    }
-    if queued {
+    if submit_update_available_notice_in(
+        &tg_outbox_dir(),
+        &tg_notified_updates_file(),
+        d,
+        comp,
+        current,
+        latest,
+    ) {
         notify_bot_wakeup();
     }
 }

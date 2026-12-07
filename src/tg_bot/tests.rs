@@ -3271,3 +3271,88 @@ fn test_switch_dedup_across_ticks_shared_balancer_and_admin_ids() {
     assert!(!obs.should_emit_deduped_notice("subscription", "msg1", 2_010));
     assert!(obs.should_emit_deduped_notice("subscription", "msg1", 2_065));
 }
+
+#[test]
+fn test_update_available_notice_persists_dedup_across_outbox_drain_and_notifies_on_new_version() {
+    let dir_path = std::env::temp_dir().join(format!(
+        "tachyon_tg_upd_dedup_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::create_dir_all(&dir_path);
+    let outbox = dir_path.join("outbox");
+    let state_path = dir_path.join("tg_notified_updates.json");
+
+    let mut d = RouterStoreData::default();
+    d.telegram.enabled = true;
+    d.telegram.notify_update_available = true;
+    d.telegram.bot_token = "123456:ABC-DEF".to_string();
+    d.telegram.admin_ids = vec![1001];
+
+    // During quiet hours notice is skipped and NOT persisted
+    d.telegram.quiet_hours_enabled = true;
+    d.telegram.quiet_hours_start = "00:00".to_string();
+    d.telegram.quiet_hours_end = "23:59".to_string();
+    assert!(!submit_update_available_notice_in(
+        &outbox,
+        &state_path,
+        &d,
+        "tachyon",
+        "2.0.1-rc.11",
+        "2.0.1-rc.12"
+    ));
+    assert!(!state_path.exists());
+
+    // After quiet hours: queues once and persists state
+    d.telegram.quiet_hours_enabled = false;
+    assert!(submit_update_available_notice_in(
+        &outbox,
+        &state_path,
+        &d,
+        "tachyon",
+        "2.0.1-rc.11",
+        "2.0.1-rc.12"
+    ));
+    assert_eq!(list_outbox_entries(&outbox).len(), 1);
+
+    // Simulate outbox drained after delivery -> same version must NOT resend
+    for (_, p) in list_outbox_entries(&outbox) {
+        let _ = std::fs::remove_file(p);
+    }
+    assert_eq!(list_outbox_entries(&outbox).len(), 0);
+    assert!(!submit_update_available_notice_in(
+        &outbox,
+        &state_path,
+        &d,
+        "tachyon",
+        "2.0.1-rc.11",
+        "2.0.1-rc.12"
+    ));
+    assert_eq!(list_outbox_entries(&outbox).len(), 0);
+
+    // Newer version -> notifies once again and suppresses subsequent repeats
+    assert!(submit_update_available_notice_in(
+        &outbox,
+        &state_path,
+        &d,
+        "tachyon",
+        "2.0.1-rc.11",
+        "2.0.1-rc.15"
+    ));
+    assert_eq!(list_outbox_entries(&outbox).len(), 1);
+    for (_, p) in list_outbox_entries(&outbox) {
+        let _ = std::fs::remove_file(p);
+    }
+    assert!(!submit_update_available_notice_in(
+        &outbox,
+        &state_path,
+        &d,
+        "tachyon",
+        "2.0.1-rc.11",
+        "2.0.1-rc.15"
+    ));
+    let _ = std::fs::remove_dir_all(&dir_path);
+}

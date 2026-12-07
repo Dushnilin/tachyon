@@ -1166,6 +1166,37 @@ input.cbi-button-action:hover:not(:disabled),
     cursor: pointer;
 }
 
+.toast-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    word-break: break-word;
+}
+
+.toast-close {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    margin-left: 4px;
+    padding: 0 2px;
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: inherit;
+    font-size: 16px;
+    line-height: 1;
+    opacity: 0.7;
+    cursor: pointer;
+    transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.toast-close:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.1);
+}
+
 .toast-dot {
     width: 8px;
     height: 8px;

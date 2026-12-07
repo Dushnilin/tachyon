@@ -63,4 +63,19 @@ describe('TachyonLogWatcher', () => {
       'line 5',
     ]);
   });
+
+  it('skips initial logread replay when skipInitialEmit is enabled and emits subsequent lines', async () => {
+    watcher.init(() => rawLogs, {
+      skipInitialEmit: true,
+      onNewLog: (line) => seenLines.push(line),
+    });
+
+    rawLogs = 'old error 1\nold error 2';
+    await watcher.checkOnce();
+    expect(seenLines).toEqual([]);
+
+    rawLogs = 'old error 1\nold error 2\nfresh error 3';
+    await watcher.checkOnce();
+    expect(seenLines).toEqual(['fresh error 3']);
+  });
 });

@@ -81,6 +81,7 @@ export function coreService(options: CoreServiceOptions = {}) {
     },
     {
       intervalMs: LOG_WATCHER_INTERVAL_MS,
+      skipInitialEmit: true,
       onNewLog: (line) => {
         if (logNotificationDeduper.shouldNotify(line)) {
           const notification = getTachyonLogNotification(line);

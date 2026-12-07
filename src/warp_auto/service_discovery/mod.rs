@@ -1640,7 +1640,7 @@ pub async fn deploy_warp_auto_slots(core: &Arc<CoreManager>, req: &Value) -> any
         let cur = core.state.data.read().await;
         crate::ubus_bridge::sync_from_store_to_json_and_cache(&cur);
     }
-    let _ = core.apply_or_reload().await;
+    let _ = Box::pin(core.apply_or_reload()).await;
 
     Ok(json!({
         "ok": true,

@@ -7,6 +7,7 @@ interface TachyonLogWatcherOptions {
   onNewLog?: (line: string) => void;
   maxTrackedLines?: number;
   wsUrl?: string;
+  skipInitialEmit?: boolean;
 }
 
 export class TachyonLogWatcher {
@@ -16,6 +17,8 @@ export class TachyonLogWatcher {
   private intervalMs = 5000;
   private lastLines = new Set<string>();
   private maxTrackedLines = 500;
+  private skipInitialEmit = false;
+  private seededInitialSnapshot = false;
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
   private paused = false;
@@ -50,6 +53,8 @@ export class TachyonLogWatcher {
     if (options && 'wsUrl' in options) {
       this.wsUrl = (options.wsUrl || '').trim();
     }
+    this.skipInitialEmit = Boolean(options?.skipInitialEmit);
+    this.seededInitialSnapshot = false;
     this.lastLines = new Set();
     logger.info(
       '[TachyonLogWatcher]',
@@ -85,6 +90,19 @@ export class TachyonLogWatcher {
     try {
       const raw = await this.fetcher();
       const lines = this.normalizeLines(raw);
+
+      if (this.skipInitialEmit && !this.seededInitialSnapshot) {
+        for (const line of lines) {
+          this.lastLines.add(line);
+        }
+        if (this.lastLines.size > this.maxTrackedLines) {
+          this.lastLines = new Set(
+            Array.from(this.lastLines).slice(-this.maxTrackedLines),
+          );
+        }
+        this.seededInitialSnapshot = true;
+        return;
+      }
 
       for (const line of lines) {
         if (this.lastLines.has(line)) {
@@ -270,6 +288,8 @@ export class TachyonLogWatcher {
 
   reset(): void {
     this.lastLines = new Set();
+    this.seededInitialSnapshot = false;
+    this.skipInitialEmit = false;
     this.checking = false;
     this.closeWebSocket();
     this.wsUrl = '';

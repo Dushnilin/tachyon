@@ -248,6 +248,11 @@ async fn offline_catalog_and_safe_redacted_export_and_deploy_section_balancer() 
 
     {
         let mut d = RouterStoreData::default();
+        d.settings.core_bin_path = dir
+            .join("missing-tachyon-core")
+            .to_string_lossy()
+            .into_owned();
+        d.settings.core_config_path = dir.join("core-config.json").to_string_lossy().into_owned();
         d.sections.push(RoutingSection {
             id: "sec1".to_string(),
             enabled: true,

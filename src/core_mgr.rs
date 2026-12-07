@@ -15306,7 +15306,10 @@ mod core_mgr_tests {
             let mut d = state.data.write().await;
             d.settings.core_config_path =
                 dir.join("core-config.json").to_string_lossy().into_owned();
-            d.settings.core_bin_path = dir.join("missing-core").to_string_lossy().into_owned();
+            d.settings.core_bin_path = dir
+                .join("missing-tachyon-core")
+                .to_string_lossy()
+                .into_owned();
             d.outbound_sources.push(crate::store::OutboundSource {
                 id: "sub_mixed".to_string(),
                 enabled: true,

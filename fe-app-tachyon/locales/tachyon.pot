@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-07 04:09+0300\n"
-"PO-Revision-Date: 2026-12-07 04:09+0300\n"
+"POT-Creation-Date: 2026-12-07 14:54+0300\n"
+"PO-Revision-Date: 2026-12-07 14:54+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -11640,8 +11640,8 @@ msgstr ""
 msgid "Notice: Cloudflare WARP edge servers only support AmneziaWG 2.0 (WireGuard). The profile has been automatically set to 2.0 so the connection works properly. Versions 3.0 and 3.1 require an AmneziaWG server via 'Import .conf'."
 msgstr ""
 
-#: src/helpers/showToast.ts:107
-#: src/helpers/showToast.ts:95
+#: src/helpers/showToast.ts:150
+#: src/helpers/showToast.ts:163
 msgid "Notification"
 msgstr ""
 

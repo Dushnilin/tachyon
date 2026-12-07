@@ -5836,6 +5836,7 @@ async fn flush_tproxy_route_tables() {
 }
 
 pub(crate) async fn cleanup_policy_rules_for(fakeip_v6_cidr_opt: Option<&str>) {
+    LAST_TPROXY_IPV6_APPLIED.store(false, std::sync::atomic::Ordering::Relaxed);
     for &(ipv6, args) in legacy_policy_cleanup_specs() {
         del_ip_rule_all(ipv6, args).await;
     }
@@ -7387,7 +7388,8 @@ async fn apply_network_stack_inner(
             cleanup_policy_rules_for(Some(fakeip_v6)).await;
 
             apply_tproxy_policy_rules_for_family(false).await?;
-            if ipv6_state.is_active() {
+            let applied_ipv6 = ipv6_state.is_active();
+            if applied_ipv6 {
                 apply_tproxy_policy_rules_for_family(true).await?;
                 if store.settings.fakeip_enabled {
                     // Ensure kernel initial `OUTPUT` route lookup succeeds for FakeIPv6 when no WAN6 default route exists (`tunnel_over_v4` / offline WAN6) before `mangle_output` sets fwmark.
@@ -7395,6 +7397,7 @@ async fn apply_network_stack_inner(
                         run_checked_ip(&["-6", "route", "replace", fakeip_v6, "dev", "lo"]).await;
                 }
             }
+            LAST_TPROXY_IPV6_APPLIED.store(applied_ipv6, std::sync::atomic::Ordering::Relaxed);
         } else if store.settings.proxy_mode == "tun" {
             cleanup_policy_rules_for(Some(fakeip_v6)).await;
             ensure_tun_rp_filter_relaxed(store).await;
@@ -8638,19 +8641,40 @@ async fn run_ip_stdout_with_timeout(args: &[&str], timeout: std::time::Duration)
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+static LAST_TPROXY_IPV6_APPLIED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn rule_line_has_fwmark(line: &str, hex_no_prefix: &str) -> bool {
+    let trimmed = hex_no_prefix.trim_start_matches('0');
+    let mut prev = "";
+    for tok in line.split_whitespace() {
+        let base = tok.split('/').next().unwrap_or(tok);
+        let norm = base.trim_start_matches("0x").trim_start_matches('0');
+        if norm == trimmed && (prev == "fwmark" || base.starts_with("0x")) {
+            return true;
+        }
+        prev = tok;
+    }
+    false
+}
+
 pub(crate) fn has_tproxy_rpdb_rules(rules_output: &str) -> bool {
     let mut has_lan_rule = false;
     let mut has_router_rule = false;
     for raw in rules_output.lines() {
         let line = raw.trim().to_ascii_lowercase();
-        if !(line.contains("lookup 100") || line.contains("lookup tachyon")) {
+        if !(line.contains("lookup 100")
+            || line.contains("lookup tachyon")
+            || line.contains("table 100")
+            || line.contains("table tachyon"))
+        {
             continue;
         }
         let has_iif_lo = line.contains("iif lo");
-        if !has_iif_lo && (line.contains("0x4000000") || line.contains("0x04000000")) {
+        if !has_iif_lo && rule_line_has_fwmark(&line, "4000000") {
             has_lan_rule = true;
         }
-        if line.contains("0x10000000") {
+        if rule_line_has_fwmark(&line, "10000000") {
             has_router_rule = true;
         }
     }
@@ -8663,7 +8687,9 @@ pub(crate) fn has_tproxy_local_route(route_output: &str, ipv6: bool) -> bool {
         let line = raw.trim().to_ascii_lowercase();
         line.starts_with("local ")
             && line.contains("dev lo")
-            && (line.contains("default") || line.contains(any_cidr))
+            && line
+                .split_whitespace()
+                .any(|w| w == "default" || w == any_cidr || (ipv6 && w == "any"))
     })
 }
 
@@ -8730,7 +8756,7 @@ pub async fn check_nft_table_active_for_mode(proxy_mode: &str) -> bool {
         return false;
     }
     if proxy_mode.trim().eq_ignore_ascii_case("tproxy") {
-        let ipv6_active = crate::store::load_cached_wan6_runtime_state().wan6_available;
+        let ipv6_active = LAST_TPROXY_IPV6_APPLIED.load(std::sync::atomic::Ordering::Relaxed);
         return inspect_tproxy_policy_routing_active(ipv6_active).await;
     }
     true
@@ -12276,6 +12302,21 @@ fe80::/64 dev br0 proto kernel metric 256
 ";
         assert!(has_tproxy_rpdb_rules(valid_rules));
 
+        let busybox_rules = "\
+0:\tfrom all lookup local
+97:\tfrom all iif lo fwmark 4000000/4000000 table main
+98:\tfrom all fwmark 4000000/4000000 table 100
+99:\tfrom all fwmark 10000000/10000000 table 100
+";
+        assert!(has_tproxy_rpdb_rules(busybox_rules));
+
+        // 0x40000000 is BYPASS_FWMARK, not TProxy LAN mark 0x04000000.
+        let bypass_only = "\
+98:\tfrom all fwmark 0x40000000/0x40000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(bypass_only));
+
         assert!(has_tproxy_local_route(
             "local default dev lo scope host\n",
             false
@@ -12287,6 +12328,10 @@ fe80::/64 dev br0 proto kernel metric 256
         assert!(!has_tproxy_local_route("", false));
         assert!(has_tproxy_local_route(
             "local ::/0 dev lo metric 1024\n",
+            true
+        ));
+        assert!(has_tproxy_local_route(
+            "local any dev lo table 100 proto static\n",
             true
         ));
     }

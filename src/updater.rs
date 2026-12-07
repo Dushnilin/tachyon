@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,9 @@ const STALE_JOB_SECS: i64 = 300;
 
 static AUTO_UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static LIST_UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static LAST_CORE_CHECK_FAIL_AT: AtomicI64 = AtomicI64::new(0);
+static LAST_TACHYON_CHECK_FAIL_AT: AtomicI64 = AtomicI64::new(0);
+const CHECK_FAIL_BACKOFF_SECS: i64 = 30 * 60;
 
 pub fn resolve_known_component(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -6647,49 +6650,76 @@ pub async fn maybe_run_auto_update_tick(core: &Arc<CoreManager>) {
         store::TACHYON_VERSION,
     );
 
-    if core_stale || tachyon_stale {
-        if core_stale {
-            let _ = perform_check_update(core, "sing_box", None).await;
+    let core_due = core_stale
+        && now.saturating_sub(LAST_CORE_CHECK_FAIL_AT.load(Ordering::Relaxed))
+            >= CHECK_FAIL_BACKOFF_SECS;
+    let tachyon_due = tachyon_stale
+        && now.saturating_sub(LAST_TACHYON_CHECK_FAIL_AT.load(Ordering::Relaxed))
+            >= CHECK_FAIL_BACKOFF_SECS;
+
+    if core_due || tachyon_due {
+        let mut checked_comps: Vec<&'static str> = Vec::new();
+        if core_due {
+            let res = perform_check_update(core, "sing_box", None).await;
+            if res.get("success").and_then(Value::as_bool) == Some(true) {
+                LAST_CORE_CHECK_FAIL_AT.store(0, Ordering::Relaxed);
+                checked_comps.push("sing_box");
+            } else {
+                LAST_CORE_CHECK_FAIL_AT.store(now, Ordering::Relaxed);
+            }
         }
-        if tachyon_stale {
-            let _ = perform_check_update(core, "tachyon", None).await;
+        if tachyon_due {
+            let res = perform_check_update(core, "tachyon", None).await;
+            if res.get("success").and_then(Value::as_bool) == Some(true) {
+                LAST_TACHYON_CHECK_FAIL_AT.store(0, Ordering::Relaxed);
+                checked_comps.push("tachyon");
+            } else {
+                LAST_TACHYON_CHECK_FAIL_AT.store(now, Ordering::Relaxed);
+            }
         }
 
-        let d_snap = core.state.data.read().await.clone();
-        for comp in ["sing_box", "tachyon"] {
-            if !should_notify_update_available(&d_snap, comp) {
-                continue;
-            }
-            let cpath = cdir.join(format!("{comp}.json"));
-            if let Ok(raw) = std::fs::read_to_string(&cpath)
-                && let Ok(v) = serde_json::from_str::<Value>(&raw)
-                && let Some(st) = v.get("status").and_then(Value::as_str)
-                && is_update_available_status(st)
-            {
-                let cur = v
-                    .get("current_version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let latest = v
-                    .get("latest_version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let latest_sha = v
-                    .get("latest_sha")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                let latest_label = if st == "outdated_same_release" && !latest_sha.is_empty() {
-                    format!("{latest} ({})", short_sha(latest_sha))
-                } else if st == "outdated_same_release" {
-                    format!("{latest} (новая сборка)")
-                } else {
-                    latest.to_string()
-                };
-                #[cfg(feature = "tg-bot")]
-                crate::tg_bot::submit_update_available_notice(&d_snap, comp, cur, &latest_label);
-                #[cfg(not(feature = "tg-bot"))]
-                let _ = (&d_snap, comp, cur, &latest_label);
+        if !checked_comps.is_empty() {
+            let d_snap = core.state.data.read().await.clone();
+            for comp in checked_comps {
+                if !should_notify_update_available(&d_snap, comp) {
+                    continue;
+                }
+                let cpath = cdir.join(format!("{comp}.json"));
+                if let Ok(raw) = std::fs::read_to_string(&cpath)
+                    && let Ok(v) = serde_json::from_str::<Value>(&raw)
+                    && let Some(st) = v.get("status").and_then(Value::as_str)
+                    && is_update_available_status(st)
+                {
+                    let cur = v
+                        .get("current_version")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let latest = v
+                        .get("latest_version")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let latest_sha = v
+                        .get("latest_sha")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let latest_label = if st == "outdated_same_release" && !latest_sha.is_empty() {
+                        format!("{latest} ({})", short_sha(latest_sha))
+                    } else if st == "outdated_same_release" {
+                        format!("{latest} (новая сборка)")
+                    } else {
+                        latest.to_string()
+                    };
+                    #[cfg(feature = "tg-bot")]
+                    crate::tg_bot::submit_update_available_notice(
+                        &d_snap,
+                        comp,
+                        cur,
+                        &latest_label,
+                    );
+                    #[cfg(not(feature = "tg-bot"))]
+                    let _ = (&d_snap, comp, cur, &latest_label);
+                }
             }
         }
     }
