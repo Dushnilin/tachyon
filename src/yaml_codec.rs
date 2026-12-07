@@ -1363,6 +1363,13 @@ fn needs_quotes(s: &str) -> bool {
     ) {
         return true;
     }
+    // Flow indicators anywhere would break a compact flow sequence (`[a, b]`),
+    // e.g. a DSL rule `domain:a.com,b.com -> server` emitted inside `[...]`.
+    // Flow indicators anywhere would break a compact flow sequence (`[a, b]`),
+    // e.g. a DSL rule `domain:a.com,b.com -> server` emitted inside `[...]`.
+    if s.contains([',', '[', ']', '{', '}']) {
+        return true;
+    }
     if s.contains(": ") || s.ends_with(':') || s.contains(" #") {
         return true;
     }
@@ -2512,6 +2519,21 @@ pub fn apply_overlay_file_to_value(base: &mut Value, overlay_path: &str) -> anyh
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn compact_seq_with_comma_dsl_stays_one_string() {
+        // A rule DSL with commas must not be split by the flow-sequence comma.
+        let doc = json!({
+            "dns": { "rules": ["domain:cloudflare-dns.com,dns.google -> dns-bootstrap"] },
+        });
+        let emitted = to_yaml_string(&doc);
+        assert!(
+            !emitted.contains("[domain:"),
+            "unquoted DSL in flow seq: {emitted}"
+        );
+        let reparsed = parse_yaml(&emitted).expect("reparse emitted");
+        assert_eq!(reparsed, doc);
+    }
 
     #[test]
     fn test_migrate_rule_to_v1_preserves_route_resolve_server_and_dns_evaluate() {
