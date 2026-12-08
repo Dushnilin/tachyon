@@ -3459,3 +3459,81 @@ fn reconciliation_never_duplicates_endpoints_when_candidates_below_target_count(
     assert_eq!(slots_self[0].fail_streak, 0);
     assert_eq!(slots_self[0].endpoint, "162.159.192.12:500");
 }
+
+#[test]
+fn test_warp_auto_reset_scan_state_and_hides_stale_error_while_running() {
+    let mut src = sample_src("wa_reset");
+    src.warp_auto_services = vec!["youtube".to_string(), "discord".to_string()];
+
+    let mut st = WarpAutoStateFile {
+        source_id: "wa_reset".to_string(),
+        last_scan_unix: 10_000,
+        next_allowed_scan_unix: 10_600,
+        consecutive_scan_errors: 3,
+        last_error: "Сканирование WARP Auto прервано по таймауту (120s)".to_string(),
+        last_candidates_count: 10,
+        filtered_out_geo: 1,
+        filtered_out_data: 2,
+        filtered_out_apps: 3,
+        last_duration_ms: 115_000,
+        last_probes_sent: 12,
+        last_bytes_downloaded: 65_536,
+        slots: vec![WarpSlotState {
+            slot: 1,
+            tag: "warp-auto-wa_reset-1".to_string(),
+            protocol: "awg31".to_string(),
+            endpoint: "188.114.97.225:4500".to_string(),
+            host: "188.114.97.225".to_string(),
+            port: 4500,
+            pinned: true,
+            health: SlotHealthState::Healthy,
+            fail_streak: 2,
+            degraded_streak: 1,
+            last_error: "probe failed".to_string(),
+            youtube_ok: Some(false),
+            discord_ok: Some(true),
+            telegram_ok: Some(false),
+            custom_url_ok: Some(false),
+            service_evaluations: HashMap::from([(
+                "youtube".to_string(),
+                ServiceEvalRecord {
+                    service_id: "youtube".to_string(),
+                    status: "partial".to_string(),
+                    latency_ms: 54,
+                    checked_unix: 10_000,
+                    failure_reason: "No Playback".to_string(),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    // While an active scan is registered, stale last_error must stay hidden in public status.
+    let reg = ActiveScanRegistration::try_register("wa_reset").expect("register active scan");
+    let running_status = to_public_status(&src, &st);
+    assert!(running_status.scan_progress.running);
+    assert!(
+        running_status.last_error.is_empty(),
+        "active scan must hide previous timeout banner, got {:?}",
+        running_status.last_error
+    );
+    drop(reg);
+
+    // Reset clears scan banners/counters/service results while preserving slots, endpoints and pins.
+    policy::apply_reset_scan_state(&mut st);
+    assert!(st.last_error.is_empty());
+    assert_eq!(st.consecutive_scan_errors, 0);
+    assert_eq!(st.next_allowed_scan_unix, 0);
+    assert_eq!(st.last_scan_unix, 0);
+    assert_eq!(st.last_candidates_count, 0);
+    assert_eq!(st.last_duration_ms, 0);
+    assert_eq!(st.slots.len(), 1);
+    assert_eq!(st.slots[0].endpoint, "188.114.97.225:4500");
+    assert!(st.slots[0].pinned);
+    assert!(st.slots[0].service_evaluations.is_empty());
+    assert!(st.slots[0].last_error.is_empty());
+    assert_eq!(st.slots[0].fail_streak, 0);
+    assert_eq!(st.slots[0].youtube_ok, None);
+}

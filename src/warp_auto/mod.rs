@@ -178,6 +178,58 @@ pub async fn start_warp_auto_scan_async(
     })
 }
 
+pub async fn reset_warp_auto_scan_results(
+    core: &Arc<CoreManager>,
+    source_id: &str,
+) -> anyhow::Result<Value> {
+    let target = source_id.trim();
+    if target.is_empty() {
+        anyhow::bail!("source id required for warp_auto reset");
+    }
+    let _ = cancel_warp_auto_scan(target);
+    let _guard = scan_lock().lock().await;
+
+    let data_dir = data_dir_for_state(&core.state);
+    let (src_snapshot, manual_tags, failover_tags) = {
+        let mut d = core.state.data.write().await;
+        let mut cleared_sub_err = false;
+        let Some(src) = d
+            .outbound_sources
+            .iter_mut()
+            .find(|s| s.id == target && s.source_type == "warp_auto")
+        else {
+            anyhow::bail!("Источник WARP Auto '{target}' не найден");
+        };
+        if !src.sub_last_error.is_empty() {
+            src.sub_last_error.clear();
+            cleared_sub_err = true;
+        }
+        let snap = src.clone();
+        if cleared_sub_err {
+            let _ = core.state.save_locked(&d);
+        }
+        let (sec_sel, ft) = snapshot_protection_parts(&d, &snap.id);
+        drop(d);
+        let (_live_proxies, manual, failover) = fetch_protected_tags(core, &sec_sel, ft).await;
+        (snap, manual, failover)
+    };
+
+    let st_path = state_file_path(&data_dir, &src_snapshot.id);
+    let mut st = load_state_file(&st_path).unwrap_or_else(|| WarpAutoStateFile {
+        source_id: src_snapshot.id.clone(),
+        ..Default::default()
+    });
+    policy::apply_reset_scan_state(&mut st);
+    save_state_file(&st_path, &st)?;
+
+    let status = to_public_status_with_protection(&src_snapshot, &st, &manual_tags, &failover_tags);
+    Ok(json!({
+        "ok": true,
+        "success": true,
+        "source": status,
+    }))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PostApplyDisposition {
     AllHealthy,
@@ -604,6 +656,10 @@ async fn scan_and_reconcile_source_with_reg(
             "WARP Auto находится на cooldown после ошибки до {}",
             st.next_allowed_scan_unix
         );
+    }
+    if !st.last_error.is_empty() {
+        st.last_error.clear();
+        let _ = save_state_file(&st_path, &st);
     }
 
     // 1. Verify direct WAN reachability before mutating healthy/existing pools.

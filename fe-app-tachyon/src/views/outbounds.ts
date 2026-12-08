@@ -7058,6 +7058,26 @@ function createOutboundsContent(section) {
           );
         }
 
+        const slots = (
+          src && Array.isArray(src.slots) ? src.slots : []
+        ) as any[];
+        const hasServiceCheckResults = slots.some(
+          (s) =>
+            s &&
+            ((s.service_evaluations &&
+              Object.keys(s.service_evaluations).length > 0) ||
+              Boolean(s.last_error)),
+        );
+        const hasResettableState = Boolean(
+          src &&
+            (src.last_error ||
+              Number(src.last_candidates_count || 0) > 0 ||
+              Number(src.last_duration_ms || 0) > 0 ||
+              Number(src.partial_slots || 0) > 0 ||
+              Number(src.stale_slots || 0) > 0 ||
+              hasServiceCheckResults),
+        );
+
         buttons.push(
           E(
             'button',
@@ -7068,6 +7088,21 @@ function createOutboundsContent(section) {
               click: () => void loadStatus(false),
             },
             _tr('Обновить', 'Refresh'),
+          ),
+        );
+
+        buttons.push(
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'cbi-button tachyon-wa-ghost-btn',
+              disabled:
+                Boolean(isRunning || busyText || !hasResettableState) ||
+                undefined,
+              click: () => void resetScanState(),
+            },
+            _tr('Сбросить', 'Reset'),
           ),
         );
 
@@ -7106,13 +7141,25 @@ function createOutboundsContent(section) {
         ]);
         children.push(topBar);
 
+        const hasEvaluatedServiceResults = Boolean(
+          src &&
+            (Number(src.partial_slots || 0) > 0 ||
+              Number(src.stale_slots || 0) > 0 ||
+              slots.some(
+                (s) =>
+                  s &&
+                  s.service_evaluations &&
+                  Object.keys(s.service_evaluations).length > 0,
+              )),
+        );
         if (
+          !isRunning &&
           src &&
           Array.isArray(src.services) &&
           src.services.length > 0 &&
-          Array.isArray(src.slots) &&
-          src.slots.length > 0 &&
-          Number(src.qualified_slots || 0) === 0
+          slots.length > 0 &&
+          Number(src.qualified_slots || 0) === 0 &&
+          hasEvaluatedServiceResults
         ) {
           children.push(
             E(
@@ -7126,7 +7173,7 @@ function createOutboundsContent(section) {
           );
         }
 
-        if (src && src.last_error) {
+        if (!isRunning && src && src.last_error) {
           const formatted =
             typeof main.formatWarpAutoErrorBanner === 'function'
               ? main.formatWarpAutoErrorBanner(String(src.last_error))
@@ -7165,9 +7212,6 @@ function createOutboundsContent(section) {
           );
         }
 
-        const slots = (
-          src && Array.isArray(src.slots) ? src.slots : []
-        ) as any[];
         if (slots.length > 0) {
           const rows = slots.map((slot) => {
             const checks: string[] = [];
@@ -7489,6 +7533,50 @@ function createOutboundsContent(section) {
           .catch(() => {
             canceling = false;
             return loadStatus(true);
+          });
+      };
+
+      const resetScanState = () => {
+        renderState(null, _tr('Сброс...', 'Resetting...'));
+        return fs
+          .exec('/usr/bin/tachyon', ['warp_auto_reset', sectionId])
+          .then((res) => {
+            const data = JSON.parse((res && res.stdout) || '{}');
+            if (!data || data.ok === false || data.success === false) {
+              throw new Error(
+                (data && data.error) ||
+                  _tr(
+                    'Не удалось сбросить результаты сканирования',
+                    'Failed to reset scan results',
+                  ),
+              );
+            }
+            if (data.source) {
+              renderState(data);
+            }
+            ui.addNotification(
+              null,
+              E(
+                'p',
+                _tr(
+                  'Результаты сканирования и уведомления сброшены.',
+                  'Scan results and banners reset.',
+                ),
+              ),
+              'info',
+            );
+            return loadStatus(false);
+          })
+          .catch((err) => {
+            ui.addNotification(
+              null,
+              E(
+                'p',
+                `${_tr('WARP Auto ошибка', 'WARP Auto error')}: ${err.message || err}`,
+              ),
+              'error',
+            );
+            return loadStatus(false);
           });
       };
 

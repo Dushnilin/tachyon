@@ -4921,6 +4921,35 @@ async fn try_fast_core_and_crypto(
                 Some((0, format!("{s}\n"), String::new()))
             }
         }
+        "warp_auto_reset" => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let s = serde_json::to_string(&requires_full_json())
+                    .unwrap_or_else(|_| "{}".to_string());
+                Some((0, format!("{s}\n"), String::new()))
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let id = rest.first().map(|s| s.trim()).unwrap_or("");
+                match Box::pin(crate::warp_auto::reset_warp_auto_scan_results(core, id)).await {
+                    Ok(payload) => {
+                        let s =
+                            serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                        Some((0, format!("{s}\n"), String::new()))
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let s = serde_json::to_string(&json!({
+                            "success": false,
+                            "ok": false,
+                            "error": msg,
+                        }))
+                        .unwrap_or_else(|_| "{\"success\":false}".to_string());
+                        Some((1, format!("{s}\n"), format!("{msg}\n")))
+                    }
+                }
+            }
+        }
         "warp_auto_pin_slot" => {
             #[cfg(not(feature = "warp-auto"))]
             {
@@ -12119,7 +12148,7 @@ fn ai_doctor_job_state() -> &'static std::sync::Mutex<AiDoctorJobState> {
 
 #[cfg(feature = "ai-doctor")]
 fn next_ai_doctor_job_id() -> String {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    static SEQ: PortableAtomicU64 = PortableAtomicU64::new(1);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("rust-ai-doc-{}-{seq}", crate::store::unix_now_u64())
 }

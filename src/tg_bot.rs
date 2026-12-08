@@ -2662,6 +2662,72 @@ pub(crate) fn collect_subscription_notifications(
     notices
 }
 
+pub(crate) fn build_smart_detect_diff_notice(
+    cur_smart_domains: &[String],
+    obs: &BotEventObserver,
+    cur_smart_count: usize,
+    ru: bool,
+) -> String {
+    let added_domains: Vec<String> = cur_smart_domains
+        .iter()
+        .filter(|dom| !obs.smart_detect_domains.contains(*dom))
+        .cloned()
+        .collect();
+    let added = cur_smart_count.saturating_sub(obs.smart_detect_domain_count);
+    let dom_preview = if added_domains.is_empty() {
+        String::new()
+    } else {
+        let listed: Vec<String> = added_domains
+            .iter()
+            .take(10)
+            .map(|s| format!("<code>{}</code>", escape_html(s)))
+            .collect();
+        let extra = added_domains
+            .len()
+            .checked_sub(10)
+            .filter(|&n| n > 0)
+            .map(|n| format!(" (+{n})"))
+            .unwrap_or_default();
+        format!(": {}{extra}", listed.join(", "))
+    };
+    if ru {
+        format!(
+            "<b>Smart Detect:</b> добавлено доменов: {added}{dom_preview} (всего {cur_smart_count})"
+        )
+    } else {
+        format!(
+            "<b>Smart Detect:</b> added {added} domain(s){dom_preview} (total {cur_smart_count})"
+        )
+    }
+}
+
+pub(crate) fn finalize_smart_detect_tick(
+    obs: &mut BotEventObserver,
+    cur_smart_domains: &[String],
+    emitted_smart_detect_event: bool,
+    ru: bool,
+) -> Option<String> {
+    let cur_smart_count = cur_smart_domains.len();
+    let cur_smart_set: HashSet<String> = cur_smart_domains.iter().cloned().collect();
+    let mut notice = None;
+    if obs.smart_detect_domains.is_empty()
+        && cur_smart_count > 0
+        && obs.smart_detect_domain_count == cur_smart_count
+    {
+        obs.smart_detect_domains = cur_smart_set.clone();
+    } else if !emitted_smart_detect_event && cur_smart_count > obs.smart_detect_domain_count {
+        notice = Some(build_smart_detect_diff_notice(
+            cur_smart_domains,
+            obs,
+            cur_smart_count,
+            ru,
+        ));
+    }
+    obs.smart_detect_domain_count = cur_smart_count;
+    obs.smart_detect_domains = cur_smart_set;
+    notice
+}
+
 async fn observe_and_notify_events(
     obs: &mut BotEventObserver,
     state: &Arc<AppState>,
@@ -2746,9 +2812,13 @@ async fn observe_and_notify_events(
         return;
     }
 
+    let mut emitted_smart_detect_event = false;
     let (event_notices, emitted_restart) =
         collect_observed_event_notifications(obs, &events, now, ru);
     for (kind, txt) in event_notices {
+        if kind == "smart_detect" {
+            emitted_smart_detect_event = true;
+        }
         emit_observed_notice(obs, &d, kind, &txt, now);
     }
 
@@ -2883,48 +2953,11 @@ async fn observe_and_notify_events(
     }
     obs.parental_blocked = cur_parental;
 
-    let cur_smart_set: HashSet<String> = cur_smart_domains.iter().cloned().collect();
-    if obs.smart_detect_domains.is_empty()
-        && cur_smart_count > 0
-        && obs.smart_detect_domain_count == cur_smart_count
+    if let Some(notice) =
+        finalize_smart_detect_tick(obs, &cur_smart_domains, emitted_smart_detect_event, ru)
     {
-        obs.smart_detect_domains = cur_smart_set.clone();
-    } else if cur_smart_count > obs.smart_detect_domain_count {
-        let added_domains: Vec<String> = cur_smart_domains
-            .iter()
-            .filter(|dom| !obs.smart_detect_domains.contains(*dom))
-            .cloned()
-            .collect();
-        let added = cur_smart_count - obs.smart_detect_domain_count;
-        let dom_preview = if added_domains.is_empty() {
-            String::new()
-        } else {
-            let listed: Vec<String> = added_domains
-                .iter()
-                .take(10)
-                .map(|s| format!("<code>{}</code>", escape_html(s)))
-                .collect();
-            let extra = added_domains
-                .len()
-                .checked_sub(10)
-                .filter(|&n| n > 0)
-                .map(|n| format!(" (+{n})"))
-                .unwrap_or_default();
-            format!(": {}{extra}", listed.join(", "))
-        };
-        let txt = if ru {
-            format!(
-                "<b>Smart Detect:</b> добавлено доменов: {added}{dom_preview} (всего {cur_smart_count})"
-            )
-        } else {
-            format!(
-                "<b>Smart Detect:</b> added {added} domain(s){dom_preview} (total {cur_smart_count})"
-            )
-        };
-        emit_observed_notice(obs, &d, "smart_detect", &txt, now);
+        emit_observed_notice(obs, &d, "smart_detect", &notice, now);
     }
-    obs.smart_detect_domain_count = cur_smart_count;
-    obs.smart_detect_domains = cur_smart_set;
 
     if d.telegram.notify_cert && now.saturating_sub(obs.last_cert_check_unix) >= 6 * 3600 {
         obs.last_cert_check_unix = now;

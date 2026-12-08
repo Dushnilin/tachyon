@@ -3463,7 +3463,7 @@ fn assemble_doctor_report_core(
     }
 
     // 7. System & core resources: RAM, pressure level, FD usage, UDP NAT, inbound cap
-    if sys.mem_total_bytes > 0 {
+    if sys.mem_total_bytes > 0 && !sys.mem_avail_unknown {
         let avail_bytes = sys.mem_total_bytes.saturating_sub(sys.mem_used_bytes);
         let free_pct = (avail_bytes * 100) / sys.mem_total_bytes;
         if free_pct < 12 {
@@ -4928,7 +4928,13 @@ fn assemble_doctor_report_core(
             "9. Память ОЗУ, FD и буферы"
         },
         if resources_bad { "warn" } else { "ok" },
-        if en {
+        if sys.mem_total_bytes > 0 && sys.mem_avail_unknown {
+            if en {
+                format!("RAM: n/a · {pressure} · FD {fd_open}/{fd_limit}")
+            } else {
+                format!("ОЗУ: н/д · {pressure} · FD {fd_open}/{fd_limit}")
+            }
+        } else if en {
             format!(
                 "Free {} MB · {pressure} · FD {fd_open}/{fd_limit}",
                 sys.mem_total_bytes.saturating_sub(sys.mem_used_bytes) / 1048576

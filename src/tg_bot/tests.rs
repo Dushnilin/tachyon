@@ -3438,3 +3438,68 @@ fn test_flapping_switch_backoff_caps_spam_and_includes_probe_reason() {
         emitted.last().unwrap().1
     );
 }
+
+#[test]
+fn test_smart_detect_live_event_notifies_without_smart_named_condition_and_avoids_duplicate_issue_749()
+ {
+    let mut d = RouterStoreData::empty_base();
+    d.telegram.enabled = true;
+    d.telegram.notify_smart_detect = true;
+    // Ordinary condition whose id/name does NOT contain "smart"
+    d.conditions.push(crate::store::TrafficCondition {
+        id: "cond_main".to_string(),
+        name: "Main".to_string(),
+        enabled: true,
+        ..Default::default()
+    });
+
+    let mut obs = BotEventObserver {
+        initialized: true,
+        alert_cooldown_secs: 300,
+        ..Default::default()
+    };
+
+    let events = vec![crate::store::EventRecord {
+        seq: 1,
+        timestamp: 2_000,
+        level: "info".to_string(),
+        subsystem: "smart_detect".to_string(),
+        message: "добавлено доменов: 1 (blocked.example) — секция MainVPN".to_string(),
+    }];
+
+    let (notices, _) = collect_observed_event_notifications(&mut obs, &events, 2_000, true);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, "smart_detect");
+    assert!(notices[0].1.contains("blocked.example"));
+    assert!(should_emit_notification_at(
+        &d,
+        "smart_detect",
+        &notices[0].1,
+        12 * 3600
+    ));
+
+    // When notify_smart_detect is disabled, notification is suppressed.
+    d.telegram.notify_smart_detect = false;
+    assert!(!should_emit_notification_at(
+        &d,
+        "smart_detect",
+        &notices[0].1,
+        12 * 3600
+    ));
+
+    // If a legacy condition contains "smart" AND live smart_detect event was emitted in the same tick,
+    // finalize_smart_detect_tick updates tracked domains without emitting a duplicate second message.
+    let diff_dup =
+        finalize_smart_detect_tick(&mut obs, &["blocked.example".to_string()], true, true);
+    assert!(diff_dup.is_none());
+    assert_eq!(obs.smart_detect_domain_count, 1);
+
+    // Without live event in the tick (e.g. manual add to a smart-named condition), diff still triggers.
+    let diff_manual = finalize_smart_detect_tick(
+        &mut obs,
+        &["blocked.example".to_string(), "manual.example".to_string()],
+        false,
+        true,
+    );
+    assert!(diff_manual.is_some_and(|s| s.contains("manual.example")));
+}

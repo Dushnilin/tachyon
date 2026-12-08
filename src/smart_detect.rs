@@ -1151,19 +1151,21 @@ fn insert_domain_into_section_and_linked_condition(
     )))
 }
 
-fn stage_detected_domains_batch_counted(
+type BatchInsertDetailed = (Vec<(String, DomainInsertOutcome)>, Vec<(String, String)>);
+
+fn stage_detected_domains_batch_detailed(
     candidate: &mut RouterStoreData,
     items: &[(String, String)],
-) -> anyhow::Result<(Vec<(String, DomainInsertOutcome)>, usize)> {
+) -> anyhow::Result<BatchInsertDetailed> {
     let mut touched_order: Vec<String> = Vec::new();
     let mut outcomes: HashMap<String, DomainInsertOutcome> = HashMap::new();
-    let mut added_count = 0usize;
+    let mut added_entries: Vec<(String, String)> = Vec::new();
 
     for (section_id, domain_rule) in items {
         if let Some(res) =
             insert_domain_into_section_and_linked_condition(candidate, section_id, domain_rule)?
         {
-            added_count += 1;
+            added_entries.push((section_id.clone(), domain_rule.clone()));
             if !outcomes.contains_key(section_id) {
                 touched_order.push(section_id.clone());
             }
@@ -1171,16 +1173,25 @@ fn stage_detected_domains_batch_counted(
         }
     }
 
-    if added_count == 0 {
-        return Ok((Vec::new(), 0));
+    if added_entries.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
     }
     Ok((
         touched_order
             .into_iter()
             .filter_map(|id| outcomes.remove(&id).map(|o| (id, o)))
             .collect(),
-        added_count,
+        added_entries,
     ))
+}
+
+#[cfg(test)]
+fn stage_detected_domains_batch_counted(
+    candidate: &mut RouterStoreData,
+    items: &[(String, String)],
+) -> anyhow::Result<(Vec<(String, DomainInsertOutcome)>, usize)> {
+    let (sync_list, added_entries) = stage_detected_domains_batch_detailed(candidate, items)?;
+    Ok((sync_list, added_entries.len()))
 }
 
 #[cfg(test)]
@@ -1209,6 +1220,47 @@ async fn commit_boxed_candidate(
     .map(|_| ())
 }
 
+fn format_smart_detect_added_event_message(
+    sections: &[RoutingSection],
+    added_entries: &[(String, String)],
+) -> String {
+    let mut unique_domains: Vec<String> = Vec::new();
+    let mut unique_sections: Vec<String> = Vec::new();
+    for (sec_id, dom) in added_entries {
+        if !unique_domains.iter().any(|x| x.eq_ignore_ascii_case(dom)) {
+            unique_domains.push(dom.clone());
+        }
+        let sec_label = sections
+            .iter()
+            .find(|s| s.id == *sec_id)
+            .map(|s| {
+                let lbl = s.label.trim();
+                if lbl.is_empty() { s.id.as_str() } else { lbl }
+            })
+            .unwrap_or(sec_id.as_str());
+        if !unique_sections.iter().any(|x| x == sec_label) {
+            unique_sections.push(sec_label.to_string());
+        }
+    }
+    let preview: String = unique_domains
+        .iter()
+        .take(10)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let extra = unique_domains
+        .len()
+        .checked_sub(10)
+        .filter(|&n| n > 0)
+        .map(|n| format!(" (+{n})"))
+        .unwrap_or_default();
+    let sec_part = unique_sections.join(", ");
+    format!(
+        "добавлено доменов: {} ({preview}{extra}) — секция {sec_part}",
+        added_entries.len()
+    )
+}
+
 async fn apply_detected_domains_batch_with_count(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -1221,10 +1273,13 @@ async fn apply_detected_domains_batch_with_count(
         let guard = state.data.read().await;
         clone_store_boxed(&guard)
     };
-    let (sync_list, added_domains) = stage_detected_domains_batch_counted(&mut candidate, items)?;
+    let (sync_list, added_entries) = stage_detected_domains_batch_detailed(&mut candidate, items)?;
+    let added_domains = added_entries.len();
     if sync_list.is_empty() {
         return Ok((0, 0));
     }
+    let event_msg = (added_domains > 0)
+        .then(|| format_smart_detect_added_event_message(&candidate.sections, &added_entries));
 
     Box::pin(commit_boxed_candidate(state, candidate)).await?;
     for (sec_id, (updated_sec_domains, sync_cond_id, updated_cond_domains)) in &sync_list {
@@ -1234,6 +1289,13 @@ async fn apply_detected_domains_batch_with_count(
             sync_cond_id.as_deref(),
             updated_cond_domains.as_deref(),
         );
+    }
+    if let Some(ref msg) = event_msg {
+        state
+            .live
+            .write()
+            .await
+            .push_event("info", "smart_detect", msg);
     }
     if let Err(err) = Box::pin(core.apply_or_reload()).await {
         eprintln!("[tachyon] smart_detect apply_or_reload failed: {err:#}");
@@ -5622,5 +5684,121 @@ mod tests {
             }),
             "routed DNS rules must also include section.user_domains alongside composite condition_refs"
         );
+    }
+
+    #[tokio::test]
+    async fn apply_detected_domains_emits_live_event_for_ordinary_linked_condition_issue_749() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "tachyon-sd-749-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let clash_port = listener.local_addr().unwrap().port();
+        let mock_clash = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let body = b"{\"ok\":true}";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.write_all(body).await;
+                });
+            }
+        });
+        let core_cfg_path = tmp_dir.join("core.json");
+        std::fs::write(
+            &core_cfg_path,
+            serde_json::json!({
+                "experimental": {
+                    "clash_api": {
+                        "external_controller": format!("127.0.0.1:{clash_port}"),
+                        "secret": ""
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let store_path = tmp_dir.join("tachyon.json");
+        let state = Arc::new(AppState::load_or_create(store_path).unwrap());
+        {
+            let mut d = state.data.write().await;
+            d.settings.core_config_path = core_cfg_path.to_string_lossy().into_owned();
+            d.settings.core_bin_path = tmp_dir.join("no-core-bin").to_string_lossy().into_owned();
+            d.settings.clash_api_addr = format!("127.0.0.1:{clash_port}");
+            d.settings.clash_api_secret.clear();
+            d.outbound_sources.push(OutboundSource {
+                id: "node_a".to_string(),
+                enabled: true,
+                source_type: "urls".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-1111-4111-8111-111111111111@203.0.113.10:443#DE".to_string(),
+                ],
+                ..Default::default()
+            });
+            let cond = crate::store::TrafficCondition {
+                id: "cond_main".to_string(),
+                name: "Main".to_string(),
+                enabled: true,
+                ..Default::default()
+            };
+            d.conditions.push(cond);
+            let mut sec = mk_section("sec_main", "proxy", "node", &["node_a"]);
+            sec.label = "MainVPN".to_string();
+            sec.condition_refs = vec!["cond_main".to_string()];
+            d.sections.push(sec);
+        }
+        {
+            let mut live = state.live.write().await;
+            live.core_running = true;
+            live.core_pid = Some(std::process::id());
+        }
+        let core = Arc::new(CoreManager::new(Arc::clone(&state)));
+
+        let items = vec![("sec_main".to_string(), "detected-749.example".to_string())];
+        let (secs, added) = apply_detected_domains_batch_with_count(&state, &core, &items)
+            .await
+            .unwrap();
+        assert_eq!((secs, added), (1, 1));
+
+        let info_events: Vec<String> = {
+            let live = state.live.read().await;
+            live.events
+                .iter()
+                .filter(|ev| ev.subsystem == "smart_detect" && ev.level == "info")
+                .map(|ev| ev.message.clone())
+                .collect()
+        };
+        assert_eq!(info_events.len(), 1, "events={info_events:?}");
+        assert!(info_events[0].contains("detected-749.example"));
+        assert!(info_events[0].contains("MainVPN"));
+
+        // Duplicate batch must not push another info event.
+        let (secs2, added2) = apply_detected_domains_batch_with_count(&state, &core, &items)
+            .await
+            .unwrap();
+        assert_eq!((secs2, added2), (0, 0));
+        let info_count = state
+            .live
+            .read()
+            .await
+            .events
+            .iter()
+            .filter(|ev| ev.subsystem == "smart_detect" && ev.level == "info")
+            .count();
+        assert_eq!(info_count, 1);
+
+        mock_clash.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

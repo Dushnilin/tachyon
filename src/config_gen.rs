@@ -17353,6 +17353,68 @@ fn is_section_bypass_or_direct(sec: &RoutingSection) -> bool {
     )
 }
 
+fn is_known_ip_only_community_ruleset_tag(tag: &str) -> bool {
+    let Some(rest) = tag.strip_prefix("trs-") else {
+        return false;
+    };
+    matches!(
+        rest.to_ascii_lowercase().as_str(),
+        "vps_clouds"
+            | "et_spamhaus_block"
+            | "hagezi_tif_ip_block"
+            | "botnet_attackers_ip_block"
+            | "discord_voice"
+            | "tor"
+    )
+}
+
+fn is_ip_only_ruleset_tag(tag: &str, rule_sets: &[Value]) -> bool {
+    if tag.starts_with("geoip-")
+        || tag.starts_with("trs-geoip_")
+        || tag.ends_with("-subnets-ruleset")
+        || is_known_ip_only_community_ruleset_tag(tag)
+    {
+        return true;
+    }
+    if tag.starts_with("custom-local-")
+        && let Some(entry) = rule_sets
+            .iter()
+            .find(|rs| rs.get("tag").and_then(Value::as_str) == Some(tag))
+        && entry.get("format").and_then(Value::as_str) == Some("source")
+        && let Some(path) = entry.get("path").and_then(Value::as_str)
+        && local_json_ruleset_is_ip_only(path)
+    {
+        return true;
+    }
+    if let Some(entry) = rule_sets
+        .iter()
+        .find(|rs| rs.get("tag").and_then(Value::as_str) == Some(tag))
+        && entry.get("type").and_then(Value::as_str) == Some("inline")
+    {
+        let rules_arr = entry.get("rules").and_then(Value::as_array);
+        let has_domain = rules_arr.is_some_and(|arr| {
+            arr.iter().any(|r| {
+                r.as_object().is_some_and(|m| {
+                    m.keys().any(|k| {
+                        matches!(
+                            k.as_str(),
+                            "domain" | "domain_suffix" | "domain_keyword" | "domain_regex"
+                        )
+                    })
+                })
+            })
+        });
+        let has_ip = rules_arr.is_some_and(|arr| {
+            arr.iter()
+                .any(|r| r.as_object().is_some_and(|m| m.contains_key("ip_cidr")))
+        });
+        if has_ip && !has_domain {
+            return true;
+        }
+    }
+    false
+}
+
 fn rule_matches_ip_criteria(rule: &Value, rule_sets: &[Value]) -> bool {
     let Some(obj) = rule.as_object() else {
         return false;
@@ -17367,19 +17429,11 @@ fn rule_matches_ip_criteria(rule: &Value, rule_sets: &[Value]) -> bool {
             _ => Vec::new(),
         };
         for tag in tags {
-            if tag.starts_with("geoip-")
-                || tag.starts_with("trs-geoip_")
-                || tag.ends_with("-subnets-ruleset")
-            {
+            if is_ip_only_ruleset_tag(tag, rule_sets) {
                 return true;
             }
-            if tag.starts_with("custom-local-")
-                && let Some(entry) = rule_sets
-                    .iter()
-                    .find(|rs| rs.get("tag").and_then(Value::as_str) == Some(tag))
-                && entry.get("format").and_then(Value::as_str) == Some("source")
-                && let Some(path) = entry.get("path").and_then(Value::as_str)
-                && local_json_ruleset_is_ip_only(path)
+            if let Some(svc) = tag.strip_prefix("trs-")
+                && community_service_has_subnet_list(svc)
             {
                 return true;
             }
@@ -17389,6 +17443,41 @@ fn rule_matches_ip_criteria(rule: &Value, rule_sets: &[Value]) -> bool {
         return subs.iter().any(|s| rule_matches_ip_criteria(s, rule_sets));
     }
     false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn maybe_emit_ip_pre_resolve(
+    rules: &mut Vec<Value>,
+    wrapped: &Value,
+    rule_sets: &[Value],
+    fakeip_enabled: bool,
+    pre_resolve_ip: bool,
+    target_outbound_tag: &str,
+    has_following_catchall: bool,
+    resolve_dns_server: &str,
+    emitted_ip_resolve_keys: &mut HashSet<String>,
+) {
+    if fakeip_enabled
+        && wrapped.get("action").and_then(Value::as_str) != Some("resolve")
+        && (pre_resolve_ip || (target_outbound_tag == "direct" && has_following_catchall))
+        && rule_matches_ip_criteria(wrapped, rule_sets)
+    {
+        let src_scope = extract_rule_source_ip_cidr(wrapped);
+        let rkey = format!(
+            "{resolve_dns_server}|{}",
+            src_scope.as_ref().map(Value::to_string).unwrap_or_default()
+        );
+        if emitted_ip_resolve_keys.insert(rkey) {
+            let mut res_rule = json!({
+                "action": "resolve",
+                "server": resolve_dns_server
+            });
+            if let Some(src) = src_scope {
+                res_rule["source_ip_cidr"] = src;
+            }
+            rules.push(res_rule);
+        }
+    }
 }
 
 fn extract_rule_source_ip_cidr(rule: &Value) -> Option<Value> {
@@ -18670,6 +18759,17 @@ fn compile_core_config_with_rt_dir(
                     &sec_exc_route_only_subs,
                 );
                 if !section_emitted_rules.contains(&wrapped) {
+                    maybe_emit_ip_pre_resolve(
+                        &mut rules,
+                        &wrapped,
+                        &rule_sets,
+                        store.settings.fakeip_enabled,
+                        pre_resolve_ip,
+                        &target_outbound_tag,
+                        has_following_catchall,
+                        resolve_dns_server,
+                        &mut emitted_ip_resolve_keys,
+                    );
                     emit_tunneled_quic_reject(&mut rules, &wrapped);
                     section_emitted_rules.push(wrapped.clone());
                     rules.push(wrapped);
@@ -18716,27 +18816,17 @@ fn compile_core_config_with_rt_dir(
                             &sec_exc_route_only_subs,
                         );
                         if !section_emitted_rules.contains(&wrapped) {
-                            if store.settings.fakeip_enabled
-                                && target_outbound_tag == "direct"
-                                && (has_following_catchall || sec.resolve_real_ip_for_routing)
-                                && rule_matches_ip_criteria(&wrapped, &rule_sets)
-                            {
-                                let src_scope = extract_rule_source_ip_cidr(&wrapped);
-                                let rkey = format!(
-                                    "{resolve_dns_server}|{}",
-                                    src_scope.as_ref().map(Value::to_string).unwrap_or_default()
-                                );
-                                if emitted_ip_resolve_keys.insert(rkey) {
-                                    let mut res_rule = json!({
-                                        "action": "resolve",
-                                        "server": resolve_dns_server
-                                    });
-                                    if let Some(src) = src_scope {
-                                        res_rule["source_ip_cidr"] = src;
-                                    }
-                                    rules.push(res_rule);
-                                }
-                            }
+                            maybe_emit_ip_pre_resolve(
+                                &mut rules,
+                                &wrapped,
+                                &rule_sets,
+                                store.settings.fakeip_enabled,
+                                pre_resolve_ip,
+                                &target_outbound_tag,
+                                has_following_catchall,
+                                resolve_dns_server,
+                                &mut emitted_ip_resolve_keys,
+                            );
                             if wrapped.get("action").and_then(Value::as_str) != Some("resolve") {
                                 emit_tunneled_quic_reject(&mut rules, &wrapped);
                             }
@@ -18948,27 +19038,17 @@ fn compile_core_config_with_rt_dir(
                         &sec_exc_route_only_subs,
                     );
                     if !section_emitted_rules.contains(&wrapped) {
-                        if store.settings.fakeip_enabled
-                            && target_outbound_tag == "direct"
-                            && (has_following_catchall || sec.resolve_real_ip_for_routing)
-                            && rule_matches_ip_criteria(&wrapped, &rule_sets)
-                        {
-                            let src_scope = extract_rule_source_ip_cidr(&wrapped);
-                            let rkey = format!(
-                                "{resolve_dns_server}|{}",
-                                src_scope.as_ref().map(Value::to_string).unwrap_or_default()
-                            );
-                            if emitted_ip_resolve_keys.insert(rkey) {
-                                let mut res_rule = json!({
-                                    "action": "resolve",
-                                    "server": resolve_dns_server
-                                });
-                                if let Some(src) = src_scope {
-                                    res_rule["source_ip_cidr"] = src;
-                                }
-                                rules.push(res_rule);
-                            }
-                        }
+                        maybe_emit_ip_pre_resolve(
+                            &mut rules,
+                            &wrapped,
+                            &rule_sets,
+                            store.settings.fakeip_enabled,
+                            pre_resolve_ip,
+                            &target_outbound_tag,
+                            has_following_catchall,
+                            resolve_dns_server,
+                            &mut emitted_ip_resolve_keys,
+                        );
                         if wrapped.get("action").and_then(Value::as_str) != Some("resolve") {
                             emit_tunneled_quic_reject(&mut rules, &wrapped);
                         }
@@ -22053,20 +22133,7 @@ fn extract_dns_domain_rule_sets(
     let domain_only: Vec<String> = tags
         .into_iter()
         .filter(|t| {
-            if t.starts_with("geoip-")
-                || t.starts_with("trs-geoip_")
-                || t.ends_with("-subnets-ruleset")
-            {
-                return false;
-            }
-            if t.starts_with("custom-local-")
-                && let Some(entry) = rule_sets
-                    .iter()
-                    .find(|rs| rs.get("tag").and_then(Value::as_str) == Some(t.as_str()))
-                && entry.get("format").and_then(Value::as_str) == Some("source")
-                && let Some(path) = entry.get("path").and_then(Value::as_str)
-                && local_json_ruleset_is_ip_only(path)
-            {
+            if is_ip_only_ruleset_tag(t, rule_sets) {
                 return false;
             }
             if let Some(entry) = rule_sets
@@ -28166,15 +28233,25 @@ fn build_condition_rules(
 
     let mut out_rules = Vec::new();
     for branch in parts.branches {
+        let dns_rs = extract_dns_domain_rule_sets(&branch, rule_sets);
         if pre_resolve_ip
             && (branch.contains_key("domain_suffix")
                 || branch.contains_key("domain")
                 || branch.contains_key("domain_keyword")
                 || branch.contains_key("domain_regex")
-                || extract_dns_domain_rule_sets(&branch, rule_sets).is_some())
+                || dns_rs.is_some())
         {
             let mut resolve_rule = parts.scope.clone();
             for (k, v) in &branch {
+                if k == "ip_cidr" {
+                    continue;
+                }
+                if k == "rule_set" {
+                    if let Some(ref filtered_rs) = dns_rs {
+                        resolve_rule.insert(k.clone(), json!(filtered_rs));
+                    }
+                    continue;
+                }
                 resolve_rule.insert(k.clone(), v.clone());
             }
             resolve_rule.insert("action".into(), json!("resolve"));
@@ -44974,5 +45051,94 @@ proxies:
                 String::from_utf8_lossy(&out.stderr)
             );
         }
+    }
+
+    #[test]
+    fn test_fakeip_desync_ip_ruleset_vps_clouds_preresolve_order_issue_750() {
+        let mut store = crate::store::RouterStoreData::empty_base();
+        store.settings.fakeip_enabled = true;
+        store.settings.ipv6_mode = "off".to_string();
+        store.conditions.push(crate::store::TrafficCondition {
+            id: "cond_proxy".to_string(),
+            enabled: true,
+            name: "ProxyDom".to_string(),
+            domains: vec!["example-proxied.com".to_string()],
+            ..Default::default()
+        });
+        store.conditions.push(crate::store::TrafficCondition {
+            id: "cond_vps".to_string(),
+            enabled: true,
+            name: "VPSClouds".to_string(),
+            community_lists: vec!["vps_clouds".to_string()],
+            client_ips: vec!["192.168.1.50/32".to_string()],
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_proxy".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "node".to_string(),
+            condition_refs: vec!["cond_proxy".to_string()],
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_desync".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "desync".to_string(),
+            condition_refs: vec!["cond_vps".to_string()],
+            ..Default::default()
+        });
+
+        let compiled = compile_core_config(&store).expect("compile core config");
+        let rules = compiled["route"]["rules"].as_array().expect("route rules");
+
+        let bad_resolve = rules.iter().any(|r| {
+            r.get("action").and_then(Value::as_str) == Some("resolve")
+                && r.get("rule_set")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.iter().any(|v| v == "trs-vps_clouds"))
+        });
+        assert!(
+            !bad_resolve,
+            "resolve rule must not gate on IP-only rule_set trs-vps_clouds before resolution: {rules:?}"
+        );
+
+        let proxy_pos = rules
+            .iter()
+            .position(|r| {
+                r.get("domain")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.iter().any(|v| v == "example-proxied.com"))
+                    || r.get("domain_suffix")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| arr.iter().any(|v| v == "example-proxied.com"))
+            })
+            .expect("earlier proxy rule");
+
+        let vps_pos = rules
+            .iter()
+            .position(|r| {
+                r.get("rule_set")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.iter().any(|v| v == "trs-vps_clouds"))
+                    && r.get("outbound").is_some()
+            })
+            .expect("desync trs-vps_clouds route rule");
+
+        let res_pos = rules
+            .iter()
+            .position(|r| {
+                r.get("action").and_then(Value::as_str) == Some("resolve")
+                    && r.get("rule_set").is_none()
+                    && r.get("ip_cidr").is_none()
+                    && r.get("source_ip_cidr") == Some(&json!(["192.168.1.50/32"]))
+            })
+            .expect("unconditional scoped resolve rule before trs-vps_clouds");
+
+        assert!(
+            proxy_pos < res_pos && res_pos < vps_pos,
+            "resolve rule must come after earlier proxy rule ({proxy_pos}) and before vps_clouds ({vps_pos}), got res_pos={res_pos}"
+        );
     }
 }

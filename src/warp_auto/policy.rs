@@ -1180,7 +1180,11 @@ pub fn to_public_status_with_protection(
         last_scan_unix: st.last_scan_unix,
         next_allowed_scan_unix: st.next_allowed_scan_unix,
         consecutive_scan_errors: st.consecutive_scan_errors,
-        last_error: st.last_error.clone(),
+        last_error: if scan_progress.running {
+            String::new()
+        } else {
+            st.last_error.clone()
+        },
         last_candidates_count: st.last_candidates_count,
         filtered_out_geo: st.filtered_out_geo,
         filtered_out_data: st.filtered_out_data,
@@ -1200,6 +1204,30 @@ pub fn to_public_status_with_protection(
         stale_slots,
         untested_slots,
         slots,
+    }
+}
+
+pub(crate) fn apply_reset_scan_state(st: &mut WarpAutoStateFile) {
+    st.last_error.clear();
+    st.consecutive_scan_errors = 0;
+    st.next_allowed_scan_unix = 0;
+    st.last_scan_unix = 0;
+    st.last_candidates_count = 0;
+    st.filtered_out_geo = 0;
+    st.filtered_out_data = 0;
+    st.filtered_out_apps = 0;
+    st.last_duration_ms = 0;
+    st.last_probes_sent = 0;
+    st.last_bytes_downloaded = 0;
+    for slot in &mut st.slots {
+        slot.service_evaluations.clear();
+        slot.youtube_ok = None;
+        slot.discord_ok = None;
+        slot.telegram_ok = None;
+        slot.custom_url_ok = None;
+        slot.last_error.clear();
+        slot.fail_streak = 0;
+        slot.degraded_streak = 0;
     }
 }
 

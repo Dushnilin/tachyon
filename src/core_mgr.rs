@@ -2603,6 +2603,9 @@ impl CoreManager {
         {
             cmd.env("TACHYON_WORKERS", workers.to_string());
         }
+        if std::env::var_os("TACHYON_SOFT_START").is_none() {
+            cmd.env("TACHYON_SOFT_START", "1");
+        }
         if daemon_mode {
             cmd.stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -3089,18 +3092,34 @@ impl CoreManager {
             Err(first_err) if !quarantined.contains_key("_core_runtime") => {
                 let mut retried_child = None;
                 let mut patched_cfg = prepared_cfg.clone();
-                if Self::strip_optional_unknown_fields(&mut patched_cfg, &first_err) {
+                let mut last_runtime_err = first_err.clone();
+                for _attempt in 0..4 {
+                    if !Self::apply_quarantine_failure_step(
+                        &store_snapshot,
+                        &mut patched_cfg,
+                        &mut quarantined,
+                        &last_runtime_err,
+                    ) {
+                        break;
+                    }
                     let _ = Self::write_core_runtime_config_if_changed(&cfg_path, &patched_cfg);
                     if cfg_path == self.state.path {
                         self.state.refresh_disk_fingerprint();
                     }
-                    if let Ok(c) = boxed_fut(|| {
+                    Self::write_section_errors(&quarantined);
+                    match boxed_fut(|| {
                         Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit, overlay_path)
                     })
                     .await
                     {
-                        prepared_cfg = patched_cfg;
-                        retried_child = Some(c);
+                        Ok(c) => {
+                            prepared_cfg = patched_cfg;
+                            retried_child = Some(c);
+                            break;
+                        }
+                        Err(next_err) => {
+                            last_runtime_err = next_err;
+                        }
                     }
                 }
                 if let Some(c) = retried_child {
@@ -3108,11 +3127,11 @@ impl CoreManager {
                 } else {
                     safe_minimal_active = true;
                     let (key, label) = Self::attribute_error_to_store_entity(
-                        &first_err,
+                        &last_runtime_err,
                         &prepared_cfg,
                         &store_snapshot,
                     );
-                    let pretty = Self::format_fault_reason(&first_err);
+                    let pretty = Self::format_fault_reason(&last_runtime_err);
                     quarantined.entry(key).or_insert_with(|| {
                         format!("{label}: сбой запуска ({pretty}). Включён безопасный режим.")
                     });
@@ -17104,5 +17123,50 @@ mod core_mgr_tests {
             "VLESS",
             false
         ));
+    }
+
+    #[test]
+    fn test_apply_quarantine_failure_step_isolates_runtime_endpoint_without_dropping_other_outbounds()
+     {
+        let store = crate::store::RouterStoreData::empty_base();
+        let mut cfg = json!({
+            "endpoints": [
+                { "type": "openvpn-client", "tag": "ovpn-broken", "server": "1.2.3.4", "server_port": 1194 }
+            ],
+            "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "vless", "tag": "vless-ok", "server": "5.6.7.8", "server_port": 443 },
+                { "type": "selector", "tag": "sel-main", "outbounds": ["ovpn-broken", "vless-ok"] }
+            ],
+            "route": {
+                "final": "direct",
+                "rules": [
+                    { "domain": ["a.example"], "outbound": "ovpn-broken" },
+                    { "domain": ["b.example"], "outbound": "vless-ok" }
+                ]
+            }
+        });
+        let mut quarantined = BTreeMap::new();
+        let reason = "tachyon-core exited immediately with exit status: 1: run: endpoints[0]: openvpn mode tls is not implemented yet";
+        let changed =
+            CoreManager::apply_quarantine_failure_step(&store, &mut cfg, &mut quarantined, reason);
+        assert!(changed, "endpoints[0] runtime error must be isolated");
+        assert!(
+            cfg["endpoints"].as_array().unwrap().is_empty(),
+            "broken endpoint must be removed"
+        );
+        let obs = cfg["outbounds"].as_array().unwrap();
+        assert!(
+            obs.iter().any(|o| o["tag"] == "vless-ok") && obs.iter().any(|o| o["tag"] == "direct"),
+            "unrelated healthy outbounds must stay untouched: {obs:?}"
+        );
+        assert!(
+            !obs.iter().find(|o| o["tag"] == "sel-main").unwrap()["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "ovpn-broken"),
+            "selector must not keep dangling tag to stripped endpoint"
+        );
     }
 }

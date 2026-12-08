@@ -2422,6 +2422,29 @@ async fn dispatch_api(
                 .await
             }
         }
+        ("POST", "/api/warp-auto/reset") => {
+            #[cfg(not(feature = "warp-auto"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "warp-auto")]
+            {
+                let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let id = val.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                match Box::pin(crate::warp_auto::reset_warp_auto_scan_results(core, id)).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => {
+                        send_json(
+                            stream,
+                            400,
+                            &json!({"ok": false, "success": false, "error": e.to_string()}),
+                        )
+                        .await
+                    }
+                }
+            }
+        }
         ("POST", "/api/warp-auto/pin") => {
             #[cfg(not(feature = "warp-auto"))]
             {
