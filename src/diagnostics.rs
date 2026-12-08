@@ -11268,6 +11268,12 @@ pub fn read_router_conntrack(limit: usize) -> Vec<Value> {
     out
 }
 
+#[cfg(not(feature = "server-inbounds"))]
+fn build_effective_inbounds_summary(_store: &RouterStoreData) -> Vec<Value> {
+    Vec::new()
+}
+
+#[cfg(feature = "server-inbounds")]
 fn build_effective_inbounds_summary(store: &RouterStoreData) -> Vec<Value> {
     let mut out = Vec::new();
     for srv in store.servers.iter().filter(|s| s.enabled) {
