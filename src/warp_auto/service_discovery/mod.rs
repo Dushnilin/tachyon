@@ -647,6 +647,41 @@ pub(crate) fn probe_dedup_key(tgt: &ServiceProbeTarget) -> String {
     )
 }
 
+/// Returns `true` when executed Telegram checks already rule out `STATUS_VERIFIED`, matching
+/// `aggregate_service_eval`: requires `>= 3/5` MTProto DCs, `dc5` (`91.108.*`), `tg_web_https`, and `tg_api_bot`.
+pub(crate) fn telegram_cannot_reach_verified(checks: &[ServiceCheckRecord]) -> bool {
+    const MTPROTO_IDS: [&str; 5] = [
+        "tg_dc1_mtproto",
+        "tg_dc2_mtproto",
+        "tg_dc3_mtproto",
+        "tg_dc4_mtproto",
+        "tg_dc5_mtproto",
+    ];
+    let mut mtproto_fail = 0usize;
+    let mut dc5_failed = false;
+    let mut web_failed = false;
+    let mut api_failed = false;
+
+    for c in checks {
+        if c.ok {
+            continue;
+        }
+        let id = c.check_id.as_str();
+        if MTPROTO_IDS.contains(&id) {
+            mtproto_fail += 1;
+            if id == "tg_dc5_mtproto" {
+                dc5_failed = true;
+            }
+        } else if id == "tg_web_https" {
+            web_failed = true;
+        } else if id == "tg_api_bot" {
+            api_failed = true;
+        }
+    }
+
+    mtproto_fail >= 3 || dc5_failed || web_failed || api_failed
+}
+
 pub(crate) fn aggregate_service_eval(
     prof: &ServiceProfileDef,
     checks: &[ServiceCheckRecord],
@@ -1286,8 +1321,14 @@ pub(super) async fn evaluate_candidate_services_native(
             };
             let passed = rec.ok;
             checks.push(rec);
-            if tgt.required && !passed && mode == "and" && prof.service_id != "telegram" {
-                break;
+            if mode == "and" {
+                if prof.service_id == "telegram" {
+                    if telegram_cannot_reach_verified(&checks) {
+                        break;
+                    }
+                } else if tgt.required && !passed {
+                    break;
+                }
             }
         }
 

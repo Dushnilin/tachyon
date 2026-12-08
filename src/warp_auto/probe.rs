@@ -625,6 +625,14 @@ pub(super) async fn check_tcp_wan_probe(addrs: &[SocketAddr], timeout: Duration)
 }
 
 pub(super) async fn check_direct_wan_reachable() -> bool {
+    // Pure-Rust bypass-marked TCP check runs first (<100ms even when TUN/TProxy tunnel is down).
+    let wan_tcp_targets: [SocketAddr; 2] = [
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 443),
+    ];
+    if check_tcp_wan_probe(&wan_tcp_targets, Duration::from_secs(2)).await {
+        return true;
+    }
     const WAN_CHECK_URLS: [&str; 2] = [
         "https://speed.cloudflare.com/__down?bytes=16",
         "https://www.gstatic.com/generate_204",
@@ -679,12 +687,7 @@ pub(super) async fn check_direct_wan_reachable() -> bool {
             }
         }
     }
-    // Pure-Rust bypass-marked TCP fallback (survives missing curl and router firewall marks).
-    let wan_tcp_targets: [SocketAddr; 2] = [
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 443),
-    ];
-    check_tcp_wan_probe(&wan_tcp_targets, Duration::from_secs(3)).await
+    false
 }
 
 pub(super) fn build_probe_node_json(
@@ -790,9 +793,11 @@ pub(super) fn build_probe_node_json(
 
 pub(super) struct BatchProbeStats {
     pub(super) verified: Vec<VerifiedCandidate>,
+    pub(super) meta_failed_endpoints: HashSet<String>,
     pub(super) filtered_geo: usize,
     pub(super) filtered_data: usize,
     pub(super) filtered_apps: usize,
+    pub(super) observed_geo_samples: Vec<String>,
     pub(super) probes_sent: usize,
     pub(super) bytes_downloaded: usize,
     pub(super) probed_count: usize,
@@ -856,34 +861,45 @@ impl ProbeCoreRouteSettings {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn build_temp_probe_core_config(
-    inbounds: Vec<Value>,
-    endpoints: Vec<Value>,
-    outbounds: Vec<Value>,
-    inbound_rules: Vec<Value>,
-    clash_port: u16,
-) -> Value {
-    build_temp_probe_core_config_with_route(
-        inbounds,
-        endpoints,
-        outbounds,
-        inbound_rules,
-        clash_port,
-        &ProbeCoreRouteSettings::default(),
-    )
+/// Returns whether `core_version` reliably handles UDP DNS detoured through a `masque` outbound.
+/// Older `tachyon-core` (< 0.7.4, e.g. 0.7.3) times out on MASQUE-detoured UDP DNS, so MASQUE probes
+/// fall back directly to the resilient `dns-local` resolver group.
+pub(crate) fn core_supports_masque_tunnel_dns(core_version: &str) -> bool {
+    let trimmed = core_version.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let numeric = stripped
+        .split(['-', '+', ' ', '\t'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if numeric.is_empty() {
+        return true;
+    }
+    let mut parts = numeric.split('.');
+    let (Some(maj_s), Some(min_s)) = (parts.next(), parts.next()) else {
+        return true;
+    };
+    let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_s.parse::<u32>()) else {
+        return true;
+    };
+    let pat = match parts.next() {
+        Some(p) => match p.parse::<u32>() {
+            Ok(v) => v,
+            Err(_) => return true,
+        },
+        None => 0,
+    };
+    (maj, min, pat) >= (0, 7, 4)
 }
 
-pub(crate) fn build_temp_probe_core_config_with_route(
-    inbounds: Vec<Value>,
-    endpoints: Vec<Value>,
-    outbounds: Vec<Value>,
-    inbound_rules: Vec<Value>,
-    clash_port: u16,
-    route_settings: &ProbeCoreRouteSettings,
-) -> Value {
-    let mut rules = vec![
-        json!({ "action": "sniff" }),
+fn ssrf_reject_rules() -> [Value; 2] {
+    [
         json!({ "ip_is_private": true, "action": "reject" }),
         json!({
             "ip_cidr": [
@@ -921,8 +937,117 @@ pub(crate) fn build_temp_probe_core_config_with_route(
             ],
             "action": "reject"
         }),
-    ];
+    ]
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn build_temp_probe_core_config(
+    inbounds: Vec<Value>,
+    endpoints: Vec<Value>,
+    outbounds: Vec<Value>,
+    inbound_rules: Vec<Value>,
+    clash_port: u16,
+) -> Value {
+    build_temp_probe_core_config_with_route(
+        inbounds,
+        endpoints,
+        outbounds,
+        inbound_rules,
+        clash_port,
+        &ProbeCoreRouteSettings::default(),
+    )
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn build_temp_probe_core_config_with_route(
+    inbounds: Vec<Value>,
+    endpoints: Vec<Value>,
+    outbounds: Vec<Value>,
+    inbound_rules: Vec<Value>,
+    clash_port: u16,
+    route_settings: &ProbeCoreRouteSettings,
+) -> Value {
+    build_temp_probe_core_config_with_options(
+        inbounds,
+        endpoints,
+        outbounds,
+        inbound_rules,
+        &[],
+        clash_port,
+        route_settings,
+    )
+}
+
+/// Builds the temporary `tachyon-core` config with a resilient `dns-local` fallback group, optional
+/// per-inbound tunnel-internal DNS resolution, and pre/post-resolve SSRF IP guards.
+pub(crate) fn build_temp_probe_core_config_with_options(
+    inbounds: Vec<Value>,
+    endpoints: Vec<Value>,
+    outbounds: Vec<Value>,
+    inbound_rules: Vec<Value>,
+    tunnel_dns_pairs: &[(String, String)],
+    clash_port: u16,
+    route_settings: &ProbeCoreRouteSettings,
+) -> Value {
+    let mut rules = vec![json!({ "action": "sniff" })];
+    rules.extend(ssrf_reject_rules());
+    if !tunnel_dns_pairs.is_empty() {
+        for (in_tag, out_tag) in tunnel_dns_pairs {
+            rules.push(json!({
+                "inbound": [in_tag],
+                "action": "resolve",
+                "server": format!("dns-{out_tag}")
+            }));
+        }
+        // Re-check resolved IP addresses after tunnel DNS to preserve SSRF anti-rebinding protection.
+        rules.extend(ssrf_reject_rules());
+    }
     rules.extend(inbound_rules);
+
+    let mut dns_servers = vec![
+        json!({
+            "tag": "dns-local-udp",
+            "type": "udp",
+            "server": "1.1.1.1",
+            "server_port": 53,
+            "detour": "direct"
+        }),
+        json!({
+            "tag": "dns-local-udp2",
+            "type": "udp",
+            "server": "8.8.8.8",
+            "server_port": 53,
+            "detour": "direct"
+        }),
+        json!({
+            "tag": "dns-local-doh",
+            "type": "https",
+            "server": "1.1.1.1",
+            "server_port": 443,
+            "path": "/dns-query",
+            "tls": { "enabled": true, "server_name": "cloudflare-dns.com" },
+            "detour": "direct"
+        }),
+        json!({
+            "tag": "dns-local",
+            "type": "group",
+            "mode": "parallel",
+            "error_ttl": "30s",
+            "timeout": "3s",
+            "servers": ["dns-local-doh", "dns-local-udp", "dns-local-udp2"]
+        }),
+    ];
+    for (_, out_tag) in tunnel_dns_pairs {
+        // Must use UDP (not TCP) inside the tunnel detour so subsequent CONNECT dials succeed.
+        dns_servers.push(json!({
+            "tag": format!("dns-{out_tag}"),
+            "type": "udp",
+            "server": "1.1.1.1",
+            "server_port": 53,
+            "detour": out_tag
+        }));
+    }
+
     let mut route_obj = json!({
         "rules": rules,
         "final": "direct",
@@ -936,13 +1061,7 @@ pub(crate) fn build_temp_probe_core_config_with_route(
     json!({
         "log": { "level": "warn", "timestamp": false },
         "dns": {
-            "servers": [{
-                "tag": "dns-local",
-                "type": "udp",
-                "server": "1.1.1.1",
-                "server_port": 53,
-                "detour": "direct"
-            }],
+            "servers": dns_servers,
             "final": "dns-local",
             "strategy": "ipv4_only"
         },
@@ -1033,9 +1152,11 @@ pub(super) async fn verify_candidates_batch_isolated(
     } = params;
     let mut stats = BatchProbeStats {
         verified: Vec::new(),
+        meta_failed_endpoints: HashSet::new(),
         filtered_geo: 0,
         filtered_data: 0,
         filtered_apps: 0,
+        observed_geo_samples: Vec::new(),
         probes_sent: 0,
         bytes_downloaded: 0,
         probed_count: 0,
@@ -1067,10 +1188,12 @@ pub(super) async fn verify_candidates_batch_isolated(
         src.warp_auto_awg_i1.trim().to_string()
     };
 
+    let masque_tunnel_dns_ok = core_supports_masque_tunnel_dns(core_version);
     let mut inbounds = Vec::new();
     let mut endpoints = Vec::new();
     let mut outbounds = Vec::new();
     let mut rules = Vec::new();
+    let mut tunnel_dns_pairs = Vec::new();
     let mut items = Vec::new();
 
     for (idx, cand) in batch.iter().enumerate() {
@@ -1085,6 +1208,10 @@ pub(super) async fn verify_candidates_batch_isolated(
             "listen": "127.0.0.1",
             "listen_port": mixed_port,
         }));
+        let is_masque = cand.protocol == "masque" || cand.protocol == "masque-h2";
+        if !is_masque || masque_tunnel_dns_ok {
+            tunnel_dns_pairs.push((in_tag.clone(), tag.clone()));
+        }
         rules.push(json!({ "inbound": [in_tag], "outbound": tag }));
         let (is_ep, node_val) = build_probe_node_json(cand, &tag, bundle, &i1_val);
         if is_ep {
@@ -1096,11 +1223,12 @@ pub(super) async fn verify_candidates_batch_isolated(
     }
     outbounds.push(json!({ "type": "direct", "tag": "direct" }));
 
-    let cfg = build_temp_probe_core_config_with_route(
+    let cfg = build_temp_probe_core_config_with_options(
         inbounds,
         endpoints,
         outbounds,
         rules,
+        &tunnel_dns_pairs,
         clash_port,
         route_settings,
     );
@@ -1215,8 +1343,66 @@ pub(super) async fn verify_candidates_batch_isolated(
         .ok()
         .unwrap_or_default();
 
-    for (cand, port) in items {
-        if stats.verified.len() >= early_stop_at {
+    // Stage 1: Tunnel /meta concurrently across all batch items (<= 6 endpoints)
+    let mut stage1_passed = Vec::new();
+    if early_stop_at > 0 && !items.is_empty() {
+        let mut stage1_handles = Vec::with_capacity(items.len());
+        for (cand, port) in items {
+            let ctrl_c = ctrl.cloned();
+            stage1_handles.push(tokio::spawn(async move {
+                let res = curl_via_proxy(
+                    port,
+                    "https://speed.cloudflare.com/meta",
+                    Some("https://speed.cloudflare.com"),
+                    Some(8192),
+                    6,
+                    ctrl_c.as_ref(),
+                    deadline,
+                )
+                .await;
+                (cand, port, res)
+            }));
+        }
+        for h in stage1_handles {
+            let Ok((cand, port, (meta_ok, meta_code, meta_sz, meta_ms, meta_body))) = h.await
+            else {
+                continue;
+            };
+            stats.probed_count += 1;
+            stats.probes_sent += 1;
+            stats.bytes_downloaded += meta_sz;
+            if let Some(c) = ctrl {
+                c.set_counts(
+                    base_checked + stats.probed_count,
+                    total_candidates,
+                    base_found + stats.verified.len(),
+                );
+            }
+            if let Some(c) = ctrl
+                && c.is_cancelled()
+            {
+                stats.aborted_reason = Some("cancelled_by_user".to_string());
+                break;
+            }
+            if Instant::now() >= deadline {
+                stats.aborted_reason = Some("scan_timeout".to_string());
+                break;
+            }
+            if !meta_ok || meta_code != 200 {
+                stats.meta_failed_endpoints.insert(cand.endpoint);
+                continue;
+            }
+            let Ok(mj) = serde_json::from_str::<Value>(&meta_body) else {
+                stats.meta_failed_endpoints.insert(cand.endpoint);
+                continue;
+            };
+            stats.meta_ok_count += 1;
+            stage1_passed.push((cand, port, meta_ms, meta_sz, mj));
+        }
+    }
+
+    for (cand, port, meta_ms, meta_sz, mj) in stage1_passed {
+        if stats.verified.len() >= early_stop_at || stats.aborted_reason.is_some() {
             break;
         }
         if let Some(c) = ctrl
@@ -1229,7 +1415,6 @@ pub(super) async fn verify_candidates_batch_isolated(
             stats.aborted_reason = Some("scan_timeout".to_string());
             break;
         }
-        stats.probed_count += 1;
         if let Some(c) = ctrl {
             c.set_counts(
                 base_checked + stats.probed_count,
@@ -1237,27 +1422,6 @@ pub(super) async fn verify_candidates_batch_isolated(
                 base_found + stats.verified.len(),
             );
         }
-
-        // Stage 1: Tunnel /meta (Colo + ColoCountry + ExitCountry)
-        stats.probes_sent += 1;
-        let (meta_ok, meta_code, meta_sz, meta_ms, meta_body) = curl_via_proxy(
-            port,
-            "https://speed.cloudflare.com/meta",
-            Some("https://speed.cloudflare.com"),
-            Some(8192),
-            5,
-            ctrl,
-            deadline,
-        )
-        .await;
-        stats.bytes_downloaded += meta_sz;
-        if !meta_ok || meta_code != 200 {
-            continue;
-        }
-        let Ok(mj) = serde_json::from_str::<Value>(&meta_body) else {
-            continue;
-        };
-        stats.meta_ok_count += 1;
         let colo = mj
             .pointer("/colo/iata")
             .and_then(Value::as_str)
@@ -1290,6 +1454,21 @@ pub(super) async fn verify_candidates_batch_isolated(
         // Stage 2: Geo Filter Gate
         if !matches_geo_filters(src, &colo, &colo_cc, &exit_cc) {
             stats.filtered_geo += 1;
+            let sample = if !colo.is_empty() && !exit_cc.is_empty() {
+                format!("{colo}/{exit_cc}")
+            } else if !exit_cc.is_empty() {
+                exit_cc.clone()
+            } else if !colo.is_empty() {
+                colo.clone()
+            } else {
+                colo_cc.clone()
+            };
+            if !sample.is_empty()
+                && !stats.observed_geo_samples.contains(&sample)
+                && stats.observed_geo_samples.len() < 4
+            {
+                stats.observed_geo_samples.push(sample);
+            }
             continue;
         }
 
@@ -1538,7 +1717,7 @@ pub(super) async fn check_primary_core_slot_delay(
     tag: &str,
 ) -> Result<u32, String> {
     let encoded_tag = crate::store::url_encode_component(tag);
-    let backoff_ms: [u64; 4] = [0, 1000, 2000, 3000];
+    let backoff_ms: [u64; 3] = [0, 800, 1500];
     let mut last_err = "delay probe did not run".to_string();
     for (attempt, delay_ms) in backoff_ms.iter().enumerate() {
         if *delay_ms > 0 {
@@ -1549,7 +1728,7 @@ pub(super) async fn check_primary_core_slot_delay(
         } else {
             "https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"
         };
-        let path = format!("/proxies/{encoded_tag}/delay?url={probe_url}&timeout=5000");
+        let path = format!("/proxies/{encoded_tag}/delay?url={probe_url}&timeout=4000");
         match core.clash_request("GET", &path, None).await {
             Ok(resp) => {
                 if let Some(delay) = resp.get("delay").and_then(Value::as_u64)
@@ -1582,6 +1761,7 @@ pub(super) fn count_slots_needing_replacement(
     src: &OutboundSource,
     slots: &[WarpSlotState],
     now_unix: i64,
+    cooldown_secs: i64,
     force_bypass_cooldown: bool,
     manually_selected_tags: &HashSet<String>,
     failover_bound_tags: &HashSet<String>,
@@ -1616,10 +1796,9 @@ pub(super) fn count_slots_needing_replacement(
                 || failover_bound_tags.contains(&slot.tag));
         let cooldown_ok = force_bypass_cooldown
             || slot.last_replaced_unix == 0
-            || now_unix.saturating_sub(slot.last_replaced_unix) >= DEFAULT_COOLDOWN_SECS;
+            || now_unix.saturating_sub(slot.last_replaced_unix) >= cooldown_secs;
         if !is_protected_working
-            && (!policy_ok || is_unreachable || is_degraded_replaceable)
-            && cooldown_ok
+            && (!policy_ok || ((is_unreachable || is_degraded_replaceable) && cooldown_ok))
         {
             needed += 1;
         }

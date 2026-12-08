@@ -53,6 +53,56 @@ use policy::{
 use probe::*;
 use types::*;
 
+fn extend_unique_geo_samples(dst: &mut Vec<String>, src: Vec<String>) {
+    for sample in src {
+        if dst.len() >= 4 {
+            break;
+        }
+        if !sample.is_empty() && !dst.contains(&sample) {
+            dst.push(sample);
+        }
+    }
+}
+
+/// Formats actionable `no_qualifying_candidates` status reason with filter counts, geo samples, or QUIC hint.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn format_no_qualifying_candidates_error(
+    protocol: &str,
+    startup_error_note: Option<&str>,
+    probed_total: usize,
+    meta_ok_total: usize,
+    filtered_apps: usize,
+    filtered_data: usize,
+    filtered_geo: usize,
+    observed_geo_samples: &[String],
+) -> String {
+    if let Some(startup_err) = startup_error_note
+        && probed_total == 0
+    {
+        return format!("no_qualifying_candidates: {startup_err}");
+    }
+    if filtered_apps > 0 || filtered_data > 0 || filtered_geo > 0 {
+        if filtered_geo > 0 && !observed_geo_samples.is_empty() {
+            return format!(
+                "no_qualifying_candidates (filtered: apps={filtered_apps}, data={filtered_data}, geo={filtered_geo}; observed exit: {})",
+                observed_geo_samples.join(", ")
+            );
+        }
+        return format!(
+            "no_qualifying_candidates (filtered: apps={filtered_apps}, data={filtered_data}, geo={filtered_geo})"
+        );
+    }
+    if probed_total > 0 && meta_ok_total == 0 {
+        if WarpAutoProtocol::parse(protocol) == WarpAutoProtocol::Masque {
+            return format!(
+                "no_qualifying_candidates (0/{probed_total} handshakes succeeded; UDP/QUIC may be blocked — try masque-h2 or auto)"
+            );
+        }
+        return format!("no_qualifying_candidates (0/{probed_total} handshakes succeeded)");
+    }
+    "no_qualifying_candidates".to_string()
+}
+
 pub async fn get_public_status(state: &AppState, source_id: Option<&str>) -> Value {
     let all = {
         let d = state.data.read().await;
@@ -112,7 +162,11 @@ pub async fn start_warp_auto_scan_async(
     let target_c = target.clone();
     tokio::spawn(async move {
         let _ = Box::pin(scan_and_reconcile_source_with_reg(
-            &core_c, &target_c, force, reg,
+            &core_c,
+            &target_c,
+            force,
+            DEFAULT_COOLDOWN_SECS,
+            reg,
         ))
         .await;
     });
@@ -122,6 +176,25 @@ pub async fn start_warp_auto_scan_async(
         "started": true,
         "source_id": target,
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PostApplyDisposition {
+    AllHealthy,
+    CommitPartialSuspect,
+    RollbackAndRetry,
+}
+
+fn classify_post_apply_outcome(
+    passed_count: usize,
+    failed_are_all_wg: bool,
+    is_last_attempt: bool,
+) -> PostApplyDisposition {
+    if is_last_attempt && passed_count > 0 && failed_are_all_wg {
+        PostApplyDisposition::CommitPartialSuspect
+    } else {
+        PostApplyDisposition::RollbackAndRetry
+    }
 }
 
 pub async fn run_warp_auto_scan_target(
@@ -256,6 +329,20 @@ where
 
     let record_error_on_prev = |err_msg: &str| {
         let mut rolled_st = prev_st.clone();
+        if next_st
+            .probe_wg_account
+            .as_ref()
+            .is_some_and(|a| !a.wg_private_key.is_empty())
+        {
+            rolled_st.probe_wg_account = next_st.probe_wg_account.clone();
+        }
+        if next_st
+            .masque_shared
+            .as_ref()
+            .is_some_and(|a| !a.masque_private_key.is_empty())
+        {
+            rolled_st.masque_shared = next_st.masque_shared.clone();
+        }
         rolled_st.last_scan_unix = unix_now_secs();
         rolled_st.consecutive_scan_errors = rolled_st.consecutive_scan_errors.saturating_add(1);
         let backoff = [60i64, 120, 300, 900, 1800]
@@ -448,10 +535,23 @@ pub async fn scan_and_reconcile_source(
     source_id: &str,
     force: bool,
 ) -> anyhow::Result<WarpAutoPublicStatus> {
+    scan_and_reconcile_source_with_cooldown(core, source_id, force, DEFAULT_COOLDOWN_SECS).await
+}
+
+pub(super) async fn scan_and_reconcile_source_with_cooldown(
+    core: &Arc<CoreManager>,
+    source_id: &str,
+    force: bool,
+    cooldown_secs: i64,
+) -> anyhow::Result<WarpAutoPublicStatus> {
     let reg = ActiveScanRegistration::try_register(source_id)
         .ok_or_else(|| anyhow::anyhow!("WARP Auto scan already in progress"))?;
     Box::pin(scan_and_reconcile_source_with_reg(
-        core, source_id, force, reg,
+        core,
+        source_id,
+        force,
+        cooldown_secs,
+        reg,
     ))
     .await
 }
@@ -460,6 +560,7 @@ async fn scan_and_reconcile_source_with_reg(
     core: &Arc<CoreManager>,
     source_id: &str,
     force: bool,
+    cooldown_secs: i64,
     reg: ActiveScanRegistration,
 ) -> anyhow::Result<WarpAutoPublicStatus> {
     let ctrl = Arc::clone(&reg.control);
@@ -575,6 +676,7 @@ async fn scan_and_reconcile_source_with_reg(
         &src_snapshot,
         &st.slots,
         now,
+        cooldown_secs,
         force,
         &manual_tags,
         &failover_tags,
@@ -731,27 +833,15 @@ async fn scan_and_reconcile_source_with_reg(
         }
     }
 
-    // 5. Probe only enough candidates to satisfy needed replacements (+1 headroom), low-RAM capped.
+    // 5. Probe only enough candidates to satisfy needed replacements (+2 spares), low-RAM capped.
     ctrl.set_phase("probing");
-    let cap_verified = needed_slots.saturating_add(1).max(3);
+    let cap_verified = needed_slots.saturating_add(2).max(4);
     let low_ram = is_low_ram_host();
     let mq_batch_size = if low_ram {
         cap_verified.clamp(2, 4)
     } else {
         cap_verified.clamp(3, 6)
     };
-    let total_candidates = candidates.len();
-    ctrl.set_counts(0, total_candidates, 0);
-
-    let mut all_verified = Vec::new();
-    let mut filtered_geo = 0usize;
-    let mut filtered_data = 0usize;
-    let mut filtered_apps = 0usize;
-    let mut probes_sent = 0usize;
-    let mut bytes_downloaded = 0usize;
-    let mut probed_total = 0usize;
-    let mut meta_ok_total = 0usize;
-    let mut aborted_msg: Option<String> = None;
 
     let (mut mq_cands, wg_cands): (Vec<_>, Vec<_>) = candidates
         .iter()
@@ -763,6 +853,33 @@ async fn scan_and_reconcile_source_with_reg(
         8443 => 1u8,
         _ => 2u8,
     });
+    if scanner_used == "built_in" {
+        let mut fallback_non_primary_kept = 0usize;
+        mq_cands.retain(|c| {
+            if c.protocol != "masque" || c.port == 443 || c.port == 8443 {
+                true
+            } else if fallback_non_primary_kept < 2 {
+                fallback_non_primary_kept += 1;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    let total_candidates = mq_cands.len() + wg_cands.len();
+    ctrl.set_counts(0, total_candidates, 0);
+
+    let mut all_verified = Vec::new();
+    let mut filtered_geo = 0usize;
+    let mut filtered_data = 0usize;
+    let mut filtered_apps = 0usize;
+    let mut observed_geo_samples: Vec<String> = Vec::new();
+    let mut probes_sent = 0usize;
+    let mut bytes_downloaded = 0usize;
+    let mut probed_total = 0usize;
+    let mut meta_ok_total = 0usize;
+    let mut aborted_msg: Option<String> = None;
     let route_settings = ProbeCoreRouteSettings::from_settings(&settings_snapshot);
     let tier =
         service_discovery::ResourceTier::parse_or_auto(&src_snapshot.warp_auto_resource_tier);
@@ -828,6 +945,7 @@ async fn scan_and_reconcile_source_with_reg(
         filtered_geo += res.filtered_geo;
         filtered_data += res.filtered_data;
         filtered_apps += res.filtered_apps;
+        extend_unique_geo_samples(&mut observed_geo_samples, res.observed_geo_samples);
         probes_sent += res.probes_sent;
         bytes_downloaded += res.bytes_downloaded;
         probed_total += res.probed_count;
@@ -851,6 +969,8 @@ async fn scan_and_reconcile_source_with_reg(
     }
 
     let wg_batch_size = if low_ram { 4 } else { 6 };
+    let mut stage1_timeout_wg: Vec<CandidateEndpoint> = Vec::new();
+    let mut stage1_timeout_seen: HashSet<String> = HashSet::new();
     if aborted_msg.is_none() {
         for chunk in wg_cands.chunks(wg_batch_size) {
             if all_verified.len() >= cap_verified {
@@ -890,12 +1010,20 @@ async fn scan_and_reconcile_source_with_reg(
             filtered_geo += res.filtered_geo;
             filtered_data += res.filtered_data;
             filtered_apps += res.filtered_apps;
+            extend_unique_geo_samples(&mut observed_geo_samples, res.observed_geo_samples);
             probes_sent += res.probes_sent;
             bytes_downloaded += res.bytes_downloaded;
             probed_total += res.probed_count;
             meta_ok_total += res.meta_ok_count;
             if res.startup_error.is_some() {
                 startup_error_note = res.startup_error;
+            }
+            for c in chunk {
+                if res.meta_failed_endpoints.contains(&c.endpoint)
+                    && stage1_timeout_seen.insert(c.endpoint.clone())
+                {
+                    stage1_timeout_wg.push(c.clone());
+                }
             }
             all_verified.extend(res.verified);
             if let Some(reason) = res.aborted_reason {
@@ -976,12 +1104,20 @@ async fn scan_and_reconcile_source_with_reg(
                 filtered_geo += res.filtered_geo;
                 filtered_data += res.filtered_data;
                 filtered_apps += res.filtered_apps;
+                extend_unique_geo_samples(&mut observed_geo_samples, res.observed_geo_samples);
                 probes_sent += res.probes_sent;
                 bytes_downloaded += res.bytes_downloaded;
                 probed_total += res.probed_count;
                 meta_ok_total += res.meta_ok_count;
                 if res.startup_error.is_some() {
                     startup_error_note = res.startup_error;
+                }
+                for c in chunk {
+                    if res.meta_failed_endpoints.contains(&c.endpoint)
+                        && stage1_timeout_seen.insert(c.endpoint.clone())
+                    {
+                        stage1_timeout_wg.push(c.clone());
+                    }
                 }
                 all_verified.extend(res.verified);
                 if let Some(reason) = res.aborted_reason {
@@ -995,7 +1131,55 @@ async fn scan_and_reconcile_source_with_reg(
         }
     }
 
-    // Lazy SNI recovery backup if built-in MASQUE endpoints failed with default SNI.
+    // One fresh-src_port isolated retry batch for Stage-1 timed-out WG/AWG candidates (TSPU 5-tuple mitigation).
+    if aborted_msg.is_none()
+        && need_wg
+        && all_verified.len() < needed_slots
+        && !stage1_timeout_wg.is_empty()
+        && !ctrl.is_cancelled()
+        && Instant::now() + Duration::from_secs(14) < deadline
+    {
+        let retry_batch: Vec<CandidateEndpoint> =
+            stage1_timeout_wg.into_iter().take(wg_batch_size).collect();
+        let rem_need = cap_verified.saturating_sub(all_verified.len());
+        let res = verify_candidates_batch_isolated(BatchProbeParams {
+            core_bin: &core_bin,
+            src: &src_snapshot,
+            batch: &retry_batch,
+            bundle: &probe_bundle,
+            early_stop_at: rem_need,
+            base_checked: probed_total,
+            total_candidates,
+            base_found: all_verified.len(),
+            ctrl: Some(&ctrl),
+            deadline,
+            data_dir: &data_dir,
+            core_version: &core_version,
+            route_settings: &route_settings,
+            net_ctx: &net_ctx,
+            scan_budget: &scan_budget,
+            matrix: &shared_matrix,
+        })
+        .await;
+        filtered_geo += res.filtered_geo;
+        filtered_data += res.filtered_data;
+        filtered_apps += res.filtered_apps;
+        extend_unique_geo_samples(&mut observed_geo_samples, res.observed_geo_samples);
+        probes_sent += res.probes_sent;
+        bytes_downloaded += res.bytes_downloaded;
+        probed_total += res.probed_count;
+        meta_ok_total += res.meta_ok_count;
+        if res.startup_error.is_some() {
+            startup_error_note = res.startup_error;
+        }
+        all_verified.extend(res.verified);
+        if let Some(reason) = res.aborted_reason {
+            aborted_msg = Some(reason);
+        }
+    }
+
+    // Lazy SNI recovery backup if built-in MASQUE endpoints failed with default SNI
+    // (or default SNI handshake failed inside tachyon-core despite QUIC Initial reply).
     if aborted_msg.is_none()
         && need_masque
         && src_snapshot.warp_auto_sni.trim().is_empty()
@@ -1045,6 +1229,7 @@ async fn scan_and_reconcile_source_with_reg(
         filtered_geo += res.filtered_geo;
         filtered_data += res.filtered_data;
         filtered_apps += res.filtered_apps;
+        extend_unique_geo_samples(&mut observed_geo_samples, res.observed_geo_samples);
         probes_sent += res.probes_sent;
         bytes_downloaded += res.bytes_downloaded;
         probed_total += res.probed_count;
@@ -1118,6 +1303,7 @@ async fn scan_and_reconcile_source_with_reg(
         filtered_geo += res.filtered_geo;
         filtered_data += res.filtered_data;
         filtered_apps += res.filtered_apps;
+        extend_unique_geo_samples(&mut observed_geo_samples, res.observed_geo_samples);
         probes_sent += res.probes_sent;
         bytes_downloaded += res.bytes_downloaded;
         probed_total += res.probed_count;
@@ -1162,7 +1348,7 @@ async fn scan_and_reconcile_source_with_reg(
         &st.slots,
         &ranked,
         unix_now_secs(),
-        DEFAULT_COOLDOWN_SECS,
+        cooldown_secs,
         force,
         &manual_tags,
         &failover_tags,
@@ -1218,24 +1404,28 @@ async fn scan_and_reconcile_source_with_reg(
 
     st.config_hash = scan_hash.clone();
     st.last_scan_unix = unix_now_secs();
-    st.next_allowed_scan_unix = 0;
-    st.consecutive_scan_errors = 0;
+    if plan.aborted_reason.is_some() {
+        st.consecutive_scan_errors = st.consecutive_scan_errors.saturating_add(1);
+        let backoff = [300i64, 600, 1200, 1800]
+            .get(usize::try_from(st.consecutive_scan_errors.saturating_sub(1)).unwrap_or(3))
+            .copied()
+            .unwrap_or(1800);
+        st.next_allowed_scan_unix = st.last_scan_unix + backoff;
+    } else {
+        st.next_allowed_scan_unix = 0;
+        st.consecutive_scan_errors = 0;
+    }
     st.last_error = match plan.aborted_reason.as_deref() {
-        Some("no_qualifying_candidates") => {
-            if let Some(ref startup_err) = startup_error_note
-                && probed_total == 0
-            {
-                format!("no_qualifying_candidates: {startup_err}")
-            } else if filtered_apps > 0 {
-                format!(
-                    "no_qualifying_candidates (filtered: apps={filtered_apps}, data={filtered_data}, geo={filtered_geo})"
-                )
-            } else if probed_total > 0 && meta_ok_total == 0 {
-                format!("no_qualifying_candidates (0/{probed_total} handshakes succeeded)")
-            } else {
-                "no_qualifying_candidates".to_string()
-            }
-        }
+        Some("no_qualifying_candidates") => format_no_qualifying_candidates_error(
+            &src_snapshot.warp_auto_protocol,
+            startup_error_note.as_deref(),
+            probed_total,
+            meta_ok_total,
+            filtered_apps,
+            filtered_data,
+            filtered_geo,
+            &observed_geo_samples,
+        ),
         Some(other) => other.to_string(),
         None => non_fatal_scanner_note.clone(),
     };
@@ -1269,7 +1459,7 @@ async fn scan_and_reconcile_source_with_reg(
         ctrl.set_phase("applying");
         let fresh_wg_registered = registered_fresh_wg_count > 0;
         let mut failed_endpoints: HashSet<String> = HashSet::new();
-        for apply_attempt in 0..2usize {
+        for apply_attempt in 0..4usize {
             let core_clone = Arc::clone(core);
             let src_id_for_log = src_snapshot.id.clone();
             let slot_meta: HashMap<u8, (String, String)> = st
@@ -1277,8 +1467,14 @@ async fn scan_and_reconcile_source_with_reg(
                 .iter()
                 .map(|s| (s.slot, (s.protocol.clone(), s.endpoint.clone())))
                 .collect();
-            let failed_slot_info = Arc::new(std::sync::Mutex::new(None::<(u8, String, String)>));
-            let failed_slot_info_hook = Arc::clone(&failed_slot_info);
+            let failed_slot_list =
+                Arc::new(std::sync::Mutex::new(Vec::<(u8, String, String)>::new()));
+            let failed_slot_list_hook = Arc::clone(&failed_slot_list);
+            let partial_failed_slots =
+                Arc::new(std::sync::Mutex::new(Vec::<(u8, String, String)>::new()));
+            let partial_failed_slots_hook = Arc::clone(&partial_failed_slots);
+            let is_last_attempt =
+                apply_attempt == 3 || Instant::now() + Duration::from_secs(12) >= deadline;
             let commit_res = apply_reconciled_pool_with_hooks(
                 ApplyPoolParams {
                     state: &core.state,
@@ -1298,11 +1494,13 @@ async fn scan_and_reconcile_source_with_reg(
                     }
                     let post_live = core_clone.state.live.read().await.core_running;
                     if post_live && !changed_slot_tags.is_empty() {
-                        tokio::time::sleep(Duration::from_millis(if fresh_wg_registered {
-                            2000
-                        } else {
-                            350
-                        }))
+                        tokio::time::sleep(Duration::from_millis(
+                            if apply_attempt == 0 && fresh_wg_registered {
+                                2500
+                            } else {
+                                500
+                            },
+                        ))
                         .await;
                         let post_proxies = tokio::time::timeout(
                             Duration::from_millis(1500),
@@ -1311,22 +1509,40 @@ async fn scan_and_reconcile_source_with_reg(
                         .await
                         .ok()
                         .and_then(Result::ok);
+
+                        let mut check_handles = Vec::new();
                         for (slot_num, tag) in changed_slot_tags {
                             if core_proxies_contains_tag(post_proxies.as_ref(), &tag) {
-                                let mut check_res =
-                                    check_primary_core_slot_delay(&core_clone, &tag).await;
-                                if let Err(ref reason) = check_res
-                                    && should_retry_post_apply_404(reason)
-                                {
-                                    tokio::time::sleep(Duration::from_millis(400)).await;
-                                    check_res =
-                                        check_primary_core_slot_delay(&core_clone, &tag).await;
-                                }
-                                if let Err(reason) = check_res {
-                                    let (proto, ep) = slot_meta
-                                        .get(&slot_num)
-                                        .cloned()
-                                        .unwrap_or_else(|| (String::new(), String::new()));
+                                let core_task = Arc::clone(&core_clone);
+                                check_handles.push(tokio::spawn(async move {
+                                    let mut check_res =
+                                        check_primary_core_slot_delay(&core_task, &tag).await;
+                                    if let Err(ref reason) = check_res
+                                        && should_retry_post_apply_404(reason)
+                                    {
+                                        tokio::time::sleep(Duration::from_millis(400)).await;
+                                        check_res =
+                                            check_primary_core_slot_delay(&core_task, &tag).await;
+                                    }
+                                    (slot_num, tag, check_res)
+                                }));
+                            }
+                        }
+
+                        let mut passed_slots: Vec<u8> = Vec::new();
+                        let mut failed_slots: Vec<(u8, String, String)> = Vec::new();
+                        let mut first_fail_detail = String::new();
+                        for h in check_handles {
+                            let Ok((slot_num, tag, check_res)) = h.await else {
+                                continue;
+                            };
+                            let (proto, ep) = slot_meta
+                                .get(&slot_num)
+                                .cloned()
+                                .unwrap_or_else(|| (String::new(), String::new()));
+                            match check_res {
+                                Ok(_) => passed_slots.push(slot_num),
+                                Err(reason) => {
                                     core_clone.state.live.write().await.push_event(
                                         "warn",
                                         "warp_auto",
@@ -1334,14 +1550,46 @@ async fn scan_and_reconcile_source_with_reg(
                                             "WARP Auto '{src_id_for_log}' post-apply check failed for slot #{slot_num} ({tag}, {proto} {ep}): {reason}"
                                         ),
                                     );
-                                    if let Ok(mut g) = failed_slot_info_hook.lock() {
-                                        *g = Some((slot_num, ep.clone(), reason.clone()));
+                                    if first_fail_detail.is_empty() {
+                                        first_fail_detail = format!("{tag} [{proto} {ep}]: {reason}");
                                     }
-                                    return ApplyHookOutcome::PostApplySlotFailed(
-                                        slot_num,
-                                        format!("{tag} [{proto} {ep}]: {reason}"),
-                                    );
+                                    failed_slots.push((slot_num, ep, reason));
                                 }
+                            }
+                        }
+
+                        let disposition = if failed_slots.is_empty() {
+                            PostApplyDisposition::AllHealthy
+                        } else {
+                            let failed_are_all_wg = failed_slots.iter().all(|(sn, _, _)| {
+                                slot_meta
+                                    .get(sn)
+                                    .is_some_and(|(p, _)| p == "awg31" || p == "wg")
+                            });
+                            classify_post_apply_outcome(
+                                passed_slots.len(),
+                                failed_are_all_wg,
+                                is_last_attempt,
+                            )
+                        };
+                        match disposition {
+                            PostApplyDisposition::AllHealthy => {}
+                            PostApplyDisposition::CommitPartialSuspect => {
+                                if let Ok(mut g) = partial_failed_slots_hook.lock() {
+                                    *g = failed_slots;
+                                }
+                                return ApplyHookOutcome::Ok;
+                            }
+                            PostApplyDisposition::RollbackAndRetry => {
+                                let first_slot =
+                                    failed_slots.first().map(|(s, _, _)| *s).unwrap_or(1);
+                                if let Ok(mut g) = failed_slot_list_hook.lock() {
+                                    *g = failed_slots;
+                                }
+                                return ApplyHookOutcome::PostApplySlotFailed(
+                                    first_slot,
+                                    first_fail_detail,
+                                );
                             }
                         }
                     }
@@ -1358,6 +1606,21 @@ async fn scan_and_reconcile_source_with_reg(
                     );
                 }
                 Ok(TwoPhaseCommitResult::Applied) => {
+                    let partial_fails = partial_failed_slots
+                        .lock()
+                        .ok()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    if !partial_fails.is_empty() {
+                        for (slot_num, _ep, reason) in &partial_fails {
+                            if let Some(slot) = st.slots.iter_mut().find(|s| s.slot == *slot_num) {
+                                slot.health = SlotHealthState::Suspect;
+                                slot.fail_streak = 1;
+                                slot.last_error = reason.clone();
+                            }
+                        }
+                        let _ = save_state_file(&st_path, &st);
+                    }
                     reset_runtime_dial_counters_for_slots(&st.slots);
                     let mut live = core.state.live.write().await;
                     live.push_event(
@@ -1374,69 +1637,88 @@ async fn scan_and_reconcile_source_with_reg(
                     break;
                 }
                 Err(e) => {
-                    if apply_attempt == 0
-                        && let Some((bad_slot, bad_ep, _)) =
-                            failed_slot_info.lock().ok().and_then(|g| g.clone())
+                    let failed_list = failed_slot_list
+                        .lock()
+                        .ok()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    if apply_attempt < 3
+                        && Instant::now() + Duration::from_secs(12) < deadline
+                        && !failed_list.is_empty()
                     {
-                        if !bad_ep.is_empty() {
-                            failed_endpoints.insert(bad_ep.clone());
-                        }
-                        let spare_opt = ranked
-                            .iter()
-                            .find(|cand| {
-                                !failed_endpoints.contains(&cand.endpoint)
-                                    && !st.slots.iter().any(|s| {
-                                        s.health != SlotHealthState::Empty
-                                            && s.endpoint == cand.endpoint
-                                    })
-                            })
-                            .cloned();
-                        if let Some(spare) = spare_opt
-                            && let Some(slot) = st.slots.iter_mut().find(|s| s.slot == bad_slot)
-                        {
-                            let now_s = unix_now_secs();
-                            slot.protocol = spare.protocol.clone();
-                            slot.endpoint = spare.endpoint.clone();
-                            slot.host = spare.host.clone();
-                            slot.port = spare.port;
-                            slot.sni = spare.sni.clone();
-                            slot.i1 = spare.i1.clone();
-                            slot.colo = spare.colo.clone();
-                            slot.colo_country = spare.colo_country.clone();
-                            slot.exit_country = spare.exit_country.clone();
-                            slot.latency_ms = spare.latency_ms;
-                            slot.jitter_ms = spare.jitter_ms;
-                            slot.loss_pct = spare.loss_pct;
-                            slot.data_ok = spare.data_ok;
-                            slot.data_bytes = spare.data_bytes;
-                            slot.youtube_ok = spare.youtube_ok;
-                            slot.discord_ok = spare.discord_ok;
-                            slot.telegram_ok = spare.telegram_ok;
-                            slot.custom_url_ok = spare.custom_url_ok;
-                            slot.service_evaluations = spare.service_evaluations.clone();
-                            slot.service_match_mode = spare.service_match_mode.clone();
-                            slot.service_and_matched = spare.service_and_matched;
-                            slot.service_any_matched = spare.service_any_matched;
-                            slot.health = SlotHealthState::Healthy;
-                            slot.fail_streak = 0;
-                            slot.degraded_streak = 0;
-                            slot.last_dial_ok = 0;
-                            slot.last_dial_fail = 0;
-                            reset_runtime_dial_counters_for_slots(std::slice::from_ref(slot));
-                            slot.last_verified_unix = spare.verified_unix.max(now_s);
-                            slot.last_replaced_unix = now_s;
-                            slot.last_error.clear();
-                            let is_wg_proto = slot.protocol == "awg31" || slot.protocol == "wg";
-                            if is_wg_proto {
-                                if slot.account.wg_private_key.is_empty() {
-                                    slot.account = core
-                                        .register_warp_account_bundle(true, false)
-                                        .await
-                                        .unwrap_or_else(|_| probe_bundle.clone());
+                        let mut can_retry = false;
+                        for (bad_slot, bad_ep, _) in failed_list {
+                            let spare_opt = ranked
+                                .iter()
+                                .find(|cand| {
+                                    !failed_endpoints.contains(&cand.endpoint)
+                                        && !st.slots.iter().any(|s| {
+                                            s.health != SlotHealthState::Empty
+                                                && s.endpoint == cand.endpoint
+                                        })
+                                })
+                                .cloned();
+                            if let Some(spare) = spare_opt
+                                && let Some(slot) = st.slots.iter_mut().find(|s| s.slot == bad_slot)
+                            {
+                                if !bad_ep.is_empty() {
+                                    failed_endpoints.insert(bad_ep);
                                 }
-                            } else if slot.account.masque_private_key.is_empty() {
-                                slot.account = probe_bundle.clone();
+                                let now_s = unix_now_secs();
+                                slot.protocol = spare.protocol.clone();
+                                slot.endpoint = spare.endpoint.clone();
+                                slot.host = spare.host.clone();
+                                slot.port = spare.port;
+                                slot.sni = spare.sni.clone();
+                                slot.i1 = spare.i1.clone();
+                                slot.colo = spare.colo.clone();
+                                slot.colo_country = spare.colo_country.clone();
+                                slot.exit_country = spare.exit_country.clone();
+                                slot.latency_ms = spare.latency_ms;
+                                slot.jitter_ms = spare.jitter_ms;
+                                slot.loss_pct = spare.loss_pct;
+                                slot.data_ok = spare.data_ok;
+                                slot.data_bytes = spare.data_bytes;
+                                slot.youtube_ok = spare.youtube_ok;
+                                slot.discord_ok = spare.discord_ok;
+                                slot.telegram_ok = spare.telegram_ok;
+                                slot.custom_url_ok = spare.custom_url_ok;
+                                slot.service_evaluations = spare.service_evaluations.clone();
+                                slot.service_match_mode = spare.service_match_mode.clone();
+                                slot.service_and_matched = spare.service_and_matched;
+                                slot.service_any_matched = spare.service_any_matched;
+                                slot.health = SlotHealthState::Healthy;
+                                slot.fail_streak = 0;
+                                slot.degraded_streak = 0;
+                                slot.last_dial_ok = 0;
+                                slot.last_dial_fail = 0;
+                                reset_runtime_dial_counters_for_slots(std::slice::from_ref(slot));
+                                slot.last_verified_unix = spare.verified_unix.max(now_s);
+                                slot.last_replaced_unix = now_s;
+                                slot.last_error.clear();
+                                let is_wg_proto = slot.protocol == "awg31" || slot.protocol == "wg";
+                                if is_wg_proto {
+                                    if slot.account.wg_private_key.is_empty() {
+                                        slot.account = core
+                                            .register_warp_account_bundle(true, false)
+                                            .await
+                                            .unwrap_or_else(|_| probe_bundle.clone());
+                                    }
+                                } else if slot.account.masque_private_key.is_empty() {
+                                    slot.account = probe_bundle.clone();
+                                }
+                                can_retry = true;
+                            } else if st
+                                .slots
+                                .iter()
+                                .find(|s| s.slot == bad_slot)
+                                .is_some_and(|s| s.protocol == "awg31" || s.protocol == "wg")
+                            {
+                                // Rebind fresh UDP src_port on retry even when spare candidates are exhausted.
+                                can_retry = true;
                             }
+                        }
+                        if can_retry {
                             continue;
                         }
                     }
