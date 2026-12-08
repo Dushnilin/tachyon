@@ -2703,6 +2703,43 @@ fn execute_service_health_assist_boxed<'a>(
     })
 }
 
+#[cfg_attr(not(feature = "monitoring-full"), allow(dead_code))]
+fn resolve_priority_group_testing_url(
+    d: &crate::store::RouterStoreData,
+    group_tag: &str,
+) -> Option<String> {
+    let rest = group_tag.strip_prefix("bal-")?;
+    // Match longest section id first so hyphenated ids never collide with shorter prefixes.
+    let mut matching_sections: Vec<&crate::store::RoutingSection> = d
+        .sections
+        .iter()
+        .filter(|sec| !sec.id.is_empty() && rest.starts_with(&format!("{}-", sec.id)))
+        .collect();
+    matching_sections.sort_by_key(|sec| std::cmp::Reverse(sec.id.len()));
+
+    for sec in matching_sections {
+        let bal_id = &rest[sec.id.len() + 1..];
+        if let Some(bal) = d.balancers.iter().find(|b| b.id == bal_id) {
+            let bal_url = bal.testing_url.trim();
+            if !bal_url.is_empty() {
+                return Some(bal_url.to_string());
+            }
+            let sec_url = sec.section_health_url.trim();
+            if !sec_url.is_empty() {
+                return Some(sec_url.to_string());
+            }
+            return None;
+        }
+        if sec.balancer_refs.iter().any(|r| r == bal_id) {
+            let sec_url = sec.section_health_url.trim();
+            if !sec_url.is_empty() {
+                return Some(sec_url.to_string());
+            }
+        }
+    }
+    None
+}
+
 #[cfg(feature = "monitoring-full")]
 #[inline(never)]
 fn execute_adaptive_outbound_probes_boxed<'a>(
@@ -2717,7 +2754,14 @@ fn execute_adaptive_outbound_probes_boxed<'a>(
                 if !allow_priority_restore {
                     continue;
                 }
-                let e2e_ms = Box::pin(core.probe_single_node_e2e_delay(&target.tag)).await;
+                let group_url = {
+                    let d = core.state.data.read().await;
+                    resolve_priority_group_testing_url(&d, group_tag)
+                };
+                let e2e_ms = Box::pin(
+                    core.probe_single_node_e2e_delay_with_url(&target.tag, group_url.as_deref()),
+                )
+                .await;
                 let should_restore = {
                     let mut wd = core.watchdog.lock().await;
                     wd.monitoring
@@ -4691,6 +4735,51 @@ default dev pppoe-wan scope link
                 .switch_timestamps
                 .len(),
             0
+        );
+    }
+
+    #[test]
+    fn resolve_priority_group_testing_url_prefers_balancer_then_section_health_url() {
+        let mut store = crate::store::RouterStoreData::default();
+        store.balancers.push(crate::store::BalancerConfig {
+            id: "prio-custom".to_string(),
+            balancer_type: "priority".to_string(),
+            testing_url: "https://probe.example/custom".to_string(),
+            ..Default::default()
+        });
+        store.balancers.push(crate::store::BalancerConfig {
+            id: "prio-empty".to_string(),
+            balancer_type: "priority".to_string(),
+            testing_url: String::new(),
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec-hyphen".to_string(),
+            section_health_url: "https://fallback.example/204".to_string(),
+            balancer_refs: vec!["prio-custom".to_string(), "prio-empty".to_string()],
+            ..Default::default()
+        });
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec".to_string(),
+            section_health_url: String::new(),
+            ..Default::default()
+        });
+
+        assert_eq!(
+            resolve_priority_group_testing_url(&store, "bal-sec-hyphen-prio-custom").as_deref(),
+            Some("https://probe.example/custom")
+        );
+        assert_eq!(
+            resolve_priority_group_testing_url(&store, "bal-sec-hyphen-prio-empty").as_deref(),
+            Some("https://fallback.example/204")
+        );
+        assert_eq!(
+            resolve_priority_group_testing_url(&store, "bal-sec-unknown"),
+            None
+        );
+        assert_eq!(
+            resolve_priority_group_testing_url(&store, "sel-sec-hyphen"),
+            None
         );
     }
 }

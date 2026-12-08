@@ -16955,6 +16955,70 @@ function createSectionContent(section) {
       }),
   );
 
+  const parseSectionPoolFilterValues = (raw, pipeDelimited = false) => {
+    if (raw == null || raw === '') return [];
+    const items = Array.isArray(raw) ? raw : [raw];
+    const result = [];
+    for (const item of items) {
+      const text = String(item ?? '');
+      const parts = pipeDelimited ? text.split('|') : [text];
+      for (const part of parts) {
+        const trimmed = part.trim();
+        if (trimmed) result.push(trimmed);
+      }
+    }
+    return result;
+  };
+
+  const mergeSectionPoolFilterValues = (
+    primaryRaw,
+    legacyRaw,
+    legacyPipeDelimited = false,
+  ) => {
+    const merged = [];
+    const seen = new Set();
+    for (const val of [
+      ...parseSectionPoolFilterValues(primaryRaw, false),
+      ...parseSectionPoolFilterValues(legacyRaw, legacyPipeDelimited),
+    ]) {
+      if (!seen.has(val)) {
+        seen.add(val);
+        merged.push(val);
+      }
+    }
+    return merged;
+  };
+
+  const bindSectionPoolFilterOption = (
+    opt,
+    primaryKey,
+    legacyKey,
+    modes,
+    legacyPipeDelimited = false,
+  ) => {
+    modes.forEach((mode) => {
+      opt.depends({ action: 'connection', section_filter_mode: mode });
+      opt.depends({ action: 'fptn', section_filter_mode: mode });
+    });
+    opt.cfgvalue = function (sectionId) {
+      return mergeSectionPoolFilterValues(
+        uci.get(UCI_PACKAGE, sectionId, primaryKey),
+        uci.get(UCI_PACKAGE, sectionId, legacyKey),
+        legacyPipeDelimited,
+      );
+    };
+    opt.write = function (sectionId) {
+      const result = form.DynamicList.prototype.write.apply(this, arguments);
+      uci.unset(UCI_PACKAGE, sectionId, legacyKey);
+      return result;
+    };
+    opt.remove = function (sectionId) {
+      const result = form.DynamicList.prototype.remove.apply(this, arguments);
+      uci.unset(UCI_PACKAGE, sectionId, legacyKey);
+      return result;
+    };
+  };
+
   o = section.taboption(
     'settings',
     form.ListValue,
@@ -16970,7 +17034,16 @@ function createSectionContent(section) {
   o.value('exclude', _('Exclude matching servers'));
   o.value('include', _('Include only matching servers'));
   o.value('mixed', _('Include + Exclude (Intersection AND)'));
-  o.depends('action', '__legacy_inline__');
+  o.depends('action', 'connection');
+  o.depends('action', 'fptn');
+  o.write = function (sectionId, value) {
+    const result = form.ListValue.prototype.write.apply(this, arguments);
+    if (String(value || '').trim() === 'disabled') {
+      uci.unset(UCI_PACKAGE, sectionId, 'node_filter_allow');
+      uci.unset(UCI_PACKAGE, sectionId, 'node_filter_deny');
+    }
+    return result;
+  };
 
   o = section.taboption(
     'settings',
@@ -16979,7 +17052,12 @@ function createSectionContent(section) {
     _('Section Include Prefixes'),
   );
   o.modalonly = true;
-  o.depends('action', '__legacy_inline__');
+  bindSectionPoolFilterOption(
+    o,
+    'section_include_prefixes',
+    'include_prefixes',
+    ['include', 'mixed'],
+  );
 
   o = section.taboption(
     'settings',
@@ -16988,7 +17066,12 @@ function createSectionContent(section) {
     _('Section Exclude Prefixes'),
   );
   o.modalonly = true;
-  o.depends('action', '__legacy_inline__');
+  bindSectionPoolFilterOption(
+    o,
+    'section_exclude_prefixes',
+    'exclude_prefixes',
+    ['exclude', 'mixed'],
+  );
 
   o = section.taboption(
     'settings',
@@ -16998,7 +17081,12 @@ function createSectionContent(section) {
   );
   o.modalonly = true;
   countryChoices().forEach((choice) => o.value(choice.value, choice.label));
-  o.depends('action', '__legacy_inline__');
+  bindSectionPoolFilterOption(
+    o,
+    'section_include_countries',
+    'include_countries',
+    ['include', 'mixed'],
+  );
   if (
     typeof main !== 'undefined' &&
     main &&
@@ -17015,7 +17103,12 @@ function createSectionContent(section) {
   );
   o.modalonly = true;
   countryChoices().forEach((choice) => o.value(choice.value, choice.label));
-  o.depends('action', '__legacy_inline__');
+  bindSectionPoolFilterOption(
+    o,
+    'section_exclude_countries',
+    'exclude_countries',
+    ['exclude', 'mixed'],
+  );
   if (
     typeof main !== 'undefined' &&
     main &&
@@ -17031,7 +17124,13 @@ function createSectionContent(section) {
     _('Section Include Name Regex'),
   );
   o.modalonly = true;
-  o.depends('action', '__legacy_inline__');
+  bindSectionPoolFilterOption(
+    o,
+    'section_include_regex',
+    'node_filter_allow',
+    ['include', 'mixed'],
+    true,
+  );
 
   o = section.taboption(
     'settings',
@@ -17041,7 +17140,13 @@ function createSectionContent(section) {
     _('e.g. \\|WL\\| or Bypass'),
   );
   o.modalonly = true;
-  o.depends('action', '__legacy_inline__');
+  bindSectionPoolFilterOption(
+    o,
+    'section_exclude_regex',
+    'node_filter_deny',
+    ['exclude', 'mixed'],
+    true,
+  );
 
   addAwgModeTitle(
     '_awg_mode_import',

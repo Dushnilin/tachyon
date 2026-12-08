@@ -2814,6 +2814,9 @@ function findProxyEntryForMember(
   childCode: string,
   runtimeAllCodes?: string[],
 ): ClashProxyEntry | undefined {
+  if (childCode === 'direct-out' || childCode === 'direct') {
+    return proxyByCode.get('direct') || proxyByCode.get('direct-out');
+  }
   const exact = proxyByCode.get(childCode);
   if (exact) return exact;
   const base = stripDedupTagSuffix(childCode);
@@ -2827,6 +2830,57 @@ function findProxyEntryForMember(
   }
   if (base !== childCode) {
     return proxyByCode.get(base);
+  }
+  return undefined;
+}
+
+function extractClashProxyLatency(
+  proxyEntry: ClashProxyEntry | undefined,
+  telemetry: ClashAPI.NodeTelemetrySnapshot | undefined,
+): number {
+  const historyArr = proxyEntry?.value?.history;
+  const historyDelay =
+    Array.isArray(historyArr) && historyArr.length > 0
+      ? Number(historyArr[0]?.delay)
+      : NaN;
+  if (Number.isFinite(historyDelay) && historyDelay > 0) {
+    return historyDelay;
+  }
+
+  const telemetryFailed = Boolean(
+    telemetry?.quarantined ||
+      (telemetry &&
+        Number(telemetry.rtt_ms ?? 0) <= 0 &&
+        Number(telemetry.loss_penalty_ms ?? 0) > 0),
+  );
+  if (
+    telemetryFailed &&
+    (!Array.isArray(historyArr) || historyArr.length === 0)
+  ) {
+    return -1;
+  }
+
+  const telemetryDelay = Number(telemetry?.rtt_ms ?? telemetry?.ewma_rtt_ms);
+  if (Number.isFinite(telemetryDelay) && telemetryDelay > 0) {
+    return Math.round(telemetryDelay);
+  }
+  if (
+    Array.isArray(historyArr) &&
+    historyArr.length > 0 &&
+    historyDelay === 0
+  ) {
+    return -1;
+  }
+  return 0;
+}
+
+function findTelemetryForTag(
+  proxyByCode: Map<string, ClashProxyEntry>,
+  tag: string,
+): ClashAPI.NodeTelemetrySnapshot | undefined {
+  for (const entry of proxyByCode.values()) {
+    const snap = entry?.value?.telemetry?.[tag];
+    if (snap) return snap;
   }
   return undefined;
 }
@@ -3143,24 +3197,7 @@ function buildPriorityInfo({
     const childTelemetry =
       entry?.value?.telemetry?.[childCode] ||
       entry?.value?.telemetry?.[effectiveCode];
-    const historyArr = childEntry?.value?.history;
-    const historyDelay =
-      Array.isArray(historyArr) && historyArr.length > 0
-        ? Number(historyArr[0]?.delay)
-        : NaN;
-    const telemetryDelay = Number(
-      childTelemetry?.rtt_ms ?? childTelemetry?.ewma_rtt_ms,
-    );
-    const childLatency =
-      Number.isFinite(historyDelay) && historyDelay > 0
-        ? historyDelay
-        : Number.isFinite(telemetryDelay) && telemetryDelay > 0
-          ? Math.round(telemetryDelay)
-          : Array.isArray(historyArr) &&
-              historyArr.length > 0 &&
-              historyDelay === 0
-            ? -1
-            : 0;
+    const childLatency = extractClashProxyLatency(childEntry, childTelemetry);
 
     return {
       code: effectiveCode,
@@ -4993,19 +5030,30 @@ export async function getDashboardSections(
             };
           }
           if (actLower === 'bypass' || actLower === 'direct') {
+            const directProxy = proxyByCode.get('direct');
+            const directTelemetry =
+              directProxy?.value?.telemetry?.['direct'] ||
+              findTelemetryForTag(proxyByCode, 'direct');
+            const directLatency = extractClashProxyLatency(
+              directProxy,
+              directTelemetry,
+            );
             return {
               withTagSelect: false,
               code: sectionName,
               sectionName,
               displayName,
               action: sectionAction,
+              latencyTestCode: 'direct',
               outbounds: [
                 {
                   code: 'direct-out',
                   displayName: section.interface
                     ? `WAN (${section.interface})`
                     : _('Direct (WAN)'),
-                  latency: 0,
+                  latency: directLatency,
+                  runtimeAvailable:
+                    directLatency === -1 ? false : Boolean(directProxy ?? true),
                   type: 'DIRECT',
                   selected: true,
                   canCopyLink: false,

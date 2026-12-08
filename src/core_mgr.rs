@@ -6138,6 +6138,33 @@ impl CoreManager {
         results
     }
 
+    pub(crate) fn should_probe_clash_proxy_entry(tag: &str, kind: &str, has_all: bool) -> bool {
+        if has_all {
+            return false;
+        }
+        let kind_lc = kind.trim().to_ascii_lowercase();
+        if kind_lc == "direct" {
+            return tag == "direct";
+        }
+        if matches!(
+            kind_lc.as_str(),
+            "selector"
+                | "urltest"
+                | "fallback"
+                | "loadbalance"
+                | "load-balance"
+                | "priority"
+                | "reject"
+                | "block"
+                | "compatible"
+                | "pass"
+                | "dns"
+        ) {
+            return false;
+        }
+        tag != "lo-direct-out" && tag != "lan-direct-out" && !tag.starts_with("iface-")
+    }
+
     /// Run parallel RTT latency checks across all configured proxy nodes,
     /// delegating strictly to `tachyon-core` (`/tachyon/delay-batch` / `/proxies/:name/delay`).
     pub async fn probe_all_nodes_rtt(&self) -> HashMap<String, u32> {
@@ -6165,24 +6192,8 @@ impl CoreManager {
             && let Some(map) = px.get("proxies").and_then(Value::as_object)
         {
             for (tag, info) in map {
-                let kind = info
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                let is_group_or_builtin = matches!(
-                    kind.as_str(),
-                    "selector"
-                        | "urltest"
-                        | "fallback"
-                        | "loadbalance"
-                        | "direct"
-                        | "reject"
-                        | "block"
-                        | "compatible"
-                        | "pass"
-                ) || info.get("all").is_some();
-                if !is_group_or_builtin {
+                let kind = info.get("type").and_then(Value::as_str).unwrap_or("");
+                if Self::should_probe_clash_proxy_entry(tag, kind, info.get("all").is_some()) {
                     names.push(tag.clone());
                 }
             }
@@ -6221,9 +6232,21 @@ impl CoreManager {
     /// never trigger premature failover restoration.
     #[cfg(feature = "monitoring-full")]
     pub async fn probe_single_node_e2e_delay(&self, tag: &str) -> u32 {
-        let latency_url = {
-            let d = self.state.data.read().await;
-            d.settings.latency_test_url.clone()
+        self.probe_single_node_e2e_delay_with_url(tag, None).await
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    pub async fn probe_single_node_e2e_delay_with_url(
+        &self,
+        tag: &str,
+        url_override: Option<&str>,
+    ) -> u32 {
+        let latency_url = match url_override.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(url) => url.to_string(),
+            None => {
+                let d = self.state.data.read().await;
+                d.settings.latency_test_url.clone()
+            }
         };
         let encoded = crate::store::url_encode_component(tag);
         let encoded_url = crate::store::url_encode_component(&latency_url);
@@ -6239,6 +6262,7 @@ impl CoreManager {
             }
             return ms_u32;
         }
+        self.state.live.write().await.node_latencies_ms.remove(tag);
         0
     }
 
@@ -16749,5 +16773,61 @@ mod core_mgr_tests {
                 "field {removed} must be stripped"
             );
         }
+    }
+
+    #[test]
+    fn test_should_probe_clash_proxy_entry_allows_system_direct_only() {
+        assert!(CoreManager::should_probe_clash_proxy_entry(
+            "direct", "Direct", false
+        ));
+        assert!(CoreManager::should_probe_clash_proxy_entry(
+            "direct", "direct", false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "lo-direct-out",
+            "direct",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "lan-direct-out",
+            "direct",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "iface-wan",
+            "direct",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "iface-wan",
+            "vless",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "sel-Main", "Selector", true
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "bal-Main-prio",
+            "Priority",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "block-out",
+            "Block",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "reject-out",
+            "reject",
+            false
+        ));
+        assert!(!CoreManager::should_probe_clash_proxy_entry(
+            "dns-out", "dns", false
+        ));
+        assert!(CoreManager::should_probe_clash_proxy_entry(
+            "de-node-1",
+            "VLESS",
+            false
+        ));
     }
 }

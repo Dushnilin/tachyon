@@ -497,6 +497,25 @@ function unsubscribeClashSockets() {
 }
 
 export const customProxyLatencies = new Map<string, number>();
+
+export function normalizeClashProbeTag(code: string): string {
+  const trimmed = String(code || '').trim();
+  return trimmed === 'direct-out' ? 'direct' : trimmed;
+}
+
+function isDirectHealthCheckOutbound(
+  outbound?: Pick<Tachyon.Outbound, 'code' | 'type'>,
+): boolean {
+  if (!outbound) return false;
+  const code = String(outbound.code || '').trim();
+  return (
+    code === 'direct' ||
+    code === 'direct-out' ||
+    String(outbound.type || '')
+      .trim()
+      .toUpperCase() === 'DIRECT'
+  );
+}
 const activeCountryFilters = new Map<string, string>();
 const activeRegionFilters = new Map<string, string>();
 const collapsedSourceGroups = loadStringSetFromStorage(
@@ -671,9 +690,13 @@ function warmPrioritySectionLatencies(
       if (!info?.outbounds?.length) continue;
       const missingMembers = info.outbounds.filter((member) => {
         const code = String(member.code || '').trim();
-        if (!code || code === 'direct-out' || code === 'direct') return false;
-        const cachedDelay = customProxyLatencies.get(code);
-        const lastProbedAt = probedPriorityMemberTags.get(code);
+        if (!code) return false;
+        const probeTag = normalizeClashProbeTag(code);
+        const cachedDelay =
+          customProxyLatencies.get(code) ?? customProxyLatencies.get(probeTag);
+        const lastProbedAt =
+          probedPriorityMemberTags.get(code) ??
+          probedPriorityMemberTags.get(probeTag);
         if (cachedDelay !== undefined && cachedDelay > 0) return false;
         if (lastProbedAt !== undefined) {
           if (
@@ -720,7 +743,7 @@ function warmPrioritySectionLatencies(
           existing: customProxyLatencies,
           probe: (tag, timeout, healthUrl) =>
             TachyonShellMethods.getClashApiProxyLatency(
-              tag,
+              normalizeClashProbeTag(tag),
               timeout,
               healthUrl,
             ),
@@ -2220,8 +2243,9 @@ export async function handleTestLatency(
   try {
     if (latencyType === 'proxy') {
       const parsedTag = tag.startsWith('[') ? JSON.parse(tag)[0] : tag;
+      const probeTag = normalizeClashProbeTag(parsedTag);
       const response = await TachyonShellMethods.getClashApiProxyLatency(
-        parsedTag,
+        probeTag,
         timeout,
       );
       let measuredDelay = -1;
@@ -2238,6 +2262,9 @@ export async function handleTestLatency(
         }
       }
       customProxyLatencies.set(tag, measuredDelay);
+      if (probeTag && probeTag !== tag) {
+        customProxyLatencies.set(probeTag, measuredDelay);
+      }
       capMapSize(customProxyLatencies);
       setLatencyFetching(sectionName, false);
       completed = true;
@@ -2363,31 +2390,35 @@ async function handleTestSingleOutbound(
   singleTestingOutboundCodes[outboundCode] = true;
   void renderSectionsWidget();
 
+  const probeTag = normalizeClashProbeTag(outboundCode);
   try {
     const response = await TachyonShellMethods.getClashApiProxyLatency(
-      outboundCode,
+      probeTag,
       '2000',
     );
+    let measured = -1;
     if (response.success && response.data) {
       const delay = (response.data as any)?.delay;
       if (typeof delay === 'number' && delay > 0) {
-        customProxyLatencies.set(outboundCode, delay);
+        measured = delay;
       } else {
         const groupDelays = Object.values(response.data || {}).filter(
           (v): v is number => typeof v === 'number' && v > 0,
         );
-        customProxyLatencies.set(
-          outboundCode,
-          groupDelays.length > 0 ? Math.min(...groupDelays) : -1,
-        );
+        measured = groupDelays.length > 0 ? Math.min(...groupDelays) : -1;
       }
-    } else {
-      customProxyLatencies.set(outboundCode, -1);
+    }
+    customProxyLatencies.set(outboundCode, measured);
+    if (probeTag && probeTag !== outboundCode) {
+      customProxyLatencies.set(probeTag, measured);
     }
     capMapSize(customProxyLatencies);
   } catch (error) {
     logger.warn('[DASHBOARD]', 'Failed single proxy latency test', error);
     customProxyLatencies.set(outboundCode, -1);
+    if (probeTag && probeTag !== outboundCode) {
+      customProxyLatencies.set(probeTag, -1);
+    }
   } finally {
     delete singleTestingOutboundCodes[outboundCode];
     void renderSectionsWidget();
@@ -3837,7 +3868,7 @@ async function probeModalMultiUrlLatencies(
           const current = fallbackTasks[fIdx++];
           try {
             const res = await TachyonShellMethods.getClashApiProxyLatency(
-              current.tag,
+              normalizeClashProbeTag(current.tag),
               '2500',
               current.url,
             );
@@ -3878,7 +3909,7 @@ async function probeModalMultiUrlLatencies(
       const current = tasks[idx++];
       try {
         const res = await TachyonShellMethods.getClashApiProxyLatency(
-          current.tag,
+          normalizeClashProbeTag(current.tag),
           '2500',
           current.url,
         );
@@ -4436,7 +4467,11 @@ function handleShowPriorityInfo(
     healthUrl: info.healthUrl,
     existing: customProxyLatencies,
     probe: (tag, timeout, healthUrl) =>
-      TachyonShellMethods.getClashApiProxyLatency(tag, timeout, healthUrl),
+      TachyonShellMethods.getClashApiProxyLatency(
+        normalizeClashProbeTag(tag),
+        timeout,
+        healthUrl,
+      ),
     // The core says what failed: the dial, the tls handshake, the status the
     // server answered with. "An error occurred in the delay test" on its own
     // leaves the user with nothing to act on.
@@ -4654,18 +4689,26 @@ function getActiveLatencyButtonLabel(
 
 export function canTestSectionLatency(section: Tachyon.OutboundGroup): boolean {
   if (isServiceGroup(section)) {
-    return false;
+    return section.latencyTestCode === 'direct';
   }
   if (section.withTagSelect) {
     return true;
   }
   return (section.outbounds || []).some(
-    (o) => !isNonTestableOutboundType(o.type),
+    (o) => !isNonTestableOutboundType(o.type) || isDirectHealthCheckOutbound(o),
   );
 }
 
 function triggerSectionLatencyTest(section: Tachyon.OutboundGroup) {
   if (isServiceGroup(section)) {
+    if (section.latencyTestCode === 'direct') {
+      void handleTestLatency(
+        'proxy',
+        section.sectionName,
+        section.outbounds?.[0]?.code || 'direct',
+        section.latencyTestTimeout,
+      );
+    }
     return;
   }
   if (section.withTagSelect) {
@@ -4691,7 +4734,7 @@ function triggerSectionLatencyTest(section: Tachyon.OutboundGroup) {
     return;
   }
   const testable = (section.outbounds || []).filter(
-    (o) => !isNonTestableOutboundType(o.type),
+    (o) => !isNonTestableOutboundType(o.type) || isDirectHealthCheckOutbound(o),
   );
   if (testable.length) {
     void handleTestLatency(
@@ -4864,13 +4907,22 @@ function getSectionsWithCustomLatencies(): Tachyon.OutboundGroup[] {
     const skipSectionLatency = isServiceGroup(section);
     const sortMode = section.dashboardSettings?.sortMode || 'latency';
     const mappedOutbounds = section.outbounds.map((outbound) => {
-      if (skipSectionLatency || isNonTestableOutboundType(outbound.type)) {
+      const isDirectProbe = isDirectHealthCheckOutbound(outbound);
+      if (
+        (skipSectionLatency || isNonTestableOutboundType(outbound.type)) &&
+        !isDirectProbe
+      ) {
         return {
           ...outbound,
           latency: 0,
         };
       }
-      const customLatency = customProxyLatencies.get(outbound.code);
+      const probeTag = normalizeClashProbeTag(outbound.code);
+      const customLatency =
+        customProxyLatencies.get(outbound.code) ??
+        (probeTag !== outbound.code
+          ? customProxyLatencies.get(probeTag)
+          : undefined);
       let latency = customLatency == null ? outbound.latency : customLatency;
 
       const urlTestInfo = outbound.urlTestInfo
@@ -4939,6 +4991,9 @@ function getSectionsWithCustomLatencies(): Tachyon.OutboundGroup[] {
       return {
         ...outbound,
         latency,
+        ...(isDirectProbe && customLatency !== undefined
+          ? { runtimeAvailable: customLatency > 0 }
+          : {}),
         urlTestInfo,
         priorityInfo,
       };
