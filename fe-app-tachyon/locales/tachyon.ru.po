@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-08 22:27+0300\n"
-"PO-Revision-Date: 2026-12-08 22:27+0300\n"
+"POT-Creation-Date: 2026-12-08 02:14+0300\n"
+"PO-Revision-Date: 2026-12-08 02:14+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -3094,6 +3094,9 @@ msgstr "Таймаут недоступности DNS"
 
 msgid "DNS Upstream Resolver Analysis"
 msgstr "Анализ вышестоящих DNS-резолверов"
+
+msgid "DNS error"
+msgstr "Ошибка DNS"
 
 msgid "DNS error: %s"
 msgstr "Ошибка DNS: %s"
@@ -7916,14 +7919,14 @@ msgstr "Описание релиза отсутствует."
 msgid "No response from rule tracer."
 msgstr "Нет ответа от трассировщика правил."
 
-msgid "No result"
-msgstr "Нет результата"
-
 msgid "No routes"
 msgstr "Нет маршрутов"
 
 msgid "No saved changes recorded in the current session yet. History is stored in RAM (/tmp) with zero flash wear."
 msgstr "За текущую сессию сохранённых изменений пока нет. История хранится в RAM (/tmp) без износа flash-памяти."
+
+msgid "No saved probe result"
+msgstr "Нет сохранённого результата проверки"
 
 msgid "No section is strictly satisfied by the supplied arguments."
 msgstr "Ни одна секция не удовлетворяется строго указанными аргументами."
@@ -11036,6 +11039,9 @@ msgstr "Действие сервиса не выполнено"
 msgid "Service availability check"
 msgstr "Проверка доступности сервисов"
 
+msgid "Service health monitor"
+msgstr "Автоконтроль сервисов"
+
 msgid "Service list"
 msgstr "Список сервисов"
 
@@ -13553,12 +13559,6 @@ msgstr "Watchdog проверяет каждую Connection-секцию; есл
 msgid "Watchdog recoveries:"
 msgstr "Восстановлений watchdog:"
 
-msgid "Watchdog: active"
-msgstr "Watchdog: активен"
-
-msgid "Watchdog: off"
-msgstr "Watchdog: выкл"
-
 msgid "Web panel and management daemon"
 msgstr "Панель и сервис управления"
 
@@ -14434,6 +14434,15 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "No result"
+msgstr "Нет результата"
+
+msgid "Watchdog: active"
+msgstr "Watchdog: активен"
+
+msgid "Watchdog: off"
+msgstr "Watchdog: выкл"
 
 msgid "Allow passive connection failure tracking to demote unhealthy servers between active health checks."
 msgstr ""

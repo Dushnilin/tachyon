@@ -3266,10 +3266,11 @@ fn test_switch_dedup_across_ticks_shared_balancer_and_admin_ids() {
         "next tick clash poll must not duplicate store switch: {next_tick_clash:?}"
     );
 
-    // 3) Observer recent_notices deduplicates identical message within 60s
+    // 3) Observer recent_notices deduplicates identical message within 300s
     assert!(obs.should_emit_deduped_notice("subscription", "msg1", 2_000));
     assert!(!obs.should_emit_deduped_notice("subscription", "msg1", 2_010));
-    assert!(obs.should_emit_deduped_notice("subscription", "msg1", 2_065));
+    assert!(!obs.should_emit_deduped_notice("subscription", "msg1", 2_065));
+    assert!(obs.should_emit_deduped_notice("subscription", "msg1", 2_305));
 }
 
 #[test]
@@ -3502,4 +3503,193 @@ fn test_smart_detect_live_event_notifies_without_smart_named_condition_and_avoid
         true,
     );
     assert!(diff_manual.is_some_and(|s| s.contains("manual.example")));
+}
+
+#[test]
+fn test_switch_notifications_dedup_by_sequence_and_transition_window_issue_730() {
+    let mut d = RouterStoreData::empty_base();
+    d.telegram.enabled = true;
+    d.telegram.notify_server_switch = true;
+    d.telegram.alert_cooldown_secs = 60;
+    d.sections = vec![
+        RoutingSection {
+            id: "main".to_string(),
+            enabled: true,
+            label: "Main".to_string(),
+            connection_type: "proxy".to_string(),
+            balancer_refs: vec!["shared_bal".to_string()],
+            ..Default::default()
+        },
+        RoutingSection {
+            id: "youtube".to_string(),
+            enabled: true,
+            label: "YouTube".to_string(),
+            connection_type: "proxy".to_string(),
+            balancer_refs: vec!["shared_bal".to_string()],
+            ..Default::default()
+        },
+    ];
+
+    let mut obs = BotEventObserver {
+        initialized: true,
+        alert_cooldown_secs: 60,
+        ..Default::default()
+    };
+    let empty_switched = HashSet::new();
+
+    // Prime baseline on A
+    let px_a = serde_json::json!({
+        "bal-main-shared_bal": {
+            "now": "Node-A",
+            "switch_generation": "gen1",
+            "switch_sequence": 0
+        },
+        "bal-youtube-shared_bal": {
+            "now": "Node-A",
+            "switch_generation": "gen1",
+            "switch_sequence": 0
+        }
+    });
+    assert!(
+        collect_clash_node_switch_notifications_at(
+            &mut obs,
+            &d,
+            px_a.as_object().unwrap(),
+            &empty_switched,
+            true,
+            1_000,
+        )
+        .is_empty()
+    );
+
+    // Single transition A -> B with generation/sequence (1, 1) across 2 sections must emit once.
+    let px_b = serde_json::json!({
+        "bal-main-shared_bal": {
+            "now": "Node-B",
+            "switch_generation": "gen1",
+            "switch_sequence": 1,
+            "last_switch": {
+                "from": "Node-A",
+                "to": "Node-B",
+                "probe": {"category": "dns_error"}
+            }
+        },
+        "bal-youtube-shared_bal": {
+            "now": "Node-B",
+            "switch_generation": "gen1",
+            "switch_sequence": 1,
+            "last_switch": {
+                "from": "Node-A",
+                "to": "Node-B",
+                "probe": {"category": "no_result"}
+            }
+        }
+    });
+    let first = collect_clash_node_switch_notifications_at(
+        &mut obs,
+        &d,
+        px_b.as_object().unwrap(),
+        &empty_switched,
+        true,
+        1_030,
+    );
+    assert_eq!(first.len(), 1);
+    assert!(first[0].1.contains("ошибка DNS"), "{}", first[0].1);
+
+    // Simulate second section seeing switch in a later tick (> 60s later) with same switch_sequence:
+    // must still be suppressed (0 alerts).
+    let obs_later = collect_clash_node_switch_notifications_at(
+        &mut obs,
+        &d,
+        px_b.as_object().unwrap(),
+        &empty_switched,
+        true,
+        1_100,
+    );
+    assert!(obs_later.is_empty());
+
+    // Even if another observer slot picks up the same A->B switch on same shared balancer within 300s
+    // after restarting sequence or missing sequence, notified_switch_transitions suppresses it.
+    obs.clash_active_nodes.insert(
+        "main::bal-main-shared_bal".to_string(),
+        "Node-A".to_string(),
+    );
+    let px_b_no_seq = serde_json::json!({
+        "bal-main-shared_bal": {
+            "now": "Node-B",
+            "last_switch": {"probe": {"category": "no_result"}}
+        }
+    });
+    let dup_within_window = collect_clash_node_switch_notifications_at(
+        &mut obs,
+        &d,
+        px_b_no_seq.as_object().unwrap(),
+        &empty_switched,
+        true,
+        1_150,
+    );
+    assert!(dup_within_window.is_empty());
+    assert_eq!(
+        switch_probe_category_label("no_result", true),
+        "нет данных пробы"
+    );
+}
+
+#[tokio::test]
+async fn test_send_message_ambiguous_error_skips_direct_fallback_and_drops_outbox_issue_730() {
+    use std::sync::atomic::AtomicUsize;
+    let proxy_calls = AtomicUsize::new(0);
+    let direct_calls = AtomicUsize::new(0);
+
+    let err_ambig =
+        transport::send_message_with_fallback(Some("http://127.0.0.1:1080"), true, |px| {
+            let is_proxy = px.is_some();
+            if is_proxy {
+                proxy_calls.fetch_add(1, Ordering::Relaxed);
+            } else {
+                direct_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            async move {
+                Err(anyhow::Error::new(transport::TelegramSendError::new(
+                    transport::classify_curl_exit_code(Some(28)),
+                    "timeout after send",
+                )))
+            }
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(proxy_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(direct_calls.load(Ordering::Relaxed), 0);
+    assert!(transport::is_ambiguous_delivery_error(&err_ambig));
+
+    let mut retries = OutboxRetryState::default();
+    let p = PathBuf::from("dummy_outbox_notice.txt");
+    assert!(retries.record_failure_should_drop(&p, &err_ambig, 1_000));
+
+    // Pre-connect failure (exit 7) MUST still allow direct fallback and limited retries.
+    proxy_calls.store(0, Ordering::Relaxed);
+    direct_calls.store(0, Ordering::Relaxed);
+    let res_conn =
+        transport::send_message_with_fallback(Some("http://127.0.0.1:1080"), true, |px| {
+            let is_proxy = px.is_some();
+            if is_proxy {
+                proxy_calls.fetch_add(1, Ordering::Relaxed);
+            } else {
+                direct_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            async move {
+                if is_proxy {
+                    Err(anyhow::Error::new(transport::TelegramSendError::new(
+                        transport::classify_curl_exit_code(Some(7)),
+                        "connect failed",
+                    )))
+                } else {
+                    Ok(br#"{"ok":true}"#.to_vec())
+                }
+            }
+        })
+        .await;
+    assert!(res_conn.is_ok());
+    assert_eq!(proxy_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(direct_calls.load(Ordering::Relaxed), 1);
 }

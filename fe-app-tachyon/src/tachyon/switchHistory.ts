@@ -13,6 +13,7 @@ export interface SwitchProbeDetails {
   checked_at?: string;
   outcome?: string;
   category?: string;
+  diagnostic_available?: boolean;
   http_status?: number;
   latency_ms?: number;
   elapsed_ms?: number;
@@ -70,6 +71,8 @@ function probeCategoryLabel(category?: string): string {
       return tr('Таймаут', 'Timeout');
     case 'connect_refused':
       return tr('Отказ соединения', 'Connection refused');
+    case 'dns_error':
+      return tr('Ошибка DNS', 'DNS error');
     case 'dial_error':
       return tr('Ошибка подключения', 'Dial error');
     case 'tls_error':
@@ -77,7 +80,10 @@ function probeCategoryLabel(category?: string): string {
     case 'http_error':
       return tr('HTTP-ответ', 'HTTP response');
     case 'no_result':
-      return tr('Нет результата', 'No result');
+      return tr(
+        'Нет сохранённого результата проверки',
+        'No saved probe result',
+      );
     case 'stability_cost_exceeded':
       return tr('Превышен порог стабильности', 'Stability threshold exceeded');
     case 'quarantined':

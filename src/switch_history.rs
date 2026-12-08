@@ -63,6 +63,8 @@ pub(crate) struct SwitchProbeDetails {
     #[serde(skip_serializing_if = "Option::is_none")]
     category: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic_available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     http_status: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     latency_ms: Option<u32>,
@@ -202,6 +204,10 @@ fn parse_probe_details(raw: Option<&Value>) -> Option<SwitchProbeDetails> {
         .and_then(Value::as_str)
         .filter(|s| identifier(s))
         .map(str::to_owned);
+    let diagnostic_available = obj
+        .get("diagnostic_available")
+        .and_then(Value::as_bool)
+        .or_else(|| category.as_deref().map(|c| c != "no_result"));
     let http_status = obj
         .get("http_status")
         .and_then(Value::as_u64)
@@ -220,6 +226,7 @@ fn parse_probe_details(raw: Option<&Value>) -> Option<SwitchProbeDetails> {
         checked_at,
         outcome,
         category,
+        diagnostic_available,
         http_status,
         latency_ms,
         elapsed_ms,

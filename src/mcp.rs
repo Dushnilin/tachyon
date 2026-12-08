@@ -28,14 +28,16 @@ fn mcp_tools_list_response(id: Value) -> Value {
                 },
                 {
                     "name": "route_explain",
-                    "description": "Simulate packet routing across active sections and conditions",
+                    "description": "Simulate packet routing across active sections and optionally verify inbound/auth_user against live engine route-check",
                     "inputSchema": {
                         "type": "object",
                         "properties": {
                             "client_ip": { "type": "string" },
                             "target": { "type": "string" },
                             "port": { "type": "integer" },
-                            "protocol": { "type": "string" }
+                            "protocol": { "type": "string" },
+                            "inbound": { "type": "string" },
+                            "auth_user": { "type": "string" }
                         },
                         "required": ["target"]
                     }
@@ -70,11 +72,16 @@ fn mcp_tools_list_response(id: Value) -> Value {
                 },
                 {
                     "name": "get_flight_failures",
-                    "description": "Get recent failed or zero-transfer sessions from Flight Recorder with error_kind and dial_ms",
+                    "description": "Get recent failed, rejected, or zero-transfer sessions from Flight Recorder filtered by outbound, inbound, host, auth_user, or time",
                     "inputSchema": {
                         "type": "object",
                         "properties": {
                             "outbound": { "type": "string" },
+                            "inbound": { "type": "string" },
+                            "host": { "type": "string" },
+                            "auth_user": { "type": "string" },
+                            "since_ms": { "type": "integer" },
+                            "only_failed": { "type": "boolean" },
                             "limit": { "type": "integer" }
                         }
                     }
@@ -259,10 +266,23 @@ fn mcp_tools_call<'a>(
                     .get("protocol")
                     .and_then(Value::as_str)
                     .unwrap_or("tcp");
-                let store = state.data.read().await;
-                json!(diagnostics::explain_route(
-                    &store, client_ip, target, port, proto
-                ))
+                let inbound = args.get("inbound").and_then(Value::as_str);
+                let auth_user = args.get("auth_user").and_then(Value::as_str);
+                let store = state.data.read().await.clone();
+                if inbound.is_some_and(|s| !s.trim().is_empty())
+                    || auth_user.is_some_and(|s| !s.trim().is_empty())
+                {
+                    Box::pin(diagnostics::explain_route_with_engine_ctx(
+                        core, &store, client_ip, target, port, proto, inbound, auth_user,
+                    ))
+                    .await
+                } else {
+                    let mut sim = json!(diagnostics::explain_route(
+                        &store, client_ip, target, port, proto
+                    ));
+                    sim["evidence_kind"] = json!("simulation");
+                    sim
+                }
             }
             "config_plan" => {
                 let d = state.data.read().await;
@@ -289,15 +309,55 @@ fn mcp_tools_call<'a>(
                 .await
                 .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
             "get_flight_failures" => {
+                let only_failed = args
+                    .get("only_failed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
                 let outbound = args.get("outbound").and_then(Value::as_str);
+                let inbound = args.get("inbound").and_then(Value::as_str);
+                let host = args.get("host").and_then(Value::as_str);
+                let auth_user = args.get("auth_user").and_then(Value::as_str);
+                let since_ms = args.get("since_ms").and_then(Value::as_u64);
                 let limit = args
                     .get("limit")
                     .and_then(Value::as_u64)
                     .unwrap_or(20)
                     .clamp(1, 100) as usize;
-                core.get_core_flight_filtered(true, outbound, limit)
+                match core
+                    .get_core_flight_query(
+                        only_failed,
+                        outbound,
+                        inbound,
+                        host,
+                        auth_user,
+                        since_ms,
+                        limit,
+                    )
                     .await
-                    .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
+                {
+                    Ok(mut val) => {
+                        if let Some(obj) = val.as_object_mut() {
+                            let matched_count = obj
+                                .get("entries")
+                                .and_then(Value::as_array)
+                                .map_or(0, Vec::len);
+                            let found = matched_count > 0;
+                            obj.insert("evidence_kind".to_string(), json!("runtime"));
+                            obj.insert("found".to_string(), json!(found));
+                            obj.insert("matched_count".to_string(), json!(matched_count));
+                            if !found {
+                                obj.insert(
+                                    "note".to_string(),
+                                    json!("No matching flight entries found for the specified filters; an empty filtered result does not prove traffic succeeded."),
+                                );
+                            }
+                        }
+                        val
+                    }
+                    Err(e) => {
+                        json!({ "ok": false, "evidence_kind": "runtime", "found": false, "error": e.to_string() })
+                    }
+                }
             }
             "get_core_logs" => {
                 let level = args.get("level").and_then(Value::as_str).unwrap_or("warn");
@@ -544,6 +604,18 @@ mod tests {
         assert_eq!(route["target"], "example.com");
         assert_eq!(route["port"], 443);
         assert_eq!(route["protocol"], "tcp");
+        assert_eq!(route["evidence_kind"], "simulation");
+
+        let flight_tool = tools
+            .iter()
+            .find(|t| t["name"] == "get_flight_failures")
+            .unwrap();
+        let flight_props = flight_tool["inputSchema"]["properties"]
+            .as_object()
+            .unwrap();
+        for key in ["inbound", "host", "auth_user", "since_ms", "only_failed"] {
+            assert!(flight_props.contains_key(key), "missing flight prop {key}");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -555,6 +627,15 @@ mod tests {
         let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
         {
             let mut d = state.data.write().await;
+            d.servers.push(crate::store::InboundServer {
+                id: "srv_json_secret".into(),
+                enabled: true,
+                label: "Secret JSON Proxy".into(),
+                protocol: "json_inbound".into(),
+                isolate_lan_for_users: true,
+                inbound_json: r#"{"type":"http","tag":"custom-https","listen":"192.168.1.1","listen_port":8443,"users":[{"username":"alice","password":"TOP-SECRET-JSON-PASSWORD"}],"tls":{"enabled":true,"key_path":"/etc/key"}}"#.into(),
+                ..Default::default()
+            });
             d.outbound_sources.push(crate::store::OutboundSource {
                 id: "sub_secret".into(),
                 source_type: "subscription".into(),
@@ -610,6 +691,21 @@ mod tests {
         assert!(secret_src.get("cached_nodes").is_none());
         assert_eq!(secret_src["cached_nodes_count"], json!(1));
         assert!(!text.contains("secret-uuid"));
+        assert!(!text.contains("TOP-SECRET-JSON-PASSWORD"));
+        let eff_inbs = parsed["effective_inbounds"]
+            .as_array()
+            .expect("effective_inbounds array");
+        let custom_inb = eff_inbs
+            .iter()
+            .find(|s| s["id"] == "srv_json_secret")
+            .expect("srv_json_secret present in effective_inbounds");
+        assert_eq!(custom_inb["effective_tags"], json!(["custom-https"]));
+        assert_eq!(custom_inb["isolate_lan_for_users"], json!(true));
+        assert_eq!(
+            custom_inb["effective_listeners"][0]["listen_port"],
+            json!(8443)
+        );
+        assert_eq!(custom_inb["effective_listeners"][0]["has_tls"], json!(true));
 
         let doctor_resp = handle_mcp_rpc(
             &state,

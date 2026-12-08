@@ -67,7 +67,6 @@ import {
   runCoreProbeTls,
 } from '../../services/corePanelApi.service';
 import { renderRotateCcwIcon24 } from '../../../icons';
-import { TACHYON_LUCI_APP_VERSION } from '../../../constants';
 import { renderWikiDisclaimer } from './partials/renderWikiDisclaimer';
 import { runSectionsCheck } from './checks/runSectionsCheck';
 import { Tachyon } from '../../types';
@@ -2035,18 +2034,9 @@ function renderDiagnosticSystemInfoWidget() {
     );
   }
 
-  const luciAppVerRaw = normalizeCompiledVersion(TACHYON_LUCI_APP_VERSION);
-  const luciAppVer =
-    luciAppVerRaw === 'dev' &&
-    diagnosticsSystemInfo.tachyon_version &&
-    !diagnosticsSystemInfo.tachyon_version.includes('COMPILED')
-      ? normalizeCompiledVersion(diagnosticsSystemInfo.tachyon_version)
-      : luciAppVerRaw;
-
   const platformInfo = getPlatformInfo(
     diagnosticsSystemInfo.platform_info || svcData.platformInfo,
   );
-  const isEntware = Boolean(platformInfo?.is_entware);
 
   const subtitleEl = document.getElementById(
     'tachyon_diagnostic-page-subtitle',
@@ -2085,17 +2075,17 @@ function renderDiagnosticSystemInfoWidget() {
       },
       subvalue: tachyonSubParts.join(' · '),
     },
-    ...(!isEntware
-      ? [
-          {
-            key: 'Luci App',
-            value: luciAppVer,
-            subvalue: svcData.watchdogRunning
-              ? tr('Watchdog: активен', 'Watchdog: active')
-              : tr('Watchdog: выкл', 'Watchdog: off'),
-          },
-        ]
-      : []),
+    {
+      key: 'Watchdog',
+      value: svcData.watchdogRunning
+        ? tr('Активен', 'Active')
+        : tr('Выключен', 'Disabled'),
+      tag: {
+        label: svcData.watchdogRunning ? _('active') : tr('выкл', 'off'),
+        kind: svcData.watchdogRunning ? 'success' : 'neutral',
+      },
+      subvalue: tr('Автоконтроль сервисов', 'Service health monitor'),
+    },
   ];
 
   if (platformInfo?.is_entware) {

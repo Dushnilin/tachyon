@@ -5559,10 +5559,37 @@ impl CoreManager {
         outbound: Option<&str>,
         limit: usize,
     ) -> anyhow::Result<Value> {
+        self.get_core_flight_query(only_failed, outbound, None, None, None, None, limit)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn get_core_flight_query(
+        &self,
+        only_failed: bool,
+        outbound: Option<&str>,
+        inbound: Option<&str>,
+        host: Option<&str>,
+        auth_user: Option<&str>,
+        since_ms: Option<u64>,
+        limit: usize,
+    ) -> anyhow::Result<Value> {
         let mut path = format!("/tachyon/flight?only_failed={only_failed}&limit={limit}");
-        if let Some(tag) = outbound.map(str::trim).filter(|s| !s.is_empty()) {
-            path.push_str("&outbound=");
-            path.push_str(&encode_query_component(tag));
+        for (key, val) in [
+            ("outbound", outbound),
+            ("inbound", inbound),
+            ("host", host),
+            ("auth_user", auth_user),
+        ] {
+            if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
+                path.push('&');
+                path.push_str(key);
+                path.push('=');
+                path.push_str(&encode_query_component(v));
+            }
+        }
+        if let Some(ts) = since_ms.filter(|&v| v > 0) {
+            path.push_str(&format!("&since_ms={ts}"));
         }
         self.clash_request("GET", &path, None).await
     }

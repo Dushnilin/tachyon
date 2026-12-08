@@ -10228,6 +10228,21 @@ pub async fn explain_route_with_engine(
     port: u16,
     protocol: &str,
 ) -> Value {
+    explain_route_with_engine_ctx(core, store, client_ip, target, port, protocol, None, None).await
+}
+
+/// Explain packet route + live `tachyon-core` `/tachyon/route-check` with optional `inbound` / `auth_user`.
+#[allow(clippy::too_many_arguments)]
+pub async fn explain_route_with_engine_ctx(
+    core: &Arc<CoreManager>,
+    store: &RouterStoreData,
+    client_ip: &str,
+    target: &str,
+    port: u16,
+    protocol: &str,
+    inbound: Option<&str>,
+    auth_user: Option<&str>,
+) -> Value {
     let (norm_target, eff_port) = normalize_route_target(target, port);
     let clean_target = if norm_target.is_empty() {
         target.trim()
@@ -10245,22 +10260,34 @@ pub async fn explain_route_with_engine(
         nft_active,
     )
     .await;
-    let req_body = json!({
+    out["evidence_kind"] = json!("simulation");
+    let mut req = json!({
         "target": clean_target,
         "port": eff_port,
         "network": protocol,
         "source_ip": client_ip,
         "probe": true,
         "timeout": 3500
-    })
-    .to_string();
-    if let Ok(engine_res) = core
+    });
+    if let Some(inb) = inbound.map(str::trim).filter(|s| !s.is_empty()) {
+        req["inbound"] = json!(inb);
+        out["requested_inbound"] = json!(inb);
+    }
+    if let Some(user) = auth_user.map(str::trim).filter(|s| !s.is_empty()) {
+        req["auth_user"] = json!(user);
+        out["requested_auth_user"] = json!(user);
+    }
+    let req_body = req.to_string();
+    if let Ok(mut engine_res) = core
         .clash_request("POST", "/tachyon/route-check", Some(&req_body))
         .await
         && (engine_res.get("outbound").is_some()
             || engine_res.get("action").is_some()
             || engine_res.get("ok").is_some())
     {
+        if let Some(obj) = engine_res.as_object_mut() {
+            obj.insert("evidence_kind".to_string(), json!("runtime_engine_check"));
+        }
         let en = is_en_lang(&store.settings.lang);
         reconcile_route_trace_with_engine_check(&mut out, store, &engine_res, en);
         out["engine_route_check"] = engine_res;
@@ -11241,10 +11268,73 @@ pub fn read_router_conntrack(limit: usize) -> Vec<Value> {
     out
 }
 
+fn build_effective_inbounds_summary(store: &RouterStoreData) -> Vec<Value> {
+    let mut out = Vec::new();
+    for srv in store.servers.iter().filter(|s| s.enabled) {
+        let mut effective_listeners = Vec::new();
+        if srv.protocol == "json_inbound" && !srv.inbound_json.trim().is_empty() {
+            if let Ok(parsed) = serde_json::from_str::<Value>(&srv.inbound_json) {
+                let items: Vec<&Value> = match &parsed {
+                    Value::Array(arr) => arr.iter().collect(),
+                    Value::Object(_) => vec![&parsed],
+                    _ => Vec::new(),
+                };
+                for item in items {
+                    let Some(obj) = item.as_object() else {
+                        continue;
+                    };
+                    let has_tls = obj
+                        .get("tls")
+                        .and_then(|t| t.get("enabled"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    effective_listeners.push(json!({
+                        "tag": obj.get("tag").and_then(Value::as_str).unwrap_or(""),
+                        "type": obj.get("type").and_then(Value::as_str).unwrap_or("json_inbound"),
+                        "listen": obj.get("listen").and_then(Value::as_str).unwrap_or(""),
+                        "listen_port": obj.get("listen_port").and_then(Value::as_u64).unwrap_or(0),
+                        "has_tls": has_tls,
+                    }));
+                }
+            }
+        } else {
+            effective_listeners.push(json!({
+                "tag": format!("srv-{}", srv.id),
+                "type": srv.protocol,
+                "listen": srv.listen,
+                "listen_port": srv.listen_port,
+                "has_tls": !srv.security.is_empty() && srv.security != "none",
+            }));
+        }
+        let tags: Vec<String> = effective_listeners
+            .iter()
+            .filter_map(|v| v.get("tag").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        out.push(json!({
+            "id": srv.id,
+            "label": srv.label,
+            "protocol": srv.protocol,
+            "effective_tags": tags,
+            "effective_listeners": effective_listeners,
+            "isolate_lan_for_users": srv.isolate_lan_for_users,
+            "routing_mode": srv.routing_mode,
+            "routing_section": srv.routing_section,
+            "clients_managed": srv.clients_managed,
+            "clients_count": srv.clients.len(),
+        }));
+    }
+    out
+}
+
 async fn assemble_support_bundle(state: &Arc<AppState>, doctor: DoctorReport) -> Value {
-    let mut raw_store = {
+    let (mut raw_store, effective_inbounds) = {
         let d = state.data.read().await;
-        serde_json::to_value(&*d).unwrap_or_else(|_| json!({}))
+        (
+            serde_json::to_value(&*d).unwrap_or_else(|_| json!({})),
+            build_effective_inbounds_summary(&d),
+        )
     };
     if let Some(sources) = raw_store
         .get_mut("outbound_sources")
@@ -11272,6 +11362,7 @@ async fn assemble_support_bundle(state: &Arc<AppState>, doctor: DoctorReport) ->
         "generated_at": unix_now_secs(),
         "system": sys,
         "doctor": doctor,
+        "effective_inbounds": effective_inbounds,
         "telemetry": {
             "core_running": live.core_running,
             "core_pid": live.core_pid,

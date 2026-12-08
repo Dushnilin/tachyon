@@ -19304,7 +19304,14 @@ fn compile_core_config_with_rt_dir(
                                 "::1/128",
                                 "fc00::/7",
                                 "fe80::/10",
-                                "::ffff:0:0/96",
+                                "::ffff:0.0.0.0/104",
+                                "::ffff:10.0.0.0/104",
+                                "::ffff:100.64.0.0/106",
+                                "::ffff:127.0.0.0/104",
+                                "::ffff:169.254.0.0/112",
+                                "::ffff:172.16.0.0/108",
+                                "::ffff:192.168.0.0/112",
+                                "::ffff:198.18.0.0/111",
                             ];
                             let mut cidr_rule = json!({
                                 "action": "reject",
@@ -28603,7 +28610,7 @@ fn build_password_inbound_users(
     .find(|s| !s.is_empty())
     .unwrap_or("user");
 
-    if !active_clients.is_empty() {
+    if srv.clients_managed && !active_clients.is_empty() {
         return active_clients
             .iter()
             .filter_map(|c| {
@@ -28630,6 +28637,26 @@ fn build_password_inbound_users(
 
     let pass = srv.password.trim();
     if pass.is_empty() {
+        if !active_clients.is_empty() {
+            return active_clients
+                .iter()
+                .filter_map(|c| {
+                    let cpass = c.password.trim();
+                    if cpass.is_empty() {
+                        return None;
+                    }
+                    let name = [c.name.as_str(), c.id.as_str()]
+                        .into_iter()
+                        .map(str::trim)
+                        .find(|s| !s.is_empty())
+                        .unwrap_or(default_name);
+                    Some(json!({
+                        user_field: name,
+                        "password": cpass,
+                    }))
+                })
+                .collect();
+        }
         return Vec::new();
     }
     vec![json!({
@@ -28641,7 +28668,7 @@ fn build_password_inbound_users(
 #[cfg(feature = "server-inbounds")]
 fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
     let active_clients = active_inbound_clients(srv);
-    if (srv.clients_managed || !srv.clients.is_empty()) && active_clients.is_empty() {
+    if srv.clients_managed && active_clients.is_empty() {
         return Vec::new();
     }
     if srv.protocol == "json_inbound" && !srv.inbound_json.trim().is_empty() {
@@ -28976,13 +29003,28 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             ]
         }
         "naive" => {
-            let users: Vec<Value> = if !active_clients.is_empty() {
+            let users: Vec<Value> = if srv.clients_managed && !active_clients.is_empty() {
                 active_clients
                     .iter()
                     .map(|c| {
                         json!({
                             "username": if c.name.is_empty() { &c.id } else { &c.name },
                             "password": if c.password.is_empty() { &srv.password } else { &c.password },
+                        })
+                    })
+                    .collect()
+            } else if !srv.server_username.trim().is_empty() || !srv.password.trim().is_empty() {
+                vec![json!({
+                    "username": if srv.server_username.is_empty() { &srv.label } else { &srv.server_username },
+                    "password": srv.password
+                })]
+            } else if !active_clients.is_empty() {
+                active_clients
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "username": if c.name.is_empty() { &c.id } else { &c.name },
+                            "password": &c.password,
                         })
                     })
                     .collect()
@@ -29390,10 +29432,50 @@ mod bug002_config_gen_tests {
             assert!(cidrs.contains(&json!("100.64.0.0/10")));
             assert!(cidrs.contains(&json!("169.254.0.0/16")));
             assert!(cidrs.contains(&json!("::1/128")));
+            assert!(!cidrs.contains(&json!("::ffff:0:0/96")));
+            assert!(cidrs.contains(&json!("::ffff:127.0.0.0/104")));
         }
 
         let uri = build_server_share_uri(&store.servers[0], None);
         assert!(uri.starts_with("https://alice:secret@"));
+    }
+
+    #[test]
+    fn test_legacy_http_inbound_prefers_server_username_when_not_clients_managed() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.servers.push(crate::store::InboundServer {
+            id: "srv_http_legacy".to_string(),
+            enabled: true,
+            label: "HTTP Legacy".to_string(),
+            protocol: "http".to_string(),
+            listen: "192.168.1.1".to_string(),
+            listen_port: 8443,
+            security: "tls".to_string(),
+            tls_server_name: "proxy.example.com".to_string(),
+            socks_auth_enabled: true,
+            server_username: "new_user".to_string(),
+            password: "secret".to_string(),
+            clients_managed: false,
+            clients: vec![crate::store::InboundClient {
+                id: "cli-old".to_string(),
+                name: "old_user".to_string(),
+                enabled: true,
+                password: "secret".to_string(),
+                ..Default::default()
+            }],
+            isolate_lan_for_users: true,
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config(&store).expect("compile legacy http proxy");
+        let inbounds = cfg["inbounds"].as_array().expect("inbounds");
+        let http_in = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-srv_http_legacy")
+            .expect("http inbound present");
+        assert_eq!(http_in["users"][0]["username"], json!("new_user"));
+        let uri = build_server_share_uri(&store.servers[0], None);
+        assert!(uri.starts_with("https://new_user:secret@"));
     }
 
     #[test]

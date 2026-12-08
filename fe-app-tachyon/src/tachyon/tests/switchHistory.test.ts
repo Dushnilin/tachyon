@@ -127,5 +127,18 @@ describe('switchHistory (#485 reasons & human-readable names)', () => {
     expect(fullText).toContain('gstatic.com');
     expect(fullText).toContain('priority');
     expect(fullText).toContain('допуск задержки не применяется');
+
+    const noProbeEl = renderSwitchEvent({
+      ...ev,
+      probe: {
+        member: 'nl-1',
+        url: 'https://www.gstatic.com/generate_204',
+        category: 'no_result',
+        diagnostic_available: false,
+      },
+    });
+    expect(collectText(noProbeEl)).toContain(
+      'Нет сохранённого результата проверки',
+    );
   });
 });

@@ -242,6 +242,50 @@ pub(crate) struct TransportCallSpec {
     pub proxy_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TelegramTransportErrKind {
+    ConnectFailed,
+    AmbiguousDelivery,
+    ApiRejected,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TelegramSendError {
+    pub kind: TelegramTransportErrKind,
+    pub message: String,
+}
+
+impl TelegramSendError {
+    pub(crate) fn new(kind: TelegramTransportErrKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for TelegramSendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for TelegramSendError {}
+
+pub(crate) fn classify_curl_exit_code(code: Option<i32>) -> TelegramTransportErrKind {
+    match code {
+        // Pre-connect / handshake errors: safe to retry or try direct fallback.
+        Some(5 | 6 | 7 | 35 | 51 | 60) => TelegramTransportErrKind::ConnectFailed,
+        // Post-connect interruptions / timeouts (18, 28, 52, 56, etc.): request may have landed.
+        _ => TelegramTransportErrKind::AmbiguousDelivery,
+    }
+}
+
+pub(crate) fn is_ambiguous_delivery_error(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<TelegramSendError>()
+        .is_some_and(|e| e.kind == TelegramTransportErrKind::AmbiguousDelivery)
+}
+
 pub(crate) async fn curl_telegram_api_with_timeouts(
     url: &str,
     json_body: Option<&str>,
@@ -272,21 +316,48 @@ pub(crate) async fn curl_telegram_api_with_timeouts(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let mut child = cmd.spawn()?;
+    let mut child = cmd.spawn().map_err(|e| {
+        anyhow::Error::new(TelegramSendError::new(
+            TelegramTransportErrKind::ConnectFailed,
+            format!("Telegram API transport spawn error: {e}"),
+        ))
+    })?;
     if let Some(mut stdin) = child.stdin.take() {
         let cfg_line = format!("url = \"{}\"\n", escape_curl_config_value(url));
         let _ = stdin.write_all(cfg_line.as_bytes()).await;
         let _ = stdin.shutdown().await;
     }
 
-    let out =
-        tokio::time::timeout(Duration::from_secs(max_t + 2), child.wait_with_output()).await??;
+    let out = match tokio::time::timeout(Duration::from_secs(max_t + 2), child.wait_with_output())
+        .await
+    {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => {
+            return Err(anyhow::Error::new(TelegramSendError::new(
+                TelegramTransportErrKind::AmbiguousDelivery,
+                format!("Telegram API transport I/O error: {e}"),
+            )));
+        }
+        Err(_) => {
+            return Err(anyhow::Error::new(TelegramSendError::new(
+                TelegramTransportErrKind::AmbiguousDelivery,
+                "Telegram API transport timeout",
+            )));
+        }
+    };
 
     if !out.status.success() {
-        anyhow::bail!("Telegram API transport error");
+        let code = out.status.code();
+        return Err(anyhow::Error::new(TelegramSendError::new(
+            classify_curl_exit_code(code),
+            format!("Telegram API transport error (exit={code:?})"),
+        )));
     }
     if out.stdout.is_empty() {
-        anyhow::bail!("Empty response from Telegram API");
+        return Err(anyhow::Error::new(TelegramSendError::new(
+            TelegramTransportErrKind::AmbiguousDelivery,
+            "Empty response from Telegram API",
+        )));
     }
     Ok(out.stdout)
 }
@@ -423,6 +494,38 @@ pub(crate) async fn curl_telegram_api(
     curl_telegram_api_once(url, json_body, timeout_secs, None).await
 }
 
+pub(crate) async fn send_message_with_fallback<F, Fut>(
+    proxy_url: Option<&str>,
+    direct_fallback: bool,
+    mut call_fn: F,
+) -> anyhow::Result<Vec<u8>>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    if let Some(px) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        match call_fn(Some(px.to_string())).await {
+            Ok(res) if !res.is_empty() => return Ok(res),
+            Ok(_) => {
+                return Err(anyhow::Error::new(TelegramSendError::new(
+                    TelegramTransportErrKind::AmbiguousDelivery,
+                    "Empty response from Telegram API via proxy",
+                )));
+            }
+            Err(e) => {
+                // Only retry via direct when failure happened before request transmission.
+                let safe_for_fallback = e
+                    .downcast_ref::<TelegramSendError>()
+                    .is_some_and(|te| te.kind == TelegramTransportErrKind::ConnectFailed);
+                if !direct_fallback || !safe_for_fallback {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    call_fn(None).await
+}
+
 pub(crate) async fn probe_bot_status_via(
     token: &str,
     proxy_url: Option<&str>,
@@ -483,8 +586,11 @@ async fn send_single_chunk(
     if let Some(kb) = keyboard {
         body["reply_markup"] = kb.clone();
     }
-    let raw =
-        curl_telegram_api(url, Some(&body.to_string()), 10, proxy_url, direct_fallback).await?;
+    let raw = send_message_with_fallback(proxy_url, direct_fallback, |px| {
+        let body_str = body.to_string();
+        async move { curl_telegram_api_once(url, Some(&body_str), 10, px.as_deref()).await }
+    })
+    .await?;
     let val: Value = serde_json::from_slice(&raw)?;
     if val.get("ok").and_then(Value::as_bool) == Some(true) {
         return Ok(());
@@ -505,20 +611,20 @@ async fn send_single_chunk(
         if let Some(kb) = keyboard {
             plain_body["reply_markup"] = kb.clone();
         }
-        let raw_plain = curl_telegram_api(
-            url,
-            Some(&plain_body.to_string()),
-            10,
-            proxy_url,
-            direct_fallback,
-        )
+        let raw_plain = send_message_with_fallback(proxy_url, direct_fallback, |px| {
+            let body_str = plain_body.to_string();
+            async move { curl_telegram_api_once(url, Some(&body_str), 10, px.as_deref()).await }
+        })
         .await?;
         let val_plain: Value = serde_json::from_slice(&raw_plain)?;
         if val_plain.get("ok").and_then(Value::as_bool) == Some(true) {
             return Ok(());
         }
     }
-    anyhow::bail!("Telegram API error: {desc}")
+    Err(anyhow::Error::new(TelegramSendError::new(
+        TelegramTransportErrKind::ApiRejected,
+        format!("Telegram API error: {desc}"),
+    )))
 }
 
 pub(crate) async fn send_tg_message(
@@ -788,7 +894,10 @@ pub(crate) async fn send_tg_document(
         .get("description")
         .and_then(Value::as_str)
         .unwrap_or("Telegram sendDocument failed");
-    anyhow::bail!("Telegram API error: {desc}")
+    Err(anyhow::Error::new(TelegramSendError::new(
+        TelegramTransportErrKind::ApiRejected,
+        format!("Telegram API error: {desc}"),
+    )))
 }
 
 pub(crate) async fn register_bot_commands(

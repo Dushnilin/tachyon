@@ -1365,6 +1365,46 @@ fn format_outbox_html(raw: &str, header: &str) -> String {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct OutboxRetryState {
+    entries: HashMap<std::path::PathBuf, (u8, i64)>,
+}
+
+impl OutboxRetryState {
+    pub(crate) fn is_backoff_active(&self, path: &std::path::Path, now: i64) -> bool {
+        self.entries
+            .get(path)
+            .is_some_and(|&(_, last_fail)| now.saturating_sub(last_fail) < 60)
+    }
+
+    pub(crate) fn record_failure_should_drop(
+        &mut self,
+        path: &std::path::Path,
+        err: &anyhow::Error,
+        now: i64,
+    ) -> bool {
+        if transport::is_ambiguous_delivery_error(err) {
+            self.entries.remove(path);
+            return true;
+        }
+        if self.entries.len() >= 128 {
+            self.entries.clear();
+        }
+        let entry = self.entries.entry(path.to_path_buf()).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 = now;
+        if entry.0 >= 3 {
+            self.entries.remove(path);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn record_success(&mut self, path: &std::path::Path) {
+        self.entries.remove(path);
+    }
+}
+
 async fn drain_telegram_outbox(
     token: &str,
     admins: &[i64],
@@ -1372,23 +1412,31 @@ async fn drain_telegram_outbox(
     quiet_now: bool,
     proxy_url: Option<&str>,
     direct_fallback: bool,
+    retry_state: &mut OutboxRetryState,
 ) {
     let current_bot_id = bot_id_from_token(token);
     let outbox = tg_outbox_dir();
     let entries = list_outbox_entries(&outbox);
+    let now = unix_now_secs();
 
     for (name, path) in entries {
+        if retry_state.is_backoff_active(&path, now) {
+            continue;
+        }
         let Ok(raw_text) = std::fs::read_to_string(&path) else {
             let _ = std::fs::remove_file(&path);
+            retry_state.record_success(&path);
             continue;
         };
         if raw_text.trim().is_empty() {
             let _ = std::fs::remove_file(&path);
+            retry_state.record_success(&path);
             continue;
         }
         if name.ends_with(".json") {
             let Ok(notice) = serde_json::from_str::<OutboxJsonNotice>(&raw_text) else {
                 let _ = std::fs::remove_file(&path);
+                retry_state.record_success(&path);
                 continue;
             };
             if current_bot_id.is_empty() || notice.bot_id != current_bot_id || notice.chat_id == 0 {
@@ -1397,9 +1445,10 @@ async fn drain_telegram_outbox(
             let critical = is_critical_outbox_message(&notice.text, notice.dedup_key.as_deref());
             if quiet_now && !critical {
                 let _ = std::fs::remove_file(&path);
+                retry_state.record_success(&path);
                 continue;
             }
-            if transport::send_tg_message(
+            match transport::send_tg_message(
                 token,
                 notice.chat_id,
                 &notice.text,
@@ -1409,22 +1458,31 @@ async fn drain_telegram_outbox(
                 direct_fallback,
             )
             .await
-            .is_ok()
             {
-                let _ = std::fs::remove_file(&path);
-            } else {
-                break;
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&path);
+                    retry_state.record_success(&path);
+                }
+                Err(e) => {
+                    if retry_state.record_failure_should_drop(&path, &e, now) {
+                        let _ = std::fs::remove_file(&path);
+                    } else {
+                        break;
+                    }
+                }
             }
             continue;
         }
         if quiet_now && !is_critical_outbox_message(&raw_text, None) {
             let _ = std::fs::remove_file(&path);
+            retry_state.record_success(&path);
             continue;
         }
         let html = format_outbox_html(&raw_text, header);
         let mut any_ok = false;
+        let mut last_err: Option<anyhow::Error> = None;
         for chat_id in crate::store::dedup_admin_ids(admins.iter().copied()) {
-            if transport::send_tg_message(
+            match transport::send_tg_message(
                 token,
                 chat_id,
                 &html,
@@ -1434,13 +1492,20 @@ async fn drain_telegram_outbox(
                 direct_fallback,
             )
             .await
-            .is_ok()
             {
-                any_ok = true;
+                Ok(()) => any_ok = true,
+                Err(e) => last_err = Some(e),
             }
         }
         if any_ok {
             let _ = std::fs::remove_file(&path);
+            retry_state.record_success(&path);
+        } else if let Some(err) = last_err {
+            if retry_state.record_failure_should_drop(&path, &err, now) {
+                let _ = std::fs::remove_file(&path);
+            } else {
+                break;
+            }
         } else {
             break;
         }
@@ -1976,7 +2041,7 @@ async fn check_and_notify_finished_jobs(
 
 const SEEN_EVENT_KEY_CAP: usize = crate::store::MAX_EVENTS_RING * 4;
 const SEEN_HONEYPOT_KEY_CAP: usize = 512;
-const RECENT_NOTICE_DEDUP_SECS: i64 = 60;
+const RECENT_NOTICE_DEDUP_SECS: i64 = 300;
 const STORE_SWITCH_CLASH_SUPPRESS_SECS: i64 = 45;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -2037,6 +2102,8 @@ pub(crate) struct BotEventObserver {
     pub(crate) last_crash_alerts: HashMap<String, i64>,
     pub(crate) last_restart_alerts: HashMap<String, i64>,
     pub(crate) last_switch_alerts: HashMap<String, SwitchAlertThrottle>,
+    pub(crate) notified_switch_events: HashMap<String, (String, u64)>,
+    pub(crate) notified_switch_transitions: HashMap<(String, String, String), i64>,
     store_switched_at: HashMap<String, i64>,
     recent_notices: HashMap<String, i64>,
 }
@@ -2289,8 +2356,34 @@ pub(crate) fn collect_clash_node_switch_notifications_at(
                 .strip_prefix(&format!("bal-{}-", sec.id))
                 .map(|bal_id| format!("bal:{bal_id}"))
                 .unwrap_or_else(|| active_group.clone());
+            let switch_gen = px_map
+                .get(&active_group)
+                .and_then(|g| g.get("switch_generation"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            let switch_seq = px_map
+                .get(&active_group)
+                .and_then(|g| g.get("switch_sequence"))
+                .and_then(Value::as_u64);
+            let switch_token = match (switch_gen, switch_seq) {
+                (Some(gen_s), Some(seq)) if seq > 0 => Some((gen_s.to_string(), seq)),
+                _ => None,
+            };
+            let same_switch_seq = switch_token
+                .as_ref()
+                .is_some_and(|tok| obs.notified_switch_events.get(&shared_group) == Some(tok));
+            let transition_window = switch_cd.max(RECENT_NOTICE_DEDUP_SECS);
+            obs.notified_switch_transitions
+                .retain(|_, ts| now.saturating_sub(*ts) < transition_window);
+            let transition_key = (shared_group.clone(), prev.clone(), resolved_node.clone());
+            let recently_sent_transition = obs
+                .notified_switch_transitions
+                .get(&transition_key)
+                .is_some_and(|&ts| now.saturating_sub(ts) < transition_window);
             let already_notified_shared =
-                !seen_switches_in_pass.insert((shared_group, prev, resolved_node.clone()));
+                !seen_switches_in_pass.insert((shared_group.clone(), prev, resolved_node.clone()))
+                    || same_switch_seq
+                    || recently_sent_transition;
             const SWITCH_FLAP_RESET_SECS: i64 = 1_800;
             const SWITCH_MAX_BACKOFF_SECS: i64 = 3_600;
             let (suppress, suppressed_count, next_consecutive) = if already_notified_shared {
@@ -2322,6 +2415,16 @@ pub(crate) fn collect_clash_node_switch_notifications_at(
                 (false, 0, 0)
             };
             if !suppress {
+                if let Some(tok) = switch_token {
+                    if obs.notified_switch_events.len() >= 128 {
+                        obs.notified_switch_events.clear();
+                    }
+                    obs.notified_switch_events.insert(shared_group, tok);
+                }
+                if obs.notified_switch_transitions.len() >= 128 {
+                    obs.notified_switch_transitions.clear();
+                }
+                obs.notified_switch_transitions.insert(transition_key, now);
                 obs.last_switch_alerts.insert(
                     track_key.clone(),
                     SwitchAlertThrottle {
@@ -2420,6 +2523,13 @@ fn switch_probe_category_label(cat: &str, ru: bool) -> String {
                 "connection refused".to_string()
             }
         }
+        "dns_error" => {
+            if ru {
+                "ошибка DNS".to_string()
+            } else {
+                "DNS error".to_string()
+            }
+        }
         "dial_error" => {
             if ru {
                 "ошибка подключения".to_string()
@@ -2439,6 +2549,13 @@ fn switch_probe_category_label(cat: &str, ru: bool) -> String {
                 "ошибка HTTP-ответа".to_string()
             } else {
                 "HTTP error".to_string()
+            }
+        }
+        "no_result" => {
+            if ru {
+                "нет данных пробы".to_string()
+            } else {
+                "no probe data".to_string()
             }
         }
         "stability_cost_exceeded" => {
@@ -3037,6 +3154,7 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
         let mut consecutive_failures: u32 = 0;
         let mut route_alert_sent = false;
         let mut observer = BotEventObserver::default();
+        let mut outbox_retries = OutboxRetryState::default();
         let mut fleet_monitor = fleet::FleetMonitor::default();
         let mut last_daily_report_day: Option<i64> = None;
 
@@ -3184,6 +3302,7 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
                 quiet_now,
                 proxy_opt.as_deref(),
                 direct_fallback,
+                &mut outbox_retries,
             ))
             .await;
 

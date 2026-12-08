@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-08 19:27+0300\n"
-"PO-Revision-Date: 2026-12-08 19:27+0300\n"
+"POT-Creation-Date: 2026-12-08 23:14+0300\n"
+"PO-Revision-Date: 2026-12-08 23:14+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -338,9 +338,9 @@ msgstr ""
 msgid "AI Doctor RAG"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1111
-#: src/tachyon/tabs/diagnostic/initController.ts:1170
-#: src/tachyon/tabs/diagnostic/initController.ts:1178
+#: src/tachyon/tabs/diagnostic/initController.ts:1110
+#: src/tachyon/tabs/diagnostic/initController.ts:1169
+#: src/tachyon/tabs/diagnostic/initController.ts:1177
 msgid "AI Doctor failed"
 msgstr ""
 
@@ -507,6 +507,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2762
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:121
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:141
+#: src/tachyon/tabs/diagnostic/initController.ts:2081
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:122
 #: src/tachyon/tabs/monitoring/initController.ts:1174
 #: src/tachyon/tabs/monitoring/render.ts:25
@@ -622,7 +623,7 @@ msgstr ""
 msgid "Active node transport"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:109
+#: src/tachyon/switchHistory.ts:115
 msgid "Active node unavailable"
 msgstr ""
 
@@ -630,7 +631,7 @@ msgstr ""
 msgid "Active routes"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:576
+#: src/tachyon/tabs/diagnostic/initController.ts:575
 msgid "Active sessions re-evaluated against routing rules"
 msgstr ""
 
@@ -1070,8 +1071,8 @@ msgstr ""
 msgid "All except selected"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:488
-#: src/tachyon/switchHistory.ts:518
+#: src/tachyon/switchHistory.ts:494
+#: src/tachyon/switchHistory.ts:524
 msgid "All groups"
 msgstr ""
 
@@ -1083,8 +1084,8 @@ msgstr ""
 msgid "All pool sources"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:499
-#: src/tachyon/switchHistory.ts:519
+#: src/tachyon/switchHistory.ts:505
+#: src/tachyon/switchHistory.ts:525
 msgid "All reasons"
 msgstr ""
 
@@ -1955,15 +1956,15 @@ msgstr ""
 msgid "Automatically update remote hosts lists on schedule"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2034
+#: src/tachyon/tabs/diagnostic/initController.ts:2033
 msgid "Autostart: off"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2033
+#: src/tachyon/tabs/diagnostic/initController.ts:2032
 msgid "Autostart: on"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2179
+#: src/tachyon/tabs/diagnostic/initController.ts:2169
 msgid "Avail"
 msgstr ""
 
@@ -2058,7 +2059,7 @@ msgstr ""
 msgid "Backup WAN Interface"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:333
+#: src/tachyon/switchHistory.ts:339
 msgid "Backup in use"
 msgstr ""
 
@@ -2404,7 +2405,7 @@ msgstr ""
 msgid "Browsing"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1733
+#: src/tachyon/tabs/diagnostic/initController.ts:1732
 msgid "Bug report downloaded"
 msgstr ""
 
@@ -2578,7 +2579,7 @@ msgstr ""
 #: src/tachyon/studioDeck.ts:2245
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:1811
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3387
-#: src/tachyon/tabs/diagnostic/initController.ts:1384
+#: src/tachyon/tabs/diagnostic/initController.ts:1383
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:207
 #: src/tachyon/tabs/monitoring/initController.ts:2258
 #: src/tachyon/tabs/updates/editionCard.ts:258
@@ -2691,7 +2692,7 @@ msgstr ""
 msgid "Change subscription URL"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:141
+#: src/tachyon/switchHistory.ts:147
 msgid "Changed nodes within a tier"
 msgstr ""
 
@@ -2783,7 +2784,7 @@ msgstr ""
 msgid "Check YouTube"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:352
+#: src/tachyon/switchHistory.ts:358
 msgid "Check addresses with sensitive parts removed"
 msgstr ""
 
@@ -2863,7 +2864,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:17
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:141
 #: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:16
-#: src/tachyon/tabs/diagnostic/initController.ts:2431
+#: src/tachyon/tabs/diagnostic/initController.ts:2421
 msgid "Checking, please wait"
 msgstr ""
 
@@ -3332,7 +3333,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/initController.ts:1845
 #: src/tachyon/tabs/dashboard/initController.ts:3649
 #: src/tachyon/tabs/dashboard/initController.ts:5385
-#: src/tachyon/tabs/diagnostic/initController.ts:1531
+#: src/tachyon/tabs/diagnostic/initController.ts:1530
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:451
 #: src/tachyon/tabs/diagnostic/partials/renderAiChatModal.ts:260
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:778
@@ -3781,7 +3782,7 @@ msgstr ""
 #: src/tachyon/appShell.ts:2638
 #: src/tachyon/connectionWizard.ts:1799
 #: src/tachyon/studioDeck.ts:705
-#: src/tachyon/tabs/diagnostic/initController.ts:1295
+#: src/tachyon/tabs/diagnostic/initController.ts:1294
 #: src/views/section.ts:11006
 msgid "Connection"
 msgstr ""
@@ -3839,7 +3840,7 @@ msgstr ""
 msgid "Connection links (text)"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:72
+#: src/tachyon/switchHistory.ts:73
 msgid "Connection refused"
 msgstr ""
 
@@ -4028,7 +4029,7 @@ msgstr ""
 msgid "Core Telemetry HUD"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:214
+#: src/tachyon/switchHistory.ts:220
 msgid "Core decision time"
 msgstr ""
 
@@ -4385,7 +4386,7 @@ msgstr ""
 msgid "DNS & Games / Direct"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2273
+#: src/tachyon/tabs/diagnostic/initController.ts:2263
 msgid "DNS & Intercept"
 msgstr ""
 
@@ -4493,6 +4494,10 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:599
 msgid "DNS Upstream Resolver Analysis"
+msgstr ""
+
+#: src/tachyon/switchHistory.ts:75
+msgid "DNS error"
 msgstr ""
 
 #: src/views/dns_speed_test.ts:155
@@ -4850,11 +4855,11 @@ msgstr ""
 msgid "Delay between split TCP segments in milliseconds"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:301
+#: src/tachyon/switchHistory.ts:307
 msgid "Delay from history or snapshot"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:305
+#: src/tachyon/switchHistory.ts:311
 msgid "Delay from the 1.x log"
 msgstr ""
 
@@ -4997,7 +5002,7 @@ msgid "Detour Target Section"
 msgstr ""
 
 #: src/tachyon/configHistoryModal.ts:672
-#: src/tachyon/tabs/diagnostic/initController.ts:2153
+#: src/tachyon/tabs/diagnostic/initController.ts:2143
 msgid "Device"
 msgstr ""
 
@@ -5099,7 +5104,7 @@ msgstr ""
 msgid "Diagnostics — Address Health"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:74
+#: src/tachyon/switchHistory.ts:77
 msgid "Dial error"
 msgstr ""
 
@@ -5262,6 +5267,7 @@ msgid "DisableCookies (AWG 3.1)"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1492
+#: src/tachyon/tabs/diagnostic/initController.ts:2082
 #: src/tachyon/tabs/diagnostic/partials/renderCoreTelemetry.ts:849
 #: src/views/outbounds.ts:10709
 #: src/views/parental.ts:1093
@@ -5389,23 +5395,23 @@ msgstr ""
 msgid "DoH / DoT transport packet optimization"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1020
-#: src/tachyon/tabs/diagnostic/initController.ts:1053
-#: src/tachyon/tabs/diagnostic/initController.ts:1061
+#: src/tachyon/tabs/diagnostic/initController.ts:1019
+#: src/tachyon/tabs/diagnostic/initController.ts:1052
+#: src/tachyon/tabs/diagnostic/initController.ts:1060
 msgid "Doctor failed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1039
+#: src/tachyon/tabs/diagnostic/initController.ts:1038
 msgid "Doctor fixes applied"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:955
-#: src/tachyon/tabs/diagnostic/initController.ts:972
-#: src/tachyon/tabs/diagnostic/initController.ts:975
+#: src/tachyon/tabs/diagnostic/initController.ts:954
+#: src/tachyon/tabs/diagnostic/initController.ts:971
+#: src/tachyon/tabs/diagnostic/initController.ts:974
 msgid "Doctor repair"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1040
+#: src/tachyon/tabs/diagnostic/initController.ts:1039
 msgid "Doctor repair completed"
 msgstr ""
 
@@ -5677,7 +5683,7 @@ msgstr ""
 msgid "Each entry must be \"proto\", \"proto:port\" or \"proto:port-port\" (tcp/udp), e.g. tcp:6881,udp:6881-6889"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:222
+#: src/tachyon/switchHistory.ts:228
 msgid "Early stream abort"
 msgstr ""
 
@@ -6092,7 +6098,7 @@ msgstr ""
 msgid "Enter or select a local device IP address."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1471
+#: src/tachyon/tabs/diagnostic/initController.ts:1470
 msgid "Enter target host and click \"Run probe-tls\"."
 msgstr ""
 
@@ -6127,7 +6133,7 @@ msgid "Enter your current password to confirm the change."
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:7291
-#: src/tachyon/tabs/diagnostic/initController.ts:2104
+#: src/tachyon/tabs/diagnostic/initController.ts:2094
 msgid "Environment"
 msgstr ""
 
@@ -6680,8 +6686,8 @@ msgstr ""
 msgid "Failed to clear DNS stats"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:639
-#: src/tachyon/tabs/diagnostic/initController.ts:650
+#: src/tachyon/tabs/diagnostic/initController.ts:638
+#: src/tachyon/tabs/diagnostic/initController.ts:649
 msgid "Failed to clear flight recorder"
 msgstr ""
 
@@ -6773,7 +6779,7 @@ msgstr ""
 msgid "Failed to export transfer ticket"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1584
+#: src/tachyon/tabs/diagnostic/initController.ts:1583
 msgid "Failed to fetch Prometheus metrics"
 msgstr ""
 
@@ -6799,7 +6805,7 @@ msgstr ""
 msgid "Failed to generate WARP configuration"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1736
+#: src/tachyon/tabs/diagnostic/initController.ts:1735
 msgid "Failed to generate bug report"
 msgstr ""
 
@@ -6939,7 +6945,7 @@ msgstr ""
 msgid "Failed to reset settings"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1414
+#: src/tachyon/tabs/diagnostic/initController.ts:1413
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:768
 msgid "Failed to restore native internet"
 msgstr ""
@@ -7125,7 +7131,7 @@ msgstr ""
 msgid "Failed to update subscriptions."
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:95
+#: src/tachyon/switchHistory.ts:101
 msgid "Failover"
 msgstr ""
 
@@ -7151,8 +7157,8 @@ msgstr ""
 msgid "Failover failure threshold"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:613
-#: src/tachyon/tabs/diagnostic/initController.ts:619
+#: src/tachyon/tabs/diagnostic/initController.ts:612
+#: src/tachyon/tabs/diagnostic/initController.ts:618
 msgid "Failover restore failed"
 msgstr ""
 
@@ -7337,7 +7343,7 @@ msgstr ""
 msgid "Faster DNS health monitoring than the default cycle. Switches bootstrap DNS on failure."
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:100
+#: src/tachyon/switchHistory.ts:106
 msgid "Faster node in the same tier"
 msgstr ""
 
@@ -7454,7 +7460,7 @@ msgstr ""
 msgid "First priority section in Auto mode"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:984
+#: src/tachyon/tabs/diagnostic/initController.ts:983
 msgid "Fix"
 msgstr ""
 
@@ -7471,7 +7477,7 @@ msgstr ""
 msgid "Fix the highlighted fields and save again."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:961
+#: src/tachyon/tabs/diagnostic/initController.ts:960
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:405
 #: src/views/server.ts:6867
 msgid "Fixed"
@@ -7498,7 +7504,7 @@ msgstr ""
 msgid "Flight Recorder"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:632
+#: src/tachyon/tabs/diagnostic/initController.ts:631
 msgid "Flight recorder cleared"
 msgstr ""
 
@@ -7836,12 +7842,12 @@ msgstr ""
 msgid "Global DNS"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:931
+#: src/tachyon/tabs/diagnostic/initController.ts:930
 msgid "Global check"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:942
-#: src/tachyon/tabs/diagnostic/initController.ts:946
+#: src/tachyon/tabs/diagnostic/initController.ts:941
+#: src/tachyon/tabs/diagnostic/initController.ts:945
 msgid "Global check failed"
 msgstr ""
 
@@ -7868,7 +7874,7 @@ msgstr ""
 
 #: src/helpers/priorityTiersEditor.ts:450
 #: src/tachyon/configHistoryModal.ts:656
-#: src/tachyon/switchHistory.ts:420
+#: src/tachyon/switchHistory.ts:426
 #: src/views/balancers.ts:689
 #: src/views/balancers.ts:759
 #: src/views/outbounds.ts:3327
@@ -7974,7 +7980,7 @@ msgstr ""
 msgid "HTTP probe paths do not prove DNS packet routing. Transport below is taken from the generated configuration. Engine encryption on the wire is not verified by the independent DoH probe."
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:78
+#: src/tachyon/switchHistory.ts:81
 msgid "HTTP response"
 msgstr ""
 
@@ -8036,7 +8042,7 @@ msgstr ""
 msgid "Health Check URL"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:341
+#: src/tachyon/switchHistory.ts:347
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:811
 msgid "Healthy"
 msgstr ""
@@ -8464,7 +8470,7 @@ msgstr ""
 msgid "IPv4 pool (CIDR)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2297
+#: src/tachyon/tabs/diagnostic/initController.ts:2287
 msgid "IPv6 & Leak Guard"
 msgstr ""
 
@@ -8947,7 +8953,7 @@ msgstr ""
 msgid "Initial UDP packet adaptation for game servers with built-in STUN profile (without routing through VPN)"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:93
+#: src/tachyon/switchHistory.ts:99
 msgid "Initial selection"
 msgstr ""
 
@@ -9651,7 +9657,7 @@ msgstr ""
 msgid "Isolated sandbox failed to probe external WAN (check DNS and nftables routing mark)."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:957
+#: src/tachyon/tabs/diagnostic/initController.ts:956
 msgid "Issues"
 msgstr ""
 
@@ -10002,7 +10008,7 @@ msgstr ""
 msgid "Leak Guard & Flight Recorder"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2306
+#: src/tachyon/tabs/diagnostic/initController.ts:2296
 msgid "Leak Guard off"
 msgstr ""
 
@@ -10151,7 +10157,7 @@ msgstr ""
 msgid "Live check"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:221
+#: src/tachyon/switchHistory.ts:227
 msgid "Live connection failure"
 msgstr ""
 
@@ -10175,7 +10181,7 @@ msgstr ""
 msgid "Live-only fields"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2218
+#: src/tachyon/tabs/diagnostic/initController.ts:2208
 msgid "Load & Uptime"
 msgstr ""
 
@@ -10315,7 +10321,7 @@ msgstr ""
 msgid "Loading..."
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:468
+#: src/tachyon/switchHistory.ts:474
 msgid "Loading…"
 msgstr ""
 
@@ -10396,7 +10402,7 @@ msgstr ""
 msgid "Log Level"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1071
+#: src/tachyon/tabs/diagnostic/initController.ts:1070
 msgid "Logs are unavailable"
 msgstr ""
 
@@ -10544,11 +10550,11 @@ msgstr ""
 msgid "Manual"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:223
+#: src/tachyon/switchHistory.ts:229
 msgid "Manual API restore"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:224
+#: src/tachyon/switchHistory.ts:230
 msgid "Manual API select"
 msgstr ""
 
@@ -10568,7 +10574,7 @@ msgstr ""
 msgid "Manual protocol selection (Subscription, VLESS / HY2 / TUIC / SS, AmneziaWG, WARP, Core Desync, OpenVPN, Tor, etc.) and routing."
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:116
+#: src/tachyon/switchHistory.ts:122
 msgid "Manual restore to primary node"
 msgstr ""
 
@@ -10722,12 +10728,12 @@ msgstr ""
 msgid "Member Conditions"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2171
+#: src/tachyon/tabs/diagnostic/initController.ts:2161
 msgid "Memory (RAM)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:557
-#: src/tachyon/tabs/diagnostic/initController.ts:563
+#: src/tachyon/tabs/diagnostic/initController.ts:556
+#: src/tachyon/tabs/diagnostic/initController.ts:562
 msgid "Memory trim failed"
 msgstr ""
 
@@ -10851,7 +10857,7 @@ msgid "Mixed Proxy Username"
 msgstr ""
 
 #: src/helpers/clientHelloVisualizer.ts:108
-#: src/tachyon/switchHistory.ts:201
+#: src/tachyon/switchHistory.ts:207
 #: src/tachyon/tabs/dashboard/initController.ts:7056
 #: src/tachyon/tabs/dashboard/initController.ts:7256
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2410
@@ -10977,7 +10983,7 @@ msgstr ""
 msgid "Moving..."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1935
+#: src/tachyon/tabs/diagnostic/initController.ts:1934
 #: src/tachyon/tabs/diagnostic/partials/renderMtuScanModal.ts:150
 msgid "MtuAutoScan (1460..1280)"
 msgstr ""
@@ -11104,7 +11110,7 @@ msgstr ""
 msgid "Native WDTT transport in tachyon-core"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1406
+#: src/tachyon/tabs/diagnostic/initController.ts:1405
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:759
 msgid "Native internet restored. Tachyon stopped."
 msgstr ""
@@ -11237,7 +11243,7 @@ msgstr ""
 msgid "No DNS resolvers recorded"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2276
+#: src/tachyon/tabs/diagnostic/initController.ts:2266
 msgid "No FakeIP"
 msgstr ""
 
@@ -11393,7 +11399,7 @@ msgstr ""
 msgid "No errors or duplicates found"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:456
+#: src/tachyon/switchHistory.ts:462
 msgid "No events match the selected filters"
 msgstr ""
 
@@ -11414,11 +11420,11 @@ msgstr ""
 msgid "No issues detected. System is running normally."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:975
+#: src/tachyon/tabs/diagnostic/initController.ts:974
 msgid "No issues found"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1094
+#: src/tachyon/tabs/diagnostic/initController.ts:1093
 msgid "No log entries yet"
 msgstr ""
 
@@ -11470,16 +11476,16 @@ msgstr ""
 msgid "No response from rule tracer."
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:80
-msgid "No result"
-msgstr ""
-
 #: src/tachyon/tabs/monitoring/initController.ts:837
 msgid "No routes"
 msgstr ""
 
 #: src/tachyon/configHistoryModal.ts:1275
 msgid "No saved changes recorded in the current session yet. History is stored in RAM (/tmp) with zero flash wear."
+msgstr ""
+
+#: src/tachyon/switchHistory.ts:83
+msgid "No saved probe result"
 msgstr ""
 
 #: src/views/conditions.ts:427
@@ -11524,7 +11530,7 @@ msgstr ""
 msgid "No subscription URL"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:460
+#: src/tachyon/switchHistory.ts:466
 msgid "No switches recorded yet"
 msgstr ""
 
@@ -11705,10 +11711,10 @@ msgid "Not responding"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/diagnostic.store.ts:153
-#: src/tachyon/tabs/diagnostic/initController.ts:151
-#: src/tachyon/tabs/diagnostic/initController.ts:396
-#: src/tachyon/tabs/diagnostic/initController.ts:437
-#: src/tachyon/tabs/diagnostic/initController.ts:480
+#: src/tachyon/tabs/diagnostic/initController.ts:150
+#: src/tachyon/tabs/diagnostic/initController.ts:395
+#: src/tachyon/tabs/diagnostic/initController.ts:436
+#: src/tachyon/tabs/diagnostic/initController.ts:479
 msgid "Not running"
 msgstr ""
 
@@ -11818,7 +11824,7 @@ msgstr ""
 msgid "OR (any selected condition matches)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2146
+#: src/tachyon/tabs/diagnostic/initController.ts:2136
 msgid "OS"
 msgstr ""
 
@@ -12111,7 +12117,7 @@ msgstr ""
 msgid "Option \"%s\" contains an invalid input value."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1435
+#: src/tachyon/tabs/diagnostic/initController.ts:1434
 msgid "Optional (defaults to host)"
 msgstr ""
 
@@ -12176,7 +12182,7 @@ msgstr ""
 msgid "Optional reusable or ephemeral pre-authentication key to join your Tailnet (e.g. tskey-auth-...). If omitted, an interactive login URL is printed in the service logs."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1462
+#: src/tachyon/tabs/diagnostic/initController.ts:1461
 msgid "Optional routing mark"
 msgstr ""
 
@@ -12677,7 +12683,7 @@ msgstr ""
 msgid "Period"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:220
+#: src/tachyon/switchHistory.ts:226
 msgid "Periodic probe"
 msgstr ""
 
@@ -12858,7 +12864,7 @@ msgstr ""
 msgid "Policy Summary"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:292
+#: src/tachyon/switchHistory.ts:298
 msgid "Policy parameters"
 msgstr ""
 
@@ -13136,7 +13142,7 @@ msgstr ""
 msgid "Previous"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:360
+#: src/tachyon/switchHistory.ts:366
 msgid "Previous event"
 msgstr ""
 
@@ -13153,23 +13159,23 @@ msgstr ""
 msgid "Primary WAN Interface"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:604
+#: src/tachyon/tabs/diagnostic/initController.ts:603
 msgid "Primary failover nodes probed and restored"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:347
+#: src/tachyon/switchHistory.ts:353
 msgid "Primary failure counter"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:339
+#: src/tachyon/switchHistory.ts:345
 msgid "Primary health status"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:334
+#: src/tachyon/switchHistory.ts:340
 msgid "Primary in use"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:327
+#: src/tachyon/switchHistory.ts:333
 msgid "Primary node"
 msgstr ""
 
@@ -13208,7 +13214,7 @@ msgstr ""
 msgid "Priority Tiers (Groups / Sources / Servers)"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:192
+#: src/tachyon/switchHistory.ts:198
 msgid "Priority controller (1.x)"
 msgstr ""
 
@@ -13241,7 +13247,7 @@ msgstr ""
 msgid "Priority settings"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:299
+#: src/tachyon/switchHistory.ts:305
 msgid "Priority tiers"
 msgstr ""
 
@@ -13273,7 +13279,7 @@ msgstr ""
 msgid "Probe All Servers"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:237
+#: src/tachyon/switchHistory.ts:243
 msgid "Probe URL"
 msgstr ""
 
@@ -13281,7 +13287,7 @@ msgstr ""
 msgid "Probe error"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:269
+#: src/tachyon/switchHistory.ts:275
 msgid "Probe outcome"
 msgstr ""
 
@@ -13289,7 +13295,7 @@ msgstr ""
 msgid "Probe scheduler:"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:241
+#: src/tachyon/switchHistory.ts:247
 msgid "Probe time"
 msgstr ""
 
@@ -13297,7 +13303,7 @@ msgstr ""
 msgid "Probed"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:236
+#: src/tachyon/switchHistory.ts:242
 msgid "Probed node"
 msgstr ""
 
@@ -13313,7 +13319,7 @@ msgstr ""
 msgid "Probing all..."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1491
+#: src/tachyon/tabs/diagnostic/initController.ts:1490
 msgid "Probing..."
 msgstr ""
 
@@ -13339,16 +13345,16 @@ msgstr ""
 msgid "Profile Name"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1567
-#: src/tachyon/tabs/diagnostic/initController.ts:1972
+#: src/tachyon/tabs/diagnostic/initController.ts:1566
+#: src/tachyon/tabs/diagnostic/initController.ts:1971
 #: src/tachyon/tabs/diagnostic/partials/renderAvailableActions.ts:332
 msgid "Prometheus Metrics (/metrics)"
 msgstr ""
 
+#: src/tachyon/tabs/diagnostic/initController.ts:1563
 #: src/tachyon/tabs/diagnostic/initController.ts:1564
-#: src/tachyon/tabs/diagnostic/initController.ts:1565
+#: src/tachyon/tabs/diagnostic/initController.ts:1571
 #: src/tachyon/tabs/diagnostic/initController.ts:1572
-#: src/tachyon/tabs/diagnostic/initController.ts:1573
 msgid "Prometheus metrics unavailable"
 msgstr ""
 
@@ -13598,12 +13604,12 @@ msgstr ""
 msgid "Quarantine"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:84
+#: src/tachyon/switchHistory.ts:90
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:113
 msgid "Quarantined"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:323
+#: src/tachyon/switchHistory.ts:329
 msgid "Quarantined in snapshot"
 msgstr ""
 
@@ -13851,8 +13857,8 @@ msgstr ""
 msgid "Reality short ID must contain 1-8 hex digits"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:204
-#: src/tachyon/switchHistory.ts:421
+#: src/tachyon/switchHistory.ts:210
+#: src/tachyon/switchHistory.ts:427
 msgid "Reason"
 msgstr ""
 
@@ -13917,7 +13923,7 @@ msgstr ""
 msgid "Records: %d"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:97
+#: src/tachyon/switchHistory.ts:103
 msgid "Recovery"
 msgstr ""
 
@@ -13945,7 +13951,7 @@ msgstr ""
 msgid "Refill"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:429
+#: src/tachyon/switchHistory.ts:435
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:421
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:503
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1589
@@ -14368,8 +14374,8 @@ msgstr ""
 msgid "Restore Last Known Good config"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1365
-#: src/tachyon/tabs/diagnostic/initController.ts:1390
+#: src/tachyon/tabs/diagnostic/initController.ts:1364
+#: src/tachyon/tabs/diagnostic/initController.ts:1389
 #: src/tachyon/tabs/diagnostic/partials/renderAvailableActions.ts:156
 msgid "Restore Native Internet"
 msgstr ""
@@ -14403,7 +14409,7 @@ msgstr ""
 msgid "Restores the Tachyon factory defaults: all rules, subscriptions, custom DNS servers and other options will be lost."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1394
+#: src/tachyon/tabs/diagnostic/initController.ts:1393
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:745
 msgid "Restoring native direct internet (stopping Tachyon)..."
 msgstr ""
@@ -14433,11 +14439,11 @@ msgstr ""
 msgid "Return NXDOMAIN for blocked domains (recommended). When enabled, blocked domains are not resolved at all. When disabled, only direct connections are rejected."
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:138
+#: src/tachyon/switchHistory.ts:144
 msgid "Returned to a higher tier"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:111
+#: src/tachyon/switchHistory.ts:117
 msgid "Returned to higher-priority node"
 msgstr ""
 
@@ -14601,8 +14607,8 @@ msgstr ""
 msgid "Route main DNS requests through the selected section."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:585
-#: src/tachyon/tabs/diagnostic/initController.ts:591
+#: src/tachyon/tabs/diagnostic/initController.ts:584
+#: src/tachyon/tabs/diagnostic/initController.ts:590
 msgid "Route recheck failed"
 msgstr ""
 
@@ -14921,8 +14927,8 @@ msgstr ""
 msgid "Run doctor repair"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1517
-#: src/tachyon/tabs/diagnostic/initController.ts:1521
+#: src/tachyon/tabs/diagnostic/initController.ts:1516
+#: src/tachyon/tabs/diagnostic/initController.ts:1520
 msgid "Run probe-tls"
 msgstr ""
 
@@ -14972,7 +14978,7 @@ msgstr ""
 msgid "Running subsystem diagnostics"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1492
+#: src/tachyon/tabs/diagnostic/initController.ts:1491
 msgid "Running tachyon-core probe-tls..."
 msgstr ""
 
@@ -15370,7 +15376,7 @@ msgstr ""
 msgid "Sections"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2337
+#: src/tachyon/tabs/diagnostic/initController.ts:2327
 msgid "Sections & Sessions"
 msgstr ""
 
@@ -16023,13 +16029,17 @@ msgstr ""
 #: src/tachyon/appShell.ts:1414
 #: src/tachyon/methods/shell/index.ts:763
 #: src/tachyon/methods/shell/index.ts:784
-#: src/tachyon/tabs/diagnostic/initController.ts:826
-#: src/tachyon/tabs/diagnostic/initController.ts:835
+#: src/tachyon/tabs/diagnostic/initController.ts:825
+#: src/tachyon/tabs/diagnostic/initController.ts:834
 msgid "Service action failed"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:184
 msgid "Service availability check"
+msgstr ""
+
+#: src/tachyon/tabs/diagnostic/initController.ts:2087
+msgid "Service health monitor"
 msgstr ""
 
 #: src/views/section.ts:18521
@@ -16167,14 +16177,14 @@ msgstr ""
 msgid "Show Subscription Quota on Dashboard"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1603
-#: src/tachyon/tabs/diagnostic/initController.ts:1959
+#: src/tachyon/tabs/diagnostic/initController.ts:1602
+#: src/tachyon/tabs/diagnostic/initController.ts:1958
 #: src/tachyon/tabs/diagnostic/partials/renderAvailableActions.ts:305
 msgid "Show Tachyon Core config"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1614
-#: src/tachyon/tabs/diagnostic/initController.ts:1621
+#: src/tachyon/tabs/diagnostic/initController.ts:1613
+#: src/tachyon/tabs/diagnostic/initController.ts:1620
 msgid "Show Tachyon Core config failed"
 msgstr ""
 
@@ -16434,7 +16444,7 @@ msgstr ""
 
 #: src/helpers/priorityTiersEditor.ts:448
 #: src/tachyon/configHistoryModal.ts:654
-#: src/tachyon/switchHistory.ts:199
+#: src/tachyon/switchHistory.ts:205
 #: src/tachyon/tabs/dashboard/exitCountry.ts:165
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:3079
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:1073
@@ -16536,7 +16546,7 @@ msgstr ""
 msgid "Speed"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1928
+#: src/tachyon/tabs/diagnostic/initController.ts:1927
 msgid "Speedtest (10–100 MB)"
 msgstr ""
 
@@ -16592,7 +16602,7 @@ msgstr ""
 msgid "Stability penalties detected on active system:"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:82
+#: src/tachyon/switchHistory.ts:88
 msgid "Stability threshold exceeded"
 msgstr ""
 
@@ -16728,7 +16738,7 @@ msgstr ""
 msgid "State"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:331
+#: src/tachyon/switchHistory.ts:337
 msgid "State in snapshot"
 msgstr ""
 
@@ -17049,7 +17059,7 @@ msgstr ""
 msgid "Subsystem errors detected"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:68
+#: src/tachyon/switchHistory.ts:69
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:971
 #: src/views/section.ts:13145
 msgid "Success"
@@ -17109,7 +17119,7 @@ msgstr ""
 msgid "Sweden (se)"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:105
+#: src/tachyon/switchHistory.ts:111
 msgid "Switch"
 msgstr ""
 
@@ -17122,12 +17132,12 @@ msgid "Switch core to Full"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:3427
-#: src/tachyon/switchHistory.ts:408
+#: src/tachyon/switchHistory.ts:414
 msgid "Switch history"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:478
-#: src/tachyon/switchHistory.ts:506
+#: src/tachyon/switchHistory.ts:484
+#: src/tachyon/switchHistory.ts:512
 msgid "Switch history is unavailable"
 msgstr ""
 
@@ -17166,15 +17176,15 @@ msgstr ""
 msgid "Switch to top horizontal menu"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:227
+#: src/tachyon/switchHistory.ts:233
 msgid "Switch trigger"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:140
+#: src/tachyon/switchHistory.ts:146
 msgid "Switched to a lower tier"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:133
+#: src/tachyon/switchHistory.ts:139
 msgid "Switched to backup"
 msgstr ""
 
@@ -17366,8 +17376,8 @@ msgstr ""
 msgid "THROUGHPUT • PEAK BANDWIDTH"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1534
-#: src/tachyon/tabs/diagnostic/initController.ts:1942
+#: src/tachyon/tabs/diagnostic/initController.ts:1533
+#: src/tachyon/tabs/diagnostic/initController.ts:1941
 #: src/tachyon/tabs/diagnostic/partials/renderAvailableActions.ts:240
 msgid "TLS / Donor Probe (probe-tls)"
 msgstr ""
@@ -17499,7 +17509,7 @@ msgstr ""
 msgid "TLS certificate error"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:76
+#: src/tachyon/switchHistory.ts:79
 msgid "TLS error"
 msgstr ""
 
@@ -17796,7 +17806,7 @@ msgstr ""
 msgid "Target Family Profiles"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1537
+#: src/tachyon/tabs/diagnostic/initController.ts:1536
 #: src/tachyon/tabs/diagnostic/partials/renderMtuScanModal.ts:162
 msgid "Target Host"
 msgstr ""
@@ -17829,7 +17839,7 @@ msgstr ""
 msgid "Target endpoint reachable directly without packet desync."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1484
+#: src/tachyon/tabs/diagnostic/initController.ts:1483
 msgid "Target host is required."
 msgstr ""
 
@@ -18055,7 +18065,7 @@ msgstr ""
 msgid "The rule applies to the domain and all its subdomains. Use full:, keyword:, or regex: prefixes for exact match, keyword match, or regular expression."
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:206
+#: src/tachyon/switchHistory.ts:212
 msgid "The selected node changed. The core did not report the exact reason."
 msgstr ""
 
@@ -18099,7 +18109,7 @@ msgstr ""
 msgid "This UDP section is placed below a VPN/proxy section — move it higher in the pipeline so game traffic avoids the tunnel."
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1370
+#: src/tachyon/tabs/diagnostic/initController.ts:1369
 msgid "This action will stop Tachyon, restore standard dnsmasq/DNS, remove all proxy and packet-routing firewall rules and restore direct Internet connection through your ISP."
 msgstr ""
 
@@ -18240,7 +18250,7 @@ msgstr ""
 msgid "Time-based internet access and section restrictions by day of week."
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:70
+#: src/tachyon/switchHistory.ts:71
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:131
 #: src/views/dns_speed_test.ts:148
 msgid "Timeout"
@@ -18870,7 +18880,7 @@ msgstr ""
 msgid "Unexpected background processes"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:342
+#: src/tachyon/switchHistory.ts:348
 msgid "Unhealthy"
 msgstr ""
 
@@ -18897,8 +18907,8 @@ msgid "United States (us)"
 msgstr ""
 
 #: src/tachyon/methods/custom/getDashboardSections.ts:4989
-#: src/tachyon/switchHistory.ts:146
-#: src/tachyon/switchHistory.ts:150
+#: src/tachyon/switchHistory.ts:152
+#: src/tachyon/switchHistory.ts:156
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2000
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:322
 #: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:82
@@ -18913,16 +18923,16 @@ msgid "Unknown country"
 msgstr ""
 
 #: src/tachyon/api.ts:70
-#: src/tachyon/tabs/diagnostic/initController.ts:1020
-#: src/tachyon/tabs/diagnostic/initController.ts:1052
-#: src/tachyon/tabs/diagnostic/initController.ts:1111
-#: src/tachyon/tabs/diagnostic/initController.ts:1169
+#: src/tachyon/tabs/diagnostic/initController.ts:1019
+#: src/tachyon/tabs/diagnostic/initController.ts:1051
+#: src/tachyon/tabs/diagnostic/initController.ts:1110
+#: src/tachyon/tabs/diagnostic/initController.ts:1168
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2499
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3014
 msgid "Unknown error"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:121
+#: src/tachyon/switchHistory.ts:127
 msgid "Unknown reason"
 msgstr ""
 
@@ -19180,7 +19190,7 @@ msgid "Upstream Provider / ASN"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:8032
-#: src/tachyon/tabs/diagnostic/initController.ts:2209
+#: src/tachyon/tabs/diagnostic/initController.ts:2199
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:636
 msgid "Uptime"
 msgstr ""
@@ -19634,7 +19644,7 @@ msgstr ""
 msgid "Video streaming & Google services"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1093
+#: src/tachyon/tabs/diagnostic/initController.ts:1092
 #: src/tachyon/tabs/diagnostic/partials/renderAvailableActions.ts:296
 msgid "View logs"
 msgstr ""
@@ -19830,14 +19840,6 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:691
 msgid "Watchdog recoveries:"
-msgstr ""
-
-#: src/tachyon/tabs/diagnostic/initController.ts:2094
-msgid "Watchdog: active"
-msgstr ""
-
-#: src/tachyon/tabs/diagnostic/initController.ts:2095
-msgid "Watchdog: off"
 msgstr ""
 
 #: src/tachyon/tabs/updates/initController.ts:2117
@@ -20059,9 +20061,10 @@ msgstr ""
 
 #: src/tachyon/studioDeck.ts:3822
 #: src/tachyon/tabs/dashboard/inboundServers.ts:974
-#: src/tachyon/tabs/diagnostic/initController.ts:2083
-#: src/tachyon/tabs/diagnostic/initController.ts:2138
-#: src/tachyon/tabs/diagnostic/initController.ts:2351
+#: src/tachyon/tabs/diagnostic/initController.ts:2073
+#: src/tachyon/tabs/diagnostic/initController.ts:2084
+#: src/tachyon/tabs/diagnostic/initController.ts:2128
+#: src/tachyon/tabs/diagnostic/initController.ts:2341
 msgid "active"
 msgstr ""
 
@@ -20124,15 +20127,15 @@ msgstr ""
 msgid "conns"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1996
+#: src/tachyon/tabs/diagnostic/initController.ts:1995
 msgid "d"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2287
+#: src/tachyon/tabs/diagnostic/initController.ts:2277
 msgid "default"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2347
+#: src/tachyon/tabs/diagnostic/initController.ts:2337
 msgid "deferred"
 msgstr ""
 
@@ -20313,7 +20316,7 @@ msgstr ""
 msgid "e.g. ws, grpc"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:257
+#: src/tachyon/switchHistory.ts:263
 msgid "elapsed"
 msgstr ""
 
@@ -20331,7 +20334,7 @@ msgstr ""
 msgid "endpoints OK"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2265
+#: src/tachyon/tabs/diagnostic/initController.ts:2255
 msgid "entries"
 msgstr ""
 
@@ -20387,7 +20390,7 @@ msgstr ""
 msgid "gRPC service"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2287
+#: src/tachyon/tabs/diagnostic/initController.ts:2277
 msgid "guard on"
 msgstr ""
 
@@ -20395,8 +20398,8 @@ msgstr ""
 msgid "guest mode"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1996
-#: src/tachyon/tabs/diagnostic/initController.ts:1999
+#: src/tachyon/tabs/diagnostic/initController.ts:1995
+#: src/tachyon/tabs/diagnostic/initController.ts:1998
 msgid "h"
 msgstr ""
 
@@ -20422,7 +20425,7 @@ msgstr ""
 msgid "iptables chains"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2305
+#: src/tachyon/tabs/diagnostic/initController.ts:2295
 msgid "ipv6_only warning"
 msgstr ""
 
@@ -20434,15 +20437,15 @@ msgstr ""
 msgid "is unavailable"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:289
+#: src/tachyon/switchHistory.ts:295
 msgid "latency tolerance"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:282
+#: src/tachyon/switchHistory.ts:288
 msgid "latency tolerance is not applied in strict Priority (selection follows tier order and stability limit)"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:263
+#: src/tachyon/switchHistory.ts:269
 msgid "limit"
 msgstr ""
 
@@ -20459,8 +20462,8 @@ msgstr ""
 msgid "lookbehind (?<=...)"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1999
-#: src/tachyon/tabs/diagnostic/initController.ts:2001
+#: src/tachyon/tabs/diagnostic/initController.ts:1998
+#: src/tachyon/tabs/diagnostic/initController.ts:2000
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:72
 msgid "m"
 msgstr ""
@@ -20514,7 +20517,7 @@ msgstr ""
 msgid "min/day"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:274
+#: src/tachyon/switchHistory.ts:280
 msgid "mode"
 msgstr ""
 
@@ -20522,14 +20525,14 @@ msgstr ""
 msgid "more"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:184
-#: src/tachyon/switchHistory.ts:253
-#: src/tachyon/switchHistory.ts:257
+#: src/tachyon/switchHistory.ts:190
+#: src/tachyon/switchHistory.ts:259
 #: src/tachyon/switchHistory.ts:263
-#: src/tachyon/switchHistory.ts:266
-#: src/tachyon/switchHistory.ts:277
-#: src/tachyon/switchHistory.ts:289
-#: src/tachyon/switchHistory.ts:399
+#: src/tachyon/switchHistory.ts:269
+#: src/tachyon/switchHistory.ts:272
+#: src/tachyon/switchHistory.ts:283
+#: src/tachyon/switchHistory.ts:295
+#: src/tachyon/switchHistory.ts:405
 #: src/tachyon/tabs/dashboard/initController.ts:3301
 #: src/tachyon/tabs/dashboard/initController.ts:3304
 #: src/tachyon/tabs/dashboard/initController.ts:3308
@@ -20570,7 +20573,7 @@ msgstr ""
 msgid "no devices"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2285
+#: src/tachyon/tabs/diagnostic/initController.ts:2275
 msgid "no prefix"
 msgstr ""
 
@@ -20594,7 +20597,8 @@ msgstr ""
 
 #: src/tachyon/tabs/dashboard/initController.ts:7258
 #: src/tachyon/tabs/dashboard/initController.ts:7259
-#: src/tachyon/tabs/diagnostic/initController.ts:2286
+#: src/tachyon/tabs/diagnostic/initController.ts:2084
+#: src/tachyon/tabs/diagnostic/initController.ts:2276
 msgid "off"
 msgstr ""
 
@@ -20639,8 +20643,8 @@ msgstr ""
 msgid "pre-release"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:1509
-#: src/tachyon/tabs/diagnostic/initController.ts:1514
+#: src/tachyon/tabs/diagnostic/initController.ts:1508
+#: src/tachyon/tabs/diagnostic/initController.ts:1513
 msgid "probe-tls failed."
 msgstr ""
 
@@ -20648,7 +20652,7 @@ msgstr ""
 msgid "profiles"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2342
+#: src/tachyon/tabs/diagnostic/initController.ts:2332
 msgid "quarantine"
 msgstr ""
 
@@ -20755,16 +20759,16 @@ msgstr ""
 msgid "stability (3x)"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:266
+#: src/tachyon/switchHistory.ts:272
 msgid "stability cost"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:277
+#: src/tachyon/switchHistory.ts:283
 msgid "stability limit"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2083
-#: src/tachyon/tabs/diagnostic/initController.ts:2138
+#: src/tachyon/tabs/diagnostic/initController.ts:2073
+#: src/tachyon/tabs/diagnostic/initController.ts:2128
 msgid "stopped"
 msgstr ""
 
@@ -20788,7 +20792,7 @@ msgstr ""
 msgid "tachyon-core binary is not installed on the router"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:548
+#: src/tachyon/tabs/diagnostic/initController.ts:547
 msgid "tachyon-core memory caches trimmed"
 msgstr ""
 
@@ -20796,7 +20800,7 @@ msgstr ""
 msgid "tachyon-core memory usage, DNS tables state and outbound activity"
 msgstr ""
 
-#: src/tachyon/switchHistory.ts:186
+#: src/tachyon/switchHistory.ts:192
 msgid "tier"
 msgstr ""
 
@@ -20858,7 +20862,7 @@ msgstr ""
 msgid "vpn:// link or .conf file content"
 msgstr ""
 
-#: src/tachyon/tabs/diagnostic/initController.ts:2108
+#: src/tachyon/tabs/diagnostic/initController.ts:2098
 msgid "warning"
 msgstr ""
 

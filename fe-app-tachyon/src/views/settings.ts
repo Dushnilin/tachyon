@@ -3987,8 +3987,8 @@ function createComponentsVisibilityWidget(option, section_id) {
       id: 'tachyon',
       label: 'Tachyon',
       desc: _tr(
-        'Основной сервис оркестрации и веб-интерфейс LuCI',
-        'Core orchestration service and LuCI application',
+        'Основной сервис оркестрации и веб-интерфейс',
+        'Core orchestration service and web interface',
       ),
       defaultVisible: true,
       fixed: true,
