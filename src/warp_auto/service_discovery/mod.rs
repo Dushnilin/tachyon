@@ -1645,6 +1645,9 @@ pub async fn deploy_warp_auto_slots(core: &Arc<CoreManager>, req: &Value) -> any
                     bal.enabled = true;
                     bal.balancer_type = "urltest".to_string();
                     bal.include_servers = effective_tags.clone();
+                    if bal.check_interval == 0 {
+                        bal.check_interval = 30;
+                    }
                     if bal.tolerance == 0 {
                         bal.tolerance = 50;
                     }
@@ -1655,6 +1658,7 @@ pub async fn deploy_warp_auto_slots(core: &Arc<CoreManager>, req: &Value) -> any
                         name: format!("WARP Auto ({source_id_for_patch})"),
                         balancer_type: "urltest".to_string(),
                         mode: "least_test".to_string(),
+                        check_interval: 30,
                         tolerance: 50,
                         include_servers: effective_tags.clone(),
                         ..Default::default()

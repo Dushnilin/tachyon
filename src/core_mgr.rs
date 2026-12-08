@@ -9750,7 +9750,9 @@ impl CoreManager {
                     });
                 }
                 #[cfg(feature = "warp-auto")]
-                if tick_count == 12 || tick_count.is_multiple_of(120) {
+                // Lightweight in-memory /tachyon/health check every 60s (20 × 3s tick);
+                // scheduled full rescans still honor each source's configured interval_mins.
+                if tick_count == 12 || tick_count.is_multiple_of(20) {
                     let warp_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
                         crate::warp_auto::tick_due_warp_auto_sources(&warp_mgr).await;

@@ -298,7 +298,10 @@ async fn offline_catalog_and_safe_redacted_export_and_deploy_section_balancer() 
             .await
             .balancers
             .iter()
-            .any(|b| b.id == "bal_wa_wa_sa" && b.balancer_type == "urltest")
+            .any(|b| b.id == "bal_wa_wa_sa"
+                && b.balancer_type == "urltest"
+                && b.check_interval == 30
+                && b.tolerance == 50)
     );
 
     // Deploy to sec1 merges WARP slot tags while preserving existing keep-me tag

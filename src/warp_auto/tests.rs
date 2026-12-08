@@ -2958,6 +2958,169 @@ fn policy_mismatch_bypasses_cooldown_while_unreachable_still_honors_it() {
 }
 
 #[test]
+fn reactive_health_tick_monitors_before_6h_interval_and_repairs_dead_slot() {
+    let mut src = sample_src("wa_react");
+    src.warp_auto_interval_mins = Some(360);
+    src.cached_nodes = vec![crate::store::ParsedProxyNode {
+        tag: "warp-auto-wa_react-1".to_string(),
+        protocol: "awg31".to_string(),
+        server: "188.114.96.10".to_string(),
+        server_port: 500,
+        country: "DE".to_string(),
+        raw_uri: String::new(),
+        outbound_json: Value::Null,
+    }];
+
+    let base_slot = WarpSlotState {
+        slot: 1,
+        tag: "warp-auto-wa_react-1".to_string(),
+        protocol: "awg31".to_string(),
+        endpoint: "188.114.96.10:500".to_string(),
+        host: "188.114.96.10".to_string(),
+        port: 500,
+        data_ok: true,
+        data_bytes: 65_536,
+        health: SlotHealthState::Healthy,
+        last_replaced_unix: 1000,
+        ..Default::default()
+    };
+    let mut st = WarpAutoStateFile {
+        source_id: "wa_react".to_string(),
+        last_scan_unix: 1000,
+        slots: vec![base_slot],
+        ..Default::default()
+    };
+    let mut counters = HashMap::new();
+    let mut hm = HashMap::new();
+
+    // Only 60s since last scan (now = 1060, well before 360*60s=21600s): establish baseline in RAM.
+    hm.insert(
+        "warp-auto-wa_react-1".to_string(),
+        json!({ "dial_ok": 10, "dial_fail": 0, "wg_up": true }),
+    );
+    let (p0, scan0) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st.clone()),
+        Some(&hm),
+        42,
+        &mut counters,
+        1060,
+        false,
+    );
+    assert!(p0.is_none());
+    assert!(scan0.is_none());
+
+    // +60s (now = 1120): TSPU blocks port 500 -> urltest fails twice (delta_fail = 2, delta_ok = 0).
+    // Transitions to Suspect and persists state, no scan yet until streak == 2.
+    hm.insert(
+        "warp-auto-wa_react-1".to_string(),
+        json!({ "dial_ok": 10, "dial_fail": 2, "wg_up": false }),
+    );
+    let (p1, scan1) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st.clone()),
+        Some(&hm),
+        42,
+        &mut counters,
+        1120,
+        false,
+    );
+    st = p1.expect("first failure streak must persist Suspect state");
+    assert_eq!(st.slots[0].health, SlotHealthState::Suspect);
+    assert!(scan1.is_none());
+
+    // +100s (now = 1170, within 180s reactive slot cooldown): fail_streak == 2 -> Unreachable persisted,
+    // waits cleanly for 180s reactive cooldown before scanning.
+    hm.insert(
+        "warp-auto-wa_react-1".to_string(),
+        json!({ "dial_ok": 10, "dial_fail": 4, "wg_up": false }),
+    );
+    let (p2, scan2) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st.clone()),
+        Some(&hm),
+        42,
+        &mut counters,
+        1170,
+        false,
+    );
+    st = p2.expect("second failure streak must persist Unreachable");
+    assert_eq!(st.slots[0].health, SlotHealthState::Unreachable);
+    assert!(
+        scan2.is_none(),
+        "reactive cooldown (<180s) prevents thrashing"
+    );
+
+    // +180s (now = 1180 >= 1000 + 180s): reactive repair scan triggers with 180s cooldown,
+    // even though scheduled 6h interval (21600s) has not elapsed!
+    hm.insert(
+        "warp-auto-wa_react-1".to_string(),
+        json!({ "dial_ok": 10, "dial_fail": 6, "wg_up": false }),
+    );
+    let (_p3, scan3) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st.clone()),
+        Some(&hm),
+        42,
+        &mut counters,
+        1180,
+        false,
+    );
+    assert_eq!(scan3, Some(REACTIVE_REPAIR_COOLDOWN_SECS));
+
+    // Manual-only interval_mins == 0 must suppress background reactive/scheduled scans.
+    let mut manual_src = src;
+    manual_src.warp_auto_interval_mins = Some(0);
+    let (p_man, scan_man) = evaluate_warp_auto_tick_action(
+        &manual_src,
+        Some(st),
+        Some(&hm),
+        42,
+        &mut counters,
+        1180,
+        false,
+    );
+    assert!(p_man.is_none());
+    assert!(scan_man.is_none());
+
+    // Empty-pool loop prevention:
+    // 1) Never scanned before (last_scan_unix == 0, cached_nodes empty) -> triggers initial scan.
+    let mut empty_src = sample_src("wa_empty");
+    empty_src.warp_auto_interval_mins = Some(360);
+    empty_src.cached_nodes.clear();
+    let mut c2 = HashMap::new();
+    let st_never = WarpAutoStateFile {
+        source_id: "wa_empty".to_string(),
+        last_scan_unix: 0,
+        ..Default::default()
+    };
+    let (_, scan_init) =
+        evaluate_warp_auto_tick_action(&empty_src, Some(st_never), None, 42, &mut c2, 2000, false);
+    assert_eq!(scan_init, Some(DEFAULT_COOLDOWN_SECS));
+
+    // 2) Already scanned recently with 0 results (last_scan_unix > 0, interval not elapsed) -> must NOT spin every 60s!
+    let st_failed_empty = WarpAutoStateFile {
+        source_id: "wa_empty".to_string(),
+        last_scan_unix: 2000,
+        next_allowed_scan_unix: 0,
+        ..Default::default()
+    };
+    let (_, scan_spin) = evaluate_warp_auto_tick_action(
+        &empty_src,
+        Some(st_failed_empty),
+        None,
+        42,
+        &mut c2,
+        2060,
+        false,
+    );
+    assert!(
+        scan_spin.is_none(),
+        "empty pool after recent failed scan must wait for scheduled interval instead of looping every 60s"
+    );
+}
+
+#[test]
 fn classify_post_apply_outcome_preserves_partial_wg_only_on_final_attempt() {
     assert_eq!(
         classify_post_apply_outcome(2, true, false),
@@ -2975,6 +3138,200 @@ fn classify_post_apply_outcome_preserves_partial_wg_only_on_final_attempt() {
         classify_post_apply_outcome(2, true, true),
         PostApplyDisposition::CommitPartialSuspect
     );
+}
+
+#[test]
+fn reactive_tick_detects_wireguard_tx_only_stall_and_recovers_on_rx() {
+    let src = crate::store::OutboundSource {
+        id: "wa_wg_tx".to_string(),
+        enabled: true,
+        source_type: "warp_auto".to_string(),
+        warp_auto_protocol: "awg31".to_string(),
+        warp_auto_interval_mins: Some(360),
+        cached_nodes: vec![crate::store::ParsedProxyNode {
+            tag: "warp-auto-wa_wg_tx-1".to_string(),
+            protocol: "awg".to_string(),
+            server: "162.159.195.1".to_string(),
+            server_port: 8319,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let st0 = WarpAutoStateFile {
+        source_id: "wa_wg_tx".to_string(),
+        last_scan_unix: 1000,
+        slots: vec![WarpSlotState {
+            slot: 1,
+            tag: "warp-auto-wa_wg_tx-1".to_string(),
+            endpoint: "162.159.195.1:8319".to_string(),
+            health: SlotHealthState::Healthy,
+            last_replaced_unix: 1000,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut counters = HashMap::new();
+    let mut hm = HashMap::new();
+
+    // Baseline: real tachyon-core keeps dial_ok=0/dial_fail=0 for WireGuard.
+    hm.insert(
+        "warp-auto-wa_wg_tx-1".to_string(),
+        json!({
+            "type": "WireGuard",
+            "dial_ok": 0,
+            "dial_fail": 0,
+            "wg_up": true,
+            "wg_rx_bytes": 9000,
+            "wg_tx_bytes": 4000,
+        }),
+    );
+    let (p0, s0) =
+        evaluate_warp_auto_tick_action(&src, Some(st0), Some(&hm), 77, &mut counters, 1060, false);
+    assert!(p0.is_none() && s0.is_none());
+
+    // Idle WireGuard with wg_up=false and zero TX must NOT false-trigger.
+    hm.insert(
+        "warp-auto-wa_wg_tx-1".to_string(),
+        json!({
+            "type": "WireGuard",
+            "dial_ok": 0,
+            "dial_fail": 0,
+            "wg_up": false,
+            "wg_rx_bytes": 9000,
+            "wg_tx_bytes": 4000,
+        }),
+    );
+    let (p_idle, s_idle) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(WarpAutoStateFile {
+            source_id: "wa_wg_tx".to_string(),
+            last_scan_unix: 1000,
+            slots: vec![WarpSlotState {
+                slot: 1,
+                tag: "warp-auto-wa_wg_tx-1".to_string(),
+                endpoint: "162.159.195.1:8319".to_string(),
+                health: SlotHealthState::Healthy,
+                last_replaced_unix: 1000,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        Some(&hm),
+        77,
+        &mut counters,
+        1120,
+        false,
+    );
+    assert!(p_idle.is_none() && s_idle.is_none());
+
+    // Blackholed port: TX grows (+208B) with 0 RX bytes -> Strike 1 (Suspect).
+    hm.insert(
+        "warp-auto-wa_wg_tx-1".to_string(),
+        json!({
+            "type": "WireGuard",
+            "dial_ok": 0,
+            "dial_fail": 0,
+            "wg_up": true,
+            "wg_rx_bytes": 9000,
+            "wg_tx_bytes": 4208,
+        }),
+    );
+    let st_base = WarpAutoStateFile {
+        source_id: "wa_wg_tx".to_string(),
+        last_scan_unix: 1000,
+        slots: vec![WarpSlotState {
+            slot: 1,
+            tag: "warp-auto-wa_wg_tx-1".to_string(),
+            endpoint: "162.159.195.1:8319".to_string(),
+            health: SlotHealthState::Healthy,
+            last_replaced_unix: 1000,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let (p1, s1) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st_base),
+        Some(&hm),
+        77,
+        &mut counters,
+        1180,
+        false,
+    );
+    let st1 = p1.expect("first TX-only stall should mark Suspect");
+    assert_eq!(st1.slots[0].health, SlotHealthState::Suspect);
+    assert_eq!(st1.slots[0].fail_streak, 1);
+    assert!(s1.is_none());
+
+    // Recovery check: if RX resumes on the next tick, fail_streak resets to 0.
+    hm.insert(
+        "warp-auto-wa_wg_tx-1".to_string(),
+        json!({
+            "type": "WireGuard",
+            "dial_ok": 0,
+            "dial_fail": 0,
+            "wg_up": true,
+            "wg_rx_bytes": 9500,
+            "wg_tx_bytes": 4400,
+        }),
+    );
+    let (p_rec, s_rec) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st1.clone()),
+        Some(&hm),
+        77,
+        &mut counters,
+        1240,
+        false,
+    );
+    let st_rec = p_rec.expect("resumed WG RX traffic must clear Suspect streak");
+    assert_eq!(st_rec.slots[0].health, SlotHealthState::Healthy);
+    assert_eq!(st_rec.slots[0].fail_streak, 0);
+    assert!(s_rec.is_none());
+
+    // Two consecutive TX-only ticks past reactive cooldown -> Strike 1 (Suspect), then Strike 2 (Unreachable + scan)!
+    hm.insert(
+        "warp-auto-wa_wg_tx-1".to_string(),
+        json!({
+            "type": "WireGuard",
+            "dial_ok": 0,
+            "dial_fail": 0,
+            "wg_up": true,
+            "wg_rx_bytes": 9500,
+            "wg_tx_bytes": 4650,
+        }),
+    );
+    let (p2, s2) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st_rec),
+        Some(&hm),
+        77,
+        &mut counters,
+        1300,
+        false,
+    );
+    let st2 = p2.expect("first TX-only tick after recovery must persist Suspect");
+    assert_eq!(st2.slots[0].health, SlotHealthState::Suspect);
+    assert_eq!(st2.slots[0].fail_streak, 1);
+    assert!(s2.is_none());
+
+    hm.insert(
+        "warp-auto-wa_wg_tx-1".to_string(),
+        json!({
+            "type": "WireGuard",
+            "dial_ok": 0,
+            "dial_fail": 0,
+            "wg_up": true,
+            "wg_rx_bytes": 9500,
+            "wg_tx_bytes": 4900,
+        }),
+    );
+    let (p3, scan_trigger) =
+        evaluate_warp_auto_tick_action(&src, Some(st2), Some(&hm), 77, &mut counters, 1360, false);
+    let st3 = p3.expect("second TX-only tick must persist Unreachable");
+    assert_eq!(st3.slots[0].health, SlotHealthState::Unreachable);
+    assert_eq!(st3.slots[0].fail_streak, 2);
+    assert_eq!(scan_trigger, Some(REACTIVE_REPAIR_COOLDOWN_SECS));
 }
 
 #[test]

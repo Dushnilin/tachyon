@@ -1804,6 +1804,8 @@ pub(super) struct RuntimeDialBaseline {
     pub core_pid: u32,
     pub dial_ok: u64,
     pub dial_fail: u64,
+    pub wg_rx_bytes: u64,
+    pub wg_tx_bytes: u64,
 }
 
 static RUNTIME_DIAL_COUNTERS: OnceLock<StdMutex<HashMap<String, RuntimeDialBaseline>>> =
@@ -1828,8 +1830,12 @@ fn reset_runtime_dial_counters_for_source(source_id: &str) {
     }
 }
 
-/// Evaluates delta `dial_ok`/`dial_fail` in RAM (`RUNTIME_DIAL_COUNTERS` or caller-provided map)
-/// without writing persistent state JSON on steady-state counter ticks.
+/// Minimum WireGuard TX byte growth across a tick with zero RX bytes treated as a peer blackhole.
+const WG_BLACKHOLE_MIN_TX_DELTA_BYTES: u64 = 128;
+
+/// Evaluates delta `dial_ok`/`dial_fail` and WireGuard RX/TX byte counters in RAM
+/// (`RUNTIME_DIAL_COUNTERS` or caller-provided map) without writing persistent state JSON on
+/// steady-state counter ticks.
 /// Returns `(persist_mutated, needs_scan)` — `persist_mutated` is true only when `slot.health`
 /// or `slot.fail_streak` changes.
 pub(super) fn tick_slot_metrics_in_memory(
@@ -1847,6 +1853,11 @@ pub(super) fn tick_slot_metrics_in_memory(
         let dial_ok = h.get("dial_ok").and_then(Value::as_u64).unwrap_or(0);
         let dial_fail = h.get("dial_fail").and_then(Value::as_u64).unwrap_or(0);
         let wg_up = h.get("wg_up").and_then(Value::as_bool);
+        let wg_rx_bytes = h.get("wg_rx_bytes").and_then(Value::as_u64).unwrap_or(0);
+        let wg_tx_bytes = h.get("wg_tx_bytes").and_then(Value::as_u64).unwrap_or(0);
+        let wg_age_secs = h.get("wg_last_handshake_age_secs").and_then(Value::as_u64);
+        let is_wireguard =
+            wg_up.is_some() || h.get("type").and_then(Value::as_str) == Some("WireGuard");
 
         let effective_pid = if core_pid == 0 { 1 } else { core_pid };
         let Some(prev) = counters.get(&slot.tag).copied() else {
@@ -1856,13 +1867,18 @@ pub(super) fn tick_slot_metrics_in_memory(
                     core_pid: effective_pid,
                     dial_ok,
                     dial_fail,
+                    wg_rx_bytes,
+                    wg_tx_bytes,
                 },
             );
             continue;
         };
 
         let pid_changed = core_pid != 0 && prev.core_pid != 0 && prev.core_pid != core_pid;
-        let counters_reset = dial_ok < prev.dial_ok || dial_fail < prev.dial_fail;
+        let counters_reset = dial_ok < prev.dial_ok
+            || dial_fail < prev.dial_fail
+            || wg_rx_bytes < prev.wg_rx_bytes
+            || wg_tx_bytes < prev.wg_tx_bytes;
         if pid_changed || counters_reset {
             counters.insert(
                 slot.tag.clone(),
@@ -1870,6 +1886,8 @@ pub(super) fn tick_slot_metrics_in_memory(
                     core_pid: effective_pid,
                     dial_ok,
                     dial_fail,
+                    wg_rx_bytes,
+                    wg_tx_bytes,
                 },
             );
             continue;
@@ -1877,6 +1895,8 @@ pub(super) fn tick_slot_metrics_in_memory(
 
         let delta_ok = dial_ok.saturating_sub(prev.dial_ok);
         let delta_fail = dial_fail.saturating_sub(prev.dial_fail);
+        let delta_wg_rx = wg_rx_bytes.saturating_sub(prev.wg_rx_bytes);
+        let delta_wg_tx = wg_tx_bytes.saturating_sub(prev.wg_tx_bytes);
         counters.insert(
             slot.tag.clone(),
             RuntimeDialBaseline {
@@ -1887,11 +1907,20 @@ pub(super) fn tick_slot_metrics_in_memory(
                 },
                 dial_ok,
                 dial_fail,
+                wg_rx_bytes,
+                wg_tx_bytes,
             },
         );
 
+        let wg_tx_only_stall = is_wireguard
+            && delta_ok == 0
+            && delta_wg_rx == 0
+            && (delta_wg_tx >= WG_BLACKHOLE_MIN_TX_DELTA_BYTES
+                || ((wg_up == Some(false) || wg_age_secs.is_some_and(|age| age > 180))
+                    && delta_wg_tx > 0));
         let looks_bad = (wg_up == Some(false) && delta_fail > delta_ok && delta_fail >= 2)
-            || (delta_fail >= 3 && delta_ok == 0);
+            || (delta_fail >= 2 && delta_ok == 0)
+            || wg_tx_only_stall;
         if looks_bad {
             slot.fail_streak = slot.fail_streak.saturating_add(1);
             slot.health = if slot.fail_streak >= 2 {
@@ -1901,7 +1930,7 @@ pub(super) fn tick_slot_metrics_in_memory(
                 SlotHealthState::Suspect
             };
             persist_mutated = true;
-        } else if delta_ok > 0 && slot.fail_streak > 0 {
+        } else if (delta_ok > 0 || (is_wireguard && delta_wg_rx > 0)) && slot.fail_streak > 0 {
             slot.fail_streak = 0;
             slot.health = SlotHealthState::Healthy;
             persist_mutated = true;
@@ -1913,6 +1942,7 @@ pub(super) fn tick_slot_metrics_in_memory(
 /// Evaluates delta `dial_ok`/`dial_fail` since the previous sample using process-local RAM baselines
 /// so long-running nodes avoid periodic NAND rewrites on steady-state dial counter increments.
 /// Returns `(persist_mutated, needs_scan)`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn update_slot_health_from_runtime_metrics(
     st: &mut WarpAutoStateFile,
     hm: &HashMap<String, Value>,
@@ -1924,40 +1954,102 @@ pub fn update_slot_health_from_runtime_metrics(
     tick_slot_metrics_in_memory(&mut guard, st, hm, core_pid)
 }
 
-/// Periodic conservative maintenance tick called from `CoreManager::spawn_background_loop`.
+/// Evaluates whether a source needs a state file persist and/or scheduled or reactive repair scan.
+/// Returns `(mutated_state_to_save, optional_cooldown_secs_for_scan)`.
+pub(super) fn evaluate_warp_auto_tick_action(
+    src: &crate::store::OutboundSource,
+    st_opt: Option<WarpAutoStateFile>,
+    hm: Option<&HashMap<String, Value>>,
+    core_pid: u32,
+    counters: &mut HashMap<String, RuntimeDialBaseline>,
+    now: i64,
+    scan_running: bool,
+) -> (Option<WarpAutoStateFile>, Option<i64>) {
+    if !src.enabled || src.source_type != "warp_auto" || scan_running {
+        return (None, None);
+    }
+    let interval_mins = effective_interval_mins(src);
+    if interval_mins == 0 {
+        // Manual-only interval (`0`): skip periodic and reactive background scans!
+        return (None, None);
+    }
+    let next_ok = st_opt
+        .as_ref()
+        .map(|x| x.next_allowed_scan_unix)
+        .unwrap_or(0);
+    if now < next_ok {
+        return (None, None);
+    }
+
+    let interval_secs = i64::from(interval_mins) * 60;
+    let last_scan = st_opt.as_ref().map(|x| x.last_scan_unix).unwrap_or(0);
+    let needs_initial = last_scan == 0 && src.cached_nodes.is_empty();
+    let scheduled_due = needs_initial || now.saturating_sub(last_scan) >= interval_secs;
+
+    let mut persist_state = None;
+    let mut reactive_repair_ready = false;
+
+    if let Some(mut st) = st_opt {
+        let mut needs_repair = false;
+        if let Some(hm_map) = hm {
+            let (mutated, repair_flag) =
+                tick_slot_metrics_in_memory(counters, &mut st, hm_map, core_pid);
+            needs_repair = repair_flag;
+            if mutated {
+                persist_state = Some(st.clone());
+            }
+        }
+        let has_unreachable_ready = st.slots.iter().any(|slot| {
+            slot.health != SlotHealthState::Empty
+                && !slot.endpoint.is_empty()
+                && (slot.health == SlotHealthState::Unreachable || slot.fail_streak >= 2)
+                && (slot.last_replaced_unix == 0
+                    || now.saturating_sub(slot.last_replaced_unix) >= REACTIVE_REPAIR_COOLDOWN_SECS)
+        });
+        reactive_repair_ready = (needs_repair || has_unreachable_ready)
+            && now.saturating_sub(st.last_scan_unix) >= REACTIVE_SCAN_MIN_GAP_SECS
+            && has_unreachable_ready;
+    } else if hm.is_some() {
+        return (None, Some(DEFAULT_COOLDOWN_SECS));
+    }
+
+    let trigger_cooldown = if reactive_repair_ready {
+        Some(REACTIVE_REPAIR_COOLDOWN_SECS)
+    } else if scheduled_due {
+        Some(DEFAULT_COOLDOWN_SECS)
+    } else {
+        None
+    };
+
+    (persist_state, trigger_cooldown)
+}
+
+/// Periodic lightweight health monitor & conservative maintenance tick called from `CoreManager::spawn_background_loop`.
 pub async fn tick_due_warp_auto_sources(core: &Arc<CoreManager>) {
-    let due_ids: Vec<(String, i64, bool)> = {
+    let active_sources: Vec<crate::store::OutboundSource> = {
         let data = core.state.data.read().await;
         let now = unix_now_secs();
         let data_dir = data_dir_for_state(&core.state);
         data.outbound_sources
             .iter()
-            .filter(|s| s.enabled && s.source_type == "warp_auto")
+            .filter(|s| s.enabled && s.source_type == "warp_auto" && effective_interval_mins(s) > 0)
             .filter_map(|s| {
-                let interval_mins = effective_interval_mins(s);
+                if get_scan_progress(&s.id).running {
+                    return None;
+                }
                 let st_path = state_file_path(&data_dir, &s.id);
-                let st = load_state_file(&st_path);
-                let last_scan = st.as_ref().map(|x| x.last_scan_unix).unwrap_or(0);
-                let next_ok = st.as_ref().map(|x| x.next_allowed_scan_unix).unwrap_or(0);
-                if now < next_ok || get_scan_progress(&s.id).running {
+                let next_ok = load_state_file(&st_path)
+                    .map(|x| x.next_allowed_scan_unix)
+                    .unwrap_or(0);
+                if now < next_ok {
                     return None;
                 }
-                if interval_mins == 0 {
-                    // Manual-only interval (`0`): skip periodic background scans!
-                    return None;
-                }
-                let interval_secs = i64::from(interval_mins) * 60;
-                let needs_initial = s.cached_nodes.is_empty();
-                if needs_initial || now.saturating_sub(last_scan) >= interval_secs {
-                    Some((s.id.clone(), last_scan, needs_initial))
-                } else {
-                    None
-                }
+                Some(s.clone())
             })
             .collect()
     };
 
-    if due_ids.is_empty() {
+    if active_sources.is_empty() {
         return;
     }
 
@@ -1979,26 +2071,33 @@ pub async fn tick_due_warp_auto_sources(core: &Arc<CoreManager>) {
             Some(m)
         });
 
+    let now = unix_now_secs();
     let data_dir = data_dir_for_state(&core.state);
-    for (id, _last_scan, needs_initial) in due_ids {
-        let mut should_scan = needs_initial;
-        if let Some(ref hm) = health_map {
-            let st_path = state_file_path(&data_dir, &id);
-            if let Some(mut st) = load_state_file(&st_path) {
-                let (mutated, needs_repair) =
-                    update_slot_health_from_runtime_metrics(&mut st, hm, core_pid);
-                if needs_repair {
-                    should_scan = true;
-                }
-                if mutated {
-                    let _ = save_state_file(&st_path, &st);
-                }
-            } else {
-                should_scan = true;
-            }
+    for src in active_sources {
+        let st_path = state_file_path(&data_dir, &src.id);
+        let st_opt = load_state_file(&st_path);
+        let (persist_st, scan_cooldown) = {
+            let mut guard = runtime_dial_counters()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            evaluate_warp_auto_tick_action(
+                &src,
+                st_opt,
+                health_map.as_ref(),
+                core_pid,
+                &mut guard,
+                now,
+                get_scan_progress(&src.id).running,
+            )
+        };
+        if let Some(st_to_save) = persist_st {
+            let _ = save_state_file(&st_path, &st_to_save);
         }
-        if should_scan {
-            let _ = Box::pin(scan_and_reconcile_source(core, &id, false)).await;
+        if let Some(cooldown) = scan_cooldown {
+            let _ = Box::pin(scan_and_reconcile_source_with_cooldown(
+                core, &src.id, false, cooldown,
+            ))
+            .await;
         }
     }
 }
