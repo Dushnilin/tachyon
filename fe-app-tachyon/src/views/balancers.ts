@@ -1257,6 +1257,68 @@ function createBalancersContent(section) {
 
   o = section.option(
     form.Flag,
+    'passive_check',
+    _tr('Пассивная детекция сбоев', 'Passive Failure Detection'),
+    _tr(
+      'Позволяет отслеживать неудачные подключения между активными проверками и понижать приоритет проблемных серверов.',
+      'Allow passive connection failure tracking to demote unhealthy servers between active health checks.',
+    ),
+  );
+  o.modalonly = true;
+  o.default = '1';
+  o.rmempty = false;
+
+  o = section.option(
+    form.ListValue,
+    'early_abort',
+    _tr(
+      'Раннее переключение при серии сбоев',
+      'Early Abort on Consecutive Failures',
+    ),
+    _tr(
+      'Автоматически переключает с активного узла после серии быстрых ошибок подключения. Режим «Авто» следует за настройкой пассивной детекции.',
+      'Automatically switches away from the active node after consecutive early connection failures. Auto follows Passive Failure Detection.',
+    ),
+  );
+  o.modalonly = true;
+  o.value('', _tr('Авто', 'Auto'));
+  o.value('1', _tr('Включено', 'Enabled'));
+  o.value('0', _tr('Выключено', 'Disabled'));
+  o.default = '';
+  o.rmempty = true;
+
+  o = section.option(
+    form.Value,
+    'early_abort_threshold',
+    _tr(
+      'Порог ошибок для раннего переключения',
+      'Early Abort Failure Threshold',
+    ),
+    _tr(
+      'Число подряд идущих сбоев до переключения активного узла (пусто — значение ядра по умолчанию).',
+      'Consecutive failures before early abort switches the active node (leave empty for engine default).',
+    ),
+  );
+  o.modalonly = true;
+  o.datatype = 'uinteger';
+  o.placeholder = '2';
+  o.rmempty = true;
+
+  o = section.option(
+    form.Value,
+    'early_abort_quarantine',
+    _tr('Длительность карантина узла', 'Early Abort Quarantine Duration'),
+    _tr(
+      'Пауза перед повторной попыткой для узла, снятого по серии сбоев (например, 30s или 1m30s; пусто — по умолчанию).',
+      'Cooldown before retrying an early-aborted node (duration like 30s or 1m30s; leave empty for default).',
+    ),
+  );
+  o.modalonly = true;
+  o.placeholder = '30s';
+  o.rmempty = true;
+
+  o = section.option(
+    form.Flag,
     'interrupt_exist_connections',
     _('Interrupt Existing Connections on Switch'),
     _(

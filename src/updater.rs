@@ -2714,6 +2714,21 @@ async fn build_release_json_from_atom_entry(
     })
 }
 
+fn expand_tag_candidates(raw_tag: &str) -> Vec<String> {
+    let clean = raw_tag.trim();
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![clean.to_string()];
+    let bare = clean.trim_start_matches(['v', 'V']);
+    if clean == bare {
+        out.push(format!("v{bare}"));
+    } else if !bare.is_empty() {
+        out.push(bare.to_string());
+    }
+    out
+}
+
 async fn fetch_component_release_json(
     core: &Arc<CoreManager>,
     canon: &str,
@@ -2744,12 +2759,14 @@ async fn fetch_component_release_json(
     let atom_url = format!("https://github.com/{repo}/releases.atom");
 
     if let Some(clean) = wanted_tag {
-        let url = format!("https://api.github.com/repos/{repo}/releases/tags/{clean}");
-        if let Ok(bytes) = fetch_github_no_cache(core, &url, 12, proxy, true).await
-            && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
-            && val.get("tag_name").is_some()
-        {
-            return Ok(val);
+        for cand in expand_tag_candidates(clean) {
+            let url = format!("https://api.github.com/repos/{repo}/releases/tags/{cand}");
+            if let Ok(bytes) = fetch_github_no_cache(core, &url, 12, proxy, true).await
+                && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+                && val.get("tag_name").is_some()
+            {
+                return Ok(val);
+            }
         }
 
         // Fallback without GitHub REST API rate limits: Atom feed + expanded_assets fragment.
@@ -3000,6 +3017,7 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
                 "message": msg,
                 "current_version": current,
                 "latest_version": latest,
+                "latest_tag": tag,
                 "release_url": release_url,
                 "release_notes": release_notes,
                 "changed": is_update_available_status(status),
@@ -3658,6 +3676,7 @@ async fn stage_release_binary(
                 "message": msg,
                 "current_version": current,
                 "latest_version": target_ver,
+                "latest_tag": tag,
                 "release_url": release_url,
                 "release_notes": release_notes,
                 "changed": false,
@@ -4524,6 +4543,7 @@ async fn run_component_job(
     action: String,
     arg: Option<String>,
 ) {
+    let pinned_tag = arg.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let result = match (canon.as_str(), action.as_str()) {
         (_, "check_update" | "check") => perform_check_update(&core, &canon, Some(&job_id)).await,
         (
@@ -4535,16 +4555,11 @@ async fn run_component_job(
             | "install_extended"
             | "install_extended_compressed"
             | "install_tiny"
-            | "install_lx",
-        ) => install_core_binary_release(&core, &job_id, &action, None).await,
-        ("sing_box", "install_version") => {
-            install_core_binary_release(&core, &job_id, &action, arg.as_deref()).await
-        }
-        ("tachyon", "install" | "reinstall") => {
-            install_tachyon_release(&core, &job_id, &action, None).await
-        }
-        ("tachyon", "install_version") => {
-            install_tachyon_release(&core, &job_id, &action, arg.as_deref()).await
+            | "install_lx"
+            | "install_version",
+        ) => install_core_binary_release(&core, &job_id, &action, pinned_tag).await,
+        ("tachyon", "install" | "reinstall" | "install_version") => {
+            install_tachyon_release(&core, &job_id, &action, pinned_tag).await
         }
         _ => {
             let sync_res = core.component_action(&canon, &action, arg.as_deref()).await;
@@ -9835,6 +9850,32 @@ arch mipsel-3.4_kn 20
         )
         .expect("must keep Atom candidate without assets field");
         assert_eq!(picked_atom["tag"], "v2.0.5");
+    }
+
+    #[test]
+    fn test_stable_vs_beta_selection_and_tag_candidates() {
+        let releases = vec![
+            json!({
+                "tag_name": "v2.0.2-beta.1",
+                "prerelease": true,
+                "draft": false,
+                "assets": [{ "name": "tachyon-aarch64-linux-musl.tar.gz" }]
+            }),
+            json!({
+                "tag_name": "v2.0.1",
+                "prerelease": false,
+                "draft": false,
+                "assets": [{ "name": "tachyon-aarch64-linux-musl.tar.gz" }]
+            }),
+        ];
+        let stable = pick_best_release(&releases, false, true).expect("stable release");
+        assert_eq!(stable["tag_name"], "v2.0.1");
+        let beta = pick_best_release(&releases, true, true).expect("beta release");
+        assert_eq!(beta["tag_name"], "v2.0.2-beta.1");
+
+        assert_eq!(expand_tag_candidates("2.0.1"), vec!["2.0.1", "v2.0.1"]);
+        assert_eq!(expand_tag_candidates("v2.0.1"), vec!["v2.0.1", "2.0.1"]);
+        assert!(expand_tag_candidates("   ").is_empty());
     }
 }
 

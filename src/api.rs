@@ -274,6 +274,10 @@ pub async fn run_server(state: Arc<AppState>, core: Arc<CoreManager>) -> anyhow:
 }
 
 fn discovery_router_name(d: &RouterStoreData) -> Option<String> {
+    let custom = d.settings.router_name.trim();
+    if !custom.is_empty() {
+        return Some(custom.to_string());
+    }
     let telegram_name = d.preserved_telegram_router_name();
     if !telegram_name.is_empty() {
         return Some(telegram_name);
@@ -439,21 +443,27 @@ async fn handle_conn(
     // Serve 1:1 TypeScript LuCI SPA (`fe-app-tachyon`) or login page at `/`, `/tachyon*`, and `/cgi-bin/luci/admin/services/tachyon*`
     if method == "GET" {
         if let Some(sub) = extract_luci_shell_subview(path) {
-            let (ui_lang, auth_enabled, auth_mode) = {
+            let (ui_lang, auth_enabled, auth_mode, custom_router_name) = {
                 let d = state.data.read().await;
                 (
                     d.settings.lang.clone(),
                     d.settings.panel_auth_enabled,
                     crate::store::effective_panel_auth_mode(&d.settings.panel_auth_mode),
+                    d.effective_custom_router_name(),
                 )
             };
             if auth_enabled
                 && !is_authenticated(state, token, local_ipc_hdr, peer_ip, local_ip).await
             {
-                let html = ubus_bridge::serve_login_page(&ui_lang, &auth_mode);
+                let html = ubus_bridge::serve_login_page_with_router_name(
+                    &ui_lang,
+                    &auth_mode,
+                    &custom_router_name,
+                );
                 return send_html(&mut stream, &html).await;
             }
-            let html = ubus_bridge::serve_luci_shell(sub, &ui_lang);
+            let html =
+                ubus_bridge::serve_luci_shell_with_router_name(sub, &ui_lang, &custom_router_name);
             return send_html(&mut stream, &html).await;
         }
         if path == "/favicon.svg" || path == "/favicon.ico" {

@@ -3624,8 +3624,14 @@ fn compile_nftables_ruleset_full_with_opts(
         if store.settings.route_router_traffic {
             let _ = writeln!(
                 out,
-                "        meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta mark set meta mark xor {ROUTER_TPROXY_FWMARK} counter return comment \"tachyon-selective-router-bypass\""
+                "        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-selective-router-tproxy\""
             );
+            if ipv6_active && !TPROXY6_LISTEN_ADDR.trim().is_empty() {
+                let _ = writeln!(
+                    out,
+                    "        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-selective-router-tproxy-v6\""
+                );
+            }
         }
     } else {
         if store.settings.fakeip_enabled {
@@ -3944,7 +3950,9 @@ mod p5_bug011_nft_tests {
         });
 
         let nft = compile_nftables_ruleset(&store);
-        assert!(nft.contains("tachyon-selective-router-bypass"));
+        assert!(nft.contains("tachyon-selective-router-tproxy"));
+        assert!(!nft.contains("tachyon-selective-router-bypass"));
+        assert!(!nft.contains(&format!("meta mark xor {ROUTER_TPROXY_FWMARK}")));
         let mangle = nft
             .split("chain mangle_output")
             .nth(1)
@@ -3954,6 +3962,19 @@ mod p5_bug011_nft_tests {
             !mangle.contains("\n        meta l4proto { tcp, udp } meta mark set 0x10000000"),
             "selective_tproxy without catch-all scoped rules must not blindly mark all router traffic"
         );
+
+        let mut store_v6 = store.clone();
+        store_v6.settings.ipv6_mode = "tunnel_over_v4".into();
+        let nft_v6 = compile_nftables_ruleset_with_wan6(&store_v6, false, &[]);
+        assert!(nft_v6.contains("tachyon-selective-router-tproxy"));
+        assert!(nft_v6.contains("tachyon-selective-router-tproxy-v6"));
+    }
+
+    #[test]
+    fn test_dnsmasq_init_timeout_budget() {
+        assert!(dnsmasq_init_timeout("restart") >= Duration::from_secs(20));
+        assert!(dnsmasq_init_timeout("start") >= Duration::from_secs(20));
+        assert!(dnsmasq_init_timeout("reload") >= Duration::from_secs(8));
     }
 }
 
@@ -4764,13 +4785,76 @@ async fn release_dnsmasq_settings(names: &[String], servers_file: &str) -> bool 
     changed
 }
 
+fn dnsmasq_init_timeout(action: &str) -> Duration {
+    match action {
+        "restart" | "start" => Duration::from_secs(25),
+        _ => Duration::from_secs(10),
+    }
+}
+
+async fn run_init_script_no_kill(
+    script: &str,
+    action: &str,
+    timeout: Duration,
+) -> std::io::Result<bool> {
+    let mut cmd = Command::new(script);
+    cmd.arg(action).stdout(Stdio::null()).stderr(Stdio::null());
+    // Never SIGKILL mid-restart: OpenWrt's `dhcp_check()` runs `udhcpc -t 1` per DHCP iface
+    // (~3s each), so killing between `stop` and `start` leaves dnsmasq stopped.
+    cmd.kill_on_drop(false);
+    let mut child = cmd.spawn()?;
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => Ok(status.success()),
+        Ok(Err(e)) => Err(e),
+        Err(_) => {
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(30), child.wait()).await;
+            });
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("{script} {action} timed out after {}s", timeout.as_secs()),
+            ))
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn is_dnsmasq_process_running() -> bool {
+    let mut cmd = Command::new("pidof");
+    cmd.arg("dnsmasq")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    matches!(
+        run_status_with_timeout(&mut cmd, Duration::from_secs(2)).await,
+        Ok(st) if st.success()
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn is_dnsmasq_process_running() -> bool {
+    true
+}
+
 pub(crate) async fn run_dnsmasq_init(action: &str) {
     let lock = DNSMASQ_INIT_LOCK.get_or_init(|| tokio::sync::Mutex::new(()));
     let _guard = lock.lock().await;
-    let mut cmd = Command::new("/etc/init.d/dnsmasq");
-    cmd.arg(action).stdout(Stdio::null()).stderr(Stdio::null());
-    let _ = run_status_with_timeout(&mut cmd, Duration::from_secs(8)).await;
+    let res =
+        run_init_script_no_kill("/etc/init.d/dnsmasq", action, dnsmasq_init_timeout(action)).await;
     if action == "restart" {
+        match res {
+            Ok(true) => {}
+            other => {
+                eprintln!("[tachyon] dnsmasq restart did not finish cleanly: {other:?}");
+                if !is_dnsmasq_process_running().await {
+                    let _ = run_init_script_no_kill(
+                        "/etc/init.d/dnsmasq",
+                        "start",
+                        dnsmasq_init_timeout("start"),
+                    )
+                    .await;
+                }
+            }
+        }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }

@@ -1416,7 +1416,11 @@ fn compile_tproxy_family_ruleset(
         if store.settings.route_router_traffic {
             let _ = writeln!(
                 out,
-                "-A {target_pre_chain} -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -j MARK --set-xmark 0x0/{ROUTER_TPROXY_FWMARK}"
+                "-A {target_pre_chain} -i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p tcp -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+            );
+            let _ = writeln!(
+                out,
+                "-A {target_pre_chain} -i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p udp -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
             );
         }
     } else if ipv6 && crate::net_stack::selective_tproxy_active(store) {
@@ -1444,7 +1448,11 @@ fn compile_tproxy_family_ruleset(
         if store.settings.route_router_traffic {
             let _ = writeln!(
                 out,
-                "-A {target_pre_chain} -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -j MARK --set-xmark 0x0/{ROUTER_TPROXY_FWMARK}"
+                "-A {target_pre_chain} -i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p tcp -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
+            );
+            let _ = writeln!(
+                out,
+                "-A {target_pre_chain} -i lo -m mark --mark {ROUTER_TPROXY_FWMARK_MASKED} -p udp -j TPROXY --on-port {TPROXY_PORT} --on-ip {tproxy_on_ip} --tproxy-mark {TPROXY_FWMARK_MASKED}"
             );
         }
     } else {
@@ -1685,7 +1693,7 @@ mod p5_bug011_iptables_tests {
     use crate::store::RoutingSection;
 
     #[test]
-    fn test_bug011_iptables_selective_tproxy_clears_router_mark() {
+    fn test_bug011_iptables_selective_tproxy_routes_marked_lo_traffic() {
         let mut store = RouterStoreData::factory_defaults();
         store.settings.proxy_mode = "tproxy".into();
         store.settings.route_router_traffic = true;
@@ -1699,7 +1707,9 @@ mod p5_bug011_iptables_tests {
             ..Default::default()
         });
         let (v4, _) = compile_iptables_tproxy_ruleset(&store, false, 1053);
-        assert!(v4.contains("-j MARK --set-xmark 0x0/0x10000000"));
+        assert!(v4.contains("-i lo -m mark --mark 0x10000000/0x10000000 -p tcp -j TPROXY"));
+        assert!(v4.contains("-i lo -m mark --mark 0x10000000/0x10000000 -p udp -j TPROXY"));
+        assert!(!v4.contains("--set-xmark 0x0/0x10000000"));
         assert!(!v4.contains("\n-A TACHYON_OUTPUT -p tcp -j MARK --set-mark 0x10000000"));
     }
 }
@@ -4073,5 +4083,31 @@ Chain TACHYON_OUTPUT (1 references)
         );
         assert!(!buried_ok);
         assert!(buried_missing.iter().any(|m| m.contains("INPUT[1]")));
+    }
+
+    #[test]
+    fn test_selective_tproxy_router_traffic_iptables_rules_do_not_clear_mark() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.proxy_mode = "tproxy".into();
+        store.settings.route_router_traffic = true;
+        store.settings.selective_tproxy = true;
+        store.settings.fakeip_enabled = true;
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_sel".into(),
+            enabled: true,
+            action: "connection".into(),
+            connection_type: "proxy".into(),
+            user_subnets: vec!["198.51.100.10/32".into()],
+            ..Default::default()
+        });
+        let (v4, v6) = compile_iptables_tproxy_ruleset(&store, true, 1053);
+        assert!(v4.contains("-i lo -m mark --mark 0x10000000/0x10000000 -p tcp -j TPROXY"));
+        assert!(v4.contains("-i lo -m mark --mark 0x10000000/0x10000000 -p udp -j TPROXY"));
+        assert!(!v4.contains("--set-xmark 0x0/0x10000000"));
+
+        let v6 = v6.expect("ipv6 tproxy ruleset");
+        assert!(v6.contains("-i lo -m mark --mark 0x10000000/0x10000000 -p tcp -j TPROXY"));
+        assert!(v6.contains("-i lo -m mark --mark 0x10000000/0x10000000 -p udp -j TPROXY"));
+        assert!(!v6.contains("--set-xmark 0x0/0x10000000"));
     }
 }

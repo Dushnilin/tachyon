@@ -704,10 +704,44 @@ const TACHYON_BG_LAYER_HTML: &str = r##"<div class="tachyon-bg-layer" aria-hidde
     </svg>
   </div>"##;
 
+fn escape_html_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn format_html_title_tag(router_name: &str, version: &str) -> String {
+    let clean = router_name.trim();
+    if clean.is_empty() {
+        format!("Tachyon v{version}")
+    } else {
+        format!("{} — Tachyon v{version}", escape_html_text(clean))
+    }
+}
+
+#[cfg(test)]
 pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
+    serve_login_page_with_router_name(ui_lang, auth_mode, "")
+}
+
+pub fn serve_login_page_with_router_name(
+    ui_lang: &str,
+    auth_mode: &str,
+    router_name: &str,
+) -> String {
     let is_en = ui_lang.trim().eq_ignore_ascii_case("en");
     let lang = if is_en { "en" } else { "ru" };
     let is_luci = auth_mode.trim().eq_ignore_ascii_case("luci");
+    let title_text = format_html_title_tag(router_name, crate::store::TACHYON_VERSION);
     let version = crate::store::TACHYON_VERSION;
     let default_user = if is_luci { "root" } else { "" };
     let (
@@ -773,7 +807,7 @@ pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Tachyon v{version}</title>
+  <title>{title_text}</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v={version}">
   <style>
     :root {{
@@ -1061,7 +1095,17 @@ pub fn serve_login_page(ui_lang: &str, auth_mode: &str) -> String {
     )
 }
 
+#[cfg(test)]
 pub fn serve_luci_shell(subview: Option<&str>, ui_lang: &str) -> String {
+    serve_luci_shell_with_router_name(subview, ui_lang, "")
+}
+
+pub fn serve_luci_shell_with_router_name(
+    subview: Option<&str>,
+    ui_lang: &str,
+    router_name: &str,
+) -> String {
+    let title_text = format_html_title_tag(router_name, crate::store::TACHYON_VERSION);
     let lang = if ui_lang.trim().eq_ignore_ascii_case("en") {
         "en"
     } else {
@@ -1108,7 +1152,7 @@ pub fn serve_luci_shell(subview: Option<&str>, ui_lang: &str) -> String {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Tachyon v{version}</title>
+  <title>{title_text}</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v={version}">
   <link rel="stylesheet" href="/luci-static/bootstrap/cascade.css?v={rev}">
   <link rel="stylesheet" media="only screen and (max-width: 854px)" href="/luci-static/bootstrap/mobile.css?v={rev}">
@@ -6074,6 +6118,10 @@ async fn build_pure_rust_system_info(state: &Arc<AppState>) -> Value {
             obj.insert(
                 "tachyon_edition".to_string(),
                 json!(crate::store::TACHYON_EDITION),
+            );
+            obj.insert(
+                "router_name".to_string(),
+                json!(d.effective_custom_router_name()),
             );
             obj.insert(
                 "component_update_channel".to_string(),
@@ -21282,6 +21330,12 @@ mod tests {
         assert!(html_ru.contains("<html lang=\"ru\""));
         assert!(html_ru.contains("lang: \"ru\","));
         assert!(!html_ru.contains("window.TR = {}; window.TR_RAW = {};"));
+
+        let html_named = serve_luci_shell_with_router_name(None, "ru", "Home <Router> & Lab");
+        assert!(html_named.contains(&format!(
+            "<title>Home &lt;Router&gt; &amp; Lab — Tachyon v{}</title>",
+            crate::store::TACHYON_VERSION
+        )));
     }
 
     #[test]

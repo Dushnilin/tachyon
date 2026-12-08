@@ -1109,9 +1109,8 @@ fn main() -> anyhow::Result<()> {
                         .unwrap_or_else(|| d.settings.core_overlay_path.clone())
                 };
                 let d = state.data.read().await;
-                let mut cfg = config_gen::compile_core_config(&d)?;
-                yaml_codec::apply_overlay_file_to_value(&mut cfg, &ov_path)?;
-                let v1 = yaml_codec::migrate_legacy_json_to_tachyon_v1(&cfg);
+                let cfg = config_gen::compile_core_config(&d)?;
+                let v1 = yaml_codec::compile_legacy_ir_to_tachyon_v1_with_overlay(&cfg, &ov_path)?;
                 print!("{}", yaml_codec::to_yaml_string(&v1));
                 Ok(())
             }
@@ -1132,15 +1131,16 @@ fn main() -> anyhow::Result<()> {
                             .unwrap_or_else(|| parsed.settings.core_overlay_path.clone());
                         let bin = core.resolve_bin_path().await;
                         if std::path::Path::new(&bin).exists() {
-                            let mut ir = config_gen::compile_core_config(&parsed)?;
-                            yaml_codec::apply_overlay_file_to_value(&mut ir, &ov_path)?;
-                            core_mgr::CoreManager::run_core_check_on_yaml_value(&bin, &ir)
+                            let ir = config_gen::compile_core_config(&parsed)?;
+                            let v1 =
+                                yaml_codec::compile_legacy_ir_to_tachyon_v1_with_overlay(&ir, &ov_path)?;
+                            core_mgr::CoreManager::run_core_check_on_yaml_value(&bin, &v1)
                                 .await
                                 .map_err(|e| anyhow::anyhow!("tachyon-core check failed: {e}"))?;
                         } else {
-                            let mut ir = config_gen::compile_core_config(&parsed)?;
-                            yaml_codec::apply_overlay_file_to_value(&mut ir, &ov_path)?;
-                            let v1 = yaml_codec::migrate_legacy_json_to_tachyon_v1(&ir);
+                            let ir = config_gen::compile_core_config(&parsed)?;
+                            let v1 =
+                                yaml_codec::compile_legacy_ir_to_tachyon_v1_with_overlay(&ir, &ov_path)?;
                             let _ = yaml_codec::to_yaml_string(&v1);
                         }
                         println!("OK: {} valid", state.path.display());

@@ -4179,6 +4179,33 @@ function createSettingsContent(section, capabilities) {
   uiQuickOpt.write = function () {};
   uiQuickOpt.remove = function () {};
 
+  const routerNameOpt = section.taboption(
+    'navigation',
+    form.Value,
+    'router_name',
+    _tr('Название роутера', 'Router Name'),
+    _tr(
+      'Своё название роутера, отображаемое в заголовке вкладки браузера и рядом с надписью Tachyon в верхнем меню.',
+      'Custom router name displayed in the browser tab title and next to Tachyon in the navigation header.',
+    ),
+  );
+  routerNameOpt.placeholder = _tr(
+    'Домашний роутер / Офис / Дача',
+    'Home Router / Office / Dacha',
+  );
+  routerNameOpt.rmempty = true;
+  routerNameOpt.write = function (section_id, value) {
+    const val = value ? `${value}`.trim() : '';
+    if (val) {
+      uci.set(UCI_PACKAGE, section_id, 'router_name', val);
+    } else {
+      uci.unset(UCI_PACKAGE, section_id, 'router_name');
+    }
+  };
+  routerNameOpt.remove = function (section_id) {
+    uci.unset(UCI_PACKAGE, section_id, 'router_name');
+  };
+
   const uiThemeOpt = section.taboption(
     'navigation',
     form.DummyValue,

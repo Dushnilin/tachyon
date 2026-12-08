@@ -8,6 +8,10 @@ import {
   installLuciNotificationInterceptor,
 } from '../helpers/showToast';
 import { tr } from './helpers/i18n';
+import {
+  formatPanelDocumentTitle,
+  resolveCustomRouterName,
+} from './helpers/routerNameTitle';
 import { getRouterUiPrefs, setRouterUiPrefs } from './helpers/uiPrefs';
 import { renderTachyonUiMarkSvg } from '../icons/duckMascot';
 import {
@@ -2082,6 +2086,21 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
 
   let refreshUpdateNotifications: () => void = () => {};
 
+  const initialDocumentTitle =
+    typeof document !== 'undefined' && document.title
+      ? document.title
+      : 'Tachyon';
+  let lastRenderedRouterName = '';
+
+  const getActiveCustomRouterName = () => {
+    const uciGet = getUciGetter();
+    return resolveCustomRouterName(
+      store.get().diagnosticsSystemInfo,
+      uciGet ? uciGet('tachyon', 'settings', 'router_name') : undefined,
+      uciGet ? uciGet('tachyon', 'telegram', 'router_name') : undefined,
+    );
+  };
+
   const renderSidebarAndTopbar = () => {
     uiMode = getUiMode();
     sidebarPos = getSidebarPos();
@@ -2464,6 +2483,15 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
       activeNavItemDef.labelRu,
       activeNavItemDef.labelEn,
     );
+    const customRouterName = getActiveCustomRouterName();
+    lastRenderedRouterName = customRouterName;
+    if (typeof document !== 'undefined') {
+      document.title = formatPanelDocumentTitle(
+        customRouterName,
+        activeNavLabel,
+        initialDocumentTitle,
+      );
+    }
 
     if (
       typeof document !== 'undefined' &&
@@ -2989,7 +3017,27 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
       E('div', { class: 'tachyon-sidebar__brand' }, [
         logoWrapEl,
         E('div', { class: 'tachyon-sidebar__brand-text' }, [
-          E('div', { class: 'tachyon-sidebar__brand-title' }, 'Tachyon'),
+          E(
+            'div',
+            { class: 'tachyon-sidebar__brand-title' },
+            customRouterName
+              ? [
+                  E(
+                    'span',
+                    { class: 'tachyon-sidebar__brand-name' },
+                    'Tachyon',
+                  ),
+                  E(
+                    'span',
+                    {
+                      class: 'tachyon-sidebar__brand-router',
+                      title: customRouterName,
+                    },
+                    customRouterName,
+                  ),
+                ]
+              : 'Tachyon',
+          ),
           E(
             'div',
             { class: 'tachyon-sidebar__brand-sub' },
@@ -3803,6 +3851,9 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
         const metaEl = sidebarEl.querySelector('.tachyon-sidebar__status-meta');
         if (metaEl) {
           metaEl.textContent = formatSidebarEngineLabel();
+        }
+        if (getActiveCustomRouterName() !== lastRenderedRouterName) {
+          renderSidebarAndTopbar();
         }
       }
       if (diff.diagnosticsSystemInfo || diff.updatesChecks) {

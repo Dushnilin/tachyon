@@ -25217,6 +25217,41 @@ fn build_balancer_outbound(
     if is_priority && !tiers.is_empty() {
         balancer_opts.insert("tiers".into(), json!(tiers));
     }
+    if !bal.passive_check {
+        balancer_opts.insert("passive_check".into(), json!(false));
+        if bal.early_abort.is_none() {
+            balancer_opts.insert("early_abort".into(), json!(false));
+        }
+    }
+    if let Some(ea) = bal.early_abort {
+        balancer_opts.insert("early_abort".into(), json!(ea));
+    }
+    if bal.early_abort_threshold > 0 {
+        balancer_opts.insert(
+            "early_abort_threshold".into(),
+            json!(bal.early_abort_threshold),
+        );
+    }
+    let ea_quarantine_raw = bal.early_abort_quarantine.trim();
+    if !ea_quarantine_raw.is_empty() {
+        let dur = if ea_quarantine_raw.bytes().all(|b| b.is_ascii_digit()) {
+            format!("{ea_quarantine_raw}s")
+        } else {
+            let lower = ea_quarantine_raw.to_ascii_lowercase();
+            if lower.ends_with("ms")
+                || lower.ends_with('s')
+                || lower.ends_with('m')
+                || lower.ends_with('h')
+            {
+                ea_quarantine_raw.to_string()
+            } else {
+                String::new()
+            }
+        };
+        if !dur.is_empty() {
+            balancer_opts.insert("early_abort_quarantine".into(), json!(dur));
+        }
+    }
     if !balancer_opts.is_empty() {
         obj.insert("balancer".into(), Value::Object(balancer_opts));
     }
@@ -28538,27 +28573,50 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                 "listen": srv.listen,
                 "listen_port": srv.listen_port
             });
-            if !active_clients.is_empty() {
-                let users: Vec<Value> = active_clients
-                    .iter()
-                    .filter(|c| !c.name.is_empty() || !c.password.is_empty())
-                    .map(|c| {
-                        json!({
-                            "username": if c.name.is_empty() { &c.id } else { &c.name },
-                            "password": if c.password.is_empty() { &srv.password } else { &c.password },
+            let allow_users =
+                srv.protocol != "socks" || srv.socks_auth_enabled || srv.clients_managed;
+            if allow_users {
+                let has_explicit_creds = srv.clients_managed
+                    || active_clients.len() > 1
+                    || !srv.server_username.trim().is_empty()
+                    || !srv.password.trim().is_empty()
+                    || active_clients.iter().any(|c| !c.password.is_empty());
+                if srv.clients_managed && !active_clients.is_empty() {
+                    let users: Vec<Value> = active_clients
+                        .iter()
+                        .filter(|c| !c.name.is_empty() || !c.password.is_empty())
+                        .map(|c| {
+                            json!({
+                                "username": if c.name.is_empty() { &c.id } else { &c.name },
+                                "password": if c.password.is_empty() { &srv.password } else { &c.password },
+                            })
                         })
-                    })
-                    .collect();
-                if !users.is_empty() {
-                    obj["users"] = Value::Array(users);
+                        .collect();
+                    if !users.is_empty() {
+                        obj["users"] = Value::Array(users);
+                    }
+                } else if has_explicit_creds {
+                    if !srv.server_username.is_empty() || !srv.password.is_empty() {
+                        obj["users"] = json!([{
+                            "username": if srv.server_username.is_empty() { &srv.label } else { &srv.server_username },
+                            "password": srv.password
+                        }]);
+                    } else if !active_clients.is_empty() {
+                        let users: Vec<Value> = active_clients
+                            .iter()
+                            .filter(|c| !c.name.is_empty() || !c.password.is_empty())
+                            .map(|c| {
+                                json!({
+                                    "username": if c.name.is_empty() { &c.id } else { &c.name },
+                                    "password": &c.password,
+                                })
+                            })
+                            .collect();
+                        if !users.is_empty() {
+                            obj["users"] = Value::Array(users);
+                        }
+                    }
                 }
-            } else if srv.socks_auth_enabled
-                && (!srv.server_username.is_empty() || !srv.password.is_empty())
-            {
-                obj["users"] = json!([{
-                    "username": srv.server_username,
-                    "password": srv.password
-                }]);
             }
             if srv.protocol != "socks"
                 && let Some(tls) = tls_obj
@@ -39964,10 +40022,28 @@ proxies:
             .find(|o| o["tag"] == "bal-Main-bal_prio")
             .expect("balancer outbound");
         assert!(bal.get("passive_check").is_none());
+        assert_eq!(bal["balancer"]["passive_check"], json!(false));
+        assert_eq!(bal["balancer"]["early_abort"], json!(false));
         assert!(bal.get("interval_jitter").is_none());
         assert!(bal["balancer"].get("balancer_pool").is_none());
         assert_eq!(bal["mode"], "priority");
         assert!(bal["balancer"].get("tiers").is_some());
+
+        store.balancers[0].passive_check = true;
+        store.balancers[0].early_abort = Some(false);
+        store.balancers[0].early_abort_threshold = 4;
+        store.balancers[0].early_abort_quarantine = "45".to_string();
+        let cfg_ea = compile_core_config_with_wan6(&store, false).expect("compile ea");
+        let bal_ea = cfg_ea["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "bal-Main-bal_prio")
+            .expect("balancer outbound ea");
+        assert!(bal_ea["balancer"].get("passive_check").is_none());
+        assert_eq!(bal_ea["balancer"]["early_abort"], json!(false));
+        assert_eq!(bal_ea["balancer"]["early_abort_threshold"], json!(4));
+        assert_eq!(bal_ea["balancer"]["early_abort_quarantine"], json!("45s"));
     }
 
     #[test]
@@ -43992,6 +44068,59 @@ Endpoint = 198.51.100.10:51820
         assert!(
             dns_rules[idx_alfis].get("match_response").is_none(),
             "explicit custom DNS must not be wrapped by dns_response_guard"
+        );
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_socks_server_uci_import_without_auth_does_not_inject_synthetic_users() {
+        let sections = serde_json::json!({
+            "srv_open_socks": {
+                ".type": "server",
+                ".name": "srv_open_socks",
+                "enabled": "1",
+                "label": "Open Socks",
+                "protocol": "socks",
+                "listen": "0.0.0.0",
+                "listen_port": "1080",
+                "socks_auth_enabled": "0",
+                "server_username": "Open Socks"
+            },
+            "srv_auth_socks": {
+                ".type": "server",
+                ".name": "srv_auth_socks",
+                "enabled": "1",
+                "label": "Auth Socks",
+                "protocol": "socks",
+                "listen": "0.0.0.0",
+                "listen_port": "1081",
+                "socks_auth_enabled": "1",
+                "server_username": "alice",
+                "password": "secret"
+            }
+        });
+        let mut store = RouterStoreData::factory_defaults();
+        store.import_from_json_sections(sections.as_object().unwrap());
+
+        let cfg = compile_core_config(&store).expect("compile socks servers");
+        let inbounds = cfg["inbounds"].as_array().expect("inbounds");
+        let open_inb = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-srv_open_socks")
+            .expect("open socks inbound");
+        assert_eq!(open_inb["type"], "socks");
+        assert!(
+            open_inb.get("users").is_none(),
+            "open socks server must not emit synthetic users: {open_inb}"
+        );
+
+        let auth_inb = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-srv_auth_socks")
+            .expect("auth socks inbound");
+        assert_eq!(
+            auth_inb["users"],
+            json!([{ "username": "alice", "password": "secret" }])
         );
     }
 }

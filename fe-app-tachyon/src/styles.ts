@@ -2564,10 +2564,35 @@ body > header .dropdown-menu {
 }
 
 .tachyon-sidebar__brand-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
     font-size: 15px;
     font-weight: 600;
     letter-spacing: -0.018em;
     color: var(--text);
+}
+
+.tachyon-sidebar__brand-name {
+    flex-shrink: 0;
+}
+
+.tachyon-sidebar__brand-router {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.3;
+    letter-spacing: 0;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--surface2, rgba(255, 255, 255, 0.08));
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+    color: var(--text2);
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .tachyon-sidebar__brand-sub {
@@ -7172,6 +7197,9 @@ body[data-tachyon-ui-mode="simple"] [data-name="_prefix_color_presets"] {
 @media (max-width: 480px) {
     .tachyon-sidebar__brand-sub {
         display: none !important;
+    }
+    .tachyon-sidebar__brand-router {
+        max-width: 96px;
     }
     .tachyon-sidebar__mobile-toggle {
         max-width: 52% !important;
@@ -13182,6 +13210,7 @@ html[data-tachyon-theme-scheme="light"] body #modal_overlay .cbi-button-action:h
 [data-tachyon-theme-scheme="light"] .tachyon_diagnostic_alert:hover .tachyon_diagnostic_alert__toggle-hint,
 [data-tachyon-theme-scheme="light"] .tachyon_diagnostic_alert__summary__item > div,
 [data-tachyon-theme-scheme="light"] .tachyon-sidebar__brand-sub,
+[data-tachyon-theme-scheme="light"] .tachyon-sidebar__brand-router,
 [data-tachyon-theme-scheme="light"] .tachyon-router-services-bar .tachyon-service-pill--uptime,
 [data-tachyon-theme-scheme="light"] .tachyon-snapshot-comp-ver {
     color: var(--text2, #334155) !important;

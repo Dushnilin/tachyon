@@ -411,6 +411,40 @@ where
     }
 }
 
+fn deserialize_opt_bool_from_str_or_bool<'de, D>(de: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match serde_json::Value::deserialize(de)? {
+        Value::Null => Ok(None),
+        Value::Bool(b) => Ok(Some(b)),
+        Value::Number(n) => Ok(Some(n.as_f64().is_some_and(|v| v != 0.0))),
+        Value::String(s) => {
+            let norm = s.trim().to_ascii_lowercase();
+            if norm.is_empty() || norm == "auto" {
+                Ok(None)
+            } else {
+                Ok(Some(!matches!(
+                    norm.as_str(),
+                    "none" | "0" | "false" | "off" | "disabled" | "no"
+                )))
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn deserialize_u32_from_str_or_num<'de, D>(de: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match serde_json::Value::deserialize(de)? {
+        Value::Number(n) => Ok(n.as_u64().and_then(|v| u32::try_from(v).ok()).unwrap_or(0)),
+        Value::String(s) => Ok(s.trim().parse::<u32>().unwrap_or(0)),
+        _ => Ok(0),
+    }
+}
+
 fn parse_detect_server_country_uci(raw: Option<&str>) -> (bool, String) {
     let Some(val) = raw else {
         return (true, String::new());
@@ -1487,6 +1521,8 @@ pub struct GlobalSettings {
     #[serde(default)]
     pub recovery_bypass: bool,
     #[serde(default)]
+    pub router_name: String,
+    #[serde(default)]
     pub memory_limit_mb: u32,
     #[serde(default = "default_log_level")]
     pub log_level: String,
@@ -1899,6 +1935,7 @@ impl Default for GlobalSettings {
             wan_failover_failure_threshold: 3,
             wan_failover_recovery_threshold: 3,
             recovery_bypass: false,
+            router_name: String::new(),
             memory_limit_mb: 0,
             log_level: "warn".to_string(),
             smart_detect: false,
@@ -3416,6 +3453,16 @@ pub struct BalancerConfig {
     pub balancer_pool: Vec<String>,
     #[serde(default = "default_true")]
     pub passive_check: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_bool_from_str_or_bool"
+    )]
+    pub early_abort: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_u32_from_str_or_num")]
+    pub early_abort_threshold: u32,
+    #[serde(default)]
+    pub early_abort_quarantine: String,
     #[serde(default)]
     pub interrupt_exist_connections: bool,
     #[serde(default)]
@@ -3520,6 +3567,9 @@ impl Default for BalancerConfig {
             fallback_section: String::new(),
             balancer_pool: Vec::new(),
             passive_check: true,
+            early_abort: None,
+            early_abort_threshold: 0,
+            early_abort_quarantine: String::new(),
             interrupt_exist_connections: false,
             health_urls: Vec::new(),
             active_check_interval: String::new(),
@@ -4544,6 +4594,18 @@ impl RouterStoreData {
                 .trim()
                 .to_string()
         }
+    }
+
+    pub fn effective_custom_router_name(&self) -> String {
+        let custom = self.settings.router_name.trim();
+        if !custom.is_empty() {
+            return custom.to_string();
+        }
+        let tg = self.preserved_telegram_router_name();
+        if !tg.is_empty() && !tg.eq_ignore_ascii_case("OpenWrt Tachyon") {
+            return tg;
+        }
+        String::new()
     }
 
     pub fn factory_defaults() -> Self {
@@ -6477,6 +6539,11 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("recovery_bypass") {
                         self.settings.recovery_bypass = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("router_name") {
+                        self.settings.router_name = v.trim().to_string();
+                    } else if reset_omitted_fields {
+                        self.settings.router_name.clear();
                     }
                     if let Some(v) = b.opt("memory_limit_mb").and_then(|s| s.parse().ok()) {
                         self.settings.memory_limit_mb = v;
@@ -9132,6 +9199,20 @@ impl RouterStoreData {
                 fallback_section: b.opt("fallback_section").unwrap_or("").to_string(),
                 balancer_pool: b.list("balancer_pool"),
                 passive_check: b.opt("passive_check").is_none_or(parse_bool),
+                early_abort: b
+                    .opt("early_abort")
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty() && s != "auto")
+                    .map(|s| parse_bool(&s)),
+                early_abort_threshold: b
+                    .opt("early_abort_threshold")
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(0),
+                early_abort_quarantine: b
+                    .opt("early_abort_quarantine")
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
                 interrupt_exist_connections: b
                     .opt("interrupt_exist_connections")
                     .map(parse_bool)
@@ -10088,6 +10169,7 @@ fn struct_to_json_section<T: Serialize>(
                                 | "bandwidth_limit_mbps"
                                 | "wg_mtu"
                                 | "warp_mtu"
+                                | "early_abort_threshold"
                         );
                     if !omit_zero {
                         obj.insert(out_key.to_string(), Value::String(n.to_string()));
@@ -19753,5 +19835,24 @@ config urltest 'legacy_auto'
             main2.balancer_refs,
             vec!["bal_Main_prio".to_string(), "bal_Main_auto".to_string()]
         );
+    }
+
+    #[test]
+    fn test_effective_custom_router_name_prefers_settings_and_ignores_factory_default() {
+        let mut store = RouterStoreData::factory_defaults();
+        assert_eq!(store.effective_custom_router_name(), "");
+
+        #[cfg(feature = "tg-bot")]
+        {
+            store.telegram.router_name = "DachaGW".to_string();
+        }
+        #[cfg(not(feature = "tg-bot"))]
+        {
+            store.telegram["router_name"] = json!("DachaGW");
+        }
+        assert_eq!(store.effective_custom_router_name(), "DachaGW");
+
+        store.settings.router_name = "MainHomeRouter".to_string();
+        assert_eq!(store.effective_custom_router_name(), "MainHomeRouter");
     }
 }

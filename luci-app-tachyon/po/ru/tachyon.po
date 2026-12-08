@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-08 10:50+0300\n"
-"PO-Revision-Date: 2026-12-08 10:50+0300\n"
+"POT-Creation-Date: 2026-12-08 18:04+0300\n"
+"PO-Revision-Date: 2026-12-08 18:04+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -14416,6 +14416,33 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Allow passive connection failure tracking to demote unhealthy servers between active health checks."
+msgstr ""
+
+msgid "Automatically switches away from the active node after consecutive early connection failures. Auto follows Passive Failure Detection."
+msgstr ""
+
+msgid "Consecutive failures before early abort switches the active node (leave empty for engine default)."
+msgstr ""
+
+msgid "Cooldown before retrying an early-aborted node (duration like 30s or 1m30s; leave empty for default)."
+msgstr ""
+
+msgid "Custom router name displayed in the browser tab title and next to Tachyon in the navigation header."
+msgstr ""
+
+msgid "Early Abort Failure Threshold"
+msgstr ""
+
+msgid "Early Abort Quarantine Duration"
+msgstr ""
+
+msgid "Early Abort on Consecutive Failures"
+msgstr ""
+
+msgid "Passive Failure Detection"
+msgstr ""
 
 msgid "Minimum latency difference in ms required to switch servers."
 msgstr "Минимальная разница пинга в мс для переключения на другой сервер."

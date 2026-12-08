@@ -1047,6 +1047,7 @@ export namespace Tachyon {
     wan6_pd?: string[];
     wan6_available?: 0 | 1 | boolean;
     wan6_iface?: string;
+    router_name?: string;
     router_hostname?: string;
     runtime_dns_strategy?: string;
     ipv6_effective_state?:
@@ -1270,6 +1271,7 @@ export namespace Tachyon {
     wan6_pd?: string[];
     wan6_available?: 0 | 1 | boolean;
     wan6_iface?: string;
+    router_name?: string;
     router_hostname?: string;
     runtime_dns_strategy?: string;
     webrtc_leak_protect?: '0' | '1' | number | boolean;
@@ -1398,6 +1400,7 @@ export namespace Tachyon {
     message: string;
     current_version: string;
     latest_version: string;
+    latest_tag?: string;
     release_url?: string;
     release_notes?: string;
     changed: boolean;

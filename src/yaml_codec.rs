@@ -1997,6 +1997,9 @@ pub fn migrate_legacy_json_to_tachyon_v1(legacy: &Value) -> Value {
     let Some(src) = legacy.as_object() else {
         return serde_json::json!({ "schema": SCHEMA_V1_ID });
     };
+    if src.get("schema").and_then(Value::as_str) == Some(SCHEMA_V1_ID) {
+        return legacy.clone();
+    }
     let mut out = Map::new();
     out.insert(
         "schema".to_string(),
@@ -2511,6 +2514,83 @@ pub fn merge_config_overlay(base: &mut Value, overlay: &Value) {
     }
 }
 
+/// Return true when an overlay value uses `tachyon/v1` top-level keys
+/// (`schema: "tachyon/v1"`, `upstreams`, `listeners`, `routing`, `sources`, `api`, `state`, `system`).
+pub fn is_tachyon_v1_overlay(val: &Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if obj.get("schema").and_then(Value::as_str) == Some(SCHEMA_V1_ID) {
+        return true;
+    }
+    let has_v1 = obj.keys().any(|k| {
+        matches!(
+            k.as_str(),
+            "upstreams" | "listeners" | "routing" | "sources" | "api" | "state" | "system"
+        )
+    });
+    let has_legacy = obj.keys().any(|k| {
+        matches!(
+            k.as_str(),
+            "outbounds" | "inbounds" | "endpoints" | "route" | "experimental"
+        )
+    });
+    has_v1 && !has_legacy
+}
+
+/// Migrate a compiled legacy IR to `tachyon/v1` and apply `overlay_path` at the right layer:
+/// legacy overlays (`outbounds`/`inbounds`) merge before migration; `tachyon/v1` overlays (`upstreams`/
+/// `listeners`/`routing`) merge after migration so hot-reload keeps `--overlay` behavior identically.
+pub fn compile_legacy_ir_to_tachyon_v1_with_overlay(
+    ir: &Value,
+    overlay_path: &str,
+) -> anyhow::Result<Value> {
+    let clean = overlay_path.trim();
+    if clean.is_empty() {
+        return Ok(migrate_legacy_json_to_tachyon_v1(ir));
+    }
+    let raw = std::fs::read_to_string(clean)
+        .map_err(|e| anyhow::anyhow!("read overlay '{clean}': {e}"))?;
+    if raw.trim().is_empty() {
+        return Ok(migrate_legacy_json_to_tachyon_v1(ir));
+    }
+    let ov_val = parse_json_or_yaml(&raw)
+        .ok_or_else(|| anyhow::anyhow!("parse overlay '{clean}': invalid JSON/YAML"))?;
+    let Some(ov_obj) = ov_val.as_object() else {
+        return Ok(migrate_legacy_json_to_tachyon_v1(ir));
+    };
+
+    let mut legacy_ov = Map::new();
+    let mut v1_ov = Map::new();
+    for (k, v) in ov_obj {
+        match k.as_str() {
+            "schema" | "upstreams" | "listeners" | "routing" | "sources" | "api" | "state"
+            | "system" => {
+                v1_ov.insert(k.clone(), v.clone());
+            }
+            "outbounds" | "inbounds" | "endpoints" | "route" | "experimental" => {
+                legacy_ov.insert(k.clone(), v.clone());
+            }
+            _ if is_tachyon_v1_overlay(&ov_val) => {
+                v1_ov.insert(k.clone(), v.clone());
+            }
+            _ => {
+                legacy_ov.insert(k.clone(), v.clone());
+            }
+        }
+    }
+
+    let mut working_ir = ir.clone();
+    if !legacy_ov.is_empty() {
+        merge_config_overlay(&mut working_ir, &Value::Object(legacy_ov));
+    }
+    let mut v1 = migrate_legacy_json_to_tachyon_v1(&working_ir);
+    if !v1_ov.is_empty() {
+        merge_config_overlay(&mut v1, &Value::Object(v1_ov));
+    }
+    Ok(v1)
+}
+
 /// Apply an optional overlay file (`.yaml`/`.yml`/`.json`) onto `base` if non-empty and readable.
 pub fn apply_overlay_file_to_value(base: &mut Value, overlay_path: &str) -> anyhow::Result<bool> {
     let clean = overlay_path.trim();
@@ -2933,6 +3013,62 @@ mod tests {
                 repaired_yaml
             );
         }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_compile_legacy_ir_with_v1_upstreams_overlay_preserves_balancer_fields() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("tachyon_overlay_v1_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let ov_path = tmp_dir.join("overlay.json");
+        std::fs::write(
+            &ov_path,
+            serde_json::to_string_pretty(&json!({
+                "upstreams": [
+                    {
+                        "id": "bal-Ai-prioritet",
+                        "balancer": {
+                            "passive_check": false,
+                            "early_abort": false
+                        }
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .expect("write v1 overlay");
+
+        let ir = json!({
+            "outbounds": [
+                {
+                    "type": "urltest",
+                    "tag": "bal-Ai-prioritet",
+                    "mode": "priority",
+                    "outbounds": ["primary-hy2", "backup-hy2"],
+                    "balancer": {
+                        "tiers": [["primary-hy2"], ["backup-hy2"]]
+                    }
+                }
+            ]
+        });
+
+        let v1 = compile_legacy_ir_to_tachyon_v1_with_overlay(&ir, &ov_path.to_string_lossy())
+            .expect("compile with v1 overlay");
+        let up = v1["upstreams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["id"] == "bal-Ai-prioritet")
+            .expect("merged upstream");
+        assert_eq!(up["balancer"]["passive_check"], json!(false));
+        assert_eq!(up["balancer"]["early_abort"], json!(false));
+        assert_eq!(
+            up["balancer"]["tiers"],
+            json!([["primary-hy2"], ["backup-hy2"]])
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

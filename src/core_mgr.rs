@@ -3769,24 +3769,35 @@ impl CoreManager {
             )
         };
         let next_desired_digest = crate::watchdog::compute_config_digest(&prepared_cfg);
-        let effective_payload_cfg = {
-            let mut merged = prepared_cfg.clone();
-            if let Err(e) = crate::yaml_codec::apply_overlay_file_to_value(
-                &mut merged,
+        let body = if crate::store::is_yaml_store_path(&cfg_path_buf) {
+            let v1 = match crate::yaml_codec::compile_legacy_ir_to_tachyon_v1_with_overlay(
+                &prepared_cfg,
                 &store_snapshot.settings.core_overlay_path,
             ) {
-                eprintln!("[tachyon] overlay apply skipped during reload: {e:#}");
-            }
-            merged
-        };
-        let body = if crate::store::is_yaml_store_path(&cfg_path_buf) {
-            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&effective_payload_cfg);
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("[tachyon] overlay apply skipped during reload: {e:#}");
+                    crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&prepared_cfg)
+                }
+            };
             let yaml_payload = crate::yaml_codec::to_yaml_string(&v1);
             json!({ "path": cfg_path, "payload": yaml_payload }).to_string()
-        } else if !store_snapshot.settings.core_overlay_path.trim().is_empty() {
-            json!({ "path": cfg_path, "config": effective_payload_cfg }).to_string()
         } else {
-            json!({ "path": cfg_path }).to_string()
+            let effective_payload_cfg = {
+                let mut merged = prepared_cfg.clone();
+                if let Err(e) = crate::yaml_codec::apply_overlay_file_to_value(
+                    &mut merged,
+                    &store_snapshot.settings.core_overlay_path,
+                ) {
+                    eprintln!("[tachyon] overlay apply skipped during reload: {e:#}");
+                }
+                merged
+            };
+            if !store_snapshot.settings.core_overlay_path.trim().is_empty() {
+                json!({ "path": cfg_path, "config": effective_payload_cfg }).to_string()
+            } else {
+                json!({ "path": cfg_path }).to_string()
+            }
         };
         match boxed_fut(|| self.plan_core_reload(&body)).await {
             Ok(plan) => {
@@ -5594,21 +5605,30 @@ impl CoreManager {
         let (mut cfg_val, _) =
             boxed_fut(|| self.compile_or_safe_minimal_with_wan6(store, Some(wan6.wan6_available)))
                 .await;
-        if let Err(e) = crate::yaml_codec::apply_overlay_file_to_value(
-            &mut cfg_val,
-            &store.settings.core_overlay_path,
-        ) {
-            eprintln!("[tachyon] overlay apply skipped in reload-plan: {e:#}");
-        }
         let target_path = Self::effective_core_config_path_for(&self.state, &store.settings);
         let body = if crate::store::is_yaml_store_path(&target_path) {
-            let v1 = crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&cfg_val);
+            let v1 = match crate::yaml_codec::compile_legacy_ir_to_tachyon_v1_with_overlay(
+                &cfg_val,
+                &store.settings.core_overlay_path,
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("[tachyon] overlay apply skipped in reload-plan: {e:#}");
+                    crate::yaml_codec::migrate_legacy_json_to_tachyon_v1(&cfg_val)
+                }
+            };
             json!({
                 "path": target_path.to_string_lossy(),
                 "payload": crate::yaml_codec::to_yaml_string(&v1),
             })
             .to_string()
         } else {
+            if let Err(e) = crate::yaml_codec::apply_overlay_file_to_value(
+                &mut cfg_val,
+                &store.settings.core_overlay_path,
+            ) {
+                eprintln!("[tachyon] overlay apply skipped in reload-plan: {e:#}");
+            }
             json!({
                 "path": target_path.to_string_lossy(),
                 "config": cfg_val,

@@ -197,10 +197,95 @@ impl WatchdogState {
 
 pub fn default_wan_targets() -> [SocketAddr; 3] {
     [
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(77, 88, 55, 242)), 443),
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 53),
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(77, 88, 8, 8)), 53),
     ]
+}
+
+fn push_unique_sockaddr(out: &mut Vec<SocketAddr>, addr: SocketAddr) {
+    if !out.contains(&addr) {
+        out.push(addr);
+    }
+}
+
+fn is_doh_guarded_probe_ip(ip: IpAddr) -> bool {
+    matches!(
+        ip,
+        IpAddr::V4(v4)
+            if matches!(
+                v4.octets(),
+                [1, 1, 1, 1] | [1, 0, 0, 1] | [8, 8, 8, 8] | [8, 8, 4, 4] | [9, 9, 9, 9]
+            )
+    )
+}
+
+/// Build WAN TCP probe targets from user-configured `wan_failover_probe_hosts`,
+/// avoiding port 443/853 on IPs covered by DoH guard rules (#742).
+pub fn resolve_wan_probe_targets(
+    configured_hosts: &[String],
+    doh_blocked: bool,
+) -> Vec<SocketAddr> {
+    let mut targets = Vec::new();
+    for raw in configured_hosts {
+        let clean = raw.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if let Ok(sock) = clean.parse::<SocketAddr>() {
+            if doh_blocked && is_doh_guarded_probe_ip(sock.ip()) && matches!(sock.port(), 443 | 853)
+            {
+                let fallback_port = match sock.ip() {
+                    IpAddr::V4(v4) if matches!(v4.octets(), [1, 1, 1, 1] | [1, 0, 0, 1]) => 80,
+                    _ => 53,
+                };
+                push_unique_sockaddr(&mut targets, SocketAddr::new(sock.ip(), fallback_port));
+            } else {
+                push_unique_sockaddr(&mut targets, sock);
+            }
+            continue;
+        }
+        if let Ok(ip) = clean.parse::<IpAddr>() {
+            match ip {
+                IpAddr::V4(v4) if matches!(v4.octets(), [1, 1, 1, 1] | [1, 0, 0, 1]) => {
+                    if doh_blocked {
+                        push_unique_sockaddr(&mut targets, SocketAddr::new(ip, 80));
+                    } else {
+                        push_unique_sockaddr(&mut targets, SocketAddr::new(ip, 443));
+                        push_unique_sockaddr(&mut targets, SocketAddr::new(ip, 80));
+                    }
+                }
+                IpAddr::V4(v4)
+                    if matches!(v4.octets(), [8, 8, 8, 8] | [8, 8, 4, 4] | [9, 9, 9, 9]) =>
+                {
+                    push_unique_sockaddr(&mut targets, SocketAddr::new(ip, 53));
+                    if !doh_blocked {
+                        push_unique_sockaddr(&mut targets, SocketAddr::new(ip, 443));
+                    }
+                }
+                IpAddr::V4(v4) if v4.octets() == [77, 88, 8, 8] => {
+                    push_unique_sockaddr(&mut targets, SocketAddr::new(ip, 53));
+                }
+                _ => {
+                    push_unique_sockaddr(&mut targets, SocketAddr::new(ip, 443));
+                    push_unique_sockaddr(&mut targets, SocketAddr::new(ip, 80));
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        targets = vec![
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(77, 88, 55, 242)), 443),
+            SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+                if doh_blocked { 80 } else { 443 },
+            ),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 53),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(77, 88, 8, 8)), 53),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(223, 5, 5, 5)), 53),
+        ];
+    }
+    targets
 }
 
 /// Non-blocking concurrent TCP connect check against WAN targets without shell subprocesses.
@@ -967,6 +1052,39 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
     let _ = escalated;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DnsEscalationStep {
+    Flush,
+    L3Restart,
+    L4Rollback,
+    Wait,
+}
+
+fn plan_dns_escalation(
+    now: i64,
+    last_flush: i64,
+    dns_fail_streak: u32,
+    lkg_observing: bool,
+    reload_in_progress: bool,
+    has_lkg: bool,
+) -> DnsEscalationStep {
+    let since_flush = now.saturating_sub(last_flush);
+    if since_flush > 90 {
+        DnsEscalationStep::Flush
+    } else if lkg_observing
+        && !reload_in_progress
+        && has_lkg
+        && since_flush >= 45
+        && dns_fail_streak >= 6
+    {
+        DnsEscalationStep::L4Rollback
+    } else if since_flush >= 30 && dns_fail_streak >= 5 {
+        DnsEscalationStep::L3Restart
+    } else {
+        DnsEscalationStep::Wait
+    }
+}
+
 struct WatchdogPreL0 {
     desired_digest_snapshot: String,
     applied_digest: String,
@@ -983,6 +1101,9 @@ struct WatchdogPreL0 {
     wan_healthy: bool,
     dns_healthy: bool,
     core_hyst_healthy: bool,
+    dns_target: SocketAddr,
+    dns_fail_streak: u32,
+    dns_probe_ms: u64,
     wd_state_label: String,
     lkg_observing: bool,
     safe_minimal_active: bool,
@@ -1015,6 +1136,8 @@ fn run_watchdog_prep_light_boxed<'a>(
             dns_target,
             memory_limit_mb,
             did_recompute,
+            wan_probe_hosts,
+            doh_blocked,
         ) = {
             let store_guard = core.state.data.read().await;
             let enable = store_guard.settings.enable_watchdog;
@@ -1034,6 +1157,8 @@ fn run_watchdog_prep_light_boxed<'a>(
                 crate::platform::detect_platform(),
                 &store_guard.settings,
             );
+            let doh_blocked = store_guard.settings.block_doh
+                || crate::store::effective_dns_intercept_all(&store_guard);
             (
                 digest,
                 enable,
@@ -1043,6 +1168,8 @@ fn run_watchdog_prep_light_boxed<'a>(
                 target,
                 store_guard.settings.memory_limit_mb,
                 did_recompute,
+                store_guard.settings.wan_failover_probe_hosts.clone(),
+                doh_blocked,
             )
         };
         if did_recompute && !desired_digest.is_empty() {
@@ -1060,7 +1187,7 @@ fn run_watchdog_prep_light_boxed<'a>(
             Err(e) => (false, e.clone()),
         };
 
-        let wan_targets = default_wan_targets();
+        let wan_targets = resolve_wan_probe_targets(&wan_probe_hosts, doh_blocked);
         let ((wan_ok, wan_ms), (dns_probe_ok, dns_ms)) = tokio::join!(
             Box::pin(probe_wan_health(&wan_targets)),
             Box::pin(probe_local_dns_health_multi(
@@ -1252,6 +1379,9 @@ fn run_watchdog_prep_light_boxed<'a>(
             wan_healthy,
             dns_healthy,
             core_hyst_healthy,
+            dns_target,
+            dns_fail_streak: dns_streak,
+            dns_probe_ms: dns_ms,
             wd_state_label,
             lkg_observing,
             safe_minimal_active,
@@ -1275,6 +1405,7 @@ fn run_watchdog_prep_full_boxed<'a>(
         let enable_watchdog = mon_inputs.enable_watchdog;
         let core_config_path = std::mem::take(&mut mon_inputs.core_config_path);
         let memory_limit_mb = mon_inputs.memory_limit_mb;
+        let mon_inputs_dns_target = mon_inputs.dns_target;
         let desired_digest_snapshot = desired_digest.clone();
 
         let bin_path_str = Box::pin(core.resolve_bin_path()).await;
@@ -1386,6 +1517,9 @@ fn run_watchdog_prep_full_boxed<'a>(
             wan_healthy: mon_eval.wan_healthy,
             dns_healthy: mon_eval.dns_healthy,
             core_hyst_healthy: mon_eval.core_hyst_healthy,
+            dns_target: mon_inputs_dns_target,
+            dns_fail_streak: mon_eval.dns_streak,
+            dns_probe_ms: dns_ms,
             wd_state_label,
             lkg_observing,
             safe_minimal_active,
@@ -1916,69 +2050,110 @@ fn run_watchdog_escalations_boxed<'a>(
 
             if !dns_healthy {
                 let last_flush = core.watchdog.lock().await.last_dns_flush_ts;
-                if now.saturating_sub(last_flush) > 45 {
-                    let allow = core
-                        .watchdog
-                        .lock()
-                        .await
-                        .cooldown_ready("l1_dns_flush", now, 30);
-                    if allow {
-                        core.watchdog.lock().await.last_dns_flush_ts = now;
-                        let _ = boxed_capture_blackbox(core, "dns_unhealthy").await;
-                        if Box::pin(core.flush_core_dns("all")).await.is_ok() {
-                            action_taken = Some("L1_dns_flush");
+                let has_lkg = core.state.lkg_path.exists();
+                match plan_dns_escalation(
+                    now,
+                    last_flush,
+                    pre.dns_fail_streak,
+                    lkg_observing,
+                    reload_in_progress,
+                    has_lkg,
+                ) {
+                    DnsEscalationStep::Flush => {
+                        let allow =
+                            core.watchdog
+                                .lock()
+                                .await
+                                .cooldown_ready("l1_dns_flush", now, 30);
+                        if allow {
+                            core.watchdog.lock().await.last_dns_flush_ts = now;
+                            let _ = boxed_capture_blackbox(core, "dns_unhealthy").await;
+                            if Box::pin(core.flush_core_dns("all")).await.is_ok() {
+                                action_taken = Some("L1_dns_flush");
+                                core.state.live.write().await.push_event(
+                                    "info",
+                                    "watchdog",
+                                    &format!(
+                                        "DNS probe failed at {} (streak={}, {}ms): flushed DNS cache before escalation",
+                                        pre.dns_target, pre.dns_fail_streak, pre.dns_probe_ms
+                                    ),
+                                );
+                            }
                         }
                     }
-                } else if lkg_observing
-                    && !reload_in_progress
-                    && now.saturating_sub(last_flush) >= 15
-                    && core.state.lkg_path.exists()
-                {
-                    let allow =
-                        core.watchdog
-                            .lock()
-                            .await
-                            .cooldown_ready("l4_dns_lkg_rollback", now, 60);
-                    if allow {
-                        let rb_res = boxed_rollback_lkg(
-                            core,
-                            "Автооткат watchdog: сбой DNS после изменения конфига",
-                        )
-                        .await;
-                        if let Some(act) = l4_dns_rollback_action(&rb_res) {
-                            action_taken = Some(act);
-                        }
-                    }
-                } else {
-                    let allow =
-                        core.watchdog
-                            .lock()
-                            .await
-                            .cooldown_ready("l3_dns_core_restart", now, 60);
-                    if allow {
-                        let tripped = core.watchdog.lock().await.record_restart(now);
-                        if tripped && core.state.lkg_path.exists() {
-                            let (act, lbl) = attempt_l4_lkg_rollback_with(
+                    DnsEscalationStep::L4Rollback => {
+                        let allow = core.watchdog.lock().await.cooldown_ready(
+                            "l4_dns_lkg_rollback",
+                            now,
+                            300,
+                        );
+                        if allow {
+                            let rb_res = boxed_rollback_lkg(
                                 core,
-                                now,
-                                desired_digest_snapshot,
-                                |c| boxed_capture_blackbox(c, "dns_circuit_breaker_lkg_rollback"),
-                                |c| {
-                                    boxed_rollback_lkg(
-                                        c,
-                                        "Автооткат watchdog: частые перезапуски из-за сбоя DNS",
-                                    )
-                                },
+                                &format!(
+                                    "Автооткат watchdog к LKG после устойчивого сбоя DNS ({}, streak={}, {}ms)",
+                                    pre.dns_target, pre.dns_fail_streak, pre.dns_probe_ms
+                                ),
                             )
                             .await;
-                            action_taken = act;
-                            if let Some(new_lbl) = lbl {
-                                wd_state_label = new_lbl;
+                            if let Some(act) = l4_dns_rollback_action(&rb_res) {
+                                action_taken = Some(act);
+                                core.state.live.write().await.push_event(
+                                    "warn",
+                                    "watchdog",
+                                    &format!(
+                                        "Пользовательская конфигурация откачена к LKG из-за устойчивого сбоя DNS ({}, streak={}, {}ms)",
+                                        pre.dns_target, pre.dns_fail_streak, pre.dns_probe_ms
+                                    ),
+                                );
                             }
-                        } else if !tripped && boxed_core_start(core).await.is_ok() {
-                            action_taken = Some("L3_dns_core_restart");
                         }
                     }
+                    DnsEscalationStep::L3Restart => {
+                        let allow = core.watchdog.lock().await.cooldown_ready(
+                            "l3_dns_core_restart",
+                            now,
+                            180,
+                        );
+                        if allow {
+                            let tripped = core.watchdog.lock().await.record_restart(now);
+                            if tripped && has_lkg {
+                                let (act, lbl) = attempt_l4_lkg_rollback_with(
+                                    core,
+                                    now,
+                                    desired_digest_snapshot,
+                                    |c| {
+                                        boxed_capture_blackbox(
+                                            c,
+                                            "dns_circuit_breaker_lkg_rollback",
+                                        )
+                                    },
+                                    |c| {
+                                        boxed_rollback_lkg(
+                                            c,
+                                            "Автооткат watchdog: частые перезапуски из-за сбоя DNS",
+                                        )
+                                    },
+                                )
+                                .await;
+                                action_taken = act;
+                                if let Some(new_lbl) = lbl {
+                                    wd_state_label = new_lbl;
+                                }
+                            } else if !tripped && boxed_core_start(core).await.is_ok() {
+                                action_taken = Some("L3_dns_core_restart");
+                                core.state.live.write().await.push_event(
+                                    "warn",
+                                    "watchdog",
+                                    &format!(
+                                        "Core restarted after sustained DNS probe failure at {} (streak={}, {}ms)",
+                                        pre.dns_target, pre.dns_fail_streak, pre.dns_probe_ms
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    DnsEscalationStep::Wait => {}
                 }
             }
         }
@@ -2024,6 +2199,8 @@ struct WatchdogInputsFull {
     prev_wan_healthy: bool,
     prev_dns_healthy: bool,
     wan6_available: bool,
+    wan_probe_hosts: Vec<String>,
+    doh_blocked: bool,
 }
 
 #[cfg(feature = "monitoring-full")]
@@ -2099,6 +2276,8 @@ fn load_watchdog_tick_inputs_full_boxed<'a>(
             proxy_mode,
             sh_snap,
             sh_rebuilt,
+            wan_probe_hosts,
+            doh_blocked,
         ) = {
             let store_guard = core.state.data.read().await;
             let enable = store_guard.settings.enable_watchdog;
@@ -2123,6 +2302,8 @@ fn load_watchdog_tick_inputs_full_boxed<'a>(
             );
             let ap_enabled = store_guard.settings.adaptive_probes_enabled;
             let proxy_mode = store_guard.settings.proxy_mode.clone();
+            let doh_blocked = store_guard.settings.block_doh
+                || crate::store::effective_dns_intercept_all(&store_guard);
             let (snap_opt, rebuilt) = if sh_mode != crate::service_health::ServiceHealthMode::Off {
                 if let Some(hit) = cached_sh_opt {
                     (Some(hit), false)
@@ -2151,6 +2332,8 @@ fn load_watchdog_tick_inputs_full_boxed<'a>(
                 proxy_mode,
                 snap_opt,
                 rebuilt,
+                store_guard.settings.wan_failover_probe_hosts.clone(),
+                doh_blocked,
             )
         };
         if (recomputed && !desired_digest.is_empty()) || sh_rebuilt {
@@ -2178,6 +2361,8 @@ fn load_watchdog_tick_inputs_full_boxed<'a>(
             prev_wan_healthy,
             prev_dns_healthy,
             wan6_available,
+            wan_probe_hosts,
+            doh_blocked,
         })
     })
 }
@@ -2319,6 +2504,8 @@ fn gather_monitoring_polls_full_boxed<'a>(
                 prev_dns_healthy: inputs.prev_dns_healthy,
                 prev_dns_ms,
                 sh_active: inputs.sh_mode != crate::service_health::ServiceHealthMode::Off,
+                wan_probe_hosts: &inputs.wan_probe_hosts,
+                doh_blocked: inputs.doh_blocked,
             },
             &probe_plan,
         )
@@ -2497,7 +2684,7 @@ fn finalize_monitoring_full_boxed<'a>(
 }
 
 #[cfg(feature = "monitoring-full")]
-struct AdaptivePollReq {
+struct AdaptivePollReq<'a> {
     core_alive: bool,
     dns_target: SocketAddr,
     prev_wan_healthy: bool,
@@ -2505,6 +2692,8 @@ struct AdaptivePollReq {
     prev_dns_healthy: bool,
     prev_dns_ms: u64,
     sh_active: bool,
+    wan_probe_hosts: &'a [String],
+    doh_blocked: bool,
 }
 
 #[cfg(feature = "monitoring-full")]
@@ -2522,11 +2711,11 @@ struct AdaptivePollOutcome {
 #[inline(never)]
 fn gather_adaptive_polls_boxed<'a>(
     core: &'a CoreManager,
-    req: AdaptivePollReq,
+    req: AdaptivePollReq<'a>,
     plan: &'a crate::adaptive_probes::ProbeTickPlan,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Box<AdaptivePollOutcome>> + Send + 'a>> {
     Box::pin(async move {
-        let wan_targets = default_wan_targets();
+        let wan_targets = resolve_wan_probe_targets(req.wan_probe_hosts, req.doh_blocked);
         let wan_fut = Box::pin(async {
             if plan.run_wan_dns_probes {
                 Box::pin(probe_wan_health(&wan_targets)).await
@@ -3197,6 +3386,7 @@ fn sanitize_probe_hosts(hosts: &[String]) -> Vec<String> {
     if out.is_empty() {
         out = vec![
             "77.88.8.8".to_string(),
+            "77.88.55.242".to_string(),
             "1.1.1.1".to_string(),
             "8.8.8.8".to_string(),
         ];
@@ -4780,6 +4970,71 @@ default dev pppoe-wan scope link
         assert_eq!(
             resolve_priority_group_testing_url(&store, "sel-sec-hyphen"),
             None
+        );
+    }
+
+    #[test]
+    fn resolve_wan_probe_targets_avoids_doh_blocked_ports_and_honors_custom_hosts() {
+        let defaults_blocked = resolve_wan_probe_targets(&[], true);
+        assert!(
+            defaults_blocked
+                .iter()
+                .all(|a| !(a.ip() == IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)) && a.port() == 443))
+        );
+        assert!(defaults_blocked.contains(&SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(77, 88, 55, 242)),
+            443
+        )));
+        assert!(
+            defaults_blocked.contains(&SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 80))
+        );
+        assert!(
+            defaults_blocked.contains(&SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 53))
+        );
+
+        let custom = vec!["77.88.44.242".to_string(), "1.1.1.1:443".to_string()];
+        let resolved_custom = resolve_wan_probe_targets(&custom, true);
+        assert!(resolved_custom.contains(&SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(77, 88, 44, 242)),
+            443
+        )));
+        assert!(
+            resolved_custom.contains(&SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 80))
+        );
+        assert!(
+            !resolved_custom.contains(&SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443))
+        );
+    }
+
+    #[test]
+    fn plan_dns_escalation_requires_sustained_failures_and_wait_after_flush() {
+        // Fresh failure window > 90s since last flush -> L1 flush first.
+        assert_eq!(
+            plan_dns_escalation(1000, 900, 3, false, false, true),
+            DnsEscalationStep::Flush
+        );
+        // Right after flush (since_flush < 30s or low streak) -> wait cleanly.
+        assert_eq!(
+            plan_dns_escalation(1020, 1000, 3, false, false, true),
+            DnsEscalationStep::Wait
+        );
+        assert_eq!(
+            plan_dns_escalation(1035, 1000, 4, false, false, true),
+            DnsEscalationStep::Wait
+        );
+        // Sustained failure (>= 30s after flush & streak >= 5) -> L3 restart.
+        assert_eq!(
+            plan_dns_escalation(1035, 1000, 5, false, false, true),
+            DnsEscalationStep::L3Restart
+        );
+        // During LKG observation window, rollback requires >= 45s after flush & streak >= 6.
+        assert_eq!(
+            plan_dns_escalation(1035, 1000, 5, true, false, true),
+            DnsEscalationStep::L3Restart
+        );
+        assert_eq!(
+            plan_dns_escalation(1045, 1000, 6, true, false, true),
+            DnsEscalationStep::L4Rollback
         );
     }
 }

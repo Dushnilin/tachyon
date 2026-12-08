@@ -74,6 +74,7 @@ import {
   getErrorMessage,
   getExpectedLatestVersionForAction as getExpectedLatestVersionHelper,
   isComponentActionAlreadyRunningError,
+  resolvePinnedTargetVersionForAction,
   type UpdateStatus,
 } from './notifications';
 import { computeSystemInfoMutation } from './mutations';
@@ -471,6 +472,7 @@ function setCheckResult(
   releaseNotes: string = '',
   currentVersion: string = '',
   prerelease?: boolean,
+  latestTag: string = '',
 ) {
   const updatesChecks = store.get().updatesChecks;
   const existingCurrent = updatesChecks[component]?.current_version || '';
@@ -481,6 +483,7 @@ function setCheckResult(
       [component]: {
         status,
         latest_version: latestVersion,
+        ...(latestTag ? { latest_tag: latestTag } : {}),
         ...(currentVersion || existingCurrent
           ? { current_version: currentVersion || existingCurrent }
           : {}),
@@ -518,6 +521,7 @@ function applyCachedCheckResults(results: Tachyon.ComponentActionResult[]) {
         result.release_notes || '',
         result.current_version || '',
         result.prerelease,
+        result.latest_tag || '',
       );
     }
   });
@@ -680,6 +684,7 @@ async function applyCompletedComponentAction({
         result.release_notes || '',
         result.current_version || '',
         result.prerelease,
+        result.latest_tag || '',
       );
       if (!silent) {
         modalController?.updateVersions({
@@ -735,6 +740,8 @@ async function applyCompletedComponentAction({
       result.latest_sha || '',
       result.release_notes || '',
       result.current_version || '',
+      result.prerelease,
+      result.latest_tag || '',
     );
     modalController?.updateVersions({
       currentVersion:
@@ -774,6 +781,8 @@ async function applyCompletedComponentAction({
       result.latest_sha || '',
       result.release_notes || '',
       result.current_version || '',
+      result.prerelease,
+      result.latest_tag || '',
     );
   } else {
     resetCheckResult(result.component);
@@ -1090,6 +1099,11 @@ async function handleComponentAction(
   const currentVersion = getComponentCurrentVersion(button.component);
   const targetVersion = getExpectedLatestVersionForAction(button);
   const checkResult = getVisibleCheckResult(button.component);
+  const pinnedTargetVersion = resolvePinnedTargetVersionForAction(
+    button,
+    checkResult,
+    targetVersion,
+  );
   const currentSha = checkResult?.current_sha;
   const targetSha = checkResult?.latest_sha;
 
@@ -1113,7 +1127,7 @@ async function handleComponentAction(
     const startResponse = await TachyonShellMethods.componentActionStart(
       button.component,
       button.action,
-      button.targetVersion,
+      pinnedTargetVersion,
     );
 
     if (!startResponse.success) {

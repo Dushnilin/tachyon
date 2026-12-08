@@ -1943,6 +1943,17 @@ fn read_import_tar_gz_json(path: &Path) -> anyhow::Result<String> {
 fn read_import_target_text(target: &str) -> anyhow::Result<String> {
     let trimmed = target.trim();
     if trimmed.is_empty() || trimmed == "/tmp/tachyon-snapshot-import.json" {
+        if cfg!(target_os = "linux")
+            && let Ok(meta) = std::fs::metadata("/tmp/tachyon-snapshot-import.json")
+            && meta.len() > 0
+        {
+            if meta.len() as usize > MAX_IMPORT_BYTES {
+                anyhow::bail!("Превышен лимит импорта (4 МБ)");
+            }
+            return Ok(std::fs::read_to_string(
+                "/tmp/tachyon-snapshot-import.json",
+            )?);
+        }
         if let Ok(guard) = import_buffer().lock()
             && !guard.is_empty()
         {
@@ -2393,6 +2404,30 @@ pub async fn snapshot_import_with_options(
         .await
 }
 
+fn append_import_chunk_to_file(path: &Path, decoded: &[u8]) -> anyhow::Result<usize> {
+    let cur_len = match std::fs::metadata(path) {
+        Ok(m) => usize::try_from(m.len()).unwrap_or(MAX_IMPORT_BYTES.saturating_add(1)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(e.into()),
+    };
+    let next_len = cur_len.saturating_add(decoded.len());
+    anyhow::ensure!(
+        next_len <= MAX_IMPORT_BYTES,
+        "Превышен максимальный размер импортируемого профиля (4 МБ)"
+    );
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    file.write_all(decoded)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(next_len)
+}
+
 async fn snapshot_import_with_options_inner(
     state: &std::sync::Arc<AppState>,
     current_sections: &Map<String, Value>,
@@ -2429,6 +2464,21 @@ async fn snapshot_import_with_options_inner(
                 }));
             }
         };
+        if cfg!(target_os = "linux") {
+            return match append_import_chunk_to_file(
+                Path::new("/tmp/tachyon-snapshot-import.json"),
+                &decoded,
+            ) {
+                Ok(total_len) => ImportOutcome::ResponseOnly(json!({
+                    "success": true,
+                    "bytes": total_len
+                })),
+                Err(e) => ImportOutcome::ResponseOnly(json!({
+                    "success": false,
+                    "message": format!("{e}")
+                })),
+            };
+        }
         let mut total_len = 0usize;
         if let Ok(mut guard) = import_buffer().lock() {
             if guard.len().saturating_add(decoded.len()) > MAX_IMPORT_BYTES {
@@ -2439,13 +2489,6 @@ async fn snapshot_import_with_options_inner(
             }
             guard.extend_from_slice(&decoded);
             total_len = guard.len();
-            if cfg!(target_os = "linux") {
-                let _ = crypto_gen::write_bytes_with_mode_if_changed(
-                    Path::new("/tmp/tachyon-snapshot-import.json"),
-                    &guard,
-                    0o600,
-                );
-            }
         }
         return ImportOutcome::ResponseOnly(json!({
             "success": true,
@@ -3049,8 +3092,11 @@ pub async fn build_client_transfer_ticket(state: &AppState) -> Value {
     }
 
     let (lan_ip, _) = crate::sys_info::detect_router_ips();
+    let custom_router_name = d.effective_custom_router_name();
     let tg_router_name = d.preserved_telegram_router_name();
-    let router_name = if !tg_router_name.is_empty() {
+    let router_name = if !custom_router_name.is_empty() {
+        custom_router_name
+    } else if !tg_router_name.is_empty() {
         tg_router_name
     } else if !d.settings.server_subscription_title.trim().is_empty() {
         d.settings.server_subscription_title.trim().to_string()
@@ -3821,5 +3867,43 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp_src);
         let _ = std::fs::remove_dir_all(&tmp_dst);
+    }
+
+    #[test]
+    fn test_append_import_chunk_to_file_across_process_resets() {
+        let dir = std::env::temp_dir().join(format!("tachyon_chunk_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("tachyon-snapshot-import.json");
+        let _ = crypto_gen::write_bytes_with_mode_if_changed(&path, b"", 0o600);
+
+        let part1 = br#"{"format":"tachyon-profile-v1","#;
+        let part2 = br#""name":"MultiChunk","#;
+        let part3 = br#""version":1}"#;
+
+        assert_eq!(
+            append_import_chunk_to_file(&path, part1).unwrap(),
+            part1.len()
+        );
+        if let Ok(mut guard) = import_buffer().lock() {
+            guard.clear();
+        }
+        assert_eq!(
+            append_import_chunk_to_file(&path, part2).unwrap(),
+            part1.len() + part2.len()
+        );
+        if let Ok(mut guard) = import_buffer().lock() {
+            guard.clear();
+        }
+        assert_eq!(
+            append_import_chunk_to_file(&path, part3).unwrap(),
+            part1.len() + part2.len() + part3.len()
+        );
+
+        let full = std::fs::read_to_string(&path).expect("read merged chunks");
+        let parsed: Value = serde_json::from_str(&full).expect("valid merged json");
+        assert_eq!(parsed["name"], "MultiChunk");
+        assert_eq!(parsed["version"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
