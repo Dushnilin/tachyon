@@ -298,7 +298,10 @@ async fn offline_catalog_and_safe_redacted_export_and_deploy_section_balancer() 
             .await
             .balancers
             .iter()
-            .any(|b| b.id == "bal_wa_wa_sa" && b.balancer_type == "urltest")
+            .any(|b| b.id == "bal_wa_wa_sa"
+                && b.balancer_type == "urltest"
+                && b.check_interval == 30
+                && b.tolerance == 50)
     );
 
     // Deploy to sec1 merges WARP slot tags while preserving existing keep-me tag
@@ -373,7 +376,7 @@ fn test_differential_ttl_near_stale_and_matrix_cap() {
         "sni.example",
         1280,
         "i1",
-        "jc=6",
+        "jc=16",
         "prefer_ipv4",
         "",
     );
@@ -1260,4 +1263,46 @@ async fn runtime_caches_never_write_under_data_dir_and_use_tmpfs_or_memory() {
     );
     let _ = std::fs::remove_dir_all(&batch_dir);
     let _ = std::fs::remove_dir_all(&fake_nand_dir);
+}
+
+#[test]
+fn test_telegram_cannot_reach_verified_early_exit() {
+    let mk = |id: &str, ok: bool| ServiceCheckRecord {
+        check_id: id.to_string(),
+        ok,
+        ..Default::default()
+    };
+
+    // 1 or 2 DC1..DC4 failures can still recover via remaining DCs -> keep probing
+    assert!(!telegram_cannot_reach_verified(&[
+        mk("tg_dc1_mtproto", false),
+        mk("tg_dc2_mtproto", false),
+    ]));
+
+    // 3 MTProto DC failures make >= 3/5 impossible -> early exit
+    assert!(telegram_cannot_reach_verified(&[
+        mk("tg_dc1_mtproto", false),
+        mk("tg_dc2_mtproto", false),
+        mk("tg_dc4_mtproto", false),
+    ]));
+
+    // Required DC5 (91.108.*), Web HTTPS, or Bot API failure rules out verified -> early exit
+    assert!(telegram_cannot_reach_verified(&[
+        mk("tg_dc1_mtproto", true),
+        mk("tg_dc2_mtproto", true),
+        mk("tg_dc4_mtproto", true),
+        mk("tg_dc5_mtproto", false),
+    ]));
+    assert!(telegram_cannot_reach_verified(&[
+        mk("tg_dc1_mtproto", true),
+        mk("tg_dc2_mtproto", true),
+        mk("tg_dc4_mtproto", true),
+        mk("tg_web_https", false),
+    ]));
+    assert!(telegram_cannot_reach_verified(&[
+        mk("tg_dc1_mtproto", true),
+        mk("tg_dc2_mtproto", true),
+        mk("tg_dc4_mtproto", true),
+        mk("tg_api_bot", false),
+    ]));
 }

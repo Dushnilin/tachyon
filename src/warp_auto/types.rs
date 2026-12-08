@@ -20,14 +20,19 @@ pub const MAX_POOL_COUNT: u8 = 16;
 pub const DEFAULT_INTERVAL_MINS: u32 = 360;
 pub const DEFAULT_MIN_DATA_KB: u32 = 64;
 pub const DEFAULT_COOLDOWN_SECS: i64 = 900;
+pub(super) const REACTIVE_REPAIR_COOLDOWN_SECS: i64 = 180;
+pub(super) const REACTIVE_SCAN_MIN_GAP_SECS: i64 = 120;
 pub const DEFAULT_SCAN_DEADLINE_SECS: u64 = 120;
 pub const DEFAULT_AWG_I1: &str = "<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>";
 pub const DEFAULT_MASQUE_SNI: &str = "consumer-masque.cloudflareclient.com";
 /// Fixed tunnel MTU used across WARP Auto WG/AWG31/MASQUE probe & runtime nodes.
 pub(crate) const WARP_AUTO_FIXED_MTU: u16 = 1280;
 /// Fixed AmneziaWG 3.1 obfuscation parameters applied on top of `i1`.
+pub(crate) const WARP_AUTO_AWG31_JC: u16 = 16;
+pub(crate) const WARP_AUTO_AWG31_JMIN: u16 = 40;
+pub(crate) const WARP_AUTO_AWG31_JMAX: u16 = 120;
 pub(crate) const WARP_AUTO_AWG31_FIXED_PARAMS: &str =
-    "jc=6;jmin=10;jmax=50;s=0,0,0,0;h=1,2,3,4;pad=16-128;rt=1";
+    "jc=16;jmin=40;jmax=120;s=0,0,0,0;h=1,2,3,4;pad=16-128;rt=1";
 
 /// Verify a candidate runtime directory is a non-symlink directory and (when enforced on Linux)
 /// resides on RAM-backed `tmpfs` rather than flash/USB storage.

@@ -509,8 +509,8 @@ fn current_tai64n() -> [u8; 12] {
 }
 
 /// Build a WireGuard (or AWG when `s1_pad > 0` or `h1_type != 1`) Noise_IKpsk2 handshake initiation.
-/// When `h1_type == 1` and `reserved != [0, 0, 0]`, embeds Cloudflare WARP's 3-byte `reserved` (`client_id`)
-/// into packet header bytes `[1..4]` before computing `mac1`.
+/// When `h1_type == 1` and `reserved != [0, 0, 0]`, computes `mac1` over `[1, 0, 0, 0, ...]` first
+/// per WireGuard/Cloudflare WARP spec and embeds `reserved` (`client_id`) into `[1..4]` afterwards.
 pub fn build_wg_handshake_initiation(
     client_priv: &[u8; 32],
     peer_pub: &[u8; 32],
@@ -556,11 +556,9 @@ pub fn build_wg_handshake_initiation(
     let encrypted_ts = chacha20_poly1305_seal(&k2, &zero_nonce, &h, &tai);
     h = blake2s_hash_two(&h, &encrypted_ts);
 
-    // Core 148-byte WireGuard Handshake Initiation
-    let mut header = h1_type.to_le_bytes();
-    if h1_type == 1 && reserved != [0, 0, 0] {
-        header[1..4].copy_from_slice(&reserved);
-    }
+    // Core 148-byte WireGuard Handshake Initiation.
+    // mac1 must be computed before patching Cloudflare WARP reserved[1..4] bytes.
+    let header = h1_type.to_le_bytes();
     let mut body = Vec::with_capacity(148);
     body.extend_from_slice(&header);
     body.extend_from_slice(&sender_index.to_le_bytes());
@@ -572,6 +570,9 @@ pub fn build_wg_handshake_initiation(
     let mac1 = blake2s_mac128(&mac1_key, &body);
     body.extend_from_slice(&mac1);
     body.extend_from_slice(&[0u8; 16]); // mac2
+    if h1_type == 1 && reserved != [0, 0, 0] {
+        body[1..4].copy_from_slice(&reserved);
+    }
 
     let packet = if s1_pad > 0 {
         let mut padded = vec![0u8; s1_pad + body.len()];
@@ -603,8 +604,12 @@ pub fn verify_wg_handshake_response(
         return false;
     }
     let body = &packet[expected_s2..];
-    let msg_type = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
-    if msg_type != expected_h2 {
+    let type_ok = if expected_h2 == 2 {
+        body[0] == 2
+    } else {
+        u32::from_le_bytes([body[0], body[1], body[2], body[3]]) == expected_h2
+    };
+    if !type_ok {
         return false;
     }
     let receiver_idx = u32::from_le_bytes([body[8], body[9], body[10], body[11]]);
@@ -690,7 +695,7 @@ pub fn parse_awg_cps_packet(spec: &str) -> Vec<u8> {
 pub fn build_awg_junk_packets(jc: usize, jmin: usize, jmax: usize) -> Vec<Vec<u8>> {
     let lo = jmin.min(jmax).clamp(16, 1280);
     let hi = jmax.max(lo).clamp(lo, 1280);
-    let count = jc.min(16);
+    let count = jc.min(32);
     let mut rng = rand::thread_rng();
     let mut packets = Vec::with_capacity(count);
     for _ in 0..count {
@@ -1315,24 +1320,53 @@ mod tests {
         ));
         assert!(!verify_wg_handshake_response(&awg_resp, &awg_state, 2, 12));
 
-        // Cloudflare WARP reserved bytes (`client_id`) embedded in [1..4] and covered by mac1
+        // Cloudflare WARP reserved bytes (`client_id`) embedded in [1..4] AFTER computing mac1
+        // over `[1, 0, 0, 0, ...]` (Cloudflare WARP / wireguard-go / sing-box spec).
         let reserved = [0x12, 0x34, 0x56];
         let (warp_init, warp_state) =
             build_wg_handshake_initiation(&client_priv, &resp_pub, 0x5566_7788, 1, 0, reserved);
         assert_eq!(warp_init.len(), 148);
         assert_eq!(&warp_init[0..4], &[1, 0x12, 0x34, 0x56]);
         let mac1_key = blake2s_hash_two(WG_MAC1_LABEL, &resp_pub);
+        let mut norm_for_mock = warp_init.clone();
+        norm_for_mock[1..4].copy_from_slice(&[0, 0, 0]);
         assert_eq!(
-            blake2s_mac128(&mac1_key, &warp_init[..116]),
+            blake2s_mac128(&mac1_key, &norm_for_mock[..116]),
             warp_init[116..132]
         );
         // Response verification still works cleanly when initiation carried reserved bytes
-        let mut norm_for_mock = warp_init.clone();
-        norm_for_mock[1..4].copy_from_slice(&[0, 0, 0]);
-        let norm_mac1 = blake2s_mac128(&mac1_key, &norm_for_mock[..116]);
-        norm_for_mock[116..132].copy_from_slice(&norm_mac1);
         let warp_resp = build_mock_wg_response(&norm_for_mock, &resp_priv, 1, 0, 2, 0);
         assert!(verify_wg_handshake_response(&warp_resp, &warp_state, 2, 0));
+
+        // Non-zero reserved[1..4] bytes in a standard Type-2 response must be accepted,
+        // while wrong message type or tampered AEAD tag must still fail.
+        let mut reserved_resp = warp_resp.clone();
+        reserved_resp[1..4].copy_from_slice(&[0x11, 0x22, 0x33]);
+        assert!(verify_wg_handshake_response(
+            &reserved_resp,
+            &warp_state,
+            2,
+            0
+        ));
+
+        let mut wrong_type_resp = reserved_resp.clone();
+        wrong_type_resp[0] = 0x03;
+        assert!(!verify_wg_handshake_response(
+            &wrong_type_resp,
+            &warp_state,
+            2,
+            0
+        ));
+
+        let mut bad_aead_resp = reserved_resp;
+        // Tamper inside encrypted_nothing AEAD tag (bytes [44..60]); [76..92] is zero mac2.
+        bad_aead_resp[50] ^= 0xFF;
+        assert!(!verify_wg_handshake_response(
+            &bad_aead_resp,
+            &warp_state,
+            2,
+            0
+        ));
     }
 
     #[test]

@@ -7985,16 +7985,18 @@ fn generate_warp_serial_b64() -> String {
     base64::engine::general_purpose::STANDARD.encode(&raw[..8.min(raw.len())])
 }
 
-async fn warp_api_json_request(
-    method: &str,
-    url: &str,
-    bearer_token: Option<&str>,
-    user_agent: &str,
-    cf_client_version: Option<&str>,
-    body: &Value,
-    transport: &WarpRegTransport,
-) -> Result<Value, String> {
-    let body_json = serde_json::to_string(body).map_err(|e| format!("encode error: {e}"))?;
+struct WarpApiRequestParams<'a> {
+    method: &'a str,
+    url: &'a str,
+    bearer_token: Option<&'a str>,
+    user_agent: &'a str,
+    cf_client_version: Option<&'a str>,
+    body_json: &'a str,
+    transport: &'a WarpRegTransport,
+    force_ipv4: bool,
+}
+
+async fn warp_api_json_request_once(req: &WarpApiRequestParams<'_>) -> Result<Value, String> {
     let mut cmd = Command::new("curl");
     let mut real_args = vec![
         "--silent".to_string(),
@@ -8004,23 +8006,26 @@ async fn warp_api_json_request(
         "--max-time".to_string(),
         "8".to_string(),
         "-X".to_string(),
-        method.to_string(),
+        req.method.to_string(),
         "-H".to_string(),
         "Content-Type: application/json".to_string(),
         "-H".to_string(),
-        format!("User-Agent: {user_agent}"),
+        format!("User-Agent: {}", req.user_agent),
         "-w".to_string(),
         "\n__HTTP_CODE__:%{http_code}".to_string(),
     ];
-    if bearer_token.is_some() {
+    if req.force_ipv4 {
+        real_args.push("-4".to_string());
+    }
+    if req.bearer_token.is_some() {
         real_args.push("-K".to_string());
         real_args.push("-".to_string());
     }
-    if let Some(ver) = cf_client_version {
+    if let Some(ver) = req.cf_client_version {
         real_args.push("-H".to_string());
         real_args.push(format!("CF-Client-Version: {ver}"));
     }
-    match transport {
+    match req.transport {
         WarpRegTransport::Proxy(px) => {
             real_args.push("--proxy".to_string());
             real_args.push(px.clone());
@@ -8032,11 +8037,11 @@ async fn warp_api_json_request(
         WarpRegTransport::Direct => {}
     }
     real_args.push("--data".to_string());
-    real_args.push(body_json);
-    real_args.push(url.to_string());
+    real_args.push(req.body_json.to_string());
+    real_args.push(req.url.to_string());
 
     cmd.args(&real_args)
-        .stdin(if bearer_token.is_some() {
+        .stdin(if req.bearer_token.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -8049,7 +8054,7 @@ async fn warp_api_json_request(
         .map_err(|e| format!("Failed to spawn curl: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         use tokio::io::AsyncWriteExt;
-        if let Some(tok) = bearer_token {
+        if let Some(tok) = req.bearer_token {
             let safe_tok = tok.replace(['\r', '\n', '"'], "");
             let line = format!("header = \"Authorization: Bearer {safe_tok}\"\n");
             let _ = stdin.write_all(line.as_bytes()).await;
@@ -8083,6 +8088,45 @@ async fn warp_api_json_request(
     }
     serde_json::from_str::<Value>(resp_body)
         .map_err(|e| format!("Invalid Cloudflare WARP API JSON response: {e}"))
+}
+
+async fn warp_api_json_request(
+    method: &str,
+    url: &str,
+    bearer_token: Option<&str>,
+    user_agent: &str,
+    cf_client_version: Option<&str>,
+    body: &Value,
+    transport: &WarpRegTransport,
+) -> Result<Value, String> {
+    let body_json = serde_json::to_string(body).map_err(|e| format!("encode error: {e}"))?;
+    let mut req = WarpApiRequestParams {
+        method,
+        url,
+        bearer_token,
+        user_agent,
+        cf_client_version,
+        body_json: &body_json,
+        transport,
+        force_ipv4: false,
+    };
+    let first_err = match warp_api_json_request_once(&req).await {
+        Ok(v) => return Ok(v),
+        Err(e) => e,
+    };
+    let should_retry_ipv4 = matches!(transport, WarpRegTransport::Direct)
+        && (first_err.contains("Timeout")
+            || first_err.contains("timed out")
+            || first_err.contains("Failed to connect")
+            || first_err.contains("status: Some(7)")
+            || first_err.contains("status: Some(28)")
+            || first_err.contains("curl: (7)")
+            || first_err.contains("curl: (28)"));
+    if should_retry_ipv4 {
+        req.force_ipv4 = true;
+        return warp_api_json_request_once(&req).await;
+    }
+    Err(first_err)
 }
 
 impl CoreManager {
@@ -9730,7 +9774,9 @@ impl CoreManager {
                     });
                 }
                 #[cfg(feature = "warp-auto")]
-                if tick_count == 12 || tick_count.is_multiple_of(120) {
+                // Lightweight in-memory /tachyon/health check every 60s (20 × 3s tick);
+                // scheduled full rescans still honor each source's configured interval_mins.
+                if tick_count == 12 || tick_count.is_multiple_of(20) {
                     let warp_mgr = Arc::clone(&mgr);
                     tokio::spawn(async move {
                         crate::warp_auto::tick_due_warp_auto_sources(&warp_mgr).await;

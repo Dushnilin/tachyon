@@ -30,6 +30,16 @@ pub fn normalize_code_list(items: &[String]) -> Vec<String> {
     out
 }
 
+/// Return true when any Colo, ColoCountry, or ExitCountry include/exclude filter is configured.
+pub(super) fn has_geo_filters(src: &OutboundSource) -> bool {
+    !normalize_code_list(&src.warp_auto_include_colos).is_empty()
+        || !normalize_code_list(&src.warp_auto_exclude_colos).is_empty()
+        || !normalize_code_list(&src.warp_auto_include_colo_countries).is_empty()
+        || !normalize_code_list(&src.warp_auto_exclude_colo_countries).is_empty()
+        || !normalize_code_list(&src.warp_auto_include_exit_countries).is_empty()
+        || !normalize_code_list(&src.warp_auto_exclude_exit_countries).is_empty()
+}
+
 /// Evaluate independent Node/Colo, ColoCountry, and ExitCountry filters.
 /// All filter lists default empty (zero hardcoded exclusions).
 pub fn matches_geo_filters(
@@ -495,19 +505,29 @@ pub(super) fn pick_diverse_candidate<'a>(
     ranked: &'a [VerifiedCandidate],
     used_endpoints: &HashSet<String>,
     used_subnets: &HashSet<String>,
+    used_ports: &HashSet<u16>,
 ) -> Option<&'a VerifiedCandidate> {
     if let Some(c) = ranked.iter().find(|c| {
-        !used_endpoints.contains(&c.endpoint) && !used_subnets.contains(&subnet_prefix_24(&c.host))
+        !used_endpoints.contains(&c.endpoint)
+            && !used_ports.contains(&c.port)
+            && !used_subnets.contains(&subnet_prefix_24(&c.host))
     }) {
         return Some(c);
     }
     if let Some(c) = ranked
         .iter()
-        .find(|c| !used_endpoints.contains(&c.endpoint))
+        .find(|c| !used_endpoints.contains(&c.endpoint) && !used_ports.contains(&c.port))
     {
         return Some(c);
     }
-    ranked.first()
+    if let Some(c) = ranked.iter().find(|c| {
+        !used_endpoints.contains(&c.endpoint) && !used_subnets.contains(&subnet_prefix_24(&c.host))
+    }) {
+        return Some(c);
+    }
+    ranked
+        .iter()
+        .find(|c| !used_endpoints.contains(&c.endpoint))
 }
 
 /// Extract `Selector` group currently selected tags (`now`) from live Core `/proxies` response.
@@ -705,46 +725,67 @@ pub fn plan_pool_reconciliation_with_protection(
         return (next_slots, plan);
     }
 
-    let mut used_endpoints: HashSet<String> = next_slots
-        .iter()
-        .filter(|s| s.health != SlotHealthState::Empty && !s.endpoint.is_empty())
-        .map(|s| s.endpoint.clone())
-        .collect();
-    let mut used_subnets: HashSet<String> = next_slots
-        .iter()
-        .filter(|s| s.health != SlotHealthState::Empty && !s.host.is_empty())
-        .map(|s| subnet_prefix_24(&s.host))
-        .collect();
-
-    for slot in &mut next_slots {
-        let policy_ok =
-            slot.health != SlotHealthState::Empty && slot_matches_current_policy(src, slot);
-        let needs_fill = slot.health == SlotHealthState::Empty || slot.endpoint.trim().is_empty();
-        let is_unreachable = slot.health == SlotHealthState::Unreachable || slot.fail_streak >= 2;
-        let is_degraded_replaceable = src.warp_auto_replace_degraded
-            && slot.health == SlotHealthState::Degraded
-            && slot.degraded_streak >= 2;
-        let is_protected_working = !needs_fill
-            && !is_unreachable
-            && (manually_selected_tags.contains(&slot.tag)
-                || failover_bound_tags.contains(&slot.tag));
-        let cooldown_ok = force_bypass_cooldown
-            || slot.last_replaced_unix == 0
-            || now_unix.saturating_sub(slot.last_replaced_unix) >= cooldown_secs;
-        let can_opportunistic_swap = !conservative
-            && slot.health == SlotHealthState::Healthy
-            && !slot.pinned
-            && !is_protected_working;
+    for idx in 0..next_slots.len() {
+        let (
+            policy_ok,
+            needs_fill,
+            is_protected_working,
+            is_unreachable,
+            is_degraded_replaceable,
+            cooldown_ok,
+            can_opportunistic_swap,
+            slot_latency_ms,
+            slot_endpoint,
+            slot_pinned,
+            slot_num,
+        ) = {
+            let slot = &next_slots[idx];
+            let policy_ok =
+                slot.health != SlotHealthState::Empty && slot_matches_current_policy(src, slot);
+            let needs_fill =
+                slot.health == SlotHealthState::Empty || slot.endpoint.trim().is_empty();
+            let is_unreachable =
+                slot.health == SlotHealthState::Unreachable || slot.fail_streak >= 2;
+            let is_degraded_replaceable = src.warp_auto_replace_degraded
+                && slot.health == SlotHealthState::Degraded
+                && slot.degraded_streak >= 2;
+            let is_protected_working = !needs_fill
+                && !is_unreachable
+                && (manually_selected_tags.contains(&slot.tag)
+                    || failover_bound_tags.contains(&slot.tag));
+            let cooldown_ok = force_bypass_cooldown
+                || slot.last_replaced_unix == 0
+                || now_unix.saturating_sub(slot.last_replaced_unix) >= cooldown_secs;
+            let can_opportunistic_swap = !conservative
+                && slot.health == SlotHealthState::Healthy
+                && !slot.pinned
+                && !is_protected_working;
+            (
+                policy_ok,
+                needs_fill,
+                is_protected_working,
+                is_unreachable,
+                is_degraded_replaceable,
+                cooldown_ok,
+                can_opportunistic_swap,
+                slot.latency_ms,
+                slot.endpoint.clone(),
+                slot.pinned,
+                slot.slot,
+            )
+        };
 
         let should_replace = if needs_fill {
             true
-        } else if slot.pinned || is_protected_working {
+        } else if slot_pinned || is_protected_working {
             false
-        } else if !policy_ok || is_unreachable || is_degraded_replaceable {
+        } else if !policy_ok {
+            true
+        } else if is_unreachable || is_degraded_replaceable {
             cooldown_ok
         } else if can_opportunistic_swap {
             ranked_candidates.first().is_some_and(|best| {
-                best.latency_ms + 25 < slot.latency_ms && best.endpoint != slot.endpoint
+                best.latency_ms + 25 < slot_latency_ms && best.endpoint != slot_endpoint
             })
         } else {
             false
@@ -752,21 +793,39 @@ pub fn plan_pool_reconciliation_with_protection(
 
         if !should_replace {
             if !needs_fill {
-                plan.kept_healthy_slots.push(slot.slot);
+                plan.kept_healthy_slots.push(slot_num);
             }
             continue;
         }
 
-        if let Some(cand) =
-            pick_diverse_candidate(ranked_candidates, &used_endpoints, &used_subnets)
-        {
-            if !needs_fill && cand.endpoint == slot.endpoint && policy_ok {
-                plan.kept_healthy_slots.push(slot.slot);
+        // Compute active sets from peer slots so stale/replaced hosts/ports are never double-counted.
+        let mut used_endpoints = HashSet::new();
+        let mut used_subnets = HashSet::new();
+        let mut used_ports = HashSet::new();
+        for (j, peer) in next_slots.iter().enumerate() {
+            if j == idx || peer.health == SlotHealthState::Empty || peer.endpoint.is_empty() {
                 continue;
             }
-            if !slot.endpoint.is_empty() {
-                used_endpoints.remove(&slot.endpoint);
+            used_endpoints.insert(peer.endpoint.clone());
+            if !peer.host.is_empty() {
+                used_subnets.insert(subnet_prefix_24(&peer.host));
             }
+            if peer.port > 0 {
+                used_ports.insert(peer.port);
+            }
+        }
+
+        if let Some(cand) = pick_diverse_candidate(
+            ranked_candidates,
+            &used_endpoints,
+            &used_subnets,
+            &used_ports,
+        ) {
+            if !needs_fill && !is_unreachable && cand.endpoint == slot_endpoint && policy_ok {
+                plan.kept_healthy_slots.push(slot_num);
+                continue;
+            }
+            let slot = &mut next_slots[idx];
             slot.protocol = cand.protocol.clone();
             slot.endpoint = cand.endpoint.clone();
             slot.host = cand.host.clone();
@@ -799,12 +858,10 @@ pub fn plan_pool_reconciliation_with_protection(
             slot.last_replaced_unix = now_unix;
             slot.last_error.clear();
 
-            used_endpoints.insert(slot.endpoint.clone());
-            used_subnets.insert(subnet_prefix_24(&slot.host));
             if needs_fill {
-                plan.added_slots.push(slot.slot);
+                plan.added_slots.push(slot_num);
             } else {
-                plan.replaced_slots.push(slot.slot);
+                plan.replaced_slots.push(slot_num);
             }
             plan.config_changed = true;
         }
@@ -935,9 +992,9 @@ pub fn slot_to_parsed_proxy_node(slot: &WarpSlotState) -> Option<ParsedProxyNode
             } else {
                 slot.i1.trim()
             };
-            obj.insert("jc".into(), json!(6));
-            obj.insert("jmin".into(), json!(10));
-            obj.insert("jmax".into(), json!(50));
+            obj.insert("jc".into(), json!(WARP_AUTO_AWG31_JC));
+            obj.insert("jmin".into(), json!(WARP_AUTO_AWG31_JMIN));
+            obj.insert("jmax".into(), json!(WARP_AUTO_AWG31_JMAX));
             obj.insert("s1".into(), json!(0));
             obj.insert("s2".into(), json!(0));
             obj.insert("s3".into(), json!(0));

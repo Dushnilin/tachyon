@@ -961,8 +961,20 @@ async fn two_phase_commit_stale_edit_rollback_and_crash_recovery() {
         "188.114.96.1"
     );
 
-    // 3. Post-apply failure -> full store + state rollback too!
-    let cur_prev_st = load_state_file(&st_path).unwrap();
+    // 3. Post-apply failure -> full store + state rollback too, while preserving fresh probe bundle!
+    let mut cur_prev_st = load_state_file(&st_path).unwrap();
+    cur_prev_st.probe_wg_account = Some(WarpAccountBundle {
+        wg_private_key: "OLD_PROBE_PRIV".to_string(),
+        wg_peer_public_key: "OLD_PEER".to_string(),
+        ..Default::default()
+    });
+    let mut next_with_fresh_probe = next_st.clone();
+    next_with_fresh_probe.probe_wg_account = Some(WarpAccountBundle {
+        wg_private_key: "FRESH_PROBE_PRIV".to_string(),
+        wg_peer_public_key: "FRESH_PEER".to_string(),
+        wg_reserved: vec![7, 8, 9],
+        ..Default::default()
+    });
     let post_fail = apply_reconciled_pool_with_hooks(
         ApplyPoolParams {
             state: &state,
@@ -970,20 +982,23 @@ async fn two_phase_commit_stale_edit_rollback_and_crash_recovery() {
             scan_hash: &edited_hash,
             st_path: &st_path,
             prev_st: &cur_prev_st,
-            next_st: &next_st,
+            next_st: &next_with_fresh_probe,
             validate_core_bin: None,
         },
         |_| async { ApplyHookOutcome::PostApplySlotFailed(1, "warp-auto-wa_tx-1".to_string()) },
     )
     .await;
     assert!(post_fail.is_err());
+    let rolled = load_state_file(&st_path).unwrap();
+    assert_eq!(rolled.slots[0].endpoint, "188.114.96.1:2408");
+    assert_eq!(rolled.consecutive_scan_errors, 2);
     assert_eq!(
-        load_state_file(&st_path).unwrap().slots[0].endpoint,
-        "188.114.96.1:2408"
-    );
-    assert_eq!(
-        load_state_file(&st_path).unwrap().consecutive_scan_errors,
-        2
+        rolled
+            .probe_wg_account
+            .as_ref()
+            .map(|a| a.wg_private_key.as_str()),
+        Some("FRESH_PROBE_PRIV"),
+        "rollback must preserve freshly registered probe credentials"
     );
 
     // 4. Crash recovery: orphaned .pending when store holds old_slot -> removed;
@@ -1628,7 +1643,8 @@ fn test_warp_auto_awg_endpoint_reused_across_multiple_sections_and_balancer() {
     assert!(
         wg_endpoints
             .iter()
-            .all(|e| e["jc"] == 6 && e["i1"].as_str().is_some_and(|s| !s.is_empty())),
+            .all(|e| e["jc"] == json!(WARP_AUTO_AWG31_JC)
+                && e["i1"].as_str().is_some_and(|s| !s.is_empty())),
         "all AWG 3.1 endpoints must keep AmneziaWG 3.1 obfuscation parameters: {wg_endpoints:?}"
     );
 
@@ -2676,4 +2692,770 @@ async fn verify_candidates_batch_isolated_exits_fast_on_early_core_exit() {
     assert!(err.contains("exited early"), "unexpected error: {err}");
     assert!(!err.contains("ABCDEF123456"), "secret must be redacted");
     let _ = std::fs::remove_dir_all(&td);
+}
+
+#[test]
+fn core_supports_masque_tunnel_dns_version_gating() {
+    use crate::warp_auto::probe::core_supports_masque_tunnel_dns;
+
+    assert!(core_supports_masque_tunnel_dns(""));
+    assert!(core_supports_masque_tunnel_dns("0.7.4"));
+    assert!(core_supports_masque_tunnel_dns("0.7.4-rc.7"));
+    assert!(core_supports_masque_tunnel_dns("v0.8.0"));
+    assert!(core_supports_masque_tunnel_dns("1.0.0"));
+    assert!(!core_supports_masque_tunnel_dns("0.7.3"));
+    assert!(!core_supports_masque_tunnel_dns("v0.7.3-rc.1"));
+    assert!(!core_supports_masque_tunnel_dns("0.6.9"));
+}
+
+#[test]
+fn build_temp_probe_core_config_with_tunnel_dns_and_resilient_dns_local() {
+    let cfg = crate::warp_auto::probe::build_temp_probe_core_config_with_options(
+        vec![
+            json!({ "type": "mixed", "tag": "in-wprobe-0", "listen": "127.0.0.1", "listen_port": 18080 }),
+        ],
+        vec![],
+        vec![
+            json!({ "type": "masque", "tag": "wprobe-0", "server": "162.159.198.1", "server_port": 443 }),
+            json!({ "type": "direct", "tag": "direct" }),
+        ],
+        vec![json!({ "inbound": ["in-wprobe-0"], "outbound": "wprobe-0" })],
+        &[("in-wprobe-0".to_string(), "wprobe-0".to_string())],
+        19090,
+        &ProbeCoreRouteSettings::default(),
+    );
+
+    let servers = cfg["dns"]["servers"].as_array().unwrap();
+    assert_eq!(servers[0]["tag"], "dns-local-udp");
+    assert_eq!(servers[0]["server_port"], 53);
+    assert_eq!(servers[1]["tag"], "dns-local-udp2");
+    assert_eq!(servers[2]["tag"], "dns-local-doh");
+    assert_eq!(servers[2]["type"], "https");
+    assert_eq!(servers[2]["server"], "1.1.1.1");
+    assert_eq!(servers[2]["server_port"], 443);
+    assert_eq!(servers[2]["path"], "/dns-query");
+    assert_eq!(servers[2]["tls"]["server_name"], "cloudflare-dns.com");
+    assert_eq!(servers[3]["tag"], "dns-local");
+    assert_eq!(servers[3]["type"], "group");
+    assert_eq!(servers[3]["mode"], "parallel");
+    assert_eq!(
+        servers[3]["servers"],
+        json!(["dns-local-doh", "dns-local-udp", "dns-local-udp2"])
+    );
+    assert!(
+        !servers.iter().any(|s| s["type"] == "local"),
+        "dns.servers must not include local resolver that can return router FakeIPs"
+    );
+    assert_eq!(servers[4]["tag"], "dns-wprobe-0");
+    assert_eq!(servers[4]["type"], "udp");
+    assert_eq!(servers[4]["server"], "1.1.1.1");
+    assert_eq!(servers[4]["server_port"], 53);
+    assert_eq!(servers[4]["detour"], "wprobe-0");
+    assert_eq!(cfg["dns"]["final"], "dns-local");
+
+    let rules = cfg["route"]["rules"].as_array().unwrap();
+    assert_eq!(rules[0]["action"], "sniff");
+    assert_eq!(rules[1]["ip_is_private"], true);
+    assert_eq!(rules[1]["action"], "reject");
+    assert_eq!(rules[2]["action"], "reject");
+    assert_eq!(rules[3]["inbound"], json!(["in-wprobe-0"]));
+    assert_eq!(rules[3]["action"], "resolve");
+    assert_eq!(rules[3]["server"], "dns-wprobe-0");
+    assert_eq!(rules[4]["ip_is_private"], true);
+    assert_eq!(rules[4]["action"], "reject");
+    assert_eq!(rules[5]["action"], "reject");
+    assert_eq!(rules[6]["inbound"], json!(["in-wprobe-0"]));
+    assert_eq!(rules[6]["outbound"], "wprobe-0");
+}
+
+#[test]
+fn format_no_qualifying_candidates_error_reports_geo_data_and_quic_hint() {
+    let geo_err = format_no_qualifying_candidates_error(
+        "masque",
+        None,
+        2,
+        2,
+        0,
+        0,
+        2,
+        &["DME/RU".to_string()],
+    );
+    assert_eq!(
+        geo_err,
+        "no_qualifying_candidates (filtered: apps=0, data=0, geo=2; observed exit: DME/RU)"
+    );
+
+    let data_err = format_no_qualifying_candidates_error("masque", None, 2, 2, 0, 2, 0, &[]);
+    assert_eq!(
+        data_err,
+        "no_qualifying_candidates (filtered: apps=0, data=2, geo=0)"
+    );
+
+    let quic_err = format_no_qualifying_candidates_error("masque", None, 10, 0, 0, 0, 0, &[]);
+    assert_eq!(
+        quic_err,
+        "no_qualifying_candidates (0/10 handshakes succeeded; UDP/QUIC may be blocked — try masque-h2 or auto)"
+    );
+
+    let h2_err = format_no_qualifying_candidates_error("masque-h2", None, 13, 0, 0, 0, 0, &[]);
+    assert_eq!(
+        h2_err,
+        "no_qualifying_candidates (0/13 handshakes succeeded)"
+    );
+
+    let startup_err = format_no_qualifying_candidates_error(
+        "masque",
+        Some("tachyon-core exited early"),
+        0,
+        0,
+        0,
+        0,
+        0,
+        &[],
+    );
+    assert_eq!(
+        startup_err,
+        "no_qualifying_candidates: tachyon-core exited early"
+    );
+}
+
+#[test]
+fn slot_selection_diversifies_udp_ports_and_replaces_dead_port_cleanly() {
+    let mut src = sample_src("wa_ports");
+    src.warp_auto_protocol = "awg31".to_string();
+    src.warp_auto_count = 3;
+
+    let candidates = vec![
+        make_cand("188.114.96.1:500", "DME", "RU", "RU", 12, true, true, true),
+        make_cand("162.159.192.2:500", "DME", "RU", "RU", 13, true, true, true),
+        make_cand("188.114.97.3:1701", "DME", "RU", "RU", 14, true, true, true),
+        make_cand("8.35.211.4:945", "FRA", "DE", "DE", 42, true, true, true),
+    ];
+
+    let empty_slots = vec![
+        WarpSlotState {
+            slot: 1,
+            tag: "warp-auto-wa_ports-1".to_string(),
+            health: SlotHealthState::Empty,
+            ..Default::default()
+        },
+        WarpSlotState {
+            slot: 2,
+            tag: "warp-auto-wa_ports-2".to_string(),
+            health: SlotHealthState::Empty,
+            ..Default::default()
+        },
+        WarpSlotState {
+            slot: 3,
+            tag: "warp-auto-wa_ports-3".to_string(),
+            health: SlotHealthState::Empty,
+            ..Default::default()
+        },
+    ];
+
+    let (filled, plan) =
+        plan_pool_reconciliation(&src, true, &empty_slots, &candidates, 5000, 900, false);
+    assert!(plan.config_changed);
+    assert_eq!(plan.added_slots, vec![1, 2, 3]);
+    let ports: HashSet<u16> = filled.iter().map(|s| s.port).collect();
+    assert_eq!(
+        ports,
+        HashSet::from([500, 1701, 945]),
+        "3 slots must spread across 3 distinct UDP ports"
+    );
+
+    // Block port 500 -> slot 1 marked Unreachable; replacement picks an unused open port (e.g. 4233)
+    // instead of duplicating 1701 or 945.
+    let mut degraded = filled;
+    let slot1 = degraded.iter_mut().find(|s| s.port == 500).unwrap();
+    slot1.health = SlotHealthState::Unreachable;
+    slot1.fail_streak = 2;
+    slot1.last_replaced_unix = 1000;
+
+    let spare = make_cand("188.114.98.9:4233", "FRA", "DE", "DE", 46, true, true, true);
+    let mut cands_without_blocked_500: Vec<VerifiedCandidate> =
+        candidates.into_iter().filter(|c| c.port != 500).collect();
+    cands_without_blocked_500.push(spare);
+    // Keep 188.114.97.3:1701 & 8.35.211.4:945 healthy, replace dead :500 slot with :4233
+    let ranked = rank_verified_candidates(&src, &cands_without_blocked_500);
+    let (repaired, repair_plan) =
+        plan_pool_reconciliation(&src, true, &degraded, &ranked, 2000, 900, false);
+    assert!(repair_plan.config_changed);
+    assert_eq!(repair_plan.replaced_slots.len(), 1);
+    let repaired_ports: HashSet<u16> = repaired.iter().map(|s| s.port).collect();
+    assert_eq!(repaired_ports, HashSet::from([4233, 1701, 945]));
+}
+
+#[test]
+fn policy_mismatch_bypasses_cooldown_while_unreachable_still_honors_it() {
+    let mut src = sample_src("wa_cd");
+    src.warp_auto_protocol = "awg31".to_string();
+    src.warp_auto_count = 1;
+    src.warp_auto_exclude_colos = vec!["DME".to_string()];
+
+    let existing = vec![WarpSlotState {
+        slot: 1,
+        tag: "warp-auto-wa_cd-1".to_string(),
+        protocol: "awg31".to_string(),
+        endpoint: "188.114.96.10:500".to_string(),
+        host: "188.114.96.10".to_string(),
+        port: 500,
+        colo: "DME".to_string(),
+        colo_country: "RU".to_string(),
+        exit_country: "RU".to_string(),
+        latency_ms: 14,
+        data_ok: true,
+        data_bytes: 65_536,
+        health: SlotHealthState::Healthy,
+        last_replaced_unix: 1000,
+        ..Default::default()
+    }];
+
+    // Only 10s elapsed (< 900s cooldown), yet slot violates new Exclude=DME policy -> must count & replace!
+    assert_eq!(
+        count_slots_needing_replacement(
+            &src,
+            &existing,
+            1010,
+            DEFAULT_COOLDOWN_SECS,
+            false,
+            &HashSet::new(),
+            &HashSet::new()
+        ),
+        1
+    );
+    let eu_cands = vec![make_cand(
+        "188.114.97.31:1701",
+        "FRA",
+        "DE",
+        "DE",
+        44,
+        true,
+        true,
+        true,
+    )];
+    let (next, plan) = plan_pool_reconciliation(&src, true, &existing, &eu_cands, 1010, 900, false);
+    assert!(plan.config_changed);
+    assert_eq!(next[0].endpoint, "188.114.97.31:1701");
+
+    // In contrast, a policy-compliant Unreachable slot at +10s (< 900s) MUST still respect cooldown when force=false.
+    let mut unreachable_ok_policy = next;
+    unreachable_ok_policy[0].health = SlotHealthState::Unreachable;
+    unreachable_ok_policy[0].fail_streak = 2;
+    unreachable_ok_policy[0].last_replaced_unix = 1000;
+    assert_eq!(
+        count_slots_needing_replacement(
+            &src,
+            &unreachable_ok_policy,
+            1010,
+            DEFAULT_COOLDOWN_SECS,
+            false,
+            &HashSet::new(),
+            &HashSet::new()
+        ),
+        0
+    );
+}
+
+#[test]
+fn reactive_health_tick_monitors_before_6h_interval_and_repairs_dead_slot() {
+    let mut src = sample_src("wa_react");
+    src.warp_auto_interval_mins = Some(360);
+    src.cached_nodes = vec![crate::store::ParsedProxyNode {
+        tag: "warp-auto-wa_react-1".to_string(),
+        protocol: "awg31".to_string(),
+        server: "188.114.96.10".to_string(),
+        server_port: 500,
+        country: "DE".to_string(),
+        raw_uri: String::new(),
+        outbound_json: Value::Null,
+    }];
+
+    let base_slot = WarpSlotState {
+        slot: 1,
+        tag: "warp-auto-wa_react-1".to_string(),
+        protocol: "awg31".to_string(),
+        endpoint: "188.114.96.10:500".to_string(),
+        host: "188.114.96.10".to_string(),
+        port: 500,
+        data_ok: true,
+        data_bytes: 65_536,
+        health: SlotHealthState::Healthy,
+        last_replaced_unix: 1000,
+        ..Default::default()
+    };
+    let mut st = WarpAutoStateFile {
+        source_id: "wa_react".to_string(),
+        last_scan_unix: 1000,
+        slots: vec![base_slot],
+        ..Default::default()
+    };
+    let mut counters = HashMap::new();
+    let mut hm = HashMap::new();
+
+    // Only 60s since last scan (now = 1060, well before 360*60s=21600s): establish baseline in RAM.
+    hm.insert(
+        "warp-auto-wa_react-1".to_string(),
+        json!({ "dial_ok": 10, "dial_fail": 0, "wg_up": true }),
+    );
+    let (p0, scan0) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st.clone()),
+        Some(&hm),
+        42,
+        &mut counters,
+        1060,
+        false,
+    );
+    assert!(p0.is_none());
+    assert!(scan0.is_none());
+
+    // +60s (now = 1120): TSPU blocks port 500 -> urltest fails twice (delta_fail = 2, delta_ok = 0).
+    // Transitions to Suspect and persists state, no scan yet until streak == 2.
+    hm.insert(
+        "warp-auto-wa_react-1".to_string(),
+        json!({ "dial_ok": 10, "dial_fail": 2, "wg_up": false }),
+    );
+    let (p1, scan1) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st.clone()),
+        Some(&hm),
+        42,
+        &mut counters,
+        1120,
+        false,
+    );
+    st = p1.expect("first failure streak must persist Suspect state");
+    assert_eq!(st.slots[0].health, SlotHealthState::Suspect);
+    assert!(scan1.is_none());
+
+    // +100s (now = 1170, within 180s reactive slot cooldown): fail_streak == 2 -> Unreachable persisted,
+    // waits cleanly for 180s reactive cooldown before scanning.
+    hm.insert(
+        "warp-auto-wa_react-1".to_string(),
+        json!({ "dial_ok": 10, "dial_fail": 4, "wg_up": false }),
+    );
+    let (p2, scan2) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st.clone()),
+        Some(&hm),
+        42,
+        &mut counters,
+        1170,
+        false,
+    );
+    st = p2.expect("second failure streak must persist Unreachable");
+    assert_eq!(st.slots[0].health, SlotHealthState::Unreachable);
+    assert!(
+        scan2.is_none(),
+        "reactive cooldown (<180s) prevents thrashing"
+    );
+
+    // +180s (now = 1180 >= 1000 + 180s): reactive repair scan triggers with 180s cooldown,
+    // even though scheduled 6h interval (21600s) has not elapsed!
+    hm.insert(
+        "warp-auto-wa_react-1".to_string(),
+        json!({ "dial_ok": 10, "dial_fail": 6, "wg_up": false }),
+    );
+    let (_p3, scan3) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st.clone()),
+        Some(&hm),
+        42,
+        &mut counters,
+        1180,
+        false,
+    );
+    assert_eq!(scan3, Some(REACTIVE_REPAIR_COOLDOWN_SECS));
+
+    // Manual-only interval_mins == 0 must suppress background reactive/scheduled scans.
+    let mut manual_src = src;
+    manual_src.warp_auto_interval_mins = Some(0);
+    let (p_man, scan_man) = evaluate_warp_auto_tick_action(
+        &manual_src,
+        Some(st),
+        Some(&hm),
+        42,
+        &mut counters,
+        1180,
+        false,
+    );
+    assert!(p_man.is_none());
+    assert!(scan_man.is_none());
+
+    // Empty-pool loop prevention:
+    // 1) Never scanned before (last_scan_unix == 0, cached_nodes empty) -> triggers initial scan.
+    let mut empty_src = sample_src("wa_empty");
+    empty_src.warp_auto_interval_mins = Some(360);
+    empty_src.cached_nodes.clear();
+    let mut c2 = HashMap::new();
+    let st_never = WarpAutoStateFile {
+        source_id: "wa_empty".to_string(),
+        last_scan_unix: 0,
+        ..Default::default()
+    };
+    let (_, scan_init) =
+        evaluate_warp_auto_tick_action(&empty_src, Some(st_never), None, 42, &mut c2, 2000, false);
+    assert_eq!(scan_init, Some(DEFAULT_COOLDOWN_SECS));
+
+    // 2) Already scanned recently with 0 results (last_scan_unix > 0, interval not elapsed) -> must NOT spin every 60s!
+    let st_failed_empty = WarpAutoStateFile {
+        source_id: "wa_empty".to_string(),
+        last_scan_unix: 2000,
+        next_allowed_scan_unix: 0,
+        ..Default::default()
+    };
+    let (_, scan_spin) = evaluate_warp_auto_tick_action(
+        &empty_src,
+        Some(st_failed_empty),
+        None,
+        42,
+        &mut c2,
+        2060,
+        false,
+    );
+    assert!(
+        scan_spin.is_none(),
+        "empty pool after recent failed scan must wait for scheduled interval instead of looping every 60s"
+    );
+}
+
+#[test]
+fn classify_post_apply_outcome_preserves_partial_wg_only_on_final_attempt() {
+    assert_eq!(
+        classify_post_apply_outcome(2, true, false),
+        PostApplyDisposition::RollbackAndRetry
+    );
+    assert_eq!(
+        classify_post_apply_outcome(0, true, true),
+        PostApplyDisposition::RollbackAndRetry
+    );
+    assert_eq!(
+        classify_post_apply_outcome(2, false, true),
+        PostApplyDisposition::RollbackAndRetry
+    );
+    assert_eq!(
+        classify_post_apply_outcome(2, true, true),
+        PostApplyDisposition::CommitPartialSuspect
+    );
+}
+
+#[test]
+fn reactive_tick_detects_wireguard_tx_only_stall_and_recovers_on_rx() {
+    let src = crate::store::OutboundSource {
+        id: "wa_wg_tx".to_string(),
+        enabled: true,
+        source_type: "warp_auto".to_string(),
+        warp_auto_protocol: "awg31".to_string(),
+        warp_auto_interval_mins: Some(360),
+        cached_nodes: vec![crate::store::ParsedProxyNode {
+            tag: "warp-auto-wa_wg_tx-1".to_string(),
+            protocol: "awg".to_string(),
+            server: "162.159.195.1".to_string(),
+            server_port: 8319,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let st0 = WarpAutoStateFile {
+        source_id: "wa_wg_tx".to_string(),
+        last_scan_unix: 1000,
+        slots: vec![WarpSlotState {
+            slot: 1,
+            tag: "warp-auto-wa_wg_tx-1".to_string(),
+            endpoint: "162.159.195.1:8319".to_string(),
+            health: SlotHealthState::Healthy,
+            last_replaced_unix: 1000,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut counters = HashMap::new();
+    let mut hm = HashMap::new();
+
+    // Baseline: real tachyon-core keeps dial_ok=0/dial_fail=0 for WireGuard.
+    hm.insert(
+        "warp-auto-wa_wg_tx-1".to_string(),
+        json!({
+            "type": "WireGuard",
+            "dial_ok": 0,
+            "dial_fail": 0,
+            "wg_up": true,
+            "wg_rx_bytes": 9000,
+            "wg_tx_bytes": 4000,
+        }),
+    );
+    let (p0, s0) =
+        evaluate_warp_auto_tick_action(&src, Some(st0), Some(&hm), 77, &mut counters, 1060, false);
+    assert!(p0.is_none() && s0.is_none());
+
+    // Idle WireGuard with wg_up=false and zero TX must NOT false-trigger.
+    hm.insert(
+        "warp-auto-wa_wg_tx-1".to_string(),
+        json!({
+            "type": "WireGuard",
+            "dial_ok": 0,
+            "dial_fail": 0,
+            "wg_up": false,
+            "wg_rx_bytes": 9000,
+            "wg_tx_bytes": 4000,
+        }),
+    );
+    let (p_idle, s_idle) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(WarpAutoStateFile {
+            source_id: "wa_wg_tx".to_string(),
+            last_scan_unix: 1000,
+            slots: vec![WarpSlotState {
+                slot: 1,
+                tag: "warp-auto-wa_wg_tx-1".to_string(),
+                endpoint: "162.159.195.1:8319".to_string(),
+                health: SlotHealthState::Healthy,
+                last_replaced_unix: 1000,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        Some(&hm),
+        77,
+        &mut counters,
+        1120,
+        false,
+    );
+    assert!(p_idle.is_none() && s_idle.is_none());
+
+    // Blackholed port: TX grows (+208B) with 0 RX bytes -> Strike 1 (Suspect).
+    hm.insert(
+        "warp-auto-wa_wg_tx-1".to_string(),
+        json!({
+            "type": "WireGuard",
+            "dial_ok": 0,
+            "dial_fail": 0,
+            "wg_up": true,
+            "wg_rx_bytes": 9000,
+            "wg_tx_bytes": 4208,
+        }),
+    );
+    let st_base = WarpAutoStateFile {
+        source_id: "wa_wg_tx".to_string(),
+        last_scan_unix: 1000,
+        slots: vec![WarpSlotState {
+            slot: 1,
+            tag: "warp-auto-wa_wg_tx-1".to_string(),
+            endpoint: "162.159.195.1:8319".to_string(),
+            health: SlotHealthState::Healthy,
+            last_replaced_unix: 1000,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let (p1, s1) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st_base),
+        Some(&hm),
+        77,
+        &mut counters,
+        1180,
+        false,
+    );
+    let st1 = p1.expect("first TX-only stall should mark Suspect");
+    assert_eq!(st1.slots[0].health, SlotHealthState::Suspect);
+    assert_eq!(st1.slots[0].fail_streak, 1);
+    assert!(s1.is_none());
+
+    // Recovery check: if RX resumes on the next tick, fail_streak resets to 0.
+    hm.insert(
+        "warp-auto-wa_wg_tx-1".to_string(),
+        json!({
+            "type": "WireGuard",
+            "dial_ok": 0,
+            "dial_fail": 0,
+            "wg_up": true,
+            "wg_rx_bytes": 9500,
+            "wg_tx_bytes": 4400,
+        }),
+    );
+    let (p_rec, s_rec) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st1.clone()),
+        Some(&hm),
+        77,
+        &mut counters,
+        1240,
+        false,
+    );
+    let st_rec = p_rec.expect("resumed WG RX traffic must clear Suspect streak");
+    assert_eq!(st_rec.slots[0].health, SlotHealthState::Healthy);
+    assert_eq!(st_rec.slots[0].fail_streak, 0);
+    assert!(s_rec.is_none());
+
+    // Two consecutive TX-only ticks past reactive cooldown -> Strike 1 (Suspect), then Strike 2 (Unreachable + scan)!
+    hm.insert(
+        "warp-auto-wa_wg_tx-1".to_string(),
+        json!({
+            "type": "WireGuard",
+            "dial_ok": 0,
+            "dial_fail": 0,
+            "wg_up": true,
+            "wg_rx_bytes": 9500,
+            "wg_tx_bytes": 4650,
+        }),
+    );
+    let (p2, s2) = evaluate_warp_auto_tick_action(
+        &src,
+        Some(st_rec),
+        Some(&hm),
+        77,
+        &mut counters,
+        1300,
+        false,
+    );
+    let st2 = p2.expect("first TX-only tick after recovery must persist Suspect");
+    assert_eq!(st2.slots[0].health, SlotHealthState::Suspect);
+    assert_eq!(st2.slots[0].fail_streak, 1);
+    assert!(s2.is_none());
+
+    hm.insert(
+        "warp-auto-wa_wg_tx-1".to_string(),
+        json!({
+            "type": "WireGuard",
+            "dial_ok": 0,
+            "dial_fail": 0,
+            "wg_up": true,
+            "wg_rx_bytes": 9500,
+            "wg_tx_bytes": 4900,
+        }),
+    );
+    let (p3, scan_trigger) =
+        evaluate_warp_auto_tick_action(&src, Some(st2), Some(&hm), 77, &mut counters, 1360, false);
+    let st3 = p3.expect("second TX-only tick must persist Unreachable");
+    assert_eq!(st3.slots[0].health, SlotHealthState::Unreachable);
+    assert_eq!(st3.slots[0].fail_streak, 2);
+    assert_eq!(scan_trigger, Some(REACTIVE_REPAIR_COOLDOWN_SECS));
+}
+
+#[test]
+fn reconciliation_never_duplicates_endpoints_when_candidates_below_target_count() {
+    let mut src = sample_src("wa_nodup");
+    src.warp_auto_count = 3;
+    let two_unique = vec![
+        make_cand(
+            "162.159.192.12:500",
+            "FRA",
+            "DE",
+            "RU",
+            80,
+            true,
+            true,
+            true,
+        ),
+        make_cand(
+            "188.114.97.36:4500",
+            "FRA",
+            "DE",
+            "RU",
+            90,
+            true,
+            true,
+            true,
+        ),
+    ];
+
+    // 1. Filling 3 slots with only 2 unique candidates leaves slot 3 Empty instead of cloning slot 1.
+    let (slots_fill, plan_fill) =
+        plan_pool_reconciliation(&src, true, &[], &two_unique, 5000, 900, false);
+    assert!(plan_fill.config_changed);
+    assert_eq!(plan_fill.added_slots, vec![1, 2]);
+    assert_eq!(slots_fill[0].endpoint, "162.159.192.12:500");
+    assert_eq!(slots_fill[1].endpoint, "188.114.97.36:4500");
+    assert_eq!(slots_fill[2].health, SlotHealthState::Empty);
+    assert!(slots_fill[2].endpoint.is_empty());
+    let mut slots_with_creds = slots_fill;
+    for s in slots_with_creds.iter_mut().take(2) {
+        s.account.wg_private_key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=".to_string();
+        s.account.wg_peer_public_key = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=".to_string();
+        s.account.wg_ipv4 = "172.16.0.2/32".to_string();
+    }
+    assert_eq!(materialize_cached_nodes(&slots_with_creds).len(), 2);
+
+    // 2. When slot 1 is Healthy (A) and slot 2 is Unreachable (B), if only [A] returns, slot 2 does NOT clone A.
+    let mut src2 = sample_src("wa_nodup2");
+    src2.warp_auto_count = 2;
+    let mixed = vec![
+        WarpSlotState {
+            slot: 1,
+            tag: "warp-auto-wa_nodup2-1".to_string(),
+            protocol: "awg31".to_string(),
+            endpoint: "162.159.192.12:500".to_string(),
+            host: "162.159.192.12".to_string(),
+            port: 500,
+            colo: "FRA".to_string(),
+            colo_country: "DE".to_string(),
+            exit_country: "RU".to_string(),
+            latency_ms: 80,
+            data_ok: true,
+            data_bytes: 65_536,
+            health: SlotHealthState::Healthy,
+            last_replaced_unix: 1000,
+            ..Default::default()
+        },
+        WarpSlotState {
+            slot: 2,
+            tag: "warp-auto-wa_nodup2-2".to_string(),
+            protocol: "awg31".to_string(),
+            endpoint: "188.114.97.36:4500".to_string(),
+            host: "188.114.97.36".to_string(),
+            port: 4500,
+            colo: "FRA".to_string(),
+            colo_country: "DE".to_string(),
+            exit_country: "RU".to_string(),
+            latency_ms: 90,
+            data_ok: true,
+            data_bytes: 65_536,
+            health: SlotHealthState::Unreachable,
+            fail_streak: 2,
+            last_replaced_unix: 1000,
+            ..Default::default()
+        },
+    ];
+    let (slots_no_clone, _plan_nc) =
+        plan_pool_reconciliation(&src2, true, &mixed, &two_unique[..1], 5000, 900, false);
+    assert_eq!(slots_no_clone[0].endpoint, "162.159.192.12:500");
+    assert_eq!(slots_no_clone[1].endpoint, "188.114.97.36:4500");
+
+    // 3. Single Unreachable slot (A) CAN self-recover to (A) because peer exclusion skips j == idx.
+    let mut src1 = sample_src("wa_self");
+    src1.warp_auto_count = 1;
+    let single_unreach = vec![WarpSlotState {
+        slot: 1,
+        tag: "warp-auto-wa_self-1".to_string(),
+        protocol: "awg31".to_string(),
+        endpoint: "162.159.192.12:500".to_string(),
+        host: "162.159.192.12".to_string(),
+        port: 500,
+        colo: "FRA".to_string(),
+        colo_country: "DE".to_string(),
+        exit_country: "RU".to_string(),
+        latency_ms: 200,
+        data_ok: true,
+        data_bytes: 65_536,
+        health: SlotHealthState::Unreachable,
+        fail_streak: 2,
+        last_replaced_unix: 1000,
+        ..Default::default()
+    }];
+    let (slots_self, plan_self) = plan_pool_reconciliation(
+        &src1,
+        true,
+        &single_unreach,
+        &two_unique[..1],
+        5000,
+        900,
+        false,
+    );
+    assert!(plan_self.config_changed);
+    assert_eq!(plan_self.replaced_slots, vec![1]);
+    assert_eq!(slots_self[0].health, SlotHealthState::Healthy);
+    assert_eq!(slots_self[0].fail_streak, 0);
+    assert_eq!(slots_self[0].endpoint, "162.159.192.12:500");
 }
