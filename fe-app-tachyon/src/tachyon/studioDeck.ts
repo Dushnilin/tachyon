@@ -481,6 +481,46 @@ function notifyUciChanged(): Promise<unknown> {
   return defaultStudioUciSync.notifyChanged();
 }
 
+function generateStudioServerPassword(len = 20): string {
+  const alphabet =
+    'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const cryptoObj = (globalThis as any).crypto;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(len);
+    cryptoObj.getRandomValues(bytes);
+    let out = '';
+    for (let i = 0; i < len; i += 1) {
+      out += alphabet[bytes[i] % alphabet.length];
+    }
+    return out;
+  }
+  let out = '';
+  for (let i = 0; i < len; i += 1) {
+    out += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return out;
+}
+
+function generateStudioUuidV4(): string {
+  const cryptoObj = (globalThis as any).crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return cryptoObj.randomUUID();
+  }
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0'));
+    return `${hex.slice(0, 4).join('')}-${hex.slice(4, 6).join('')}-${hex.slice(6, 8).join('')}-${hex.slice(8, 10).join('')}-${hex.slice(10, 16).join('')}`;
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = Math.floor(Math.random() * 16);
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
 function sanitizeUciId(raw: string, fallbackPrefix: string): string {
   const translitMap: Record<string, string> = {
     а: 'a',
@@ -1916,6 +1956,59 @@ function openStudioCreateModal(
 
       if (type === 'section' || type === 'profile' || type === 'server') {
         uci.set(UCI_PACKAGE, uciId, 'label', rawName);
+        if (type === 'server') {
+          const serverProto = String(
+            selectedTemplate.defaults?.protocol || '',
+          ).toLowerCase();
+          if (
+            [
+              'mieru',
+              'hysteria2',
+              'tuic',
+              'mixed',
+              'socks',
+              'http',
+              'shadowsocks',
+              'trojan',
+              'anytls',
+              'naive',
+              'shadowtls',
+              'fptn',
+              'trusttunnel',
+              'masque',
+              'wdtt',
+            ].includes(serverProto) &&
+            !uci.get(UCI_PACKAGE, uciId, 'server_password')
+          ) {
+            uci.set(
+              UCI_PACKAGE,
+              uciId,
+              'server_password',
+              generateStudioServerPassword(),
+            );
+          }
+          if (
+            [
+              'mieru',
+              'mixed',
+              'socks',
+              'http',
+              'naive',
+              'fptn',
+              'trusttunnel',
+              'masque',
+            ].includes(serverProto) &&
+            !uci.get(UCI_PACKAGE, uciId, 'server_username')
+          ) {
+            uci.set(UCI_PACKAGE, uciId, 'server_username', rawName || uciId);
+          }
+          if (
+            ['vless', 'vmess', 'tuic'].includes(serverProto) &&
+            !uci.get(UCI_PACKAGE, uciId, 'server_uuid')
+          ) {
+            uci.set(UCI_PACKAGE, uciId, 'server_uuid', generateStudioUuidV4());
+          }
+        }
         if (type === 'section' && selectedTemplate.id === 'cs2_faceit') {
           let condId = `cond_${uciId}_udp`;
           let condIdx = 1;

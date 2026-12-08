@@ -4749,6 +4749,18 @@ impl CoreManager {
         (send_hwid, custom_hwid)
     }
 
+    pub(crate) fn resolve_subscription_user_agent(
+        src: &crate::store::OutboundSource,
+    ) -> Option<String> {
+        let raw = if !src.auto_user_agent {
+            &src.user_agent
+        } else {
+            &src.sub_preferred_user_agent
+        };
+        let normalized = Self::normalize_subscription_user_agent(raw);
+        (!normalized.is_empty()).then_some(normalized)
+    }
+
     /// Build only explicit user-configured custom headers for `tachyon-core subscription fetch -H`.
     /// Default device headers and HWID are managed natively by `tachyon-core` via `--hwid`/`--no-hwid`
     /// so it can downgrade HWID/device headers without leaking extra `X-HWID` headers.
@@ -7220,12 +7232,7 @@ impl CoreManager {
                 .collect();
             let (send_hwid, src_hwid_val) = Self::resolve_subscription_hwid_args(&src);
             let allow_insecure_tls = src.subscription_insecure;
-            let ua_opt = if !src.auto_user_agent {
-                let explicit_ua = Self::normalize_subscription_user_agent(&src.user_agent);
-                (!explicit_ua.is_empty()).then_some(explicit_ua)
-            } else {
-                None
-            };
+            let ua_opt = Self::resolve_subscription_user_agent(&src);
 
             let mut final_src = Box::new(src.as_ref().clone());
             let mut fresh_meta = crate::store::OutboundSource::default();
@@ -15270,6 +15277,42 @@ mod core_mgr_tests {
         assert_eq!(
             CoreManager::resolve_subscription_hwid_args(&disabled_src),
             (false, None)
+        );
+    }
+
+    #[test]
+    fn test_resolve_subscription_user_agent_reuses_preferred_in_auto_mode() {
+        let explicit_src = crate::store::OutboundSource {
+            auto_user_agent: false,
+            user_agent: "CustomAgent/1.0".to_string(),
+            sub_preferred_user_agent: "Happ/4.6.2".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            CoreManager::resolve_subscription_user_agent(&explicit_src).as_deref(),
+            Some("CustomAgent/1.0")
+        );
+
+        let auto_with_preferred = crate::store::OutboundSource {
+            auto_user_agent: true,
+            user_agent: "IgnoredManual/1.0".to_string(),
+            sub_preferred_user_agent: "Happ/4.6.2".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            CoreManager::resolve_subscription_user_agent(&auto_with_preferred).as_deref(),
+            Some("Happ/4.6.2")
+        );
+
+        let auto_fresh = crate::store::OutboundSource {
+            auto_user_agent: true,
+            user_agent: String::new(),
+            sub_preferred_user_agent: String::new(),
+            ..Default::default()
+        };
+        assert_eq!(
+            CoreManager::resolve_subscription_user_agent(&auto_fresh),
+            None
         );
     }
 

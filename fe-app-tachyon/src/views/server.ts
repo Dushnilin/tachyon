@@ -5724,6 +5724,26 @@ function prepareServerModal(sectionId) {
   }
 
   if (
+    [
+      'socks',
+      'naive',
+      'fptn',
+      'http',
+      'mixed',
+      'mieru',
+      'trusttunnel',
+      'masque',
+    ].includes(protocol) &&
+    !uci.get(UCI_PACKAGE, sectionId, 'server_username')
+  ) {
+    setDefault(
+      sectionId,
+      'server_username',
+      getServerName(sectionId) || sectionId,
+    );
+  }
+
+  if (
     protocol === 'tewfai' &&
     !uci.get(UCI_PACKAGE, sectionId, 'tewfai_uuid')
   ) {

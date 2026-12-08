@@ -28588,6 +28588,57 @@ pub fn server_tls_cert_key_paths(srv: &InboundServer) -> (String, String) {
 }
 
 #[cfg(feature = "server-inbounds")]
+fn build_password_inbound_users(
+    srv: &InboundServer,
+    active_clients: &[&crate::store::InboundClient],
+    user_field: &str,
+) -> Vec<Value> {
+    let default_name = [
+        srv.server_username.as_str(),
+        srv.label.as_str(),
+        srv.id.as_str(),
+    ]
+    .into_iter()
+    .map(str::trim)
+    .find(|s| !s.is_empty())
+    .unwrap_or("user");
+
+    if !active_clients.is_empty() {
+        return active_clients
+            .iter()
+            .filter_map(|c| {
+                let pass = if c.password.trim().is_empty() {
+                    srv.password.trim()
+                } else {
+                    c.password.trim()
+                };
+                if pass.is_empty() {
+                    return None;
+                }
+                let name = [c.name.as_str(), c.id.as_str()]
+                    .into_iter()
+                    .map(str::trim)
+                    .find(|s| !s.is_empty())
+                    .unwrap_or(default_name);
+                Some(json!({
+                    user_field: name,
+                    "password": pass,
+                }))
+            })
+            .collect();
+    }
+
+    let pass = srv.password.trim();
+    if pass.is_empty() {
+        return Vec::new();
+    }
+    vec![json!({
+        user_field: default_name,
+        "password": pass,
+    })]
+}
+
+#[cfg(feature = "server-inbounds")]
 fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
     let active_clients = active_inbound_clients(srv);
     if (srv.clients_managed || !srv.clients.is_empty()) && active_clients.is_empty() {
@@ -29045,32 +29096,36 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             }
             vec![obj]
         }
-        "mieru" => vec![json!({
-            "type": "mieru",
-            "tag": tag,
-            "listen": srv.listen,
-            "listen_port": srv.listen_port,
-            "users": [{
-                "name": if srv.server_username.is_empty() { &srv.label } else { &srv.server_username },
-                "password": srv.password
-            }],
-            "transport": if srv.mieru_transport.is_empty() { "TCP" } else { &srv.mieru_transport },
-            "listen_ports": [if srv.listen_port_range.is_empty() {
-                format!("{}-{}", srv.listen_port, srv.listen_port.saturating_add(10))
-            } else {
-                srv.listen_port_range.clone()
-            }]
-        })],
+        "mieru" => {
+            let users = build_password_inbound_users(srv, &active_clients, "name");
+            if users.is_empty() {
+                return Vec::new();
+            }
+            vec![json!({
+                "type": "mieru",
+                "tag": tag,
+                "listen": srv.listen,
+                "listen_port": srv.listen_port,
+                "users": users,
+                "transport": if srv.mieru_transport.is_empty() { "TCP" } else { &srv.mieru_transport },
+                "listen_ports": [if srv.listen_port_range.is_empty() {
+                    format!("{}-{}", srv.listen_port, srv.listen_port.saturating_add(10))
+                } else {
+                    srv.listen_port_range.clone()
+                }]
+            })]
+        }
         "fptn" | "trusttunnel" | "snell" => {
+            let users = build_password_inbound_users(srv, &active_clients, "username");
+            if users.is_empty() {
+                return Vec::new();
+            }
             let mut obj = json!({
                 "type": srv.protocol,
                 "tag": tag,
                 "listen": srv.listen,
                 "listen_port": srv.listen_port,
-                "users": [{
-                    "username": if srv.server_username.is_empty() { &srv.label } else { &srv.server_username },
-                    "password": srv.password
-                }],
+                "users": users,
             });
             if srv.protocol == "trusttunnel" && srv.trusttunnel_quic {
                 obj["quic"] = json!(true);
@@ -29081,15 +29136,16 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             vec![obj]
         }
         "masque" => {
+            let users = build_password_inbound_users(srv, &active_clients, "username");
+            if users.is_empty() {
+                return Vec::new();
+            }
             let mut obj = json!({
                 "type": "masque",
                 "tag": tag,
                 "listen": srv.listen,
                 "listen_port": srv.listen_port,
-                "users": [{
-                    "username": if srv.server_username.is_empty() { &srv.label } else { &srv.server_username },
-                    "password": srv.password
-                }],
+                "users": users,
                 "ipv4_pool": [if srv.masque_ipv4_pool.is_empty() { "172.16.0.0/24" } else { &srv.masque_ipv4_pool }],
                 "mtu": srv.masque_mtu.max(1400),
             });
@@ -45140,5 +45196,139 @@ proxies:
             proxy_pos < res_pos && res_pos < vps_pos,
             "resolve rule must come after earlier proxy rule ({proxy_pos}) and before vps_clouds ({vps_pos}), got res_pos={res_pos}"
         );
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_mieru_inbound_users_clients_and_empty_password_guard() {
+        let mut store = RouterStoreData::default();
+        store.servers.push(InboundServer {
+            id: "mieru_empty".to_string(),
+            enabled: true,
+            label: "Mieru Empty".to_string(),
+            protocol: "mieru".to_string(),
+            listen: "127.0.0.1".to_string(),
+            listen_port: 2012,
+            listen_port_range: "2012-2022".to_string(),
+            server_username: String::new(),
+            password: String::new(),
+            ..Default::default()
+        });
+        store.servers.push(InboundServer {
+            id: "mieru_in1".to_string(),
+            enabled: true,
+            label: String::new(),
+            protocol: "mieru".to_string(),
+            listen: "127.0.0.1".to_string(),
+            listen_port: 2012,
+            listen_port_range: "2012-2022".to_string(),
+            server_username: String::new(),
+            password: "secret-password-1".to_string(),
+            ..Default::default()
+        });
+        store.servers.push(InboundServer {
+            id: "mieru_clients".to_string(),
+            enabled: true,
+            label: "Mieru Multi".to_string(),
+            protocol: "mieru".to_string(),
+            listen: "127.0.0.1".to_string(),
+            listen_port: 2024,
+            listen_port_range: "2024-2034".to_string(),
+            server_username: "fallback_u".to_string(),
+            password: "fallback-password".to_string(),
+            clients_managed: true,
+            clients: vec![
+                InboundClient {
+                    id: "c1".to_string(),
+                    name: "alice".to_string(),
+                    enabled: true,
+                    password: "alice-password".to_string(),
+                    ..Default::default()
+                },
+                InboundClient {
+                    id: "c2".to_string(),
+                    name: "bob".to_string(),
+                    enabled: true,
+                    password: String::new(),
+                    ..Default::default()
+                },
+                InboundClient {
+                    id: "c3".to_string(),
+                    name: "disabled".to_string(),
+                    enabled: false,
+                    password: "off".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+
+        let compiled = compile_core_config(&store).expect("compile mieru servers");
+        let inbounds = compiled["inbounds"].as_array().expect("inbounds array");
+        assert!(
+            !inbounds.iter().any(|i| i["tag"] == "srv-mieru_empty"),
+            "mieru without password must be omitted from inbounds: {inbounds:?}"
+        );
+
+        let single = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-mieru_in1")
+            .expect("mieru_in1 inbound");
+        assert_eq!(
+            single["users"],
+            json!([{ "name": "mieru_in1", "password": "secret-password-1" }])
+        );
+
+        let multi = inbounds
+            .iter()
+            .find(|i| i["tag"] == "srv-mieru_clients")
+            .expect("mieru_clients inbound");
+        assert_eq!(
+            multi["users"],
+            json!([
+                { "name": "alice", "password": "alice-password" },
+                { "name": "bob", "password": "fallback-password" },
+            ])
+        );
+
+        let core_bin = std::env::var_os("TACHYON_CORE_BIN")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+                [
+                    "../tachyon-core/target/debug/tachyon-core.exe",
+                    "../tachyon-core/target/debug/tachyon-core",
+                    "../tachyon-core/target/release/tachyon-core.exe",
+                    "../tachyon-core/target/release/tachyon-core",
+                ]
+                .into_iter()
+                .map(|rel| manifest.join(rel))
+                .find(|p| p.is_file())
+            });
+        if std::env::var("TACHYON_REQUIRE_CORE_CHECK").as_deref() == Ok("1") {
+            assert!(
+                core_bin.is_some(),
+                "TACHYON_REQUIRE_CORE_CHECK=1 but tachyon-core binary not found"
+            );
+        }
+        if let Some(bin) = core_bin {
+            let tmp = std::env::temp_dir()
+                .join(format!("tachyon_mieru_test_{}.json", std::process::id()));
+            let bytes = serde_json::to_vec_pretty(&compiled).expect("serialize compiled");
+            std::fs::write(&tmp, bytes).expect("write compiled json");
+            let out = std::process::Command::new(&bin)
+                .args(["check", "-c"])
+                .arg(&tmp)
+                .output()
+                .expect("run tachyon-core check");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                out.status.success(),
+                "compiled mieru config must pass real core check: stdout={} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 }
