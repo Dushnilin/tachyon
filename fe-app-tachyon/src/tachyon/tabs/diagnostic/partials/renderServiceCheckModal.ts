@@ -375,8 +375,7 @@ export function renderServiceCheckModal() {
           'select',
           {
             class: 'cbi-input-select',
-            style:
-              'padding: 4px 8px; font-size: 12px; border-radius: 4px; max-width: 240px;',
+            style: 'max-width: 240px; width: 100%;',
           },
           [
             E(

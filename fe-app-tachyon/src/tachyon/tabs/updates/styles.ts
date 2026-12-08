@@ -246,12 +246,15 @@ export const styles = `
 }
 
 .tachyon_updates-page__component__actions-main > select.cbi-input-select {
-    height: 32px !important;
+    height: auto !important;
+    max-height: none !important;
     min-height: 32px !important;
-    padding: 4px 8px !important;
+    padding: 5px 30px 5px 10px !important;
+    line-height: 1.35 !important;
     font-size: 12px !important;
     border-radius: 8px !important;
     margin: 0 !important;
+    max-width: 100%;
 }
 
 .tachyon-update-modal__body {
@@ -486,10 +489,14 @@ export const styles = `
 .tachyon-version-picker__channel-select {
     flex: 1 1 auto;
     min-width: 0;
-    height: 30px;
-    padding: 4px 8px;
-    font-size: 12px;
-    border-radius: 6px;
+    height: auto !important;
+    max-height: none !important;
+    min-height: 32px !important;
+    padding: 5px 30px 5px 10px !important;
+    line-height: 1.35 !important;
+    font-size: 12px !important;
+    border-radius: 6px !important;
+    max-width: 100%;
 }
 
 .tachyon-version-picker__custom {
@@ -552,6 +559,15 @@ export const styles = `
     .tachyon-version-picker__custom {
         flex-wrap: wrap;
     }
+    .tachyon_updates-page__component__actions-main > select.cbi-input-select,
+    .tachyon-version-picker__channel-select,
+    .tachyon_updates-channel-select {
+        min-height: 40px !important;
+        height: auto !important;
+        padding: 8px 36px 8px 12px !important;
+        width: 100%;
+        max-width: 100%;
+    }
 }
 
 .tachyon_updates-panel {
@@ -597,12 +613,15 @@ export const styles = `
 }
 
 .tachyon_updates-channel-select {
-    height: 32px;
-    min-height: 32px;
-    padding: 4px 10px;
-    font-size: 12px;
+    height: auto !important;
+    max-height: none !important;
+    min-height: 32px !important;
+    padding: 5px 30px 5px 10px !important;
+    line-height: 1.35 !important;
+    font-size: 12px !important;
     font-weight: 500;
-    border-radius: 8px;
+    border-radius: 8px !important;
+    max-width: 100%;
     border: 1px solid var(--border-color-medium, rgba(128, 128, 128, 0.28));
     background: var(--surface, transparent);
     color: var(--text-color-high);

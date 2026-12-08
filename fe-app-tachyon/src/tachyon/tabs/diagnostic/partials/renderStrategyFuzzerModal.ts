@@ -289,7 +289,7 @@ export function renderStrategyFuzzerModal(
       'display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; align-items: start;',
   });
 
-  const selectStyle = 'width: 100%; height: 36px; font-size: 13px;';
+  const selectStyle = 'width: 100%; min-height: 36px;';
   const labelStyle =
     'font-size: 11px; font-weight: 600; color: var(--tachyon-text-secondary, var(--text-color-medium, #52525b)); letter-spacing: 0.02em;';
   const groupStyle = 'display: flex; flex-direction: column; gap: 5px;';

@@ -6420,10 +6420,11 @@ body[data-tachyon-ui-mode="simple"] .cbi-modal .cbi-tabmenu > li[data-tab="advan
 #modal_overlay > .modal input[type="password"],
 #modal_overlay > .modal input[type="number"],
 #modal_overlay > .modal select,
-#modal_overlay > .modal textarea {
+#modal_overlay > .modal textarea,
+.cbi-modal select,
+.tachyon-theme-modal-overlay select {
     border-radius: var(--r-btn, 8px) !important;
     border: 1px solid var(--border, rgba(255, 255, 255, 0.08)) !important;
-    padding: 7px 10px !important;
     font-size: 13px !important;
     background: var(--bg, #0d0e12) !important;
     color: var(--text, #f5f5f7) !important;
@@ -6431,16 +6432,30 @@ body[data-tachyon-ui-mode="simple"] .cbi-modal .cbi-tabmenu > li[data-tab="advan
     transition: border-color var(--transition, 0.14s cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--transition, 0.14s cubic-bezier(0.22, 1, 0.36, 1));
 }
 
-.tachyon-workspace-body .cbi-value-field select:not(.tachyon-wa-select__native),
-#modal_overlay > .modal select:not(.tachyon-wa-select__native),
-.cbi-modal select:not(.tachyon-wa-select__native) {
-    height: 36px !important;
+.tachyon-workspace-body input[type="text"],
+.tachyon-workspace-body input[type="password"],
+.tachyon-workspace-body input[type="number"],
+.tachyon-workspace-body textarea,
+#modal_overlay > .modal input[type="text"],
+#modal_overlay > .modal input[type="password"],
+#modal_overlay > .modal input[type="number"],
+#modal_overlay > .modal textarea {
+    padding: 7px 10px !important;
+}
+
+.tachyon-workspace-body select:not([multiple]):not([size]):not(.tachyon-wa-select__native),
+#modal_overlay > .modal select:not([multiple]):not([size]):not(.tachyon-wa-select__native),
+.cbi-modal select:not([multiple]):not([size]):not(.tachyon-wa-select__native),
+.tachyon-theme-modal-overlay select:not([multiple]):not([size]):not(.tachyon-wa-select__native) {
+    height: auto !important;
     min-height: 36px !important;
-    max-height: 36px !important;
+    max-height: none !important;
+    max-width: 100%;
     line-height: 1.35 !important;
     white-space: nowrap !important;
     overflow: hidden !important;
     text-overflow: ellipsis !important;
+    box-sizing: border-box !important;
     -webkit-appearance: none !important;
     -moz-appearance: none !important;
     appearance: none !important;
@@ -6451,16 +6466,31 @@ body[data-tachyon-ui-mode="simple"] .cbi-modal .cbi-tabmenu > li[data-tab="advan
     background-size: 14px 14px !important;
 }
 
-.tachyon-workspace-body .cbi-value-field select::picker-icon,
+.tachyon-workspace-body select.tachyon-clash-mode-select {
+    min-height: 28px !important;
+    height: auto !important;
+    max-height: none !important;
+    padding: 4px 28px 4px 10px !important;
+    font-size: 12px !important;
+    line-height: 1.3 !important;
+    border-radius: 6px !important;
+    min-width: 96px;
+    max-width: 100%;
+    background-position: right 8px center !important;
+}
+
+.tachyon-workspace-body select::picker-icon,
 #modal_overlay > .modal select::picker-icon,
-.cbi-modal select::picker-icon {
+.cbi-modal select::picker-icon,
+.tachyon-theme-modal-overlay select::picker-icon {
     display: none !important;
     content: none !important;
 }
 
-.tachyon-workspace-body .cbi-value-field select::-ms-expand,
+.tachyon-workspace-body select::-ms-expand,
 #modal_overlay > .modal select::-ms-expand,
-.cbi-modal select::-ms-expand {
+.cbi-modal select::-ms-expand,
+.tachyon-theme-modal-overlay select::-ms-expand {
     display: none !important;
 }
 
@@ -6473,7 +6503,9 @@ body[data-tachyon-ui-mode="simple"] .cbi-modal .cbi-tabmenu > li[data-tab="advan
 #modal_overlay > .modal input[type="password"]:focus,
 #modal_overlay > .modal input[type="number"]:focus,
 #modal_overlay > .modal select:focus,
-#modal_overlay > .modal textarea:focus {
+#modal_overlay > .modal textarea:focus,
+.cbi-modal select:focus,
+.tachyon-theme-modal-overlay select:focus {
     outline: none !important;
     border-color: var(--accent, #0a84ff) !important;
     box-shadow: 0 0 0 3px var(--accent-soft, rgba(10, 132, 255, 0.18)) !important;
@@ -11722,7 +11754,12 @@ html body #modal_overlay .cbi-button-positive:hover:not(:disabled) {
 @media (max-width: 640px) and (pointer: coarse) {
     #cbi-tachyon input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
     #cbi-tachyon select,
-    #cbi-tachyon textarea {
+    #cbi-tachyon textarea,
+    #modal_overlay > .modal input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+    #modal_overlay > .modal select,
+    #modal_overlay > .modal textarea,
+    .cbi-modal select,
+    .tachyon-theme-modal-overlay select {
         font-size: max(16px, 1em) !important;
     }
 }
@@ -12433,6 +12470,22 @@ html body #modal_overlay .cbi-button-positive:hover:not(:disabled) {
     border: 1px solid var(--border-strong);
     color: var(--text);
     font-size: 12.5px;
+    box-sizing: border-box;
+}
+
+select.tachyon-theme-input {
+    height: auto !important;
+    min-height: 36px !important;
+    max-height: none !important;
+    line-height: 1.35 !important;
+    padding: 6px 32px 6px 10px !important;
+    -webkit-appearance: none !important;
+    -moz-appearance: none !important;
+    appearance: none !important;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23a1a1a6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") !important;
+    background-repeat: no-repeat !important;
+    background-position: right 10px center !important;
+    background-size: 14px 14px !important;
 }
 
 .tachyon-theme-scheme-tabs {
@@ -13820,5 +13873,50 @@ html[data-tachyon-theme-scheme="light"] body #modal_overlay .cbi-button-action:h
 [data-tachyon-theme-scheme="light"] .tachyon-ms__action-btn,
 [data-tachyon-theme-scheme="light"] .tachyon-ms__more-btn {
     color: var(--text, #0f172a) !important;
+}
+
+@media (max-width: 640px) {
+    #cbi-tachyon select:not([multiple]):not([size]):not(.tachyon-wa-select__native),
+    .tachyon-workspace-body select:not([multiple]):not([size]):not(.tachyon-wa-select__native),
+    #modal_overlay > .modal select:not([multiple]):not([size]):not(.tachyon-wa-select__native),
+    .cbi-modal select:not([multiple]):not([size]):not(.tachyon-wa-select__native),
+    .tachyon-theme-modal-overlay select:not([multiple]):not([size]):not(.tachyon-wa-select__native) {
+        height: auto !important;
+        max-height: none !important;
+        min-height: 40px !important;
+        line-height: 1.35 !important;
+        padding: 8px 36px 8px 12px !important;
+        background-position: right 10px center !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        box-sizing: border-box !important;
+    }
+
+    .tachyon-workspace-body select.tachyon-clash-mode-select {
+        min-height: 36px !important;
+        height: auto !important;
+        max-height: none !important;
+        padding: 6px 32px 6px 10px !important;
+        line-height: 1.35 !important;
+        min-width: 108px !important;
+        max-width: 100% !important;
+    }
+
+    [id^="cbi-${TACHYON_CBI_PREFIX}"] .cbi-dropdown,
+    .tachyon-view .cbi-dropdown,
+    #modal_overlay .cbi-dropdown,
+    .cbi-modal .cbi-dropdown {
+        min-height: 40px !important;
+        height: auto !important;
+    }
+
+    [id^="cbi-${TACHYON_CBI_PREFIX}"] .cbi-dropdown[open] > ul > li,
+    .tachyon-view .cbi-dropdown[open] > ul > li,
+    #modal_overlay .cbi-dropdown[open] > ul > li,
+    .cbi-modal .cbi-dropdown[open] > ul > li {
+        min-height: 38px;
+        padding: 8px 10px !important;
+        line-height: 1.35 !important;
+    }
 }
 `;

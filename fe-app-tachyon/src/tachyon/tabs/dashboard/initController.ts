@@ -2577,8 +2577,6 @@ function renderLiveClashModeControl(isTachyonRunning: boolean): HTMLElement {
     'select',
     {
       class: 'cbi-input-select tachyon-clash-mode-select',
-      style:
-        'height:24px;padding:1px 6px;font-size:12px;border-radius:6px;min-width:96px;',
       disabled:
         !isTachyonRunning || liveClashModeCache.switching ? true : undefined,
       title: tr(
