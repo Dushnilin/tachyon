@@ -4,7 +4,7 @@
 //! and TLS 1.3 ClientHello probes with bounded concurrency, low-RAM conntrack pacing, two-phase
 //! RTT/jitter/loss refinement, and cooperative cancellation.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,6 +21,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use crate::core_mgr::WarpAccountBundle;
 use crate::store::OutboundSource;
 
+use super::policy::{has_geo_filters, subnet_prefix_24, validate_masque_sni};
 use super::probe::{expand_custom_target_entries, format_endpoint, is_low_ram_host};
 use super::types::{
     BUILTIN_MASQUE_H2_CIDRS, BUILTIN_MASQUE_H3_IPS, BUILTIN_WG_CIDRS, CandidateEndpoint,
@@ -36,7 +37,18 @@ use super::wg_noise::{
 /// Default Cloudflare WARP public key used when an account bundle is not supplied.
 const DEFAULT_CLOUDFLARE_WARP_PEER_PUB_B64: &str = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=";
 
-const NATIVE_WG_SCAN_PORTS: &[u16] = &[2408, 500, 1701, 4500, 894, 908];
+pub(crate) const NATIVE_WG_PRIMARY_PORTS: &[u16] = &[2408, 500, 1701, 4500];
+pub(crate) const NATIVE_WG_EXTENDED_PORTS: &[u16] = &[
+    854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939, 942, 943, 945, 946, 955, 968,
+    987, 988, 1002, 1010, 1014, 1018, 1070, 1074, 1180, 1387, 1843, 2371, 2506, 3138, 3476, 3581,
+    3854, 4177, 4198, 4233, 5279, 5956, 7103, 7152, 7156, 7281, 7559, 8319, 8742, 8854, 8886,
+];
+pub(crate) const MASQUE_FALLBACK_SNIS: &[&str] = &[
+    "www.apple.com",
+    "www.google.com",
+    "www.microsoft.com",
+    "cdn.jsdelivr.net",
+];
 const NATIVE_MASQUE_PRIMARY_PORTS: &[u16] = &[443, 8443];
 const NATIVE_MASQUE_FALLBACK_PORTS: &[u16] = &[8095, 4500, 1701, 500, 4443];
 const NATIVE_MASQUE_H2_FALLBACK_PORTS: &[u16] = &[4443, 8095, 1701];
@@ -58,6 +70,14 @@ pub struct NativeScanOptions {
     pub h2_type: u32,
     pub s1_pad: usize,
     pub s2_pad: usize,
+    /// Preserve both fast (<30ms) and remote (>=30ms) RTT bands across geo-filtered scans.
+    pub diversify_rtt: bool,
+    /// Spread top results across distinct UDP ports and /24 subnets.
+    pub diversify_ports: bool,
+    /// Pre-discovered WG/AWG open ports (skips Phase-0 port probe when non-empty).
+    pub preferred_wg_ports: Vec<u16>,
+    /// Endpoints already tried in an earlier wave (excluded from target generation).
+    pub exclude_endpoints: HashSet<String>,
 }
 
 impl Default for NativeScanOptions {
@@ -68,16 +88,20 @@ impl Default for NativeScanOptions {
             sni: DEFAULT_MASQUE_SNI.to_string(),
             i1: DEFAULT_AWG_I1.to_string(),
             custom_targets: Vec::new(),
-            max_candidates: if low_ram { 48 } else { 80 },
+            max_candidates: if low_ram { 32 } else { 44 },
             max_results: 10,
-            concurrency: if low_ram { 16 } else { 40 },
+            concurrency: if low_ram { 8 } else { 12 },
             per_probe_timeout: Duration::from_millis(900),
-            rounds: 3,
+            rounds: 2,
             deadline: Instant::now() + Duration::from_secs(25),
             h1_type: 1,
             h2_type: 2,
             s1_pad: 0,
             s2_pad: 0,
+            diversify_rtt: false,
+            diversify_ports: false,
+            preferred_wg_ports: Vec::new(),
+            exclude_endpoints: HashSet::new(),
         }
     }
 }
@@ -104,6 +128,8 @@ pub struct NativeScanReport {
     pub failed: usize,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub used_ephemeral_wg_key: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discovered_wg_ports: Vec<u16>,
 }
 
 #[derive(Debug, Clone)]
@@ -171,7 +197,11 @@ fn expand_native_protocols(
     }
 }
 
-fn build_builtin_pool_for_protocol(proto_norm: &str, sni: &str) -> Vec<CandidateEndpoint> {
+fn build_builtin_pool_for_protocol(
+    proto_norm: &str,
+    sni: &str,
+    wg_ports: &[u16],
+) -> Vec<CandidateEndpoint> {
     let mut rng = rand::thread_rng();
     let mut pool = Vec::new();
     let mut push = |host: String, port: u16| {
@@ -222,27 +252,29 @@ fn build_builtin_pool_for_protocol(proto_norm: &str, sni: &str) -> Vec<Candidate
             }
         }
         _ => {
-            // Sample diverse IPs across Cloudflare WARP /24 ranges
-            let mut cidrs: Vec<&str> = BUILTIN_WG_CIDRS.to_vec();
-            cidrs.shuffle(&mut rng);
-            let mut extra = Vec::new();
-            for round in 0..5 {
-                for &cidr in &cidrs {
+            // Cycle evenly across all discovered open ports (or primary defaults) and all WARP /24s
+            // so even small candidate caps cover every /24 range and every open port.
+            let ports_src: &[u16] = if wg_ports.is_empty() {
+                NATIVE_WG_PRIMARY_PORTS
+            } else {
+                wg_ports
+            };
+            let mut port_order: Vec<u16> = ports_src.to_vec();
+            port_order.shuffle(&mut rng);
+            for round in 0..4 {
+                let mut cidrs: Vec<&str> = BUILTIN_WG_CIDRS.to_vec();
+                cidrs.shuffle(&mut rng);
+                for (cidr_idx, &cidr) in cidrs.iter().enumerate() {
                     if let Some((net_s, _)) = cidr.split_once('/')
                         && let Ok(IpAddr::V4(v4)) = net_s.parse::<IpAddr>()
                     {
                         let o = v4.octets();
                         let host_octet: u8 = (rand::random::<u8>() % 240).saturating_add(1);
                         let ip = format!("{}.{}.{}.{}", o[0], o[1], o[2], host_octet);
-                        let port = NATIVE_WG_SCAN_PORTS
-                            [(round + usize::from(o[2])) % NATIVE_WG_SCAN_PORTS.len()];
-                        extra.push((ip, port));
+                        let port = port_order[(round + cidr_idx) % port_order.len()];
+                        push(ip, port);
                     }
                 }
-            }
-            extra.shuffle(&mut rng);
-            for (ip, port) in extra {
-                push(ip, port);
             }
         }
     }
@@ -258,13 +290,19 @@ pub fn collect_native_scan_targets(
     include_builtin_pool: bool,
 ) -> Vec<CandidateEndpoint> {
     let protos = expand_native_protocols(&opts.protocol, None);
-    collect_native_scan_targets_for_protocols(opts, &protos, include_builtin_pool)
+    collect_native_scan_targets_with_wg_ports(
+        opts,
+        &protos,
+        include_builtin_pool,
+        &opts.preferred_wg_ports,
+    )
 }
 
-fn collect_native_scan_targets_for_protocols(
+fn collect_native_scan_targets_with_wg_ports(
     opts: &NativeScanOptions,
     protos: &[&str],
     include_builtin_pool: bool,
+    wg_ports: &[u16],
 ) -> Vec<CandidateEndpoint> {
     let sni = if opts.sni.trim().is_empty() {
         DEFAULT_MASQUE_SNI.to_string()
@@ -278,6 +316,9 @@ fn collect_native_scan_targets_for_protocols(
     let mut try_push = |cand: CandidateEndpoint| -> bool {
         if out.len() >= max_candidates {
             return false;
+        }
+        if opts.exclude_endpoints.contains(&cand.endpoint) {
+            return out.len() < max_candidates;
         }
         if seen.insert(format!("{}:{}", cand.protocol, cand.endpoint)) {
             out.push(cand);
@@ -310,12 +351,15 @@ fn collect_native_scan_targets_for_protocols(
     if include_builtin_pool && out.len() < max_candidates {
         let mut pools: Vec<std::collections::VecDeque<CandidateEndpoint>> = protos
             .iter()
-            .map(|p| build_builtin_pool_for_protocol(p, &sni).into())
+            .map(|p| build_builtin_pool_for_protocol(p, &sni, wg_ports).into())
             .collect();
         while out.len() < max_candidates {
             let mut progressed = false;
             for pool in &mut pools {
                 while let Some(cand) = pool.pop_front() {
+                    if opts.exclude_endpoints.contains(&cand.endpoint) {
+                        continue;
+                    }
                     let key = format!("{}:{}", cand.protocol, cand.endpoint);
                     if seen.insert(key) {
                         out.push(cand);
@@ -384,18 +428,22 @@ async fn probe_single_udp_wg(
     let start = Instant::now();
     sock.send(&init_pkt).await.ok()?;
 
-    let mut recv_buf = vec![0u8; 2048];
-    let recv_res = tokio::time::timeout(opts.per_probe_timeout, sock.recv(&mut recv_buf)).await;
-    let n = match recv_res {
-        Ok(Ok(len)) => len,
-        _ => return None,
-    };
-
-    if verify_wg_handshake_response(&recv_buf[..n], &state, opts.h2_type, opts.s2_pad) {
-        Some(start.elapsed().as_millis().min(u32::MAX as u128) as u32)
-    } else {
-        None
+    let recv_deadline = start + opts.per_probe_timeout;
+    let mut recv_buf = [0u8; 2048];
+    for _ in 0..8 {
+        let rem = recv_deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        let n = match tokio::time::timeout(rem, sock.recv(&mut recv_buf)).await {
+            Ok(Ok(len)) => len,
+            _ => break,
+        };
+        if verify_wg_handshake_response(&recv_buf[..n], &state, opts.h2_type, opts.s2_pad) {
+            return Some(start.elapsed().as_millis().min(u32::MAX as u128) as u32);
+        }
     }
+    None
 }
 
 async fn probe_single_udp_quic(addr: SocketAddr, sni: &str, timeout: Duration) -> Option<u32> {
@@ -461,6 +509,25 @@ async fn probe_candidate_once(
         "masque-h2" => probe_single_tcp_tls(addr, &cand.sni, opts.per_probe_timeout).await,
         other => probe_single_udp_wg(addr, other, keys, opts).await,
     }
+}
+
+async fn probe_candidate_phase1(
+    cand: &CandidateEndpoint,
+    keys: &ProbeAuthKeys,
+    opts: &NativeScanOptions,
+    ctrl: Option<&Arc<ScanControl>>,
+) -> Option<u32> {
+    if let Some(rtt) = probe_candidate_once(cand, keys, opts).await {
+        return Some(rtt);
+    }
+    if (cand.protocol == "awg31" || cand.protocol == "wg")
+        && Instant::now() + opts.per_probe_timeout < opts.deadline
+        && !ctrl.is_some_and(|c| c.is_cancelled())
+        && !sleep_or_cancel(Duration::from_millis(20), ctrl).await
+    {
+        return probe_candidate_once(cand, keys, opts).await;
+    }
+    None
 }
 
 fn summarize_rtts(rtts: &[u32], total_attempts: usize) -> (u32, u32, f32) {
@@ -538,50 +605,417 @@ pub(super) async fn run_native_warp_scan_inner(
         .map(|report| report.results)
 }
 
+fn pick_phase0_anchor_ips() -> Vec<IpAddr> {
+    let mut rng = rand::thread_rng();
+    let mut anchors = Vec::with_capacity(3);
+    let mut pick_from = |cidrs: &[&str]| {
+        if let Some(cidr) = cidrs.choose(&mut rng)
+            && let Some((net_s, _)) = cidr.split_once('/')
+            && let Ok(IpAddr::V4(v4)) = net_s.parse::<IpAddr>()
+        {
+            let o = v4.octets();
+            let host_octet: u8 = (rand::random::<u8>() % 240).saturating_add(1);
+            anchors.push(IpAddr::V4(Ipv4Addr::new(o[0], o[1], o[2], host_octet)));
+        }
+    };
+    pick_from(&[
+        "188.114.96.0/24",
+        "188.114.97.0/24",
+        "188.114.98.0/24",
+        "188.114.99.0/24",
+    ]);
+    pick_from(&["162.159.192.0/24", "162.159.195.0/24"]);
+    pick_from(&[
+        "8.6.112.0/24",
+        "8.34.70.0/24",
+        "8.35.211.0/24",
+        "8.39.204.0/24",
+        "8.47.69.0/24",
+    ]);
+    if anchors.is_empty() {
+        anchors.push(IpAddr::V4(Ipv4Addr::new(162, 159, 192, 1)));
+    }
+    anchors
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn probe_port_pair_batch(
+    addrs: Vec<SocketAddr>,
+    proto: &str,
+    keys: &Arc<ProbeAuthKeys>,
+    opts: &NativeScanOptions,
+    concurrency: usize,
+    pacing: Duration,
+    ctrl: Option<&Arc<ScanControl>>,
+    deadline: Instant,
+) -> Vec<(SocketAddr, u32)> {
+    if addrs.is_empty() {
+        return Vec::new();
+    }
+    let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 16)));
+    let opts_arc = Arc::new(opts.clone());
+    let mut handles = Vec::with_capacity(addrs.len());
+    for (idx, addr) in addrs.into_iter().enumerate() {
+        if Instant::now() >= deadline || ctrl.is_some_and(|c| c.is_cancelled()) {
+            break;
+        }
+        let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
+            break;
+        };
+        if idx > 0 && sleep_or_cancel(pacing, ctrl).await {
+            drop(permit);
+            break;
+        }
+        let keys_c = Arc::clone(keys);
+        let opts_c = Arc::clone(&opts_arc);
+        let proto_s = proto.to_string();
+        handles.push(tokio::spawn(async move {
+            let _permit = permit;
+            if Instant::now() >= deadline {
+                return None;
+            }
+            probe_single_udp_wg(addr, &proto_s, &keys_c, &opts_c)
+                .await
+                .map(|rtt_ms| (addr, rtt_ms))
+        }));
+    }
+    let mut found = Vec::new();
+    for h in handles {
+        if let Ok(Some(hit)) = h.await {
+            found.push(hit);
+        }
+    }
+    found
+}
+
+type Phase0DiscoveryResult = (Vec<u16>, Vec<(CandidateEndpoint, u32)>);
+
+/// Phase-0 polite port discovery: tests the 4 primary WARP ports against 3 anchor IPs first,
+/// then probes shuffled extended WARP ports in small batches (8 ports/wave) only if < 3 open
+/// ports were found, stopping immediately once 4 open ports are confirmed.
+/// Returns both discovered open ports and every verified `(CandidateEndpoint, rtt_ms)` hit.
+#[allow(clippy::too_many_arguments)]
+async fn discover_open_wg_ports_with_lists(
+    primary_ports: &[u16],
+    extended_ports: &[u16],
+    anchors: &[IpAddr],
+    proto: &str,
+    keys: &Arc<ProbeAuthKeys>,
+    opts: &NativeScanOptions,
+    ctrl: Option<&Arc<ScanControl>>,
+    p0_deadline: Instant,
+) -> Phase0DiscoveryResult {
+    if anchors.is_empty() || Instant::now() >= p0_deadline || ctrl.is_some_and(|c| c.is_cancelled())
+    {
+        return (Vec::new(), Vec::new());
+    }
+    let eff_sni = if opts.sni.trim().is_empty() {
+        DEFAULT_MASQUE_SNI.to_string()
+    } else {
+        opts.sni.trim().to_string()
+    };
+    let mut open_ports = Vec::new();
+    let mut phase0_hits = Vec::new();
+    let mut seen_eps = HashSet::new();
+    let mut record_hit = |ports_out: &mut Vec<u16>, addr: SocketAddr, rtt_ms: u32| {
+        let port = addr.port();
+        if !ports_out.contains(&port) {
+            ports_out.push(port);
+        }
+        let host = addr.ip().to_string();
+        let ep = format_endpoint(&host, port);
+        if !opts.exclude_endpoints.contains(&ep) && seen_eps.insert(ep.clone()) {
+            phase0_hits.push((
+                CandidateEndpoint {
+                    protocol: proto.to_string(),
+                    endpoint: ep,
+                    host,
+                    port,
+                    sni: eff_sni.clone(),
+                },
+                rtt_ms,
+            ));
+        }
+    };
+
+    let mut primary_addrs = Vec::new();
+    for &port in primary_ports {
+        for &anchor in anchors {
+            primary_addrs.push(SocketAddr::new(anchor, port));
+        }
+    }
+    for (addr, rtt_ms) in probe_port_pair_batch(
+        primary_addrs,
+        proto,
+        keys,
+        opts,
+        6,
+        Duration::from_millis(20),
+        ctrl,
+        p0_deadline,
+    )
+    .await
+    {
+        record_hit(&mut open_ports, addr, rtt_ms);
+    }
+
+    if open_ports.len() < 3
+        && !extended_ports.is_empty()
+        && Instant::now() < p0_deadline
+        && !ctrl.is_some_and(|c| c.is_cancelled())
+    {
+        let mut ext = extended_ports.to_vec();
+        ext.shuffle(&mut rand::thread_rng());
+        for (wave_idx, chunk) in ext.chunks(8).enumerate() {
+            if open_ports.len() >= 4
+                || Instant::now() >= p0_deadline
+                || ctrl.is_some_and(|c| c.is_cancelled())
+            {
+                break;
+            }
+            let addrs: Vec<SocketAddr> = chunk
+                .iter()
+                .enumerate()
+                .map(|(i, &port)| {
+                    let anchor = anchors[(wave_idx + i) % anchors.len()];
+                    SocketAddr::new(anchor, port)
+                })
+                .collect();
+            for (addr, rtt_ms) in probe_port_pair_batch(
+                addrs,
+                proto,
+                keys,
+                opts,
+                8,
+                Duration::from_millis(25),
+                ctrl,
+                p0_deadline,
+            )
+            .await
+            {
+                record_hit(&mut open_ports, addr, rtt_ms);
+            }
+        }
+    }
+
+    (open_ports, phase0_hits)
+}
+
+/// Sequentially probe fallback SNIs for MASQUE (`QUIC`) / MASQUE-H2 (`TLS 1.3`) on primary
+/// Cloudflare MASQUE endpoints, stopping immediately on the first responding SNI.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn discover_working_masque_sni_for_addrs(
+    snis: &[&str],
+    quic_addrs: &[SocketAddr],
+    tls_addrs: &[SocketAddr],
+    proto_spec: &str,
+    timeout: Duration,
+    ctrl: Option<&Arc<ScanControl>>,
+    deadline: Instant,
+) -> Option<(&'static str, String)> {
+    let parsed = WarpAutoProtocol::parse(proto_spec);
+    let try_quic = matches!(parsed, WarpAutoProtocol::Auto | WarpAutoProtocol::Masque);
+    let try_tls = matches!(parsed, WarpAutoProtocol::Auto | WarpAutoProtocol::MasqueH2);
+
+    for &sni in snis {
+        if Instant::now() >= deadline || ctrl.is_some_and(|c| c.is_cancelled()) {
+            break;
+        }
+        if try_quic {
+            for &addr in quic_addrs {
+                if Instant::now() >= deadline || ctrl.is_some_and(|c| c.is_cancelled()) {
+                    return None;
+                }
+                if probe_single_udp_quic(addr, sni, timeout).await.is_some() {
+                    return Some(("masque", sni.to_string()));
+                }
+            }
+        }
+        if try_tls {
+            for &addr in tls_addrs {
+                if Instant::now() >= deadline || ctrl.is_some_and(|c| c.is_cancelled()) {
+                    return None;
+                }
+                if probe_single_tcp_tls(addr, sni, timeout).await.is_some() {
+                    return Some(("masque-h2", sni.to_string()));
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(super) async fn discover_working_masque_sni(
+    proto_spec: &str,
+    timeout: Duration,
+    ctrl: Option<&Arc<ScanControl>>,
+    deadline: Instant,
+) -> Option<(&'static str, String)> {
+    let addrs: Vec<SocketAddr> = BUILTIN_MASQUE_H3_IPS
+        .iter()
+        .filter_map(|ip_s| {
+            ip_s.parse::<IpAddr>()
+                .ok()
+                .map(|ip| SocketAddr::new(ip, 443))
+        })
+        .collect();
+    discover_working_masque_sni_for_addrs(
+        MASQUE_FALLBACK_SNIS,
+        &addrs,
+        &addrs,
+        proto_spec,
+        timeout,
+        ctrl,
+        deadline,
+    )
+    .await
+}
+
 fn select_diverse_phase1_hits(
     mut phase1: Vec<(CandidateEndpoint, u32)>,
     refine_cap: usize,
+    diversify_rtt: bool,
+    diversify_ports: bool,
 ) -> Vec<(CandidateEndpoint, u32)> {
-    phase1.sort_by_key(|(_, ms)| *ms);
+    phase1.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.endpoint.cmp(&b.0.endpoint)));
     if phase1.len() <= refine_cap {
         return phase1;
     }
+
     let mut distinct_protos: Vec<String> = Vec::new();
     for (c, _) in &phase1 {
         if !distinct_protos.contains(&c.protocol) {
             distinct_protos.push(c.protocol.clone());
         }
     }
-    if distinct_protos.len() <= 1 {
+
+    if distinct_protos.len() <= 1 && !diversify_rtt && !diversify_ports {
         phase1.truncate(refine_cap);
         return phase1;
     }
-    let per_proto_quota = (refine_cap / distinct_protos.len()).max(2);
+
     let mut picked = vec![false; phase1.len()];
     let mut selected = Vec::with_capacity(refine_cap);
-    for proto in &distinct_protos {
-        let mut taken = 0usize;
-        for (idx, (cand, ms)) in phase1.iter().enumerate() {
-            if cand.protocol == *proto && !picked[idx] {
+    let mut port_counts: HashMap<u16, usize> = HashMap::new();
+    let mut seen_subnets: HashSet<String> = HashSet::new();
+
+    // Round-robin across protocols while spreading picks across distinct ports, /24 subnets,
+    // and (when geo-filtered) alternating <30ms vs >=30ms RTT bands so local colos do not starve EU nodes.
+    let mut step = 0usize;
+    while selected.len() < refine_cap {
+        let mut progressed = false;
+        for proto in &distinct_protos {
+            if selected.len() >= refine_cap {
+                break;
+            }
+            let want_remote = diversify_rtt && (step % 2 == 1);
+            let best_idx = phase1
+                .iter()
+                .enumerate()
+                .filter(|(idx, (cand, _))| !picked[*idx] && cand.protocol == *proto)
+                .min_by_key(|(idx, (cand, rtt))| {
+                    let rtt_band_mismatch = if diversify_rtt {
+                        let is_remote = *rtt >= 30;
+                        u8::from(is_remote != want_remote)
+                    } else {
+                        0
+                    };
+                    let port_used = if diversify_ports {
+                        port_counts.get(&cand.port).copied().unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let subnet_seen =
+                        u8::from(seen_subnets.contains(&subnet_prefix_24(&cand.host)));
+                    (rtt_band_mismatch, port_used, subnet_seen, *rtt, *idx)
+                })
+                .map(|(idx, _)| idx);
+
+            if let Some(idx) = best_idx {
                 picked[idx] = true;
-                selected.push((cand.clone(), *ms));
-                taken += 1;
-                if taken >= per_proto_quota || selected.len() >= refine_cap {
-                    break;
-                }
+                let (cand, ms) = phase1[idx].clone();
+                *port_counts.entry(cand.port).or_insert(0) += 1;
+                seen_subnets.insert(subnet_prefix_24(&cand.host));
+                selected.push((cand, ms));
+                progressed = true;
             }
         }
-    }
-    for (idx, (cand, ms)) in phase1.into_iter().enumerate() {
-        if selected.len() >= refine_cap {
+        if !progressed {
             break;
         }
-        if !picked[idx] {
-            selected.push((cand, ms));
-        }
+        step += 1;
     }
+
     selected.sort_by_key(|(_, ms)| *ms);
     selected
+}
+
+fn order_native_results(
+    mut results: Vec<NativeScanResult>,
+    diversify_rtt: bool,
+    diversify_ports: bool,
+    max_results: usize,
+) -> Vec<NativeScanResult> {
+    let keep = max_results.max(1);
+    results.sort_by(|a, b| {
+        a.loss_pct
+            .total_cmp(&b.loss_pct)
+            .then_with(|| a.rtt_ms.cmp(&b.rtt_ms))
+            .then_with(|| a.jitter_ms.cmp(&b.jitter_ms))
+            .then_with(|| a.endpoint.cmp(&b.endpoint))
+    });
+    if results.len() <= 1 || (!diversify_rtt && !diversify_ports) {
+        results.truncate(keep);
+        return results;
+    }
+
+    let target = results.len().min(keep);
+    let mut picked = vec![false; results.len()];
+    let mut ordered = Vec::with_capacity(target);
+    let mut port_counts: HashMap<u16, usize> = HashMap::new();
+    let mut seen_subnets: HashSet<String> = HashSet::new();
+
+    for step in 0..target {
+        let want_remote = diversify_rtt && (step % 2 == 1);
+        let Some(best_idx) = results
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| !picked[*idx])
+            .min_by_key(|(idx, r)| {
+                let loss_tenths = (r.loss_pct * 10.0).round() as u32;
+                let port_used = if diversify_ports {
+                    port_counts.get(&r.port).copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                let subnet_seen = u8::from(seen_subnets.contains(&subnet_prefix_24(&r.ip)));
+                let rtt_band_mismatch = if diversify_rtt {
+                    u8::from((r.rtt_ms >= 30) != want_remote)
+                } else {
+                    0
+                };
+                (
+                    loss_tenths,
+                    port_used,
+                    rtt_band_mismatch,
+                    subnet_seen,
+                    r.rtt_ms,
+                    r.jitter_ms,
+                    *idx,
+                )
+            })
+            .map(|(idx, _)| idx)
+        else {
+            break;
+        };
+        picked[best_idx] = true;
+        let item = results[best_idx].clone();
+        *port_counts.entry(item.port).or_insert(0) += 1;
+        seen_subnets.insert(subnet_prefix_24(&item.ip));
+        ordered.push(item);
+    }
+
+    ordered
 }
 
 async fn run_native_warp_scan_report_core(
@@ -603,37 +1037,108 @@ async fn run_native_warp_scan_report_core(
             None
         },
     );
-    let targets = collect_native_scan_targets_for_protocols(&opts, &protos, include_builtin_pool);
     let keys = Arc::new(resolve_probe_keys(bundle));
     let probes_wg = protos.iter().any(|p| *p == "awg31" || *p == "wg");
     let used_ephemeral_wg_key = probes_wg && !keys.has_registered_wg_key;
-    if targets.is_empty() {
+
+    let mut discovered_wg_ports = opts.preferred_wg_ports.clone();
+    let mut phase0_hits: Vec<(CandidateEndpoint, u32)> = Vec::new();
+    let mut ran_phase0 = false;
+    if discovered_wg_ports.is_empty()
+        && include_builtin_pool
+        && probes_wg
+        && opts.custom_targets.is_empty()
+    {
+        let remaining = opts.deadline.saturating_duration_since(Instant::now());
+        let p0_budget = remaining
+            .saturating_sub(Duration::from_secs(3))
+            .min(Duration::from_secs(6));
+        if p0_budget >= Duration::from_millis(600) {
+            ran_phase0 = true;
+            let wg_proto = if protos.contains(&"awg31") {
+                "awg31"
+            } else {
+                "wg"
+            };
+            let anchors = pick_phase0_anchor_ips();
+            let (ports, hits) = discover_open_wg_ports_with_lists(
+                NATIVE_WG_PRIMARY_PORTS,
+                NATIVE_WG_EXTENDED_PORTS,
+                &anchors,
+                wg_proto,
+                &keys,
+                &opts,
+                ctrl,
+                Instant::now() + p0_budget,
+            )
+            .await;
+            discovered_wg_ports = ports;
+            phase0_hits = hits;
+            if ctrl.is_some_and(|c| c.is_cancelled()) {
+                anyhow::bail!("Сканирование отменено пользователем");
+            }
+        }
+    }
+
+    let mut effective_opts = opts;
+    if ran_phase0
+        && discovered_wg_ports.is_empty()
+        && !protos.iter().any(|p| p.starts_with("masque"))
+    {
+        // Keep Phase 1 small when Phase 0 found no open UDP WG ports on three distinct blocks.
+        effective_opts.max_candidates = effective_opts.max_candidates.min(20);
+    }
+
+    let mut phase1: Vec<(CandidateEndpoint, u32)> = phase0_hits;
+    let mut seen_phase1: HashSet<String> = phase1
+        .iter()
+        .map(|(c, _)| format!("{}:{}", c.protocol, c.endpoint))
+        .collect();
+
+    let mut targets = collect_native_scan_targets_with_wg_ports(
+        &effective_opts,
+        &protos,
+        include_builtin_pool,
+        &discovered_wg_ports,
+    );
+    targets.retain(|cand| !seen_phase1.contains(&format!("{}:{}", cand.protocol, cand.endpoint)));
+    if targets.is_empty() && phase1.is_empty() {
         return Ok(NativeScanReport {
             used_ephemeral_wg_key,
+            discovered_wg_ports,
             ..NativeScanReport::default()
         });
     }
-    let opts_arc = Arc::new(opts);
+    let opts_arc = Arc::new(effective_opts);
     let concurrency = opts_arc.concurrency.clamp(1, 64);
     let sem = Arc::new(Semaphore::new(concurrency));
     let total = targets.len();
     let checked = Arc::new(AtomicUsize::new(0));
-    let found = Arc::new(AtomicUsize::new(0));
+    let p1_hits_from_targets = Arc::new(AtomicUsize::new(0));
+    let total_found = Arc::new(AtomicUsize::new(phase1.len()));
     let low_ram = is_low_ram_host();
     let pacing = if low_ram {
-        Duration::from_millis(8)
+        Duration::from_millis(25)
     } else {
-        Duration::from_millis(2)
+        Duration::from_millis(15)
+    };
+    let early_stop_limit = if include_builtin_pool && opts_arc.custom_targets.is_empty() {
+        Some(opts_arc.max_results)
+    } else {
+        None
     };
 
     if let Some(c) = ctrl {
-        c.set_counts(0, total, 0);
+        c.set_counts(0, total, phase1.len());
     }
 
     // Phase 1: bounded concurrent discovery pass
     let mut handles = Vec::with_capacity(targets.len());
     for (idx, cand) in targets.into_iter().enumerate() {
-        if Instant::now() >= opts_arc.deadline || ctrl.is_some_and(|c| c.is_cancelled()) {
+        if Instant::now() >= opts_arc.deadline
+            || ctrl.is_some_and(|c| c.is_cancelled())
+            || early_stop_limit.is_some_and(|limit| total_found.load(Ordering::Relaxed) >= limit)
+        {
             break;
         }
         let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
@@ -647,7 +1152,8 @@ async fn run_native_warp_scan_report_core(
         let keys_c = Arc::clone(&keys);
         let opts_c = Arc::clone(&opts_arc);
         let checked_c = Arc::clone(&checked);
-        let found_c = Arc::clone(&found);
+        let p1_hits_c = Arc::clone(&p1_hits_from_targets);
+        let total_found_c = Arc::clone(&total_found);
         let ctrl_c = ctrl.cloned();
 
         handles.push(tokio::spawn(async move {
@@ -657,12 +1163,13 @@ async fn run_native_warp_scan_report_core(
             {
                 return None;
             }
-            let rtt = probe_candidate_once(&cand, &keys_c, &opts_c).await;
+            let rtt = probe_candidate_phase1(&cand, &keys_c, &opts_c, ctrl_c.as_ref()).await;
             let c_num = checked_c.fetch_add(1, Ordering::Relaxed) + 1;
             let f_num = if rtt.is_some() {
-                found_c.fetch_add(1, Ordering::Relaxed) + 1
+                p1_hits_c.fetch_add(1, Ordering::Relaxed);
+                total_found_c.fetch_add(1, Ordering::Relaxed) + 1
             } else {
-                found_c.load(Ordering::Relaxed)
+                total_found_c.load(Ordering::Relaxed)
             };
             if let Some(ref c) = ctrl_c {
                 c.set_counts(c_num.min(total), total, f_num);
@@ -671,10 +1178,11 @@ async fn run_native_warp_scan_report_core(
         }));
     }
 
-    let mut phase1 = Vec::new();
     for h in handles {
-        if let Ok(Some(hit)) = h.await {
-            phase1.push(hit);
+        if let Ok(Some((cand, ms))) = h.await
+            && seen_phase1.insert(format!("{}:{}", cand.protocol, cand.endpoint))
+        {
+            phase1.push((cand, ms));
         }
     }
 
@@ -683,18 +1191,24 @@ async fn run_native_warp_scan_report_core(
     }
     if phase1.is_empty() {
         let scanned = checked.load(Ordering::Relaxed);
-        let hits = found.load(Ordering::Relaxed);
+        let hits = p1_hits_from_targets.load(Ordering::Relaxed);
         return Ok(NativeScanReport {
             results: Vec::new(),
             scanned,
             total_candidates: total,
             failed: scanned.saturating_sub(hits),
             used_ephemeral_wg_key,
+            discovered_wg_ports,
         });
     }
 
     let refine_cap = opts_arc.max_results.saturating_mul(2).clamp(6, 24);
-    let phase1 = select_diverse_phase1_hits(phase1, refine_cap);
+    let phase1 = select_diverse_phase1_hits(
+        phase1,
+        refine_cap,
+        opts_arc.diversify_rtt,
+        opts_arc.diversify_ports,
+    );
 
     // Phase 2: multi-round RTT/jitter/loss refinement on top candidates
     let total_rounds = opts_arc.rounds.clamp(1, 5);
@@ -741,7 +1255,7 @@ async fn run_native_warp_scan_report_core(
                 if let Some(ms) = probe_candidate_once(&cand, &keys_c, &opts_c).await {
                     rtts.push(ms);
                 }
-                tokio::time::sleep(Duration::from_millis(15)).await;
+                tokio::time::sleep(Duration::from_millis(30)).await;
             }
             let (rtt_ms, jitter_ms, loss_pct) = summarize_rtts(&rtts, attempts);
             NativeScanResult {
@@ -765,22 +1279,27 @@ async fn run_native_warp_scan_report_core(
         }
     }
 
-    results.sort_by(|a, b| {
-        a.loss_pct
-            .total_cmp(&b.loss_pct)
-            .then_with(|| a.rtt_ms.cmp(&b.rtt_ms))
-            .then_with(|| a.jitter_ms.cmp(&b.jitter_ms))
-    });
-    results.truncate(opts_arc.max_results.max(1));
+    let results = order_native_results(
+        results,
+        opts_arc.diversify_rtt,
+        opts_arc.diversify_ports,
+        opts_arc.max_results,
+    );
     let scanned = checked.load(Ordering::Relaxed);
-    let hits = found.load(Ordering::Relaxed);
+    let hits = p1_hits_from_targets.load(Ordering::Relaxed);
     Ok(NativeScanReport {
         results,
         scanned,
         total_candidates: total,
         failed: scanned.saturating_sub(hits),
         used_ephemeral_wg_key,
+        discovered_wg_ports,
     })
+}
+
+pub(super) struct NativeAcceleratorOutcome {
+    pub candidates: Vec<CandidateEndpoint>,
+    pub discovered_wg_ports: Vec<u16>,
 }
 
 /// Convenience wrapper driven by `OutboundSource` + `WarpAccountBundle` for WARP Auto discovery.
@@ -790,13 +1309,14 @@ pub(super) async fn run_native_warp_accelerator(
     ctrl: Option<&Arc<ScanControl>>,
     deadline: Instant,
     max_results: usize,
-) -> anyhow::Result<Vec<CandidateEndpoint>> {
-    let proto = WarpAutoProtocol::parse(&src.warp_auto_protocol).as_str();
-    let sni = if src.warp_auto_sni.trim().is_empty() {
+) -> anyhow::Result<NativeAcceleratorOutcome> {
+    let proto_parsed = WarpAutoProtocol::parse(&src.warp_auto_protocol);
+    let proto = proto_parsed.as_str();
+    let user_sni_empty = src.warp_auto_sni.trim().is_empty();
+    let sni = if user_sni_empty {
         DEFAULT_MASQUE_SNI.to_string()
     } else {
-        super::policy::validate_masque_sni(&src.warp_auto_sni)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
+        validate_masque_sni(&src.warp_auto_sni).map_err(|e| anyhow::anyhow!("{e}"))?
     };
     let i1 = if src.warp_auto_awg_i1.trim().is_empty() {
         DEFAULT_AWG_I1.to_string()
@@ -805,20 +1325,110 @@ pub(super) async fn run_native_warp_accelerator(
     };
 
     let low_ram = is_low_ram_host();
+    let is_auto = proto_parsed == WarpAutoProtocol::Auto;
+    let has_geo = has_geo_filters(src);
+    let max_candidates = if is_auto {
+        if low_ram { 40 } else { 52 }
+    } else if low_ram {
+        32
+    } else {
+        44
+    };
     let opts = NativeScanOptions {
         protocol: proto.to_string(),
         sni,
-        i1,
+        i1: i1.clone(),
         custom_targets: src.warp_auto_custom_targets.clone(),
-        max_candidates: if low_ram { 36 } else { 64 },
+        max_candidates,
         max_results: max_results.clamp(4, 24),
-        concurrency: if low_ram { 16 } else { 36 },
+        concurrency: if low_ram { 8 } else { 12 },
         per_probe_timeout: Duration::from_millis(850),
-        rounds: 3,
+        rounds: 2,
         deadline: deadline.min(Instant::now() + Duration::from_secs(25)),
+        diversify_rtt: has_geo,
+        diversify_ports: true,
         ..NativeScanOptions::default()
     };
 
+    let report = run_native_warp_scan_report_core(opts, Some(bundle), ctrl, true, true).await?;
+    let discovered_wg_ports = report.discovered_wg_ports;
+    let mut cands = to_candidate_endpoints(&report.results);
+
+    // Lazy MASQUE SNI fallback: when user left SNI empty and default SNI yielded 0 MASQUE hits,
+    // test curated public SNIs sequentially and rerun MASQUE discovery on the first working SNI.
+    let needs_masque_fallback = user_sni_empty
+        && src.warp_auto_custom_targets.is_empty()
+        && !bundle.masque_private_key.trim().is_empty()
+        && matches!(
+            proto_parsed,
+            WarpAutoProtocol::Auto | WarpAutoProtocol::Masque | WarpAutoProtocol::MasqueH2
+        )
+        && !cands
+            .iter()
+            .any(|c| c.protocol == "masque" || c.protocol == "masque-h2")
+        && Instant::now() + Duration::from_secs(4) < deadline
+        && !ctrl.is_some_and(|c| c.is_cancelled());
+
+    if needs_masque_fallback
+        && let Some((mq_proto, fallback_sni)) =
+            discover_working_masque_sni(proto, Duration::from_millis(850), ctrl, deadline).await
+    {
+        let mq_opts = NativeScanOptions {
+            protocol: mq_proto.to_string(),
+            sni: fallback_sni,
+            i1,
+            max_candidates: 16,
+            max_results: 6,
+            concurrency: if low_ram { 6 } else { 10 },
+            per_probe_timeout: Duration::from_millis(850),
+            rounds: 2,
+            deadline: deadline.min(Instant::now() + Duration::from_secs(8)),
+            diversify_ports: true,
+            ..NativeScanOptions::default()
+        };
+        if let Ok(mq_hits) = run_native_warp_scan_inner(mq_opts, Some(bundle), ctrl, true).await {
+            cands.extend(to_candidate_endpoints(&mq_hits));
+        }
+    }
+
+    Ok(NativeAcceleratorOutcome {
+        candidates: cands,
+        discovered_wg_ports,
+    })
+}
+
+/// Follow-up polite discovery wave reusing Phase-0 `preferred_wg_ports` and excluding tried endpoints.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_native_warp_accelerator_wave(
+    src: &OutboundSource,
+    bundle: &WarpAccountBundle,
+    ctrl: Option<&Arc<ScanControl>>,
+    deadline: Instant,
+    wg_proto: &str,
+    preferred_wg_ports: &[u16],
+    exclude_endpoints: &HashSet<String>,
+) -> anyhow::Result<Vec<CandidateEndpoint>> {
+    let i1 = if src.warp_auto_awg_i1.trim().is_empty() {
+        DEFAULT_AWG_I1.to_string()
+    } else {
+        src.warp_auto_awg_i1.trim().to_string()
+    };
+    let low_ram = is_low_ram_host();
+    let opts = NativeScanOptions {
+        protocol: wg_proto.to_string(),
+        i1,
+        max_candidates: 16,
+        max_results: 6,
+        concurrency: if low_ram { 6 } else { 8 },
+        per_probe_timeout: Duration::from_millis(850),
+        rounds: 2,
+        deadline: deadline.min(Instant::now() + Duration::from_secs(10)),
+        diversify_rtt: has_geo_filters(src),
+        diversify_ports: true,
+        preferred_wg_ports: preferred_wg_ports.to_vec(),
+        exclude_endpoints: exclude_endpoints.clone(),
+        ..NativeScanOptions::default()
+    };
     let hits = run_native_warp_scan_inner(opts, Some(bundle), ctrl, true).await?;
     Ok(to_candidate_endpoints(&hits))
 }
@@ -1258,6 +1868,355 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn phase0_discovers_extended_wg_port_and_awg31_sends_jc16_burst() {
+        let resp_priv = [0x51u8; 32];
+        let resp_pub = PublicKey::from(&StaticSecret::from(resp_priv)).to_bytes();
+        let client_priv = [0x35u8; 32];
+        let observed_total_pkts = Arc::new(AtomicUsize::new(0));
+        let observed_ref = Arc::clone(&observed_total_pkts);
+
+        let good_addr = spawn_mock_wg_udp_endpoint(resp_priv, Duration::ZERO, 1, 0, 2, 0).await;
+        let dead_sock1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let dead_sock2 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+        // Also spin up a counting socket that records total packets of one awg31 probe (1 I1 + 16 junk + 1 WG init = 18).
+        let burst_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let burst_addr = burst_sock.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            while let Ok((_, _)) = burst_sock.recv_from(&mut buf).await {
+                observed_ref.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+
+        let bundle = WarpAccountBundle {
+            wg_private_key: BASE64_STD.encode(client_priv),
+            wg_peer_public_key: BASE64_STD.encode(resp_pub),
+            ..Default::default()
+        };
+        let keys = Arc::new(resolve_probe_keys(Some(&bundle)));
+        let opts = NativeScanOptions {
+            protocol: "awg31".to_string(),
+            per_probe_timeout: Duration::from_millis(250),
+            deadline: Instant::now() + Duration::from_secs(5),
+            ..NativeScanOptions::default()
+        };
+
+        let _ = probe_single_udp_wg(burst_addr, "awg31", &keys, &opts).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            observed_total_pkts.load(Ordering::Relaxed),
+            18,
+            "awg31 probe must send 1 I1 + 16 junk (jc=16) + 1 WG init = 18 packets"
+        );
+
+        let (discovered, discovered_hits) = discover_open_wg_ports_with_lists(
+            &[dead_sock1.local_addr().unwrap().port()],
+            &[dead_sock2.local_addr().unwrap().port(), good_addr.port()],
+            &[IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            "awg31",
+            &keys,
+            &opts,
+            None,
+            Instant::now() + Duration::from_secs(4),
+        )
+        .await;
+        assert_eq!(discovered, vec![good_addr.port()]);
+        assert_eq!(discovered_hits.len(), 1);
+        assert_eq!(discovered_hits[0].0.endpoint, good_addr.to_string());
+    }
+
+    #[test]
+    fn diversify_phase1_and_final_results_keep_remote_rtt_and_distinct_ports() {
+        let mk = |ip: &str, port: u16, ms: u32| -> (CandidateEndpoint, u32) {
+            (
+                CandidateEndpoint {
+                    protocol: "awg31".to_string(),
+                    endpoint: format!("{ip}:{port}"),
+                    host: ip.to_string(),
+                    port,
+                    sni: String::new(),
+                },
+                ms,
+            )
+        };
+        // Simulate 10 fast local (DME 11..18ms on :500) + 4 remote EU (FRA 42..48ms on :1701/:945)
+        let p1 = vec![
+            mk("188.114.96.1", 500, 11),
+            mk("188.114.96.2", 500, 12),
+            mk("188.114.97.1", 500, 13),
+            mk("188.114.97.2", 500, 14),
+            mk("188.114.98.1", 500, 15),
+            mk("188.114.98.2", 500, 16),
+            mk("188.114.99.1", 500, 17),
+            mk("188.114.99.2", 500, 18),
+            mk("162.159.192.10", 1701, 42),
+            mk("162.159.195.20", 945, 45),
+            mk("8.35.211.30", 4233, 48),
+        ];
+        let picked = select_diverse_phase1_hits(p1, 6, true, true);
+        assert_eq!(picked.len(), 6);
+        assert!(picked.iter().any(|(_, ms)| *ms >= 30));
+        assert!(picked.iter().any(|(c, _)| c.port == 1701));
+        assert!(picked.iter().any(|(c, _)| c.port == 945));
+
+        let final_in: Vec<NativeScanResult> = picked
+            .into_iter()
+            .map(|(c, ms)| NativeScanResult {
+                endpoint: c.endpoint,
+                ip: c.host,
+                port: c.port,
+                protocol: c.protocol,
+                sni: c.sni,
+                rtt_ms: ms,
+                jitter_ms: 1,
+                loss_pct: 0.0,
+                verified_handshake: true,
+                torn: false,
+            })
+            .collect();
+        let ordered = order_native_results(final_in, true, true, 4);
+        assert!(ordered.iter().any(|r| r.rtt_ms >= 30));
+        let unique_ports: HashSet<u16> = ordered.iter().take(3).map(|r| r.port).collect();
+        assert_eq!(unique_ports.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn discover_working_masque_sni_falls_back_when_default_blocked() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tls_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    continue;
+                };
+                let slice = &buf[..n];
+                // Only respond with ServerHello when fallback SNI is "www.google.com"
+                if slice.windows(14).any(|w| w == b"www.google.com") {
+                    let mut sh = vec![0u8; 44];
+                    sh[0] = 0x16;
+                    sh[5] = 0x02;
+                    let _ = stream.write_all(&sh).await;
+                }
+            }
+        });
+
+        let found = discover_working_masque_sni_for_addrs(
+            &["www.apple.com", "www.google.com"],
+            &[],
+            &[tls_addr],
+            "masque-h2",
+            Duration::from_millis(250),
+            None,
+            Instant::now() + Duration::from_secs(3),
+        )
+        .await;
+        assert_eq!(found, Some(("masque-h2", "www.google.com".to_string())));
+    }
+
+    #[tokio::test]
+    async fn probe_single_udp_wg_ignores_stray_datagram_before_type2() {
+        let resp_priv = [0x61u8; 32];
+        let resp_secret = StaticSecret::from(resp_priv);
+        let resp_pub = PublicKey::from(&resp_secret).to_bytes();
+        let client_priv = [0x41u8; 32];
+
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            for _ in 0..64 {
+                let Ok((n, src)) = sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                if n != 148 || buf[0] != 1 {
+                    continue;
+                }
+                let body = &buf[..n];
+                let mac1_key = blake2s_hash_two(b"mac1----", &resp_pub);
+                let mut check_body = body[..116].to_vec();
+                check_body[1..4].copy_from_slice(&[0, 0, 0]);
+                if blake2s_mac128(&mac1_key, &check_body) != body[116..132] {
+                    continue;
+                }
+                let peer_sender_idx = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+                let mut ck = blake2s_256(b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s");
+                let mut h = blake2s_hash_two(&ck, b"WireGuard v1 zx2c4 Jason@zx2c4.com");
+                h = blake2s_hash_two(&h, &resp_pub);
+                let e_i: [u8; 32] = body[8..40].try_into().unwrap();
+                let e_i_pub = PublicKey::from(e_i);
+                h = blake2s_hash_two(&h, &e_i);
+                ck = wg_kdf1(&ck, &e_i);
+                let (next_ck, k1) = wg_kdf2(&ck, resp_secret.diffie_hellman(&e_i_pub).as_bytes());
+                ck = next_ck;
+                let Some(s_i) = chacha20_poly1305_open(&k1, &[0u8; 12], &h, &body[40..88]) else {
+                    continue;
+                };
+                h = blake2s_hash_two(&h, &body[40..88]);
+                let s_i_arr: [u8; 32] = s_i.try_into().unwrap();
+                let s_i_pub = PublicKey::from(s_i_arr);
+                let (next_ck, k2) = wg_kdf2(&ck, resp_secret.diffie_hellman(&s_i_pub).as_bytes());
+                ck = next_ck;
+                if chacha20_poly1305_open(&k2, &[0u8; 12], &h, &body[88..116]).is_none() {
+                    continue;
+                }
+                h = blake2s_hash_two(&h, &body[88..116]);
+
+                let mut re_raw = [0u8; 32];
+                rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut re_raw);
+                let re_secret = StaticSecret::from(re_raw);
+                let re_pub = PublicKey::from(&re_secret);
+                h = blake2s_hash_two(&h, re_pub.as_bytes());
+                ck = wg_kdf1(&ck, re_pub.as_bytes());
+                ck = wg_kdf1(&ck, re_secret.diffie_hellman(&e_i_pub).as_bytes());
+                ck = wg_kdf1(&ck, re_secret.diffie_hellman(&s_i_pub).as_bytes());
+                let (_ck, tau, k3) = wg_kdf3(&ck, &[0u8; 32]);
+                h = blake2s_hash_two(&h, &tau);
+                let enc_nothing = chacha20_poly1305_seal(&k3, &[0u8; 12], &h, &[]);
+
+                // Send 16-byte stray datagram first (simulating TSPU/CF stray packet)
+                let _ = sock.send_to(&[0xAAu8; 16], src).await;
+                let mut type2 = Vec::with_capacity(92);
+                // Stamp non-zero Cloudflare reserved[1..4] on Type-2 response
+                type2.extend_from_slice(&[2, 0x01, 0x02, 0x03]);
+                type2.extend_from_slice(&0x1122_3344u32.to_le_bytes());
+                type2.extend_from_slice(&peer_sender_idx.to_le_bytes());
+                type2.extend_from_slice(re_pub.as_bytes());
+                type2.extend_from_slice(&enc_nothing);
+                let mac1 = blake2s_mac128(&blake2s_hash_two(b"mac1----", &s_i_arr), &type2);
+                type2.extend_from_slice(&mac1);
+                type2.extend_from_slice(&[0u8; 16]);
+                let _ = sock.send_to(&type2, src).await;
+                break;
+            }
+        });
+
+        let bundle = WarpAccountBundle {
+            wg_private_key: BASE64_STD.encode(client_priv),
+            wg_peer_public_key: BASE64_STD.encode(resp_pub),
+            wg_reserved: vec![0x11, 0x22, 0x33],
+            ..Default::default()
+        };
+        let keys = resolve_probe_keys(Some(&bundle));
+        let opts = NativeScanOptions {
+            protocol: "awg31".to_string(),
+            per_probe_timeout: Duration::from_millis(800),
+            deadline: Instant::now() + Duration::from_secs(3),
+            ..NativeScanOptions::default()
+        };
+
+        let rtt = probe_single_udp_wg(addr, "awg31", &keys, &opts).await;
+        assert!(
+            rtt.is_some(),
+            "probe_single_udp_wg must skip leading stray datagrams and accept valid Type-2 response"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_candidate_phase1_retries_fresh_socket_on_first_miss() {
+        let resp_priv = [0x71u8; 32];
+        let resp_secret = StaticSecret::from(resp_priv);
+        let resp_pub = PublicKey::from(&resp_secret).to_bytes();
+        let client_priv = [0x31u8; 32];
+
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            let mut first_src: Option<SocketAddr> = None;
+            for _ in 0..128 {
+                let Ok((n, src)) = sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                if first_src.is_none() {
+                    first_src = Some(src);
+                    continue;
+                }
+                if first_src == Some(src) {
+                    continue;
+                }
+                if n != 148 || buf[0] != 1 {
+                    continue;
+                }
+                let body = &buf[..n];
+                let peer_sender_idx = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+                let mut ck = blake2s_256(b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s");
+                let mut h = blake2s_hash_two(&ck, b"WireGuard v1 zx2c4 Jason@zx2c4.com");
+                h = blake2s_hash_two(&h, &resp_pub);
+                let e_i: [u8; 32] = body[8..40].try_into().unwrap();
+                let e_i_pub = PublicKey::from(e_i);
+                h = blake2s_hash_two(&h, &e_i);
+                ck = wg_kdf1(&ck, &e_i);
+                let (next_ck, k1) = wg_kdf2(&ck, resp_secret.diffie_hellman(&e_i_pub).as_bytes());
+                ck = next_ck;
+                let Some(s_i) = chacha20_poly1305_open(&k1, &[0u8; 12], &h, &body[40..88]) else {
+                    continue;
+                };
+                h = blake2s_hash_two(&h, &body[40..88]);
+                let s_i_arr: [u8; 32] = s_i.try_into().unwrap();
+                let s_i_pub = PublicKey::from(s_i_arr);
+                let (next_ck, k2) = wg_kdf2(&ck, resp_secret.diffie_hellman(&s_i_pub).as_bytes());
+                ck = next_ck;
+                if chacha20_poly1305_open(&k2, &[0u8; 12], &h, &body[88..116]).is_none() {
+                    continue;
+                }
+                h = blake2s_hash_two(&h, &body[88..116]);
+
+                let mut re_raw = [0u8; 32];
+                rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut re_raw);
+                let re_secret = StaticSecret::from(re_raw);
+                let re_pub = PublicKey::from(&re_secret);
+                h = blake2s_hash_two(&h, re_pub.as_bytes());
+                ck = wg_kdf1(&ck, re_pub.as_bytes());
+                ck = wg_kdf1(&ck, re_secret.diffie_hellman(&e_i_pub).as_bytes());
+                ck = wg_kdf1(&ck, re_secret.diffie_hellman(&s_i_pub).as_bytes());
+                let (_ck, tau, k3) = wg_kdf3(&ck, &[0u8; 32]);
+                h = blake2s_hash_two(&h, &tau);
+                let enc_nothing = chacha20_poly1305_seal(&k3, &[0u8; 12], &h, &[]);
+
+                let mut type2 = Vec::with_capacity(92);
+                type2.extend_from_slice(&2u32.to_le_bytes());
+                type2.extend_from_slice(&0x2233_4455u32.to_le_bytes());
+                type2.extend_from_slice(&peer_sender_idx.to_le_bytes());
+                type2.extend_from_slice(re_pub.as_bytes());
+                type2.extend_from_slice(&enc_nothing);
+                let mac1 = blake2s_mac128(&blake2s_hash_two(b"mac1----", &s_i_arr), &type2);
+                type2.extend_from_slice(&mac1);
+                type2.extend_from_slice(&[0u8; 16]);
+                let _ = sock.send_to(&type2, src).await;
+                break;
+            }
+        });
+
+        let bundle = WarpAccountBundle {
+            wg_private_key: BASE64_STD.encode(client_priv),
+            wg_peer_public_key: BASE64_STD.encode(resp_pub),
+            ..Default::default()
+        };
+        let keys = resolve_probe_keys(Some(&bundle));
+        let cand = CandidateEndpoint {
+            protocol: "awg31".to_string(),
+            endpoint: addr.to_string(),
+            host: addr.ip().to_string(),
+            port: addr.port(),
+            sni: DEFAULT_MASQUE_SNI.to_string(),
+        };
+        let opts = NativeScanOptions {
+            protocol: "awg31".to_string(),
+            per_probe_timeout: Duration::from_millis(250),
+            deadline: Instant::now() + Duration::from_secs(3),
+            ..NativeScanOptions::default()
+        };
+
+        let rtt = probe_candidate_phase1(&cand, &keys, &opts, None).await;
+        assert!(
+            rtt.is_some(),
+            "probe_candidate_phase1 must bind a fresh socket and retry once after first-socket miss"
         );
     }
 }

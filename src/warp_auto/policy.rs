@@ -30,6 +30,16 @@ pub fn normalize_code_list(items: &[String]) -> Vec<String> {
     out
 }
 
+/// Return true when any Colo, ColoCountry, or ExitCountry include/exclude filter is configured.
+pub(super) fn has_geo_filters(src: &OutboundSource) -> bool {
+    !normalize_code_list(&src.warp_auto_include_colos).is_empty()
+        || !normalize_code_list(&src.warp_auto_exclude_colos).is_empty()
+        || !normalize_code_list(&src.warp_auto_include_colo_countries).is_empty()
+        || !normalize_code_list(&src.warp_auto_exclude_colo_countries).is_empty()
+        || !normalize_code_list(&src.warp_auto_include_exit_countries).is_empty()
+        || !normalize_code_list(&src.warp_auto_exclude_exit_countries).is_empty()
+}
+
 /// Evaluate independent Node/Colo, ColoCountry, and ExitCountry filters.
 /// All filter lists default empty (zero hardcoded exclusions).
 pub fn matches_geo_filters(

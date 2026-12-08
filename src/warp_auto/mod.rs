@@ -42,11 +42,13 @@ pub fn delete_warp_auto_state(state: &AppState, source_id: &str) {
     types::delete_warp_auto_state(state, source_id);
 }
 
-use native_scanner::run_native_warp_accelerator;
+use native_scanner::{
+    discover_working_masque_sni, run_native_warp_accelerator, run_native_warp_accelerator_wave,
+};
 use policy::{
-    fetch_protected_tags, materialize_cached_nodes, plan_pool_reconciliation_with_protection,
-    rank_verified_candidates, snapshot_protection_parts, source_config_hash,
-    to_public_status_with_protection,
+    fetch_protected_tags, has_geo_filters, materialize_cached_nodes,
+    plan_pool_reconciliation_with_protection, rank_verified_candidates, snapshot_protection_parts,
+    source_config_hash, to_public_status_with_protection,
 };
 use probe::*;
 use types::*;
@@ -683,6 +685,7 @@ async fn scan_and_reconcile_source_with_reg(
     ctrl.set_phase("discovery");
     let _scanner_mode = ScannerBackend::parse(&src_snapshot.warp_auto_scanner);
     let mut candidates = Vec::new();
+    let mut discovered_wg_ports = Vec::new();
     let mut scanner_used = "built_in".to_string();
     let mut non_fatal_scanner_note = String::new();
 
@@ -695,11 +698,13 @@ async fn scan_and_reconcile_source_with_reg(
     )
     .await
     {
-        Ok(native_cands) if !native_cands.is_empty() => {
+        Ok(outcome) if !outcome.candidates.is_empty() => {
             scanner_used = "native".to_string();
-            candidates = native_cands;
+            candidates = outcome.candidates;
+            discovered_wg_ports = outcome.discovered_wg_ports;
         }
-        Ok(_) => {
+        Ok(outcome) => {
+            discovered_wg_ports = outcome.discovered_wg_ports;
             if ctrl.is_cancelled() {
                 anyhow::bail!("Сканирование WARP Auto отменено пользователем");
             }
@@ -780,6 +785,11 @@ async fn scan_and_reconcile_source_with_reg(
     );
 
     let mut startup_error_note: Option<String> = None;
+    let mut tried_endpoints: HashSet<String> = HashSet::new();
+    let auto_geo_mode = WarpAutoProtocol::parse(&src_snapshot.warp_auto_protocol)
+        == WarpAutoProtocol::Auto
+        && has_geo_filters(&src_snapshot);
+
     for chunk in mq_cands.chunks(mq_batch_size) {
         if all_verified.len() >= cap_verified {
             break;
@@ -791,6 +801,9 @@ async fn scan_and_reconcile_source_with_reg(
         if Instant::now() >= deadline {
             aborted_msg = Some("scan_timeout".to_string());
             break;
+        }
+        for c in chunk {
+            tried_endpoints.insert(c.endpoint.clone());
         }
         let rem_need = cap_verified.saturating_sub(all_verified.len());
         let res = verify_candidates_batch_isolated(BatchProbeParams {
@@ -822,15 +835,24 @@ async fn scan_and_reconcile_source_with_reg(
         if res.startup_error.is_some() {
             startup_error_note = res.startup_error;
         }
+        let fast_geo_switch = auto_geo_mode
+            && res.verified.is_empty()
+            && res.meta_ok_count > 0
+            && res.filtered_geo > 0
+            && !wg_cands.is_empty();
         all_verified.extend(res.verified);
         if let Some(reason) = res.aborted_reason {
             aborted_msg = Some(reason);
             break;
         }
+        if fast_geo_switch {
+            break;
+        }
     }
 
+    let wg_batch_size = if low_ram { 4 } else { 6 };
     if aborted_msg.is_none() {
-        for cand in wg_cands {
+        for chunk in wg_cands.chunks(wg_batch_size) {
             if all_verified.len() >= cap_verified {
                 break;
             }
@@ -842,12 +864,16 @@ async fn scan_and_reconcile_source_with_reg(
                 aborted_msg = Some("scan_timeout".to_string());
                 break;
             }
+            for c in chunk {
+                tried_endpoints.insert(c.endpoint.clone());
+            }
+            let rem_need = cap_verified.saturating_sub(all_verified.len());
             let res = verify_candidates_batch_isolated(BatchProbeParams {
                 core_bin: &core_bin,
                 src: &src_snapshot,
-                batch: std::slice::from_ref(&cand),
+                batch: chunk,
                 bundle: &probe_bundle,
-                early_stop_at: 1,
+                early_stop_at: rem_need,
                 base_checked: probed_total,
                 total_candidates,
                 base_found: all_verified.len(),
@@ -876,6 +902,159 @@ async fn scan_and_reconcile_source_with_reg(
                 aborted_msg = Some(reason);
                 break;
             }
+        }
+    }
+
+    // Polite multi-wave refill on WG/AWG31 whenever needed slots are still unfilled:
+    // reuses Phase-0 open ports without re-probing extended ports and skips already-tried IPs.
+    if aborted_msg.is_none() && need_wg && all_verified.len() < needed_slots && !ctrl.is_cancelled()
+    {
+        let wg_proto =
+            if WarpAutoProtocol::parse(&src_snapshot.warp_auto_protocol) == WarpAutoProtocol::Wg {
+                "wg"
+            } else {
+                "awg31"
+            };
+        for _wave in 0..2 {
+            if all_verified.len() >= needed_slots
+                || ctrl.is_cancelled()
+                || Instant::now() + Duration::from_secs(18) >= deadline
+            {
+                break;
+            }
+            let Ok(wave_cands) = run_native_warp_accelerator_wave(
+                &src_snapshot,
+                &probe_bundle,
+                Some(&ctrl),
+                deadline,
+                wg_proto,
+                &discovered_wg_ports,
+                &tried_endpoints,
+            )
+            .await
+            else {
+                break;
+            };
+            if wave_cands.is_empty() {
+                break;
+            }
+            for chunk in wave_cands.chunks(wg_batch_size) {
+                if all_verified.len() >= cap_verified {
+                    break;
+                }
+                if ctrl.is_cancelled() {
+                    aborted_msg = Some("cancelled_by_user".to_string());
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    aborted_msg = Some("scan_timeout".to_string());
+                    break;
+                }
+                for c in chunk {
+                    tried_endpoints.insert(c.endpoint.clone());
+                }
+                let rem_need = cap_verified.saturating_sub(all_verified.len());
+                let res = verify_candidates_batch_isolated(BatchProbeParams {
+                    core_bin: &core_bin,
+                    src: &src_snapshot,
+                    batch: chunk,
+                    bundle: &probe_bundle,
+                    early_stop_at: rem_need,
+                    base_checked: probed_total,
+                    total_candidates,
+                    base_found: all_verified.len(),
+                    ctrl: Some(&ctrl),
+                    deadline,
+                    data_dir: &data_dir,
+                    core_version: &core_version,
+                    route_settings: &route_settings,
+                    net_ctx: &net_ctx,
+                    scan_budget: &scan_budget,
+                    matrix: &shared_matrix,
+                })
+                .await;
+                filtered_geo += res.filtered_geo;
+                filtered_data += res.filtered_data;
+                filtered_apps += res.filtered_apps;
+                probes_sent += res.probes_sent;
+                bytes_downloaded += res.bytes_downloaded;
+                probed_total += res.probed_count;
+                meta_ok_total += res.meta_ok_count;
+                if res.startup_error.is_some() {
+                    startup_error_note = res.startup_error;
+                }
+                all_verified.extend(res.verified);
+                if let Some(reason) = res.aborted_reason {
+                    aborted_msg = Some(reason);
+                    break;
+                }
+            }
+            if aborted_msg.is_some() {
+                break;
+            }
+        }
+    }
+
+    // Lazy SNI recovery backup if built-in MASQUE endpoints failed with default SNI.
+    if aborted_msg.is_none()
+        && need_masque
+        && src_snapshot.warp_auto_sni.trim().is_empty()
+        && all_verified.is_empty()
+        && probed_total > 0
+        && meta_ok_total == 0
+        && !ctrl.is_cancelled()
+        && Instant::now() + Duration::from_secs(10) < deadline
+        && let Some((mq_proto, fallback_sni)) = discover_working_masque_sni(
+            &src_snapshot.warp_auto_protocol,
+            Duration::from_millis(850),
+            Some(&ctrl),
+            deadline,
+        )
+        .await
+    {
+        let sni_cands: Vec<CandidateEndpoint> = BUILTIN_MASQUE_H3_IPS
+            .iter()
+            .map(|ip| CandidateEndpoint {
+                protocol: mq_proto.to_string(),
+                endpoint: format!("{ip}:443"),
+                host: (*ip).to_string(),
+                port: 443,
+                sni: fallback_sni.clone(),
+            })
+            .collect();
+        let rem_need = cap_verified.saturating_sub(all_verified.len());
+        let res = verify_candidates_batch_isolated(BatchProbeParams {
+            core_bin: &core_bin,
+            src: &src_snapshot,
+            batch: &sni_cands,
+            bundle: &probe_bundle,
+            early_stop_at: rem_need,
+            base_checked: probed_total,
+            total_candidates,
+            base_found: all_verified.len(),
+            ctrl: Some(&ctrl),
+            deadline,
+            data_dir: &data_dir,
+            core_version: &core_version,
+            route_settings: &route_settings,
+            net_ctx: &net_ctx,
+            scan_budget: &scan_budget,
+            matrix: &shared_matrix,
+        })
+        .await;
+        filtered_geo += res.filtered_geo;
+        filtered_data += res.filtered_data;
+        filtered_apps += res.filtered_apps;
+        probes_sent += res.probes_sent;
+        bytes_downloaded += res.bytes_downloaded;
+        probed_total += res.probed_count;
+        meta_ok_total += res.meta_ok_count;
+        if res.startup_error.is_some() {
+            startup_error_note = res.startup_error;
+        }
+        all_verified.extend(res.verified);
+        if let Some(reason) = res.aborted_reason {
+            aborted_msg = Some(reason);
         }
     }
 
