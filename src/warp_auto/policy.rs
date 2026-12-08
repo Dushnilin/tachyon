@@ -935,9 +935,9 @@ pub fn slot_to_parsed_proxy_node(slot: &WarpSlotState) -> Option<ParsedProxyNode
             } else {
                 slot.i1.trim()
             };
-            obj.insert("jc".into(), json!(6));
-            obj.insert("jmin".into(), json!(10));
-            obj.insert("jmax".into(), json!(50));
+            obj.insert("jc".into(), json!(WARP_AUTO_AWG31_JC));
+            obj.insert("jmin".into(), json!(WARP_AUTO_AWG31_JMIN));
+            obj.insert("jmax".into(), json!(WARP_AUTO_AWG31_JMAX));
             obj.insert("s1".into(), json!(0));
             obj.insert("s2".into(), json!(0));
             obj.insert("s3".into(), json!(0));

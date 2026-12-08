@@ -24,7 +24,8 @@ use crate::store::OutboundSource;
 use super::probe::{expand_custom_target_entries, format_endpoint, is_low_ram_host};
 use super::types::{
     BUILTIN_MASQUE_H2_CIDRS, BUILTIN_MASQUE_H3_IPS, BUILTIN_WG_CIDRS, CandidateEndpoint,
-    DEFAULT_AWG_I1, DEFAULT_MASQUE_SNI, ScanControl, WarpAutoProtocol,
+    DEFAULT_AWG_I1, DEFAULT_MASQUE_SNI, ScanControl, WARP_AUTO_AWG31_JC, WARP_AUTO_AWG31_JMAX,
+    WARP_AUTO_AWG31_JMIN, WarpAutoProtocol,
 };
 use super::wg_noise::{
     build_awg_junk_packets, build_quic_initial_probe, build_tls13_client_hello,
@@ -361,7 +362,11 @@ async fn probe_single_udp_wg(
         if !cps.is_empty() {
             let _ = sock.send(&cps).await;
         }
-        for junk in build_awg_junk_packets(2, 16, 48) {
+        for junk in build_awg_junk_packets(
+            usize::from(WARP_AUTO_AWG31_JC),
+            usize::from(WARP_AUTO_AWG31_JMIN),
+            usize::from(WARP_AUTO_AWG31_JMAX),
+        ) {
             let _ = sock.send(&junk).await;
         }
     }
@@ -1161,7 +1166,9 @@ mod tests {
                     continue;
                 }
                 let mac1_key = blake2s_hash_two(b"mac1----", resp_pub_k.as_bytes());
-                if blake2s_mac128(&mac1_key, &body[..116]) != body[116..132] {
+                let mut check_body = body[..116].to_vec();
+                check_body[1..4].copy_from_slice(&[0, 0, 0]);
+                if blake2s_mac128(&mac1_key, &check_body) != body[116..132] {
                     continue;
                 }
                 let peer_sender_idx = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);

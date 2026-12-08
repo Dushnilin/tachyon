@@ -12488,9 +12488,14 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
         || keepalive_timeout.is_some()
         || max_handshake_attempts.is_some();
 
+    const CLOUDFLARE_WARP_PUBKEY: &str = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=";
     let multi_peer = valid_peers.len() > 1;
     let mut out = Vec::with_capacity(valid_peers.len());
     for (pidx, (host, pub_key, port, psk, keepalive)) in valid_peers.into_iter().enumerate() {
+        let is_awg31_or_warp = has_awg
+            && (content_padding_addition.is_some()
+                || random_trailers == Some(true)
+                || pub_key == CLOUDFLARE_WARP_PUBKEY);
         let tag = if multi_peer {
             format!("{base_prefix} ({})", pidx + 1)
         } else {
@@ -12509,6 +12514,8 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
         }
         if mtu > 0 {
             obj.insert("mtu".into(), json!(mtu));
+        } else if is_awg31_or_warp {
+            obj.insert("mtu".into(), json!(1280));
         }
         if let Some(ka) = keepalive {
             obj.insert("persistent_keepalive_interval".into(), ka);
@@ -12531,9 +12538,13 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
             }
             if let Some(v) = s1 {
                 obj.insert("s1".into(), json!(v));
+            } else if is_awg31_or_warp {
+                obj.insert("s1".into(), json!(0));
             }
             if let Some(v) = s2 {
                 obj.insert("s2".into(), json!(v));
+            } else if is_awg31_or_warp {
+                obj.insert("s2".into(), json!(0));
             }
             if let Some(v) = s3
                 && v > 0
@@ -12547,15 +12558,23 @@ pub(crate) fn parse_amnezia_conf_outbounds_with_prefix(
             }
             if let Some(ref v) = h1 {
                 obj.insert("h1".into(), v.clone());
+            } else if is_awg31_or_warp {
+                obj.insert("h1".into(), json!(1));
             }
             if let Some(ref v) = h2 {
                 obj.insert("h2".into(), v.clone());
+            } else if is_awg31_or_warp {
+                obj.insert("h2".into(), json!(2));
             }
             if let Some(ref v) = h3 {
                 obj.insert("h3".into(), v.clone());
+            } else if is_awg31_or_warp {
+                obj.insert("h3".into(), json!(3));
             }
             if let Some(ref v) = h4 {
                 obj.insert("h4".into(), v.clone());
+            } else if is_awg31_or_warp {
+                obj.insert("h4".into(), json!(4));
             }
             for (name, val_opt) in [
                 ("i1", &i_params[0]),
@@ -34043,6 +34062,58 @@ AllowedIPs = 0.0.0.0/0
         let parsed = parse_amnezia_conf_outbounds_with_prefix("awg-cpa", awg_ini);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].1["content_padding_addition"], json!("64"));
+        assert_eq!(parsed[0].1["mtu"], json!(1280));
+
+        // warpscout-style AWG 3.1 config omits MTU and S1/S2/H1..H4 -> populate safe WARP defaults
+        let warpscout_ini = "\
+[Interface]
+PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+Address = 172.16.0.2/32, fd01:db8::2/128
+Jc = 6
+Jmin = 10
+Jmax = 50
+I1 = <b 0x85800001>
+ContentPaddingAddition = 16-128
+RandomTrailers = 1
+
+[Peer]
+PublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=
+Endpoint = 188.114.96.95:500
+";
+        let ws_parsed = parse_amnezia_conf_outbounds_with_prefix("awg-ws", warpscout_ini);
+        assert_eq!(ws_parsed.len(), 1);
+        assert_eq!(ws_parsed[0].1["mtu"], json!(1280));
+        assert_eq!(ws_parsed[0].1["s1"], json!(0));
+        assert_eq!(ws_parsed[0].1["s2"], json!(0));
+        assert_eq!(ws_parsed[0].1["h1"], json!(1));
+        assert_eq!(ws_parsed[0].1["h2"], json!(2));
+        assert_eq!(ws_parsed[0].1["h3"], json!(3));
+        assert_eq!(ws_parsed[0].1["h4"], json!(4));
+
+        // Explicit MTU and custom S1/H1 in WARP AWG config must never be overwritten
+        let explicit_ini = "\
+[Interface]
+PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+Address = 172.16.0.2/32
+MTU = 1340
+Jc = 6
+Jmin = 10
+Jmax = 50
+S1 = 15
+H1 = 1001
+RandomTrailers = 1
+
+[Peer]
+PublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=
+Endpoint = 188.114.96.95:500
+";
+        let exp_parsed = parse_amnezia_conf_outbounds_with_prefix("awg-exp", explicit_ini);
+        assert_eq!(exp_parsed.len(), 1);
+        assert_eq!(exp_parsed[0].1["mtu"], json!(1340));
+        assert_eq!(exp_parsed[0].1["s1"], json!(15));
+        assert_eq!(exp_parsed[0].1["s2"], json!(0));
+        assert_eq!(exp_parsed[0].1["h1"], json!(1001));
+        assert_eq!(exp_parsed[0].1["h2"], json!(2));
     }
 
     #[test]

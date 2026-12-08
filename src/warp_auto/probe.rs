@@ -769,9 +769,9 @@ pub(super) fn build_probe_node_json(
         obj.insert("mtu".into(), json!(WARP_AUTO_FIXED_MTU));
         obj.insert("peers".into(), json!([Value::Object(peer)]));
         if cand.protocol == "awg31" {
-            obj.insert("jc".into(), json!(6));
-            obj.insert("jmin".into(), json!(10));
-            obj.insert("jmax".into(), json!(50));
+            obj.insert("jc".into(), json!(WARP_AUTO_AWG31_JC));
+            obj.insert("jmin".into(), json!(WARP_AUTO_AWG31_JMIN));
+            obj.insert("jmax".into(), json!(WARP_AUTO_AWG31_JMAX));
             obj.insert("s1".into(), json!(0));
             obj.insert("s2".into(), json!(0));
             obj.insert("s3".into(), json!(0));

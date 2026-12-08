@@ -1628,7 +1628,8 @@ fn test_warp_auto_awg_endpoint_reused_across_multiple_sections_and_balancer() {
     assert!(
         wg_endpoints
             .iter()
-            .all(|e| e["jc"] == 6 && e["i1"].as_str().is_some_and(|s| !s.is_empty())),
+            .all(|e| e["jc"] == json!(WARP_AUTO_AWG31_JC)
+                && e["i1"].as_str().is_some_and(|s| !s.is_empty())),
         "all AWG 3.1 endpoints must keep AmneziaWG 3.1 obfuscation parameters: {wg_endpoints:?}"
     );
 

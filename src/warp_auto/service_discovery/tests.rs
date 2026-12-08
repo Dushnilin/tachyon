@@ -373,7 +373,7 @@ fn test_differential_ttl_near_stale_and_matrix_cap() {
         "sni.example",
         1280,
         "i1",
-        "jc=6",
+        "jc=16",
         "prefer_ipv4",
         "",
     );

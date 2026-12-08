@@ -26,8 +26,11 @@ pub const DEFAULT_MASQUE_SNI: &str = "consumer-masque.cloudflareclient.com";
 /// Fixed tunnel MTU used across WARP Auto WG/AWG31/MASQUE probe & runtime nodes.
 pub(crate) const WARP_AUTO_FIXED_MTU: u16 = 1280;
 /// Fixed AmneziaWG 3.1 obfuscation parameters applied on top of `i1`.
+pub(crate) const WARP_AUTO_AWG31_JC: u16 = 16;
+pub(crate) const WARP_AUTO_AWG31_JMIN: u16 = 40;
+pub(crate) const WARP_AUTO_AWG31_JMAX: u16 = 120;
 pub(crate) const WARP_AUTO_AWG31_FIXED_PARAMS: &str =
-    "jc=6;jmin=10;jmax=50;s=0,0,0,0;h=1,2,3,4;pad=16-128;rt=1";
+    "jc=16;jmin=40;jmax=120;s=0,0,0,0;h=1,2,3,4;pad=16-128;rt=1";
 
 /// Verify a candidate runtime directory is a non-symlink directory and (when enforced on Linux)
 /// resides on RAM-backed `tmpfs` rather than flash/USB storage.
