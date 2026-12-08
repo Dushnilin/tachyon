@@ -51,6 +51,7 @@ mod tg_bot;
 mod transaction;
 mod ubus_bridge;
 mod updater;
+mod uplink_route_cache;
 #[cfg(feature = "warp-auto")]
 mod warp_auto;
 mod watchdog;
@@ -240,10 +241,10 @@ fn try_forward_cli_to_daemon(args: &[String]) -> Option<(i32, String, String)> {
         }
     }
     let mut stream = stream?;
-    let read_timeout_secs = if args.first().map(String::as_str) == Some("generate_warp") {
-        45
-    } else {
-        25
+    let read_timeout_secs = match args.first().map(String::as_str) {
+        Some("generate_warp") => 45,
+        Some("ai_doctor") => 180,
+        _ => 25,
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(read_timeout_secs)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
@@ -902,19 +903,29 @@ fn main() -> anyhow::Result<()> {
             anyhow::bail!("warp-scan requires tachyon full edition");
         }
     }
-    if !is_local_cli_subcommand(subcommand_early)
-        && let Some((code, stdout, stderr)) = try_forward_cli_to_daemon(&args)
-    {
-        if !stdout.is_empty() {
-            print!("{stdout}");
+    if !is_local_cli_subcommand(subcommand_early) {
+        let mut forward_args = args.clone();
+        if subcommand_early == "reload"
+            && forward_args.len() == 1
+            && let Ok(reason) = std::env::var("TACHYON_RELOAD_REASON")
+        {
+            let trimmed = reason.trim();
+            if !trimmed.is_empty() {
+                forward_args.push(trimmed.to_string());
+            }
         }
-        if !stderr.is_empty() {
-            eprint!("{stderr}");
+        if let Some((code, stdout, stderr)) = try_forward_cli_to_daemon(&forward_args) {
+            if !stdout.is_empty() {
+                print!("{stdout}");
+            }
+            if !stderr.is_empty() {
+                eprint!("{stderr}");
+            }
+            if code != 0 {
+                std::process::exit(code);
+            }
+            return Ok(());
         }
-        if code != 0 {
-            std::process::exit(code);
-        }
-        return Ok(());
     }
 
     let data_dir = resolve_effective_data_dir();
@@ -1444,7 +1455,22 @@ fn main() -> anyhow::Result<()> {
                     let d_snap = state.data.read().await;
                     ubus_bridge::sync_from_store_to_json_and_cache(&d_snap);
                 }
-                core.apply_or_reload().await
+                core.apply_or_reload().await?;
+                if subcommand == "reload" {
+                    let reason = args
+                        .get(1)
+                        .cloned()
+                        .or_else(|| std::env::var("TACHYON_RELOAD_REASON").ok())
+                        .unwrap_or_default();
+                    let reason_lc = reason.trim().to_ascii_lowercase();
+                    if reason_lc.contains("wan")
+                        || reason_lc.contains("ifup")
+                        || reason_lc.contains("uplink")
+                    {
+                        let _ = Box::pin(core.reconcile_uplink_routes(reason.trim())).await;
+                    }
+                }
+                Ok(())
             }
             "daemon" | "serve" | "--daemon" => {
                 #[cfg(unix)]

@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-08 18:04+0300\n"
-"PO-Revision-Date: 2026-12-08 18:04+0300\n"
+"POT-Creation-Date: 2026-12-08 20:30+0300\n"
+"PO-Revision-Date: 2026-12-08 20:30+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -8837,6 +8837,9 @@ msgstr "Пожалуйста, укажите имя стратегии и арг
 msgid "Please wait..."
 msgstr "Пожалуйста, подождите..."
 
+msgid "Plugin options"
+msgstr ""
+
 msgid "Plus"
 msgstr "Plus"
 
@@ -10354,6 +10357,9 @@ msgstr "ЗАЩИЩЕНО: Ваш внешний IP скрыт за прокси-
 
 msgid "SERVER FILTERING • LAYER 2"
 msgstr "ФИЛЬТРАЦИЯ СЕРВЕРОВ • УРОВЕНЬ 2"
+
+msgid "SIP003 Plugin"
+msgstr ""
 
 msgid "SLOW"
 msgstr "МЕДЛЕННО"
@@ -13985,6 +13991,15 @@ msgstr "ретроспективная проверка (?<=...)"
 msgid "m"
 msgstr "м"
 
+msgid "mKCP congestion control (BBR)"
+msgstr ""
+
+msgid "mKCP header type"
+msgstr ""
+
+msgid "mKCP seed"
+msgstr ""
+
 msgid "masked Alt+P"
 msgstr "скрыт Alt+P"
 
@@ -14044,6 +14059,9 @@ msgstr "none (только UDP desync, TCP без изменений)"
 
 msgid "not detected"
 msgstr "не обнаружен"
+
+msgid "not seen now"
+msgstr "не в сети"
 
 msgid "of"
 msgstr "из"

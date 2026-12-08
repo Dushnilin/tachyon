@@ -2018,17 +2018,26 @@ async fn dispatch_ubus_call_with_sync(
         }
         ("luci-rpc", _) | ("network.interface", _) | ("network", _) => {
             if should_forward_router_ubus_call(object, method)
-                && let Some(res) = call_router_ubus_cli(object, method, args).await
+                && let Some(mut res) = call_router_ubus_cli(object, method, args).await
             {
+                if object == "luci-rpc" && method == "getHostHints" {
+                    let store_snap = Box::new(state.data.read().await.clone());
+                    enrich_host_hints_with_offline_rules(&mut res, &store_snap);
+                }
                 return res;
             }
-            handle_fallback_system_ubus(object, method).await
+            let store_snap = if object == "luci-rpc" && method == "getHostHints" {
+                Some(Box::new(state.data.read().await.clone()))
+            } else {
+                None
+            };
+            handle_fallback_system_ubus(object, method, store_snap).await
         }
         _ => {
             if let Some(res) = call_router_ubus_cli(object, method, args).await {
                 return res;
             }
-            handle_fallback_system_ubus(object, method).await
+            handle_fallback_system_ubus(object, method, None).await
         }
     }
 }
@@ -12089,6 +12098,141 @@ fn extract_ai_doctor_query(rest: &[String]) -> Option<&str> {
         .find(|s| !s.is_empty() && !s.starts_with("--"))
 }
 
+#[cfg(feature = "ai-doctor")]
+const AI_DOCTOR_JOB_STALE_SECS: u64 = 360;
+
+#[cfg(feature = "ai-doctor")]
+#[derive(Default)]
+struct AiDoctorJobState {
+    job_id: String,
+    running: bool,
+    started_at: u64,
+    result: Option<Value>,
+}
+
+#[cfg(feature = "ai-doctor")]
+fn ai_doctor_job_state() -> &'static std::sync::Mutex<AiDoctorJobState> {
+    static AI_DOCTOR_JOB: std::sync::OnceLock<std::sync::Mutex<AiDoctorJobState>> =
+        std::sync::OnceLock::new();
+    AI_DOCTOR_JOB.get_or_init(|| std::sync::Mutex::new(AiDoctorJobState::default()))
+}
+
+#[cfg(feature = "ai-doctor")]
+fn next_ai_doctor_job_id() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("rust-ai-doc-{}-{seq}", crate::store::unix_now_u64())
+}
+
+#[cfg(feature = "ai-doctor")]
+async fn compute_ubus_ai_doctor_payload(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    query: Option<&str>,
+    job_id: &str,
+) -> Value {
+    let cache_path_buf = crate::store::runtime_state_dir()
+        .join("ui-state")
+        .join("ai-doctor-last.json");
+    let cache_path = cache_path_buf.as_path();
+
+    let (ai_res, doc) = Box::pin(crate::ai_doctor::run_ai_doctor_v4_with_report(
+        state, core, query, None,
+    ))
+    .await;
+    let score = ((doc.checks_passed * 100) / doc.checks_total.max(1)) as u32;
+
+    let wan_status = map_pipeline_node_status(&doc, "wan");
+    let dns_status = map_pipeline_node_status(&doc, "dns_fakeip");
+    let out_status = map_pipeline_node_status(&doc, "outbounds");
+    let core_status = [
+        "core_process",
+        "config_sync",
+        "nftables",
+        "resources",
+        "binary",
+        "clock",
+    ]
+    .iter()
+    .map(|id| map_pipeline_node_status(&doc, id))
+    .max_by_key(|st| status_severity_rank(st))
+    .unwrap_or("OK");
+
+    let nodes = json!([
+        { "name": "WAN", "status": wan_status },
+        { "name": "DNS", "status": dns_status },
+        { "name": "Core", "status": core_status },
+        { "name": "Outbound", "status": out_status },
+    ]);
+
+    let mut quick_fixes: Vec<String> = Vec::new();
+    if let Some(plan) = ai_res.get("remediation_plan").and_then(Value::as_array) {
+        for item in plan {
+            if item.get("advisory_only").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            if let Some(fix_id) = item
+                .get("fix_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && !quick_fixes.iter().any(|existing| existing == fix_id)
+            {
+                quick_fixes.push(fix_id.to_string());
+            }
+        }
+    }
+    if quick_fixes.is_empty() {
+        for f in &doc.findings {
+            if f.suppressed_by.is_none() {
+                let fix_id = f.quick_fix_id.trim();
+                if !fix_id.is_empty() && !quick_fixes.iter().any(|existing| existing == fix_id) {
+                    quick_fixes.push(fix_id.to_string());
+                }
+            }
+        }
+    }
+
+    let report = ai_res
+        .get("analysis")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&doc.summary);
+
+    let payload = json!({
+        "success": true,
+        "async": false,
+        "running": false,
+        "completed": true,
+        "status": "completed",
+        "job_id": job_id,
+        "score": score,
+        "report": report,
+        "quick_fixes": quick_fixes,
+        "nodes": nodes,
+        "mode": ai_res.get("mode").cloned().unwrap_or(Value::Null),
+        "provider": ai_res.get("provider").cloned().unwrap_or(Value::Null),
+        "model": ai_res.get("model").cloned().unwrap_or(Value::Null),
+        "root_cause": ai_res.get("root_cause").cloned().unwrap_or(Value::Null),
+        "confidence": ai_res.get("confidence").cloned().unwrap_or(Value::Null),
+        "tool_trace": ai_res.get("tool_trace").cloned().unwrap_or_else(|| json!([])),
+        "rag_docs": ai_res.get("rag_docs").cloned().unwrap_or_else(|| json!([])),
+        "remediation_plan": ai_res.get("remediation_plan").cloned().unwrap_or_else(|| json!([])),
+        "similar_incidents": ai_res.get("similar_incidents").cloned().unwrap_or_else(|| json!([])),
+        "pipeline_nodes": doc.pipeline_nodes,
+        "llm_error": ai_res.get("llm_error").cloned().unwrap_or(Value::Null),
+    });
+
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(raw) = serde_json::to_string(&payload) {
+        let _ = crypto_gen::write_file_if_changed(cache_path, raw.as_bytes());
+    }
+    payload
+}
+
 async fn build_ubus_ai_doctor_payload(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -12114,100 +12258,125 @@ async fn build_ubus_ai_doctor_payload(
             return cached;
         }
 
+        let is_status = rest.iter().any(|s| s.trim() == "--status");
+        let is_async = rest.iter().any(|s| s.trim() == "--async");
+        let now = crate::store::unix_now_u64();
+
+        if is_status {
+            let job_snapshot = {
+                let mut st = ai_doctor_job_state()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if st.running && now.saturating_sub(st.started_at) < AI_DOCTOR_JOB_STALE_SECS {
+                    Some(json!({
+                        "success": true,
+                        "async": true,
+                        "running": true,
+                        "completed": false,
+                        "status": "running",
+                        "job_id": st.job_id,
+                    }))
+                } else {
+                    if st.running {
+                        st.running = false;
+                    }
+                    st.result.clone()
+                }
+            };
+            if let Some(val) = job_snapshot {
+                return val;
+            }
+            if let Ok(raw) = tokio::fs::read_to_string(cache_path).await
+                && let Ok(cached) = serde_json::from_str::<Value>(&raw)
+                && cached.is_object()
+            {
+                return cached;
+            }
+            return json!({
+                "success": false,
+                "async": true,
+                "running": false,
+                "completed": false,
+                "status": "idle",
+                "error": "Нет активной или завершённой задачи AI Doctor",
+            });
+        }
+
         let query = extract_ai_doctor_query(rest);
 
-        let ai_res = Box::pin(crate::ai_doctor::run_ai_doctor_v4(state, core, query)).await;
-        let doc = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
-        let score = ((doc.checks_passed * 100) / doc.checks_total.max(1)) as u32;
-
-        let wan_status = map_pipeline_node_status(&doc, "wan");
-        let dns_status = map_pipeline_node_status(&doc, "dns_fakeip");
-        let out_status = map_pipeline_node_status(&doc, "outbounds");
-        let core_status = [
-            "core_process",
-            "config_sync",
-            "nftables",
-            "resources",
-            "binary",
-            "clock",
-        ]
-        .iter()
-        .map(|id| map_pipeline_node_status(&doc, id))
-        .max_by_key(|st| status_severity_rank(st))
-        .unwrap_or("OK");
-
-        let nodes = json!([
-            { "name": "WAN", "status": wan_status },
-            { "name": "DNS", "status": dns_status },
-            { "name": "Core", "status": core_status },
-            { "name": "Outbound", "status": out_status },
-        ]);
-
-        let mut quick_fixes: Vec<String> = Vec::new();
-        if let Some(plan) = ai_res.get("remediation_plan").and_then(Value::as_array) {
-            for item in plan {
-                if item.get("advisory_only").and_then(Value::as_bool) == Some(true) {
-                    continue;
+        if is_async {
+            let new_job_id = {
+                let mut st = ai_doctor_job_state()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if st.running && now.saturating_sub(st.started_at) < AI_DOCTOR_JOB_STALE_SECS {
+                    return json!({
+                        "success": true,
+                        "async": true,
+                        "running": true,
+                        "completed": false,
+                        "status": "running",
+                        "job_id": st.job_id,
+                    });
                 }
-                if let Some(fix_id) = item
-                    .get("fix_id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    && !quick_fixes.iter().any(|existing| existing == fix_id)
-                {
-                    quick_fixes.push(fix_id.to_string());
+                let job_id = next_ai_doctor_job_id();
+                st.job_id = job_id.clone();
+                st.running = true;
+                st.started_at = now;
+                st.result = None;
+                job_id
+            };
+
+            let state_bg = Arc::clone(state);
+            let core_bg = Arc::clone(core);
+            let query_bg = query.map(str::to_string);
+            let job_id_bg = new_job_id.clone();
+            tokio::spawn(async move {
+                let payload = Box::pin(compute_ubus_ai_doctor_payload(
+                    &state_bg,
+                    &core_bg,
+                    query_bg.as_deref(),
+                    &job_id_bg,
+                ))
+                .await;
+                let mut st = ai_doctor_job_state()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if st.job_id == job_id_bg {
+                    st.running = false;
+                    st.result = Some(payload);
                 }
+            });
+
+            return json!({
+                "success": true,
+                "async": true,
+                "running": true,
+                "completed": false,
+                "status": "running",
+                "job_id": new_job_id,
+            });
+        }
+
+        let job_id = next_ai_doctor_job_id();
+        {
+            let mut st = ai_doctor_job_state()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.job_id = job_id.clone();
+            st.running = true;
+            st.started_at = now;
+            st.result = None;
+        }
+        let payload = Box::pin(compute_ubus_ai_doctor_payload(state, core, query, &job_id)).await;
+        {
+            let mut st = ai_doctor_job_state()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if st.job_id == job_id {
+                st.running = false;
+                st.result = Some(payload.clone());
             }
-        }
-        if quick_fixes.is_empty() {
-            for f in &doc.findings {
-                if f.suppressed_by.is_none() {
-                    let fix_id = f.quick_fix_id.trim();
-                    if !fix_id.is_empty() && !quick_fixes.iter().any(|existing| existing == fix_id)
-                    {
-                        quick_fixes.push(fix_id.to_string());
-                    }
-                }
-            }
-        }
-
-        let report = ai_res
-            .get("analysis")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&doc.summary);
-
-        let payload = json!({
-            "success": true,
-            "async": false,
-            "running": false,
-            "completed": true,
-            "status": "completed",
-            "job_id": "rust-ai-doc-1",
-            "score": score,
-            "report": report,
-            "quick_fixes": quick_fixes,
-            "nodes": nodes,
-            "mode": ai_res.get("mode").cloned().unwrap_or(Value::Null),
-            "provider": ai_res.get("provider").cloned().unwrap_or(Value::Null),
-            "model": ai_res.get("model").cloned().unwrap_or(Value::Null),
-            "root_cause": ai_res.get("root_cause").cloned().unwrap_or(Value::Null),
-            "confidence": ai_res.get("confidence").cloned().unwrap_or(Value::Null),
-            "tool_trace": ai_res.get("tool_trace").cloned().unwrap_or_else(|| json!([])),
-            "rag_docs": ai_res.get("rag_docs").cloned().unwrap_or_else(|| json!([])),
-            "remediation_plan": ai_res.get("remediation_plan").cloned().unwrap_or_else(|| json!([])),
-            "similar_incidents": ai_res.get("similar_incidents").cloned().unwrap_or_else(|| json!([])),
-            "pipeline_nodes": doc.pipeline_nodes,
-            "llm_error": ai_res.get("llm_error").cloned().unwrap_or(Value::Null),
-        });
-
-        if let Some(parent) = cache_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(raw) = serde_json::to_string(&payload) {
-            let _ = crypto_gen::write_file_if_changed(cache_path, raw.as_bytes());
         }
         payload
     }
@@ -14142,7 +14311,22 @@ async fn execute_cli_part_components(
             Err(e) => json!({ "success": false, "error": format!("{e:#}") }),
         },
         "restart" => Box::pin(handle_restart_with_disk_sync(state, core)).await,
-        "reload" => Box::pin(handle_reload_with_disk_sync(state, core)).await,
+        "reload" => {
+            let mut out = Box::pin(handle_reload_with_disk_sync(state, core)).await;
+            let reason = rest.first().map(String::as_str).unwrap_or("").trim();
+            let reason_lc = reason.to_ascii_lowercase();
+            if out.get("success").and_then(Value::as_bool) == Some(true)
+                && (reason_lc.contains("wan")
+                    || reason_lc.contains("ifup")
+                    || reason_lc.contains("uplink"))
+            {
+                let uplink_res = Box::pin(core.reconcile_uplink_routes(reason)).await;
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("uplink_reconcile".to_string(), uplink_res);
+                }
+            }
+            out
+        }
         "enable" | "disable" => {
             let init_script = &crate::platform::paths().init_script;
             if cfg!(target_os = "linux") && !crate::platform::is_entware() && init_script.is_file()
@@ -17764,32 +17948,103 @@ async fn call_router_ubus_cli(object: &str, method: &str, args: &Value) -> Optio
     }
 }
 
-async fn handle_fallback_system_ubus(object: &str, method: &str) -> Value {
-    let obj = object.to_string();
-    let meth = method.to_string();
-    tokio::task::spawn_blocking(move || handle_fallback_system_ubus_sync(&obj, &meth))
-        .await
-        .unwrap_or_else(|_| json!([0, {}]))
+fn enrich_host_hints_with_offline_rules(
+    ubus_res: &mut Value,
+    store: &crate::store::RouterStoreData,
+) {
+    let Some(arr) = ubus_res.as_array_mut() else {
+        return;
+    };
+    if arr.len() < 2 {
+        return;
+    }
+    let Some(map) = arr[1].as_object_mut() else {
+        return;
+    };
+    let mut existing_macs: std::collections::HashSet<String> = map
+        .keys()
+        .map(|k| k.replace('-', ":").to_ascii_uppercase())
+        .collect();
+    let mut configured = Vec::new();
+    sys_info::merge_configured_offline_devices(&mut configured, store);
+    for c in configured {
+        let mac_key = c.mac.trim().replace('-', ":").to_ascii_uppercase();
+        if mac_key.is_empty() || existing_macs.contains(&mac_key) {
+            continue;
+        }
+        existing_macs.insert(mac_key.clone());
+        let name = if !c.custom_name.is_empty() {
+            c.custom_name
+        } else {
+            c.hostname
+        };
+        let ipaddrs: Vec<String> = if c.ip.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![c.ip]
+        };
+        map.insert(
+            mac_key,
+            json!({
+                "name": name,
+                "ipaddrs": ipaddrs,
+                "ip6addrs": [],
+                "offline": true,
+            }),
+        );
+    }
 }
 
-fn handle_fallback_system_ubus_sync(object: &str, method: &str) -> Value {
+async fn handle_fallback_system_ubus(
+    object: &str,
+    method: &str,
+    store_snap: Option<Box<crate::store::RouterStoreData>>,
+) -> Value {
+    let obj = object.to_string();
+    let meth = method.to_string();
+    tokio::task::spawn_blocking(move || {
+        handle_fallback_system_ubus_sync(&obj, &meth, store_snap.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| json!([0, {}]))
+}
+
+fn handle_fallback_system_ubus_sync(
+    object: &str,
+    method: &str,
+    store_snap: Option<&crate::store::RouterStoreData>,
+) -> Value {
     match (object, method) {
         ("luci-rpc", "getHostHints") => {
             let mut map = Map::new();
-            for c in sys_info::discover_lan_devices() {
+            let mut devices = sys_info::discover_lan_devices();
+            if let Some(store) = store_snap {
+                sys_info::merge_configured_offline_devices(&mut devices, store);
+            }
+            for c in devices {
                 let key = if c.mac.is_empty() {
                     c.ip.clone()
                 } else {
                     c.mac.to_uppercase()
                 };
-                map.insert(
-                    key,
-                    json!({
-                        "name": c.hostname,
-                        "ipaddrs": [c.ip],
-                        "ip6addrs": [],
-                    }),
-                );
+                let name = if !c.custom_name.is_empty() {
+                    c.custom_name.clone()
+                } else {
+                    c.hostname.clone()
+                };
+                let ipaddrs: Vec<String> = if c.ip.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![c.ip]
+                };
+                let mut entry = serde_json::Map::new();
+                entry.insert("name".to_string(), json!(name));
+                entry.insert("ipaddrs".to_string(), json!(ipaddrs));
+                entry.insert("ip6addrs".to_string(), json!([]));
+                if c.offline_rule {
+                    entry.insert("offline".to_string(), json!(true));
+                }
+                map.insert(key, Value::Object(entry));
             }
             json!([0, Value::Object(map)])
         }
@@ -22252,6 +22507,51 @@ ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.50 dst=93.184.216.36 sport=51005 d
             extract_ai_doctor_query(&["  --status  ".to_string(), "".to_string()]),
             None
         );
+    }
+
+    #[cfg(feature = "ai-doctor")]
+    #[tokio::test]
+    async fn test_ai_doctor_async_start_and_status_lifecycle() {
+        let dir = std::env::temp_dir().join(format!("tachyon-ai-async-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+        let core = CoreManager::new(Arc::clone(&state));
+
+        let started = Box::pin(build_ubus_ai_doctor_payload(
+            &state,
+            &core,
+            "ai_doctor",
+            &["--async".to_string(), "DNS check".to_string()],
+        ))
+        .await;
+        assert_eq!(started["success"], true);
+        assert_eq!(started["async"], true);
+        assert_eq!(started["running"], true);
+        let job_id = started["job_id"].as_str().unwrap_or("").to_string();
+        assert!(!job_id.is_empty());
+
+        let mut finished = None;
+        for _ in 0..80 {
+            let status_res = Box::pin(build_ubus_ai_doctor_payload(
+                &state,
+                &core,
+                "ai_doctor",
+                &["--status".to_string()],
+            ))
+            .await;
+            if status_res["running"] == false {
+                finished = Some(status_res);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        let res = finished.expect("async AI Doctor job should finish");
+        assert_eq!(res["success"], true);
+        assert_eq!(res["completed"], true);
+        assert_eq!(res["running"], false);
+        assert!(res["report"].as_str().is_some_and(|s| !s.is_empty()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

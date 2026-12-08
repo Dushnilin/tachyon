@@ -7669,7 +7669,13 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
             eff_proto.as_str(),
             "awg" | "wireguard" | "hysteria2" | "tuic" | "masque" | "wdtt"
         ) || (eff_proto == "trusttunnel" && srv.trusttunnel_quic)
-        {
+            || (matches!(
+                eff_proto.as_str(),
+                "vless" | "vmess" | "trojan" | "shadowsocks" | "ss"
+            ) && matches!(
+                srv.transport.trim().to_ascii_lowercase().as_str(),
+                "kcp" | "mkcp" | "quic"
+            )) {
             "udp"
         } else {
             "tcp udp"

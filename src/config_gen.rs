@@ -788,6 +788,8 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
                 if !plugin_opts.is_empty() {
                     obj.insert("plugin_opts".into(), json!(plugin_opts));
                 }
+            } else if let Some(tr) = build_transport_object(&params) {
+                obj.insert("transport".into(), tr);
             }
             Value::Object(obj)
         }
@@ -850,13 +852,34 @@ pub fn parse_proxy_uri(uri: &str, idx: usize) -> Option<ParsedProxyNode> {
             }
             obj.insert("tls".into(), Value::Object(tls));
             if let Some(obfs) = params.get("obfs").filter(|s| !s.is_empty() && *s != "none") {
+                let obfs_pw = params
+                    .get("obfs-password")
+                    .or_else(|| params.get("obfs_password"))
+                    .cloned()
+                    .unwrap_or_default();
                 obj.insert(
                     "obfs".into(),
                     json!({
                         "type": obfs,
-                        "password": params.get("obfs-password").cloned().unwrap_or_default()
+                        "password": obfs_pw
                     }),
                 );
+            }
+            if let Some(up) = params
+                .get("upmbps")
+                .or_else(|| params.get("up_mbps"))
+                .or_else(|| params.get("up"))
+                .and_then(|s| parse_hy2_mbps_str(s))
+            {
+                obj.insert("up_mbps".into(), json!(up));
+            }
+            if let Some(down) = params
+                .get("downmbps")
+                .or_else(|| params.get("down_mbps"))
+                .or_else(|| params.get("down"))
+                .and_then(|s| parse_hy2_mbps_str(s))
+            {
+                obj.insert("down_mbps".into(), json!(down));
             }
             Value::Object(obj)
         }
@@ -2877,6 +2900,33 @@ fn parse_vmess_uri(full_uri: &str, b64_part: &str, idx: usize) -> Option<ParsedP
                 "transport".into(),
                 build_xhttp_transport(&primary, extra_raw.as_ref(), None),
             );
+        }
+        "kcp" | "mkcp" => {
+            let mut tr = Map::new();
+            tr.insert("type".into(), json!("kcp"));
+            let ht = v
+                .get("type")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
+            if let Some(ht) = ht {
+                tr.insert("header_type".into(), json!(ht));
+            }
+            let seed = v
+                .get("seed")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(tr_path);
+            if !seed.is_empty() {
+                tr.insert("seed".into(), json!(seed));
+            }
+            if !tr_host.is_empty() {
+                tr.insert("domain".into(), json!(tr_host));
+            }
+            obj.insert("transport".into(), Value::Object(tr));
+        }
+        "quic" => {
+            obj.insert("transport".into(), json!({ "type": "quic" }));
         }
         _ => {}
     }
@@ -5956,7 +6006,152 @@ fn build_transport_object(params: &HashMap<String, String>) -> Option<Value> {
             }
             Some(Value::Object(obj))
         }
+        "kcp" | "mkcp" => Some(build_kcp_transport_from_params(params)),
+        "quic" => Some(json!({ "type": "quic" })),
         _ => None,
+    }
+}
+
+fn parse_hy2_mbps_str(raw: &str) -> Option<u64> {
+    let digits: String = raw
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<u64>().ok().filter(|&v| v > 0)
+}
+
+fn build_kcp_transport_from_params(params: &HashMap<String, String>) -> Value {
+    let mut obj = Map::new();
+    obj.insert("type".into(), json!("kcp"));
+    if let Some(ht) = params
+        .get("headertype")
+        .or_else(|| params.get("header_type"))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+    {
+        obj.insert("header_type".into(), json!(ht));
+    }
+    if let Some(seed) = params
+        .get("seed")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        obj.insert("seed".into(), json!(seed));
+    }
+    if let Some(dom) = params
+        .get("domain")
+        .or_else(|| params.get("host"))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        obj.insert("domain".into(), json!(dom));
+    }
+    for (dst, keys) in [
+        ("mtu", ["mtu", "kcp_mtu"].as_slice()),
+        ("tti", ["tti", "kcp_tti"].as_slice()),
+        (
+            "uplink_capacity",
+            ["uplinkcapacity", "uplink_capacity", "kcp_uplink_capacity"].as_slice(),
+        ),
+        (
+            "downlink_capacity",
+            [
+                "downlinkcapacity",
+                "downlink_capacity",
+                "kcp_downlink_capacity",
+            ]
+            .as_slice(),
+        ),
+        (
+            "read_buffer_size",
+            ["readbuffersize", "read_buffer_size", "kcp_read_buffer_size"].as_slice(),
+        ),
+        (
+            "write_buffer_size",
+            [
+                "writebuffersize",
+                "write_buffer_size",
+                "kcp_write_buffer_size",
+            ]
+            .as_slice(),
+        ),
+    ] {
+        if let Some(v) = keys
+            .iter()
+            .find_map(|k| params.get(*k))
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&v| v > 0)
+        {
+            obj.insert(dst.into(), json!(v));
+        }
+    }
+    if params
+        .get("congestion")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
+        obj.insert("congestion".into(), json!(true));
+    }
+    if params
+        .get("raw")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
+        obj.insert("raw".into(), json!(true));
+    }
+    Value::Object(obj)
+}
+
+#[derive(Clone, Copy)]
+struct KcpSourceFields<'a> {
+    header_type: &'a str,
+    seed: &'a str,
+    domain: &'a str,
+    mtu: u16,
+    tti: u16,
+    uplink_capacity: u32,
+    downlink_capacity: u32,
+    congestion: bool,
+    read_buffer_size: u16,
+    write_buffer_size: u16,
+    raw: bool,
+}
+
+fn apply_kcp_transport_fields(tr: &mut Map<String, Value>, kcp: KcpSourceFields<'_>) {
+    let ht = kcp.header_type.trim();
+    if !ht.is_empty() && !ht.eq_ignore_ascii_case("none") {
+        tr.insert("header_type".into(), json!(ht));
+    }
+    let seed = kcp.seed.trim();
+    if !seed.is_empty() {
+        tr.insert("seed".into(), json!(seed));
+    }
+    let dom = kcp.domain.trim();
+    if !dom.is_empty() {
+        tr.insert("domain".into(), json!(dom));
+    }
+    if kcp.mtu > 0 {
+        tr.insert("mtu".into(), json!(kcp.mtu));
+    }
+    if kcp.tti > 0 {
+        tr.insert("tti".into(), json!(kcp.tti));
+    }
+    if kcp.uplink_capacity > 0 {
+        tr.insert("uplink_capacity".into(), json!(kcp.uplink_capacity));
+    }
+    if kcp.downlink_capacity > 0 {
+        tr.insert("downlink_capacity".into(), json!(kcp.downlink_capacity));
+    }
+    if kcp.congestion {
+        tr.insert("congestion".into(), json!(true));
+    }
+    if kcp.read_buffer_size > 0 {
+        tr.insert("read_buffer_size".into(), json!(kcp.read_buffer_size));
+    }
+    if kcp.write_buffer_size > 0 {
+        tr.insert("write_buffer_size".into(), json!(kcp.write_buffer_size));
+    }
+    if kcp.raw {
+        tr.insert("raw".into(), json!(true));
     }
 }
 
@@ -7455,6 +7650,12 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             if !src.method.is_empty() && proto == "shadowsocks" {
                 obj.insert("method".into(), json!(src.method));
             }
+            if proto == "shadowsocks" && !src.plugin.trim().is_empty() {
+                obj.insert("plugin".into(), json!(src.plugin.trim()));
+                if !src.plugin_opts.trim().is_empty() {
+                    obj.insert("plugin_opts".into(), json!(src.plugin_opts.trim()));
+                }
+            }
             if !src.flow.is_empty() && src.flow != "none" && proto == "vless" {
                 obj.insert("flow".into(), json!(src.flow));
             }
@@ -7492,19 +7693,42 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
                 }
                 obj.insert("tls".into(), Value::Object(tls));
             }
-            if !src.transport.is_empty() && src.transport != "tcp" {
+            let tr_lc = src.transport.trim().to_ascii_lowercase();
+            if !tr_lc.is_empty() && tr_lc != "tcp" {
                 let mut tr = Map::new();
-                tr.insert("type".into(), json!(src.transport));
-                if !src.transport_path.is_empty() {
-                    let key = if src.transport == "grpc" {
-                        "service_name"
-                    } else {
-                        "path"
-                    };
-                    tr.insert(key.into(), json!(src.transport_path));
-                }
-                if !src.transport_host.is_empty() && src.transport == "ws" {
-                    tr.insert("headers".into(), json!({"Host": src.transport_host}));
+                if matches!(tr_lc.as_str(), "kcp" | "mkcp") {
+                    tr.insert("type".into(), json!("kcp"));
+                    apply_kcp_transport_fields(
+                        &mut tr,
+                        KcpSourceFields {
+                            header_type: &src.kcp_header_type,
+                            seed: &src.kcp_seed,
+                            domain: &src.transport_host,
+                            mtu: src.kcp_mtu,
+                            tti: src.kcp_tti,
+                            uplink_capacity: src.kcp_uplink_capacity,
+                            downlink_capacity: src.kcp_downlink_capacity,
+                            congestion: src.kcp_congestion,
+                            read_buffer_size: src.kcp_read_buffer_size,
+                            write_buffer_size: src.kcp_write_buffer_size,
+                            raw: src.kcp_raw,
+                        },
+                    );
+                } else if tr_lc == "quic" {
+                    tr.insert("type".into(), json!("quic"));
+                } else {
+                    tr.insert("type".into(), json!(src.transport));
+                    if !src.transport_path.is_empty() {
+                        let key = if src.transport == "grpc" {
+                            "service_name"
+                        } else {
+                            "path"
+                        };
+                        tr.insert(key.into(), json!(src.transport_path));
+                    }
+                    if !src.transport_host.is_empty() && src.transport == "ws" {
+                        tr.insert("headers".into(), json!({"Host": src.transport_host}));
+                    }
                 }
                 obj.insert("transport".into(), Value::Object(tr));
             }
@@ -8900,6 +9124,113 @@ fn xray_transport_from_stream(stream: &Value) -> Option<Value> {
             let extra_raw = primary.get("extra").cloned();
             Some(build_xhttp_transport(&primary, extra_raw.as_ref(), None))
         }
+        "kcp" | "mkcp" => {
+            let s = stream.get("kcpSettings").unwrap_or(&Value::Null);
+            let mut tr = Map::new();
+            tr.insert("type".into(), json!("kcp"));
+            if let Some(mtu) = s.get("mtu").and_then(Value::as_u64).filter(|&v| v > 0) {
+                tr.insert("mtu".into(), json!(mtu));
+            }
+            if let Some(tti) = s.get("tti").and_then(Value::as_u64).filter(|&v| v > 0) {
+                tr.insert("tti".into(), json!(tti));
+            }
+            if let Some(up) = s
+                .get("uplinkCapacity")
+                .or_else(|| s.get("uplink_capacity"))
+                .and_then(Value::as_u64)
+                .filter(|&v| v > 0)
+            {
+                tr.insert("uplink_capacity".into(), json!(up));
+            }
+            if let Some(down) = s
+                .get("downlinkCapacity")
+                .or_else(|| s.get("downlink_capacity"))
+                .and_then(Value::as_u64)
+                .filter(|&v| v > 0)
+            {
+                tr.insert("downlink_capacity".into(), json!(down));
+            }
+            if s.get("congestion").and_then(Value::as_bool) == Some(true) {
+                tr.insert("congestion".into(), json!(true));
+            }
+            if let Some(rb) = s
+                .get("readBufferSize")
+                .or_else(|| s.get("read_buffer_size"))
+                .and_then(Value::as_u64)
+                .filter(|&v| v > 0)
+            {
+                tr.insert("read_buffer_size".into(), json!(rb));
+            }
+            if let Some(wb) = s
+                .get("writeBufferSize")
+                .or_else(|| s.get("write_buffer_size"))
+                .and_then(Value::as_u64)
+                .filter(|&v| v > 0)
+            {
+                tr.insert("write_buffer_size".into(), json!(wb));
+            }
+            if let Some(seed) = json_str_at(s, &["seed"])
+                && !seed.trim().is_empty()
+            {
+                tr.insert("seed".into(), json!(seed.trim()));
+            }
+            if let Some(ht) = s
+                .get("header")
+                .and_then(|h| json_str_at(h, &["type"]))
+                .filter(|v| !v.trim().is_empty() && !v.eq_ignore_ascii_case("none"))
+            {
+                tr.insert("header_type".into(), json!(ht.trim()));
+            }
+            if let Some(dom) = s
+                .get("header")
+                .and_then(|h| json_str_at(h, &["domain"]))
+                .filter(|v| !v.trim().is_empty())
+            {
+                tr.insert("domain".into(), json!(dom.trim()));
+            }
+            // Xray v26+ finalmask.udp mkcp-legacy settings
+            if let Some(masks) = stream
+                .get("finalmask")
+                .and_then(|fm| fm.get("udp"))
+                .and_then(Value::as_array)
+            {
+                for m in masks {
+                    let mtype = json_str_at(m, &["type"])
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let st = m.get("settings").unwrap_or(&Value::Null);
+                    if mtype == "mkcp-legacy" {
+                        if let Some(val) = json_str_at(st, &["value"])
+                            && !val.trim().is_empty()
+                            && !tr.contains_key("seed")
+                        {
+                            tr.insert("seed".into(), json!(val.trim()));
+                        }
+                        if let Some(hdr) = json_str_at(st, &["header"])
+                            && !hdr.trim().is_empty()
+                            && !hdr.eq_ignore_ascii_case("none")
+                            && !tr.contains_key("header_type")
+                        {
+                            let mapped = if hdr.eq_ignore_ascii_case("wechat") {
+                                "wechat-video"
+                            } else {
+                                hdr.trim()
+                            };
+                            tr.insert("header_type".into(), json!(mapped));
+                        }
+                        if let Some(dom) = json_str_at(st, &["domain"])
+                            && !dom.trim().is_empty()
+                            && !tr.contains_key("domain")
+                        {
+                            tr.insert("domain".into(), json!(dom.trim()));
+                        }
+                    }
+                }
+            }
+            Some(Value::Object(tr))
+        }
+        "quic" => Some(json!({ "type": "quic" })),
         _ => None,
     }
 }
@@ -9052,6 +9383,25 @@ fn convert_xray_outbound_to_singbox(outbound: &Value, tag: &str) -> Option<Value
             obj.insert("server_port".into(), json!(port));
             obj.insert("method".into(), json!(method));
             obj.insert("password".into(), json!(password));
+            if let Some(plugin) = json_str_at(srv, &["plugin"])
+                .or_else(|| json_str_at(outbound, &["plugin"]))
+                .or_else(|| json_str_at(settings, &["plugin"]))
+                .filter(|s| !s.trim().is_empty())
+            {
+                obj.insert("plugin".into(), json!(plugin.trim()));
+            }
+            if let Some(plugin_opts) = json_str_at(srv, &["plugin_opts", "pluginOpts"])
+                .or_else(|| json_str_at(outbound, &["plugin_opts", "pluginOpts"]))
+                .or_else(|| json_str_at(settings, &["plugin_opts", "pluginOpts"]))
+                .filter(|s| !s.trim().is_empty())
+            {
+                obj.insert("plugin_opts".into(), json!(plugin_opts.trim()));
+            }
+            if !obj.contains_key("plugin")
+                && let Some(tr) = xray_transport_from_stream(stream)
+            {
+                obj.insert("transport".into(), tr);
+            }
         }
         "socks" | "socks5" | "http" => {
             let srv = settings
@@ -10349,8 +10699,114 @@ fn build_clash_transport(fields: &HashMap<String, Vec<String>>) -> Option<Value>
             let extra_raw = (!extra_str.is_empty()).then_some(Value::String(extra_str));
             Some(build_xhttp_transport(&primary, extra_raw.as_ref(), None))
         }
+        "kcp" | "mkcp" => {
+            let mut tr = Map::new();
+            tr.insert("type".into(), json!("kcp"));
+            let ht = clash_first_scalar(
+                fields,
+                &[
+                    "kcp-opts.header-type",
+                    "kcp-opts.header.type",
+                    "header-type",
+                ],
+            );
+            if !ht.is_empty() && !ht.eq_ignore_ascii_case("none") {
+                tr.insert("header_type".into(), json!(ht));
+            }
+            let seed = clash_first_scalar(fields, &["kcp-opts.seed", "seed"]);
+            if !seed.is_empty() {
+                tr.insert("seed".into(), json!(seed));
+            }
+            let dom = clash_first_scalar(
+                fields,
+                &["kcp-opts.domain", "kcp-opts.header.domain", "domain"],
+            );
+            if !dom.is_empty() {
+                tr.insert("domain".into(), json!(dom));
+            }
+            for (dst, keys) in [
+                ("mtu", &["kcp-opts.mtu", "mtu"][..]),
+                ("tti", &["kcp-opts.tti", "tti"][..]),
+                (
+                    "uplink_capacity",
+                    &["kcp-opts.uplink-capacity", "uplink-capacity"][..],
+                ),
+                (
+                    "downlink_capacity",
+                    &["kcp-opts.downlink-capacity", "downlink-capacity"][..],
+                ),
+                (
+                    "read_buffer_size",
+                    &["kcp-opts.read-buffer-size", "read-buffer-size"][..],
+                ),
+                (
+                    "write_buffer_size",
+                    &["kcp-opts.write-buffer-size", "write-buffer-size"][..],
+                ),
+            ] {
+                if let Ok(v) = clash_first_scalar(fields, keys).parse::<u64>()
+                    && v > 0
+                {
+                    tr.insert(dst.into(), json!(v));
+                }
+            }
+            if clash_bool(fields, &["kcp-opts.congestion", "congestion"]) == Some(true) {
+                tr.insert("congestion".into(), json!(true));
+            }
+            if clash_bool(fields, &["kcp-opts.raw", "raw"]) == Some(true) {
+                tr.insert("raw".into(), json!(true));
+            }
+            Some(Value::Object(tr))
+        }
+        "quic" => Some(json!({ "type": "quic" })),
         _ => None,
     }
+}
+
+fn build_clash_ss_plugin_opts(plugin: &str, fields: &HashMap<String, Vec<String>>) -> String {
+    let direct = clash_first_scalar(fields, &["plugin-opts", "plugin_opts"]);
+    let mut parts: Vec<String> = Vec::new();
+    if !direct.is_empty() {
+        parts.push(direct);
+    }
+    let is_obfs = matches!(
+        plugin.trim().to_ascii_lowercase().as_str(),
+        "obfs" | "obfs-local" | "simple-obfs"
+    );
+    let mode = clash_first_scalar(fields, &["plugin-opts.mode", "plugin-opts.obfs"]);
+    if !mode.is_empty() {
+        if is_obfs {
+            parts.push(format!("obfs={mode}"));
+        } else {
+            parts.push(format!("mode={mode}"));
+        }
+    }
+    let host = clash_first_scalar(fields, &["plugin-opts.host", "plugin-opts.obfs-host"]);
+    if !host.is_empty() {
+        if is_obfs {
+            parts.push(format!("obfs-host={host}"));
+        } else {
+            parts.push(format!("host={host}"));
+        }
+    }
+    let path = clash_first_scalar(fields, &["plugin-opts.path"]);
+    if !path.is_empty() {
+        parts.push(format!("path={path}"));
+    }
+    if clash_bool(fields, &["plugin-opts.tls"]) == Some(true) {
+        parts.push("tls".to_string());
+    }
+    if clash_bool(
+        fields,
+        &["plugin-opts.skip-cert-verify", "plugin-opts.insecure"],
+    ) == Some(true)
+    {
+        parts.push("skip-cert-verify=true".to_string());
+    }
+    if let Some(mux) = clash_bool(fields, &["plugin-opts.mux"]) {
+        parts.push(format!("mux={mux}"));
+    }
+    parts.join(";")
 }
 
 fn normalize_clash_proxy(
@@ -10468,9 +10924,20 @@ fn normalize_clash_proxy(
             obj.insert("server_port".into(), json!(port));
             obj.insert("method".into(), json!(method));
             obj.insert("password".into(), json!(password));
-            let plugin = clash_first_scalar(fields, &["plugin"]);
-            if !plugin.is_empty() {
-                obj.insert("plugin".into(), json!(plugin));
+            let plugin_raw = clash_first_scalar(fields, &["plugin"]);
+            let plugin_opts_raw = build_clash_ss_plugin_opts(&plugin_raw, fields);
+            if !plugin_raw.is_empty() {
+                let norm_plugin = if plugin_raw.eq_ignore_ascii_case("obfs") {
+                    "obfs-local".to_string()
+                } else {
+                    plugin_raw
+                };
+                obj.insert("plugin".into(), json!(norm_plugin));
+                if !plugin_opts_raw.is_empty() {
+                    obj.insert("plugin_opts".into(), json!(plugin_opts_raw));
+                }
+            } else if let Some(tr) = build_clash_transport(fields) {
+                obj.insert("transport".into(), tr);
             }
             ("ss".to_string(), Value::Object(obj))
         }
@@ -27772,6 +28239,31 @@ fn build_inbound_transport(srv: &InboundServer) -> Option<Value> {
         return None;
     }
     let mut t = Map::new();
+    let net_lc = net.to_ascii_lowercase();
+    if matches!(net_lc.as_str(), "kcp" | "mkcp") {
+        t.insert("type".into(), json!("kcp"));
+        apply_kcp_transport_fields(
+            &mut t,
+            KcpSourceFields {
+                header_type: &srv.kcp_header_type,
+                seed: &srv.kcp_seed,
+                domain: &srv.transport_host,
+                mtu: srv.kcp_mtu,
+                tti: srv.kcp_tti,
+                uplink_capacity: srv.kcp_uplink_capacity,
+                downlink_capacity: srv.kcp_downlink_capacity,
+                congestion: srv.kcp_congestion,
+                read_buffer_size: srv.kcp_read_buffer_size,
+                write_buffer_size: srv.kcp_write_buffer_size,
+                raw: srv.kcp_raw,
+            },
+        );
+        return Some(Value::Object(t));
+    }
+    if net_lc == "quic" {
+        t.insert("type".into(), json!("quic"));
+        return Some(Value::Object(t));
+    }
     t.insert("type".into(), json!(net));
     if !srv.transport_path.is_empty() {
         t.insert("path".into(), json!(srv.transport_path));
@@ -27983,7 +28475,9 @@ pub fn server_requires_tls(srv: &InboundServer) -> bool {
     if srv.security == "reality" && server_protocol_supports_reality(&srv.protocol) {
         return false;
     }
-    srv.security == "tls" || srv.protocol == "trojan"
+    srv.security == "tls"
+        || srv.protocol == "trojan"
+        || srv.transport.trim().eq_ignore_ascii_case("quic")
 }
 
 #[cfg(feature = "server-inbounds")]
@@ -28202,6 +28696,17 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
                         }))
                         .collect::<Vec<Value>>()
                 );
+            }
+            if !srv.plugin.trim().is_empty() {
+                obj["plugin"] = json!(srv.plugin.trim());
+                if !srv.plugin_opts.trim().is_empty() {
+                    obj["plugin_opts"] = json!(srv.plugin_opts.trim());
+                }
+            } else if let Some(tr) = transport_obj {
+                obj["transport"] = tr;
+            }
+            if let Some(tls) = tls_obj {
+                obj["tls"] = tls;
             }
             vec![obj]
         }
@@ -28915,15 +29420,45 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
                     }
                 )
             } else {
-                format!(
-                    "vless://{}@{host}:{port}?encryption=none&security=tls&sni={sni}&insecure=1&type={}#{label}",
-                    srv.server_uuid,
-                    if srv.transport.is_empty() {
-                        "tcp"
-                    } else {
-                        &srv.transport
+                let tr_type = if srv.transport.is_empty() {
+                    "tcp"
+                } else {
+                    srv.transport.as_str()
+                };
+                let tr_lc = tr_type.to_ascii_lowercase();
+                let sec = if matches!(tr_lc.as_str(), "kcp" | "mkcp") && !server_requires_tls(srv) {
+                    "none"
+                } else {
+                    "tls"
+                };
+                let mut extra_q = String::new();
+                if matches!(tr_lc.as_str(), "kcp" | "mkcp") {
+                    if !srv.kcp_header_type.trim().is_empty()
+                        && !srv.kcp_header_type.eq_ignore_ascii_case("none")
+                    {
+                        extra_q.push_str(&format!(
+                            "&headerType={}",
+                            url_encode_component(srv.kcp_header_type.trim())
+                        ));
                     }
-                )
+                    if !srv.kcp_seed.trim().is_empty() {
+                        extra_q.push_str(&format!(
+                            "&seed={}",
+                            url_encode_component(srv.kcp_seed.trim())
+                        ));
+                    }
+                }
+                if sec == "none" {
+                    format!(
+                        "vless://{}@{host}:{port}?encryption=none&security=none&type={tr_type}{extra_q}#{label}",
+                        srv.server_uuid
+                    )
+                } else {
+                    format!(
+                        "vless://{}@{host}:{port}?encryption=none&security=tls&sni={sni}&insecure=1&type={tr_type}{extra_q}#{label}",
+                        srv.server_uuid
+                    )
+                }
             }
         }
         "vmess" => {
@@ -28956,7 +29491,19 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
                 &srv.method
             };
             let user_b64 = B64_URL.encode(format!("{method}:{}", srv.password));
-            format!("ss://{user_b64}@{host}:{port}#{label}")
+            if !srv.plugin.trim().is_empty() {
+                let plugin_val = if srv.plugin_opts.trim().is_empty() {
+                    srv.plugin.trim().to_string()
+                } else {
+                    format!("{};{}", srv.plugin.trim(), srv.plugin_opts.trim())
+                };
+                format!(
+                    "ss://{user_b64}@{host}:{port}?plugin={}#{label}",
+                    url_encode_component(&plugin_val)
+                )
+            } else {
+                format!("ss://{user_b64}@{host}:{port}#{label}")
+            }
         }
         "hysteria2" => {
             let obfs_q =
@@ -44122,5 +44669,310 @@ Endpoint = 198.51.100.10:51820
             auth_inb["users"],
             json!([{ "username": "alice", "password": "secret" }])
         );
+    }
+
+    #[test]
+    fn test_kcp_quic_ss_plugin_and_hysteria2_params_with_core_check() {
+        let vless_kcp = parse_proxy_uri(
+            "vless://11111111-1111-4111-8111-111111111111@203.0.113.10:4000?encryption=none&security=none&type=kcp&headerType=srtp&seed=s1&mtu=1300&tti=20&congestion=true#KcpNode",
+            0,
+        )
+        .expect("vless kcp");
+        assert_eq!(vless_kcp.outbound_json["transport"]["type"], "kcp");
+        assert_eq!(vless_kcp.outbound_json["transport"]["header_type"], "srtp");
+        assert_eq!(vless_kcp.outbound_json["transport"]["seed"], "s1");
+        assert_eq!(vless_kcp.outbound_json["transport"]["mtu"], 1300);
+        assert_eq!(vless_kcp.outbound_json["transport"]["tti"], 20);
+        assert_eq!(vless_kcp.outbound_json["transport"]["congestion"], true);
+
+        let vmess_payload = json!({
+            "v": "2",
+            "ps": "VMessKcp",
+            "add": "203.0.113.11",
+            "port": "4001",
+            "id": "11111111-1111-4111-8111-111111111111",
+            "aid": "0",
+            "net": "kcp",
+            "type": "wechat-video",
+            "path": "seed-vmess",
+            "tls": ""
+        });
+        let vmess_uri = format!(
+            "vmess://{}",
+            B64_STD.encode(vmess_payload.to_string().as_bytes())
+        );
+        let vmess_kcp = parse_proxy_uri(&vmess_uri, 0).expect("vmess kcp");
+        assert_eq!(vmess_kcp.outbound_json["transport"]["type"], "kcp");
+        assert_eq!(
+            vmess_kcp.outbound_json["transport"]["header_type"],
+            "wechat-video"
+        );
+        assert_eq!(vmess_kcp.outbound_json["transport"]["seed"], "seed-vmess");
+
+        let vless_quic = parse_proxy_uri(
+            "vless://11111111-1111-4111-8111-111111111111@203.0.113.12:443?encryption=none&security=tls&sni=example.com&type=quic#QuicNode",
+            0,
+        )
+        .expect("vless quic");
+        assert_eq!(
+            vless_quic.outbound_json["transport"],
+            json!({ "type": "quic" })
+        );
+
+        let ss_obfs = parse_proxy_uri(
+            "ss://YWVzLTEyOC1nY206c2VjcmV0@203.0.113.13:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dwww.bing.com#SsObfs",
+            0,
+        )
+        .expect("ss obfs");
+        assert_eq!(ss_obfs.outbound_json["plugin"], "obfs-local");
+        assert_eq!(
+            ss_obfs.outbound_json["plugin_opts"],
+            "obfs=http;obfs-host=www.bing.com"
+        );
+
+        let ss_v2 = parse_proxy_uri(
+            "ss://YWVzLTEyOC1nY206c2VjcmV0@203.0.113.14:8443?plugin=v2ray-plugin%3Bmode%3Dwebsocket%3Btls%3Bhost%3Dcdn.example.com%3Bpath%3D%2Fws#SsV2Ray",
+            0,
+        )
+        .expect("ss v2ray");
+        assert_eq!(ss_v2.outbound_json["plugin"], "v2ray-plugin");
+        assert_eq!(
+            ss_v2.outbound_json["plugin_opts"],
+            "mode=websocket;tls;host=cdn.example.com;path=/ws"
+        );
+
+        let hy2 = parse_proxy_uri(
+            "hysteria2://pw@203.0.113.15:443?sni=example.com&obfs=salamander&obfs_password=pw1&upmbps=100&downmbps=200#Hy2Node",
+            0,
+        )
+        .expect("hy2");
+        assert_eq!(hy2.outbound_json["obfs"]["type"], "salamander");
+        assert_eq!(hy2.outbound_json["obfs"]["password"], "pw1");
+        assert_eq!(hy2.outbound_json["up_mbps"], 100);
+        assert_eq!(hy2.outbound_json["down_mbps"], 200);
+
+        let clash_yaml = r#"
+proxies:
+  - name: ClashSS
+    type: ss
+    server: 203.0.113.16
+    port: 8388
+    cipher: aes-128-gcm
+    password: secret
+    plugin: obfs
+    plugin-opts:
+      mode: tls
+      host: cloudfront.net
+  - name: ClashKCP
+    type: vless
+    server: 203.0.113.17
+    port: 4002
+    uuid: 11111111-1111-4111-8111-111111111111
+    network: kcp
+    kcp-opts:
+      header-type: dtls
+      seed: clash-seed
+      congestion: true
+"#;
+        let clash_nodes = parse_clash_yaml_subscription_payload(clash_yaml).expect("clash yaml");
+        assert_eq!(clash_nodes.len(), 2);
+        assert_eq!(clash_nodes[0].outbound_json["plugin"], "obfs-local");
+        assert_eq!(
+            clash_nodes[0].outbound_json["plugin_opts"],
+            "obfs=tls;obfs-host=cloudfront.net"
+        );
+        assert_eq!(clash_nodes[1].outbound_json["transport"]["type"], "kcp");
+        assert_eq!(
+            clash_nodes[1].outbound_json["transport"]["header_type"],
+            "dtls"
+        );
+        assert_eq!(
+            clash_nodes[1].outbound_json["transport"]["seed"],
+            "clash-seed"
+        );
+        assert_eq!(
+            clash_nodes[1].outbound_json["transport"]["congestion"],
+            true
+        );
+
+        let xray_doc = json!({
+            "outbounds": [{
+                "protocol": "vless",
+                "tag": "xray-kcp",
+                "settings": {
+                    "vnext": [{
+                        "address": "203.0.113.18",
+                        "port": 4003,
+                        "users": [{"id": "11111111-1111-4111-8111-111111111111", "encryption": "none"}]
+                    }]
+                },
+                "streamSettings": {
+                    "network": "kcp",
+                    "kcpSettings": { "mtu": 1280, "tti": 25, "congestion": true },
+                    "finalmask": {
+                        "udp": [
+                            { "type": "mkcp-legacy", "settings": { "value": "xray-seed" } },
+                            { "type": "mkcp-legacy", "settings": { "header": "wechat" } }
+                        ]
+                    }
+                }
+            }]
+        });
+        let xray_nodes = normalize_xray_json_configs(&[xray_doc]);
+        assert_eq!(xray_nodes.len(), 1);
+        assert_eq!(xray_nodes[0].outbound_json["transport"]["type"], "kcp");
+        assert_eq!(
+            xray_nodes[0].outbound_json["transport"]["seed"],
+            "xray-seed"
+        );
+        assert_eq!(
+            xray_nodes[0].outbound_json["transport"]["header_type"],
+            "wechat-video"
+        );
+
+        #[cfg_attr(not(feature = "server-inbounds"), allow(unused_mut))]
+        let mut store = RouterStoreData {
+            outbound_sources: vec![
+                OutboundSource {
+                    id: "man_vless_kcp".to_string(),
+                    enabled: true,
+                    name: "ManualKCP".to_string(),
+                    source_type: "vless".to_string(),
+                    server: "203.0.113.20".to_string(),
+                    server_port: 4000,
+                    uuid: "11111111-1111-4111-8111-111111111111".to_string(),
+                    transport: "kcp".to_string(),
+                    kcp_header_type: "srtp".to_string(),
+                    kcp_seed: "man-seed".to_string(),
+                    kcp_mtu: 1350,
+                    kcp_tti: 20,
+                    kcp_congestion: true,
+                    ..Default::default()
+                },
+                OutboundSource {
+                    id: "man_ss_obfs".to_string(),
+                    enabled: true,
+                    name: "ManualSSObfs".to_string(),
+                    source_type: "shadowsocks".to_string(),
+                    server: "203.0.113.21".to_string(),
+                    server_port: 8388,
+                    method: "aes-128-gcm".to_string(),
+                    password: "secret".to_string(),
+                    plugin: "obfs-local".to_string(),
+                    plugin_opts: "obfs=http;obfs-host=www.bing.com".to_string(),
+                    ..Default::default()
+                },
+                OutboundSource {
+                    id: "man_vless_quic".to_string(),
+                    enabled: true,
+                    name: "ManualQUIC".to_string(),
+                    source_type: "vless".to_string(),
+                    server: "203.0.113.22".to_string(),
+                    server_port: 443,
+                    uuid: "11111111-1111-4111-8111-111111111111".to_string(),
+                    transport: "quic".to_string(),
+                    tls_sni: "example.com".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        #[cfg(feature = "server-inbounds")]
+        {
+            let cert_path =
+                std::path::Path::new("../tachyon-core/tests/golden/certs/localhost.crt");
+            let key_path = std::path::Path::new("../tachyon-core/tests/golden/certs/localhost.key");
+            let has_test_certs = cert_path.exists() && key_path.exists();
+            let crt_str = cert_path.to_string_lossy().into_owned();
+            let key_str = key_path.to_string_lossy().into_owned();
+
+            let srv_vless_kcp = InboundServer {
+                id: "srv_vless_kcp".to_string(),
+                enabled: true,
+                label: "InKCP".to_string(),
+                protocol: "vless".to_string(),
+                listen: "127.0.0.1".to_string(),
+                listen_port: 14000,
+                security: "none".to_string(),
+                server_uuid: "11111111-1111-4111-8111-111111111111".to_string(),
+                transport: "kcp".to_string(),
+                kcp_header_type: "srtp".to_string(),
+                kcp_seed: "srv-seed".to_string(),
+                ..Default::default()
+            };
+            assert!(!server_requires_tls(&srv_vless_kcp));
+            let kcp_uri = build_server_share_uri(&srv_vless_kcp, Some("203.0.113.1"));
+            assert!(kcp_uri.contains("type=kcp") && kcp_uri.contains("headerType=srtp"));
+
+            let srv_ss_obfs = InboundServer {
+                id: "srv_ss_obfs".to_string(),
+                enabled: true,
+                label: "InSS".to_string(),
+                protocol: "shadowsocks".to_string(),
+                listen: "127.0.0.1".to_string(),
+                listen_port: 14001,
+                method: "aes-128-gcm".to_string(),
+                password: "secret".to_string(),
+                plugin: "obfs-local".to_string(),
+                plugin_opts: "obfs=http;obfs-host=www.bing.com".to_string(),
+                ..Default::default()
+            };
+            let ss_uri = build_server_share_uri(&srv_ss_obfs, Some("203.0.113.1"));
+            assert!(ss_uri.contains("?plugin=obfs-local"));
+
+            let srv_vless_quic = InboundServer {
+                id: "srv_vless_quic".to_string(),
+                enabled: true,
+                label: "InQUIC".to_string(),
+                protocol: "vless".to_string(),
+                listen: "127.0.0.1".to_string(),
+                listen_port: 14002,
+                security: "none".to_string(),
+                server_uuid: "11111111-1111-4111-8111-111111111111".to_string(),
+                transport: "quic".to_string(),
+                tls_certificate_path: crt_str,
+                tls_key_path: key_str,
+                ..Default::default()
+            };
+            assert!(server_requires_tls(&srv_vless_quic));
+
+            store.servers = if has_test_certs {
+                vec![srv_vless_kcp, srv_ss_obfs, srv_vless_quic]
+            } else {
+                vec![srv_vless_kcp, srv_ss_obfs]
+            };
+        }
+
+        let compiled = compile_core_config(&store).expect("compile core config");
+        if let Some(core_bin) = [
+            std::env::var_os("TACHYON_CORE_BIN").map(std::path::PathBuf::from),
+            Some(std::path::PathBuf::from(
+                "../tachyon-core/target/debug/tachyon-core.exe",
+            )),
+            Some(std::path::PathBuf::from(
+                "../tachyon-core/target/release/tachyon-core.exe",
+            )),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_file())
+        {
+            let tmp = std::env::temp_dir().join("tachyon_kcp_quic_ss_check.json");
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&compiled).unwrap()).unwrap();
+            let out = std::process::Command::new(&core_bin)
+                .arg("check")
+                .arg("-c")
+                .arg(&tmp)
+                .output()
+                .expect("run tachyon-core check");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                out.status.success(),
+                "tachyon-core check failed: stdout={} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 }

@@ -730,6 +730,8 @@ function resolveSectionTelemetry(sid: string): {
               'WS',
               'HTTPUPGRADE',
               'QUIC',
+              'KCP',
+              'MKCP',
               'H2',
               'TCP',
             ].includes(trRaw)

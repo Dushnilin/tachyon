@@ -127,6 +127,8 @@ pub struct LanDevice {
     pub limit_down_bps: u64,
     #[serde(default)]
     pub active_sessions: usize,
+    #[serde(default)]
+    pub offline_rule: bool,
 }
 
 pub fn read_boot_id() -> String {
@@ -713,6 +715,174 @@ fn discover_lan_devices_local() -> Vec<LanDevice> {
     let mut list: Vec<LanDevice> = by_ip.into_values().collect();
     list.sort_by(|a, b| a.ip.cmp(&b.ip));
     list
+}
+
+fn normalize_mac_upper(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if !crate::store::is_mac_address(trimmed) {
+        return None;
+    }
+    Some(trimmed.replace('-', ":").to_ascii_uppercase())
+}
+
+fn collect_store_configured_macs(store: &crate::store::RouterStoreData) -> Vec<String> {
+    let mut macs = Vec::new();
+    let mut push_raw = |raw: &str| {
+        if let Some(m) = normalize_mac_upper(raw)
+            && !macs.iter().any(|existing| existing == &m)
+        {
+            macs.push(m);
+        }
+    };
+
+    for meta in store.device_registry.values() {
+        push_raw(&meta.mac);
+    }
+    for sec in &store.sections {
+        for raw in &sec.source_macs {
+            push_raw(raw);
+        }
+    }
+    for cond in &store.conditions {
+        for raw in &cond.source_macs {
+            push_raw(raw);
+        }
+    }
+    #[cfg(feature = "parental")]
+    {
+        for raw in &store.guest_mode.guest_devices {
+            push_raw(raw);
+        }
+        for raw in &store.guest_mode.trusted_devices {
+            push_raw(raw);
+        }
+        for profile in &store.profiles {
+            for raw in &profile.device_ips {
+                push_raw(raw);
+            }
+        }
+    }
+    macs
+}
+
+/// Enrich discovered LAN devices with saved registry metadata and append offline
+/// devices that still have MAC-based policies or registry entries.
+pub fn merge_configured_offline_devices(
+    devices: &mut Vec<LanDevice>,
+    store: &crate::store::RouterStoreData,
+) {
+    let mut registry_by_mac: HashMap<String, (&str, &crate::store::DeviceMeta)> = HashMap::new();
+    for (key_ip, meta) in &store.device_registry {
+        if let Some(mac) = normalize_mac_upper(&meta.mac) {
+            registry_by_mac
+                .entry(mac)
+                .or_insert((key_ip.as_str(), meta));
+        }
+    }
+
+    let find_routed_section = |ip: &str, mac_upper: Option<&str>| -> String {
+        for sec in &store.sections {
+            if !ip.is_empty() && sec.fully_routed_ips.iter().any(|x| x.trim() == ip) {
+                return sec.id.clone();
+            }
+            if let Some(m) = mac_upper
+                && sec
+                    .source_macs
+                    .iter()
+                    .filter_map(|raw| normalize_mac_upper(raw))
+                    .any(|sm| sm == m)
+            {
+                return sec.id.clone();
+            }
+        }
+        String::new()
+    };
+
+    let mut present_macs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for dev in devices.iter_mut() {
+        let mac_upper = normalize_mac_upper(&dev.mac);
+        if let Some(ref m) = mac_upper {
+            dev.mac = m.clone();
+            present_macs.insert(m.clone());
+        }
+        let meta_opt = store.device_registry.get(&dev.ip).or_else(|| {
+            mac_upper
+                .as_deref()
+                .and_then(|m| registry_by_mac.get(m).map(|(_, meta)| *meta))
+        });
+        if let Some(meta) = meta_opt {
+            if !meta.custom_name.is_empty() {
+                dev.custom_name = meta.custom_name.clone();
+            }
+            if !meta.note.is_empty() {
+                dev.note = meta.note.clone();
+            }
+            dev.static_lease = meta.static_lease;
+            if dev.limit_up_bps == 0 {
+                dev.limit_up_bps = meta.limit_up_bps;
+            }
+            if dev.limit_down_bps == 0 {
+                dev.limit_down_bps = meta.limit_down_bps;
+            }
+        }
+        if dev.routed_section.is_empty() {
+            dev.routed_section = find_routed_section(&dev.ip, mac_upper.as_deref());
+        }
+    }
+
+    for mac in collect_store_configured_macs(store) {
+        if present_macs.contains(&mac) {
+            continue;
+        }
+        let reg_entry = registry_by_mac.get(&mac).copied();
+        let reg_ip = reg_entry
+            .and_then(|(key_ip, meta)| {
+                let candidate = if meta.ip.trim().is_empty() {
+                    key_ip.trim()
+                } else {
+                    meta.ip.trim()
+                };
+                candidate
+                    .parse::<std::net::IpAddr>()
+                    .ok()
+                    .map(|ip| ip.to_string())
+            })
+            .unwrap_or_default();
+        let meta_opt = reg_entry.map(|(_, m)| m);
+        let custom_name = meta_opt
+            .map(|m| m.custom_name.trim().to_string())
+            .unwrap_or_default();
+        let note = meta_opt
+            .map(|m| m.note.trim().to_string())
+            .unwrap_or_default();
+        let routed_section = find_routed_section(&reg_ip, Some(&mac));
+
+        devices.push(LanDevice {
+            ip: reg_ip,
+            mac: mac.clone(),
+            hostname: custom_name.clone(),
+            custom_name,
+            note,
+            vendor: lookup_mac_vendor(&mac),
+            interface: String::new(),
+            reachable: false,
+            lease_expires: 0,
+            static_lease: meta_opt.is_some_and(|m| m.static_lease),
+            routed_section,
+            limit_up_bps: meta_opt.map_or(0, |m| m.limit_up_bps),
+            limit_down_bps: meta_opt.map_or(0, |m| m.limit_down_bps),
+            offline_rule: true,
+            ..Default::default()
+        });
+        present_macs.insert(mac);
+    }
+
+    devices.sort_by(|a, b| {
+        a.offline_rule
+            .cmp(&b.offline_rule)
+            .then_with(|| a.ip.cmp(&b.ip))
+            .then_with(|| a.mac.cmp(&b.mac))
+    });
 }
 
 fn parse_uci_option_value(raw: &str) -> String {
@@ -1513,5 +1683,70 @@ config interface 'lan'
             parse_lan_ip_from_network_cfg(plain_option).as_deref(),
             Some("192.168.1.1")
         );
+    }
+
+    #[test]
+    fn test_merge_configured_offline_devices_preserves_mac_rules_and_names() {
+        let mut store = crate::store::RouterStoreData::empty_base();
+        store.device_registry.insert(
+            "192.168.1.50".to_string(),
+            crate::store::DeviceMeta {
+                ip: "192.168.1.50".to_string(),
+                mac: "aa:bb:cc:dd:ee:01".to_string(),
+                custom_name: "Living Room TV".to_string(),
+                note: "OLED".to_string(),
+                static_lease: true,
+                limit_down_bps: 25_000_000,
+                ..Default::default()
+            },
+        );
+        store.sections.push(crate::store::RoutingSection {
+            id: "sec_tv".to_string(),
+            source_macs: vec![
+                "AA:BB:CC:DD:EE:01".to_string(),
+                "11:22:33:44:55:66".to_string(),
+            ],
+            ..Default::default()
+        });
+        store.conditions.push(crate::store::TrafficCondition {
+            id: "cond_console".to_string(),
+            source_macs: vec!["00:11:22:33:44:55".to_string()],
+            ..Default::default()
+        });
+
+        let mut devices = vec![LanDevice {
+            ip: "192.168.1.10".to_string(),
+            mac: "11:22:33:44:55:66".to_string(),
+            hostname: "laptop".to_string(),
+            reachable: true,
+            ..Default::default()
+        }];
+
+        merge_configured_offline_devices(&mut devices, &store);
+
+        let online = devices
+            .iter()
+            .find(|d| d.mac == "11:22:33:44:55:66")
+            .expect("online device preserved");
+        assert!(!online.offline_rule);
+        assert_eq!(online.routed_section, "sec_tv");
+
+        let offline_tv = devices
+            .iter()
+            .find(|d| d.mac == "AA:BB:CC:DD:EE:01")
+            .expect("offline TV preserved from registry/section");
+        assert!(offline_tv.offline_rule);
+        assert!(!offline_tv.reachable);
+        assert_eq!(offline_tv.ip, "192.168.1.50");
+        assert_eq!(offline_tv.custom_name, "Living Room TV");
+        assert_eq!(offline_tv.routed_section, "sec_tv");
+        assert_eq!(offline_tv.limit_down_bps, 25_000_000);
+
+        let offline_cond = devices
+            .iter()
+            .find(|d| d.mac == "00:11:22:33:44:55")
+            .expect("offline condition MAC preserved");
+        assert!(offline_cond.offline_rule);
+        assert!(offline_cond.ip.is_empty());
     }
 }

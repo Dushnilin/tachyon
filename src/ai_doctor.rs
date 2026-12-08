@@ -89,6 +89,27 @@ fn is_loopback_url(url: &str) -> bool {
         || url.starts_with("http://[::1]")
 }
 
+fn normalize_openai_compat_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let (base, suffix) = match trimmed.find(['?', '#']) {
+        Some(idx) => (&trimmed[..idx], &trimmed[idx..]),
+        None => (trimmed, ""),
+    };
+    let clean_base = base.trim_end_matches('/');
+    if clean_base.ends_with("/chat/completions") || clean_base.ends_with("/completions") {
+        return trimmed.to_string();
+    }
+    let path = clean_base
+        .split_once("://")
+        .and_then(|(_, rest)| rest.find('/').map(|idx| &rest[idx..]))
+        .unwrap_or("");
+    if path.is_empty() {
+        format!("{clean_base}/v1/chat/completions{suffix}")
+    } else {
+        format!("{clean_base}/chat/completions{suffix}")
+    }
+}
+
 fn resolve_provider_target(d: &RouterStoreData, endpoint_override: Option<&str>) -> ProviderTarget {
     let raw_provider = d.settings.ai_doctor_provider.trim().to_ascii_lowercase();
     let provider = if raw_provider.is_empty() {
@@ -120,11 +141,8 @@ fn resolve_provider_target(d: &RouterStoreData, endpoint_override: Option<&str>)
     let url = if let Some(ov) = endpoint_override.filter(|s| !s.is_empty()) {
         ov.to_string()
     } else if !custom_url.is_empty() {
-        if kind == ProviderKind::OpenAiCompat
-            && !custom_url.ends_with("/chat/completions")
-            && !custom_url.ends_with("/completions")
-        {
-            format!("{}/chat/completions", custom_url.trim_end_matches('/'))
+        if kind == ProviderKind::OpenAiCompat {
+            normalize_openai_compat_url(custom_url)
         } else {
             custom_url.to_string()
         }
@@ -133,6 +151,7 @@ fn resolve_provider_target(d: &RouterStoreData, endpoint_override: Option<&str>)
             "openai" => "https://api.openai.com/v1/chat/completions".to_string(),
             "openrouter" => "https://openrouter.ai/api/v1/chat/completions".to_string(),
             "ollama" => "http://127.0.0.1:11434/v1/chat/completions".to_string(),
+            "lmstudio" => "http://127.0.0.1:1234/v1/chat/completions".to_string(),
             "anthropic" => "https://api.anthropic.com/v1/messages".to_string(),
             "gemini" => format!(
                 "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -141,7 +160,7 @@ fn resolve_provider_target(d: &RouterStoreData, endpoint_override: Option<&str>)
         }
     };
 
-    let key_required = provider != "ollama" && !is_loopback_url(&url);
+    let key_required = provider != "ollama" && provider != "lmstudio" && !is_loopback_url(&url);
     let timeout_secs = d.settings.ai_doctor_timeout.clamp(10, 300);
     ProviderTarget {
         kind,
@@ -215,6 +234,8 @@ async fn post_json_via_curl(
         Command::new("curl")
             .args([
                 "-sS",
+                "--connect-timeout",
+                "15",
                 "--max-time",
                 max_time_arg.as_str(),
                 "-X",
@@ -223,6 +244,8 @@ async fn post_json_via_curl(
                 &cfg_guard.path().to_string_lossy(),
                 "-H",
                 "Content-Type: application/json",
+                "-H",
+                "Accept: application/json",
                 "--data-binary",
                 &payload_arg,
                 "-w",
@@ -658,6 +681,65 @@ fn fallback_plan_from_report(report: &DoctorReport) -> (String, Vec<Value>) {
     (root_cause, steps)
 }
 
+fn extract_openai_message_text(msg: &Value) -> String {
+    if let Some(s) = msg.get("content").and_then(Value::as_str)
+        && !s.trim().is_empty()
+    {
+        return s.to_string();
+    }
+    if let Some(parts) = msg.get("content").and_then(Value::as_array) {
+        let joined = parts
+            .iter()
+            .filter_map(|item| {
+                item.as_str()
+                    .or_else(|| item.get("text").and_then(Value::as_str))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !joined.is_empty() {
+            return joined;
+        }
+    }
+    for key in ["reasoning_content", "reasoning"] {
+        if let Some(s) = msg.get(key).and_then(Value::as_str)
+            && !s.trim().is_empty()
+        {
+            return s.to_string();
+        }
+    }
+    String::new()
+}
+
+async fn post_openai_chat_with_temp_fallback(
+    target: &ProviderTarget,
+    auth_headers: &[(String, String)],
+    messages: &[Value],
+) -> anyhow::Result<(u16, String)> {
+    let req_with_temp = json!({
+        "model": target.model,
+        "messages": messages,
+        "temperature": 0.1
+    });
+    let (status, resp_raw) = post_json_via_curl(
+        &target.url,
+        auth_headers,
+        &req_with_temp,
+        target.timeout_secs,
+    )
+    .await?;
+    if status == 400 {
+        let req_no_temp = json!({
+            "model": target.model,
+            "messages": messages,
+        });
+        return post_json_via_curl(&target.url, auth_headers, &req_no_temp, target.timeout_secs)
+            .await;
+    }
+    Ok((status, resp_raw))
+}
+
 async fn run_openai_compat_loop(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -747,11 +829,7 @@ async fn run_openai_compat_loop(
             continue;
         }
 
-        let content = choice_msg
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let content = extract_openai_message_text(&choice_msg);
         if content.trim().is_empty() {
             anyhow::bail!("LLM вернул пустой ответ");
         }
@@ -759,27 +837,23 @@ async fn run_openai_compat_loop(
     }
 
     // Final synthesis step without tools after exhausting tool steps
-    let req_payload = json!({
-        "model": target.model,
-        "messages": messages,
-        "temperature": 0.1
-    });
-    let (status, resp_raw) = post_json_via_curl(
-        &target.url,
-        &auth_headers,
-        &req_payload,
-        target.timeout_secs,
-    )
-    .await?;
+    let (status, resp_raw) =
+        post_openai_chat_with_temp_fallback(target, &auth_headers, &messages).await?;
     if status >= 400 {
-        anyhow::bail!("HTTP {status} на финальном шаге LLM");
+        anyhow::bail!(
+            "HTTP {status} на финальном шаге LLM: {}",
+            crypto_gen::redact_string(&resp_raw)
+        );
     }
     let resp_json: Value = serde_json::from_str(&resp_raw)?;
     let content = resp_json
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+        .pointer("/choices/0/message")
+        .map(extract_openai_message_text)
+        .unwrap_or_default();
+    anyhow::ensure!(
+        !content.trim().is_empty(),
+        "LLM вернул пустой ответ на финальном шаге"
+    );
     Ok((content, "llm_agent"))
 }
 
@@ -788,13 +862,8 @@ async fn run_openai_single_shot(
     auth_headers: &[(String, String)],
     base_messages: &[Value],
 ) -> anyhow::Result<(String, &'static str)> {
-    let req_payload = json!({
-        "model": target.model,
-        "messages": base_messages,
-        "temperature": 0.1
-    });
     let (status, resp_raw) =
-        post_json_via_curl(&target.url, auth_headers, &req_payload, target.timeout_secs).await?;
+        post_openai_chat_with_temp_fallback(target, auth_headers, base_messages).await?;
     if status >= 400 {
         anyhow::bail!(
             "HTTP {status} от LLM: {}",
@@ -803,10 +872,9 @@ async fn run_openai_single_shot(
     }
     let resp_json: Value = serde_json::from_str(&resp_raw)?;
     let content = resp_json
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+        .pointer("/choices/0/message")
+        .map(extract_openai_message_text)
+        .unwrap_or_default();
     anyhow::ensure!(!content.trim().is_empty(), "Пустой single-shot ответ LLM");
     Ok((content, "llm_single_shot"))
 }
@@ -1086,16 +1154,31 @@ pub async fn run_ai_doctor_v4(
     core: &Arc<CoreManager>,
     user_query: Option<&str>,
 ) -> Value {
-    run_ai_doctor_v4_with_endpoint(state, core, user_query, None).await
+    run_ai_doctor_v4_with_report(state, core, user_query, None)
+        .await
+        .0
 }
 
 /// Internal testable AI Doctor v4 entry point allowing custom HTTP endpoint override for mock tests.
+#[cfg(test)]
 pub async fn run_ai_doctor_v4_with_endpoint(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
     user_query: Option<&str>,
     endpoint_override: Option<&str>,
 ) -> Value {
+    run_ai_doctor_v4_with_report(state, core, user_query, endpoint_override)
+        .await
+        .0
+}
+
+/// Run AI Doctor v4 and return both the serialized payload and the precomputed local `DoctorReport`.
+pub async fn run_ai_doctor_v4_with_report(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    user_query: Option<&str>,
+    endpoint_override: Option<&str>,
+) -> (Value, DoctorReport) {
     let report = Box::pin(diagnostics::run_local_doctor_with_core(state, core)).await;
     let target = {
         let d = state.data.read().await;
@@ -1337,7 +1420,7 @@ pub async fn run_ai_doctor_v4_with_endpoint(
         .cloned()
         .collect();
 
-    json!({
+    let payload = json!({
         "ok": true,
         "mode": mode,
         "provider": target.provider_name,
@@ -1363,7 +1446,8 @@ pub async fn run_ai_doctor_v4_with_endpoint(
             "mem_available_bytes": sys.mem_total_bytes.saturating_sub(sys.mem_used_bytes),
             "mem_total_bytes": sys.mem_total_bytes
         }
-    })
+    });
+    (payload, report)
 }
 
 #[cfg(test)]
@@ -1640,5 +1724,118 @@ mod tests {
 
         store.settings.ai_doctor_timeout = 90;
         assert_eq!(resolve_provider_target(&store, None).timeout_secs, 90);
+    }
+
+    #[test]
+    fn resolve_provider_target_normalizes_custom_urls_and_lmstudio() {
+        let mut store = RouterStoreData::default();
+        store.settings.ai_doctor_provider = "custom".to_string();
+        store.settings.ai_doctor_custom_url = "https://polza.ai/api/v1".to_string();
+        let polza = resolve_provider_target(&store, None);
+        assert_eq!(polza.url, "https://polza.ai/api/v1/chat/completions");
+        assert!(polza.key_required);
+
+        store.settings.ai_doctor_custom_url = "http://192.168.1.100:1234".to_string();
+        let bare = resolve_provider_target(&store, None);
+        assert_eq!(bare.url, "http://192.168.1.100:1234/v1/chat/completions");
+
+        store.settings.ai_doctor_custom_url =
+            "http://192.168.1.100:11434/v1/chat/completions".to_string();
+        let full = resolve_provider_target(&store, None);
+        assert_eq!(full.url, "http://192.168.1.100:11434/v1/chat/completions");
+
+        store.settings.ai_doctor_provider = "lmstudio".to_string();
+        store.settings.ai_doctor_custom_url.clear();
+        let lm = resolve_provider_target(&store, None);
+        assert_eq!(lm.url, "http://127.0.0.1:1234/v1/chat/completions");
+        assert!(!lm.key_required);
+    }
+
+    #[test]
+    fn extract_openai_message_text_handles_string_parts_and_reasoning() {
+        assert_eq!(
+            extract_openai_message_text(&json!({ "content": "plain reply" })),
+            "plain reply"
+        );
+        assert_eq!(
+            extract_openai_message_text(&json!({
+                "content": [
+                    { "type": "text", "text": "part one" },
+                    { "type": "text", "text": "part two" }
+                ]
+            })),
+            "part one\npart two"
+        );
+        assert_eq!(
+            extract_openai_message_text(&json!({
+                "content": "",
+                "reasoning_content": "thinking fallback"
+            })),
+            "thinking fallback"
+        );
+        assert_eq!(
+            extract_openai_message_text(&json!({
+                "content": null,
+                "reasoning": "alt reasoning"
+            })),
+            "alt reasoning"
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_single_shot_retries_without_temperature_on_400() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_temp = Arc::new(std::sync::Mutex::new(Vec::<bool>::new()));
+        let seen_clone = Arc::clone(&seen_temp);
+        let srv = tokio::spawn(async move {
+            for idx in 0..2 {
+                let Ok((mut s, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let body = req_str.split("\r\n\r\n").nth(1).unwrap_or("");
+                let has_temp = body.contains("\"temperature\"");
+                seen_clone.lock().unwrap().push(has_temp);
+                if idx == 0 {
+                    let msg = br#"{"error":{"message":"temperature unsupported"}}"#;
+                    let hdr = format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        msg.len()
+                    );
+                    let _ = s.write_all(hdr.as_bytes()).await;
+                    let _ = s.write_all(msg).await;
+                } else {
+                    let msg = br#"{"choices":[{"message":{"content":"","reasoning_content":"Diagnostic OK"}}]}"#;
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        msg.len()
+                    );
+                    let _ = s.write_all(hdr.as_bytes()).await;
+                    let _ = s.write_all(msg).await;
+                }
+            }
+        });
+
+        let target = ProviderTarget {
+            kind: ProviderKind::OpenAiCompat,
+            provider_name: "custom".to_string(),
+            model: "deepseek-r1".to_string(),
+            url: format!("http://{addr}/v1/chat/completions"),
+            api_key: "sk-test".to_string(),
+            key_required: true,
+            timeout_secs: 15,
+        };
+        let headers = build_auth_headers(&target);
+        let msgs = vec![json!({ "role": "user", "content": "status?" })];
+        let (text, mode) = run_openai_single_shot(&target, &headers, &msgs)
+            .await
+            .expect("retry without temperature should succeed");
+        assert_eq!(mode, "llm_single_shot");
+        assert_eq!(text, "Diagnostic OK");
+        assert_eq!(*seen_temp.lock().unwrap(), vec![true, false]);
+        srv.abort();
     }
 }

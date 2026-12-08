@@ -161,6 +161,8 @@ const TELEMETRY_PROTECTED_TOKENS = new Set([
   'xhttp',
   'ws',
   'quic',
+  'kcp',
+  'mkcp',
   'tcp',
   'udp',
   'tls',

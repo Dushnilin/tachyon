@@ -2761,6 +2761,30 @@ pub struct OutboundSource {
     #[serde(default)]
     pub transport_host: String,
     #[serde(default)]
+    pub plugin: String,
+    #[serde(default)]
+    pub plugin_opts: String,
+    #[serde(default)]
+    pub kcp_header_type: String,
+    #[serde(default)]
+    pub kcp_seed: String,
+    #[serde(default)]
+    pub kcp_mtu: u16,
+    #[serde(default)]
+    pub kcp_tti: u16,
+    #[serde(default)]
+    pub kcp_uplink_capacity: u32,
+    #[serde(default)]
+    pub kcp_downlink_capacity: u32,
+    #[serde(default)]
+    pub kcp_congestion: bool,
+    #[serde(default)]
+    pub kcp_read_buffer_size: u16,
+    #[serde(default)]
+    pub kcp_write_buffer_size: u16,
+    #[serde(default)]
+    pub kcp_raw: bool,
+    #[serde(default)]
     pub reality_public_key: String,
     #[serde(default)]
     pub reality_short_id: String,
@@ -3842,6 +3866,30 @@ pub struct InboundServer {
     pub transport_hosts: Vec<String>,
     #[serde(default)]
     pub transport_service_name: String,
+    #[serde(default)]
+    pub plugin: String,
+    #[serde(default)]
+    pub plugin_opts: String,
+    #[serde(default)]
+    pub kcp_header_type: String,
+    #[serde(default)]
+    pub kcp_seed: String,
+    #[serde(default)]
+    pub kcp_mtu: u16,
+    #[serde(default)]
+    pub kcp_tti: u16,
+    #[serde(default)]
+    pub kcp_uplink_capacity: u32,
+    #[serde(default)]
+    pub kcp_downlink_capacity: u32,
+    #[serde(default)]
+    pub kcp_congestion: bool,
+    #[serde(default)]
+    pub kcp_read_buffer_size: u16,
+    #[serde(default)]
+    pub kcp_write_buffer_size: u16,
+    #[serde(default)]
+    pub kcp_raw: bool,
 
     // Protocol-specific fields (TewFai, Hysteria2, TUIC, AnyTLS, ShadowTLS, Mieru, TrustTunnel, MASQUE, OpenConnect, MTProto, AmneziaWG, Tailscale)
     #[serde(default)]
@@ -4614,6 +4662,7 @@ impl RouterStoreData {
         s.apply_relax_probe_intervals_v1();
         s.apply_fail_closed_auto_defaults();
         s.apply_selective_tproxy_default_v1();
+        s.apply_disable_luci_launcher_auto_open_v1();
         s.apply_ai_lists_1_8();
         s.apply_strip_redundant_composite_parent_domains_v1();
         s.apply_separate_condition_domains_v1(None);
@@ -4630,6 +4679,7 @@ impl Default for RouterStoreData {
         s.apply_relax_probe_intervals_v1();
         s.apply_fail_closed_auto_defaults();
         s.apply_selective_tproxy_default_v1();
+        s.apply_disable_luci_launcher_auto_open_v1();
         s.apply_ai_lists_1_8();
         s.apply_strip_redundant_composite_parent_domains_v1();
         s.apply_separate_condition_domains_v1(None);
@@ -5196,6 +5246,19 @@ impl RouterStoreData {
             return false;
         }
         self.settings.selective_tproxy = true;
+        self.applied_migrations.push(MIGRATION_ID.to_string());
+        true
+    }
+
+    /// One-shot migration disabling `luci_launcher_auto_open` on upgraded installs
+    /// so visiting Services -> Tachyon in LuCI shows the manual launch page instead
+    /// of popping open a new tab automatically.
+    pub fn apply_disable_luci_launcher_auto_open_v1(&mut self) -> bool {
+        const MIGRATION_ID: &str = "disable_luci_launcher_auto_open_v1";
+        if self.applied_migrations.iter().any(|m| m == MIGRATION_ID) {
+            return false;
+        }
+        self.settings.luci_launcher_auto_open = false;
         self.applied_migrations.push(MIGRATION_ID.to_string());
         true
     }
@@ -7272,6 +7335,30 @@ impl RouterStoreData {
                         transport: b.opt("transport").unwrap_or("").to_string(),
                         transport_path: b.opt("transport_path").unwrap_or("").to_string(),
                         transport_host: b.opt("transport_host").unwrap_or("").to_string(),
+                        plugin: b.opt("plugin").unwrap_or("").to_string(),
+                        plugin_opts: b.opt("plugin_opts").unwrap_or("").to_string(),
+                        kcp_header_type: b.opt("kcp_header_type").unwrap_or("").to_string(),
+                        kcp_seed: b.opt("kcp_seed").unwrap_or("").to_string(),
+                        kcp_mtu: b.opt("kcp_mtu").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        kcp_tti: b.opt("kcp_tti").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        kcp_uplink_capacity: b
+                            .opt("kcp_uplink_capacity")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_downlink_capacity: b
+                            .opt("kcp_downlink_capacity")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_congestion: b.opt("kcp_congestion").is_some_and(parse_bool),
+                        kcp_read_buffer_size: b
+                            .opt("kcp_read_buffer_size")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_write_buffer_size: b
+                            .opt("kcp_write_buffer_size")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_raw: b.opt("kcp_raw").is_some_and(parse_bool),
                         reality_public_key: b.opt("reality_public_key").unwrap_or("").to_string(),
                         reality_short_id: b.opt("reality_short_id").unwrap_or("").to_string(),
                         tcp_fast_open: b.opt("tcp_fast_open").is_some_and(parse_bool),
@@ -8632,6 +8719,30 @@ impl RouterStoreData {
                             .opt("transport_service_name")
                             .unwrap_or("")
                             .to_string(),
+                        plugin: b.opt("plugin").unwrap_or("").to_string(),
+                        plugin_opts: b.opt("plugin_opts").unwrap_or("").to_string(),
+                        kcp_header_type: b.opt("kcp_header_type").unwrap_or("").to_string(),
+                        kcp_seed: b.opt("kcp_seed").unwrap_or("").to_string(),
+                        kcp_mtu: b.opt("kcp_mtu").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        kcp_tti: b.opt("kcp_tti").and_then(|s| s.parse().ok()).unwrap_or(0),
+                        kcp_uplink_capacity: b
+                            .opt("kcp_uplink_capacity")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_downlink_capacity: b
+                            .opt("kcp_downlink_capacity")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_congestion: b.opt("kcp_congestion").is_some_and(parse_bool),
+                        kcp_read_buffer_size: b
+                            .opt("kcp_read_buffer_size")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_write_buffer_size: b
+                            .opt("kcp_write_buffer_size")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                        kcp_raw: b.opt("kcp_raw").is_some_and(parse_bool),
                         anytls_padding_scheme: b
                             .opt("anytls_padding_scheme")
                             .unwrap_or("")
@@ -13680,6 +13791,9 @@ pub(crate) fn normalize_loaded_store_data(
     if parsed.apply_selective_tproxy_default_v1() {
         migrated = true;
     }
+    if parsed.apply_disable_luci_launcher_auto_open_v1() {
+        migrated = true;
+    }
     if parsed.apply_ai_lists_1_8() {
         migrated = true;
     }
@@ -18359,6 +18473,29 @@ config section 'discord_tcp'
         store.settings.selective_tproxy = false;
         assert!(!store.apply_selective_tproxy_default_v1());
         assert!(!store.settings.selective_tproxy);
+    }
+
+    #[test]
+    fn test_apply_disable_luci_launcher_auto_open_v1_migrates_once_and_respects_manual_on() {
+        let mut store = RouterStoreData::factory_defaults();
+        store
+            .applied_migrations
+            .retain(|m| m != "disable_luci_launcher_auto_open_v1");
+        store.settings.luci_launcher_auto_open = true;
+
+        assert!(store.apply_disable_luci_launcher_auto_open_v1());
+        assert!(!store.settings.luci_launcher_auto_open);
+        assert!(
+            store
+                .applied_migrations
+                .iter()
+                .any(|m| m == "disable_luci_launcher_auto_open_v1")
+        );
+
+        // User explicitly re-enables auto-open afterwards: migration must not override it again.
+        store.settings.luci_launcher_auto_open = true;
+        assert!(!store.apply_disable_luci_launcher_auto_open_v1());
+        assert!(store.settings.luci_launcher_auto_open);
     }
 
     #[test]

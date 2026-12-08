@@ -351,6 +351,9 @@ function normalizeTransportName(transport) {
       return 'TCP';
     case 'quic':
       return 'QUIC';
+    case 'kcp':
+    case 'mkcp':
+      return 'KCP';
     case 'upgrade':
     case 'httpupgrade':
       return 'HTTPUpgrade';
@@ -1351,6 +1354,8 @@ const SECTION_TELEMETRY_PROTECTED_TOKENS = new Set([
   'xhttp',
   'ws',
   'quic',
+  'kcp',
+  'mkcp',
   'tcp',
   'udp',
   'tls',
@@ -3966,6 +3971,7 @@ function proxyTransportChoices() {
     ['http', 'HTTP'],
     ['httpupgrade', 'HTTPUpgrade'],
     ['quic', 'QUIC'],
+    ['kcp', 'KCP (mKCP)'],
     ['xhttp', 'XHTTP'],
   ];
 }

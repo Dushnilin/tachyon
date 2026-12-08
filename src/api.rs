@@ -3893,6 +3893,25 @@ async fn dispatch_api(
             let res = core.probe_all_nodes_rtt().await;
             send_json(stream, 200, &json!({"latencies": res})).await
         }
+        ("GET", "/api/uplink-cache") => {
+            let current_uplink = crate::uplink_route_cache::detect_current_uplink_key();
+            let cache_path = crate::uplink_route_cache::cache_path_for_state(state);
+            let cache = crate::uplink_route_cache::load_uplink_cache(&cache_path);
+            send_json(
+                stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "current_uplink": current_uplink,
+                    "cache": cache,
+                }),
+            )
+            .await
+        }
+        ("POST", "/api/uplink-cache/reconcile") => {
+            let res = Box::pin(core.reconcile_uplink_routes("manual")).await;
+            send_json(stream, 200, &res).await
+        }
         ("GET", "/api/diagnostics/config-plan") | ("POST", "/api/agent/v1/config/plan") => {
             handle_config_plan(stream, state, method, body).await
         }
@@ -6423,6 +6442,7 @@ fn apply_settings_save_payload(
                     | "ai_persistent_smart_detect"
                     | "ai_proxy_health_enabled"
                     | "ai_dns_continuous_enabled"
+                    | "enable_ai_doctor"
                     | "enable_rag"
                     | "honeypot_enabled"
                     | "enable_badwan_interface_monitoring"

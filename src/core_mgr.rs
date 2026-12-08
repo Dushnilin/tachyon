@@ -7759,8 +7759,240 @@ impl CoreManager {
                 Self::save_selector_choice(&format!("sel-{section_id}"), node_tag);
             } else {
                 crate::ubus_bridge::invalidate_clash_proxies_mem_cache();
+                if let Some(uplink_key) = crate::uplink_route_cache::detect_current_uplink_key() {
+                    let cache_path = crate::uplink_route_cache::cache_path_for_state(&self.state);
+                    let mut cache = crate::uplink_route_cache::load_uplink_cache(&cache_path);
+                    let now = crate::store::unix_now_secs();
+                    crate::uplink_route_cache::record_winner(
+                        &mut cache,
+                        &uplink_key,
+                        &format!("sel-{section_id}"),
+                        node_tag,
+                        0,
+                        now,
+                    );
+                    let _ = crate::uplink_route_cache::save_uplink_cache(&cache_path, &mut cache);
+                }
             }
             Ok(())
+        })
+        .await
+    }
+
+    /// Verify candidate outbound nodes in staging for the active uplink and switch
+    /// selectors only after a successful core RTT probe.
+    pub async fn reconcile_uplink_routes(&self, reason: &str) -> Value {
+        let reason_owned = reason.to_string();
+        boxed_fut(|| async move {
+            let Some(uplink_key) = crate::uplink_route_cache::detect_current_uplink_key() else {
+                return json!({
+                    "ok": true,
+                    "skipped": true,
+                    "reason": "no_uplink",
+                });
+            };
+
+            #[cfg(feature = "monitoring-full")]
+            let _op_guard = self.selector_op_lock.lock().await;
+
+            let Ok(proxies_resp) = self.clash_request("GET", "/proxies", None).await else {
+                return json!({
+                    "ok": false,
+                    "uplink_key": uplink_key,
+                    "error": "core_unreachable",
+                });
+            };
+            let Some(proxies_map) = proxies_resp.get("proxies").and_then(Value::as_object) else {
+                return json!({
+                    "ok": true,
+                    "uplink_key": uplink_key,
+                    "switched": [],
+                    "checked_selectors": 0,
+                });
+            };
+
+            let sections: Vec<(String, Vec<String>)> = {
+                let d = self.state.data.read().await;
+                d.sections
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .map(|s| (s.id.clone(), s.balancer_refs.clone()))
+                    .collect()
+            };
+
+            let cache_path = crate::uplink_route_cache::cache_path_for_state(&self.state);
+            let mut cache = crate::uplink_route_cache::load_uplink_cache(&cache_path);
+            let now = crate::store::unix_now_secs();
+            let mut checked_selectors = 0usize;
+            let mut switched: Vec<Value> = Vec::new();
+            let mut store_updates: Vec<(String, String)> = Vec::new();
+            let mut seen_selectors = HashSet::new();
+
+            for (sec_id, bal_refs) in sections {
+                let candidates_names =
+                    Self::clash_selector_candidates(&sec_id, &bal_refs, Some(&proxies_resp));
+                let Some(selector_name) = candidates_names.into_iter().find(|name| {
+                    proxies_map.get(name).is_some_and(|entry| {
+                        entry
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+                    })
+                }) else {
+                    continue;
+                };
+                if !seen_selectors.insert(selector_name.clone()) {
+                    continue;
+                }
+                let Some(entry) = proxies_map.get(&selector_name) else {
+                    continue;
+                };
+                checked_selectors += 1;
+
+                let current_node = entry
+                    .get("now")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let raw_all: Vec<String> = entry
+                    .get("all")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let non_builtin: Vec<String> = raw_all
+                    .iter()
+                    .filter(|t| !matches!(t.as_str(), "DIRECT" | "REJECT"))
+                    .cloned()
+                    .collect();
+                let pool = if non_builtin.is_empty() {
+                    raw_all
+                } else {
+                    non_builtin
+                };
+                if pool.is_empty() {
+                    continue;
+                }
+
+                let cached_node = cache
+                    .uplinks
+                    .get(&uplink_key)
+                    .and_then(|u| u.selectors.get(&selector_name))
+                    .map(|e| e.node_tag.clone())
+                    .filter(|tag| pool.iter().any(|p| p == tag));
+
+                const MAX_STAGING_CANDIDATES: usize = 12;
+                let mut probe_list = Vec::with_capacity(MAX_STAGING_CANDIDATES);
+                let mut push_unique = |tag: &str| {
+                    if probe_list.len() < MAX_STAGING_CANDIDATES
+                        && !probe_list.iter().any(|x| x == tag)
+                        && pool.iter().any(|p| p == tag)
+                    {
+                        probe_list.push(tag.to_string());
+                    }
+                };
+                if let Some(ref c) = cached_node {
+                    push_unique(c);
+                }
+                if let Some(cur) = current_node {
+                    push_unique(cur);
+                }
+                for item in &pool {
+                    push_unique(item);
+                }
+
+                let rtts = self.probe_nodes_rtt_list(&probe_list).await;
+                if let Some(decision) = crate::uplink_route_cache::pick_staging_winner(
+                    current_node,
+                    cached_node.as_deref(),
+                    &rtts,
+                    &reason_owned,
+                ) {
+                    if current_node != Some(decision.target_node.as_str()) {
+                        let encoded = crate::store::url_encode_component(&selector_name);
+                        let payload = json!({ "name": decision.target_node }).to_string();
+                        if self
+                            .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
+                            .await
+                            .is_ok()
+                        {
+                            Self::save_selector_choice(&selector_name, &decision.target_node);
+                            if selector_name == format!("sel-{sec_id}") || selector_name == sec_id {
+                                store_updates.push((sec_id.clone(), decision.target_node.clone()));
+                            }
+                            crate::uplink_route_cache::record_winner(
+                                &mut cache,
+                                &uplink_key,
+                                &selector_name,
+                                &decision.target_node,
+                                decision.rtt_ms,
+                                now,
+                            );
+                            switched.push(json!({
+                                "selector": selector_name,
+                                "from": current_node.unwrap_or(""),
+                                "to": decision.target_node,
+                                "rtt_ms": decision.rtt_ms,
+                                "from_cache": decision.from_cache,
+                                "reason": decision.reason,
+                            }));
+                            let msg = format!(
+                                "Uplink '{uplink_key}': switched '{selector_name}' -> '{}' ({} ms, {})",
+                                decision.target_node, decision.rtt_ms, decision.reason
+                            );
+                            self.state
+                                .live
+                                .write()
+                                .await
+                                .push_event("info", "uplink_cache", &msg);
+                        }
+                    }
+                } else if let Some(cur) = current_node
+                    && let Some(&cur_rtt) = rtts.get(cur)
+                    && cur_rtt > 0
+                {
+                    crate::uplink_route_cache::record_winner(
+                        &mut cache,
+                        &uplink_key,
+                        &selector_name,
+                        cur,
+                        cur_rtt,
+                        now,
+                    );
+                }
+            }
+
+            if !store_updates.is_empty() {
+                let mut candidate = Box::new(self.state.data.read().await.clone());
+                let mut changed = false;
+                for (sec_id, target_tag) in &store_updates {
+                    if let Some(sec) = candidate.sections.iter_mut().find(|s| &s.id == sec_id)
+                        && sec.active_selected_tag != *target_tag
+                    {
+                        sec.active_selected_tag = target_tag.clone();
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let _ = transaction::commit_transaction(&self.state, *candidate).await;
+                }
+                crate::ubus_bridge::invalidate_clash_proxies_mem_cache();
+            }
+
+            let _ = crate::uplink_route_cache::save_uplink_cache(&cache_path, &mut cache);
+
+            json!({
+                "ok": true,
+                "uplink_key": uplink_key,
+                "switched": switched,
+                "checked_selectors": checked_selectors,
+            })
         })
         .await
     }
@@ -10286,30 +10518,7 @@ impl CoreManager {
                 }
 
                 let d = self.state.data.read().await;
-                for dev in &mut devices {
-                    if let Some(meta) = d.device_registry.get(&dev.ip) {
-                        if !meta.custom_name.is_empty() {
-                            dev.custom_name = meta.custom_name.clone();
-                        }
-                        if !meta.note.is_empty() {
-                            dev.note = meta.note.clone();
-                        }
-                        dev.static_lease = meta.static_lease;
-                        if dev.limit_up_bps == 0 {
-                            dev.limit_up_bps = meta.limit_up_bps;
-                        }
-                        if dev.limit_down_bps == 0 {
-                            dev.limit_down_bps = meta.limit_down_bps;
-                        }
-                    }
-                    if let Some(sec) = d
-                        .sections
-                        .iter()
-                        .find(|s| s.fully_routed_ips.iter().any(|ip| ip == &dev.ip))
-                    {
-                        dev.routed_section = sec.id.clone();
-                    }
-                }
+                sys_info::merge_configured_offline_devices(&mut devices, &d);
                 Some(devices)
             } else {
                 None

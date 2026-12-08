@@ -600,6 +600,7 @@ export const TachyonShellMethods = {
       async?: boolean;
       running?: boolean;
       job_id?: string;
+      error?: string;
     }>(Tachyon.AvailableMethods.AI_DOCTOR, startArgs, {
       timeout: 15000,
     });
@@ -610,11 +611,15 @@ export const TachyonShellMethods = {
       typeof startRes.data === 'object'
     ) {
       if (startRes.data.async) {
-        const deadline = Date.now() + 170000;
+        const deadline = Date.now() + 310000;
         while (Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 1500));
           const pollRes = await callBaseMethod<
-            Record<string, unknown> & { running?: boolean; success?: boolean }
+            Record<string, unknown> & {
+              running?: boolean;
+              success?: boolean;
+              error?: string;
+            }
           >(Tachyon.AvailableMethods.AI_DOCTOR, ['--status'], {
             timeout: 10000,
           });
@@ -624,15 +629,39 @@ export const TachyonShellMethods = {
             typeof pollRes.data === 'object'
           ) {
             if (pollRes.data.running === true) continue;
+            if (pollRes.data.success === false) {
+              return {
+                success: false as const,
+                data: pollRes.data,
+                error:
+                  typeof pollRes.data.error === 'string'
+                    ? pollRes.data.error
+                    : undefined,
+              };
+            }
             return {
-              success: pollRes.data.success !== false,
+              success: true as const,
               data: pollRes.data,
             };
           }
         }
-      } else if (startRes.data.success !== undefined) {
         return {
-          success: startRes.data.success !== false,
+          success: false as const,
+          error: 'AI Doctor request timed out',
+        };
+      } else if (startRes.data.success !== undefined) {
+        if (startRes.data.success === false) {
+          return {
+            success: false as const,
+            data: startRes.data,
+            error:
+              typeof startRes.data.error === 'string'
+                ? startRes.data.error
+                : undefined,
+          };
+        }
+        return {
+          success: true as const,
           data: startRes.data,
         };
       }
@@ -642,7 +671,7 @@ export const TachyonShellMethods = {
       Tachyon.AvailableMethods.AI_DOCTOR,
       query ? [query] : [],
       {
-        timeout: 120000,
+        timeout: 185000,
       },
     );
   },

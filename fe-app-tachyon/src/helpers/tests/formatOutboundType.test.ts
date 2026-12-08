@@ -118,4 +118,14 @@ describe('formatOutboundType', () => {
       { label: 'Transport', value: 'UDP' },
     ]);
   });
+
+  it('recognizes kcp/mkcp and quic transports in breakdown', () => {
+    expect(formatOutboundType('VLESS', 'kcp')).toBe('VLESS (KCP)');
+    expect(formatOutboundType('VLESS', 'quic')).toBe('VLESS (QUIC)');
+    const { rows: kcpRows } = parseNodeProtocolBreakdown('VLESS', 'kcp', 'kcp');
+    expect(kcpRows).toEqual([
+      { label: 'Protocol', value: 'VLESS' },
+      { label: 'Transport', value: 'kcp' },
+    ]);
+  });
 });

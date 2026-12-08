@@ -100,6 +100,7 @@ const TRANSPORT_CHOICES = [
   ['http', 'HTTP'],
   ['httpupgrade', 'HTTPUpgrade'],
   ['quic', 'QUIC'],
+  ['kcp', 'KCP (mKCP)'],
   ['xhttp', 'XHTTP'],
 ];
 

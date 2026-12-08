@@ -334,6 +334,8 @@ function populateTransportValues(option) {
   addOptionValue(option, 'grpc', 'gRPC');
   addOptionValue(option, 'http', 'HTTP');
   addOptionValue(option, 'httpupgrade', 'HTTPUpgrade');
+  addOptionValue(option, 'kcp', 'KCP (mKCP)');
+  addOptionValue(option, 'quic', 'QUIC');
   addOptionValue(option, 'xhttp', 'XHTTP');
 }
 
@@ -1439,6 +1441,16 @@ function getTransportParams(sectionId, params) {
     params.host = asList(
       uci.get(UCI_PACKAGE, sectionId, 'transport_hosts'),
     ).join(',');
+  } else if (transport === 'kcp' || transport === 'mkcp') {
+    params.type = 'kcp';
+    const headerType = uci.get(UCI_PACKAGE, sectionId, 'kcp_header_type') || '';
+    const seed = uci.get(UCI_PACKAGE, sectionId, 'kcp_seed') || '';
+    if (headerType && headerType !== 'none') {
+      params.headerType = headerType;
+    }
+    if (seed) {
+      params.seed = seed;
+    }
   }
 
   return transport;
@@ -1519,9 +1531,15 @@ function buildVmessLink(sectionId, identity, options = {}) {
     aid: uci.get(UCI_PACKAGE, sectionId, 'vmess_alter_id') || '0',
     scy: 'auto',
     net: transport === 'tcp' ? 'tcp' : transport,
-    type: 'none',
+    type:
+      transport === 'kcp' || transport === 'mkcp'
+        ? transportParams.headerType || 'none'
+        : 'none',
     host: transportParams.host || '',
-    path: transportParams.path || transportParams.serviceName || '',
+    path:
+      transport === 'kcp' || transport === 'mkcp'
+        ? transportParams.seed || ''
+        : transportParams.path || transportParams.serviceName || '',
     tls: security === 'tls' ? 'tls' : '',
     sni: uci.get(UCI_PACKAGE, sectionId, 'tls_server_name') || '',
     alpn: asList(uci.get(UCI_PACKAGE, sectionId, 'tls_alpn')).join(','),
@@ -1547,8 +1565,16 @@ function buildShadowsocksLink(sectionId, identity, options = {}) {
   const uriHost = formatHostForUri(host);
   const port = getClientPort(sectionId);
   const userInfo = base64UrlEncode(`${method}:${identity.password}`);
+  const plugin = `${uci.get(UCI_PACKAGE, sectionId, 'plugin') || ''}`.trim();
+  const pluginOpts =
+    `${uci.get(UCI_PACKAGE, sectionId, 'plugin_opts') || ''}`.trim();
+  let query = '';
+  if (plugin) {
+    const val = pluginOpts ? `${plugin};${pluginOpts}` : plugin;
+    query = `?plugin=${encodeURIComponent(val)}`;
+  }
 
-  return `ss://${userInfo}@${uriHost}:${port}#${encodeURIComponent(identity.name || sectionId)}`;
+  return `ss://${userInfo}@${uriHost}:${port}${query}#${encodeURIComponent(identity.name || sectionId)}`;
 }
 
 function buildSocksLink(sectionId, identity, options = {}) {
@@ -6560,6 +6586,38 @@ function createServerContent(section, options = {}) {
   o.depends({ protocol: 'vmess', transport: 'grpc' });
   o.depends({ protocol: 'trojan', transport: 'grpc' });
 
+  o = section.option(form.ListValue, 'kcp_header_type', _('mKCP header type'));
+  o.value('', _('None'));
+  o.value('srtp', 'SRTP');
+  o.value('utp', 'uTP');
+  o.value('wechat-video', 'WeChat Video');
+  o.value('dtls', 'DTLS');
+  o.value('wireguard', 'WireGuard');
+  o.value('dns', 'DNS');
+  o.default = '';
+  o.modalonly = true;
+  o.depends({ protocol: 'vless', transport: 'kcp' });
+  o.depends({ protocol: 'vmess', transport: 'kcp' });
+  o.depends({ protocol: 'trojan', transport: 'kcp' });
+
+  o = section.option(form.Value, 'kcp_seed', _('mKCP seed'));
+  o.password = true;
+  o.modalonly = true;
+  o.depends({ protocol: 'vless', transport: 'kcp' });
+  o.depends({ protocol: 'vmess', transport: 'kcp' });
+  o.depends({ protocol: 'trojan', transport: 'kcp' });
+
+  o = section.option(
+    form.Flag,
+    'kcp_congestion',
+    _('mKCP congestion control (BBR)'),
+  );
+  o.default = '0';
+  o.modalonly = true;
+  o.depends({ protocol: 'vless', transport: 'kcp' });
+  o.depends({ protocol: 'vmess', transport: 'kcp' });
+  o.depends({ protocol: 'trojan', transport: 'kcp' });
+
   o = section.option(form.ListValue, 'shadowsocks_method', _('Method'));
   o.value('aes-128-gcm', 'aes-128-gcm');
   o.value('aes-256-gcm', 'aes-256-gcm');
@@ -6580,6 +6638,20 @@ function createServerContent(section, options = {}) {
       generateShadowsocksPassword(value),
     );
   };
+
+  o = section.option(form.ListValue, 'plugin', _('SIP003 Plugin'));
+  o.value('', _('None'));
+  o.value('obfs-local', 'obfs-local (simple-obfs)');
+  o.value('v2ray-plugin', 'v2ray-plugin');
+  o.default = '';
+  o.modalonly = true;
+  o.depends('protocol', 'shadowsocks');
+
+  o = section.option(form.Value, 'plugin_opts', _('Plugin options'));
+  o.placeholder = 'obfs=http;obfs-host=www.bing.com';
+  o.modalonly = true;
+  o.depends({ protocol: 'shadowsocks', plugin: 'obfs-local' });
+  o.depends({ protocol: 'shadowsocks', plugin: 'v2ray-plugin' });
 
   o = section.option(
     form.Flag,

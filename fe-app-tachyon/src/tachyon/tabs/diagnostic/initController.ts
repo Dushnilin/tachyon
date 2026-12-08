@@ -1122,9 +1122,16 @@ async function handleRunAiDoctor() {
       (aiRes as { success?: boolean }).success ||
       (data && data.success !== false)
     ) {
-      const report = data
+      const baseReport = data
         ? String(data.report ?? data.summary ?? rawData ?? '')
         : String(rawData ?? '');
+      const llmErr =
+        typeof data?.llm_error === 'string' && data.llm_error.trim()
+          ? data.llm_error.trim()
+          : '';
+      const report = llmErr
+        ? `> ⚠️ **LLM:** ${llmErr}\n\n${baseReport}`
+        : baseReport;
       const quickFixes: string[] = Array.isArray(data?.quick_fixes)
         ? (data!.quick_fixes as string[])
         : String(data?.quick_fix ?? '')
@@ -1154,9 +1161,11 @@ async function handleRunAiDoctor() {
           }),
       });
     } else {
+      const rawError =
+        (aiRes as { error?: unknown }).error ?? data?.error ?? data?.message;
       const errorMsg =
-        typeof (aiRes as { error?: string }).error === 'string'
-          ? (aiRes as { error?: string }).error
+        typeof rawError === 'string' && rawError.trim()
+          ? rawError.trim()
           : _('Unknown error');
       showToast(_('AI Doctor failed') + ': ' + errorMsg, 'error');
     }

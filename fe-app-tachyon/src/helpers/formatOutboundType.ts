@@ -421,6 +421,8 @@ export function parseNodeProtocolBreakdown(
       low === 'http' ||
       low === 'httpupgrade' ||
       low === 'quic' ||
+      low === 'kcp' ||
+      low === 'mkcp' ||
       low === 'tcp'
     ) {
       hasTransportRow = true;

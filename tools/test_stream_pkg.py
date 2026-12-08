@@ -37,6 +37,10 @@ class StreamPackageTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, f"sh -n failed for {rel}: {proc.stderr}")
+        with open(os.path.join(REPO_ROOT, "openwrt", "tachyon-stream.init"), "r", encoding="utf-8") as f:
+            init_text = f.read()
+        self.assertIn("procd_set_param respawn 300 5 0", init_text)
+        self.assertIn("procd_set_param term_timeout 15", init_text)
 
     def test_stream_pkg_deterministic_ipk_apk_and_entware(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

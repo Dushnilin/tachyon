@@ -280,6 +280,14 @@ class OpenWrtPackageTest(unittest.TestCase):
                               mode="r:", ignore_zeros=True) as archive:
                 self.assertEqual(archive.extractfile("usr/bin/tachyon").read(), payload)
 
+    def test_tachyon_init_hardening(self):
+        init_path = ROOT / "openwrt" / "tachyon.init"
+        raw = init_path.read_bytes()
+        self.assertNotIn(b"\r", raw, "CR found in openwrt/tachyon.init")
+        text = raw.decode("utf-8")
+        self.assertIn("procd_set_param respawn 300 5 0", text)
+        self.assertIn("procd_set_param term_timeout 30", text)
+
 
 if __name__ == "__main__":
     unittest.main()

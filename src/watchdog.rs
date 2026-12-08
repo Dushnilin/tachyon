@@ -3653,6 +3653,7 @@ async fn run_wan_failover_check_inner(
         }
         if can_reload_core {
             let _ = boxed_core_reload(core).await;
+            let _ = Box::pin(core.reconcile_uplink_routes("wan_failover")).await;
         }
     }
 

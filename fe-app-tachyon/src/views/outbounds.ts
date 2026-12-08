@@ -101,6 +101,7 @@ const TRANSPORT_CHOICES = [
   'http',
   'httpupgrade',
   'quic',
+  'kcp',
   'xhttp',
 ];
 

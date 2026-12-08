@@ -52,7 +52,8 @@ start_service() {
 		--max-peers "$DEFAULT_MAX_PEERS"
 	procd_set_param env "TACHYON_STREAM_LOG=$LOG_FILE"
 	procd_set_param limits core="0 0" nofile="4096 8192"
-	procd_set_param respawn 3600 5 5
+	procd_set_param respawn 300 5 0
+	procd_set_param term_timeout 15
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance
