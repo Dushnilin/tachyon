@@ -338,28 +338,50 @@ jobs:
           EOF
 
       - name: Publish Release (create or update notes)
+        id: upload_release
         if: steps.existing_release.outputs.preserve != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: ${{ needs.prepare.outputs.tag }}
+          draft: true
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
-          make_latest: ${{ needs.prepare.outputs.make_latest }}
           body_path: /tmp/release_notes.md
           files: |
             release-assets/*
 
       - name: Publish Release (preserve existing notes)
+        id: upload_release_preserved
         if: steps.existing_release.outputs.preserve == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: ${{ needs.prepare.outputs.tag }}
+          draft: true
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
-          make_latest: ${{ needs.prepare.outputs.make_latest }}
           body_path: /tmp/preserved_release_notes.md
           files: |
             release-assets/*
+
+      - name: Publish release atomically
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.upload_release.outputs.id || steps.upload_release_preserved.outputs.id }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          MAKE_LATEST: ${{ needs.prepare.outputs.make_latest }}
+        run: |
+          set -euo pipefail
+          rid="${RELEASE_ID}"
+          if [[ -z "$rid" ]]; then
+            rid="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" --jq ".[] | select(.tag_name == \"${RELEASE_TAG}\") | .id" | head -n 1)"
+          fi
+          if [[ -z "$rid" ]]; then
+            echo "Failed to resolve release ID for ${RELEASE_TAG}" >&2
+            exit 1
+          fi
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${rid}" \
+            -F draft=false \
+            -f make_latest="${MAKE_LATEST}"
 
       - name: Purge jsDelivr branch cache
         if: always()

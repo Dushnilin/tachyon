@@ -2562,14 +2562,105 @@ pub async fn list_releases(
     ])
 }
 
+fn select_target_asset_with_env(
+    assets: &[Value],
+    canon: &str,
+    arch_kws: &[&str],
+    prefer_ext: &str,
+    edition: &str,
+    is_entware: bool,
+) -> Option<(String, String)> {
+    if is_entware {
+        match canon {
+            "tachyon" => select_entware_tachyon_asset_for_edition(assets, arch_kws, edition),
+            "sing_box" => select_entware_core_asset_for_edition(assets, arch_kws, edition),
+            _ => select_release_asset_for_edition(assets, arch_kws, edition),
+        }
+    } else {
+        select_openwrt_package_asset_for_edition(assets, arch_kws, prefer_ext, edition)
+    }
+}
+
+fn select_target_asset_for_component(
+    assets: &[Value],
+    canon: &str,
+    arch_kws: &[&str],
+    edition: &str,
+) -> Option<(String, String)> {
+    select_target_asset_with_env(
+        assets,
+        canon,
+        arch_kws,
+        preferred_openwrt_pkg_ext(),
+        edition,
+        crate::platform::is_entware(),
+    )
+}
+
+fn release_has_asset_for_target_with_env(
+    rel: &Value,
+    canon: &str,
+    arch_kws: &[&str],
+    prefer_ext: &str,
+    edition: &str,
+    is_entware: bool,
+) -> bool {
+    let Some(assets) = rel.get("assets").and_then(Value::as_array) else {
+        return true;
+    };
+    select_target_asset_with_env(assets, canon, arch_kws, prefer_ext, edition, is_entware).is_some()
+}
+
+fn release_has_asset_for_target(
+    rel: &Value,
+    canon: &str,
+    arch_kws: &[&str],
+    edition: &str,
+) -> bool {
+    release_has_asset_for_target_with_env(
+        rel,
+        canon,
+        arch_kws,
+        preferred_openwrt_pkg_ext(),
+        edition,
+        crate::platform::is_entware(),
+    )
+}
+
 pub fn pick_best_release(
     releases: &[Value],
     include_prerelease: bool,
     require_tachyon_v2: bool,
 ) -> Option<Value> {
+    pick_best_release_filtered(releases, include_prerelease, require_tachyon_v2, |_| true)
+}
+
+pub fn pick_best_ready_release(
+    releases: &[Value],
+    include_prerelease: bool,
+    require_tachyon_v2: bool,
+    canon: &str,
+    arch_kws: &[&str],
+    edition: &str,
+) -> Option<Value> {
+    pick_best_release_filtered(releases, include_prerelease, require_tachyon_v2, |rel| {
+        release_has_asset_for_target(rel, canon, arch_kws, edition)
+    })
+}
+
+fn pick_best_release_filtered<F>(
+    releases: &[Value],
+    include_prerelease: bool,
+    require_tachyon_v2: bool,
+    extra_pred: F,
+) -> Option<Value>
+where
+    F: Fn(&Value) -> bool,
+{
     let mut best: Option<(String, Value)> = None;
     for rel in releases {
-        if !release_matches_policy(rel, include_prerelease, require_tachyon_v2) {
+        if !release_matches_policy(rel, include_prerelease, require_tachyon_v2) || !extra_pred(rel)
+        {
             continue;
         }
         let tag = release_tag_str(rel);
@@ -2647,6 +2738,8 @@ async fn fetch_component_release_json(
     };
     let include_prerelease =
         resolve_component_include_prerelease(&channel, &cur_ver, store::TACHYON_VERSION);
+    let target_edition = resolve_target_edition_for_component(core, canon).await;
+    let arch_kws = detect_arch_keywords();
     let wanted_tag = tag.map(str::trim).filter(|s| !s.is_empty());
     let atom_url = format!("https://github.com/{repo}/releases.atom");
 
@@ -2705,7 +2798,16 @@ async fn fetch_component_release_json(
         let rest_best = match list_res {
             Ok(bytes) => serde_json::from_slice::<Vec<Value>>(&bytes)
                 .ok()
-                .and_then(|list| pick_best_release(&list, true, is_tachyon_self)),
+                .and_then(|list| {
+                    pick_best_ready_release(
+                        &list,
+                        true,
+                        is_tachyon_self,
+                        canon,
+                        &arch_kws,
+                        &target_edition,
+                    )
+                }),
             Err(_) => None,
         };
         (atom_best, rest_best)
@@ -2727,6 +2829,7 @@ async fn fetch_component_release_json(
         if let Ok(bytes) = latest_res
             && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
             && release_matches_policy(&val, false, is_tachyon_self)
+            && release_has_asset_for_target(&val, canon, &arch_kws, &target_edition)
         {
             rest_best = Some(val);
         }
@@ -2748,20 +2851,28 @@ async fn fetch_component_release_json(
             if let Ok(bytes) = fetch_github_no_cache(core, &tag_url, 10, proxy, true).await
                 && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
                 && release_matches_policy(&val, include_prerelease, is_tachyon_self)
+                && release_has_asset_for_target(&val, canon, &arch_kws, &target_edition)
             {
                 rest_best = Some(val);
             }
         }
     }
 
-    if rest_best.is_none() && atom_best.is_none() {
+    if rest_best.is_none() {
         for (per_page, timeout_secs) in [(15usize, 15u64), (30usize, 18u64)] {
             let list_url =
                 format!("https://api.github.com/repos/{repo}/releases?per_page={per_page}");
             if let Ok(bytes) =
                 fetch_github_no_cache(core, &list_url, timeout_secs, proxy, true).await
                 && let Ok(list) = serde_json::from_slice::<Vec<Value>>(&bytes)
-                && let Some(best) = pick_best_release(&list, include_prerelease, is_tachyon_self)
+                && let Some(best) = pick_best_ready_release(
+                    &list,
+                    include_prerelease,
+                    is_tachyon_self,
+                    canon,
+                    &arch_kws,
+                    &target_edition,
+                )
             {
                 rest_best = Some(best);
                 break;
@@ -2855,12 +2966,18 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
                 &target_edition,
             )
             .await;
+            let arch_kws = detect_arch_keywords();
+            let has_ready_assets =
+                release_has_asset_for_target(&rel, canon, &arch_kws, &target_edition);
             let mut status = classify_version_status(&current, &latest);
             if status == "latest"
                 && (target_edition != installed_edition
                     || same_release_build_differs(&local_sha, &remote_sha, &local_fp, &remote_fp))
             {
                 status = "outdated_same_release";
+            }
+            if !has_ready_assets {
+                status = "latest";
             }
             let msg =
                 format_check_update_msg(disp, status, &current, &latest, &local_sha, &remote_sha);
@@ -2891,7 +3008,9 @@ async fn perform_check_update(core: &Arc<CoreManager>, canon: &str, job_id: Opti
                 "updated_at": now,
             });
             attach_build_metadata(&mut payload, &local_sha, &remote_sha, &local_fp, &remote_fp);
-            write_component_check_cache(canon, &payload);
+            if has_ready_assets {
+                write_component_check_cache(canon, &payload);
+            }
             payload
         }
         Err(e) => {
@@ -3586,22 +3705,7 @@ async fn stage_release_binary(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let arch_kws = detect_arch_keywords();
-    let selected = if crate::platform::is_entware() {
-        match canon {
-            "tachyon" => {
-                select_entware_tachyon_asset_for_edition(assets, &arch_kws, &target_edition)
-            }
-            "sing_box" => select_entware_core_asset_for_edition(assets, &arch_kws, &target_edition),
-            _ => select_release_asset_for_edition(assets, &arch_kws, &target_edition),
-        }
-    } else {
-        select_openwrt_package_asset_for_edition(
-            assets,
-            &arch_kws,
-            preferred_openwrt_pkg_ext(),
-            &target_edition,
-        )
-    };
+    let selected = select_target_asset_for_component(assets, canon, &arch_kws, &target_edition);
     let Some((asset_name, asset_url)) = selected else {
         return Err(component_error_payload(
             canon,
@@ -9624,6 +9728,113 @@ arch mipsel-3.4_kn 20
             build_conntrack_udp_delete_args("engage.cloudflareclient.com", 1701),
             vec!["-D", "-p", "udp", "--dport", "1701"]
         );
+    }
+
+    #[test]
+    fn pick_best_ready_release_skips_incomplete_and_keeps_atom_entries() {
+        let ready_prev = json!({
+            "tag_name": "v2.0.1",
+            "prerelease": false,
+            "draft": false,
+            "assets": [
+                {
+                    "name": "tachyon-aarch64-v2.0.1_light.apk",
+                    "browser_download_url": "https://example/tachyon-aarch64-v2.0.1_light.apk"
+                }
+            ]
+        });
+        let incomplete_empty = json!({
+            "tag_name": "v2.0.2",
+            "prerelease": false,
+            "draft": false,
+            "assets": []
+        });
+        let incomplete_full_only = json!({
+            "tag_name": "v2.0.3",
+            "prerelease": false,
+            "draft": false,
+            "assets": [
+                {
+                    "name": "tachyon-aarch64-v2.0.3.apk",
+                    "browser_download_url": "https://example/tachyon-aarch64-v2.0.3.apk"
+                }
+            ]
+        });
+        let ready_new = json!({
+            "tag_name": "v2.0.4",
+            "prerelease": false,
+            "draft": false,
+            "assets": [
+                {
+                    "name": "tachyon-aarch64-v2.0.4.apk",
+                    "browser_download_url": "https://example/tachyon-aarch64-v2.0.4.apk"
+                },
+                {
+                    "name": "tachyon-aarch64-v2.0.4_light.apk",
+                    "browser_download_url": "https://example/tachyon-aarch64-v2.0.4_light.apk"
+                }
+            ]
+        });
+        let atom_entry = json!({
+            "tag": "v2.0.5",
+            "version": "2.0.5",
+            "prerelease": false,
+            "draft": false
+        });
+
+        // Empty or full-only assets must be skipped in favor of earlier complete light release.
+        let picked_fallback = pick_best_release_filtered(
+            &[
+                incomplete_empty.clone(),
+                incomplete_full_only.clone(),
+                ready_prev.clone(),
+            ],
+            false,
+            true,
+            |rel| {
+                release_has_asset_for_target_with_env(
+                    rel,
+                    "tachyon",
+                    &["aarch64", "arm64"],
+                    ".apk",
+                    "light",
+                    false,
+                )
+            },
+        )
+        .expect("must fall back to complete light release");
+        assert_eq!(picked_fallback["tag_name"], "v2.0.1");
+
+        // When target _light asset is present, the newer release is selected.
+        let picked_new = pick_best_release_filtered(
+            &[incomplete_full_only, ready_new.clone(), ready_prev.clone()],
+            false,
+            true,
+            |rel| {
+                release_has_asset_for_target_with_env(
+                    rel,
+                    "tachyon",
+                    &["aarch64", "arm64"],
+                    ".apk",
+                    "light",
+                    false,
+                )
+            },
+        )
+        .expect("must select complete newer light release");
+        assert_eq!(picked_new["tag_name"], "v2.0.4");
+
+        // Atom entries carry no assets array and must remain eligible.
+        let picked_atom = pick_best_ready_release(
+            &[ready_new, atom_entry],
+            false,
+            true,
+            "tachyon",
+            &["aarch64", "arm64"],
+            "light",
+        )
+        .expect("must keep Atom candidate without assets field");
+        assert_eq!(picked_atom["tag"], "v2.0.5");
     }
 }
 
