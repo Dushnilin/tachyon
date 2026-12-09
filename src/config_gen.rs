@@ -25495,7 +25495,11 @@ fn resolve_section_outbound(
                 "interval": "60s",
                 "tolerance": 150,
                 "interrupt_exist_connections": false,
-                "idle_timeout": "30m"
+                "idle_timeout": "30m",
+                "balancer": {
+                    "early_abort_threshold": 6,
+                    "early_abort_quarantine": "300s"
+                }
             }));
         }
         priority_bal_tag = Some(auto_bal_tag.clone());
@@ -25758,6 +25762,7 @@ fn build_balancer_outbound(
     if is_priority && !tiers.is_empty() {
         balancer_opts.insert("tiers".into(), json!(tiers));
     }
+    let early_abort_active = bal.passive_check && bal.early_abort != Some(false);
     if !bal.passive_check {
         balancer_opts.insert("passive_check".into(), json!(false));
         if bal.early_abort.is_none() {
@@ -25772,26 +25777,26 @@ fn build_balancer_outbound(
             "early_abort_threshold".into(),
             json!(bal.early_abort_threshold),
         );
+    } else if early_abort_active {
+        balancer_opts.insert("early_abort_threshold".into(), json!(6));
     }
     let ea_quarantine_raw = bal.early_abort_quarantine.trim();
-    if !ea_quarantine_raw.is_empty() {
-        let dur = if ea_quarantine_raw.bytes().all(|b| b.is_ascii_digit()) {
-            format!("{ea_quarantine_raw}s")
-        } else {
-            let lower = ea_quarantine_raw.to_ascii_lowercase();
-            if lower.ends_with("ms")
-                || lower.ends_with('s')
-                || lower.ends_with('m')
-                || lower.ends_with('h')
-            {
-                ea_quarantine_raw.to_string()
-            } else {
-                String::new()
-            }
-        };
-        if !dur.is_empty() {
-            balancer_opts.insert("early_abort_quarantine".into(), json!(dur));
-        }
+    let normalized_ea_quarantine = if ea_quarantine_raw.is_empty() {
+        None
+    } else if ea_quarantine_raw.bytes().all(|b| b.is_ascii_digit()) {
+        Some(format!("{ea_quarantine_raw}s"))
+    } else {
+        let lower = ea_quarantine_raw.to_ascii_lowercase();
+        (lower.ends_with("ms")
+            || lower.ends_with('s')
+            || lower.ends_with('m')
+            || lower.ends_with('h'))
+        .then(|| ea_quarantine_raw.to_string())
+    };
+    if let Some(dur) =
+        normalized_ea_quarantine.or_else(|| early_abort_active.then(|| "300s".to_string()))
+    {
+        balancer_opts.insert("early_abort_quarantine".into(), json!(dur));
     }
     if !balancer_opts.is_empty() {
         obj.insert("balancer".into(), Value::Object(balancer_opts));
@@ -40786,6 +40791,8 @@ proxies:
         assert!(bal.get("passive_check").is_none());
         assert_eq!(bal["balancer"]["passive_check"], json!(false));
         assert_eq!(bal["balancer"]["early_abort"], json!(false));
+        assert!(bal["balancer"].get("early_abort_threshold").is_none());
+        assert!(bal["balancer"].get("early_abort_quarantine").is_none());
         assert!(bal.get("interval_jitter").is_none());
         assert!(bal["balancer"].get("balancer_pool").is_none());
         assert_eq!(bal["mode"], "priority");
@@ -40806,6 +40813,148 @@ proxies:
         assert_eq!(bal_ea["balancer"]["early_abort"], json!(false));
         assert_eq!(bal_ea["balancer"]["early_abort_threshold"], json!(4));
         assert_eq!(bal_ea["balancer"]["early_abort_quarantine"], json!("45s"));
+
+        // Early-abort disabled explicitly with zero/empty overrides preserves omission.
+        store.balancers[0].early_abort_threshold = 0;
+        store.balancers[0].early_abort_quarantine.clear();
+        let cfg_ea_off = compile_core_config_with_wan6(&store, false).expect("compile ea off");
+        let bal_ea_off = cfg_ea_off["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "bal-Main-bal_prio")
+            .expect("balancer outbound ea off");
+        assert_eq!(bal_ea_off["balancer"]["early_abort"], json!(false));
+        assert!(
+            bal_ea_off["balancer"]
+                .get("early_abort_threshold")
+                .is_none()
+        );
+        assert!(
+            bal_ea_off["balancer"]
+                .get("early_abort_quarantine")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_balancer_priority_early_abort_antiflap_defaults_and_overrides() {
+        let mut store = RouterStoreData::default();
+        store.outbound_groups.clear();
+        store.conditions.clear();
+        store.sections.clear();
+        store.outbound_sources = vec![OutboundSource {
+            id: "src_pool".to_string(),
+            enabled: true,
+            source_type: "links".to_string(),
+            proxy_links: vec![
+                "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443#wg-primary"
+                    .to_string(),
+                "vless://22222222-2222-2222-2222-222222222222@198.51.100.11:443#hy2-backup"
+                    .to_string(),
+            ],
+            ..Default::default()
+        }];
+        store.balancers = vec![crate::store::BalancerConfig {
+            id: "bal_prio".to_string(),
+            enabled: true,
+            name: "Priority".to_string(),
+            balancer_type: "priority".to_string(),
+            mode: "priority".to_string(),
+            ..Default::default()
+        }];
+        store.sections = vec![
+            RoutingSection {
+                id: "sec_explicit".to_string(),
+                enabled: true,
+                label: "Explicit".to_string(),
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["src_pool".to_string()],
+                balancer_refs: vec!["bal_prio".to_string()],
+                user_domains: vec!["example.com".to_string()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_auto".to_string(),
+                enabled: true,
+                label: "Auto".to_string(),
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                section_selection_mode: "priority_failover".to_string(),
+                outbound_source_refs: vec!["src_pool".to_string()],
+                user_domains: vec!["auto.example".to_string()],
+                ..Default::default()
+            },
+        ];
+
+        // 1) Auto defaults: early_abort NOT forced false, threshold=6, quarantine="300s".
+        let cfg_auto = compile_core_config(&store).expect("compile auto defaults");
+        let obs_auto = cfg_auto["outbounds"].as_array().unwrap();
+        let bal_explicit = obs_auto
+            .iter()
+            .find(|o| o["tag"] == "bal-sec_explicit-bal_prio")
+            .expect("explicit priority balancer");
+        assert!(bal_explicit["balancer"].get("early_abort").is_none());
+        assert_eq!(bal_explicit["balancer"]["early_abort_threshold"], json!(6));
+        assert_eq!(
+            bal_explicit["balancer"]["early_abort_quarantine"],
+            json!("300s")
+        );
+
+        let bal_auto_fo = obs_auto
+            .iter()
+            .find(|o| o["tag"] == "bal-sec_auto-auto-failover")
+            .expect("auto failover balancer");
+        assert!(bal_auto_fo["balancer"].get("early_abort").is_none());
+        assert_eq!(bal_auto_fo["balancer"]["early_abort_threshold"], json!(6));
+        assert_eq!(
+            bal_auto_fo["balancer"]["early_abort_quarantine"],
+            json!("300s")
+        );
+
+        // 2) Explicit overrides with passive_check=true and early_abort=Some(true).
+        store.balancers[0].early_abort = Some(true);
+        store.balancers[0].early_abort_threshold = 5;
+        store.balancers[0].early_abort_quarantine = "180".to_string();
+        let cfg_override = compile_core_config(&store).expect("compile explicit overrides");
+        let bal_override = cfg_override["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "bal-sec_explicit-bal_prio")
+            .expect("override balancer");
+        assert_eq!(bal_override["balancer"]["early_abort"], json!(true));
+        assert_eq!(bal_override["balancer"]["early_abort_threshold"], json!(5));
+        assert_eq!(
+            bal_override["balancer"]["early_abort_quarantine"],
+            json!("180s")
+        );
+
+        // 3) passive_check=false with zero/empty threshold/quarantine never emits Auto 6/300s.
+        store.balancers[0].passive_check = false;
+        store.balancers[0].early_abort = None;
+        store.balancers[0].early_abort_threshold = 0;
+        store.balancers[0].early_abort_quarantine.clear();
+        let cfg_passive_off = compile_core_config(&store).expect("compile passive off");
+        let bal_passive_off = cfg_passive_off["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "bal-sec_explicit-bal_prio")
+            .expect("passive off balancer");
+        assert_eq!(bal_passive_off["balancer"]["passive_check"], json!(false));
+        assert_eq!(bal_passive_off["balancer"]["early_abort"], json!(false));
+        assert!(
+            bal_passive_off["balancer"]
+                .get("early_abort_threshold")
+                .is_none()
+        );
+        assert!(
+            bal_passive_off["balancer"]
+                .get("early_abort_quarantine")
+                .is_none()
+        );
     }
 
     #[test]
