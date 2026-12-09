@@ -6858,6 +6858,7 @@ fn build_desync_outbound_json(tag: &str, p: &DesyncParams<'_>, with_defaults: bo
 fn apply_desync_settings_to_outbounds(
     outbounds: &mut [Value],
     settings: &crate::store::GlobalSettings,
+    failover_desync_tags: &HashSet<String>,
 ) {
     let extra_map = {
         let raw = settings.desync_extra.trim();
@@ -6874,7 +6875,21 @@ fn apply_desync_settings_to_outbounds(
         if obj.get("type").and_then(Value::as_str) != Some("desync") {
             continue;
         }
-        if settings.desync_addr_health && !obj.contains_key("address_health") {
+        if let Some(ref extra) = extra_map {
+            for (k, v) in extra {
+                if k == "type" || k == "tag" {
+                    continue;
+                }
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        let is_failover_desync = obj
+            .get("tag")
+            .and_then(Value::as_str)
+            .is_some_and(|t| failover_desync_tags.contains(t));
+        if (settings.desync_addr_health || is_failover_desync)
+            && !obj.contains_key("address_health")
+        {
             obj.insert(
                 "address_health".into(),
                 json!({
@@ -6885,13 +6900,220 @@ fn apply_desync_settings_to_outbounds(
                 }),
             );
         }
-        if let Some(ref extra) = extra_map {
-            for (k, v) in extra {
-                if k == "type" || k == "tag" {
-                    continue;
-                }
-                obj.insert(k.clone(), v.clone());
+        if is_failover_desync
+            && obj.get("udp_fake") != Some(&Value::Bool(true))
+            && !obj.contains_key("fallback_outbound")
+        {
+            obj.insert("fallback_outbound".into(), json!("block"));
+            if !obj.contains_key("fallback_on") {
+                obj.insert("fallback_on".into(), json!(["quic_dead"]));
             }
+        }
+    }
+}
+
+/// Collect `desync` outbound tags that participate in any enabled section alongside
+/// at least one non-desync backup candidate (multi-source, `section_refs`, or `fallback_section`).
+fn collect_failover_desync_tags(
+    outbounds: &[Value],
+    endpoints: &[Value],
+    section_outbound_tags: &HashMap<String, String>,
+) -> HashSet<String> {
+    let mut desync_tags: HashSet<&str> = HashSet::new();
+    let mut non_desync_leaf_tags: HashSet<&str> = HashSet::new();
+    let mut group_members: HashMap<&str, Vec<&str>> = HashMap::new();
+
+    for ob in outbounds {
+        let Some(obj) = ob.as_object() else {
+            continue;
+        };
+        let Some(tag) = obj
+            .get("tag")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
+        if let Some(members) = obj.get("outbounds").and_then(Value::as_array) {
+            let member_tags: Vec<&str> = members
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .collect();
+            group_members.insert(tag, member_tags);
+        } else if ty == "desync" {
+            desync_tags.insert(tag);
+        } else if !matches!(ty, "block" | "reject") {
+            non_desync_leaf_tags.insert(tag);
+        }
+    }
+    for ep in endpoints {
+        let Some(obj) = ep.as_object() else {
+            continue;
+        };
+        let Some(tag) = obj
+            .get("tag")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
+        if !matches!(ty, "block" | "reject") {
+            non_desync_leaf_tags.insert(tag);
+        }
+    }
+
+    let mut failover_tags = HashSet::new();
+    if desync_tags.is_empty() {
+        return failover_tags;
+    }
+
+    for root_tag in section_outbound_tags.values() {
+        let root = root_tag.as_str();
+        if !group_members.contains_key(root) {
+            continue;
+        }
+        let mut stack: Vec<&str> = vec![root];
+        let mut visited: HashSet<&str> = HashSet::new();
+        let mut sec_desyncs: Vec<&str> = Vec::new();
+        let mut has_non_desync_backup = false;
+
+        while let Some(tag) = stack.pop() {
+            if !visited.insert(tag) {
+                continue;
+            }
+            if let Some(members) = group_members.get(tag) {
+                for &m in members {
+                    if !visited.contains(m) {
+                        stack.push(m);
+                    }
+                }
+            } else if desync_tags.contains(tag) {
+                sec_desyncs.push(tag);
+            } else if tag == "direct" || non_desync_leaf_tags.contains(tag) {
+                has_non_desync_backup = true;
+            }
+        }
+
+        if has_non_desync_backup {
+            for d in sec_desyncs {
+                failover_tags.insert(d.to_string());
+            }
+        }
+    }
+    failover_tags
+}
+
+/// Return `true` when `tag` resolves via default selection or primary balancer Tier 1
+/// to a `desync` outbound, so `emit_tunneled_quic_reject` does not break UDP on backup.
+fn outbound_primary_is_desync(
+    tag: &str,
+    outbounds: &[Value],
+    visited: &mut HashSet<String>,
+) -> bool {
+    let trimmed = tag.trim();
+    if trimmed.is_empty() || !visited.insert(trimmed.to_string()) {
+        return false;
+    }
+    let Some(obj) = outbounds
+        .iter()
+        .find(|o| o.get("tag").and_then(Value::as_str) == Some(trimmed))
+        .and_then(Value::as_object)
+    else {
+        return false;
+    };
+    let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    if ty == "desync" {
+        return true;
+    }
+    if ty == "selector" {
+        if let Some(def) = obj.get("default").and_then(Value::as_str)
+            && outbound_primary_is_desync(def, outbounds, visited)
+        {
+            return true;
+        }
+        if let Some(first_member) = obj
+            .get("outbounds")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_str)
+            && let Some(first_obj) = outbounds
+                .iter()
+                .find(|o| o.get("tag").and_then(Value::as_str) == Some(first_member))
+                .and_then(Value::as_object)
+            && first_obj.get("type").and_then(Value::as_str) == Some("urltest")
+            && outbound_primary_is_desync(first_member, outbounds, visited)
+        {
+            return true;
+        }
+        return false;
+    }
+    if ty == "urltest" {
+        if let Some(tiers) = obj
+            .get("balancer")
+            .and_then(|b| b.get("tiers"))
+            .and_then(Value::as_array)
+            && let Some(tier1) = tiers.first().and_then(Value::as_array)
+        {
+            return tier1
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|t| outbound_primary_is_desync(t, outbounds, visited));
+        }
+        if let Some(first) = obj
+            .get("outbounds")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_str)
+        {
+            return outbound_primary_is_desync(first, outbounds, visited);
+        }
+    }
+    false
+}
+
+/// Cap WARP endpoint/outbound MTU below `(tun_mtu - 80)` when `tun_mtu` is under 1500
+/// (e.g. L2TP ~1460) to avoid outer+inner WireGuard fragmentation.
+fn apply_warp_l2tp_mtu_cap(
+    outbounds: &mut [Value],
+    endpoints: &mut [Value],
+    store: &RouterStoreData,
+) {
+    if store.settings.tun_mtu == 0 || store.settings.tun_mtu >= 1500 {
+        return;
+    }
+    let cap = u64::from(store.settings.tun_mtu.saturating_sub(80).max(1280)).clamp(1280, 1420);
+    let mut warp_tags: HashSet<String> = HashSet::new();
+    for s in store.outbound_sources.iter().filter(|s| s.enabled) {
+        if s.source_type == "warp" {
+            warp_tags.insert(format!("warp-{}", s.id));
+        } else if s.source_type == "warp_auto" {
+            for node in &s.cached_nodes {
+                if !node.tag.trim().is_empty() {
+                    warp_tags.insert(node.tag.clone());
+                }
+            }
+        }
+    }
+    if warp_tags.is_empty() {
+        return;
+    }
+    for item in outbounds.iter_mut().chain(endpoints.iter_mut()) {
+        let Some(obj) = item.as_object_mut() else {
+            continue;
+        };
+        let Some(tag) = obj.get("tag").and_then(Value::as_str) else {
+            continue;
+        };
+        if !warp_tags.contains(tag) {
+            continue;
+        }
+        if let Some(cur) = obj.get("mtu").and_then(Value::as_u64)
+            && cur > cap
+        {
+            obj.insert("mtu".into(), json!(cap));
         }
     }
 }
@@ -7414,16 +7636,14 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
             obj.insert("private_key".into(), json!(priv_key));
             obj.insert("peer_public_key".into(), json!(pub_key));
             obj.insert("local_address".into(), json!(local_addrs));
-            obj.insert(
-                "mtu".into(),
-                json!(if src.warp_mtu > 0 {
-                    src.warp_mtu
-                } else if src.wg_mtu > 0 {
-                    src.wg_mtu
-                } else {
-                    1280
-                }),
-            );
+            let raw_warp_mtu = if src.warp_mtu > 0 {
+                src.warp_mtu
+            } else if src.wg_mtu > 0 {
+                src.wg_mtu
+            } else {
+                1280
+            };
+            obj.insert("mtu".into(), json!(raw_warp_mtu.clamp(1280, 1420)));
             let reserved_raw = if !src.warp_reserved.trim().is_empty() {
                 &src.warp_reserved
             } else {
@@ -18486,7 +18706,8 @@ fn compile_core_config_with_rt_dir(
             && target_outbound_tag != "block"
             && !target_outbound_tag.starts_with("desync-")
             && sec.connection_type != "desync"
-            && sec.action != "desync";
+            && sec.action != "desync"
+            && !outbound_primary_is_desync(&target_outbound_tag, &outbounds, &mut HashSet::new());
         let rule_allows_udp_443 = |base_rule: &Value| -> bool {
             let Some(obj) = base_rule.as_object() else {
                 return false;
@@ -19657,7 +19878,10 @@ fn compile_core_config_with_rt_dir(
         sanitize_dialer_fragments(endpoints);
         sanitize_tewfai_outbounds(outbounds);
         apply_settings_tcp_profile(outbounds, endpoints, &store.settings.tcp_profile);
-        apply_desync_settings_to_outbounds(outbounds, &store.settings);
+        apply_warp_l2tp_mtu_cap(outbounds, endpoints, store);
+        let failover_desync_tags =
+            collect_failover_desync_tags(outbounds, endpoints, section_outbound_tags);
+        apply_desync_settings_to_outbounds(outbounds, &store.settings, &failover_desync_tags);
 
         if !lan_accessible_inbounds.is_empty() {
             outbounds.push(json!({
@@ -25423,25 +25647,41 @@ fn resolve_section_outbound(
                     bal_clone.fallback_section.clear();
                 } else if !bal_clone.fallback_section.trim().is_empty() {
                     let fb_key = bal_clone.fallback_section.trim().to_string();
-                    if let Some(child_sec) = sec_map.get(fb_key.as_str()).copied()
-                        && child_sec.enabled
-                        && !visited.contains(&child_sec.id)
-                    {
-                        let resolved_fb = resolve_section_outbound(
-                            child_sec,
-                            sources,
-                            source_tag_map,
-                            group_tag_map,
-                            sec_map,
-                            bal_map,
-                            outbounds,
-                            endpoints,
-                            ts_dns_metas,
-                            seen_outbound_tags,
-                            visited,
-                        );
-                        if !resolved_fb.is_empty() {
-                            bal_clone.fallback_section = resolved_fb;
+                    if let Some(child_sec) = sec_map.get(fb_key.as_str()).copied() {
+                        if child_sec.enabled && !visited.contains(&child_sec.id) {
+                            let resolved_fb = resolve_section_outbound(
+                                child_sec,
+                                sources,
+                                source_tag_map,
+                                group_tag_map,
+                                sec_map,
+                                bal_map,
+                                outbounds,
+                                endpoints,
+                                ts_dns_metas,
+                                seen_outbound_tags,
+                                visited,
+                            );
+                            if !resolved_fb.is_empty() {
+                                if crate::store::is_fail_closed_section(sec)
+                                    && resolved_fb == "direct"
+                                {
+                                    bal_clone.fallback_section.clear();
+                                } else {
+                                    if resolved_fb != "block"
+                                        && !balancer_member_tags
+                                            .iter()
+                                            .any(|existing| existing == &resolved_fb)
+                                    {
+                                        balancer_member_tags.push(resolved_fb.clone());
+                                    }
+                                    bal_clone.fallback_section = resolved_fb;
+                                }
+                            } else {
+                                bal_clone.fallback_section.clear();
+                            }
+                        } else {
+                            bal_clone.fallback_section.clear();
                         }
                     }
                 }
@@ -25633,6 +25873,9 @@ fn build_balancer_outbound(
     let fb = bal.fallback_section.trim();
     let mut tiers = priority_tiers.to_vec();
     if !fb.is_empty() && !tags.iter().any(|t| t == fb) {
+        if tiers.is_empty() && is_balancer_priority(bal) && !tags.is_empty() {
+            tiers.push(tags.clone());
+        }
         tags.push(fb.to_string());
         if !tiers.is_empty() {
             tiers.push(vec![fb.to_string()]);
@@ -45412,5 +45655,568 @@ proxies:
                 String::from_utf8_lossy(&out.stderr)
             );
         }
+    }
+
+    fn make_synthetic_warp_auto_source(id: &str, slots: u8) -> OutboundSource {
+        let cached_nodes = (1..=slots)
+            .map(|slot| {
+                let tag = format!("warp-auto-main-{slot}");
+                ParsedProxyNode {
+                    tag: tag.clone(),
+                    protocol: "wireguard".to_string(),
+                    server: format!("198.51.100.{}", 10 + slot),
+                    server_port: 2408,
+                    outbound_json: json!({
+                        "type": "wireguard",
+                        "tag": tag,
+                        "server": format!("198.51.100.{}", 10 + slot),
+                        "server_port": 2408,
+                        "private_key": "cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=",
+                        "peer_public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
+                        "local_address": ["172.16.0.2/32"],
+                        "mtu": 1280
+                    }),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        OutboundSource {
+            id: id.to_string(),
+            enabled: true,
+            name: format!("WARP Auto {id}"),
+            source_type: "warp_auto".to_string(),
+            warp_auto_count: slots,
+            cached_nodes,
+            ..Default::default()
+        }
+    }
+
+    fn make_synthetic_desync_source(id: &str, quic_fake: bool, opts: &str) -> OutboundSource {
+        OutboundSource {
+            id: id.to_string(),
+            enabled: true,
+            name: format!("Desync {id}"),
+            source_type: "desync".to_string(),
+            desync_preset: if opts.is_empty() {
+                "auto".to_string()
+            } else {
+                String::new()
+            },
+            desync_quic_fake: quic_fake,
+            desync_opts: opts.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_desync_failover_auto_address_health_and_quic_dead_block_coordination() {
+        let mut store = RouterStoreData::default();
+        store.settings.desync_addr_health = false;
+        store.settings.desync_addr_fail_threshold = 0; // clamped to 1
+        store.settings.desync_addr_quarantine_secs = 99999; // clamped to 7200
+        store.settings.desync_addr_probe_attribution = true;
+
+        store.outbound_sources = vec![
+            make_synthetic_desync_source("primary", false, ""),
+            make_synthetic_desync_source("standalone", false, ""),
+            make_synthetic_desync_source("failclosed", false, ""),
+            make_synthetic_desync_source(
+                "custom_fb",
+                false,
+                "mode=fake_split fallback_outbound=direct",
+            ),
+            make_synthetic_desync_source("extra_ov", false, ""),
+            make_synthetic_warp_auto_source("warp_auto", 2),
+        ];
+        store.balancers = vec![
+            crate::store::BalancerConfig {
+                id: "bal_fb".to_string(),
+                enabled: true,
+                balancer_type: "priority".to_string(),
+                mode: "priority".to_string(),
+                fallback_section: "sec_warp_child".to_string(),
+                ..Default::default()
+            },
+            crate::store::BalancerConfig {
+                id: "bal_pool_only_ds".to_string(),
+                enabled: true,
+                balancer_type: "priority".to_string(),
+                mode: "priority".to_string(),
+                balancer_pool: vec!["desync-standalone".to_string()],
+                ..Default::default()
+            },
+        ];
+        store.sections = vec![
+            // 1. Multi-source direct sel-* hybrid section
+            RoutingSection {
+                id: "sec_multi".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["primary".to_string(), "warp_auto".to_string()],
+                user_domains: vec!["multi.example.org".to_string()],
+                ..Default::default()
+            },
+            // 2. Child WARP Auto section used by fallback_section and section_refs
+            RoutingSection {
+                id: "sec_warp_child".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["warp_auto".to_string()],
+                user_domains: vec!["warpchild.example.org".to_string()],
+                ..Default::default()
+            },
+            // 3. Balancer with fallback_section
+            RoutingSection {
+                id: "sec_bal_fb".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["custom_fb".to_string()],
+                balancer_refs: vec!["bal_fb".to_string()],
+                user_domains: vec!["balfb.example.org".to_string()],
+                ..Default::default()
+            },
+            // 4. Child adaptive-desync-default section composed via section_refs
+            RoutingSection {
+                id: "sec_def_desync".to_string(),
+                enabled: true,
+                action: "desync".to_string(),
+                connection_type: "desync".to_string(),
+                user_domains: vec!["defonly.example.org".to_string()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_ref_parent".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                section_refs: vec!["sec_def_desync".to_string(), "sec_warp_child".to_string()],
+                user_domains: vec!["secref.example.org".to_string()],
+                ..Default::default()
+            },
+            // 5. Standalone desync (no backup candidate -> must NOT auto-enable)
+            RoutingSection {
+                id: "sec_standalone".to_string(),
+                enabled: true,
+                action: "desync".to_string(),
+                connection_type: "desync".to_string(),
+                outbound_source_refs: vec!["standalone".to_string()],
+                balancer_refs: vec!["bal_pool_only_ds".to_string()],
+                user_domains: vec!["standalone.example.org".to_string()],
+                ..Default::default()
+            },
+            // 6. Fail-closed desync with only block (no backup candidate -> must NOT auto-enable)
+            RoutingSection {
+                id: "sec_failclosed".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["failclosed".to_string()],
+                fail_policy: "block".to_string(),
+                user_domains: vec!["failclosed.example.org".to_string()],
+                ..Default::default()
+            },
+        ];
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let obs = cfg["outbounds"].as_array().expect("outbounds");
+        let find_ob = |tag: &str| {
+            obs.iter()
+                .find(|o| o["tag"] == tag)
+                .unwrap_or_else(|| panic!("missing outbound {tag}"))
+        };
+
+        let ds_primary = find_ob("desync-primary");
+        assert_eq!(
+            ds_primary["address_health"],
+            json!({
+                "enabled": true,
+                "fail_threshold": 1,
+                "quarantine_secs": 7200,
+                "probe_attribution": true,
+            })
+        );
+        assert_eq!(ds_primary["fallback_outbound"], json!("block"));
+        assert_eq!(ds_primary["fallback_on"], json!(["quic_dead"]));
+
+        let ds_default = find_ob("adaptive-desync-default");
+        assert_eq!(ds_default["address_health"]["enabled"], json!(true));
+        assert_eq!(ds_default["fallback_outbound"], json!("block"));
+        assert_eq!(ds_default["fallback_on"], json!(["quic_dead"]));
+
+        let ds_custom = find_ob("desync-custom_fb");
+        assert_eq!(ds_custom["address_health"]["enabled"], json!(true));
+        assert_eq!(
+            ds_custom["fallback_outbound"],
+            json!("direct"),
+            "explicit fallback_outbound in desync_opts must be preserved"
+        );
+        assert!(ds_custom.get("fallback_on").is_none());
+
+        for non_failover in ["desync-standalone", "desync-failclosed"] {
+            let ob = find_ob(non_failover);
+            assert!(
+                ob.get("address_health").is_none(),
+                "{non_failover} without backup must not auto-enable address_health: {ob}"
+            );
+            assert!(
+                ob.get("fallback_outbound").is_none(),
+                "{non_failover} without backup must not set fallback_outbound: {ob}"
+            );
+        }
+
+        // Verify extra_map overrides are respected without clobbering.
+        store.settings.desync_extra =
+            r#"{"address_health":{"enabled":false},"fallback_outbound":"direct"}"#.to_string();
+        let cfg_extra = compile_core_config_with_wan6(&store, false).expect("compile extra");
+        let ds_primary_extra = cfg_extra["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "desync-primary")
+            .unwrap();
+        assert_eq!(
+            ds_primary_extra["address_health"],
+            json!({"enabled": false})
+        );
+        assert_eq!(ds_primary_extra["fallback_outbound"], json!("direct"));
+        assert!(ds_primary_extra.get("fallback_on").is_none());
+    }
+
+    #[test]
+    fn test_desync_failover_preserves_udp_fake_true_without_quic_dead_block() {
+        let mut store = RouterStoreData::default();
+        store.settings.desync_addr_health = false;
+        store.outbound_sources = vec![
+            make_synthetic_desync_source("udp_on", true, ""),
+            make_synthetic_desync_source("udp_extra", false, ""),
+            make_synthetic_warp_auto_source("warp_auto", 2),
+        ];
+        store.sections = vec![RoutingSection {
+            id: "sec_udp".to_string(),
+            enabled: true,
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["udp_on".to_string(), "warp_auto".to_string()],
+            user_domains: vec!["udp.example.org".to_string()],
+            ..Default::default()
+        }];
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let ds_udp = cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "desync-udp_on")
+            .expect("desync-udp_on");
+        assert_eq!(ds_udp["udp_fake"], json!(true));
+        assert_eq!(ds_udp["address_health"]["enabled"], json!(true));
+        assert!(
+            ds_udp.get("fallback_outbound").is_none(),
+            "udp_fake=true must not insert fallback_outbound=block: {ds_udp}"
+        );
+        assert!(ds_udp.get("fallback_on").is_none());
+
+        store.sections[0].outbound_source_refs =
+            vec!["udp_extra".to_string(), "warp_auto".to_string()];
+        store.settings.desync_extra = r#"{"udp_fake":true}"#.to_string();
+        let cfg_extra = compile_core_config_with_wan6(&store, false).expect("compile extra");
+        let ds_extra = cfg_extra["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "desync-udp_extra")
+            .expect("desync-udp_extra");
+        assert_eq!(ds_extra["udp_fake"], json!(true));
+        assert!(ds_extra.get("fallback_outbound").is_none());
+    }
+
+    #[test]
+    fn test_tunneled_quic_reject_skips_desync_primary_hybrid_selectors_but_rejects_pure_proxy() {
+        let mut store = RouterStoreData::default();
+        store.settings.ipv6_mode = "off".to_string();
+        store.settings.fakeip_enabled = false;
+        store.settings.disable_quic_mode = "tunneled".to_string();
+        store.outbound_sources = vec![
+            OutboundSource {
+                id: "src_proxy".to_string(),
+                enabled: true,
+                source_type: "proxy_links".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-1111-4111-8111-111111111111@vpn.example.org:443?security=tls#ProxyNode"
+                        .to_string(),
+                ],
+                ..Default::default()
+            },
+            make_synthetic_desync_source("primary", false, ""),
+            make_synthetic_warp_auto_source("warp_auto", 2),
+        ];
+        store.balancers = vec![
+            crate::store::BalancerConfig {
+                id: "bal_desync_t1".to_string(),
+                enabled: true,
+                balancer_type: "priority".to_string(),
+                mode: "priority".to_string(),
+                outbound_group_levels: vec!["primary".to_string(), "warp_auto".to_string()],
+                ..Default::default()
+            },
+            crate::store::BalancerConfig {
+                id: "bal_proxy_t1".to_string(),
+                enabled: true,
+                balancer_type: "priority".to_string(),
+                mode: "priority".to_string(),
+                outbound_group_levels: vec!["src_proxy".to_string(), "primary".to_string()],
+                ..Default::default()
+            },
+        ];
+        store.sections = vec![
+            // Direct sel-* hybrid desync + WARP Auto
+            RoutingSection {
+                id: "sec_sel_hybrid".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["primary".to_string(), "warp_auto".to_string()],
+                domains: vec!["selhybrid.example.org".to_string()],
+                ..Default::default()
+            },
+            // Balancer-backed hybrid with Tier 1 = desync (even when active_selected_tag points to backup)
+            RoutingSection {
+                id: "sec_bal_hybrid".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["primary".to_string(), "warp_auto".to_string()],
+                balancer_refs: vec!["bal_desync_t1".to_string()],
+                active_selected_tag: "warp-auto-main-1".to_string(),
+                domains: vec!["balhybrid.example.org".to_string()],
+                ..Default::default()
+            },
+            // Pure non-desync proxy section (must still emit UDP/443 reject)
+            RoutingSection {
+                id: "sec_pure_proxy".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["src_proxy".to_string()],
+                domains: vec!["pureproxy.example.org".to_string()],
+                ..Default::default()
+            },
+            // Priority balancer where Tier 1 is non-desync proxy (must still emit UDP/443 reject)
+            RoutingSection {
+                id: "sec_proxy_t1".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["src_proxy".to_string(), "primary".to_string()],
+                balancer_refs: vec!["bal_proxy_t1".to_string()],
+                domains: vec!["proxyt1.example.org".to_string()],
+                ..Default::default()
+            },
+        ];
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let rules = cfg["route"]["rules"].as_array().expect("route rules");
+        let has_quic_reject_for = |domain: &str| {
+            rules.iter().any(|r| {
+                r.get("action").and_then(Value::as_str) == Some("reject")
+                    && r.to_string().contains(domain)
+                    && r["rules"].as_array().is_some_and(|arr| {
+                        arr.contains(&json!({ "network": "udp", "port": [443] }))
+                    })
+            })
+        };
+
+        assert!(
+            !has_quic_reject_for("selhybrid.example.org"),
+            "direct sel-* hybrid desync+WARP must skip pre-selector UDP/443 reject"
+        );
+        assert!(
+            !has_quic_reject_for("balhybrid.example.org"),
+            "bal Tier 1 desync+WARP must skip pre-selector UDP/443 reject"
+        );
+        assert!(
+            has_quic_reject_for("pureproxy.example.org"),
+            "pure non-desync proxy section must keep UDP/443 reject"
+        );
+        assert!(
+            has_quic_reject_for("proxyt1.example.org"),
+            "proxy Tier 1 section must keep UDP/443 reject"
+        );
+    }
+
+    #[test]
+    fn test_fallback_section_multislot_warp_auto_included_in_parent_selector_and_tiers() {
+        let mut store = RouterStoreData::default();
+        store.outbound_sources = vec![
+            make_synthetic_desync_source("primary", false, ""),
+            make_synthetic_warp_auto_source("warp_auto", 3),
+        ];
+        store.balancers = vec![crate::store::BalancerConfig {
+            id: "bal_prio".to_string(),
+            enabled: true,
+            balancer_type: "priority".to_string(),
+            mode: "priority".to_string(),
+            fallback_section: "sec_warp_auto".to_string(),
+            ..Default::default()
+        }];
+        store.sections = vec![
+            RoutingSection {
+                id: "sec_warp_auto".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["warp_auto".to_string()],
+                user_domains: vec!["warp-only.example.org".to_string()],
+                ..Default::default()
+            },
+            RoutingSection {
+                id: "sec_media".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["primary".to_string()],
+                balancer_refs: vec!["bal_prio".to_string()],
+                user_domains: vec!["video.example.org".to_string()],
+                ..Default::default()
+            },
+        ];
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile");
+        let obs = cfg["outbounds"].as_array().expect("outbounds");
+
+        let sel_warp = obs
+            .iter()
+            .find(|o| o["tag"] == "sel-sec_warp_auto")
+            .expect("sel-sec_warp_auto");
+        assert_eq!(
+            sel_warp["outbounds"],
+            json!(["warp-auto-main-1", "warp-auto-main-2", "warp-auto-main-3"])
+        );
+
+        let bal_media = obs
+            .iter()
+            .find(|o| o["tag"] == "bal-sec_media-bal_prio")
+            .expect("bal-sec_media-bal_prio");
+        assert_eq!(
+            bal_media["outbounds"],
+            json!(["desync-primary", "sel-sec_warp_auto"])
+        );
+        assert_eq!(
+            bal_media["balancer"]["tiers"],
+            json!([["desync-primary"], ["sel-sec_warp_auto"]])
+        );
+
+        let sel_media = obs
+            .iter()
+            .find(|o| o["tag"] == "sel-sec_media")
+            .expect("sel-sec_media");
+        let sel_media_members = sel_media["outbounds"]
+            .as_array()
+            .expect("sel_media outbounds");
+        assert!(
+            sel_media_members.contains(&json!("sel-sec_warp_auto")),
+            "parent sel-sec_media must include resolved fallback_section target: {sel_media_members:?}"
+        );
+
+        // Disabled fallback_section must be cleared cleanly rather than emitting a dangling ID.
+        store.sections[0].enabled = false;
+        let cfg_disabled_fb =
+            compile_core_config_with_wan6(&store, false).expect("compile disabled fb");
+        let bal_disabled = cfg_disabled_fb["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "bal-sec_media-bal_prio")
+            .unwrap();
+        assert_eq!(bal_disabled["outbounds"], json!(["desync-primary"]));
+        store.sections[0].enabled = true;
+
+        // Also validate compiled schema against tachyon-core when available.
+        let core_bin = std::env::var_os("TACHYON_CORE_BIN")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file());
+        if let Some(bin) = core_bin {
+            let tmp = std::env::temp_dir()
+                .join(format!("tachyon_pr8_fb_test_{}.json", std::process::id()));
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&cfg).unwrap()).unwrap();
+            let out = std::process::Command::new(&bin)
+                .args(["check", "-c"])
+                .arg(&tmp)
+                .output()
+                .expect("run tachyon-core check");
+            let _ = std::fs::remove_file(&tmp);
+            assert!(
+                out.status.success(),
+                "PR #8 fallback_section config must pass tachyon-core check: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn test_warp_mtu_clamping_and_l2tp_double_encap_cap() {
+        let make_warp_src = |mtu: u16| OutboundSource {
+            id: "warp_l2tp".to_string(),
+            enabled: true,
+            source_type: "warp".to_string(),
+            warp_server: "162.159.192.1".to_string(),
+            warp_server_port: 2408,
+            warp_private_key: "cGFzc3dvcmRwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=".to_string(),
+            warp_peer_public_key: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=".to_string(),
+            warp_local_address: "172.16.0.2/32".to_string(),
+            warp_mtu: mtu,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            build_source_outbounds(&make_warp_src(0))[0].1["mtu"],
+            json!(1280)
+        );
+        assert_eq!(
+            build_source_outbounds(&make_warp_src(900))[0].1["mtu"],
+            json!(1280)
+        );
+        assert_eq!(
+            build_source_outbounds(&make_warp_src(1360))[0].1["mtu"],
+            json!(1360)
+        );
+        assert_eq!(
+            build_source_outbounds(&make_warp_src(1500))[0].1["mtu"],
+            json!(1420)
+        );
+
+        let compiled_warp_mtu = |warp_mtu: u16, tun_mtu: u16| -> u64 {
+            let mut store = RouterStoreData::default();
+            store.settings.tun_mtu = tun_mtu;
+            store.outbound_sources = vec![make_warp_src(warp_mtu)];
+            store.sections = vec![RoutingSection {
+                id: "sec_warp".to_string(),
+                enabled: true,
+                action: "proxy".to_string(),
+                connection_type: "proxy".to_string(),
+                outbound_source_refs: vec!["warp_l2tp".to_string()],
+                user_domains: vec!["example.org".to_string()],
+                ..Default::default()
+            }];
+            let cfg = compile_core_config_with_wan6(&store, false).expect("compile warp mtu");
+            cfg["endpoints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["tag"] == "warp-warp_l2tp")
+                .expect("warp-warp_l2tp endpoint")["mtu"]
+                .as_u64()
+                .expect("mtu u64")
+        };
+
+        assert_eq!(compiled_warp_mtu(1420, 1500), 1420);
+        assert_eq!(compiled_warp_mtu(1420, 0), 1420);
+        assert_eq!(compiled_warp_mtu(1420, 1460), 1380);
+        assert_eq!(compiled_warp_mtu(1420, 1400), 1320);
+        assert_eq!(compiled_warp_mtu(1420, 1320), 1280);
+        assert_eq!(compiled_warp_mtu(0, 1460), 1280);
     }
 }
