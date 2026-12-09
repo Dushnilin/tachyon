@@ -123,6 +123,12 @@ export function reasonLabel(reason: string): string {
         'Ручной возврат на основной узел',
         'Manual restore to primary node',
       );
+    case 'desync_degradation':
+    case 'native_desync_degradation':
+      return tr(
+        'Деградация потока Desync (дросселирование/таймаут)',
+        'Desync stream degradation (throttling/timeout)',
+      );
     default:
       return tr('Причина неизвестна', 'Unknown reason');
   }

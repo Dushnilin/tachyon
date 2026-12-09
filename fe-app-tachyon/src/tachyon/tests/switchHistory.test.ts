@@ -67,6 +67,12 @@ describe('switchHistory (#485 reasons & human-readable names)', () => {
     expect(reasonLabel('manual_restore')).toBe(
       'Ручной возврат на основной узел',
     );
+    expect(reasonLabel('desync_degradation')).toBe(
+      'Деградация потока Desync (дросселирование/таймаут)',
+    );
+    expect(reasonLabel('native_desync_degradation')).toBe(
+      'Деградация потока Desync (дросселирование/таймаут)',
+    );
   });
 
   it('renders human-readable group and node labels plus core decided_at while keeping raw tags in title', () => {
