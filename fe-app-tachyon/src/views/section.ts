@@ -3303,8 +3303,6 @@ function currentSectionPriorityTierChoices(section_id, selectedValues = []) {
     result.push({ value: v, label: `${label || v}`.trim(), ...extra });
   };
 
-  const dpiTypes = new Set(['desync']);
-
   const secGroupRefs = new Set(
     currentSourceOptionValues(section_id, 'outbound_group_refs'),
   );
@@ -3351,7 +3349,6 @@ function currentSectionPriorityTierChoices(section_id, selectedValues = []) {
     const sid = src && src['.name'];
     if (!sid || src.enabled === '0') return;
     const stypeLower = String(src.source_type || 'subscription').toLowerCase();
-    if (dpiTypes.has(stypeLower)) return;
     const stype = stypeLower.toUpperCase();
     const pfx = src.node_prefix ? ` [${src.node_prefix}]` : ` [${stype}]`;
     const tierName = `${src.name || src.label || sid}`.trim();
