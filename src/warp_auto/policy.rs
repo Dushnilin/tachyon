@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use crate::config_gen::parse_awg_h_value;
 use crate::core_mgr::CoreManager;
 use crate::crypto_gen::sha256_bytes_hex;
 use crate::snapshots::data_dir_for_state;
@@ -299,7 +300,145 @@ pub fn validate_masque_sni(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// Validate MASQUE SNI and AmneziaWG overrides only for fields active under the selected transport.
+pub fn validate_warp_auto_overrides(src: &OutboundSource) -> Result<(), String> {
+    if src.source_type != "warp_auto" {
+        return Ok(());
+    }
+    let proto = WarpAutoProtocol::parse(&src.warp_auto_protocol);
+    if matches!(
+        proto,
+        WarpAutoProtocol::Auto | WarpAutoProtocol::Masque | WarpAutoProtocol::MasqueH2
+    ) && let Some(sni) = opt_trimmed(src.warp_auto_sni.as_deref())
+    {
+        validate_masque_sni(sni)?;
+    }
+
+    if matches!(
+        proto,
+        WarpAutoProtocol::Auto | WarpAutoProtocol::Awg20 | WarpAutoProtocol::Awg31
+    ) {
+        if let Some(jc) = src.warp_auto_awg_jc
+            && jc > 128
+        {
+            return Err("AWG Jc must be between 0 and 128".to_string());
+        }
+        if let Some(jmin) = src.warp_auto_awg_jmin
+            && jmin > 1280
+        {
+            return Err("AWG Jmin must be between 0 and 1280".to_string());
+        }
+        if let Some(jmax) = src.warp_auto_awg_jmax
+            && jmax > 1280
+        {
+            return Err("AWG Jmax must be between 0 and 1280".to_string());
+        }
+        let (def_jmin, def_jmax) = if proto == WarpAutoProtocol::Awg20 {
+            (WARP_AUTO_AWG20_JMIN, WARP_AUTO_AWG20_JMAX)
+        } else {
+            (WARP_AUTO_AWG31_JMIN, WARP_AUTO_AWG31_JMAX)
+        };
+        let eff_jmin = src.warp_auto_awg_jmin.unwrap_or(def_jmin);
+        let eff_jmax = src.warp_auto_awg_jmax.unwrap_or(def_jmax);
+        if eff_jmin > eff_jmax {
+            return Err(format!(
+                "AWG Jmin ({eff_jmin}) cannot exceed effective Jmax ({eff_jmax})"
+            ));
+        }
+        if let Some(s1) = src.warp_auto_awg_s1
+            && s1 > 1132
+        {
+            return Err("AWG S1 must be between 0 and 1132".to_string());
+        }
+        if let Some(s2) = src.warp_auto_awg_s2
+            && s2 > 1188
+        {
+            return Err("AWG S2 must be between 0 and 1188".to_string());
+        }
+        if let Some(mtu) = src.warp_auto_awg_mtu
+            && !(576..=1500).contains(&mtu)
+        {
+            return Err("AWG MTU must be between 576 and 1500".to_string());
+        }
+        for (name, opt_raw) in [
+            ("H1", src.warp_auto_awg_h1.as_deref()),
+            ("H2", src.warp_auto_awg_h2.as_deref()),
+            ("H3", src.warp_auto_awg_h3.as_deref()),
+            ("H4", src.warp_auto_awg_h4.as_deref()),
+        ] {
+            if let Some(raw) = opt_trimmed(opt_raw) {
+                let valid = parse_awg_h_value(raw).is_some_and(|v| v.as_u64() != Some(0));
+                if !valid {
+                    return Err(format!(
+                        "AWG {name} must be a non-zero integer or range (e.g. 1 or 100-200)"
+                    ));
+                }
+            }
+        }
+    }
+
+    if matches!(proto, WarpAutoProtocol::Auto | WarpAutoProtocol::Awg31) {
+        if let Some(s3) = src.warp_auto_awg_s3
+            && s3 > 1216
+        {
+            return Err("AWG S3 must be between 0 and 1216".to_string());
+        }
+        if let Some(s4) = src.warp_auto_awg_s4
+            && s4 > 1248
+        {
+            return Err("AWG S4 must be between 0 and 1248".to_string());
+        }
+        for (name, opt_raw) in [
+            ("J1", src.warp_auto_awg_j1.as_deref()),
+            ("J2", src.warp_auto_awg_j2.as_deref()),
+            ("J3", src.warp_auto_awg_j3.as_deref()),
+            ("I1", src.warp_auto_awg_i1.as_deref()),
+            ("I2", src.warp_auto_awg_i2.as_deref()),
+            ("I3", src.warp_auto_awg_i3.as_deref()),
+            ("I4", src.warp_auto_awg_i4.as_deref()),
+            ("I5", src.warp_auto_awg_i5.as_deref()),
+        ] {
+            if let Some(raw) = opt_trimmed(opt_raw)
+                && (raw.len() > 2048 || raw.chars().any(|c| matches!(c, '\r' | '\n' | '\0')))
+            {
+                return Err(format!(
+                    "AWG {name} signature exceeds 2048 chars or contains invalid characters"
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub fn source_config_hash(src: &OutboundSource) -> String {
+    let proto = WarpAutoProtocol::parse(&src.warp_auto_protocol);
+    let effective_sni = if matches!(
+        proto,
+        WarpAutoProtocol::Auto | WarpAutoProtocol::Masque | WarpAutoProtocol::MasqueH2
+    ) {
+        resolve_effective_masque_sni(src)
+    } else {
+        String::new()
+    };
+    let effective_awg = if proto == WarpAutoProtocol::Auto || proto.is_awg() {
+        let p_key = if proto == WarpAutoProtocol::Awg20 {
+            "awg20"
+        } else {
+            "awg31"
+        };
+        ResolvedWarpAutoAwgProfile::resolve_for_protocol(src, p_key)
+            .map(|p| {
+                json!({
+                    "mtu": p.mtu,
+                    "sig": p.params_signature(),
+                    "i1": p.i1,
+                })
+            })
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
     let canonical = json!({
         "enabled": src.enabled,
         "protocol": src.warp_auto_protocol,
@@ -307,8 +446,8 @@ pub fn source_config_hash(src: &OutboundSource) -> String {
         "interval_mins": effective_interval_mins(src),
         "replace_degraded": src.warp_auto_replace_degraded,
         "scanner": src.warp_auto_scanner,
-        "sni": src.warp_auto_sni,
-        "i1": src.warp_auto_awg_i1,
+        "sni": effective_sni,
+        "awg": effective_awg,
         "targets": src.warp_auto_custom_targets,
         "conservative": effective_conservative(src),
         "inc_colos": normalize_code_list(&src.warp_auto_include_colos),
@@ -902,12 +1041,15 @@ pub(crate) fn strip_pem_armour(raw: &str) -> String {
         .join("")
 }
 
-pub fn slot_to_parsed_proxy_node(slot: &WarpSlotState) -> Option<ParsedProxyNode> {
+pub fn slot_to_parsed_proxy_node_with_source(
+    slot: &WarpSlotState,
+    src: Option<&OutboundSource>,
+) -> Option<ParsedProxyNode> {
     if slot.health == SlotHealthState::Empty || slot.endpoint.trim().is_empty() {
         return None;
     }
-    let is_masque = slot.protocol == "masque" || slot.protocol == "masque-h2";
-    let outbound_json = if is_masque {
+    let is_masque = is_masque_protocol(&slot.protocol);
+    let mut outbound_json = if is_masque {
         let vhttp = if slot.protocol == "masque-h2" {
             "h2"
         } else {
@@ -986,29 +1128,21 @@ pub fn slot_to_parsed_proxy_node(slot: &WarpSlotState) -> Option<ParsedProxyNode
             obj.insert("reserved".into(), json!(slot.account.wg_reserved));
         }
         obj.insert("mtu".into(), json!(WARP_AUTO_FIXED_MTU));
-        if slot.protocol == "awg31" {
-            let i1 = if slot.i1.trim().is_empty() {
-                DEFAULT_AWG_I1
-            } else {
-                slot.i1.trim()
-            };
-            obj.insert("jc".into(), json!(WARP_AUTO_AWG31_JC));
-            obj.insert("jmin".into(), json!(WARP_AUTO_AWG31_JMIN));
-            obj.insert("jmax".into(), json!(WARP_AUTO_AWG31_JMAX));
-            obj.insert("s1".into(), json!(0));
-            obj.insert("s2".into(), json!(0));
-            obj.insert("s3".into(), json!(0));
-            obj.insert("s4".into(), json!(0));
-            obj.insert("h1".into(), json!(1));
-            obj.insert("h2".into(), json!(2));
-            obj.insert("h3".into(), json!(3));
-            obj.insert("h4".into(), json!(4));
-            obj.insert("i1".into(), json!(i1));
-            obj.insert("content_padding_addition".into(), json!("16-128"));
-            obj.insert("random_trailers".into(), json!(true));
+        if let Some(mut profile) = ResolvedWarpAutoAwgProfile::defaults_for_protocol(&slot.protocol)
+        {
+            if profile.is_awg31 && !slot.i1.trim().is_empty() {
+                profile.i1 = slot.i1.trim().to_string();
+            }
+            profile.apply_to_outbound_json(&mut obj);
         }
         Value::Object(obj)
     };
+
+    if let Some(source) = src
+        && let Some(obj) = outbound_json.as_object_mut()
+    {
+        apply_runtime_transport_overrides(source, &slot.protocol, obj);
+    }
 
     let country = if !slot.colo_country.is_empty() {
         slot.colo_country.clone()
@@ -1027,6 +1161,22 @@ pub fn slot_to_parsed_proxy_node(slot: &WarpSlotState) -> Option<ParsedProxyNode
     })
 }
 
+#[cfg(test)]
+pub fn slot_to_parsed_proxy_node(slot: &WarpSlotState) -> Option<ParsedProxyNode> {
+    slot_to_parsed_proxy_node_with_source(slot, None)
+}
+
+pub fn materialize_cached_nodes_for_source(
+    src: &OutboundSource,
+    slots: &[WarpSlotState],
+) -> Vec<ParsedProxyNode> {
+    slots
+        .iter()
+        .filter_map(|s| slot_to_parsed_proxy_node_with_source(s, Some(src)))
+        .collect()
+}
+
+#[cfg(test)]
 pub fn materialize_cached_nodes(slots: &[WarpSlotState]) -> Vec<ParsedProxyNode> {
     slots.iter().filter_map(slot_to_parsed_proxy_node).collect()
 }
@@ -1035,7 +1185,7 @@ pub fn hydrate_source_cached_nodes(src: &mut OutboundSource, sub_cache_dir: &Pat
     let data_dir = sub_cache_dir.parent().unwrap_or(sub_cache_dir);
     let p = state_file_path(data_dir, &src.id);
     if let Some(st) = load_state_file(&p) {
-        let nodes = materialize_cached_nodes(&st.slots);
+        let nodes = materialize_cached_nodes_for_source(src, &st.slots);
         if !nodes.is_empty() {
             src.cached_nodes = nodes;
             if src.last_updated_unix == 0 {

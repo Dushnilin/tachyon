@@ -1,14 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import {
   FALLBACK_SERVICE_CATALOG,
+  WARP_AUTO_AWG20_DEFAULTS,
+  WARP_AUTO_AWG31_DEFAULTS,
+  WARP_AUTO_DEFAULT_AWG_I1,
+  WARP_AUTO_DEFAULT_MASQUE_SNI,
+  WARP_AUTO_OVERRIDE_OPTION_KEYS,
   type WarpAutoSlotStatus,
   buildDeployPayload,
   classifyServiceBadge,
   filterServiceCatalog,
   formatServiceCsv,
+  formatWarpAutoAwgDefaultsSummary,
   formatWarpAutoErrorBanner,
+  getWarpAutoAwgPlaceholders,
+  getWarpAutoTransportVisibility,
+  normalizeWarpAutoProtocol,
   parseServiceCsv,
   summarizePoolServiceMatches,
+  validateWarpAutoAwgHInput,
+  validateWarpAutoHostname,
+  validateWarpAutoOverrideInt,
 } from '../warpAutoServiceUi';
 
 describe('warpAutoServiceUi helpers', () => {
@@ -229,5 +241,106 @@ describe('warpAutoServiceUi helpers', () => {
     const res = formatWarpAutoErrorBanner(longTrace);
     expect(res.summary).toBe('Scanner exited non-zero');
     expect(res.details).toContain('Line2 <img src=x onerror=alert(1)>');
+  });
+
+  it('normalizes legacy and modern WARP Auto protocol names consistently', () => {
+    expect(normalizeWarpAutoProtocol('')).toBe('auto');
+    expect(normalizeWarpAutoProtocol('awg')).toBe('awg31');
+    expect(normalizeWarpAutoProtocol('AWG31')).toBe('awg31');
+    expect(normalizeWarpAutoProtocol('awg2')).toBe('awg20');
+    expect(normalizeWarpAutoProtocol('awg2.0')).toBe('awg20');
+    expect(normalizeWarpAutoProtocol('amneziawg20')).toBe('awg20');
+    expect(normalizeWarpAutoProtocol('masque-h3')).toBe('masque');
+    expect(normalizeWarpAutoProtocol('h2')).toBe('masque-h2');
+    expect(normalizeWarpAutoProtocol('wireguard')).toBe('wg');
+  });
+
+  it('computes conditional Advanced tab transport visibility across all modes', () => {
+    expect(getWarpAutoTransportVisibility('masque')).toEqual({
+      protocol: 'masque',
+      showMasque: true,
+      showAwgBase: false,
+      showAwg31: false,
+      showDualSeparator: false,
+    });
+    expect(getWarpAutoTransportVisibility('masque-h2')).toEqual({
+      protocol: 'masque-h2',
+      showMasque: true,
+      showAwgBase: false,
+      showAwg31: false,
+      showDualSeparator: false,
+    });
+    expect(getWarpAutoTransportVisibility('awg20')).toEqual({
+      protocol: 'awg20',
+      showMasque: false,
+      showAwgBase: true,
+      showAwg31: false,
+      showDualSeparator: false,
+    });
+    expect(getWarpAutoTransportVisibility('awg31')).toEqual({
+      protocol: 'awg31',
+      showMasque: false,
+      showAwgBase: true,
+      showAwg31: true,
+      showDualSeparator: false,
+    });
+    expect(getWarpAutoTransportVisibility('auto')).toEqual({
+      protocol: 'auto',
+      showMasque: true,
+      showAwgBase: true,
+      showAwg31: true,
+      showDualSeparator: true,
+    });
+    expect(getWarpAutoTransportVisibility('wg')).toEqual({
+      protocol: 'wg',
+      showMasque: false,
+      showAwgBase: false,
+      showAwg31: false,
+      showDualSeparator: false,
+    });
+  });
+
+  it('exposes upstream AWG 2.0 / 3.1 presets and summaries matching Rust core defaults', () => {
+    expect(WARP_AUTO_OVERRIDE_OPTION_KEYS).toHaveLength(21);
+    expect(WARP_AUTO_DEFAULT_MASQUE_SNI).toBe(
+      'consumer-masque.cloudflareclient.com',
+    );
+    expect(WARP_AUTO_DEFAULT_AWG_I1).toBe(
+      '<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>',
+    );
+    expect(getWarpAutoAwgPlaceholders('awg20')).toEqual(
+      WARP_AUTO_AWG20_DEFAULTS,
+    );
+    expect(getWarpAutoAwgPlaceholders('awg31')).toEqual(
+      WARP_AUTO_AWG31_DEFAULTS,
+    );
+    expect(getWarpAutoAwgPlaceholders('auto').jc).toBe('16');
+    expect(getWarpAutoAwgPlaceholders('awg20').jc).toBe('4');
+    expect(getWarpAutoAwgPlaceholders('awg20').jmax).toBe('70');
+    expect(getWarpAutoAwgPlaceholders('awg31').jmax).toBe('120');
+    expect(formatWarpAutoAwgDefaultsSummary('awg20')).toContain('Jc 4');
+    expect(formatWarpAutoAwgDefaultsSummary('awg31')).toContain('Jc 16');
+  });
+
+  it('validates optional integer, H1-H4 range, and MASQUE SNI inputs while allowing empty defaults', () => {
+    expect(validateWarpAutoOverrideInt('', 0, 128)).toBe(true);
+    expect(validateWarpAutoOverrideInt('0', 0, 128)).toBe(true);
+    expect(validateWarpAutoOverrideInt('128', 0, 128)).toBe(true);
+    expect(validateWarpAutoOverrideInt('129', 0, 128)).toBe(false);
+    expect(validateWarpAutoOverrideInt('abc', 0, 128)).toBe(false);
+
+    expect(validateWarpAutoAwgHInput('')).toBe(true);
+    expect(validateWarpAutoAwgHInput('1')).toBe(true);
+    expect(validateWarpAutoAwgHInput('100-200')).toBe(true);
+    expect(validateWarpAutoAwgHInput('0')).toBe(false);
+    expect(validateWarpAutoAwgHInput('200-100')).toBe(false);
+    expect(validateWarpAutoAwgHInput('not-a-num')).toBe(false);
+
+    expect(validateWarpAutoHostname('')).toBe(true);
+    expect(
+      validateWarpAutoHostname('consumer-masque.cloudflareclient.com'),
+    ).toBe(true);
+    expect(validateWarpAutoHostname('bad host')).toBe(false);
+    expect(validateWarpAutoHostname('singlelabel')).toBe(false);
   });
 });

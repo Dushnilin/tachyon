@@ -15,7 +15,9 @@ use crate::snapshots::data_dir_for_state;
 use crate::store::{AppState, BalancerConfig, GlobalSettings, OutboundSource, unix_now_secs};
 use crate::transaction;
 
-use super::policy::{materialize_cached_nodes, normalize_code_list};
+#[cfg(test)]
+use super::policy::materialize_cached_nodes;
+use super::policy::{materialize_cached_nodes_for_source, normalize_code_list};
 use super::probe::{curl_via_proxy_capped, is_low_ram_host, is_valid_googlevideo_report_mapping};
 use super::types::*;
 
@@ -1167,18 +1169,19 @@ pub(super) async fn evaluate_candidate_services_native(
     } else {
         "v6=0"
     };
-    let awg_params = if cand.protocol == "awg31" {
-        WARP_AUTO_AWG31_FIXED_PARAMS
-    } else {
-        ""
-    };
+    let resolved_awg = ResolvedWarpAutoAwgProfile::resolve_for_protocol(src, &cand.protocol);
+    let awg_params = resolved_awg
+        .as_ref()
+        .map(ResolvedWarpAutoAwgProfile::params_signature)
+        .unwrap_or_default();
+    let effective_mtu = resolved_awg.as_ref().map_or(WARP_AUTO_FIXED_MTU, |p| p.mtu);
     let extra_tag = format!("{v6_flag}|tier={}", tier.as_str());
     let params_hash = CompatibilityMatrix::transport_params_hash_ext(
         &cand.protocol,
         &cand.sni,
-        WARP_AUTO_FIXED_MTU,
+        effective_mtu,
         i1_val,
-        awg_params,
+        &awg_params,
         &net_ctx.dns_strategy,
         &extra_tag,
     );
@@ -1668,7 +1671,11 @@ pub async fn deploy_warp_auto_slots(core: &Arc<CoreManager>, req: &Value) -> any
             };
 
             if store.outbound_sources[src_idx].cached_nodes.is_empty() && !st_slots.is_empty() {
-                store.outbound_sources[src_idx].cached_nodes = materialize_cached_nodes(&st_slots);
+                let nodes = materialize_cached_nodes_for_source(
+                    &store.outbound_sources[src_idx],
+                    &st_slots,
+                );
+                store.outbound_sources[src_idx].cached_nodes = nodes;
             }
             transaction::StorePatchOutcome::Commit(Ok((deployed_id, effective_tags)))
         },

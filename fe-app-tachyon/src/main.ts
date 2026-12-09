@@ -94,13 +94,25 @@ export {
 export { parseValueList } from './helpers/parseValueList';
 export {
   FALLBACK_SERVICE_CATALOG,
+  WARP_AUTO_AWG20_DEFAULTS,
+  WARP_AUTO_AWG31_DEFAULTS,
+  WARP_AUTO_DEFAULT_AWG_I1,
+  WARP_AUTO_DEFAULT_MASQUE_SNI,
+  WARP_AUTO_OVERRIDE_OPTION_KEYS,
   buildDeployPayload,
   classifyServiceBadge,
   filterServiceCatalog,
   formatServiceCsv,
+  formatWarpAutoAwgDefaultsSummary,
   formatWarpAutoErrorBanner,
+  getWarpAutoAwgPlaceholders,
+  getWarpAutoTransportVisibility,
+  normalizeWarpAutoProtocol,
   parseServiceCsv,
   summarizePoolServiceMatches,
+  validateWarpAutoAwgHInput,
+  validateWarpAutoHostname,
+  validateWarpAutoOverrideInt,
 } from './helpers/warpAutoServiceUi';
 export {
   buildStreamWebUrl,

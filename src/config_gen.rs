@@ -7673,6 +7673,8 @@ fn build_source_outbounds_inner(src: &OutboundSource) -> Vec<(String, Value, boo
                 let mut val = node.outbound_json.clone();
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("tag".into(), json!(node.tag));
+                    #[cfg(feature = "warp-auto")]
+                    crate::warp_auto::apply_runtime_transport_overrides(src, &node.protocol, obj);
                 }
                 out.push((node.tag.clone(), val));
             }
@@ -12554,7 +12556,7 @@ fn strip_ini_comment(raw: &str, preserve_semicolons: bool) -> &str {
     raw.trim_end()
 }
 
-fn normalize_awg_tag_chain(raw: &str) -> Option<String> {
+pub(crate) fn normalize_awg_tag_chain(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "0" {
         return None;
@@ -12573,7 +12575,7 @@ fn normalize_awg_tag_chain(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-fn parse_awg_h_value(raw: &str) -> Option<Value> {
+pub(crate) fn parse_awg_h_value(raw: &str) -> Option<Value> {
     let t = raw.trim();
     if t.is_empty() {
         return None;
@@ -12748,7 +12750,7 @@ pub(crate) fn parse_wg_reserved(raw: &str) -> Option<[u8; 3]> {
 }
 
 /// Reserved bytes only work when header protection is disabled and H1 stays default/1.
-fn wg_h1_allows_reserved(h1: Option<&Value>) -> bool {
+pub(crate) fn wg_h1_allows_reserved(h1: Option<&Value>) -> bool {
     match h1 {
         None => true,
         Some(Value::Number(n)) => matches!(n.as_u64(), Some(0 | 1)),

@@ -496,3 +496,256 @@ export function formatWarpAutoErrorBanner(raw: string): WarpAutoErrorBanner {
     details: normalized,
   };
 }
+
+export const WARP_AUTO_DEFAULT_MASQUE_SNI =
+  'consumer-masque.cloudflareclient.com';
+
+export const WARP_AUTO_DEFAULT_AWG_I1 =
+  '<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>';
+
+export const WARP_AUTO_AWG20_DEFAULTS = {
+  jc: '4',
+  jmin: '40',
+  jmax: '70',
+  s1: '0',
+  s2: '0',
+  h1: '1',
+  h2: '2',
+  h3: '3',
+  h4: '4',
+  mtu: '1280',
+} as const;
+
+export const WARP_AUTO_AWG31_DEFAULTS = {
+  jc: '16',
+  jmin: '40',
+  jmax: '120',
+  s1: '0',
+  s2: '0',
+  s3: '0',
+  s4: '0',
+  h1: '1',
+  h2: '2',
+  h3: '3',
+  h4: '4',
+  mtu: '1280',
+  i1: WARP_AUTO_DEFAULT_AWG_I1,
+  content_padding_addition: '16-128',
+  random_trailers: true,
+} as const;
+
+export const WARP_AUTO_OVERRIDE_OPTION_KEYS = [
+  'warp_auto_sni',
+  'warp_auto_awg_jc',
+  'warp_auto_awg_jmin',
+  'warp_auto_awg_jmax',
+  'warp_auto_awg_s1',
+  'warp_auto_awg_s2',
+  'warp_auto_awg_s3',
+  'warp_auto_awg_s4',
+  'warp_auto_awg_h1',
+  'warp_auto_awg_h2',
+  'warp_auto_awg_h3',
+  'warp_auto_awg_h4',
+  'warp_auto_awg_mtu',
+  'warp_auto_awg_j1',
+  'warp_auto_awg_j2',
+  'warp_auto_awg_j3',
+  'warp_auto_awg_i1',
+  'warp_auto_awg_i2',
+  'warp_auto_awg_i3',
+  'warp_auto_awg_i4',
+  'warp_auto_awg_i5',
+] as const;
+
+export type WarpAutoNormalizedProtocol =
+  | 'auto'
+  | 'awg20'
+  | 'awg31'
+  | 'masque'
+  | 'masque-h2'
+  | 'wg';
+
+export interface WarpAutoTransportVisibility {
+  protocol: WarpAutoNormalizedProtocol;
+  showMasque: boolean;
+  showAwgBase: boolean;
+  showAwg31: boolean;
+  showDualSeparator: boolean;
+}
+
+export function normalizeWarpAutoProtocol(
+  raw?: string | null,
+): WarpAutoNormalizedProtocol {
+  const norm = String(raw ?? '')
+    .trim()
+    .toLowerCase();
+  switch (norm) {
+    case 'awg2':
+    case 'awg20':
+    case 'awg2.0':
+    case 'amneziawg2':
+    case 'amneziawg20':
+    case 'amneziawg2.0':
+      return 'awg20';
+    case 'awg':
+    case 'awg31':
+    case 'amneziawg':
+    case 'amneziawg31':
+      return 'awg31';
+    case 'masque':
+    case 'masque-h3':
+    case 'masque_h3':
+    case 'h3':
+      return 'masque';
+    case 'masque-h2':
+    case 'masque_h2':
+    case 'h2':
+      return 'masque-h2';
+    case 'wg':
+    case 'wireguard':
+      return 'wg';
+    default:
+      return 'auto';
+  }
+}
+
+export function getWarpAutoTransportVisibility(
+  rawProto?: string | null,
+): WarpAutoTransportVisibility {
+  const protocol = normalizeWarpAutoProtocol(rawProto);
+  switch (protocol) {
+    case 'masque':
+    case 'masque-h2':
+      return {
+        protocol,
+        showMasque: true,
+        showAwgBase: false,
+        showAwg31: false,
+        showDualSeparator: false,
+      };
+    case 'awg20':
+      return {
+        protocol,
+        showMasque: false,
+        showAwgBase: true,
+        showAwg31: false,
+        showDualSeparator: false,
+      };
+    case 'awg31':
+      return {
+        protocol,
+        showMasque: false,
+        showAwgBase: true,
+        showAwg31: true,
+        showDualSeparator: false,
+      };
+    case 'auto':
+      return {
+        protocol,
+        showMasque: true,
+        showAwgBase: true,
+        showAwg31: true,
+        showDualSeparator: true,
+      };
+    case 'wg':
+      return {
+        protocol,
+        showMasque: false,
+        showAwgBase: false,
+        showAwg31: false,
+        showDualSeparator: false,
+      };
+  }
+}
+
+export function getWarpAutoAwgPlaceholders(rawProto?: string | null) {
+  return normalizeWarpAutoProtocol(rawProto) === 'awg20'
+    ? WARP_AUTO_AWG20_DEFAULTS
+    : WARP_AUTO_AWG31_DEFAULTS;
+}
+
+export function formatWarpAutoAwgDefaultsSummary(
+  rawProto?: string | null,
+): string {
+  if (normalizeWarpAutoProtocol(rawProto) === 'awg20') {
+    return 'Jc 4 · Jmin 40 · Jmax 70 · S1–S2 0 · H1–H4 1–4 · MTU 1280';
+  }
+  return 'Jc 16 · Jmin 40 · Jmax 120 · S1–S4 0 · H1–H4 1–4 · MTU 1280 · I1 DNS · Pad 16-128';
+}
+
+export function validateWarpAutoOverrideInt(
+  val: string | null | undefined,
+  min: number,
+  max: number,
+): boolean {
+  const trimmed = String(val ?? '').trim();
+  if (!trimmed) return true;
+  if (!/^\d+$/.test(trimmed)) return false;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n >= min && n <= max;
+}
+
+export function validateWarpAutoAwgHInput(val?: string | null): boolean {
+  const trimmed = String(val ?? '').trim();
+  if (!trimmed) return true;
+  const parsePart = (raw: string): number | null => {
+    if (!/^-?\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    if (!Number.isSafeInteger(n)) return null;
+    if (n >= 0 && n <= 0xffffffff) return n;
+    if (n >= -0x80000000 && n < 0) return n >>> 0;
+    return null;
+  };
+  if (/^-?\d+$/.test(trimmed)) {
+    const u = parsePart(trimmed);
+    return u !== null && u !== 0;
+  }
+  const dashIdx = trimmed.indexOf('-', 1);
+  if (dashIdx <= 0) return false;
+  const left = trimmed.slice(0, dashIdx).trim();
+  const right = trimmed.slice(dashIdx + 1).trim();
+  if (!left || !right || !/^-?\d+$/.test(left) || !/^-?\d+$/.test(right)) {
+    return false;
+  }
+  const lo = Number(left);
+  const hi = Number(right);
+  const uLo = parsePart(left);
+  const uHi = parsePart(right);
+  if (
+    !Number.isSafeInteger(lo) ||
+    !Number.isSafeInteger(hi) ||
+    uLo === null ||
+    uHi === null ||
+    lo > hi ||
+    uLo > uHi
+  ) {
+    return false;
+  }
+  return !(uLo === 0 && uHi === 0);
+}
+
+export function validateWarpAutoHostname(val?: string | null): boolean {
+  const trimmed = String(val ?? '').trim();
+  if (!trimmed) return true;
+  if (
+    trimmed.length > 253 ||
+    trimmed.startsWith('-') ||
+    trimmed.startsWith('.') ||
+    trimmed.endsWith('.') ||
+    trimmed.includes('..') ||
+    !trimmed.includes('.') ||
+    /[^A-Za-z0-9.-]/.test(trimmed)
+  ) {
+    return false;
+  }
+  return trimmed
+    .split('.')
+    .every(
+      (lbl) =>
+        lbl.length >= 1 &&
+        lbl.length <= 63 &&
+        !lbl.startsWith('-') &&
+        !lbl.endsWith('-'),
+    );
+}

@@ -72,13 +72,10 @@ pub fn generate_candidate_endpoints(
     limit_per_proto: usize,
 ) -> Vec<CandidateEndpoint> {
     let proto = WarpAutoProtocol::parse(&src.warp_auto_protocol);
-    let sni = if src.warp_auto_sni.trim().is_empty() {
-        DEFAULT_MASQUE_SNI.to_string()
-    } else {
-        src.warp_auto_sni.trim().to_string()
-    };
+    let sni = resolve_effective_masque_sni(src);
     let protos: Vec<&str> = match proto {
         WarpAutoProtocol::Auto => vec!["awg31", "masque", "masque-h2"],
+        WarpAutoProtocol::Awg20 => vec!["awg20"],
         WarpAutoProtocol::Awg31 => vec!["awg31"],
         WarpAutoProtocol::Masque => vec!["masque"],
         WarpAutoProtocol::MasqueH2 => vec!["masque-h2"],
@@ -101,7 +98,11 @@ pub fn generate_candidate_endpoints(
                     endpoint: ep,
                     host: host.clone(),
                     port,
-                    sni: sni.clone(),
+                    sni: if is_masque_protocol(p) {
+                        sni.clone()
+                    } else {
+                        String::new()
+                    },
                 });
             }
         }
@@ -172,7 +173,7 @@ pub fn generate_candidate_endpoints(
                                 endpoint: ep,
                                 host: ip,
                                 port,
-                                sni: sni.clone(),
+                                sni: String::new(),
                             });
                         }
                     }
@@ -694,7 +695,7 @@ pub(super) fn build_probe_node_json(
     cand: &CandidateEndpoint,
     tag: &str,
     bundle: &WarpAccountBundle,
-    i1: &str,
+    awg_profile: Option<&ResolvedWarpAutoAwgProfile>,
 ) -> (bool, Value) {
     if cand.protocol == "masque" || cand.protocol == "masque-h2" {
         let vhttp = if cand.protocol == "masque-h2" {
@@ -771,21 +772,8 @@ pub(super) fn build_probe_node_json(
         obj.insert("private_key".into(), json!(bundle.wg_private_key));
         obj.insert("mtu".into(), json!(WARP_AUTO_FIXED_MTU));
         obj.insert("peers".into(), json!([Value::Object(peer)]));
-        if cand.protocol == "awg31" {
-            obj.insert("jc".into(), json!(WARP_AUTO_AWG31_JC));
-            obj.insert("jmin".into(), json!(WARP_AUTO_AWG31_JMIN));
-            obj.insert("jmax".into(), json!(WARP_AUTO_AWG31_JMAX));
-            obj.insert("s1".into(), json!(0));
-            obj.insert("s2".into(), json!(0));
-            obj.insert("s3".into(), json!(0));
-            obj.insert("s4".into(), json!(0));
-            obj.insert("h1".into(), json!(1));
-            obj.insert("h2".into(), json!(2));
-            obj.insert("h3".into(), json!(3));
-            obj.insert("h4".into(), json!(4));
-            obj.insert("i1".into(), json!(i1));
-            obj.insert("content_padding_addition".into(), json!("16-128"));
-            obj.insert("random_trailers".into(), json!(true));
+        if let Some(profile) = awg_profile {
+            profile.apply_to_outbound_json(&mut obj);
         }
         (true, Value::Object(obj))
     }
@@ -1182,11 +1170,11 @@ pub(super) async fn verify_candidates_batch_isolated(
         Ok(p) => p,
         Err(_) => return stats,
     };
-    let i1_val = if src.warp_auto_awg_i1.trim().is_empty() {
-        DEFAULT_AWG_I1.to_string()
-    } else {
-        src.warp_auto_awg_i1.trim().to_string()
-    };
+    let awg20_prof = ResolvedWarpAutoAwgProfile::resolve_for_protocol(src, "awg20");
+    let awg31_prof = ResolvedWarpAutoAwgProfile::resolve_for_protocol(src, "awg31");
+    let i1_val = awg31_prof
+        .as_ref()
+        .map_or_else(|| DEFAULT_AWG_I1.to_string(), |p| p.i1.clone());
 
     let masque_tunnel_dns_ok = core_supports_masque_tunnel_dns(core_version);
     let mut inbounds = Vec::new();
@@ -1213,7 +1201,12 @@ pub(super) async fn verify_candidates_batch_isolated(
             tunnel_dns_pairs.push((in_tag.clone(), tag.clone()));
         }
         rules.push(json!({ "inbound": [in_tag], "outbound": tag }));
-        let (is_ep, node_val) = build_probe_node_json(cand, &tag, bundle, &i1_val);
+        let awg_prof = match cand.protocol.as_str() {
+            "awg31" => awg31_prof.as_ref(),
+            "awg20" => awg20_prof.as_ref(),
+            _ => None,
+        };
+        let (is_ep, node_val) = build_probe_node_json(cand, &tag, bundle, awg_prof);
         if is_ep {
             endpoints.push(node_val);
         } else {
@@ -1658,13 +1651,23 @@ pub(super) async fn verify_candidates_batch_isolated(
             None
         };
 
+        let cand_is_masque = is_masque_protocol(&cand.protocol);
+        let cand_is_awg31 = cand.protocol == "awg31";
         let cand_res = VerifiedCandidate {
             protocol: cand.protocol,
             endpoint: cand.endpoint,
             host: cand.host,
             port: cand.port,
-            sni: cand.sni,
-            i1: i1_val.clone(),
+            sni: if cand_is_masque {
+                cand.sni
+            } else {
+                String::new()
+            },
+            i1: if cand_is_awg31 {
+                i1_val.clone()
+            } else {
+                String::new()
+            },
             colo,
             colo_country: colo_cc,
             exit_country: exit_cc,

@@ -1179,7 +1179,7 @@ async fn assert_warp_auto_reloaded_sections(store_path: &Path) {
     assert_eq!(got.warp_auto_count, 5);
     assert_eq!(got.warp_auto_interval_mins, Some(0));
     assert!(got.warp_auto_replace_degraded);
-    assert_eq!(got.warp_auto_sni, "custom.example");
+    assert_eq!(got.warp_auto_sni.as_deref(), Some("custom.example"));
     assert_eq!(got.warp_auto_include_colos, vec!["FRA"]);
     assert_eq!(got.warp_auto_exclude_colos, vec!["DME"]);
     assert_eq!(got.warp_auto_min_data_kb, 128);
@@ -1227,7 +1227,7 @@ async fn zero_unrelated_mutation_persistence_and_secret_redaction_inner() {
     src.warp_auto_interval_mins = Some(0);
     src.warp_auto_replace_degraded = true;
     src.warp_auto_scanner = "core".to_string();
-    src.warp_auto_sni = "custom.example".to_string();
+    src.warp_auto_sni = Some("custom.example".to_string());
     src.warp_auto_include_colos = vec!["FRA".to_string()];
     src.warp_auto_exclude_colos = vec!["DME".to_string()];
     src.warp_auto_include_exit_countries = vec!["DE".to_string()];
@@ -3536,4 +3536,345 @@ fn test_warp_auto_reset_scan_state_and_hides_stale_error_while_running() {
     assert!(st.slots[0].last_error.is_empty());
     assert_eq!(st.slots[0].fail_streak, 0);
     assert_eq!(st.slots[0].youtube_ok, None);
+}
+
+fn make_override_test_bundle() -> WarpAccountBundle {
+    WarpAccountBundle {
+        wg_private_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(),
+        wg_peer_public_key: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=".to_string(),
+        wg_ipv4: "172.16.0.2".to_string(),
+        wg_reserved: vec![1, 2, 3],
+        masque_private_key: "TESTPRIVKEYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(),
+        masque_peer_public_key: "TESTPUBKEYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(),
+        masque_ipv4: "172.16.0.2".to_string(),
+        ..Default::default()
+    }
+}
+
+fn make_override_test_slot(slot_num: u8, proto: &str, sni: &str) -> WarpSlotState {
+    WarpSlotState {
+        slot: slot_num,
+        tag: format!("warp-auto-wa_ovr-{slot_num}"),
+        protocol: proto.to_string(),
+        endpoint: if proto.starts_with("masque") {
+            "162.159.198.1:443".to_string()
+        } else {
+            "188.114.96.1:2408".to_string()
+        },
+        host: if proto.starts_with("masque") {
+            "162.159.198.1".to_string()
+        } else {
+            "188.114.96.1".to_string()
+        },
+        port: if proto.starts_with("masque") {
+            443
+        } else {
+            2408
+        },
+        sni: sni.to_string(),
+        health: SlotHealthState::Healthy,
+        account: make_override_test_bundle(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn warp_auto_protocol_parse_and_awg_defaults_presets() {
+    assert_eq!(WarpAutoProtocol::parse("awg2"), WarpAutoProtocol::Awg20);
+    assert_eq!(WarpAutoProtocol::parse("AWG20"), WarpAutoProtocol::Awg20);
+    assert_eq!(WarpAutoProtocol::parse("awg2.0"), WarpAutoProtocol::Awg20);
+    assert_eq!(
+        WarpAutoProtocol::parse("amneziawg2"),
+        WarpAutoProtocol::Awg20
+    );
+    assert_eq!(WarpAutoProtocol::parse("awg"), WarpAutoProtocol::Awg31);
+    assert_eq!(WarpAutoProtocol::parse("awg31"), WarpAutoProtocol::Awg31);
+    assert_eq!(
+        WarpAutoProtocol::parse("masque-h2"),
+        WarpAutoProtocol::MasqueH2
+    );
+    assert_eq!(WarpAutoProtocol::parse("wg"), WarpAutoProtocol::Wg);
+    assert_eq!(WarpAutoProtocol::parse(""), WarpAutoProtocol::Auto);
+
+    let awg20 = ResolvedWarpAutoAwgProfile::defaults_for_protocol("awg20").unwrap();
+    assert!(!awg20.is_awg31);
+    assert_eq!((awg20.jc, awg20.jmin, awg20.jmax), (4, 40, 70));
+    assert_eq!((awg20.s1, awg20.s2), (0, 0));
+    assert_eq!(
+        (
+            awg20.h1.as_str(),
+            awg20.h2.as_str(),
+            awg20.h3.as_str(),
+            awg20.h4.as_str()
+        ),
+        ("1", "2", "3", "4")
+    );
+    assert_eq!(awg20.mtu, 1280);
+    assert!(awg20.i1.is_empty());
+
+    let awg31 = ResolvedWarpAutoAwgProfile::defaults_for_protocol("awg31").unwrap();
+    assert!(awg31.is_awg31);
+    assert_eq!((awg31.jc, awg31.jmin, awg31.jmax), (16, 40, 120));
+    assert_eq!((awg31.s1, awg31.s2, awg31.s3, awg31.s4), (0, 0, 0, 0));
+    assert_eq!(awg31.mtu, 1280);
+    assert_eq!(awg31.i1, DEFAULT_AWG_I1);
+
+    assert!(ResolvedWarpAutoAwgProfile::defaults_for_protocol("masque").is_none());
+    assert!(ResolvedWarpAutoAwgProfile::defaults_for_protocol("wg").is_none());
+}
+
+#[test]
+fn warp_auto_awg_override_layering_and_reserved_stripping() {
+    let mut src = sample_src("wa_ovr");
+    src.warp_auto_protocol = "awg31".to_string();
+    src.warp_auto_awg_jc = Some(0);
+    src.warp_auto_awg_s1 = Some(24);
+    src.warp_auto_awg_h1 = Some("100-200".to_string());
+    src.warp_auto_awg_mtu = Some(1360);
+    src.warp_auto_awg_i2 = Some("deadbeef".to_string());
+    src.warp_auto_awg_j1 = Some("<r 8>".to_string());
+
+    let prof = ResolvedWarpAutoAwgProfile::resolve_for_protocol(&src, "awg31").unwrap();
+    assert_eq!(prof.jc, 0);
+    assert_eq!(prof.jmin, 40);
+    assert_eq!(prof.jmax, 120);
+    assert_eq!(prof.s1, 24);
+    assert_eq!(prof.s2, 0);
+    assert_eq!(prof.h1, "100-200");
+    assert_eq!(prof.mtu, 1360);
+    assert_eq!(prof.i1, DEFAULT_AWG_I1);
+    assert_eq!(prof.i2.as_deref(), Some("<b 0xdeadbeef>"));
+    assert_eq!(prof.j1.as_deref(), Some("<r 8>"));
+
+    // Non-default H1 must strip reserved on both top-level and peers[0].
+    let mut obj = serde_json::Map::new();
+    obj.insert("reserved".into(), serde_json::json!([1, 2, 3]));
+    obj.insert(
+        "peers".into(),
+        serde_json::json!([{"address": "188.114.96.1", "reserved": [1, 2, 3]}]),
+    );
+    prof.apply_to_outbound_json(&mut obj);
+    assert!(obj.get("reserved").is_none());
+    assert!(obj["peers"][0].get("reserved").is_none());
+    assert_eq!(obj["h1"], serde_json::json!("100-200"));
+    assert_eq!(obj["jc"], serde_json::json!(0));
+    assert_eq!(obj["i2"], serde_json::json!("<b 0xdeadbeef>"));
+    assert_eq!(obj["j1"], serde_json::json!("<r 8>"));
+
+    // Default H1 ("1") preserves reserved.
+    src.warp_auto_awg_h1 = None;
+    let prof_def_h1 = ResolvedWarpAutoAwgProfile::resolve_for_protocol(&src, "awg31").unwrap();
+    let mut obj2 = serde_json::Map::new();
+    obj2.insert("reserved".into(), serde_json::json!([1, 2, 3]));
+    prof_def_h1.apply_to_outbound_json(&mut obj2);
+    assert_eq!(obj2["h1"], serde_json::json!(1));
+    assert_eq!(obj2["reserved"], serde_json::json!([1, 2, 3]));
+}
+
+#[test]
+fn warp_auto_runtime_transport_isolation_and_config_compilation() {
+    let compile_for_mtu = |src: OutboundSource, tun_mtu: u16| -> serde_json::Value {
+        let mut store = RouterStoreData::default();
+        store.settings.tun_mtu = tun_mtu;
+        store.outbound_sources.push(src);
+        store.sections.push(RoutingSection {
+            id: "sec_ovr".to_string(),
+            enabled: true,
+            label: "WARP".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            outbound_source_refs: vec!["wa_ovr".to_string()],
+            ..Default::default()
+        });
+        compile_core_config(&store).expect("compile_core_config")
+    };
+    let compile_for = |src: OutboundSource| compile_for_mtu(src, 1500);
+
+    // 1. MASQUE: ignore stale AWG fields; preserve heuristic SNI when override is None, override when Some.
+    let mut src_mq = sample_src("wa_ovr");
+    src_mq.warp_auto_protocol = "masque".to_string();
+    src_mq.warp_auto_awg_jc = Some(99);
+    src_mq.warp_auto_awg_mtu = Some(1380);
+    src_mq.warp_auto_awg_i1 = Some("<r 4>".to_string());
+    src_mq.cached_nodes =
+        materialize_cached_nodes(&[make_override_test_slot(1, "masque", "www.apple.com")]);
+    let h_mq_before = source_config_hash(&src_mq);
+    let compiled_mq_heuristic = compile_for(src_mq.clone());
+    let ob_mq = compiled_mq_heuristic["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tag"] == "warp-auto-wa_ovr-1")
+        .unwrap();
+    assert_eq!(ob_mq["tls"]["server_name"], "www.apple.com");
+    assert_eq!(ob_mq["mtu"], 1280);
+    assert!(ob_mq.get("jc").is_none());
+    assert!(ob_mq.get("i1").is_none());
+
+    // Changing hidden AWG override in MASQUE mode must not alter source_config_hash!
+    src_mq.warp_auto_awg_s3 = Some(77);
+    assert_eq!(h_mq_before, source_config_hash(&src_mq));
+
+    src_mq.warp_auto_sni = Some("custom.masque.example".to_string());
+    let compiled_mq_ovr = compile_for(src_mq);
+    let ob_mq_ovr = compiled_mq_ovr["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tag"] == "warp-auto-wa_ovr-1")
+        .unwrap();
+    assert_eq!(ob_mq_ovr["tls"]["server_name"], "custom.masque.example");
+
+    // 2. AWG 2.0: apply base overrides cleanly, ignore stale SNI and stale AWG 3.1 extended fields.
+    let mut src_awg20 = sample_src("wa_ovr");
+    src_awg20.warp_auto_protocol = "awg20".to_string();
+    src_awg20.warp_auto_sni = Some("stale.example".to_string());
+    src_awg20.warp_auto_awg_jc = Some(7);
+    src_awg20.warp_auto_awg_jmax = Some(90);
+    src_awg20.warp_auto_awg_mtu = Some(1340);
+    src_awg20.warp_auto_awg_s3 = Some(55);
+    src_awg20.warp_auto_awg_j1 = Some("<r 4>".to_string());
+    src_awg20.warp_auto_awg_i1 = Some("<b 0x1122>".to_string());
+    src_awg20.cached_nodes = materialize_cached_nodes(&[make_override_test_slot(1, "awg20", "")]);
+    let compiled_20 = compile_for(src_awg20.clone());
+    let ep_20 = compiled_20["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["tag"] == "warp-auto-wa_ovr-1")
+        .unwrap();
+    assert_eq!(ep_20["jc"], 7);
+    assert_eq!(ep_20["jmin"], 40);
+    assert_eq!(ep_20["jmax"], 90);
+    assert_eq!(ep_20["mtu"], 1340);
+    // Low tunnel MTU (L2TP/PPPoE 1400) still caps WARP MTU below tun_mtu - 80 = 1320.
+    let compiled_20_l2tp = compile_for_mtu(src_awg20, 1400);
+    let ep_20_l2tp = compiled_20_l2tp["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["tag"] == "warp-auto-wa_ovr-1")
+        .unwrap();
+    assert_eq!(ep_20_l2tp["mtu"], 1320);
+    assert!(ep_20.get("s3").is_none());
+    assert!(ep_20.get("s4").is_none());
+    assert!(ep_20.get("j1").is_none());
+    assert!(ep_20.get("i1").is_none());
+    assert!(ep_20.get("content_padding_addition").is_none());
+    assert!(ep_20.get("random_trailers").is_none());
+
+    // 3. AWG 3.1: both base + AWG 3.1 fields apply, SNI ignored.
+    let mut src_awg31 = sample_src("wa_ovr");
+    src_awg31.warp_auto_protocol = "awg31".to_string();
+    src_awg31.warp_auto_sni = Some("stale.example".to_string());
+    src_awg31.warp_auto_awg_s3 = Some(12);
+    src_awg31.warp_auto_awg_s4 = Some(24);
+    src_awg31.warp_auto_awg_j3 = Some("0xCAFE".to_string());
+    src_awg31.warp_auto_awg_i5 = Some("<t>".to_string());
+    src_awg31.cached_nodes = materialize_cached_nodes(&[make_override_test_slot(1, "awg31", "")]);
+    let compiled_31 = compile_for(src_awg31);
+    let ep_31 = compiled_31["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["tag"] == "warp-auto-wa_ovr-1")
+        .unwrap();
+    assert_eq!(ep_31["jc"], 16);
+    assert_eq!(ep_31["s3"], 12);
+    assert_eq!(ep_31["s4"], 24);
+    assert_eq!(ep_31["j3"], "<b 0xcafe>");
+    assert_eq!(ep_31["i1"], DEFAULT_AWG_I1);
+    assert_eq!(ep_31["i5"], "<t>");
+    assert_eq!(ep_31["content_padding_addition"], "16-128");
+    assert_eq!(ep_31["random_trailers"], true);
+
+    // 4. Auto: both MASQUE SNI and AWG 3.1 overrides apply cleanly per slot transport.
+    let mut src_auto = sample_src("wa_ovr");
+    src_auto.warp_auto_protocol = "auto".to_string();
+    src_auto.warp_auto_sni = Some("edge.auto.example".to_string());
+    src_auto.warp_auto_awg_jc = Some(9);
+    src_auto.warp_auto_awg_i2 = Some("0x0102".to_string());
+    src_auto.cached_nodes = materialize_cached_nodes(&[
+        make_override_test_slot(1, "awg31", ""),
+        make_override_test_slot(2, "masque", ""),
+    ]);
+    let compiled_auto = compile_for(src_auto);
+    let ep_auto_1 = compiled_auto["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["tag"] == "warp-auto-wa_ovr-1")
+        .unwrap();
+    assert_eq!(ep_auto_1["jc"], 9);
+    assert_eq!(ep_auto_1["i2"], "<b 0x0102>");
+    let ob_auto_2 = compiled_auto["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tag"] == "warp-auto-wa_ovr-2")
+        .unwrap();
+    assert_eq!(ob_auto_2["tls"]["server_name"], "edge.auto.example");
+    assert!(ob_auto_2.get("jc").is_none());
+
+    // 5. Plain WG: stale AWG & SNI fields are stripped and MTU stays 1280.
+    let mut src_wg = sample_src("wa_ovr");
+    src_wg.warp_auto_protocol = "wg".to_string();
+    src_wg.warp_auto_sni = Some("stale.example".to_string());
+    src_wg.warp_auto_awg_jc = Some(8);
+    src_wg.warp_auto_awg_mtu = Some(1400);
+    src_wg.cached_nodes = materialize_cached_nodes(&[make_override_test_slot(1, "wg", "")]);
+    let compiled_wg = compile_for(src_wg);
+    let ep_wg = compiled_wg["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["tag"] == "warp-auto-wa_ovr-1")
+        .unwrap();
+    assert_eq!(ep_wg["mtu"], 1280);
+    assert!(ep_wg.get("jc").is_none());
+    assert!(ep_wg.get("i1").is_none());
+}
+
+#[test]
+fn validate_warp_auto_overrides_enforces_active_transport_only() {
+    let mut src = sample_src("wa_val");
+
+    // Under MASQUE, invalid hidden AWG values must not fail validation, while invalid SNI must fail.
+    src.warp_auto_protocol = "masque".to_string();
+    src.warp_auto_awg_jc = Some(999);
+    src.warp_auto_awg_mtu = Some(100);
+    src.warp_auto_awg_h1 = Some("0".to_string());
+    assert!(validate_warp_auto_overrides(&src).is_ok());
+
+    src.warp_auto_sni = Some("bad host name".to_string());
+    assert!(validate_warp_auto_overrides(&src).is_err());
+
+    // Under AWG 2.0, invalid hidden SNI and invalid hidden AWG 3.1 s3/i1 must not fail validation.
+    let mut awg20 = sample_src("wa_val2");
+    awg20.warp_auto_protocol = "awg20".to_string();
+    awg20.warp_auto_sni = Some("invalid sni!!".to_string());
+    awg20.warp_auto_awg_s3 = Some(9999);
+    awg20.warp_auto_awg_i1 = Some("bad\nline".to_string());
+    assert!(validate_warp_auto_overrides(&awg20).is_ok());
+
+    // Effective jmin=90 > awg20 default jmax=70 must be rejected.
+    awg20.warp_auto_awg_jmin = Some(90);
+    assert!(validate_warp_auto_overrides(&awg20).is_err());
+    awg20.warp_auto_awg_jmax = Some(100);
+    assert!(validate_warp_auto_overrides(&awg20).is_ok());
+
+    // Active AWG validation rejects jc>128, mtu<576, h1="0", and invalid AWG 3.1 fields.
+    awg20.warp_auto_awg_jc = Some(129);
+    assert!(validate_warp_auto_overrides(&awg20).is_err());
+    awg20.warp_auto_awg_jc = Some(8);
+    awg20.warp_auto_awg_mtu = Some(400);
+    assert!(validate_warp_auto_overrides(&awg20).is_err());
+    awg20.warp_auto_awg_mtu = Some(1280);
+    awg20.warp_auto_awg_h1 = Some("0".to_string());
+    assert!(validate_warp_auto_overrides(&awg20).is_err());
+    awg20.warp_auto_awg_h1 = Some("100-200".to_string());
+    assert!(validate_warp_auto_overrides(&awg20).is_ok());
+
+    awg20.warp_auto_protocol = "awg31".to_string();
+    assert!(validate_warp_auto_overrides(&awg20).is_err());
 }

@@ -27,14 +27,14 @@ pub use native_scanner::{
 
 pub use policy::{
     collect_all_public_statuses, hydrate_source_cached_nodes, validate_custom_probe_url,
-    validate_masque_sni,
+    validate_warp_auto_overrides,
 };
 pub use service_discovery::{
     deploy_warp_auto_slots, export_warp_auto_source, get_services_catalog_json,
 };
 pub use types::{
-    cancel_all_active_scans, cancel_warp_auto_scan, prune_orphan_state_files,
-    reconcile_pending_state_files,
+    apply_runtime_transport_overrides, cancel_all_active_scans, cancel_warp_auto_scan,
+    prune_orphan_state_files, reconcile_pending_state_files,
 };
 
 pub fn delete_warp_auto_state(state: &AppState, source_id: &str) {
@@ -46,7 +46,7 @@ use native_scanner::{
     discover_working_masque_sni, run_native_warp_accelerator, run_native_warp_accelerator_wave,
 };
 use policy::{
-    fetch_protected_tags, has_geo_filters, materialize_cached_nodes,
+    fetch_protected_tags, has_geo_filters, materialize_cached_nodes_for_source,
     plan_pool_reconciliation_with_protection, rank_verified_candidates, snapshot_protection_parts,
     source_config_hash, to_public_status_with_protection,
 };
@@ -377,7 +377,6 @@ where
         next_st,
         validate_core_bin,
     } = params;
-    let new_nodes = materialize_cached_nodes(&next_st.slots);
 
     let record_error_on_prev = |err_msg: &str| {
         let mut rolled_st = prev_st.clone();
@@ -442,7 +441,7 @@ where
             }
         }
 
-        target_src.cached_nodes = new_nodes.clone();
+        target_src.cached_nodes = materialize_cached_nodes_for_source(target_src, &next_st.slots);
         target_src.last_updated_unix = next_st.last_scan_unix;
         target_src.sub_last_error = next_st.last_error.clone();
 
@@ -502,7 +501,8 @@ where
                 last_updated_unix: target_src.last_updated_unix,
                 sub_last_error: target_src.sub_last_error.clone(),
             };
-            target_src.cached_nodes = new_nodes.clone();
+            target_src.cached_nodes =
+                materialize_cached_nodes_for_source(target_src, &next_st.slots);
             target_src.last_updated_unix = next_st.last_scan_unix;
             target_src.sub_last_error = next_st.last_error.clone();
             transaction::StorePatchOutcome::Commit(Some(prev_snapshot))
@@ -738,7 +738,8 @@ async fn scan_and_reconcile_source_with_reg(
         &failover_tags,
     );
     let store_nodes_synced = !src_snapshot.cached_nodes.is_empty()
-        && materialize_cached_nodes(&st.slots).len() == src_snapshot.cached_nodes.len();
+        && materialize_cached_nodes_for_source(&src_snapshot, &st.slots).len()
+            == src_snapshot.cached_nodes.len();
     if needed_slots == 0 && store_nodes_synced && st.slots.len() == usize::from(target_count) {
         st.last_scan_unix = unix_now_secs();
         st.next_allowed_scan_unix = 0;
@@ -774,14 +775,12 @@ async fn scan_and_reconcile_source_with_reg(
     }
 
     let core_bin = core.resolve_bin_path().await;
+    let proto_parsed = WarpAutoProtocol::parse(&src_snapshot.warp_auto_protocol);
     let need_masque = matches!(
-        WarpAutoProtocol::parse(&src_snapshot.warp_auto_protocol),
+        proto_parsed,
         WarpAutoProtocol::Auto | WarpAutoProtocol::Masque | WarpAutoProtocol::MasqueH2
     );
-    let need_wg = matches!(
-        WarpAutoProtocol::parse(&src_snapshot.warp_auto_protocol),
-        WarpAutoProtocol::Auto | WarpAutoProtocol::Awg31 | WarpAutoProtocol::Wg
-    );
+    let need_wg = proto_parsed == WarpAutoProtocol::Auto || proto_parsed.is_wg_family();
 
     // 3. Ensure dedicated probe credentials (NEVER reuse active slot WG keys to prevent WG session eviction!)
     ctrl.set_phase("ensure_account");
@@ -1093,12 +1092,11 @@ async fn scan_and_reconcile_source_with_reg(
     // reuses Phase-0 open ports without re-probing extended ports and skips already-tried IPs.
     if aborted_msg.is_none() && need_wg && all_verified.len() < needed_slots && !ctrl.is_cancelled()
     {
-        let wg_proto =
-            if WarpAutoProtocol::parse(&src_snapshot.warp_auto_protocol) == WarpAutoProtocol::Wg {
-                "wg"
-            } else {
-                "awg31"
-            };
+        let wg_proto = match WarpAutoProtocol::parse(&src_snapshot.warp_auto_protocol) {
+            WarpAutoProtocol::Wg => "wg",
+            WarpAutoProtocol::Awg20 => "awg20",
+            _ => "awg31",
+        };
         for _wave in 0..2 {
             if all_verified.len() >= needed_slots
                 || ctrl.is_cancelled()
@@ -1238,7 +1236,7 @@ async fn scan_and_reconcile_source_with_reg(
     // (or default SNI handshake failed inside tachyon-core despite QUIC Initial reply).
     if aborted_msg.is_none()
         && need_masque
-        && src_snapshot.warp_auto_sni.trim().is_empty()
+        && opt_trimmed(src_snapshot.warp_auto_sni.as_deref()).is_none()
         && all_verified.is_empty()
         && probed_total > 0
         && meta_ok_total == 0
@@ -1418,7 +1416,7 @@ async fn scan_and_reconcile_source_with_reg(
     }
     let mut registered_fresh_wg_count: usize = 0;
     for slot in &mut next_slots {
-        let is_wg_proto = slot.protocol == "awg31" || slot.protocol == "wg";
+        let is_wg_proto = is_wg_family_protocol(&slot.protocol);
         if slot.health == SlotHealthState::Empty || slot.endpoint.is_empty() {
             continue;
         }
@@ -1620,7 +1618,7 @@ async fn scan_and_reconcile_source_with_reg(
                             let failed_are_all_wg = failed_slots.iter().all(|(sn, _, _)| {
                                 slot_meta
                                     .get(sn)
-                                    .is_some_and(|(p, _)| p == "awg31" || p == "wg")
+                                    .is_some_and(|(p, _)| is_wg_family_protocol(p))
                             });
                             classify_post_apply_outcome(
                                 passed_slots.len(),
@@ -1752,7 +1750,7 @@ async fn scan_and_reconcile_source_with_reg(
                                 slot.last_verified_unix = spare.verified_unix.max(now_s);
                                 slot.last_replaced_unix = now_s;
                                 slot.last_error.clear();
-                                let is_wg_proto = slot.protocol == "awg31" || slot.protocol == "wg";
+                                let is_wg_proto = is_wg_family_protocol(&slot.protocol);
                                 if is_wg_proto {
                                     if slot.account.wg_private_key.is_empty() {
                                         slot.account = core
@@ -1768,7 +1766,7 @@ async fn scan_and_reconcile_source_with_reg(
                                 .slots
                                 .iter()
                                 .find(|s| s.slot == bad_slot)
-                                .is_some_and(|s| s.protocol == "awg31" || s.protocol == "wg")
+                                .is_some_and(|s| is_wg_family_protocol(&s.protocol))
                             {
                                 // Rebind fresh UDP src_port on retry even when spare candidates are exhausted.
                                 can_retry = true;
