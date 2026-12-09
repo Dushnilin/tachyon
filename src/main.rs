@@ -1506,6 +1506,7 @@ fn main() -> anyhow::Result<()> {
                     Arc::clone(&state),
                     Arc::clone(&core),
                 ));
+                let server_abort = server_handle.abort_handle();
 
                 let state_sig = Arc::clone(&state);
                 let core_sig = Arc::clone(&core);
@@ -1543,6 +1544,7 @@ fn main() -> anyhow::Result<()> {
                         let _ = tokio::signal::ctrl_c().await;
                     }
                     eprintln!("\n[tachyon] shutting down...");
+                    server_abort.abort();
                     run_graceful_shutdown_with_budget(
                         &state_sig,
                         &core_sig,

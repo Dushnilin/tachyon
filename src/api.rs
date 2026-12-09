@@ -171,12 +171,31 @@ async fn bind_panel_listener(
     Ok((listener, addr))
 }
 
+const PANEL_BIND_MAX_ATTEMPTS: usize = 30;
+const PANEL_BIND_RETRY_DELAY: Duration = Duration::from_millis(500);
+
 pub async fn bind_panel_listener_with_retry(
     listen_addr: &str,
     port: u16,
 ) -> anyhow::Result<(TcpListener, String)> {
+    bind_panel_listener_with_retry_config(
+        listen_addr,
+        port,
+        PANEL_BIND_MAX_ATTEMPTS,
+        PANEL_BIND_RETRY_DELAY,
+    )
+    .await
+}
+
+async fn bind_panel_listener_with_retry_config(
+    listen_addr: &str,
+    port: u16,
+    max_attempts: usize,
+    retry_delay: Duration,
+) -> anyhow::Result<(TcpListener, String)> {
+    let attempts = max_attempts.max(1);
     let mut last_err: Option<std::io::Error> = None;
-    for attempt in 0..10 {
+    for attempt in 0..attempts {
         match bind_panel_listener(listen_addr, port).await {
             Ok(v) => return Ok(v),
             Err(e) => {
@@ -187,9 +206,15 @@ pub async fn bind_panel_listener_with_retry(
                     io_err.as_ref().map(|(k, _)| k),
                     Some(std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::AddrInUse)
                 );
-                if retryable && attempt < 9 {
+                if retryable && attempt + 1 < attempts {
+                    if attempt == 0 || attempt == 9 {
+                        eprintln!(
+                            "[tachyon] waiting for panel socket {listen_addr}:{port} ({e:#}); retry {}/{attempts}",
+                            attempt + 1
+                        );
+                    }
                     last_err = Some(std::io::Error::other(e.to_string()));
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    tokio::time::sleep(retry_delay).await;
                     continue;
                 }
                 if !matches!(listen_addr.trim(), "0.0.0.0" | "::" | "[::]" | "")
@@ -8770,6 +8795,22 @@ mod tests {
         assert!(!should_use_dual_stack_v6_bind("0.0.0.0", Some("1\n")));
         assert!(!should_use_dual_stack_v6_bind("0.0.0.0", None));
         assert!(!should_use_dual_stack_v6_bind("192.168.1.1", Some("0\n")));
+    }
+
+    #[tokio::test]
+    async fn test_bind_panel_listener_retries_until_port_released() {
+        let initial = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = initial.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            drop(initial);
+        });
+        let (rebound, addr) =
+            bind_panel_listener_with_retry_config("127.0.0.1", port, 10, Duration::from_millis(40))
+                .await
+                .expect("rebind should succeed once port is released");
+        assert_eq!(rebound.local_addr().unwrap().port(), port);
+        assert_eq!(addr, format!("127.0.0.1:{port}"));
     }
 
     #[cfg(feature = "adguard-hosts")]

@@ -4299,30 +4299,132 @@ async fn sync_apk_pkg_db(job_id: &str, archive_path: &Path, is_core: bool) {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
+fn build_tachyon_service_restart_script() -> &'static str {
+    concat!(
+        "INIT=\"$1\"; ",
+        "OLD_PID=\"$2\"; ",
+        "PID_FILE=\"$3\"; ",
+        "IS_OPENWRT=\"$4\"; ",
+        "trap '' HUP TERM INT; ",
+        "old_alive() { [ -n \"$OLD_PID\" ] && kill -0 \"$OLD_PID\" 2>/dev/null; }; ",
+        "daemon_ready() { ",
+        "  if [ -n \"$PID_FILE\" ] && [ -r \"$PID_FILE\" ]; then ",
+        "    _dp=\"$(head -n 1 \"$PID_FILE\" 2>/dev/null | tr -d ' \\t\\r\\n')\"; ",
+        "    case \"$_dp\" in ",
+        "      ''|*[!0-9]*) ;; ",
+        "      *) if [ \"$_dp\" != \"$OLD_PID\" ] && kill -0 \"$_dp\" 2>/dev/null; then return 0; fi ;; ",
+        "    esac; ",
+        "  fi; ",
+        "  for _p in /proc/[0-9]*; do ",
+        "    [ -r \"$_p/comm\" ] || continue; ",
+        "    [ \"$(cat \"$_p/comm\" 2>/dev/null)\" = \"tachyon\" ] || continue; ",
+        "    _pid=\"${_p##*/}\"; ",
+        "    [ \"$_pid\" = \"$OLD_PID\" ] && continue; ",
+        "    [ \"$_pid\" = \"$$\" ] && continue; ",
+        "    _cmd=\" $(head -c 512 \"$_p/cmdline\" 2>/dev/null | tr '\\0' ' ') \"; ",
+        "    case \"$_cmd\" in ",
+        "      *\" daemon \"*|*\" serve \"*|*\" --daemon \"*) return 0 ;; ",
+        "    esac; ",
+        "  done; ",
+        "  return 1; ",
+        "}; ",
+        "sleep 3; ",
+        "\"$INIT\" stop >/dev/null 2>&1 || true; ",
+        "_i=0; ",
+        "while [ \"$_i\" -lt 10 ]; do ",
+        "  old_alive || break; ",
+        "  sleep 1; ",
+        "  _i=$((_i + 1)); ",
+        "done; ",
+        "if old_alive; then ",
+        "  kill -TERM \"$OLD_PID\" 2>/dev/null || true; ",
+        "  sleep 2; ",
+        "  old_alive && kill -KILL \"$OLD_PID\" 2>/dev/null || true; ",
+        "  sleep 1; ",
+        "fi; ",
+        "if [ \"$IS_OPENWRT\" = \"1\" ]; then sleep 1; fi; ",
+        "_attempt=0; ",
+        "while [ \"$_attempt\" -lt 3 ]; do ",
+        "  \"$INIT\" start >/dev/null 2>&1 || true; ",
+        "  _w=0; ",
+        "  while [ \"$_w\" -lt 6 ]; do ",
+        "    if daemon_ready; then exit 0; fi; ",
+        "    sleep 1; ",
+        "    _w=$((_w + 1)); ",
+        "  done; ",
+        "  if [ \"$IS_OPENWRT\" = \"1\" ] && command -v ubus >/dev/null 2>&1; then ",
+        "    ubus call service delete '{\"name\":\"tachyon\"}' >/dev/null 2>&1 || true; ",
+        "    sleep 1; ",
+        "  else ",
+        "    \"$INIT\" stop >/dev/null 2>&1 || true; ",
+        "    sleep 1; ",
+        "  fi; ",
+        "  _attempt=$((_attempt + 1)); ",
+        "done"
+    )
+}
+
+#[cfg(unix)]
+fn spawn_detached_unix_shell(script: &str, args: &[&str]) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    unsafe extern "C" {
+        fn setsid() -> i32;
+    }
+
+    let wrapped = format!("({script}) </dev/null >/dev/null 2>&1 &");
+    let sh_bin = if Path::new("/bin/sh").exists() {
+        "/bin/sh"
+    } else {
+        "sh"
+    };
+    let mut cmd = std::process::Command::new(sh_bin);
+    cmd.arg("-c")
+        .arg(&wrapped)
+        .arg("_")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: `setsid()` is async-signal-safe and detaches the helper from the dying daemon's session/process group.
+    unsafe {
+        cmd.pre_exec(|| {
+            let _ = setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn()?;
+    let _ = child.wait();
+    Ok(())
+}
+
 fn schedule_tachyon_service_restart() {
     let init = crate::platform::paths().init_script.clone();
     if !init.exists() {
         return;
     }
-    let init_str = init.to_string_lossy().into_owned();
-    let detached = std::process::Command::new("setsid")
-        .args(["sh", "-c", "sleep 3; exec \"$1\" restart", "_", &init_str])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    if detached.is_err() {
-        let _ = std::process::Command::new("sh")
-            .args([
-                "-c",
-                "(sleep 3; exec \"$1\" restart) </dev/null >/dev/null 2>&1 &",
-                "_",
-                &init_str,
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+    #[cfg(unix)]
+    {
+        let init_str = init.to_string_lossy().into_owned();
+        let old_pid = std::process::id().to_string();
+        let pid_file_str = store::runtime_state_dir()
+            .join("daemon.pid")
+            .to_string_lossy()
+            .into_owned();
+        let is_openwrt = if crate::platform::is_entware() {
+            "0"
+        } else {
+            "1"
+        };
+        let _ = spawn_detached_unix_shell(
+            build_tachyon_service_restart_script(),
+            &[&init_str, &old_pid, &pid_file_str, is_openwrt],
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = init;
     }
 }
 
@@ -7276,20 +7378,7 @@ fn spawn_safe_update_guard(guard_path: &Path) {
     #[cfg(unix)]
     {
         let guard_str = guard_path.display().to_string();
-        let detached = std::process::Command::new("setsid")
-            .args(["/bin/sh", &guard_str, "daemon"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        if detached.is_err() {
-            let _ = std::process::Command::new("nohup")
-                .args(["/bin/sh", &guard_str, "daemon"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
-        }
+        let _ = spawn_detached_unix_shell("trap '' HUP; exec /bin/sh \"$1\" daemon", &[&guard_str]);
     }
     #[cfg(not(unix))]
     let _ = guard_path;
@@ -9867,6 +9956,19 @@ arch mipsel-3.4_kn 20
         assert_eq!(expand_tag_candidates("2.0.1"), vec!["2.0.1", "v2.0.1"]);
         assert_eq!(expand_tag_candidates("v2.0.1"), vec!["v2.0.1", "2.0.1"]);
         assert!(expand_tag_candidates("   ").is_empty());
+    }
+
+    #[test]
+    fn test_tachyon_service_restart_script_waits_for_old_pid_and_verifies_start() {
+        let script = build_tachyon_service_restart_script();
+        assert!(script.contains("trap '' HUP TERM INT"));
+        assert!(script.contains("\"$INIT\" stop"));
+        assert!(script.contains("old_alive"));
+        assert!(script.contains("\"$INIT\" start"));
+        assert!(script.contains("daemon_ready"));
+        assert!(script.contains("ubus call service delete '{\"name\":\"tachyon\"}'"));
+        assert!(!script.contains("exec \"$1\" restart"));
+        assert!(!script.contains("sleep 0.2"));
     }
 }
 

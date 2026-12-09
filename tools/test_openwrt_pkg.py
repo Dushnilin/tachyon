@@ -287,6 +287,7 @@ class OpenWrtPackageTest(unittest.TestCase):
         text = raw.decode("utf-8")
         self.assertIn("procd_set_param respawn 300 5 0", text)
         self.assertIn("procd_set_param term_timeout 30", text)
+        self.assertIn("\nservice_stopped() {", text)
 
 
 if __name__ == "__main__":

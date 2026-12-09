@@ -33,6 +33,55 @@ stop_service() {
     TACHYON_DATA_DIR="$DATA_DIR" "$PROG" stop-shutdown >/dev/null 2>&1 || true
 }
 
+service_stopped() {
+    local _wait=0
+    local _alive=0
+    local _p _pid _cmd
+    local _waited_any=0
+
+    while [ "$_wait" -lt 8 ]; do
+        _alive=0
+        for _p in /proc/[0-9]*; do
+            [ -r "$_p/comm" ] || continue
+            [ "$(cat "$_p/comm" 2>/dev/null)" = "tachyon" ] || continue
+            _pid="${_p##*/}"
+            [ "$_pid" = "$$" ] && continue
+            _cmd=" $(head -c 512 "$_p/cmdline" 2>/dev/null | tr '\0' ' ') "
+            case "$_cmd" in
+                *" daemon "*|*" serve "*|*" --daemon "*)
+                    _alive=1
+                    break
+                    ;;
+            esac
+        done
+        [ "$_alive" -eq 0 ] && break
+        _waited_any=1
+        sleep 1
+        _wait=$((_wait + 1))
+    done
+
+    if [ "$_alive" -eq 1 ]; then
+        for _p in /proc/[0-9]*; do
+            [ -r "$_p/comm" ] || continue
+            [ "$(cat "$_p/comm" 2>/dev/null)" = "tachyon" ] || continue
+            _pid="${_p##*/}"
+            [ "$_pid" = "$$" ] && continue
+            _cmd=" $(head -c 512 "$_p/cmdline" 2>/dev/null | tr '\0' ' ') "
+            case "$_cmd" in
+                *" daemon "*|*" serve "*|*" --daemon "*)
+                    kill -KILL "$_pid" 2>/dev/null || true
+                    ;;
+            esac
+        done
+        sleep 1
+        _waited_any=1
+    fi
+
+    if [ "$_waited_any" -eq 1 ]; then
+        sleep 1
+    fi
+}
+
 reload_service() {
     local reason="$1"
     local status
