@@ -1722,6 +1722,8 @@ pub struct GlobalSettings {
     pub adaptive_probes_enabled: bool,
     #[serde(default)]
     pub mwan3_compat: bool,
+    #[serde(default)]
+    pub stream_enabled: bool,
     #[serde(default = "default_stream_port")]
     pub stream_port: u16,
     #[serde(default = "default_true")]
@@ -2033,6 +2035,7 @@ impl Default for GlobalSettings {
             service_health_mode: default_off_str(),
             adaptive_probes_enabled: false,
             mwan3_compat: false,
+            stream_enabled: false,
             stream_port: default_stream_port(),
             dns_optimistic: true,
             dns_optimistic_timeout: String::new(),
@@ -6551,6 +6554,16 @@ impl RouterStoreData {
                         .or_else(|| b.opt("torrserver_direct"))
                     {
                         self.settings.torrserver_direct_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("stream_enabled") {
+                        self.settings.stream_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b
+                        .opt("stream_port")
+                        .and_then(|s| s.trim().parse::<u16>().ok())
+                        && v >= 1
+                    {
+                        self.settings.stream_port = v;
                     }
                     if let Some(v) = b.opt("enable_watchdog") {
                         self.settings.enable_watchdog = parse_bool(v);

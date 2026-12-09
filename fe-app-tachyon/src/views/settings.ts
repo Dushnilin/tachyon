@@ -6555,102 +6555,115 @@ function createSettingsContent(section, capabilities) {
   if (typeof main.isLightEdition !== 'function' || !main.isLightEdition()) {
     o = section.taboption(
       'services',
-      form.Value,
-      'stream_port',
-      _tr('Порт Tachyon Stream', 'Tachyon Stream Port'),
-      _tr(
-        'Локальный HTTP-порт встроенного стримера Tachyon Stream (диапазон 1..65535, по умолчанию: 8090).',
-        'Local HTTP/Range port for the Tachyon Stream service (range 1..65535, default: 8090).',
-      ),
-    );
-    o.default = '8090';
-    o.placeholder = '8090';
-    o.datatype = 'port';
-    o.rmempty = false;
-    o.retain = true;
-    o.validate = function (_section_id, value) {
-      const normalized =
-        typeof main.normalizeStreamPortInput === 'function'
-          ? main.normalizeStreamPortInput(value)
-          : (() => {
-              const txt = String(value ?? '').trim();
-              if (!txt) return 8090;
-              const n = Number(txt);
-              return /^[0-9]+$/.test(txt) && n >= 1 && n <= 65535 ? n : null;
-            })();
-      if (normalized === null) {
-        return _tr(
-          'Укажите корректный порт от 1 до 65535.',
-          'Specify a valid port between 1 and 65535.',
-        );
-      }
-      return true;
-    };
-
-    o = section.taboption(
-      'services',
       form.DummyValue,
       '_tachyon_stream_panel',
-      _tr('Служба Tachyon Stream', 'Tachyon Stream Service'),
+      _tr(
+        'Tachyon Stream (торрент-стример)',
+        'Tachyon Stream (Torrent Streamer)',
+      ),
     );
     o.cfgvalue = function () {
       return '';
     };
-    o.renderWidget = function () {
+    o.write = function () {};
+    o.remove = function () {};
+    o.renderWidget = function (section_id) {
       const card = E('div', {
         id: 'tachyon-stream-status-card',
-        style:
-          'border:1px solid var(--border,rgba(128,128,128,.22));border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:10px;background:var(--background-color-low,rgba(128,128,128,.04));',
+        class: 'tachyon-stream-card',
       });
 
-      const headerRow = E('div', {
-        style:
-          'display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;',
-      });
+      // 1. Intro & clear explanation
+      const introBox = E('div', { class: 'tachyon-stream-intro' }, [
+        E(
+          'p',
+          { class: 'tachyon-stream-intro-text' },
+          _tr(
+            'Собственный легковесный торрент-стример на Pure Rust, встроенный в Tachyon Full и совместимый с API TorrServer (без сторонних пакетов и Go-бинарников). Позволяет смотреть фильмы и сериалы с торрентов онлайн на Smart TV, приставках и в приложениях Lampa, Num, Kodi, VLC без скачивания файла. Кэш хранится в ОЗУ или на внешнем USB с защитой флеш-памяти роутера. Пока служба выключена, она не запущена и не расходует ОЗУ.',
+            'Built-in Pure-Rust torrent streamer integrated into Tachyon Full and compatible with the TorrServer HTTP/Range API (zero extra packages or Go binaries). Lets you stream torrents online to Smart TV, Lampa, Num, Kodi, or VLC without saving the file first. Keeps cache in RAM or on an external USB drive with router flash protection. Uses zero RAM while stopped.',
+          ),
+        ),
+        E('div', { class: 'tachyon-stream-tags' }, [
+          E('span', { class: 'tachyon-stream-tag' }, 'Pure Rust'),
+          E('span', { class: 'tachyon-stream-tag' }, 'TorrServer API'),
+          E(
+            'span',
+            { class: 'tachyon-stream-tag' },
+            'Lampa · Num · Kodi · VLC · DLNA',
+          ),
+          E(
+            'span',
+            { class: 'tachyon-stream-tag' },
+            _tr('Защита NAND-памяти', 'NAND Flash Guard'),
+          ),
+        ]),
+      ]);
 
-      const badgeWrap = E('span', {
-        style:
-          'display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:13px;',
-      });
-      const dot = E('span', {
-        style:
-          'display:inline-block;width:9px;height:9px;border-radius:50%;background:#71717a;',
-      });
+      // 2. Live status row
+      const statusRow = E('div', { class: 'tachyon-stream-status-row' });
+      const badgeWrap = E('span', { class: 'tachyon-stream-badge' });
+      const dot = E('span', { class: 'tachyon-stream-dot' });
       const badgeLabel = E('span', {}, _tr('Проверка…', 'Checking…'));
       badgeWrap.appendChild(dot);
       badgeWrap.appendChild(badgeLabel);
 
       const detailLine = E(
         'span',
-        {
-          style:
-            'font-size:12px;opacity:.82;font-variant-numeric:tabular-nums;',
-        },
-        _tr('Опрос /api/stream/status…', 'Querying /api/stream/status…'),
+        { class: 'tachyon-stream-detail' },
+        _tr('Опрос службы…', 'Querying service…'),
       );
+      statusRow.appendChild(badgeWrap);
+      statusRow.appendChild(detailLine);
 
-      headerRow.appendChild(badgeWrap);
-      headerRow.appendChild(detailLine);
-
-      const actionsRow = E('div', {
-        style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;',
+      // 3. Player endpoint strip (shown while running)
+      const endpointRow = E('div', {
+        class: 'tachyon-stream-endpoint',
+        hidden: true,
       });
+      const endpointCode = E('code', {}, 'http://127.0.0.1:8090/');
+      const endpointLabel = E(
+        'div',
+        { class: 'tachyon-stream-endpoint-label' },
+        [
+          E(
+            'span',
+            {},
+            _tr(
+              'Адрес для Lampa / TorrServe / Kodi:',
+              'Player URL (Lampa / TorrServe / Kodi):',
+            ),
+          ),
+          endpointCode,
+        ],
+      );
+      const btnCopyEndpoint = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+        },
+        _tr('Скопировать', 'Copy'),
+      );
+      endpointRow.appendChild(endpointLabel);
+      endpointRow.appendChild(btnCopyEndpoint);
 
+      // 4. Service actions
+      const actionsRow = E('div', { class: 'tachyon-stream-actions' });
       const btnStart = E(
         'button',
         {
           type: 'button',
           class: 'btn cbi-button cbi-button-action',
-          style: 'display:none;',
+          hidden: true,
         },
-        _tr('Запустить', 'Start'),
+        _tr('Включить и запустить', 'Enable & Start'),
       );
       const btnRestart = E(
         'button',
         {
           type: 'button',
           class: 'btn cbi-button',
-          style: 'display:none;',
+          hidden: true,
         },
         _tr('Перезапустить', 'Restart'),
       );
@@ -6659,7 +6672,7 @@ function createSettingsContent(section, capabilities) {
         {
           type: 'button',
           class: 'btn cbi-button cbi-button-negative',
-          style: 'display:none;',
+          hidden: true,
         },
         _tr('Остановить', 'Stop'),
       );
@@ -6669,7 +6682,7 @@ function createSettingsContent(section, capabilities) {
           type: 'button',
           class: 'btn cbi-button',
         },
-        _tr('Обновить', 'Refresh'),
+        _tr('Обновить статус', 'Refresh'),
       );
       const openLink = E(
         'a',
@@ -6677,37 +6690,293 @@ function createSettingsContent(section, capabilities) {
           href: '#',
           target: '_blank',
           rel: 'noopener noreferrer',
-          class: 'btn cbi-button',
-          style: 'text-decoration:none;display:none;',
+          class: 'btn cbi-button cbi-button-action',
+          style: 'text-decoration:none;',
+          hidden: true,
         },
         _tr('Открыть веб-панель', 'Open Web Panel'),
       );
 
       actionsRow.appendChild(btnStart);
+      actionsRow.appendChild(openLink);
       actionsRow.appendChild(btnRestart);
       actionsRow.appendChild(btnStop);
       actionsRow.appendChild(btnRefresh);
-      actionsRow.appendChild(openLink);
 
-      const errNote = E('div', {
-        style:
-          'font-size:12px;color:var(--danger,#ef4444);display:none;line-height:1.4;',
+      // 5. Settings block
+      const settingsBox = E('div', {
+        class: 'tachyon-stream-settings',
+        hidden: true,
+      });
+      const settingsHead = E('div', { class: 'tachyon-stream-settings-head' }, [
+        E(
+          'span',
+          { class: 'tachyon-stream-settings-title' },
+          _tr('Параметры Tachyon Stream', 'Tachyon Stream Settings'),
+        ),
+      ]);
+
+      const makeInput = (type, placeholder, extraAttrs = {}) =>
+        E('input', {
+          type,
+          class: 'tachyon-stream-input',
+          placeholder: placeholder || '',
+          ...extraAttrs,
+        });
+
+      const inpPort = makeInput('number', '8090', { min: '1', max: '65535' });
+      const inpCacheMb = makeInput('number', '32', { min: '4', max: '512' });
+      const inpReadahead = makeInput('number', '8', { min: '2', max: '64' });
+      const inpConnLimit = makeInput('number', '24', { min: '2', max: '128' });
+      const inpTotalPeers = makeInput('number', '64', { min: '4', max: '256' });
+      const inpIdleTimeout = makeInput('number', '45', {
+        min: '5',
+        max: '3600',
+      });
+      const inpDiskPath = makeInput('text', '/mnt/sda1/stream-cache');
+      const inpUser = makeInput('text', _tr('необязательно', 'optional'), {
+        autocomplete: 'off',
+        spellcheck: 'false',
+      });
+      const inpPass = makeInput('password', _tr('необязательно', 'optional'), {
+        autocomplete: 'new-password',
+        'data-1p-ignore': 'true',
+        'data-lpignore': 'true',
       });
 
-      card.appendChild(headerRow);
+      const wrapField = (label, inputEl, hint = '') =>
+        E('label', { class: 'tachyon-stream-field' }, [
+          E('span', { class: 'tachyon-stream-field-label' }, label),
+          inputEl,
+          ...(hint
+            ? [E('span', { class: 'tachyon-stream-field-hint' }, hint)]
+            : []),
+        ]);
+
+      const settingsGrid = E('div', { class: 'tachyon-stream-settings-grid' }, [
+        wrapField(
+          _tr('Порт HTTP / API', 'HTTP / API Port'),
+          inpPort,
+          _tr(
+            'Диапазон 1..65535 (по умолчанию 8090). При смене запущенный сервис перезапустится.',
+            'Range 1..65535 (default 8090). Restarts automatically if running.',
+          ),
+        ),
+        wrapField(
+          _tr('Кэш в ОЗУ (МиБ)', 'RAM Cache (MiB)'),
+          inpCacheMb,
+          _tr(
+            'От 4 до 512 МиБ (по умолчанию 32).',
+            '4 to 512 MiB (default 32).',
+          ),
+        ),
+        wrapField(
+          _tr('Предзагрузка (кусков)', 'Readahead (pieces)'),
+          inpReadahead,
+          _tr('От 2 до 64 (по умолчанию 8).', '2 to 64 (default 8).'),
+        ),
+        wrapField(
+          _tr('Пиров на раздачу', 'Peers per Torrent'),
+          inpConnLimit,
+          _tr('От 2 до 128 (по умолчанию 24).', '2 to 128 (default 24).'),
+        ),
+        wrapField(
+          _tr('Макс. соединений (conntrack)', 'Max Total Peers'),
+          inpTotalPeers,
+          _tr(
+            'Общий лимит пиров для защиты таблицы conntrack (4..256).',
+            'Global peer cap for router conntrack safety (4..256).',
+          ),
+        ),
+        wrapField(
+          _tr('Таймаут простоя (сек)', 'Idle Timeout (s)'),
+          inpIdleTimeout,
+          _tr(
+            'Отключать рой при отсутствии запросов плеера (5..3600).',
+            'Close idle swarm when player disconnects (5..3600).',
+          ),
+        ),
+        wrapField(
+          _tr('Путь USB-кэша (опционально)', 'USB Cache Path (optional)'),
+          inpDiskPath,
+          _tr(
+            'Только внешний накопитель (ext4/exfat/ntfs). Внутренняя NAND-память запрещена.',
+            'External storage only. Internal router flash (NAND) is automatically blocked.',
+          ),
+        ),
+        wrapField(
+          _tr('Логин веб-панели / API', 'Web / API Username'),
+          inpUser,
+          _tr(
+            'Оставьте пустым для доступа без пароля.',
+            'Leave blank to disable auth.',
+          ),
+        ),
+        wrapField(
+          _tr('Пароль веб-панели / API', 'Web / API Password'),
+          inpPass,
+          _tr(
+            'Basic Auth для веб-интерфейса и плееров.',
+            'HTTP Basic Auth password.',
+          ),
+        ),
+      ]);
+
+      const makeSwitch = (label, checkedDefault = false) => {
+        const cb = E('input', {
+          type: 'checkbox',
+          ...(checkedDefault ? { checked: true } : {}),
+        });
+        const node = E('label', { class: 'tachyon-stream-switch' }, [
+          cb,
+          E('span', {}, label),
+        ]);
+        return { cb, node };
+      };
+
+      const swDirect = makeSwitch(
+        _tr(
+          'Торрент-трафик напрямую (мимо прокси)',
+          'Route Torrent Traffic Direct (Bypass Proxy)',
+        ),
+        false,
+      );
+      const swDht = makeSwitch(
+        _tr('DHT (поиск пиров без трекеров)', 'Enable DHT (Trackerless Peers)'),
+        true,
+      );
+      const swDlna = makeSwitch(
+        _tr('DLNA / UPnP сервер для Smart TV', 'Enable DLNA / UPnP Server'),
+        false,
+      );
+
+      const switchesRow = E('div', { class: 'tachyon-stream-switches' }, [
+        swDirect.node,
+        swDht.node,
+        swDlna.node,
+      ]);
+
+      const settingsFooter = E('div', {
+        class: 'tachyon-stream-settings-footer',
+      });
+      const btnSaveSettings = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button cbi-button-action',
+        },
+        _tr('Сохранить настройки', 'Save Settings'),
+      );
+      const btnResetSettings = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+        },
+        _tr('Сбросить по умолчанию', 'Reset Defaults'),
+      );
+      const statusMsg = E('div', {
+        class: 'tachyon-stream-msg',
+        hidden: true,
+      });
+
+      settingsFooter.appendChild(btnSaveSettings);
+      settingsFooter.appendChild(btnResetSettings);
+
+      settingsBox.appendChild(settingsHead);
+      settingsBox.appendChild(settingsGrid);
+      settingsBox.appendChild(switchesRow);
+      settingsBox.appendChild(settingsFooter);
+
+      card.appendChild(introBox);
+      card.appendChild(statusRow);
+      card.appendChild(endpointRow);
       card.appendChild(actionsRow);
-      card.appendChild(errNote);
+      card.appendChild(settingsBox);
+      card.appendChild(statusMsg);
 
       const isRuLang = () => _tr('1', '0') === '1';
+      let settingsHydrated = false;
+      let latestEndpointUrl = 'http://127.0.0.1:8090/';
+
+      const showMsg = (text, isError) => {
+        statusMsg.textContent = text || '';
+        statusMsg.className = isError
+          ? 'tachyon-stream-msg tachyon-stream-msg--err'
+          : 'tachyon-stream-msg tachyon-stream-msg--ok';
+        statusMsg.hidden = !text;
+      };
 
       const setButtonsBusy = (busy) => {
         btnStart.disabled = busy;
         btnRestart.disabled = busy;
         btnStop.disabled = busy;
         btnRefresh.disabled = busy;
+        btnSaveSettings.disabled = busy;
+        btnResetSettings.disabled = busy;
       };
 
-      const renderStatus = (payload) => {
+      const syncUciSnapshot = (payload) => {
+        if (
+          !section_id ||
+          typeof uci === 'undefined' ||
+          !uci ||
+          typeof uci.set !== 'function'
+        ) {
+          return;
+        }
+        const portVal = Number(payload?.port || 8090);
+        if (Number.isInteger(portVal) && portVal >= 1 && portVal <= 65535) {
+          uci.set(UCI_PACKAGE, section_id, 'stream_port', String(portVal));
+        }
+        if (typeof payload?.enabled === 'boolean') {
+          uci.set(
+            UCI_PACKAGE,
+            section_id,
+            'stream_enabled',
+            payload.enabled ? '1' : '0',
+          );
+        }
+        const directBypass =
+          payload?.direct_bypass ?? payload?.settings?.direct_bypass;
+        if (typeof directBypass === 'boolean') {
+          uci.set(
+            UCI_PACKAGE,
+            section_id,
+            'torrserver_direct_enabled',
+            directBypass ? '1' : '0',
+          );
+        }
+      };
+
+      const populateSettingsForm = (payload, force = false) => {
+        const s = payload?.settings || {};
+        const formFocused =
+          typeof document !== 'undefined' &&
+          document.activeElement &&
+          settingsBox.contains(document.activeElement);
+        if (!force && settingsHydrated && formFocused) {
+          return;
+        }
+        inpPort.value = String(payload?.port || 8090);
+        inpCacheMb.value = String(s.cache_size_mb ?? 32);
+        inpReadahead.value = String(s.readahead_pieces ?? 8);
+        inpConnLimit.value = String(s.connections_limit ?? 24);
+        inpTotalPeers.value = String(s.max_total_peers ?? 64);
+        inpIdleTimeout.value = String(s.disconnect_timeout_secs ?? 45);
+        inpDiskPath.value = String(s.disk_cache_path ?? '');
+        inpUser.value = String(s.username ?? '');
+        inpPass.value = String(s.password ?? '');
+        swDirect.cb.checked = Boolean(
+          payload?.direct_bypass ?? s.direct_bypass ?? false,
+        );
+        swDht.cb.checked =
+          s.enable_dht === undefined ? true : Boolean(s.enable_dht);
+        swDlna.cb.checked = Boolean(s.enable_dlna ?? false);
+        settingsHydrated = true;
+      };
+
+      const renderStatus = (payload, forceSettings = false) => {
         const host =
           typeof window !== 'undefined' && window.location
             ? window.location.hostname
@@ -6719,55 +6988,59 @@ function createSettingsContent(section, capabilities) {
                 stateKind:
                   payload?.available === false
                     ? 'unavailable'
-                    : payload?.installed === false && !payload?.running
-                      ? 'missing'
-                      : payload?.running
-                        ? 'running'
-                        : 'stopped',
+                    : payload?.running
+                      ? 'running'
+                      : 'stopped',
                 badgeLabel:
                   payload?.available === false
                     ? _tr('Недоступно (Full)', 'Unavailable (Full only)')
-                    : payload?.installed === false && !payload?.running
-                      ? _tr('Пакет не установлен', 'Package not installed')
-                      : payload?.running
-                        ? _tr('Работает', 'Running')
-                        : _tr('Остановлен', 'Stopped'),
+                    : payload?.running
+                      ? _tr('Работает', 'Running')
+                      : _tr('Выключен', 'Stopped'),
                 detailLine: `Port ${payload?.port || 8090}`,
                 port: payload?.port || 8090,
                 webUrl:
                   typeof main.buildStreamWebUrl === 'function'
                     ? main.buildStreamWebUrl(host, payload?.port || 8090)
                     : `http://${host}:${payload?.port || 8090}/`,
+                showStart: payload?.available !== false && !payload?.running,
+                showRestart:
+                  payload?.available !== false && Boolean(payload?.running),
+                showStop:
+                  payload?.available !== false && Boolean(payload?.running),
+                showOpenWeb:
+                  payload?.available !== false && Boolean(payload?.running),
+                showSettings: payload?.available !== false,
               };
 
         badgeLabel.textContent = summary.badgeLabel;
         detailLine.textContent = summary.detailLine;
+        latestEndpointUrl = summary.webUrl;
+        endpointCode.textContent = summary.webUrl;
         openLink.setAttribute('href', summary.webUrl);
 
-        if (summary.stateKind === 'running') {
-          dot.style.background = 'var(--success,#22c55e)';
-          btnStart.style.display = 'none';
-          btnRestart.style.display = '';
-          btnStop.style.display = '';
-          openLink.style.display = '';
-        } else if (summary.stateKind === 'stopped') {
-          dot.style.background = '#f59e0b';
-          btnStart.style.display = '';
-          btnRestart.style.display = '';
-          btnStop.style.display = 'none';
-          openLink.style.display = 'none';
-        } else {
-          dot.style.background = '#71717a';
-          btnStart.style.display = 'none';
-          btnRestart.style.display = 'none';
-          btnStop.style.display = 'none';
-          openLink.style.display = 'none';
+        dot.style.background =
+          summary.stateKind === 'running'
+            ? 'var(--success, #30d158)'
+            : summary.stateKind === 'stopped'
+              ? 'var(--warn, #ff9f0a)'
+              : 'var(--text3, #7f7f84)';
+
+        btnStart.hidden = !summary.showStart;
+        btnRestart.hidden = !summary.showRestart;
+        btnStop.hidden = !summary.showStop;
+        openLink.hidden = !summary.showOpenWeb;
+        endpointRow.hidden = !summary.showOpenWeb;
+        settingsBox.hidden = !summary.showSettings;
+
+        if (summary.showSettings) {
+          populateSettingsForm(payload, forceSettings || !settingsHydrated);
         }
+        syncUciSnapshot(payload);
       };
 
-      const fetchStatus = async () => {
-        errNote.style.display = 'none';
-        errNote.textContent = '';
+      const fetchStatus = async (forceSettings = false) => {
+        showMsg('', false);
         try {
           const res = await fetch('/api/stream/status', {
             method: 'GET',
@@ -6778,24 +7051,24 @@ function createSettingsContent(section, capabilities) {
           if (!res.ok || !data) {
             throw new Error((data && data.error) || `HTTP ${res.status}`);
           }
-          renderStatus(data);
+          renderStatus(data, forceSettings);
         } catch (err) {
           badgeLabel.textContent = _tr('Нет связи с API', 'API unavailable');
           detailLine.textContent = '';
-          dot.style.background = '#71717a';
-          btnStart.style.display = 'none';
-          btnRestart.style.display = 'none';
-          btnStop.style.display = 'none';
-          openLink.style.display = 'none';
-          errNote.textContent = String((err && err.message) || err || '');
-          errNote.style.display = errNote.textContent ? '' : 'none';
+          dot.style.background = 'var(--text3, #7f7f84)';
+          btnStart.hidden = true;
+          btnRestart.hidden = true;
+          btnStop.hidden = true;
+          openLink.hidden = true;
+          endpointRow.hidden = true;
+          settingsBox.hidden = true;
+          showMsg(String((err && err.message) || err || ''), true);
         }
       };
 
       const runAction = async (action) => {
         setButtonsBusy(true);
-        errNote.style.display = 'none';
-        errNote.textContent = '';
+        showMsg('', false);
         try {
           const res = await fetch('/api/stream/action', {
             method: 'POST',
@@ -6807,21 +7080,116 @@ function createSettingsContent(section, capabilities) {
           if (!res.ok || !data || data.ok === false) {
             throw new Error((data && data.error) || `HTTP ${res.status}`);
           }
-          renderStatus(data);
+          renderStatus(data, false);
         } catch (err) {
-          errNote.textContent = String((err && err.message) || err || '');
-          errNote.style.display = errNote.textContent ? '' : 'none';
+          showMsg(String((err && err.message) || err || ''), true);
         } finally {
           setButtonsBusy(false);
         }
       };
 
+      const saveSettings = async (reset = false) => {
+        showMsg('', false);
+        let payloadBody = { reset: true };
+        if (!reset) {
+          const rawInput = {
+            port: inpPort.value,
+            direct_bypass: swDirect.cb.checked,
+            cache_size_mb: inpCacheMb.value,
+            readahead_pieces: inpReadahead.value,
+            connections_limit: inpConnLimit.value,
+            max_total_peers: inpTotalPeers.value,
+            disconnect_timeout_secs: inpIdleTimeout.value,
+            enable_dht: swDht.cb.checked,
+            enable_dlna: swDlna.cb.checked,
+            disk_cache_path: inpDiskPath.value,
+            username: inpUser.value,
+            password: inpPass.value,
+          };
+          if (typeof main.normalizeStreamSettingsInput === 'function') {
+            const check = main.normalizeStreamSettingsInput(
+              rawInput,
+              isRuLang(),
+            );
+            if (!check.ok) {
+              showMsg(check.error, true);
+              return;
+            }
+            payloadBody = {
+              port: check.value.port,
+              direct_bypass: check.value.direct_bypass,
+              settings: check.value,
+            };
+          } else {
+            payloadBody = {
+              port: Number(inpPort.value) || 8090,
+              direct_bypass: swDirect.cb.checked,
+              settings: rawInput,
+            };
+          }
+        }
+
+        setButtonsBusy(true);
+        try {
+          const res = await fetch('/api/stream/settings', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payloadBody),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data || data.ok === false) {
+            throw new Error((data && data.error) || `HTTP ${res.status}`);
+          }
+          renderStatus(data, true);
+          showMsg(
+            reset
+              ? _tr(
+                  'Настройки сброшены по умолчанию',
+                  'Stream settings reset to defaults',
+                )
+              : _tr(
+                  'Настройки Tachyon Stream сохранены',
+                  'Tachyon Stream settings saved',
+                ),
+            false,
+          );
+        } catch (err) {
+          showMsg(String((err && err.message) || err || ''), true);
+        } finally {
+          setButtonsBusy(false);
+        }
+      };
+
+      btnCopyEndpoint.addEventListener('click', () => {
+        const origText = _tr('Скопировать', 'Copy');
+        const copiedText = _tr('Скопировано', 'Copied');
+        const done = () => {
+          btnCopyEndpoint.textContent = copiedText;
+          setTimeout(() => {
+            btnCopyEndpoint.textContent = origText;
+          }, 1600);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          void navigator.clipboard
+            .writeText(latestEndpointUrl)
+            .then(done)
+            .catch(() => {
+              showMsg(latestEndpointUrl, false);
+            });
+        } else {
+          showMsg(latestEndpointUrl, false);
+        }
+      });
+
       btnStart.addEventListener('click', () => void runAction('start'));
       btnRestart.addEventListener('click', () => void runAction('restart'));
       btnStop.addEventListener('click', () => void runAction('stop'));
-      btnRefresh.addEventListener('click', () => void fetchStatus());
+      btnRefresh.addEventListener('click', () => void fetchStatus(true));
+      btnSaveSettings.addEventListener('click', () => void saveSettings(false));
+      btnResetSettings.addEventListener('click', () => void saveSettings(true));
 
-      void fetchStatus();
+      void fetchStatus(true);
       return card;
     };
   }

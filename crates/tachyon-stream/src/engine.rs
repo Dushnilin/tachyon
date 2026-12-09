@@ -11,13 +11,13 @@ use anyhow::{Result, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STD};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::sync::{Notify, RwLock, Semaphore, watch};
 
 use crate::dht::discover_dht_peers;
 use crate::metainfo::{
     TorrentFileInfo, TorrentMeta, decode_hex_hash, parse_magnet_uri, parse_torrent_bytes, to_hex,
 };
+use crate::net_mark::connect_tcp_host_marked;
 use crate::peer::{PeerCallbacks, run_peer_session};
 use crate::storage::{
     CachePieceState, PieceStorage, ReaderLease, is_safe_disk_cache_path_with_mounts,
@@ -57,6 +57,7 @@ pub struct StreamSettings {
     pub enable_dlna: bool,
     pub disk_cache_path: String,
     pub disconnect_timeout_secs: usize,
+    pub direct_bypass: bool,
     pub username: String,
     pub password: String,
 }
@@ -72,6 +73,7 @@ impl Default for StreamSettings {
             enable_dlna: false,
             disk_cache_path: String::new(),
             disconnect_timeout_secs: 45,
+            direct_bypass: false,
             username: String::new(),
             password: String::new(),
         }
@@ -557,7 +559,8 @@ impl StreamEngine {
             derived_name = mag.name;
             (mag.hash_hex, mag.info_hash)
         } else if trimmed_link.starts_with("http://") {
-            let bytes = fetch_http_bytes(trimmed_link).await?;
+            let direct_bypass = self.settings.read().await.direct_bypass;
+            let bytes = fetch_http_bytes(trimmed_link, direct_bypass).await?;
             let meta = parse_torrent_bytes(&bytes)?;
             let hex = meta.hash_hex.clone();
             let ih = meta.info_hash;
@@ -792,6 +795,7 @@ impl StreamEngine {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
+            direct_bypass: settings_init.direct_bypass,
             get_storage: {
                 let r = Arc::clone(&rt);
                 Arc::new(move || r.storage.try_read().ok().and_then(|g| g.clone()))
@@ -854,10 +858,11 @@ impl StreamEngine {
                     let ih = rt.info_hash;
                     let pid = self.peer_id;
                     let port = self.listen_port;
+                    let bypass = s.direct_bypass;
                     let rt_tr = Arc::clone(&rt);
                     tokio::spawn(async move {
                         if let Ok(found) =
-                            announce_tracker(&tr, &ih, &pid, port, downloaded, left).await
+                            announce_tracker(&tr, &ih, &pid, port, downloaded, left, bypass).await
                         {
                             let mut g = rt_tr.known_peers.lock().unwrap_or_else(|e| e.into_inner());
                             for p in found {
@@ -878,9 +883,10 @@ impl StreamEngine {
                         < 12
                 {
                     let ih = rt.info_hash;
+                    let bypass = s.direct_bypass;
                     let rt_dht = Arc::clone(&rt);
                     tokio::spawn(async move {
-                        let found = discover_dht_peers(&ih, &[], 24).await;
+                        let found = discover_dht_peers(&ih, &[], 24, bypass).await;
                         let mut g = rt_dht.known_peers.lock().unwrap_or_else(|e| e.into_inner());
                         for p in found {
                             if g.len() < 512 {
@@ -1074,7 +1080,7 @@ impl StreamEngine {
     }
 }
 
-async fn fetch_http_bytes(url: &str) -> Result<Vec<u8>> {
+async fn fetch_http_bytes(url: &str, direct_bypass: bool) -> Result<Vec<u8>> {
     let rest = url
         .strip_prefix("http://")
         .ok_or_else(|| anyhow::anyhow!("unsupported http url"))?;
@@ -1088,7 +1094,7 @@ async fn fetch_http_bytes(url: &str) -> Result<Vec<u8>> {
         format!("{host_port}:80")
     };
     let mut stream =
-        tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&target)).await??;
+        connect_tcp_host_marked(&target, direct_bypass, Duration::from_secs(5)).await?;
     let req = format!(
         "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nUser-Agent: tachyon-stream/0.1\r\nConnection: close\r\n\r\n"
     );

@@ -2752,6 +2752,7 @@ fn build_temp_probe_core_config_with_tunnel_dns_and_resilient_dns_local() {
     assert_eq!(servers[4]["server_port"], 53);
     assert_eq!(servers[4]["detour"], "wprobe-0");
     assert_eq!(cfg["dns"]["final"], "dns-local");
+    assert_eq!(cfg["experimental"]["cache_file"]["enabled"], false);
 
     let rules = cfg["route"]["rules"].as_array().unwrap();
     assert_eq!(rules[0]["action"], "sniff");

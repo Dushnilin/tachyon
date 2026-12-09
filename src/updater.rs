@@ -4266,16 +4266,7 @@ async fn sync_apk_pkg_db(job_id: &str, archive_path: &Path, is_core: bool) {
             if is_core {
                 let _ = std::fs::remove_file("/etc/tachyon-core/config.json.apk-new");
                 let _ = std::fs::remove_file("/etc/config/tachyon-core.apk-new");
-                if let Ok(entries) = std::fs::read_dir("/etc/rc.d") {
-                    for entry in entries.flatten() {
-                        let name = entry.file_name();
-                        let s = name.to_string_lossy();
-                        if (s.starts_with('S') || s.starts_with('K')) && s.contains("tachyon-core")
-                        {
-                            let _ = std::fs::remove_file(entry.path());
-                        }
-                    }
-                }
+                crate::core_mgr::CoreManager::stop_and_disable_stock_core_service().await;
             }
             append_job_log(
                 job_id,

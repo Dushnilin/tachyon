@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket, lookup_host};
+use tokio::net::lookup_host;
 
 use crate::bencode::{self, BValue};
+use crate::net_mark::{bind_udp_marked, connect_tcp_host_marked};
 
 fn url_encode_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 3);
@@ -83,6 +84,7 @@ async fn announce_http(
     listen_port: u16,
     downloaded: usize,
     left: u64,
+    direct_bypass: bool,
 ) -> Result<Vec<SocketAddr>> {
     let rest = url
         .strip_prefix("http://")
@@ -108,7 +110,7 @@ async fn announce_http(
     );
 
     let mut stream =
-        tokio::time::timeout(Duration::from_secs(4), TcpStream::connect(&connect_target)).await??;
+        connect_tcp_host_marked(&connect_target, direct_bypass, Duration::from_secs(4)).await?;
     tokio::time::timeout(Duration::from_secs(3), stream.write_all(req.as_bytes())).await??;
 
     let mut raw = Vec::new();
@@ -131,6 +133,7 @@ async fn announce_udp(
     listen_port: u16,
     downloaded: usize,
     left: u64,
+    direct_bypass: bool,
 ) -> Result<Vec<SocketAddr>> {
     let rest = url
         .strip_prefix("udp://")
@@ -141,12 +144,12 @@ async fn announce_udp(
         .next()
         .ok_or_else(|| anyhow::anyhow!("tracker DNS returned no addresses"))?;
 
-    let bind_addr: SocketAddr = if addr.is_ipv6() {
-        "[::]:0".parse()?
+    let bind_addr = if addr.is_ipv6() {
+        "[::]:0"
     } else {
-        "0.0.0.0:0".parse()?
+        "0.0.0.0:0"
     };
-    let sock = UdpSocket::bind(bind_addr).await?;
+    let sock = bind_udp_marked(bind_addr, direct_bypass)?;
     sock.connect(addr).await?;
 
     // BEP-15 step 1: Connect
@@ -210,12 +213,31 @@ pub async fn announce_tracker(
     listen_port: u16,
     downloaded: usize,
     left: u64,
+    direct_bypass: bool,
 ) -> Result<Vec<SocketAddr>> {
     let trimmed = url.trim();
     if trimmed.starts_with("udp://") {
-        announce_udp(trimmed, info_hash, peer_id, listen_port, downloaded, left).await
+        announce_udp(
+            trimmed,
+            info_hash,
+            peer_id,
+            listen_port,
+            downloaded,
+            left,
+            direct_bypass,
+        )
+        .await
     } else if trimmed.starts_with("http://") {
-        announce_http(trimmed, info_hash, peer_id, listen_port, downloaded, left).await
+        announce_http(
+            trimmed,
+            info_hash,
+            peer_id,
+            listen_port,
+            downloaded,
+            left,
+            direct_bypass,
+        )
+        .await
     } else {
         bail!("unsupported tracker scheme: {trimmed}")
     }
@@ -261,13 +283,14 @@ mod tests {
             6881,
             0,
             1000,
+            false,
         )
         .await
         .unwrap();
         assert_eq!(peers_http, vec!["127.0.0.1:6881".parse().unwrap()]);
 
         // 2. Mock UDP tracker (BEP-15)
-        let udp_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let udp_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let udp_addr = udp_sock.local_addr().unwrap();
         tokio::spawn(async move {
             let mut buf = vec![0u8; 256];
@@ -299,6 +322,7 @@ mod tests {
             6881,
             0,
             1000,
+            false,
         )
         .await
         .unwrap();

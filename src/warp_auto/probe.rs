@@ -1069,7 +1069,10 @@ pub(crate) fn build_temp_probe_core_config_with_options(
         "inbounds": inbounds,
         "outbounds": outbounds,
         "route": route_obj,
-        "experimental": { "clash_api": { "external_controller": format!("127.0.0.1:{clash_port}") } }
+        "experimental": {
+            "clash_api": { "external_controller": format!("127.0.0.1:{clash_port}") },
+            "cache_file": { "enabled": false }
+        }
     })
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "tachyon"
-version = "2.0.2-beta.10"
+version = "2.0.2"
 edition = "2024"
 description = "Pure-Rust OpenWrt routing orchestrator and control panel for tachyon-core"
 license = "GPL-2.0-only"
@@ -20,8 +20,10 @@ full = [
     "config-history",
     "monitoring-full",
     "warp-auto",
+    "stream",
 ]
 light = []
+stream = ["dep:tachyon-stream"]
 server-inbounds = []
 tg-bot = []
 ai-doctor = []
@@ -45,6 +47,7 @@ serde_json = "1.0"
 sha2 = "0.10"
 p256 = { version = "0.13", default-features = false, features = ["arithmetic", "pkcs8", "pem"], optional = true }
 sec1 = { version = "0.7", default-features = false, features = ["der", "alloc"], optional = true }
+tachyon-stream = { path = "crates/tachyon-stream", optional = true }
 tokio = { version = "1.43", features = [
     "rt",
     "macros",

@@ -13,6 +13,7 @@ use tokio::sync::OwnedSemaphorePermit;
 
 use crate::bencode::{self, BValue};
 use crate::metainfo::{TorrentMeta, parse_info_dict_bytes};
+use crate::net_mark::connect_tcp_marked;
 use crate::sha1::Sha1;
 use crate::storage::PieceStorage;
 use crate::tracker::parse_compact_peers_v4;
@@ -27,6 +28,7 @@ pub struct PeerCallbacks {
     pub info_hash: [u8; 20],
     pub peer_id: [u8; 20],
     pub trackers: Vec<String>,
+    pub direct_bypass: bool,
     pub get_storage: Arc<dyn Fn() -> Option<Arc<PieceStorage>> + Send + Sync>,
     pub on_metadata: Arc<dyn Fn(TorrentMeta) + Send + Sync>,
     pub on_discovered_peers: Arc<dyn Fn(Vec<SocketAddr>) + Send + Sync>,
@@ -183,8 +185,7 @@ pub async fn run_peer_session(
     _torrent_permit: OwnedSemaphorePermit,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
-    let mut stream =
-        tokio::time::timeout(Duration::from_secs(4), TcpStream::connect(addr)).await??;
+    let mut stream = connect_tcp_marked(addr, cb.direct_bypass, Duration::from_secs(4)).await?;
     let _ = stream.set_nodelay(true);
 
     let hs = build_handshake(&cb.info_hash, &cb.peer_id);

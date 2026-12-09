@@ -826,7 +826,7 @@ async fn handle_conn(
     .await
 }
 
-async fn commit_and_sync(
+pub(crate) async fn commit_and_sync(
     state: &Arc<AppState>,
     candidate: RouterStoreData,
 ) -> anyhow::Result<transaction::ConfigPlanReport> {
@@ -2540,29 +2540,55 @@ async fn dispatch_api(
             }
         }
         ("GET", "/api/stream/status") => {
-            #[cfg(not(feature = "full"))]
+            #[cfg(not(feature = "stream"))]
             {
                 send_requires_full(stream).await
             }
-            #[cfg(feature = "full")]
+            #[cfg(feature = "stream")]
             {
                 let res = crate::stream_mgr::get_stream_status(state).await;
                 send_json(stream, 200, &res).await
             }
         }
         ("POST", "/api/stream/action") => {
-            #[cfg(not(feature = "full"))]
+            #[cfg(not(feature = "stream"))]
             {
                 let _ = body;
                 send_requires_full(stream).await
             }
-            #[cfg(feature = "full")]
+            #[cfg(feature = "stream")]
             {
                 let action = serde_json::from_slice::<Value>(body)
                     .ok()
                     .and_then(|v| v.get("action").and_then(Value::as_str).map(str::to_string))
                     .unwrap_or_default();
                 match crate::stream_mgr::run_stream_service_action(state, &action).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
+        ("GET", "/api/stream/settings") => {
+            #[cfg(not(feature = "stream"))]
+            {
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "stream")]
+            {
+                let res = crate::stream_mgr::get_stream_settings(state).await;
+                send_json(stream, 200, &res).await
+            }
+        }
+        ("POST", "/api/stream/settings") => {
+            #[cfg(not(feature = "stream"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "stream")]
+            {
+                let parsed = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                match crate::stream_mgr::save_stream_settings(state, core, &parsed).await {
                     Ok(res) => send_json(stream, 200, &res).await,
                     Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
                 }
@@ -6477,6 +6503,8 @@ fn apply_settings_save_payload(
                     | "smart_queue"
                     | "qos_cake_diffserv"
                     | "priority_desync_degradation_failover"
+                    | "stream_enabled"
+                    | "torrserver_direct_enabled"
             ) && v.is_string()
             {
                 let parsed = matches!(

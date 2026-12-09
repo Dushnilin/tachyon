@@ -1,208 +1,172 @@
-//! Full-only management helpers for the companion `tachyon-stream` daemon.
+//! Built-in Full-only management helpers for the embedded `tachyon-stream` BitTorrent engine.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tachyon_stream::{StreamEngine, StreamSettings, is_safe_disk_cache_path_with_mounts};
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex, watch};
+use tokio::task::JoinHandle;
 
+use crate::core_mgr::CoreManager;
 use crate::store::AppState;
 
-const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
-const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_PROBE_RESPONSE_BYTES: usize = 256 * 1024;
-
-#[derive(Debug, Clone, Default)]
-pub struct StreamDaemonProbe {
-    pub running: bool,
-    pub version: String,
-    pub active_torrents: usize,
-    pub active_peers: usize,
-    pub cached_bytes: u64,
-}
-
-fn first_existing_executable(candidates: &[PathBuf]) -> Option<PathBuf> {
-    candidates.iter().find(|p| p.is_file()).cloned()
-}
-
-/// Locate an installed `tachyon-stream` binary if present on the router.
-pub fn detect_stream_binary() -> Option<PathBuf> {
-    let mut candidates = vec![
-        PathBuf::from("/usr/bin/tachyon-stream"),
-        PathBuf::from("/opt/bin/tachyon-stream"),
-    ];
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let bin_name = if cfg!(windows) {
-            "tachyon-stream.exe"
-        } else {
-            "tachyon-stream"
-        };
-        candidates.push(dir.join(bin_name));
-    }
-    first_existing_executable(&candidates)
-}
-
-/// Locate the OpenWrt or Entware init script for `tachyon-stream`.
-pub fn detect_stream_init_script() -> Option<PathBuf> {
-    let candidates = [
-        PathBuf::from("/etc/init.d/tachyon-stream"),
-        PathBuf::from("/opt/etc/init.d/S98tachyon-stream"),
-    ];
-    candidates.iter().find(|p| p.is_file()).cloned()
-}
-
-fn parse_http_status_and_body(raw: &[u8]) -> Option<(u16, &[u8])> {
-    let text = std::str::from_utf8(raw).ok()?;
-    let sep = if let Some(pos) = text.find("\r\n\r\n") {
-        pos + 4
-    } else {
-        text.find("\n\n")? + 2
-    };
-    let head = &text[..sep];
-    let status_line = head.lines().next()?;
-    let code = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())?;
-    Some((code, &raw[sep..]))
-}
-
-async fn send_local_http_request(host: &str, port: u16, req: &[u8]) -> Option<(u16, Vec<u8>)> {
-    if port == 0 {
-        return None;
-    }
-    let addr = format!("{host}:{port}");
-    let mut stream = tokio::time::timeout(PROBE_TIMEOUT, TcpStream::connect(&addr))
-        .await
-        .ok()?
-        .ok()?;
-    tokio::time::timeout(PROBE_TIMEOUT, stream.write_all(req))
-        .await
-        .ok()?
-        .ok()?;
-    let _ = stream.shutdown().await;
-
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let read_res = tokio::time::timeout(PROBE_TIMEOUT, async {
-        loop {
-            let n = stream.read(&mut chunk).await?;
-            if n == 0 {
-                break;
-            }
-            let remaining = MAX_PROBE_RESPONSE_BYTES.saturating_sub(buf.len());
-            if remaining == 0 {
-                break;
-            }
-            buf.extend_from_slice(&chunk[..n.min(remaining)]);
-        }
-        Ok::<(), std::io::Error>(())
-    })
-    .await;
-
-    if read_res.is_err() {
-        return None;
-    }
-    let (status, body) = parse_http_status_and_body(&buf)?;
-    Some((status, body.to_vec()))
-}
-
-/// Probe a running `tachyon-stream` HTTP daemon on `host:port` using `/echo` and `/torrents`.
-pub async fn probe_stream_daemon_at(host: &str, port: u16) -> StreamDaemonProbe {
-    let echo_req =
-        format!("GET /echo HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
-    let Some((status, echo_body)) = send_local_http_request(host, port, echo_req.as_bytes()).await
-    else {
-        return StreamDaemonProbe::default();
-    };
-    if status != 200 {
-        return StreamDaemonProbe::default();
-    }
-    let echo_text = String::from_utf8_lossy(&echo_body).trim().to_string();
-    let version = echo_text
-        .strip_prefix("tachyon-stream")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-
-    let mut probe = StreamDaemonProbe {
-        running: true,
-        version,
-        ..StreamDaemonProbe::default()
-    };
-
-    let list_body = r#"{"action":"list"}"#;
-    let list_req = format!(
-        "POST /torrents HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{list_body}",
-        list_body.len()
-    );
-    if let Some((200, json_bytes)) = send_local_http_request(host, port, list_req.as_bytes()).await
-        && let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&json_bytes)
-    {
-        probe.active_torrents = items.len();
-        probe.active_peers = items
-            .iter()
-            .map(|item| {
-                item.get("active_peers")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize
-            })
-            .sum();
-        probe.cached_bytes = items
-            .iter()
-            .map(|item| {
-                item.get("cached_bytes")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-            })
-            .sum();
-    }
-
-    probe
-}
-
-fn build_stream_status_payload(
+struct RunningStream {
     port: u16,
-    bin_path: Option<&Path>,
-    init_path: Option<&Path>,
-    probe: &StreamDaemonProbe,
-) -> Value {
-    let binary_installed = bin_path.is_some();
-    let init_installed = init_path.is_some();
-    let installed = binary_installed && init_installed;
+    dlna_enabled: bool,
+    engine: Arc<StreamEngine>,
+    stop_tx: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
 
-    json!({
-        "available": true,
-        "installed": installed,
-        "binary_installed": binary_installed,
-        "init_installed": init_installed,
-        "binary_path": bin_path.map(|p| p.to_string_lossy().into_owned()),
-        "init_script": init_path.map(|p| p.to_string_lossy().into_owned()),
-        "running": probe.running,
-        "port": port,
-        "version": probe.version,
-        "active_torrents": probe.active_torrents,
-        "active_peers": probe.active_peers,
-        "cached_bytes": probe.cached_bytes,
+static STREAM_CTRL: OnceLock<Mutex<Option<RunningStream>>> = OnceLock::new();
+
+fn stream_ctrl() -> &'static Mutex<Option<RunningStream>> {
+    STREAM_CTRL.get_or_init(|| Mutex::new(None))
+}
+
+/// Persistent directory where `tachyon-stream` stores metadata and `settings.json`.
+pub fn stream_data_dir(state: &AppState) -> PathBuf {
+    crate::snapshots::data_dir_for_state(state).join("stream")
+}
+
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn load_persisted_settings(dir: &Path, direct_bypass_fallback: bool) -> StreamSettings {
+    let path = dir.join("settings.json");
+    if let Ok(raw) = std::fs::read_to_string(path)
+        && let Ok(parsed) = serde_json::from_str::<StreamSettings>(&raw)
+    {
+        return parsed.normalized();
+    }
+    StreamSettings {
+        direct_bypass: direct_bypass_fallback,
+        ..StreamSettings::default()
+    }
+}
+
+fn save_persisted_settings(dir: &Path, settings: &StreamSettings) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(settings)
+        .map_err(|e| format!("Failed to serialize tachyon-stream settings: {e}"))?;
+    write_file_atomic(&dir.join("settings.json"), &bytes).map_err(|e| {
+        format!(
+            "Failed to save {}: {e}",
+            dir.join("settings.json").display()
+        )
     })
 }
 
-/// Inspect local binary installation and live HTTP status of `tachyon-stream`.
-pub async fn get_stream_status(state: &AppState) -> Value {
+fn validate_disk_cache_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let p = Path::new(trimmed);
+    #[cfg(all(target_os = "linux", not(test)))]
+    let (mounts, enforce) = (
+        std::fs::read_to_string("/proc/mounts").unwrap_or_default(),
+        true,
+    );
+    #[cfg(not(all(target_os = "linux", not(test))))]
+    let (mounts, enforce) = (String::new(), false);
+    is_safe_disk_cache_path_with_mounts(p, &mounts, enforce)?;
+    Ok(trimmed.to_string())
+}
+
+fn effective_stream_port(raw: u16) -> u16 {
+    if raw == 0 { 8090 } else { raw }
+}
+
+async fn start_stream_at(state: &AppState, bind_port: u16, dir: PathBuf) -> Result<(), String> {
+    let mut ctrl = stream_ctrl().lock().await;
+    if ctrl.is_some() {
+        return Ok(());
+    }
+
+    let direct_fallback = {
+        let d = state.data.read().await;
+        d.settings.torrserver_direct_enabled
+    };
+    let initial = load_persisted_settings(&dir, direct_fallback);
+
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create stream data dir {}: {e}", dir.display()))?;
+
+    let listener = TcpListener::bind(("0.0.0.0", bind_port))
+        .await
+        .map_err(|e| format!("Failed to bind tachyon-stream on port {bind_port}: {e}"))?;
+    let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(bind_port);
+
+    let dlna_enabled = initial.enable_dlna;
+    let engine = StreamEngine::new(actual_port, Some(dir), false, initial);
+    let (stop_tx, stop_rx) = watch::channel(false);
+
+    if dlna_enabled {
+        tachyon_stream::dlna::spawn_ssdp_responder(actual_port, stop_rx.clone());
+    }
+
+    let engine_srv = Arc::clone(&engine);
+    let task = tokio::spawn(async move {
+        let _ = tachyon_stream::http_api::serve_http(listener, engine_srv, stop_rx).await;
+    });
+
+    *ctrl = Some(RunningStream {
+        port: actual_port,
+        dlna_enabled,
+        engine,
+        stop_tx,
+        task,
+    });
+    Ok(())
+}
+
+async fn start_stream_inner(state: &AppState) -> Result<(), String> {
     let port = {
         let d = state.data.read().await;
-        if d.settings.stream_port == 0 {
-            8090
-        } else {
-            d.settings.stream_port
-        }
+        effective_stream_port(d.settings.stream_port)
     };
-    let bin_path = detect_stream_binary();
-    let init_path = detect_stream_init_script();
-    let probe = probe_stream_daemon_at("127.0.0.1", port).await;
-    build_stream_status_payload(port, bin_path.as_deref(), init_path.as_deref(), &probe)
+    let dir = stream_data_dir(state);
+    start_stream_at(state, port, dir).await
+}
+
+async fn stop_stream_inner() {
+    let running = {
+        let mut ctrl = stream_ctrl().lock().await;
+        ctrl.take()
+    };
+    if let Some(mut handle) = running {
+        let _ = handle.stop_tx.send(true);
+        handle.engine.shutdown();
+        if tokio::time::timeout(Duration::from_millis(2500), &mut handle.task)
+            .await
+            .is_err()
+        {
+            handle.task.abort();
+        }
+    }
+}
+
+/// Spawn the built-in `tachyon-stream` engine on daemon startup if `stream_enabled` is true.
+pub fn spawn_autostart_if_enabled(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let enabled = {
+            let d = state.data.read().await;
+            d.settings.stream_enabled
+        };
+        if enabled && let Err(e) = start_stream_inner(&state).await {
+            eprintln!("[tachyon-stream] autostart skipped: {e}");
+        }
+    });
 }
 
 fn validate_stream_action(action: &str) -> Result<&'static str, String> {
@@ -216,42 +180,102 @@ fn validate_stream_action(action: &str) -> Result<&'static str, String> {
     }
 }
 
-async fn run_init_script(script: &Path, verb: &'static str) -> Result<(), String> {
-    let mut cmd = tokio::process::Command::new("/bin/sh");
-    cmd.arg(script).arg(verb);
-    let output = tokio::time::timeout(ACTION_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| format!("Timed out running `{verb}` for tachyon-stream"))?
-        .map_err(|e| format!("Failed to execute {}: {e}", script.display()))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let detail = if !stderr.trim().is_empty() {
-            stderr.trim()
-        } else {
-            stdout.trim()
-        };
-        return Err(format!(
-            "tachyon-stream `{verb}` exited with {}: {detail}",
-            output.status
-        ));
+/// Inspect live status and current configuration of the built-in `tachyon-stream` service.
+pub async fn get_stream_status(state: &AppState) -> Value {
+    let (enabled, configured_port, direct_fallback) = {
+        let d = state.data.read().await;
+        (
+            d.settings.stream_enabled,
+            effective_stream_port(d.settings.stream_port),
+            d.settings.torrserver_direct_enabled,
+        )
+    };
+
+    let running_snapshot = {
+        let ctrl = stream_ctrl().lock().await;
+        ctrl.as_ref().map(|r| (r.port, Arc::clone(&r.engine)))
+    };
+
+    if let Some((live_port, engine)) = running_snapshot {
+        let torrents = engine.list_torrents().await;
+        let settings = engine.get_settings().await;
+        let active_torrents = torrents.len();
+        let active_peers: usize = torrents.iter().map(|t| t.active_peers).sum();
+        let cached_bytes: u64 = torrents.iter().map(|t| t.cached_bytes as u64).sum();
+        json!({
+            "available": true,
+            "builtin": true,
+            "installed": true,
+            "enabled": enabled,
+            "running": true,
+            "port": live_port,
+            "version": tachyon_stream::VERSION,
+            "active_torrents": active_torrents,
+            "active_peers": active_peers,
+            "cached_bytes": cached_bytes,
+            "direct_bypass": settings.direct_bypass,
+            "settings": settings,
+        })
+    } else {
+        let dir = stream_data_dir(state);
+        let settings = load_persisted_settings(&dir, direct_fallback);
+        json!({
+            "available": true,
+            "builtin": true,
+            "installed": true,
+            "enabled": enabled,
+            "running": false,
+            "port": configured_port,
+            "version": tachyon_stream::VERSION,
+            "active_torrents": 0,
+            "active_peers": 0,
+            "cached_bytes": 0,
+            "direct_bypass": settings.direct_bypass,
+            "settings": settings,
+        })
     }
-    Ok(())
 }
 
-/// Control the companion `tachyon-stream` service via its validated OpenWrt/Entware init script.
-pub async fn run_stream_service_action(state: &AppState, action: &str) -> Result<Value, String> {
-    let verb = validate_stream_action(action)?;
-    let Some(script) = detect_stream_init_script() else {
-        return Err(
-            "tachyon-stream service script is not installed (/etc/init.d/tachyon-stream or /opt/etc/init.d/S98tachyon-stream)."
-                .to_string(),
-        );
-    };
-    run_init_script(&script, verb).await?;
-    if matches!(verb, "start" | "restart") {
-        tokio::time::sleep(Duration::from_millis(250)).await;
+/// Return current settings of the built-in `tachyon-stream` service.
+pub async fn get_stream_settings(state: &AppState) -> Value {
+    get_stream_status(state).await
+}
+
+async fn set_stream_enabled_flag(state: &Arc<AppState>, enabled: bool) -> Result<(), String> {
+    let mut candidate = state.data.read().await.clone();
+    if candidate.settings.stream_enabled == enabled {
+        return Ok(());
     }
+    candidate.settings.stream_enabled = enabled;
+    crate::api::commit_and_sync(state, candidate)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("Failed to persist stream_enabled state: {e}"))
+}
+
+/// Control the built-in `tachyon-stream` engine (`start`, `stop`, `restart`).
+pub async fn run_stream_service_action(
+    state: &Arc<AppState>,
+    action: &str,
+) -> Result<Value, String> {
+    let verb = validate_stream_action(action)?;
+    match verb {
+        "start" => {
+            start_stream_inner(state).await?;
+            set_stream_enabled_flag(state, true).await?;
+        }
+        "stop" => {
+            stop_stream_inner().await;
+            set_stream_enabled_flag(state, false).await?;
+        }
+        "restart" => {
+            stop_stream_inner().await;
+            start_stream_inner(state).await?;
+            set_stream_enabled_flag(state, true).await?;
+        }
+        _ => unreachable!(),
+    }
+
     let mut status = get_stream_status(state).await;
     if let Some(obj) = status.as_object_mut() {
         obj.insert("ok".to_string(), Value::Bool(true));
@@ -260,56 +284,192 @@ pub async fn run_stream_service_action(state: &AppState, action: &str) -> Result
     Ok(status)
 }
 
+fn parse_bool_field(val: &Value) -> Option<bool> {
+    match val {
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => n.as_u64().map(|v| v != 0),
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Some(true),
+            "0" | "false" | "no" | "off" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn parse_usize_field(val: &Value) -> Option<usize> {
+    match val {
+        Value::Number(n) => n.as_u64().map(|v| v as usize),
+        Value::String(s) => s.trim().parse::<usize>().ok(),
+        _ => None,
+    }
+}
+
+fn parse_port_field(val: &Value) -> Result<u16, String> {
+    let parsed = match val {
+        Value::Number(n) => n.as_u64().and_then(|v| u16::try_from(v).ok()),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Some(8090)
+            } else {
+                trimmed.parse::<u16>().ok()
+            }
+        }
+        _ => None,
+    };
+    match parsed {
+        Some(p) if p >= 1 => Ok(p),
+        _ => Err("Invalid port: expected an integer in range 1..=65535.".to_string()),
+    }
+}
+
+/// Update and apply settings for the built-in `tachyon-stream` engine.
+pub async fn save_stream_settings(
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+    body: &Value,
+) -> Result<Value, String> {
+    let is_reset = body
+        .get("reset")
+        .and_then(parse_bool_field)
+        .unwrap_or(false);
+
+    let (old_port, old_direct) = {
+        let d = state.data.read().await;
+        (
+            effective_stream_port(d.settings.stream_port),
+            d.settings.torrserver_direct_enabled,
+        )
+    };
+    let dir = stream_data_dir(state);
+    let running_info = {
+        let ctrl = stream_ctrl().lock().await;
+        ctrl.as_ref()
+            .map(|r| (r.port, r.dlna_enabled, Arc::clone(&r.engine)))
+    };
+
+    let (mut next_settings, mut next_port) = if is_reset {
+        (StreamSettings::default(), 8090u16)
+    } else {
+        let cur = if let Some((_, _, ref eng)) = running_info {
+            eng.get_settings().await
+        } else {
+            load_persisted_settings(&dir, old_direct)
+        };
+        let src = body.get("settings").unwrap_or(body);
+        let mut next = cur.clone();
+
+        if let Some(v) = src.get("cache_size_mb").and_then(parse_usize_field) {
+            next.cache_size_mb = v;
+        }
+        if let Some(v) = src.get("readahead_pieces").and_then(parse_usize_field) {
+            next.readahead_pieces = v;
+        }
+        if let Some(v) = src.get("connections_limit").and_then(parse_usize_field) {
+            next.connections_limit = v;
+        }
+        if let Some(v) = src.get("max_total_peers").and_then(parse_usize_field) {
+            next.max_total_peers = v;
+        }
+        if let Some(v) = src
+            .get("disconnect_timeout_secs")
+            .and_then(parse_usize_field)
+        {
+            next.disconnect_timeout_secs = v;
+        }
+        if let Some(v) = src.get("enable_dht").and_then(parse_bool_field) {
+            next.enable_dht = v;
+        }
+        if let Some(v) = src.get("enable_dlna").and_then(parse_bool_field) {
+            next.enable_dlna = v;
+        }
+        if let Some(v) = src.get("disk_cache_path").and_then(Value::as_str) {
+            next.disk_cache_path = v.trim().to_string();
+        }
+        if let Some(v) = body
+            .get("direct_bypass")
+            .or_else(|| src.get("direct_bypass"))
+            .and_then(parse_bool_field)
+        {
+            next.direct_bypass = v;
+        }
+        if let Some(v) = src.get("username").and_then(Value::as_str) {
+            next.username = v.trim().to_string();
+        }
+        if let Some(v) = src.get("password").and_then(Value::as_str) {
+            next.password = v.to_string();
+        }
+
+        let target_port = if let Some(pv) = body.get("port").or_else(|| src.get("port")) {
+            parse_port_field(pv)?
+        } else {
+            old_port
+        };
+        (next.normalized(), target_port)
+    };
+
+    if next_port == 0 {
+        next_port = 8090;
+    }
+
+    // Validate disk cache path on stopped/reset too so flash paths fail loudly before saving.
+    next_settings.disk_cache_path = validate_disk_cache_path(&next_settings.disk_cache_path)?;
+
+    if let Some((_, _, ref engine)) = running_info {
+        next_settings = engine
+            .update_settings(next_settings.clone())
+            .await
+            .map_err(|e| format!("{e}"))?;
+    } else {
+        save_persisted_settings(&dir, &next_settings)?;
+    }
+
+    let next_direct = next_settings.direct_bypass;
+    let store_changed = next_port != old_port || next_direct != old_direct;
+    let direct_changed = next_direct != old_direct;
+    if store_changed {
+        let mut candidate = state.data.read().await.clone();
+        candidate.settings.stream_port = next_port;
+        candidate.settings.torrserver_direct_enabled = next_direct;
+        if next_direct && !candidate.settings.torrserver_ports.contains(&next_port) {
+            candidate.settings.torrserver_ports.push(next_port);
+        }
+        crate::api::commit_and_sync(state, candidate)
+            .await
+            .map_err(|e| format!("Failed to save stream settings to store: {e}"))?;
+        if direct_changed {
+            let _ = core.apply_or_reload().await;
+        }
+    }
+
+    if let Some((live_port, live_dlna, _)) = running_info
+        && (live_port != next_port || live_dlna != next_settings.enable_dlna)
+    {
+        stop_stream_inner().await;
+        start_stream_inner(state).await?;
+    }
+
+    let mut status = get_stream_status(state).await;
+    if let Some(obj) = status.as_object_mut() {
+        obj.insert("ok".to_string(), Value::Bool(true));
+        if is_reset {
+            obj.insert("reset".to_string(), Value::Bool(true));
+        }
+    }
+    Ok(status)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::net::TcpListener;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
 
-    #[tokio::test]
-    async fn test_probe_stream_daemon_at_parses_echo_and_torrents() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let port = listener.local_addr().expect("addr").port();
+    static TEST_GUARD: OnceLock<Mutex<()>> = OnceLock::new();
 
-        let server = tokio::spawn(async move {
-            for _ in 0..2 {
-                let (mut sock, _) = listener.accept().await.expect("accept");
-                let mut buf = [0u8; 2048];
-                let n = sock.read(&mut buf).await.expect("read");
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let resp = if req.starts_with("GET /echo ") {
-                    let body = "tachyon-stream 0.1.0\n";
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    )
-                } else {
-                    let body = r#"[{"hash":"abc","active_peers":5,"cached_bytes":1048576},{"hash":"def","active_peers":2,"cached_bytes":524288}]"#;
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    )
-                };
-                sock.write_all(resp.as_bytes()).await.expect("write");
-                let _ = sock.shutdown().await;
-            }
-        });
-
-        let probe = probe_stream_daemon_at("127.0.0.1", port).await;
-        server.await.expect("server");
-        assert!(probe.running);
-        assert_eq!(probe.version, "0.1.0");
-        assert_eq!(probe.active_torrents, 2);
-        assert_eq!(probe.active_peers, 7);
-        assert_eq!(probe.cached_bytes, 1_572_864);
-    }
-
-    #[tokio::test]
-    async fn test_probe_stream_daemon_at_handles_unreachable_port() {
-        let probe = probe_stream_daemon_at("127.0.0.1", 0).await;
-        assert!(!probe.running);
-        assert_eq!(probe.active_torrents, 0);
+    fn test_guard() -> &'static Mutex<()> {
+        TEST_GUARD.get_or_init(|| Mutex::new(()))
     }
 
     #[test]
@@ -317,30 +477,93 @@ mod tests {
         assert_eq!(validate_stream_action("Start").unwrap(), "start");
         assert_eq!(validate_stream_action("stop").unwrap(), "stop");
         assert_eq!(validate_stream_action("restart").unwrap(), "restart");
+        assert!(validate_stream_action("install").is_err());
         assert!(validate_stream_action("restart; rm -rf /").is_err());
     }
 
     #[test]
-    fn test_stream_status_requires_binary_and_init_script() {
-        let probe = StreamDaemonProbe::default();
-        let only_bin = build_stream_status_payload(
-            8090,
-            Some(Path::new("/usr/bin/tachyon-stream")),
-            None,
-            &probe,
-        );
-        assert_eq!(only_bin["installed"], false);
-        assert_eq!(only_bin["binary_installed"], true);
-        assert_eq!(only_bin["init_installed"], false);
+    fn test_persisted_settings_roundtrip_and_clamp() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("tachyon-stream-cfg-test-{uniq}"));
+        let custom = StreamSettings {
+            cache_size_mb: 128,
+            readahead_pieces: 16,
+            connections_limit: 32,
+            max_total_peers: 96,
+            enable_dht: false,
+            enable_dlna: true,
+            disk_cache_path: String::new(),
+            disconnect_timeout_secs: 60,
+            direct_bypass: true,
+            username: "admin".to_string(),
+            password: "secret".to_string(),
+        };
+        save_persisted_settings(&dir, &custom).expect("save settings");
+        let loaded = load_persisted_settings(&dir, false);
+        assert_eq!(loaded.cache_size_mb, 128);
+        assert_eq!(loaded.readahead_pieces, 16);
+        assert_eq!(loaded.connections_limit, 32);
+        assert_eq!(loaded.max_total_peers, 96);
+        assert!(!loaded.enable_dht);
+        assert!(loaded.enable_dlna);
+        assert!(loaded.direct_bypass);
+        assert_eq!(loaded.username, "admin");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
-        let complete = build_stream_status_payload(
-            8090,
-            Some(Path::new("/usr/bin/tachyon-stream")),
-            Some(Path::new("/etc/init.d/tachyon-stream")),
-            &probe,
+    #[tokio::test]
+    async fn test_builtin_stream_start_echo_status_and_stop() {
+        let _lock = test_guard().lock().await;
+        stop_stream_inner().await;
+
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let tmp_dir = std::env::temp_dir().join(format!("tachyon-stream-srv-test-{uniq}"));
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let store_path = tmp_dir.join("tachyon.json");
+        let state = AppState::load_or_create(&store_path).expect("state");
+        let stream_dir = stream_data_dir(&state);
+
+        start_stream_at(&state, 0, stream_dir)
+            .await
+            .expect("start builtin stream");
+
+        let status = get_stream_status(&state).await;
+        assert_eq!(status["builtin"], true);
+        assert_eq!(status["installed"], true);
+        assert_eq!(status["running"], true);
+        let live_port = status["port"].as_u64().expect("live port") as u16;
+        assert!(live_port > 0);
+
+        let mut sock = tokio::time::timeout(
+            Duration::from_secs(2),
+            TcpStream::connect(("127.0.0.1", live_port)),
+        )
+        .await
+        .expect("connect timeout")
+        .expect("connect");
+        let req = format!(
+            "GET /echo HTTP/1.1\r\nHost: 127.0.0.1:{live_port}\r\nConnection: close\r\n\r\n"
         );
-        assert_eq!(complete["installed"], true);
-        assert_eq!(complete["binary_installed"], true);
-        assert_eq!(complete["init_installed"], true);
+        sock.write_all(req.as_bytes()).await.expect("write");
+        let mut raw = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), sock.read_to_end(&mut raw))
+            .await
+            .expect("read timeout")
+            .expect("read");
+        let resp_text = String::from_utf8_lossy(&raw);
+        assert!(resp_text.contains("200 OK"));
+        assert!(resp_text.contains("tachyon-stream"));
+
+        stop_stream_inner().await;
+        let stopped = get_stream_status(&state).await;
+        assert_eq!(stopped["running"], false);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

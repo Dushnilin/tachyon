@@ -2991,6 +2991,7 @@ impl CoreManager {
         let store_snapshot = Box::new(self.state.data.read().await.clone());
         let veto = boxed_fut(|| net_stack::hold_kill_switch(&store_snapshot)).await;
         boxed_fut(|| self.stop_locked()).await;
+        boxed_fut(Self::stop_and_disable_stock_core_service).await;
 
         let cleanup_failed_start = |veto_active: bool, msg: String| {
             let state = Arc::clone(&self.state);
@@ -3565,6 +3566,62 @@ impl CoreManager {
         {
             let _ = child.start_kill();
             let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+        }
+    }
+
+    /// Stop and disable any stock `/etc/init.d/tachyon-core` procd service installed by `.apk`/`.ipk`
+    /// so it does not compete with `tachyon` for `/tmp/tachyon-core/cache.db.lock` or firewall rules.
+    pub(crate) async fn stop_and_disable_stock_core_service() {
+        #[cfg(target_os = "linux")]
+        {
+            if crate::platform::is_entware() {
+                return;
+            }
+            let init_path = std::path::Path::new("/etc/init.d/tachyon-core");
+            if !init_path.exists() {
+                return;
+            }
+            let mut removed_rc = false;
+            if let Ok(entries) = std::fs::read_dir("/etc/rc.d") {
+                for entry in entries.flatten() {
+                    let s = entry.file_name().to_string_lossy().into_owned();
+                    if (s.starts_with('S') || s.starts_with('K')) && s.contains("tachyon-core") {
+                        if std::fs::remove_file(entry.path()).is_ok() {
+                            removed_rc = true;
+                        }
+                    }
+                }
+            }
+            let mut competing_running = false;
+            if let Ok(procs) = std::fs::read_dir("/proc") {
+                for entry in procs.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if !name.bytes().all(|b| b.is_ascii_digit()) {
+                        continue;
+                    }
+                    if let Ok(raw) = std::fs::read(entry.path().join("cmdline")) {
+                        let cmd = String::from_utf8_lossy(&raw).replace('\0', " ");
+                        if cmd.contains("tachyon-core")
+                            && cmd.contains("/etc/tachyon-core/config.json")
+                        {
+                            competing_running = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !removed_rc && !competing_running {
+                return;
+            }
+            for arg in ["stop", "disable"] {
+                let mut cmd = Command::new(init_path);
+                cmd.arg(arg)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                let _ = tokio::time::timeout(Duration::from_secs(3), cmd.status()).await;
+            }
         }
     }
 

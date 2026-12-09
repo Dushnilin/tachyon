@@ -17724,6 +17724,20 @@ fn apply_entware_dns_from_json_sections(
             candidate.settings.entware_dns_port = p;
         }
     }
+    if let Some(enabled_val) = settings_obj.get("stream_enabled") {
+        let parsed = match enabled_val {
+            Value::Bool(b) => Some(*b),
+            Value::Number(n) => n.as_u64().map(|v| v != 0),
+            Value::String(s) => Some(matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )),
+            _ => None,
+        };
+        if let Some(en) = parsed {
+            candidate.settings.stream_enabled = en;
+        }
+    }
     if let Some(port_val) = settings_obj.get("stream_port") {
         let parsed = match port_val {
             Value::Number(n) => n.as_u64().and_then(|v| u16::try_from(v).ok()),

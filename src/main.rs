@@ -38,7 +38,7 @@ mod simple_regex;
 mod smart_detect;
 mod snapshots;
 mod store;
-#[cfg(feature = "full")]
+#[cfg(feature = "stream")]
 mod stream_mgr;
 #[cfg(feature = "switch-history")]
 mod switch_history;
@@ -1621,6 +1621,8 @@ fn main() -> anyhow::Result<()> {
                 smart_detect::spawn_smart_detect_loop(Arc::clone(&state), Arc::clone(&core));
                 #[cfg(feature = "tg-bot")]
                 tg_bot::spawn_tg_bot_loop(Arc::clone(&state), Arc::clone(&core));
+                #[cfg(feature = "stream")]
+                stream_mgr::spawn_autostart_if_enabled(Arc::clone(&state));
 
                 server_handle
                     .await

@@ -13947,4 +13947,230 @@ html[data-tachyon-theme-scheme="light"] body #modal_overlay .cbi-button-action:h
         line-height: 1.35 !important;
     }
 }
+
+/* ==========================================================================
+   Tachyon Stream Card (Embedded Pure-Rust Torrent Streamer)
+   ========================================================================== */
+#tachyon-stream-status-card [hidden],
+.tachyon-view .btn[hidden],
+.tachyon-view .cbi-button[hidden] {
+    display: none !important;
+}
+
+.tachyon-stream-card {
+    border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+    border-radius: 10px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    background: var(--surface, #141416);
+    box-shadow: var(--shadow-card);
+}
+
+.tachyon-stream-intro {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+
+.tachyon-stream-intro-text {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--text2, #a1a1a6);
+    margin: 0;
+}
+
+.tachyon-stream-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.tachyon-stream-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text2, #a1a1a6);
+    background: var(--hover, #1c1c1f);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+
+.tachyon-stream-status-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.tachyon-stream-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--text, #f5f5f7);
+}
+
+.tachyon-stream-dot {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--text3, #7f7f84);
+    flex-shrink: 0;
+}
+
+.tachyon-stream-detail {
+    font-size: 12px;
+    color: var(--text2, #a1a1a6);
+    font-variant-numeric: tabular-nums;
+}
+
+.tachyon-stream-endpoint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--hover, #1c1c1f);
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+
+.tachyon-stream-endpoint-label {
+    font-size: 12px;
+    color: var(--text2, #a1a1a6);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.tachyon-stream-endpoint code {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text, #f5f5f7);
+    background: var(--surface, #141416);
+    padding: 2px 7px;
+    border-radius: 5px;
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+
+.tachyon-stream-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.tachyon-stream-settings {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+
+.tachyon-stream-settings-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.tachyon-stream-settings-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text, #f5f5f7);
+}
+
+.tachyon-stream-settings-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 10px 12px;
+}
+
+.tachyon-stream-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.tachyon-stream-field-label {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text2, #a1a1a6);
+}
+
+.tachyon-stream-field-hint {
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--text3, #7f7f84);
+}
+
+#tachyon-stream-status-card .tachyon-stream-input {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 6px 10px;
+    min-height: 32px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    font-family: inherit;
+    color: var(--text, #f5f5f7);
+    background: var(--bg, #0b0b0c);
+    border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+}
+
+#tachyon-stream-status-card .tachyon-stream-input:focus {
+    outline: none;
+    border-color: var(--accent, #0a84ff);
+}
+
+.tachyon-stream-switches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    align-items: center;
+}
+
+.tachyon-stream-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    color: var(--text, #f5f5f7);
+    cursor: pointer;
+    user-select: none;
+}
+
+.tachyon-stream-settings-footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.tachyon-stream-msg {
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.tachyon-stream-msg--ok {
+    color: var(--success, #30d158);
+}
+
+.tachyon-stream-msg--err {
+    color: var(--danger, #ff453a);
+}
 `;

@@ -862,6 +862,7 @@ export namespace Tachyon {
     webrtc_leak_protect?: '0' | '1' | 'auto';
     entware_dns_mode?: 'redirect' | 'override';
     entware_dns_port?: string;
+    stream_enabled?: '0' | '1';
     stream_port?: string;
     mwan3_compat?: '0' | '1';
   }

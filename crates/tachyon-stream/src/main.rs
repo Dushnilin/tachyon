@@ -2,24 +2,14 @@
 
 #![recursion_limit = "256"]
 
-mod bencode;
-mod dht;
-mod dlna;
-mod engine;
-mod http_api;
-mod metainfo;
-mod peer;
-mod sha1;
-mod storage;
-mod tracker;
-
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::Result;
+use tachyon_stream::dlna;
+use tachyon_stream::engine::{StreamEngine, StreamSettings};
+use tachyon_stream::http_api;
 use tokio::net::TcpListener;
-
-use crate::engine::{StreamEngine, StreamSettings};
 
 #[derive(Debug, Clone)]
 struct CliArgs {

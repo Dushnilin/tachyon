@@ -106,6 +106,7 @@ export {
   buildStreamWebUrl,
   formatStreamCacheSize,
   normalizeStreamPortInput,
+  normalizeStreamSettingsInput,
   summarizeStreamStatus,
 } from './helpers/streamStatusUi';
 export { getProxyUrlName } from './helpers/getProxyUrlName';

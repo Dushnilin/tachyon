@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use tokio::net::{UdpSocket, lookup_host};
+use tokio::net::lookup_host;
 
 use crate::bencode::{self, BValue};
+use crate::net_mark::bind_udp_marked;
 use crate::tracker::parse_compact_peers_v4;
 
 const DEFAULT_DHT_BOOTSTRAP: &[&str] = &[
@@ -68,11 +69,12 @@ pub async fn discover_dht_peers(
     info_hash: &[u8; 20],
     extra_bootstrap: &[String],
     max_nodes: usize,
+    direct_bypass: bool,
 ) -> Vec<SocketAddr> {
     let mut node_id = [0u8; 20];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut node_id);
 
-    let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await else {
+    let Ok(sock) = bind_udp_marked("0.0.0.0:0", direct_bypass) else {
         return Vec::new();
     };
 
@@ -138,7 +140,7 @@ mod tests {
 
     #[tokio::test]
     async fn dht_krpc_get_peers_parses_values_and_nodes() {
-        let mock_dht = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mock_dht = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = mock_dht.local_addr().unwrap();
         tokio::spawn(async move {
             let mut buf = vec![0u8; 1024];
@@ -161,7 +163,7 @@ mod tests {
         });
 
         let hash = [0x12; 20];
-        let peers = discover_dht_peers(&hash, &[addr.to_string()], 8).await;
+        let peers = discover_dht_peers(&hash, &[addr.to_string()], 8, false).await;
         assert_eq!(peers, vec!["127.0.0.1:6882".parse().unwrap()]);
     }
 }

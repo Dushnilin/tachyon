@@ -1,23 +1,59 @@
+export interface StreamRuntimeSettingsPayload {
+  cache_size_mb?: number;
+  readahead_pieces?: number;
+  connections_limit?: number;
+  max_total_peers?: number;
+  enable_dht?: boolean;
+  enable_dlna?: boolean;
+  disk_cache_path?: string;
+  disconnect_timeout_secs?: number;
+  direct_bypass?: boolean;
+  username?: string;
+  password?: string;
+}
+
 export interface StreamStatusPayload {
   available?: boolean;
+  builtin?: boolean;
   installed?: boolean;
-  binary_path?: string | null;
-  init_script?: string | null;
+  enabled?: boolean;
   running?: boolean;
   port?: number;
   version?: string;
   active_torrents?: number;
   active_peers?: number;
   cached_bytes?: number;
+  direct_bypass?: boolean;
+  settings?: StreamRuntimeSettingsPayload;
   error?: string;
 }
 
 export interface StreamSummaryPresentation {
-  stateKind: 'running' | 'stopped' | 'missing' | 'unavailable';
+  stateKind: 'running' | 'stopped' | 'unavailable';
   badgeLabel: string;
   detailLine: string;
   port: number;
   webUrl: string;
+  showStart: boolean;
+  showRestart: boolean;
+  showStop: boolean;
+  showOpenWeb: boolean;
+  showSettings: boolean;
+}
+
+export interface NormalizedStreamSettingsSubmission {
+  port: number;
+  direct_bypass: boolean;
+  cache_size_mb: number;
+  readahead_pieces: number;
+  connections_limit: number;
+  max_total_peers: number;
+  disconnect_timeout_secs: number;
+  enable_dht: boolean;
+  enable_dlna: boolean;
+  disk_cache_path: string;
+  username: string;
+  password: string;
 }
 
 export function normalizeStreamPortInput(raw: unknown): number | null {
@@ -27,6 +63,127 @@ export function normalizeStreamPortInput(raw: unknown): number | null {
   const num = Number(txt);
   if (!Number.isInteger(num) || num < 1 || num > 65535) return null;
   return num;
+}
+
+function clampIntInput(
+  raw: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+  ru: boolean,
+  labelRu: string,
+  labelEn: string,
+): { ok: true; value: number } | { ok: false; error: string } {
+  const txt = String(raw ?? '').trim();
+  if (!txt) return { ok: true, value: fallback };
+  if (!/^[0-9]+$/.test(txt)) {
+    return {
+      ok: false,
+      error: ru
+        ? `Поле «${labelRu}»: введите целое число (${min}..${max}).`
+        : `${labelEn}: enter an integer (${min}..${max}).`,
+    };
+  }
+  const num = Number(txt);
+  if (!Number.isInteger(num) || num < min || num > max) {
+    return {
+      ok: false,
+      error: ru
+        ? `Поле «${labelRu}»: допустимый диапазон ${min}..${max}.`
+        : `${labelEn}: must be between ${min} and ${max}.`,
+    };
+  }
+  return { ok: true, value: num };
+}
+
+export function normalizeStreamSettingsInput(
+  raw: Record<string, unknown>,
+  ru = false,
+):
+  | { ok: true; value: NormalizedStreamSettingsSubmission }
+  | { ok: false; error: string } {
+  const port = normalizeStreamPortInput(raw.port);
+  if (port === null) {
+    return {
+      ok: false,
+      error: ru
+        ? 'Укажите корректный порт от 1 до 65535.'
+        : 'Specify a valid port between 1 and 65535.',
+    };
+  }
+
+  const cacheMb = clampIntInput(
+    raw.cache_size_mb,
+    32,
+    4,
+    512,
+    ru,
+    'RAM-кэш (МиБ)',
+    'RAM Cache (MiB)',
+  );
+  if (!cacheMb.ok) return cacheMb;
+
+  const readahead = clampIntInput(
+    raw.readahead_pieces,
+    8,
+    2,
+    64,
+    ru,
+    'Предзагрузка (кусков)',
+    'Readahead (pieces)',
+  );
+  if (!readahead.ok) return readahead;
+
+  const conns = clampIntInput(
+    raw.connections_limit,
+    24,
+    2,
+    128,
+    ru,
+    'Пиров на торрент',
+    'Peers per Torrent',
+  );
+  if (!conns.ok) return conns;
+
+  const totalPeers = clampIntInput(
+    raw.max_total_peers,
+    64,
+    4,
+    256,
+    ru,
+    'Макс. соединений',
+    'Max Total Peers',
+  );
+  if (!totalPeers.ok) return totalPeers;
+
+  const timeoutSecs = clampIntInput(
+    raw.disconnect_timeout_secs,
+    45,
+    5,
+    3600,
+    ru,
+    'Таймаут простоя (сек)',
+    'Idle Timeout (s)',
+  );
+  if (!timeoutSecs.ok) return timeoutSecs;
+
+  return {
+    ok: true,
+    value: {
+      port,
+      direct_bypass: Boolean(raw.direct_bypass),
+      cache_size_mb: cacheMb.value,
+      readahead_pieces: readahead.value,
+      connections_limit: conns.value,
+      max_total_peers: totalPeers.value,
+      disconnect_timeout_secs: timeoutSecs.value,
+      enable_dht: raw.enable_dht === undefined ? true : Boolean(raw.enable_dht),
+      enable_dlna: Boolean(raw.enable_dlna),
+      disk_cache_path: String(raw.disk_cache_path ?? '').trim(),
+      username: String(raw.username ?? '').trim(),
+      password: String(raw.password ?? ''),
+    },
+  };
 }
 
 export function formatStreamCacheSize(bytes?: number | null): string {
@@ -78,28 +235,15 @@ export function summarizeStreamStatus(
       detailLine:
         payload?.error ||
         (ru
-          ? 'Модуль доступен только в полной редакции Tachyon.'
-          : 'This component is available only in the Full edition of Tachyon.'),
+          ? 'Модуль встроен только в полную редакцию Tachyon Full.'
+          : 'This built-in component is available only in Tachyon Full.'),
       port,
       webUrl,
-    };
-  }
-
-  if (payload.installed === false && !payload.running) {
-    const detailLine =
-      payload.binary_path && !payload.init_script
-        ? ru
-          ? `Бинарный файл найден (${payload.binary_path}), но init-скрипт службы tachyon-stream не установлен (порт по умолчанию ${port}).`
-          : `tachyon-stream binary found (${payload.binary_path}), but service init script is missing (default port ${port}).`
-        : ru
-          ? `Ожидаемый бинарный файл tachyon-stream не найден (порт по умолчанию ${port}).`
-          : `tachyon-stream binary not found (default port ${port}).`;
-    return {
-      stateKind: 'missing',
-      badgeLabel: ru ? 'Пакет не установлен' : 'Package not installed',
-      detailLine,
-      port,
-      webUrl,
+      showStart: false,
+      showRestart: false,
+      showStop: false,
+      showOpenWeb: false,
+      showSettings: false,
     };
   }
 
@@ -116,16 +260,27 @@ export function summarizeStreamStatus(
         : `Port ${port} · Torrents: ${torrents} · Peers: ${peers} · RAM Cache: ${cache}`,
       port,
       webUrl,
+      showStart: false,
+      showRestart: true,
+      showStop: true,
+      showOpenWeb: true,
+      showSettings: true,
     };
   }
 
+  const verTag = payload.version ? `v${payload.version} · ` : '';
   return {
     stateKind: 'stopped',
-    badgeLabel: ru ? 'Остановлен' : 'Stopped',
+    badgeLabel: ru ? 'Выключен' : 'Stopped',
     detailLine: ru
-      ? `Порт ${port} · ${payload.binary_path || '/usr/bin/tachyon-stream'}`
-      : `Port ${port} · ${payload.binary_path || '/usr/bin/tachyon-stream'}`,
+      ? `Встроен в Tachyon Full · ${verTag}Порт ${port} · ОЗУ не расходуется`
+      : `Built into Tachyon Full · ${verTag}Port ${port} · Zero idle RAM`,
     port,
     webUrl,
+    showStart: true,
+    showRestart: false,
+    showStop: false,
+    showOpenWeb: false,
+    showSettings: true,
   };
 }
