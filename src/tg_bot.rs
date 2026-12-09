@@ -642,6 +642,7 @@ pub async fn diagnose_bot_connection(state: &Arc<AppState>, core: &Arc<CoreManag
         header,
     ) = {
         let d = state.data.read().await;
+        markers::set_marker_style(&d.telegram.marker_style);
         let live_core = state.live.read().await.core_running
             || core.has_spawned_child().await
             || crate::sys_info::find_running_process_by_name("tachyon-core").is_some();

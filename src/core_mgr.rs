@@ -3675,7 +3675,7 @@ impl CoreManager {
             // Also terminate any externally started or orphaned `tachyon-core` processes
             // (e.g., adopted on daemon startup or stale pre-upgrade `(deleted)` binary)
             // so the new binary/config can bind `:1602`, `:53`, and `:9090` cleanly.
-            let mut targets: Vec<(u32, Option<CoreProcessIdentity>)> = Vec::new();
+            let mut targets = Vec::new();
             let mut seen_pids = std::collections::HashSet::new();
             {
                 let live = self.state.live.read().await;

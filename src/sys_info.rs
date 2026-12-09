@@ -255,22 +255,19 @@ pub fn find_all_running_processes_by_name(comm_name: &str) -> Vec<u32> {
                 }
             }
             let comm_match = std::fs::read_to_string(format!("/proc/{pid}/comm"))
-                .map(|c| c.trim() == target)
-                .unwrap_or(false);
-            let exe_match = if !comm_match {
-                std::fs::read_link(format!("/proc/{pid}/exe"))
+                .is_ok_and(|c| c.trim() == target);
+            let exe_match = !comm_match
+                && std::fs::read_link(format!("/proc/{pid}/exe"))
                     .ok()
                     .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
                     .is_some_and(|name| {
                         name == target
                             || name == format!("{target} (deleted)")
                             || name.starts_with(&format!("{target}."))
-                    })
-            } else {
-                false
-            };
-            let cmd_match = if !comm_match && !exe_match {
-                std::fs::read(format!("/proc/{pid}/cmdline"))
+                    });
+            let cmd_match = !comm_match
+                && !exe_match
+                && std::fs::read(format!("/proc/{pid}/cmdline"))
                     .ok()
                     .and_then(|raw| {
                         let first = raw.split(|b| *b == 0).next()?;
@@ -278,10 +275,7 @@ pub fn find_all_running_processes_by_name(comm_name: &str) -> Vec<u32> {
                         let base = s.rsplit('/').next().unwrap_or(s);
                         Some(base == target)
                     })
-                    .unwrap_or(false)
-            } else {
-                false
-            };
+                    .unwrap_or(false);
             if comm_match || exe_match || cmd_match {
                 pids.push(pid);
             }
