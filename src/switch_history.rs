@@ -910,13 +910,21 @@ impl Recorder {
         new_level: u32,
         on_backup: bool,
         primary: Option<&str>,
+        is_recovery: bool,
     ) {
+        let reason = if is_recovery {
+            Reason::HigherPriorityEligible
+        } else if old_level >= 2 && new_level >= 2 && on_backup {
+            Reason::ActiveIneligible
+        } else {
+            Reason::DesyncDegradation
+        };
         let ev = Event {
             timestamp,
             group: group.to_string(),
             from: from.to_string(),
             to: to.to_string(),
-            reason: Reason::DesyncDegradation,
+            reason,
             decided_at: Some(timestamp),
             source: Source::LegacyPriority,
             observed: false,
@@ -1785,5 +1793,59 @@ mod tests {
         assert_eq!(policy.tolerance_applied, Some(false));
         assert_eq!(policy.tolerance_ms, Some(50));
         assert_eq!(policy.priority_cost_limit_ms, Some(1500));
+    }
+
+    #[tokio::test]
+    async fn desync_switch_recorder_distinguishes_degradation_rotation_and_recovery() {
+        let dir = TestDir::new();
+        let journal = dir.0.join("switch_history.json");
+        let rec = Recorder::spawn(journal.clone());
+        rec.record_desync_degradation_switch(
+            1_700_000_010,
+            "sel-media",
+            "desync-primary",
+            "wg-backup-1",
+            1,
+            2,
+            true,
+            Some("desync-primary"),
+            false,
+        );
+        rec.record_desync_degradation_switch(
+            1_700_000_020,
+            "sel-media",
+            "wg-backup-1",
+            "wg-backup-2",
+            2,
+            2,
+            true,
+            Some("desync-primary"),
+            false,
+        );
+        rec.record_desync_degradation_switch(
+            1_700_000_140,
+            "sel-media",
+            "wg-backup-2",
+            "desync-primary",
+            2,
+            1,
+            false,
+            Some("desync-primary"),
+            true,
+        );
+        for _ in 0..40 {
+            if rec.stats().written >= 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        let events = recent(&journal, LIMIT, "sel-media", "").expect("read events");
+        assert_eq!(events.len(), 3);
+        assert!(events[0].reason == Reason::HigherPriorityEligible);
+        assert_eq!(events[0].primary_healthy, Some(true));
+        assert!(events[1].reason == Reason::ActiveIneligible);
+        assert_eq!(events[1].primary_healthy, Some(false));
+        assert!(events[2].reason == Reason::DesyncDegradation);
+        assert_eq!(events[2].primary_healthy, Some(false));
     }
 }

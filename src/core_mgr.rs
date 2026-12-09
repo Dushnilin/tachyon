@@ -1,7 +1,7 @@
 //! `tachyon-core` process lifecycle manager, Clash API & `/tachyon/*` client,
 //! Autonomous Watchdog + Reconciler loop, subscription fetcher, and parallel RTT prober.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -339,6 +339,7 @@ enum ConnectionsSample {
 }
 
 pub struct CoreManager {
+    self_weak: std::sync::Weak<Self>,
     pub state: Arc<AppState>,
     proc: Mutex<Option<(Child, Instant)>>,
     pub(crate) reload_lock: Mutex<()>,
@@ -348,6 +349,9 @@ pub struct CoreManager {
     last_net_stack_fingerprint: Mutex<Option<String>>,
     intentional_stop: AtomicBool,
     auto_rollback_in_flight: AtomicBool,
+    desync_tick_in_flight: AtomicBool,
+    desync_confirm_in_flight: AtomicBool,
+    desync_eval_lock: Mutex<()>,
     last_ipv6_resync_ts: PortableAtomicU64,
     boot_recovery_attempts: AtomicU32,
     last_boot_recovery_ts: PortableAtomicU64,
@@ -441,6 +445,10 @@ pub(crate) fn clash_request_read_timeout(method: &str, path: &str, body: Option<
             })
             .unwrap_or(5000);
         Duration::from_millis(query_ms.saturating_add(4000).clamp(5000, 30_000))
+    } else if path.starts_with("/tachyon/desync/probe") {
+        Duration::from_secs(10)
+    } else if path.starts_with("/tachyon/desync/diagnose") {
+        Duration::from_secs(15)
     } else {
         Duration::from_secs(2)
     }
@@ -468,7 +476,8 @@ impl CoreManager {
     }
 
     pub fn new(state: Arc<AppState>) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|weak| Self {
+            self_weak: weak.clone(),
             state,
             proc: Mutex::new(None),
             reload_lock: Mutex::new(()),
@@ -478,6 +487,9 @@ impl CoreManager {
             last_net_stack_fingerprint: Mutex::new(None),
             intentional_stop: AtomicBool::new(false),
             auto_rollback_in_flight: AtomicBool::new(false),
+            desync_tick_in_flight: AtomicBool::new(false),
+            desync_confirm_in_flight: AtomicBool::new(false),
+            desync_eval_lock: Mutex::new(()),
             last_ipv6_resync_ts: PortableAtomicU64::new(0),
             boot_recovery_attempts: AtomicU32::new(0),
             last_boot_recovery_ts: PortableAtomicU64::new(0),
@@ -3350,6 +3362,7 @@ impl CoreManager {
                     .await
                     .is_ok()
                 {
+                    Self::invalidate_clash_cred_cache();
                     boxed_fut(|| self.restore_saved_selectors(&store_snapshot)).await;
                     self.record_watchdog_applied_config(
                         &store_snapshot,
@@ -3868,6 +3881,7 @@ impl CoreManager {
             drop(reload_guard);
             return self.start_boxed().await;
         }
+        Self::invalidate_clash_cred_cache();
         let post_applied_digest = self
             .get_core_health()
             .await
@@ -4220,10 +4234,17 @@ impl CoreManager {
                     sel_map.insert(sec.id.clone(), sec.active_selected_tag.clone());
                 }
             }
+            let mut persisted_sel_map = sel_map.clone();
+            let desync_overrides = active_desync_selector_overrides();
+            let mut combined_override_ids: HashSet<String> = HashSet::new();
+            for (sec_id, sel_tag, target_tag) in desync_overrides {
+                sel_map.insert(sel_tag, target_tag.clone());
+                sel_map.insert(sec_id.clone(), target_tag);
+                combined_override_ids.insert(sec_id);
+            }
             #[cfg(feature = "monitoring-full")]
-            let active_override_ids: std::collections::HashSet<String> = {
+            {
                 let state_dir = crate::temp_overrides::temp_overrides_dir_for_state(&self.state);
-                let mut ids = std::collections::HashSet::new();
                 for (sec_id, target_tag) in crate::temp_overrides::active_selector_overrides_in(
                     &state_dir,
                     effective_store,
@@ -4231,10 +4252,9 @@ impl CoreManager {
                 ) {
                     sel_map.insert(format!("sel-{sec_id}"), target_tag.clone());
                     sel_map.insert(sec_id.clone(), target_tag);
-                    ids.insert(sec_id);
+                    combined_override_ids.insert(sec_id);
                 }
-                ids
-            };
+            }
             if sel_map.is_empty() {
                 return;
             }
@@ -4328,8 +4348,14 @@ impl CoreManager {
                 }
                 validated.push((group.clone(), chosen));
             }
+            let is_overridden_key = |group: &str| -> bool {
+                let sec_key = group.strip_prefix("sel-").unwrap_or(group);
+                combined_override_ids.contains(sec_key)
+            };
             for (group, tag) in synced_updates {
-                sel_map.insert(group, tag);
+                if !is_overridden_key(&group) {
+                    persisted_sel_map.insert(group, tag);
+                }
             }
             for (group, tag) in &validated {
                 let encoded = crate::store::url_encode_component(group);
@@ -4337,14 +4363,15 @@ impl CoreManager {
                 let _ = self
                     .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
                     .await;
-                sel_map.insert(group.clone(), tag.clone());
+                if !is_overridden_key(group) {
+                    persisted_sel_map.insert(group.clone(), tag.clone());
+                }
             }
             if !store_sec_updates.is_empty() {
                 let mut d = self.state.data.write().await;
                 let mut changed = false;
                 for (sec_id, next_tag) in store_sec_updates {
-                    #[cfg(feature = "monitoring-full")]
-                    if active_override_ids.contains(&sec_id) {
+                    if combined_override_ids.contains(&sec_id) {
                         continue;
                     }
                     if let Some(sec) = d.sections.iter_mut().find(|s| s.id == sec_id)
@@ -4358,7 +4385,7 @@ impl CoreManager {
                     let _ = self.state.save_locked(&d);
                 }
             }
-            if pruned_dirty && let Ok(raw) = serde_json::to_string_pretty(&sel_map) {
+            if pruned_dirty && let Ok(raw) = serde_json::to_string_pretty(&persisted_sel_map) {
                 let sel_path = crate::store::runtime_state_dir().join("selector_state.json");
                 let _ = crypto_gen::write_file_if_changed(sel_path, raw.as_bytes());
             }
@@ -4495,6 +4522,7 @@ impl CoreManager {
         let Ok(Ok(resp)) = fetched else {
             return;
         };
+        cancel_diverged_desync_overrides(&resp);
         #[cfg(feature = "monitoring-full")]
         let (changed, diverged_canceled) = {
             let mut d = self.state.data.write().await;
@@ -4512,9 +4540,11 @@ impl CoreManager {
                 );
             let mut filtered = Vec::with_capacity(raw_changed.len());
             for (sec_id, tag) in raw_changed {
-                if crate::temp_overrides::check_or_cancel_runtime_override_in(
+                let is_temp_ov = crate::temp_overrides::check_or_cancel_runtime_override_in(
                     &state_dir, &sec_id, &tag, now,
-                ) {
+                );
+                let is_desync_ov = check_or_cancel_desync_override_for_section(&sec_id, &tag);
+                if is_temp_ov || is_desync_ov {
                     if let Some((_, prev_tag)) = pre_tags.iter().find(|(id, _)| id == &sec_id)
                         && let Some(sec) = d.sections.iter_mut().find(|s| s.id == sec_id)
                     {
@@ -4529,7 +4559,25 @@ impl CoreManager {
         #[cfg(not(feature = "monitoring-full"))]
         let changed = {
             let mut d = self.state.data.write().await;
-            Self::adopt_runtime_selector_state(&mut d, &resp)
+            let pre_tags: Vec<(String, String)> = d
+                .sections
+                .iter()
+                .map(|s| (s.id.clone(), s.active_selected_tag.clone()))
+                .collect();
+            let raw_changed = Self::adopt_runtime_selector_state(&mut d, &resp);
+            let mut filtered = Vec::with_capacity(raw_changed.len());
+            for (sec_id, tag) in raw_changed {
+                if check_or_cancel_desync_override_for_section(&sec_id, &tag) {
+                    if let Some((_, prev_tag)) = pre_tags.iter().find(|(id, _)| id == &sec_id)
+                        && let Some(sec) = d.sections.iter_mut().find(|s| s.id == sec_id)
+                    {
+                        sec.active_selected_tag = prev_tag.clone();
+                    }
+                } else {
+                    filtered.push((sec_id, tag));
+                }
+            }
+            filtered
         };
         #[cfg(feature = "monitoring-full")]
         for sec_id in diverged_canceled {
@@ -10197,6 +10245,44 @@ impl CoreManager {
         }
     }
 
+    fn build_connections_sample_from_raw_str(
+        raw_conns: &str,
+        prev: &mut Option<TrafficSampleBaseline>,
+        pid_opt: Option<u32>,
+        sampled_at: TokioInstant,
+    ) -> ConnectionsSample {
+        match try_parse_connections_summary_json(raw_conns) {
+            Ok((total_up, total_down, active_conns)) => {
+                let (up_bps, down_bps) = if let Some(base) = prev.as_ref()
+                    && base.pid == pid_opt
+                {
+                    let elapsed = sampled_at.saturating_duration_since(base.sampled_at);
+                    (
+                        compute_rate_bps(base.total_up, total_up, elapsed),
+                        compute_rate_bps(base.total_down, total_down, elapsed),
+                    )
+                } else {
+                    (0, 0)
+                };
+                *prev = Some(TrafficSampleBaseline {
+                    pid: pid_opt,
+                    total_up,
+                    total_down,
+                    sampled_at,
+                });
+                ConnectionsSample::PollOk {
+                    total_up,
+                    total_down,
+                    active_conns,
+                    up_bps,
+                    down_bps,
+                }
+            }
+            Err(_) => ConnectionsSample::PollErr,
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     fn build_connections_sample_from_raw(
         raw_res: anyhow::Result<String>,
         prev: &mut Option<TrafficSampleBaseline>,
@@ -10204,35 +10290,9 @@ impl CoreManager {
         sampled_at: TokioInstant,
     ) -> ConnectionsSample {
         match raw_res {
-            Ok(raw_conns) => match try_parse_connections_summary_json(&raw_conns) {
-                Ok((total_up, total_down, active_conns)) => {
-                    let (up_bps, down_bps) = if let Some(base) = prev.as_ref()
-                        && base.pid == pid_opt
-                    {
-                        let elapsed = sampled_at.saturating_duration_since(base.sampled_at);
-                        (
-                            compute_rate_bps(base.total_up, total_up, elapsed),
-                            compute_rate_bps(base.total_down, total_down, elapsed),
-                        )
-                    } else {
-                        (0, 0)
-                    };
-                    *prev = Some(TrafficSampleBaseline {
-                        pid: pid_opt,
-                        total_up,
-                        total_down,
-                        sampled_at,
-                    });
-                    ConnectionsSample::PollOk {
-                        total_up,
-                        total_down,
-                        active_conns,
-                        up_bps,
-                        down_bps,
-                    }
-                }
-                Err(_) => ConnectionsSample::PollErr,
-            },
+            Ok(raw_conns) => {
+                Self::build_connections_sample_from_raw_str(&raw_conns, prev, pid_opt, sampled_at)
+            }
             Err(_) => ConnectionsSample::PollErr,
         }
     }
@@ -10372,12 +10432,16 @@ impl CoreManager {
             }
         }
 
-        let (watchdog_on, proxy_mode, lite_mode) = {
+        let (watchdog_on, proxy_mode, lite_mode, desync_should_run) = {
             let d = self.state.data.read().await;
+            let should_run = core_alive
+                && !self.is_manually_stopped()
+                && self.check_desync_failover_fast_gate(&d);
             (
                 d.settings.enable_watchdog,
                 d.settings.proxy_mode.clone(),
                 d.settings.lite_mode,
+                should_run,
             )
         };
         let prev_core_pid = self.state.live.read().await.core_pid;
@@ -10389,12 +10453,12 @@ impl CoreManager {
 
         // Adaptive polling of Clash API `/connections`: skip `:9090` requests when no UI/TG
         // subscriber queried telemetry recently or while a lite-mode data plane is busy.
-        let sample = if !core_alive {
+        let (sample, raw_conns_for_desync) = if !core_alive {
             *self.prev_totals.lock().await = None;
-            ConnectionsSample::Stopped
+            (ConnectionsSample::Stopped, None)
         } else if !telemetry_active {
             *self.prev_totals.lock().await = None;
-            ConnectionsSample::IdleSkipped
+            (ConnectionsSample::IdleSkipped, None)
         } else if data_plane_busy {
             let now_mono = TokioInstant::now();
             let mut prev = self.prev_totals.lock().await;
@@ -10407,9 +10471,12 @@ impl CoreManager {
             if !preserve_recent_bps {
                 *prev = None;
             }
-            ConnectionsSample::BusySkipped {
-                preserve_recent_bps,
-            }
+            (
+                ConnectionsSample::BusySkipped {
+                    preserve_recent_bps,
+                },
+                None,
+            )
         } else {
             if pid_changed {
                 *self.prev_totals.lock().await = None;
@@ -10417,7 +10484,22 @@ impl CoreManager {
             let raw_res = self.clash_request_raw("GET", "/connections", None).await;
             let sampled_at = TokioInstant::now();
             let mut prev = self.prev_totals.lock().await;
-            Self::build_connections_sample_from_raw(raw_res, &mut prev, pid_opt, sampled_at)
+            match raw_res {
+                Ok(raw_conns) => {
+                    let sample = Self::build_connections_sample_from_raw_str(
+                        &raw_conns, &mut prev, pid_opt, sampled_at,
+                    );
+                    (
+                        sample,
+                        if desync_should_run {
+                            Some(raw_conns)
+                        } else {
+                            None
+                        },
+                    )
+                }
+                Err(_) => (ConnectionsSample::PollErr, None),
+            }
         };
 
         let rss_bytes = pid_opt.map(sys_info::process_rss_bytes).unwrap_or(0);
@@ -10489,6 +10571,10 @@ impl CoreManager {
                     "Promoted stable configuration to Last Known Good snapshot",
                 );
             }
+        }
+
+        if desync_should_run {
+            self.dispatch_desync_failover_tick_3s(raw_conns_for_desync);
         }
 
         // Every 5 ticks (15s), run Reconciler checks (`nftables` drift & adaptive LAN devices refresh via `/tachyon/devices`)
@@ -11761,7 +11847,28 @@ fn parse_subscription_interval_secs(raw: &str) -> u64 {
 
 pub const DESYNC_DEGRADATION_FAIL_THRESHOLD: u32 = 2;
 pub const DESYNC_DEGRADATION_RECOVERY_THRESHOLD: u32 = 2;
-pub const DESYNC_DEGRADATION_MIN_BPS: u64 = 16_384;
+pub const DESYNC_DEGRADATION_MIN_BPS: u64 = 262_144;
+pub const DESYNC_HEALTHY_BULK_BPS: u64 = 307_200;
+pub const DESYNC_ACTIVE_DEMAND_MIN_BYTES: u64 = 16_384;
+pub const DESYNC_ACTIVE_DEMAND_MIN_AGE_MS: i64 = 2_500;
+pub const DESYNC_STALL_MIN_BYTES: u64 = 12_288;
+pub const DESYNC_STALL_MAX_BYTES: u64 = 32_768;
+pub const DESYNC_RECOVERY_SHAPED_MIN_BPS: u64 = 204_800;
+pub const DESYNC_RECOVERY_SHAPED_MIN_RTT_MS: u64 = 180;
+pub const DESYNC_BACKUP_IDLE_MAX_BPS: u64 = 32_768;
+pub const DESYNC_BACKUP_IDLE_TICKS_REQUIRED: u32 = 2;
+pub const DESYNC_RECOVERY_DEFERRAL_CAP_SECS: i64 = 1_800;
+pub const DESYNC_HEALTHY_STEP_RESET_SECS: i64 = 1_800;
+pub const DESYNC_DEGRADATION_PROBE_COOLDOWN_SECS: i64 = 15;
+pub const DESYNC_DEGRADATION_HEALTHY_PROBE_BACKOFF_SECS: i64 = 60;
+pub const DESYNC_DEGRADATION_RESET_STALLED_MS: u64 = 5_000;
+pub const DESYNC_QUARANTINE_LADDER_SECS: [i64; 4] = [120, 900, 2_700, 7_200];
+const DESYNC_CONN_TRACK_CAP: usize = 512;
+const DESYNC_GROUP_TRACK_CAP: usize = 64;
+const DESYNC_VERIFIED_IDLE_CAP: usize = 128;
+const DESYNC_PROBE_CACHE_CAP: usize = 128;
+const DESYNC_VERIFIED_BULK_HOSTS_CAP: usize = 128;
+const DESYNC_VERIFIED_BULK_MIN_BYTES: u64 = 65_536;
 
 #[derive(Debug, Clone, Default)]
 pub struct NodeDesyncTelemetry {
@@ -11771,12 +11878,39 @@ pub struct NodeDesyncTelemetry {
     pub handshake_ok: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum DesyncSuspectKind {
+    Cap16kStall = 0,
+    FlightError = 1,
+    Throttle = 2,
+    ShortCompleted = 3,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PriorityDesyncFailoverState {
     pub consecutive_degraded: HashMap<String, u32>,
     pub consecutive_healthy: HashMap<String, u32>,
     pub on_backup: bool,
     pub last_reason: Option<String>,
+    pub override_selector: Option<String>,
+    pub override_target: Option<String>,
+    pub override_section_id: Option<String>,
+    pub restore_target: Option<String>,
+    pub is_balancer_group: bool,
+    pub override_since_unix: i64,
+    pub quarantine_until_unix: i64,
+    pub quarantine_step: usize,
+    pub last_recovered_unix: i64,
+    pub degraded_host_port: Option<(String, u16)>,
+    pub degraded_by_connect_err: bool,
+    pub degraded_by_shaping: bool,
+    pub last_control_target: Option<(String, u16)>,
+    pub last_seen_host_port: Option<(String, u16)>,
+    pub pending_suspect: Option<(String, u16, u8)>,
+    pub last_recovery_probe_unix: i64,
+    pub recovery_probes_passed_at_unix: Option<i64>,
+    pub backup_idle_streak: u32,
+    pub failover_health_desync_total: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11789,6 +11923,1032 @@ pub struct PriorityFailoverDecision {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesyncProbeVerdict {
+    Healthy,
+    CleanMediaClosedShort,
+    Degraded(String),
+    Inconclusive,
+}
+
+#[derive(Debug, Clone)]
+struct DesyncSuspectTarget {
+    conn_id: Option<(String, u64)>,
+    group_tag: String,
+    node: String,
+    host: String,
+    port: u16,
+    kind: DesyncSuspectKind,
+}
+
+#[derive(Debug, Clone)]
+struct DesyncConnSample {
+    outbound: String,
+    window_download: u64,
+    window_observed_at_ms: i64,
+    first_seen_at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+struct DesyncProbeCacheEntry {
+    last_probed_ms: i64,
+    verdict: DesyncProbeVerdict,
+}
+
+#[derive(Debug, Default)]
+struct DesyncRuntimeTelemetryTracker {
+    last_core_pid: Option<u64>,
+    last_core_uptime_secs: Option<u64>,
+    prev_conns: HashMap<String, DesyncConnSample>,
+    verified_idle_conns: HashMap<String, u64>,
+    prev_health_desync: Option<(u64, u64, u64)>,
+    last_seen_flight_id: u64,
+    last_seen_flight_ms: u64,
+    prev_anomalies: HashMap<(String, String), (u32, u32, u32)>,
+    probe_cache: HashMap<(String, String, u16), DesyncProbeCacheEntry>,
+    last_control_targets: HashMap<String, (String, u16)>,
+    last_seen_targets: HashMap<String, (String, u16)>,
+    verified_bulk_hosts: HashSet<String>,
+    verified_bulk_order: VecDeque<String>,
+}
+
+impl DesyncRuntimeTelemetryTracker {
+    fn reset(&mut self) {
+        self.prev_conns.clear();
+        self.verified_idle_conns.clear();
+        self.prev_health_desync = None;
+        self.last_seen_flight_id = 0;
+        self.last_seen_flight_ms = 0;
+        self.prev_anomalies.clear();
+        self.probe_cache.clear();
+        self.last_control_targets.clear();
+        self.last_seen_targets.clear();
+        self.verified_bulk_hosts.clear();
+        self.verified_bulk_order.clear();
+    }
+
+    fn sync_core_identity(&mut self, health_val: Option<&Value>) -> bool {
+        let Some(h) = health_val else {
+            return false;
+        };
+        let pid = h
+            .pointer("/config_state/pid")
+            .and_then(Value::as_u64)
+            .filter(|p| *p > 0);
+        let uptime = h.get("uptime_secs").and_then(Value::as_u64);
+        let pid_changed = pid.is_some() && self.last_core_pid.is_some_and(|p| Some(p) != pid);
+        let uptime_dropped = pid.is_none()
+            && uptime.is_some()
+            && self
+                .last_core_uptime_secs
+                .is_some_and(|u| uptime.is_some_and(|cur| cur.saturating_add(2) < u));
+        let restarted = pid_changed || uptime_dropped;
+        if restarted {
+            self.reset();
+        }
+        if pid.is_some() {
+            self.last_core_pid = pid;
+        }
+        if uptime.is_some() {
+            self.last_core_uptime_secs = uptime;
+        }
+        restarted
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct RuntimePriorityMetadata {
+    source_path: String,
+    source_mtime_ns: u128,
+    tiers_by_group: HashMap<String, Vec<Vec<String>>>,
+    selectors: HashMap<String, (Vec<String>, String)>,
+    desync_tags: HashSet<String>,
+}
+
+#[derive(Debug, Clone)]
+struct EligibleSectionPlan {
+    sel_tag: String,
+    has_balancer: bool,
+    active_selected_tag: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct DesyncEligibilityCache {
+    store_gen: u64,
+    sections_fp: u64,
+    config_path: String,
+    config_mtime_ns: u128,
+    enabled: bool,
+    has_eligible_section: bool,
+    has_any_balancer: bool,
+    eligible_sections: Vec<EligibleSectionPlan>,
+}
+
+static HAS_ACTIVE_DESYNC_OVERRIDE: AtomicBool = AtomicBool::new(false);
+
+fn has_active_desync_override() -> bool {
+    HAS_ACTIVE_DESYNC_OVERRIDE.load(Ordering::Acquire)
+}
+
+fn refresh_has_active_desync_override_locked(guard: &HashMap<String, PriorityDesyncFailoverState>) {
+    let any = guard.values().any(|s| s.override_target.is_some());
+    HAS_ACTIVE_DESYNC_OVERRIDE.store(any, Ordering::Release);
+}
+
+fn clear_override_fields(st: &mut PriorityDesyncFailoverState) {
+    st.override_selector = None;
+    st.override_target = None;
+    st.override_section_id = None;
+    st.restore_target = None;
+    st.is_balancer_group = false;
+    st.degraded_host_port = None;
+    st.degraded_by_connect_err = false;
+    st.degraded_by_shaping = false;
+    st.pending_suspect = None;
+    st.recovery_probes_passed_at_unix = None;
+    st.backup_idle_streak = 0;
+    st.failover_health_desync_total = 0;
+    st.on_backup = false;
+}
+
+fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(0x100000001b3);
+    }
+    *hash ^= 0xff;
+    *hash = hash.wrapping_mul(0x100000001b3);
+}
+
+fn compute_sections_desync_fingerprint(store: &crate::store::RouterStoreData) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    fnv1a_update(
+        &mut h,
+        &[u8::from(
+            store.settings.priority_desync_degradation_failover,
+        )],
+    );
+    fnv1a_update(&mut h, store.settings.core_config_path.as_bytes());
+    for sec in &store.sections {
+        fnv1a_update(&mut h, &[u8::from(sec.enabled)]);
+        fnv1a_update(&mut h, sec.id.as_bytes());
+        fnv1a_update(&mut h, sec.active_selected_tag.as_bytes());
+        fnv1a_update(&mut h, sec.section_selection_mode.as_bytes());
+        fnv1a_update(&mut h, sec.connection_type.as_bytes());
+        for b in &sec.balancer_refs {
+            fnv1a_update(&mut h, b.as_bytes());
+        }
+        for s in &sec.outbound_source_refs {
+            fnv1a_update(&mut h, s.as_bytes());
+        }
+        for sr in &sec.section_refs {
+            fnv1a_update(&mut h, sr.as_bytes());
+        }
+    }
+    h
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn parse_iso8601_utc_millis(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.len() < 19 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || !matches!(bytes.get(10), Some(b'T' | b't' | b' '))
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: i64 = s.get(5..7)?.parse().ok()?;
+    let day: i64 = s.get(8..10)?.parse().ok()?;
+    let hour: i64 = s.get(11..13)?.parse().ok()?;
+    let min: i64 = s.get(14..16)?.parse().ok()?;
+    let sec: i64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
+    let mut rest = &s[19..];
+    let mut sub_ms: i64 = 0;
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits_len = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
+        let frac = &after_dot[..digits_len];
+        if !frac.is_empty() {
+            let mut ms_chars = [b'0'; 3];
+            for (idx, b) in frac.bytes().take(3).enumerate() {
+                ms_chars[idx] = b;
+            }
+            sub_ms = std::str::from_utf8(&ms_chars).ok()?.parse().ok()?;
+        }
+        rest = &after_dot[digits_len..];
+    }
+    let tz_offset_secs: i64 = if rest.is_empty() || rest == "Z" || rest == "z" {
+        0
+    } else if (rest.starts_with('+') || rest.starts_with('-')) && rest.len() >= 6 {
+        let sign = if rest.starts_with('-') { -1i64 } else { 1i64 };
+        let tz_h: i64 = rest.get(1..3)?.parse().ok()?;
+        let tz_m: i64 = rest.get(4..6)?.parse().ok()?;
+        sign * (tz_h * 3600 + tz_m * 60)
+    } else {
+        0
+    };
+    let days = days_from_civil(year, month, day);
+    let total_secs = days
+        .saturating_mul(86_400)
+        .saturating_add(hour * 3600 + min * 60 + sec)
+        .saturating_sub(tz_offset_secs);
+    Some(total_secs.saturating_mul(1_000).saturating_add(sub_ms))
+}
+
+fn split_host_and_optional_port(raw: &str) -> Option<(String, Option<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some((h, port_str)) = rest.split_once("]:")
+        && let Ok(port) = port_str.trim().parse::<u16>()
+        && !h.trim().is_empty()
+        && port > 0
+    {
+        return Some((h.trim().to_string(), Some(port)));
+    }
+    if let Some((h, port_str)) = trimmed.rsplit_once(':')
+        && !h.contains(':')
+        && let Ok(port) = port_str.trim().parse::<u16>()
+        && !h.trim().is_empty()
+        && port > 0
+    {
+        return Some((h.trim().to_string(), Some(port)));
+    }
+    Some((
+        trimmed
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string(),
+        None,
+    ))
+}
+
+fn normalize_desync_host(host: &str) -> String {
+    let clean = split_host_and_optional_port(host)
+        .map(|(h, _)| h)
+        .unwrap_or_else(|| host.trim().to_string());
+    clean.trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn is_structural_segmented_cdn_host(host_lower: &str) -> bool {
+    let first_label = host_lower.split('.').next().unwrap_or("");
+    first_label.starts_with("rr") && first_label.contains("---sn-")
+}
+
+fn record_verified_bulk_host(
+    hosts: &mut HashSet<String>,
+    order: &mut VecDeque<String>,
+    host: &str,
+) {
+    let norm = normalize_desync_host(host);
+    if norm.is_empty() || hosts.contains(&norm) {
+        return;
+    }
+    while hosts.len() >= DESYNC_VERIFIED_BULK_HOSTS_CAP {
+        if let Some(oldest) = order.pop_front() {
+            hosts.remove(&oldest);
+        } else {
+            hosts.clear();
+            break;
+        }
+    }
+    hosts.insert(norm.clone());
+    order.push_back(norm);
+}
+
+fn is_short_root_media_edge_host(host: &str, verified_bulk_hosts: &HashSet<String>) -> bool {
+    let h = normalize_desync_host(host);
+    if h.is_empty() {
+        return false;
+    }
+    is_structural_segmented_cdn_host(&h) || verified_bulk_hosts.contains(&h)
+}
+
+fn is_cached_clean_media_closed_short(
+    probe_cache: &HashMap<(String, String, u16), DesyncProbeCacheEntry>,
+    group_tag: &str,
+    norm_host: &str,
+    port: u16,
+) -> bool {
+    probe_cache.iter().any(|((g, h, p), entry)| {
+        g == group_tag
+            && *p == port
+            && normalize_desync_host(h) == norm_host
+            && matches!(entry.verdict, DesyncProbeVerdict::CleanMediaClosedShort)
+    })
+}
+
+fn is_non_proxy_builtin_tag(tag: &str) -> bool {
+    matches!(
+        tag.trim().to_ascii_lowercase().as_str(),
+        "direct"
+            | "direct-out"
+            | "block"
+            | "reject"
+            | "dns"
+            | "dns-out"
+            | "lo-direct-out"
+            | "lan-direct-out"
+    )
+}
+
+fn parse_desync_host_port(host_raw: &str, dest_raw: &str) -> Option<(String, u16)> {
+    let dest = split_host_and_optional_port(dest_raw).and_then(|(h, p)| p.map(|port| (h, port)));
+    if let Some((host, host_port)) = split_host_and_optional_port(host_raw) {
+        let port = host_port
+            .or_else(|| dest.as_ref().map(|(_, p)| *p))
+            .unwrap_or(443);
+        return Some((host, port));
+    }
+    dest
+}
+
+fn parse_conn_port(meta: Option<&Value>, dest_ip: &str, host: &str) -> u16 {
+    if let Some(p) = meta.and_then(|m| m.get("destinationPort")).and_then(|v| {
+        v.as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u16>().ok()))
+    }) && p > 0
+    {
+        return p;
+    }
+    parse_desync_host_port(host, dest_ip)
+        .map(|(_, p)| p)
+        .unwrap_or(443)
+}
+
+fn classify_desync_probe_outcome_internal(
+    resp: &Value,
+    host: &str,
+    after_shaping_failover: bool,
+    allow_media_closed_short: bool,
+    verified_bulk_hosts: &HashSet<String>,
+) -> DesyncProbeVerdict {
+    let Some(outcome) = resp.get("outcome").and_then(Value::as_object) else {
+        return DesyncProbeVerdict::Inconclusive;
+    };
+    let Some(ok) = outcome.get("ok").and_then(Value::as_bool) else {
+        return DesyncProbeVerdict::Inconclusive;
+    };
+    let block_reason = outcome
+        .get("block_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let rtt_ms = outcome.get("rtt_ms").and_then(Value::as_u64).unwrap_or(0);
+    if !ok {
+        if block_reason.is_empty() || block_reason == "ok" {
+            return DesyncProbeVerdict::Inconclusive;
+        }
+        if block_reason == "closed_short"
+            && rtt_ms < 1_000
+            && is_short_root_media_edge_host(host, verified_bulk_hosts)
+        {
+            return if allow_media_closed_short {
+                DesyncProbeVerdict::Healthy
+            } else {
+                DesyncProbeVerdict::CleanMediaClosedShort
+            };
+        }
+        return DesyncProbeVerdict::Degraded(block_reason);
+    }
+    let verified_32k = outcome
+        .get("verified_32k")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !verified_32k {
+        return DesyncProbeVerdict::Inconclusive;
+    }
+    let rx_wire_bytes = outcome
+        .get("rx_wire_bytes")
+        .and_then(Value::as_u64)
+        .filter(|&b| b > 0);
+    let rx_app_bytes = outcome
+        .get("rx_app_bytes")
+        .and_then(Value::as_u64)
+        .filter(|&b| b > 0);
+    let rx_bytes = rx_wire_bytes.or(rx_app_bytes).unwrap_or(0);
+    if after_shaping_failover && rx_bytes > 0 && rtt_ms >= DESYNC_RECOVERY_SHAPED_MIN_RTT_MS {
+        let rate_bps = rx_bytes.saturating_mul(1_000) / rtt_ms.max(1);
+        if rate_bps < DESYNC_RECOVERY_SHAPED_MIN_BPS {
+            return DesyncProbeVerdict::Degraded("throttled_probe".to_string());
+        }
+    }
+    if rtt_ms >= 1_500 && rx_bytes > 0 {
+        let rate_bps = rx_bytes.saturating_mul(1_000) / rtt_ms;
+        if rate_bps < 16_384 {
+            return DesyncProbeVerdict::Degraded("throttled_probe".to_string());
+        }
+    }
+    DesyncProbeVerdict::Healthy
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn classify_desync_probe_outcome(resp: &Value) -> DesyncProbeVerdict {
+    let host = resp.get("host").and_then(Value::as_str).unwrap_or("");
+    let empty_bulk = HashSet::new();
+    classify_desync_probe_outcome_internal(resp, host, false, false, &empty_bulk)
+}
+
+#[cfg(test)]
+pub(crate) fn classify_desync_probe_outcome_with_bulk_hosts(
+    resp: &Value,
+    verified_bulk_hosts: &HashSet<String>,
+) -> DesyncProbeVerdict {
+    let host = resp.get("host").and_then(Value::as_str).unwrap_or("");
+    classify_desync_probe_outcome_internal(resp, host, false, false, verified_bulk_hosts)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn classify_desync_recovery_probe_outcome(
+    resp: &Value,
+    host: &str,
+    after_shaping_failover: bool,
+    allow_media_closed_short: bool,
+) -> DesyncProbeVerdict {
+    let empty_bulk = HashSet::new();
+    classify_desync_probe_outcome_internal(
+        resp,
+        host,
+        after_shaping_failover,
+        allow_media_closed_short,
+        &empty_bulk,
+    )
+}
+
+pub(crate) fn lookup_desync_recipe_id(domains_val: Option<&Value>, host: &str) -> Option<u64> {
+    let dv = domains_val?;
+    let host_clean = host.trim().to_ascii_lowercase();
+    if !host_clean.is_empty()
+        && let Some(entries) = dv.get("domains").and_then(Value::as_array)
+    {
+        for entry in entries {
+            let Some(rid) = entry.get("recipe_id").and_then(Value::as_u64) else {
+                continue;
+            };
+            let raw_host = entry
+                .get("host")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let base_host = raw_host
+                .split('|')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !base_host.is_empty() && base_host == host_clean {
+                return Some(rid);
+            }
+        }
+        let mut best_parent: Option<(usize, u64)> = None;
+        for entry in entries {
+            let Some(rid) = entry.get("recipe_id").and_then(Value::as_u64) else {
+                continue;
+            };
+            let raw_host = entry
+                .get("host")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let base_host = raw_host
+                .split('|')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !base_host.is_empty()
+                && host_clean.ends_with(&format!(".{base_host}"))
+                && best_parent.is_none_or(|(best_len, _)| base_host.len() > best_len)
+            {
+                best_parent = Some((base_host.len(), rid));
+            }
+        }
+        if let Some((_, rid)) = best_parent {
+            return Some(rid);
+        }
+    }
+    if let Some(subnets) = dv
+        .pointer("/diagnostics/subnet_profiles")
+        .and_then(Value::as_array)
+    {
+        for item in subnets {
+            if let Some(rid) = item.get("verified_tcp_recipe").and_then(Value::as_u64) {
+                return Some(rid);
+            }
+        }
+    }
+    if let Some(stats) = dv
+        .pointer("/diagnostics/recipe_stats")
+        .and_then(Value::as_array)
+    {
+        let mut best: Option<(u64, u64)> = None;
+        for item in stats {
+            let wins = item
+                .get("verified_wins")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if wins > 0
+                && let Some(rid) = item.get("id").and_then(Value::as_u64)
+                && best.is_none_or(|(bw, _)| wins > bw)
+            {
+                best = Some((wins, rid));
+            }
+        }
+        if let Some((_, rid)) = best {
+            return Some(rid);
+        }
+    }
+    None
+}
+
+fn extract_priority_metadata_from_value(cfg: &Value) -> RuntimePriorityMetadata {
+    let mut meta = RuntimePriorityMetadata::default();
+    let Some(items) = cfg
+        .get("outbounds")
+        .or_else(|| cfg.get("upstreams"))
+        .and_then(Value::as_array)
+    else {
+        return meta;
+    };
+    for item in items {
+        let Some(tag) = item
+            .get("tag")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let ty = item
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let mode = item
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if ty == "desync" || tag.starts_with("desync-") || tag == "adaptive-desync-default" {
+            meta.desync_tags.insert(tag.to_string());
+        }
+        if ty == "selector" {
+            let members: Vec<String> = item
+                .get("outbounds")
+                .or_else(|| item.get("members"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let def = item
+                .get("default")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            if !members.is_empty() {
+                meta.selectors.insert(tag.to_string(), (members, def));
+            }
+            continue;
+        }
+        let is_priority_group = (ty == "urltest"
+            && matches!(mode.as_str(), "priority" | "failover"))
+            || matches!(ty.as_str(), "priority" | "fallback");
+        if !is_priority_group {
+            continue;
+        }
+        let mut tiers: Vec<Vec<String>> = Vec::new();
+        if let Some(raw_tiers) = item
+            .pointer("/balancer/tiers")
+            .or_else(|| item.get("tiers"))
+            .and_then(Value::as_array)
+        {
+            for tier in raw_tiers {
+                if let Some(arr) = tier.as_array() {
+                    let row: Vec<String> = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    if !row.is_empty() {
+                        tiers.push(row);
+                    }
+                }
+            }
+        }
+        if tiers.is_empty()
+            && let Some(members) = item
+                .get("outbounds")
+                .or_else(|| item.get("members"))
+                .and_then(Value::as_array)
+        {
+            let flat: Vec<String> = members
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            if flat.len() >= 2 {
+                tiers.push(vec![flat[0].clone()]);
+                tiers.push(flat[1..].to_vec());
+            }
+        }
+        if !tiers.is_empty() {
+            meta.tiers_by_group.insert(tag.to_string(), tiers);
+        }
+    }
+    meta
+}
+
+fn is_desync_outbound_tag(tag: &str, desync_tags: &HashSet<String>) -> bool {
+    desync_tags.contains(tag) || tag.starts_with("desync-") || tag == "adaptive-desync-default"
+}
+
+fn build_desync_eligibility_plan(
+    enabled: bool,
+    sections: &[DesyncSectionSnap],
+    runtime_meta: &RuntimePriorityMetadata,
+    store_gen: u64,
+    sections_fp: u64,
+    cfg_path: String,
+    cfg_mtime_ns: u128,
+) -> DesyncEligibilityCache {
+    let mut cache = DesyncEligibilityCache {
+        store_gen,
+        sections_fp,
+        config_path: cfg_path,
+        config_mtime_ns: cfg_mtime_ns,
+        enabled,
+        ..Default::default()
+    };
+    if !enabled {
+        return cache;
+    }
+
+    let mut seen_sel_tags: HashSet<String> = HashSet::new();
+    for sec in sections {
+        if !sec.enabled {
+            continue;
+        }
+        let sel_tag = format!("sel-{}", sec.id);
+        let mut balancer_tags: Vec<String> = Vec::new();
+        let auto_bal = format!("bal-{}-auto-failover", sec.id);
+        if runtime_meta.tiers_by_group.contains_key(&auto_bal) {
+            balancer_tags.push(auto_bal);
+        }
+        for bal_id in &sec.balancer_refs {
+            let bal_tag = format!("bal-{}-{bal_id}", sec.id);
+            if runtime_meta.tiers_by_group.contains_key(&bal_tag)
+                && !balancer_tags.contains(&bal_tag)
+            {
+                balancer_tags.push(bal_tag);
+            }
+        }
+
+        if !balancer_tags.is_empty() {
+            let has_desync_bal = balancer_tags.iter().any(|btag| {
+                runtime_meta.tiers_by_group.get(btag).is_some_and(|tiers| {
+                    tiers.len() >= 2
+                        && tiers.first().is_some_and(|t0| {
+                            t0.iter()
+                                .any(|n| is_desync_outbound_tag(n, &runtime_meta.desync_tags))
+                        })
+                        && tiers.iter().skip(1).flatten().any(|n| {
+                            !is_desync_outbound_tag(n, &runtime_meta.desync_tags)
+                                && !is_non_proxy_builtin_tag(n)
+                        })
+                })
+            });
+            if has_desync_bal && seen_sel_tags.insert(sel_tag.clone()) {
+                cache.eligible_sections.push(EligibleSectionPlan {
+                    sel_tag,
+                    has_balancer: true,
+                    active_selected_tag: sec.active_selected_tag.clone(),
+                });
+            }
+            continue;
+        }
+
+        if let Some((members, def_tag)) = runtime_meta.selectors.get(&sel_tag) {
+            let active_trim = sec.active_selected_tag.trim();
+            let baseline_primary = if !active_trim.is_empty()
+                && members.iter().any(|m| m == active_trim)
+            {
+                active_trim
+            } else if !def_tag.trim().is_empty() && members.iter().any(|m| m == def_tag.trim()) {
+                def_tag.trim()
+            } else {
+                members.first().map(String::as_str).unwrap_or("")
+            };
+            let has_backup = members.iter().any(|m| {
+                !is_desync_outbound_tag(m, &runtime_meta.desync_tags)
+                    && !is_non_proxy_builtin_tag(m)
+                    && !m.starts_with("bal-")
+            });
+            if is_desync_outbound_tag(baseline_primary, &runtime_meta.desync_tags)
+                && has_backup
+                && seen_sel_tags.insert(sel_tag.clone())
+            {
+                cache.eligible_sections.push(EligibleSectionPlan {
+                    sel_tag,
+                    has_balancer: false,
+                    active_selected_tag: sec.active_selected_tag.clone(),
+                });
+            }
+        }
+    }
+
+    if sections.is_empty() {
+        for (btag, tiers) in &runtime_meta.tiers_by_group {
+            let has_desync_bal = tiers.len() >= 2
+                && tiers.first().is_some_and(|t0| {
+                    t0.iter()
+                        .any(|n| is_desync_outbound_tag(n, &runtime_meta.desync_tags))
+                });
+            if has_desync_bal
+                && let Some((sel_tag, _)) = runtime_meta
+                    .selectors
+                    .iter()
+                    .find(|(_, (members, _))| members.iter().any(|m| m == btag))
+                && seen_sel_tags.insert(sel_tag.clone())
+            {
+                cache.eligible_sections.push(EligibleSectionPlan {
+                    sel_tag: sel_tag.clone(),
+                    has_balancer: true,
+                    active_selected_tag: String::new(),
+                });
+            }
+        }
+        for (sel_tag, (members, def_tag)) in &runtime_meta.selectors {
+            if !sel_tag.starts_with("sel-") || seen_sel_tags.contains(sel_tag) {
+                continue;
+            }
+            if members.iter().any(|m| m.starts_with("bal-")) {
+                continue;
+            }
+            let baseline_primary =
+                if !def_tag.trim().is_empty() && members.iter().any(|m| m == def_tag.trim()) {
+                    def_tag.trim()
+                } else {
+                    members.first().map(String::as_str).unwrap_or("")
+                };
+            let has_backup = members.iter().any(|m| {
+                !is_desync_outbound_tag(m, &runtime_meta.desync_tags)
+                    && !is_non_proxy_builtin_tag(m)
+            });
+            if is_desync_outbound_tag(baseline_primary, &runtime_meta.desync_tags)
+                && has_backup
+                && seen_sel_tags.insert(sel_tag.clone())
+            {
+                cache.eligible_sections.push(EligibleSectionPlan {
+                    sel_tag: sel_tag.clone(),
+                    has_balancer: false,
+                    active_selected_tag: String::new(),
+                });
+            }
+        }
+    }
+
+    cache.has_eligible_section = !cache.eligible_sections.is_empty();
+    cache.has_any_balancer = cache.eligible_sections.iter().any(|s| s.has_balancer);
+    cache
+}
+
+fn resolve_proxy_node_healthy(
+    node: &str,
+    group_tag: &str,
+    proxies_map: Option<&serde_json::Map<String, Value>>,
+) -> bool {
+    let Some(pmap) = proxies_map else {
+        return true;
+    };
+    if let Some(tel) = pmap
+        .get(group_tag)
+        .and_then(|g| g.get("telemetry"))
+        .and_then(|t| t.get(node))
+    {
+        if tel.get("quarantined").and_then(Value::as_bool) == Some(true) {
+            return false;
+        }
+        if tel.get("rtt_ms").and_then(Value::as_u64) == Some(0)
+            && tel
+                .get("loss_penalty_ms")
+                .and_then(Value::as_u64)
+                .is_some_and(|p| p > 0)
+        {
+            return false;
+        }
+    }
+    if let Some(obj) = pmap.get(node) {
+        if obj.get("alive").and_then(Value::as_bool) == Some(false) {
+            return false;
+        }
+        if obj.get("type").and_then(Value::as_str).is_some_and(|t| {
+            t.eq_ignore_ascii_case("selector") || t.eq_ignore_ascii_case("urltest")
+        }) && let Some(now_tag) = obj.get("now").and_then(Value::as_str).map(str::trim)
+            && !now_tag.is_empty()
+            && now_tag != node
+        {
+            return resolve_proxy_node_healthy(now_tag, node, proxies_map);
+        }
+        if let Some(last_delay) = obj
+            .get("history")
+            .and_then(Value::as_array)
+            .and_then(|h| h.last())
+            .and_then(|entry| entry.get("delay"))
+            .and_then(Value::as_u64)
+            && last_delay == 0
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn proxy_last_delay_ms(node: &str, proxies_map: Option<&serde_json::Map<String, Value>>) -> u32 {
+    proxies_map
+        .and_then(|pmap| pmap.get(node))
+        .and_then(|v| v.get("history"))
+        .and_then(Value::as_array)
+        .and_then(|h| h.last())
+        .and_then(|entry| entry.get("delay"))
+        .and_then(Value::as_u64)
+        .and_then(|d| u32::try_from(d).ok())
+        .filter(|&d| d > 0)
+        .unwrap_or(u32::MAX)
+}
+
+type BackupRankKey = (usize, u32, usize);
+
+fn backup_candidate_rank_key(
+    cand: &str,
+    tier_idx: usize,
+    order_idx: usize,
+    proxies_map: Option<&serde_json::Map<String, Value>>,
+) -> BackupRankKey {
+    let eff_tag = proxies_map
+        .and_then(|pmap| pmap.get(cand))
+        .filter(|obj| {
+            obj.get("type").and_then(Value::as_str).is_some_and(|t| {
+                t.eq_ignore_ascii_case("selector") || t.eq_ignore_ascii_case("urltest")
+            })
+        })
+        .and_then(|obj| obj.get("now").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cand);
+    (
+        tier_idx,
+        proxy_last_delay_ms(eff_tag, proxies_map),
+        order_idx,
+    )
+}
+
+fn pick_best_backup_candidate(
+    tiers: &[Vec<String>],
+    sel_members: &[String],
+    exclude_node: Option<&str>,
+    group_tag: &str,
+    desync_tags: &HashSet<String>,
+    proxies_map: Option<&serde_json::Map<String, Value>>,
+) -> Option<String> {
+    let mut best: Option<(BackupRankKey, String)> = None;
+    for (tier_offset, tier) in tiers.iter().skip(1).enumerate() {
+        for (order_idx, cand) in tier.iter().enumerate() {
+            if exclude_node.is_some_and(|ex| ex == cand) {
+                continue;
+            }
+            if is_desync_outbound_tag(cand, desync_tags) || is_non_proxy_builtin_tag(cand) {
+                continue;
+            }
+            if !sel_members.iter().any(|m| m == cand) {
+                continue;
+            }
+            if !resolve_proxy_node_healthy(cand, group_tag, proxies_map) {
+                continue;
+            }
+            let key = backup_candidate_rank_key(cand, tier_offset, order_idx, proxies_map);
+            if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+                best = Some((key, cand.clone()));
+            }
+        }
+    }
+    best.map(|(_, tag)| tag)
+}
+
+fn resolve_controlling_selector_for_priority_group(
+    group_tag: &str,
+    sections: &[DesyncSectionSnap],
+    proxies_map: Option<&serde_json::Map<String, Value>>,
+) -> Option<(String, String, String, Vec<String>)> {
+    let pmap = proxies_map?;
+    let mut candidate_pairs: Vec<(String, String)> = Vec::new();
+    for sec in sections {
+        if !sec.enabled {
+            continue;
+        }
+        let matches_auto = format!("bal-{}-auto-failover", sec.id) == group_tag;
+        let matches_bal = sec
+            .balancer_refs
+            .iter()
+            .any(|b| format!("bal-{}-{b}", sec.id) == group_tag);
+        if matches_auto || matches_bal {
+            candidate_pairs.push((sec.id.clone(), format!("sel-{}", sec.id)));
+        }
+    }
+    for (sec_id, sel_tag) in candidate_pairs {
+        if let Some(sel_obj) = pmap.get(&sel_tag)
+            && sel_obj
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+            && let Some(all_arr) = sel_obj.get("all").and_then(Value::as_array)
+        {
+            let members: Vec<String> = all_arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            if members.iter().any(|m| m == group_tag) {
+                let now = sel_obj
+                    .get("now")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                return Some((sec_id, sel_tag, now, members));
+            }
+        }
+    }
+    for (sel_tag, sel_obj) in pmap {
+        let Some(sec_id) = sel_tag.strip_prefix("sel-") else {
+            continue;
+        };
+        if !sel_obj
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+        {
+            continue;
+        }
+        if let Some(all_arr) = sel_obj.get("all").and_then(Value::as_array) {
+            let members: Vec<String> = all_arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            if members.iter().any(|m| m == group_tag) {
+                let now = sel_obj
+                    .get("now")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                return Some((sec_id.to_string(), sel_tag.clone(), now, members));
+            }
+        }
+    }
+    None
+}
+
 pub fn is_node_desync_degraded(t: &NodeDesyncTelemetry) -> bool {
     if t.stall_count > 0 || t.truncated_responses > 0 {
         return true;
@@ -11798,6 +12958,7 @@ pub fn is_node_desync_degraded(t: &NodeDesyncTelemetry) -> bool {
             .is_some_and(|bps| bps < DESYNC_DEGRADATION_MIN_BPS)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn parse_desync_telemetry_from_anomalies_and_connections(
     anomalies: Option<&Value>,
     connections: Option<&Value>,
@@ -11860,7 +13021,7 @@ pub fn parse_desync_telemetry_from_anomalies_and_connections(
             let Some(outbound) = conn
                 .get("chains")
                 .and_then(Value::as_array)
-                .and_then(|c| c.first())
+                .and_then(|c| c.last())
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -11873,9 +13034,10 @@ pub fn parse_desync_telemetry_from_anomalies_and_connections(
                 .get("speed_bps")
                 .or_else(|| conn.get("downloadSpeed"))
                 .and_then(Value::as_u64)
+                .filter(|bps| *bps > 0)
             {
                 entry.avg_throughput_bps = Some(match entry.avg_throughput_bps {
-                    Some(prev) => prev.min(bps),
+                    Some(prev) => prev.max(bps),
                     None => bps,
                 });
             }
@@ -11883,6 +13045,557 @@ pub fn parse_desync_telemetry_from_anomalies_and_connections(
     }
 
     map
+}
+
+#[derive(Debug, Default)]
+struct TrackedDesyncInputs {
+    telemetry: HashMap<String, NodeDesyncTelemetry>,
+    suspect_targets: Vec<DesyncSuspectTarget>,
+    has_healthy_bulk: HashSet<String>,
+    shaping_nodes: HashSet<String>,
+    health_caps_or_degs_delta: u64,
+    health_desync_total: u64,
+    backup_bps_by_group: HashMap<String, u64>,
+    backup_sampled_groups: HashSet<String>,
+    control_targets: HashMap<String, (String, u16)>,
+    seen_targets: HashMap<String, (String, u16)>,
+}
+
+struct DesyncTelemetryBatch<'a> {
+    anomalies: Option<&'a Value>,
+    connections: Option<&'a Value>,
+    health: Option<&'a Value>,
+    flight: Option<&'a Value>,
+}
+
+fn collect_desync_runtime_telemetry(
+    tracker: &mut DesyncRuntimeTelemetryTracker,
+    now_ms: i64,
+    batch: DesyncTelemetryBatch<'_>,
+    group_contexts: &[(String, String, Vec<String>)],
+    backup_selectors: &[(String, String)],
+    allow_short_shaping_window: bool,
+) -> TrackedDesyncInputs {
+    let DesyncTelemetryBatch {
+        anomalies,
+        connections,
+        health,
+        flight,
+    } = batch;
+    let mut out = TrackedDesyncInputs::default();
+
+    let mut tag_to_leaf: HashMap<String, (String, String)> = HashMap::new();
+    let mut active_leaves: Vec<(String, String)> = Vec::new();
+    for (group_tag, active_leaf, aliases) in group_contexts {
+        active_leaves.push((group_tag.clone(), active_leaf.clone()));
+        tag_to_leaf.insert(
+            active_leaf.clone(),
+            (group_tag.clone(), active_leaf.clone()),
+        );
+        tag_to_leaf.insert(group_tag.clone(), (group_tag.clone(), active_leaf.clone()));
+        for alias in aliases {
+            tag_to_leaf.insert(alias.clone(), (group_tag.clone(), active_leaf.clone()));
+        }
+    }
+
+    let mut backup_sel_to_group: HashMap<String, String> = HashMap::new();
+    for (group_tag, sel_tag) in backup_selectors {
+        backup_sel_to_group.insert(sel_tag.clone(), group_tag.clone());
+    }
+
+    // 1. Optional anomalies deltas
+    if let Some(hosts) = anomalies
+        .and_then(|v| v.get("hosts"))
+        .and_then(Value::as_array)
+    {
+        for item in hosts {
+            let outbound = item
+                .get("last_outbound")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if outbound.is_empty() || outbound == "direct" || outbound == "direct-out" {
+                continue;
+            }
+            let host = item
+                .get("host")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let err_class = item
+                .get("last_err_class")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let fails = item.get("fail_count").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let explicit_stalls =
+                item.get("stall_count").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let explicit_trunc = item
+                .get("truncated_responses")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+
+            let key = (outbound.to_string(), host);
+            let prev = tracker
+                .prev_anomalies
+                .get(&key)
+                .copied()
+                .unwrap_or((0, 0, 0));
+            let d_fails = fails.saturating_sub(prev.0);
+            let d_stalls = explicit_stalls.saturating_sub(prev.1);
+            let d_trunc = explicit_trunc.saturating_sub(prev.2);
+            tracker
+                .prev_anomalies
+                .insert(key, (fails, explicit_stalls, explicit_trunc));
+            if tracker.prev_anomalies.len() > DESYNC_CONN_TRACK_CAP {
+                tracker.prev_anomalies.clear();
+            }
+
+            if d_fails == 0 && d_stalls == 0 && d_trunc == 0 {
+                continue;
+            }
+            let entry = out.telemetry.entry(outbound.to_string()).or_default();
+            entry.handshake_ok = true;
+            entry.stall_count = entry.stall_count.saturating_add(d_stalls);
+            entry.truncated_responses = entry.truncated_responses.saturating_add(d_trunc);
+            if explicit_stalls == 0
+                && explicit_trunc == 0
+                && d_fails > 0
+                && (err_class.contains("stall")
+                    || err_class.contains("timeout")
+                    || err_class.contains("reset"))
+            {
+                entry.stall_count = entry.stall_count.saturating_add(1);
+            }
+            if explicit_trunc == 0
+                && d_fails > 0
+                && (err_class.contains("truncat") || err_class.contains("eof"))
+            {
+                entry.truncated_responses = entry.truncated_responses.saturating_add(1);
+            }
+        }
+    }
+
+    // 2. Live `/connections` byte-delta tracking (`chains.last()` == leaf outbound)
+    let mut active_traffic_leaves: HashSet<String> = HashSet::new();
+    let mut live_ids: HashSet<String> = HashSet::new();
+    let mut next_samples: Vec<(String, DesyncConnSample)> = Vec::new();
+    let mut active_goodput_sum: HashMap<String, u64> = HashMap::new();
+    let mut saw_backup_conn_groups: HashSet<String> = HashSet::new();
+
+    if let Some(conns) = connections
+        .and_then(|v| v.get("connections"))
+        .and_then(Value::as_array)
+    {
+        for conn in conns {
+            let Some(id) = conn.get("id").and_then(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+            }) else {
+                continue;
+            };
+            let chains_arr = conn.get("chains").and_then(Value::as_array);
+            let Some(outbound) = chains_arr
+                .and_then(|c| c.last())
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            active_traffic_leaves.insert(outbound.to_string());
+            let meta = conn.get("metadata");
+            let raw_host = meta
+                .and_then(|m| m.get("host"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let dest_ip = meta
+                .and_then(|m| m.get("destinationIP"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let host = if !raw_host.is_empty() {
+                raw_host.to_string()
+            } else {
+                dest_ip.to_string()
+            };
+            let port = parse_conn_port(meta, dest_ip, &host);
+            let upload = conn.get("upload").and_then(Value::as_u64).unwrap_or(0);
+            let download = conn.get("download").and_then(Value::as_u64).unwrap_or(0);
+            let start_ms = conn
+                .get("start")
+                .and_then(Value::as_str)
+                .and_then(parse_iso8601_utc_millis);
+
+            live_ids.insert(id.clone());
+            if let Some(&verified_dl) = tracker.verified_idle_conns.get(&id)
+                && verified_dl != download
+            {
+                tracker.verified_idle_conns.remove(&id);
+            }
+
+            if let Some((grp, _)) = tag_to_leaf.get(outbound)
+                && !host.is_empty()
+            {
+                let norm_host = normalize_desync_host(&host);
+                if download >= DESYNC_VERIFIED_BULK_MIN_BYTES {
+                    record_verified_bulk_host(
+                        &mut tracker.verified_bulk_hosts,
+                        &mut tracker.verified_bulk_order,
+                        &norm_host,
+                    );
+                }
+                if download > DESYNC_STALL_MAX_BYTES
+                    && !norm_host.is_empty()
+                    && !is_structural_segmented_cdn_host(&norm_host)
+                    && !is_cached_clean_media_closed_short(
+                        &tracker.probe_cache,
+                        grp,
+                        &norm_host,
+                        port,
+                    )
+                {
+                    out.control_targets
+                        .entry(grp.clone())
+                        .or_insert_with(|| (host.clone(), port));
+                }
+                out.seen_targets
+                    .entry(grp.clone())
+                    .or_insert_with(|| (host.clone(), port));
+            }
+
+            let matched_backup_group = chains_arr.and_then(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .find_map(|c| backup_sel_to_group.get(c).cloned())
+            });
+
+            if let Some(prev) = tracker.prev_conns.get(&id)
+                && prev.outbound == outbound
+            {
+                let dt_ms = now_ms.saturating_sub(prev.window_observed_at_ms);
+                let age_ms = now_ms.saturating_sub(prev.first_seen_at_ms).max(dt_ms);
+                let delta_down = download.saturating_sub(prev.window_download);
+
+                if let Some(ref bgrp) = matched_backup_group
+                    && !outbound.starts_with("desync-")
+                    && outbound != "adaptive-desync-default"
+                {
+                    saw_backup_conn_groups.insert(bgrp.clone());
+                    if dt_ms >= 1_200 {
+                        out.backup_sampled_groups.insert(bgrp.clone());
+                        if delta_down > 0 {
+                            let bps = delta_down.saturating_mul(1_000) / (dt_ms as u64);
+                            *out.backup_bps_by_group.entry(bgrp.clone()).or_insert(0) += bps;
+                        }
+                    }
+                }
+
+                if let Some((grp, leaf)) = tag_to_leaf.get(outbound) {
+                    let shaping_window_ok =
+                        dt_ms >= 2_500 || (allow_short_shaping_window && dt_ms >= 1_200);
+                    if shaping_window_ok
+                        && age_ms >= DESYNC_ACTIVE_DEMAND_MIN_AGE_MS
+                        && delta_down >= DESYNC_ACTIVE_DEMAND_MIN_BYTES
+                    {
+                        let rate_bps = delta_down.saturating_mul(1_000) / (dt_ms as u64);
+                        *active_goodput_sum.entry(outbound.to_string()).or_insert(0) += rate_bps;
+                    } else if delta_down == 0
+                        && dt_ms >= 2_500
+                        && upload >= 256
+                        && (DESYNC_STALL_MIN_BYTES..=DESYNC_STALL_MAX_BYTES).contains(&download)
+                        && !host.is_empty()
+                        && tracker.verified_idle_conns.get(&id) != Some(&download)
+                    {
+                        out.suspect_targets.push(DesyncSuspectTarget {
+                            conn_id: Some((id.clone(), download)),
+                            group_tag: grp.clone(),
+                            node: leaf.clone(),
+                            host: host.clone(),
+                            port,
+                            kind: DesyncSuspectKind::Cap16kStall,
+                        });
+                    }
+                }
+
+                let should_roll = dt_ms >= 2_400 || download < prev.window_download;
+                next_samples.push((
+                    id,
+                    DesyncConnSample {
+                        outbound: outbound.to_string(),
+                        window_download: if should_roll {
+                            download
+                        } else {
+                            prev.window_download
+                        },
+                        window_observed_at_ms: if should_roll {
+                            now_ms
+                        } else {
+                            prev.window_observed_at_ms
+                        },
+                        first_seen_at_ms: prev.first_seen_at_ms,
+                    },
+                ));
+            } else {
+                let first_seen = start_ms.map(|s| s.min(now_ms)).unwrap_or(now_ms);
+                let age_ms = now_ms.saturating_sub(first_seen);
+                if let Some(ref bgrp) = matched_backup_group
+                    && !outbound.starts_with("desync-")
+                    && outbound != "adaptive-desync-default"
+                {
+                    saw_backup_conn_groups.insert(bgrp.clone());
+                }
+                if let Some((grp, leaf)) = tag_to_leaf.get(outbound)
+                    && age_ms >= DESYNC_ACTIVE_DEMAND_MIN_AGE_MS
+                    && upload >= 256
+                    && (DESYNC_STALL_MIN_BYTES..=DESYNC_STALL_MAX_BYTES).contains(&download)
+                    && !host.is_empty()
+                    && tracker.verified_idle_conns.get(&id) != Some(&download)
+                {
+                    out.suspect_targets.push(DesyncSuspectTarget {
+                        conn_id: Some((id.clone(), download)),
+                        group_tag: grp.clone(),
+                        node: leaf.clone(),
+                        host: host.clone(),
+                        port,
+                        kind: DesyncSuspectKind::Cap16kStall,
+                    });
+                }
+                next_samples.push((
+                    id,
+                    DesyncConnSample {
+                        outbound: outbound.to_string(),
+                        window_download: download,
+                        window_observed_at_ms: now_ms,
+                        first_seen_at_ms: first_seen,
+                    },
+                ));
+            }
+        }
+    }
+
+    for (bgrp, _) in backup_selectors {
+        if !saw_backup_conn_groups.contains(bgrp) {
+            out.backup_sampled_groups.insert(bgrp.clone());
+        }
+    }
+
+    tracker.prev_conns.retain(|id, _| live_ids.contains(id));
+    tracker
+        .verified_idle_conns
+        .retain(|id, _| live_ids.contains(id));
+    for (id, sample) in next_samples {
+        if tracker.prev_conns.len() < DESYNC_CONN_TRACK_CAP || tracker.prev_conns.contains_key(&id)
+        {
+            tracker.prev_conns.insert(id, sample);
+        }
+    }
+
+    for (outbound, sum_bps) in active_goodput_sum {
+        if sum_bps >= DESYNC_HEALTHY_BULK_BPS {
+            out.has_healthy_bulk.insert(outbound);
+        } else if sum_bps < DESYNC_DEGRADATION_MIN_BPS {
+            let entry = out.telemetry.entry(outbound.clone()).or_default();
+            entry.handshake_ok = true;
+            entry.avg_throughput_bps = Some(sum_bps);
+            out.shaping_nodes.insert(outbound);
+        }
+    }
+
+    // 3. `/tachyon/health` `desync` delta counters
+    if let Some(hd) = health
+        .and_then(|h| h.get("desync"))
+        .and_then(Value::as_object)
+    {
+        let caps = hd.get("post_hs_caps").and_then(Value::as_u64).unwrap_or(0);
+        let degs = hd
+            .get("adaptive_degradations")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ip_drops = hd
+            .get("ip_drop_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.health_desync_total = caps.saturating_add(degs);
+        let is_fresh_core = health
+            .and_then(|h| h.get("uptime_secs"))
+            .and_then(Value::as_u64)
+            .is_none_or(|u| u <= 5);
+        let prev = match tracker.prev_health_desync {
+            Some(p) => p,
+            None if is_fresh_core => (0, 0, 0),
+            None => (caps, degs, ip_drops),
+        };
+        let caps_degs_delta = caps
+            .saturating_sub(prev.0)
+            .saturating_add(degs.saturating_sub(prev.1));
+        out.health_caps_or_degs_delta = caps_degs_delta;
+        let delta = caps_degs_delta.saturating_add(ip_drops.saturating_sub(prev.2));
+        tracker.prev_health_desync = Some((caps, degs, ip_drops));
+        if delta > 0 {
+            let targets: Vec<String> = active_leaves
+                .iter()
+                .map(|(_, leaf)| leaf.clone())
+                .filter(|leaf| active_traffic_leaves.contains(leaf))
+                .collect();
+            let chosen = if targets.is_empty() && active_leaves.len() == 1 {
+                vec![active_leaves[0].1.clone()]
+            } else {
+                targets
+            };
+            for leaf in chosen {
+                let entry = out.telemetry.entry(leaf).or_default();
+                entry.handshake_ok = true;
+                entry.stall_count = entry.stall_count.saturating_add(delta.min(100) as u32);
+            }
+        }
+    }
+
+    // 4. `/tachyon/flight` incremental cursor correlation
+    if let Some(entries) = flight
+        .and_then(|f| f.get("entries").or_else(|| f.get("records")))
+        .and_then(Value::as_array)
+    {
+        let mut max_id = tracker.last_seen_flight_id;
+        let mut max_ts_ms = tracker.last_seen_flight_ms;
+        let mut err_counts: HashMap<(String, String, String, u16), u32> = HashMap::new();
+        let mut short_counts: HashMap<(String, String, String, u16), u32> = HashMap::new();
+        for item in entries {
+            let id = item.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let ts_ms = item
+                .get("timestamp_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            max_ts_ms = max_ts_ms.max(ts_ms);
+            if id <= tracker.last_seen_flight_id {
+                continue;
+            }
+            max_id = max_id.max(id);
+            let outbound = item
+                .get("outbound")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let Some((grp_tag, leaf)) = tag_to_leaf.get(outbound) else {
+                continue;
+            };
+            let status = item
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let err_kind = item
+                .get("error_kind")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let download = item.get("download").and_then(Value::as_u64).unwrap_or(0);
+            let duration_ms = item.get("duration_ms").and_then(Value::as_u64).unwrap_or(0);
+            let host_raw = item.get("host").and_then(Value::as_str).unwrap_or("");
+            let dest_raw = item
+                .get("destination")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let parsed_hp = parse_desync_host_port(host_raw, dest_raw);
+            if let Some((ref h, p)) = parsed_hp {
+                let norm_h = normalize_desync_host(h);
+                if status == "completed" && download >= DESYNC_VERIFIED_BULK_MIN_BYTES {
+                    record_verified_bulk_host(
+                        &mut tracker.verified_bulk_hosts,
+                        &mut tracker.verified_bulk_order,
+                        &norm_h,
+                    );
+                }
+                if status == "completed"
+                    && download > DESYNC_STALL_MAX_BYTES
+                    && !norm_h.is_empty()
+                    && !is_structural_segmented_cdn_host(&norm_h)
+                    && !is_cached_clean_media_closed_short(
+                        &tracker.probe_cache,
+                        grp_tag,
+                        &norm_h,
+                        p,
+                    )
+                {
+                    out.control_targets
+                        .entry(grp_tag.clone())
+                        .or_insert_with(|| (h.clone(), p));
+                }
+                out.seen_targets
+                    .entry(grp_tag.clone())
+                    .or_insert_with(|| (h.clone(), p));
+            }
+
+            if status == "completed"
+                && download >= 65_536
+                && duration_ms > 0
+                && download.saturating_mul(1_000) / duration_ms >= DESYNC_HEALTHY_BULK_BPS
+            {
+                out.has_healthy_bulk.insert(leaf.clone());
+                continue;
+            }
+            let Some((host, port)) = parsed_hp else {
+                continue;
+            };
+            let key = (grp_tag.clone(), leaf.clone(), host.clone(), port);
+            if status == "error"
+                && matches!(
+                    err_kind.as_str(),
+                    "tcp_reset" | "eof_early" | "tls_handshake_fail" | "connect_timeout"
+                )
+            {
+                *err_counts.entry(key).or_insert(0) += 1;
+            } else if status == "completed"
+                && err_kind.is_empty()
+                && !is_short_root_media_edge_host(&host, &tracker.verified_bulk_hosts)
+                && (2_048..28_672).contains(&download)
+                && duration_ms < 2_000
+            {
+                *short_counts.entry(key).or_insert(0) += 1;
+            }
+        }
+        tracker.last_seen_flight_id = max_id;
+        tracker.last_seen_flight_ms = max_ts_ms;
+
+        for ((grp_tag, leaf, host, port), cnt) in err_counts {
+            if cnt >= 2 {
+                out.suspect_targets.push(DesyncSuspectTarget {
+                    conn_id: None,
+                    group_tag: grp_tag,
+                    node: leaf.clone(),
+                    host,
+                    port,
+                    kind: DesyncSuspectKind::FlightError,
+                });
+            }
+            if cnt >= 3 && !out.has_healthy_bulk.contains(&leaf) {
+                let entry = out.telemetry.entry(leaf).or_default();
+                entry.handshake_ok = true;
+                entry.stall_count = entry.stall_count.saturating_add(1);
+            }
+        }
+        for ((grp_tag, leaf, host, port), cnt) in short_counts {
+            if cnt >= 3 && !out.has_healthy_bulk.contains(&leaf) {
+                out.suspect_targets.push(DesyncSuspectTarget {
+                    conn_id: None,
+                    group_tag: grp_tag,
+                    node: leaf,
+                    host,
+                    port,
+                    kind: DesyncSuspectKind::ShortCompleted,
+                });
+            }
+        }
+    }
+
+    out.suspect_targets.sort_by_key(|t| t.kind);
+    out
 }
 
 pub fn evaluate_priority_with_desync_degradation(
@@ -12004,147 +13717,1979 @@ pub fn evaluate_priority_with_desync_degradation(
 }
 
 fn priority_desync_states()
--> &'static tokio::sync::Mutex<HashMap<String, PriorityDesyncFailoverState>> {
+-> &'static std::sync::Mutex<HashMap<String, PriorityDesyncFailoverState>> {
     static STATES: std::sync::OnceLock<
-        tokio::sync::Mutex<HashMap<String, PriorityDesyncFailoverState>>,
+        std::sync::Mutex<HashMap<String, PriorityDesyncFailoverState>>,
     > = std::sync::OnceLock::new();
-    STATES.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+    STATES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn desync_telemetry_tracker() -> &'static std::sync::Mutex<DesyncRuntimeTelemetryTracker> {
+    static TRACKER: std::sync::OnceLock<std::sync::Mutex<DesyncRuntimeTelemetryTracker>> =
+        std::sync::OnceLock::new();
+    TRACKER.get_or_init(|| std::sync::Mutex::new(DesyncRuntimeTelemetryTracker::default()))
+}
+
+fn runtime_priority_meta_cache() -> &'static std::sync::Mutex<Option<RuntimePriorityMetadata>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<RuntimePriorityMetadata>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn desync_eligibility_cache() -> &'static std::sync::Mutex<Option<DesyncEligibilityCache>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<DesyncEligibilityCache>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+#[cfg(test)]
+pub(crate) fn reset_priority_desync_runtime_state() {
+    if let Ok(mut g) = priority_desync_states().lock() {
+        g.clear();
+        refresh_has_active_desync_override_locked(&g);
+    }
+    if let Ok(mut t) = desync_telemetry_tracker().lock() {
+        *t = DesyncRuntimeTelemetryTracker::default();
+    }
+    if let Ok(mut c) = runtime_priority_meta_cache().lock() {
+        *c = None;
+    }
+    if let Ok(mut e) = desync_eligibility_cache().lock() {
+        *e = None;
+    }
+}
+
+pub(crate) fn active_desync_selector_overrides() -> Vec<(String, String, String)> {
+    let Ok(guard) = priority_desync_states().lock() else {
+        return Vec::new();
+    };
+    guard
+        .values()
+        .filter_map(|st| {
+            let sec_id = st.override_section_id.as_ref()?.trim();
+            let sel_tag = st.override_selector.as_ref()?.trim();
+            let target = st.override_target.as_ref()?.trim();
+            if sec_id.is_empty() || sel_tag.is_empty() || target.is_empty() {
+                return None;
+            }
+            Some((sec_id.to_string(), sel_tag.to_string(), target.to_string()))
+        })
+        .collect()
+}
+
+pub(crate) fn cancel_diverged_desync_overrides(proxies_resp: &Value) {
+    let Some(pmap) = proxies_resp.get("proxies").and_then(Value::as_object) else {
+        return;
+    };
+    let Ok(mut guard) = priority_desync_states().lock() else {
+        return;
+    };
+    for st in guard.values_mut() {
+        let Some(sel_tag) = st.override_selector.as_ref() else {
+            continue;
+        };
+        let Some(expected_target) = st.override_target.as_ref() else {
+            continue;
+        };
+        let live_now = pmap
+            .get(sel_tag)
+            .and_then(|v| v.get("now"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if !live_now.is_empty() && live_now != expected_target {
+            clear_override_fields(st);
+        }
+    }
+    refresh_has_active_desync_override_locked(&guard);
+}
+
+pub(crate) fn check_or_cancel_desync_override_for_section(sec_id: &str, runtime_now: &str) -> bool {
+    let Ok(mut guard) = priority_desync_states().lock() else {
+        return false;
+    };
+    let clean_now = runtime_now.trim();
+    let mut matched = false;
+    for st in guard.values_mut() {
+        if st.override_section_id.as_deref() != Some(sec_id) {
+            continue;
+        }
+        let Some(target) = st.override_target.as_deref() else {
+            continue;
+        };
+        if target == clean_now {
+            matched = true;
+            break;
+        }
+        clear_override_fields(st);
+    }
+    refresh_has_active_desync_override_locked(&guard);
+    matched
+}
+
+#[derive(Debug, Clone)]
+struct DesyncSectionSnap {
+    id: String,
+    enabled: bool,
+    balancer_refs: Vec<String>,
+    active_selected_tag: String,
+}
+
+struct CandidateDesyncGroup {
+    group_tag: String,
+    tiers: Vec<Vec<String>>,
+    sel_tag: String,
+    sel_members: Vec<String>,
+    restore_target: String,
+    is_balancer_group: bool,
+    effective_current: String,
+    override_active: bool,
+}
+
+enum DesyncTickAction {
+    SwitchToBackup {
+        group_tag: String,
+        sel_tag: String,
+        restore_target: String,
+        is_balancer_group: bool,
+        from_leaf: String,
+        to_backup: String,
+        old_level: u32,
+        new_level: u32,
+        primary: Option<String>,
+        degraded_target: Option<(String, u16)>,
+        degraded_by_connect_err: bool,
+        degraded_by_shaping: bool,
+        control_target: Option<(String, u16)>,
+        health_desync_total: u64,
+        quarantine_secs: i64,
+        quarantine_step: usize,
+        reason: String,
+    },
+    SwitchBackupPeer {
+        group_tag: String,
+        put_selector: String,
+        keep_override_target: Option<String>,
+        from_backup: String,
+        to_backup: String,
+        primary: Option<String>,
+        reason: String,
+    },
+    RestorePriorityGroup {
+        group_tag: String,
+        sel_tag: String,
+        restore_target: String,
+        from_backup: String,
+        old_level: u32,
+        new_level: u32,
+        primary: Option<String>,
+    },
+}
+
+struct PendingDesyncGroup {
+    group_tag: String,
+    tiers: Vec<Vec<String>>,
+    sel_tag: String,
+    sel_members: Vec<String>,
+    restore_target: String,
+    is_balancer_group: bool,
+    effective_current: String,
+    urltest_healthy: HashMap<String, bool>,
+    primary_node: String,
+    override_active: bool,
+    hold_within_cooldown: bool,
+    hold_backup_busy: bool,
+    recovery_probe_throttled: bool,
+    recovery_probe_outcome: Option<DesyncProbeVerdict>,
+    backup_unhealthy: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn register_desync_candidate_group(
+    states_guard: &mut HashMap<String, PriorityDesyncFailoverState>,
+    group_tag: String,
+    tiers: Vec<Vec<String>>,
+    sel_tag: String,
+    sel_now: &str,
+    sel_members: Vec<String>,
+    restore_target: String,
+    is_balancer_group: bool,
+    group_current: &str,
+    now_unix: i64,
+    cooldown_override_secs: Option<i64>,
+    desync_tags: &HashSet<String>,
+    verified_bulk_hosts: &HashSet<String>,
+    proxies_map: Option<&serde_json::Map<String, Value>>,
+    aliases: Vec<String>,
+    group_contexts: &mut Vec<(String, String, Vec<String>)>,
+    backup_selectors: &mut Vec<(String, String)>,
+    pending_confirm_targets: &mut Vec<(String, String, String, u16, DesyncSuspectKind)>,
+    recovery_probes_needed: &mut Vec<(String, String, u16, bool, bool, bool)>,
+    candidate_groups: &mut Vec<CandidateDesyncGroup>,
+) {
+    let st = states_guard.entry(group_tag.clone()).or_default();
+    let override_active = if let Some(ov) = st.override_target.clone() {
+        if !sel_now.is_empty() && sel_now != ov {
+            clear_override_fields(st);
+            return;
+        }
+        true
+    } else {
+        if !sel_now.is_empty() && sel_now != restore_target {
+            st.consecutive_degraded.clear();
+            st.consecutive_healthy.clear();
+            st.pending_suspect = None;
+            st.on_backup = false;
+            return;
+        }
+        false
+    };
+
+    if !override_active
+        && st.quarantine_step > 0
+        && st.last_recovered_unix > 0
+        && now_unix.saturating_sub(st.last_recovered_unix) >= DESYNC_HEALTHY_STEP_RESET_SECS
+        && st
+            .consecutive_degraded
+            .get(group_current)
+            .copied()
+            .unwrap_or(0)
+            == 0
+    {
+        st.quarantine_step = 0;
+    }
+
+    let effective_current = if override_active {
+        st.override_target
+            .clone()
+            .unwrap_or_else(|| group_current.to_string())
+    } else {
+        group_current.to_string()
+    };
+
+    if !override_active && is_desync_outbound_tag(&effective_current, desync_tags) {
+        group_contexts.push((group_tag.clone(), effective_current.clone(), aliases));
+        if st
+            .consecutive_degraded
+            .get(&effective_current)
+            .copied()
+            .unwrap_or(0)
+            == 1
+            && let Some((host, port, kind_code)) = st.pending_suspect.as_ref()
+        {
+            let kind = match kind_code {
+                1 => DesyncSuspectKind::FlightError,
+                2 => DesyncSuspectKind::Throttle,
+                3 => DesyncSuspectKind::ShortCompleted,
+                _ => DesyncSuspectKind::Cap16kStall,
+            };
+            pending_confirm_targets.push((
+                group_tag.clone(),
+                effective_current.clone(),
+                host.clone(),
+                *port,
+                kind,
+            ));
+        }
+    } else if override_active {
+        backup_selectors.push((group_tag.clone(), sel_tag.clone()));
+        let q_until = if let Some(ov_secs) = cooldown_override_secs {
+            st.override_since_unix.saturating_add(ov_secs)
+        } else {
+            let step_secs = DESYNC_QUARANTINE_LADDER_SECS[st.quarantine_step.min(3)];
+            st.quarantine_until_unix
+                .max(st.override_since_unix.saturating_add(step_secs))
+        };
+        if now_unix >= q_until
+            && st.recovery_probes_passed_at_unix.is_none()
+            && let Some(primary) = tiers.first().and_then(|t| t.first())
+            && resolve_proxy_node_healthy(primary, &group_tag, proxies_map)
+            && now_unix.saturating_sub(st.last_recovery_probe_unix)
+                >= DESYNC_DEGRADATION_PROBE_COOLDOWN_SECS
+        {
+            let probe_target = st
+                .last_control_target
+                .as_ref()
+                .or(st.degraded_host_port.as_ref())
+                .or(st.last_seen_host_port.as_ref());
+            if let Some((host, port)) = probe_target {
+                let allow_media_closed = st.last_control_target.is_none()
+                    && is_short_root_media_edge_host(host, verified_bulk_hosts);
+                recovery_probes_needed.push((
+                    group_tag.clone(),
+                    host.clone(),
+                    *port,
+                    st.degraded_by_connect_err,
+                    st.degraded_by_shaping,
+                    allow_media_closed,
+                ));
+            }
+        }
+    }
+
+    candidate_groups.push(CandidateDesyncGroup {
+        group_tag,
+        tiers,
+        sel_tag,
+        sel_members,
+        restore_target,
+        is_balancer_group,
+        effective_current,
+        override_active,
+    });
 }
 
 impl CoreManager {
+    fn resolve_runtime_config_mtime(
+        state: &AppState,
+        settings: &crate::store::GlobalSettings,
+    ) -> (String, u128) {
+        let eff_path = Self::effective_core_config_path_for(state, settings);
+        let mut candidates = vec![eff_path];
+        for p in Self::candidate_runtime_core_config_paths(&settings.core_config_path) {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+        for path in candidates {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                let mtime_ns = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                return (path.to_string_lossy().into_owned(), mtime_ns);
+            }
+        }
+        (String::new(), 0)
+    }
+
+    fn load_runtime_priority_metadata_for(
+        state: &AppState,
+        settings: &crate::store::GlobalSettings,
+        store_opt: Option<&crate::store::RouterStoreData>,
+    ) -> RuntimePriorityMetadata {
+        let eff_path = Self::effective_core_config_path_for(state, settings);
+        let mut candidates = vec![eff_path];
+        for p in Self::candidate_runtime_core_config_paths(&settings.core_config_path) {
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+        for path in candidates {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            let mtime_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let path_str = path.to_string_lossy().into_owned();
+            if let Ok(guard) = runtime_priority_meta_cache().lock()
+                && let Some(cached) = guard.as_ref()
+                && cached.source_path == path_str
+                && cached.source_mtime_ns == mtime_ns
+            {
+                return cached.clone();
+            }
+            if let Ok(raw) = std::fs::read_to_string(&path)
+                && let Some(val) = crate::yaml_codec::parse_json_or_yaml(&raw)
+            {
+                let mut parsed = extract_priority_metadata_from_value(&val);
+                parsed.source_path = path_str;
+                parsed.source_mtime_ns = mtime_ns;
+                if let Ok(mut guard) = runtime_priority_meta_cache().lock() {
+                    *guard = Some(parsed.clone());
+                }
+                return parsed;
+            }
+        }
+        if let Some(store) = store_opt
+            && let Ok(compiled) = config_gen::compile_core_config_with_wan6(store, false)
+        {
+            return extract_priority_metadata_from_value(&compiled);
+        }
+        RuntimePriorityMetadata::default()
+    }
+
+    fn check_desync_failover_fast_gate(&self, store: &crate::store::RouterStoreData) -> bool {
+        let enabled = store.settings.priority_desync_degradation_failover;
+        let has_override = has_active_desync_override();
+        if !enabled && !has_override {
+            return false;
+        }
+        let store_gen = self.state.store_generation();
+        let sections_fp = compute_sections_desync_fingerprint(store);
+        let (cfg_path, cfg_mtime_ns) =
+            Self::resolve_runtime_config_mtime(&self.state, &store.settings);
+        if let Ok(guard) = desync_eligibility_cache().lock()
+            && let Some(cached) = guard.as_ref()
+            && cached.store_gen == store_gen
+            && cached.sections_fp == sections_fp
+            && cached.config_path == cfg_path
+            && cached.config_mtime_ns == cfg_mtime_ns
+            && cached.enabled == enabled
+        {
+            return (cached.enabled && cached.has_eligible_section) || has_override;
+        }
+        let sections: Vec<DesyncSectionSnap> = store
+            .sections
+            .iter()
+            .map(|s| DesyncSectionSnap {
+                id: s.id.clone(),
+                enabled: s.enabled,
+                balancer_refs: s.balancer_refs.clone(),
+                active_selected_tag: s.active_selected_tag.clone(),
+            })
+            .collect();
+        let meta =
+            Self::load_runtime_priority_metadata_for(&self.state, &store.settings, Some(store));
+        let plan = build_desync_eligibility_plan(
+            enabled,
+            &sections,
+            &meta,
+            store_gen,
+            sections_fp,
+            cfg_path,
+            cfg_mtime_ns,
+        );
+        let res = (plan.enabled && plan.has_eligible_section) || has_override;
+        if let Ok(mut guard) = desync_eligibility_cache().lock() {
+            *guard = Some(plan);
+        }
+        res
+    }
+
+    fn dispatch_desync_failover_tick_3s(&self, raw_conns: Option<String>) {
+        if self.desync_confirm_in_flight.load(Ordering::Acquire) {
+            return;
+        }
+        if self
+            .desync_tick_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let Some(mgr) = self.self_weak.upgrade() else {
+            self.desync_tick_in_flight.store(false, Ordering::Release);
+            return;
+        };
+        tokio::spawn(async move {
+            struct TickGuard<'a>(&'a AtomicBool);
+            impl Drop for TickGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _guard = TickGuard(&mgr.desync_tick_in_flight);
+            let _eval = mgr.desync_eval_lock.lock().await;
+            Box::pin(mgr.tick_priority_desync_failover_live(raw_conns, true)).await;
+        });
+    }
+
+    async fn probe_desync_target_verdict(
+        &self,
+        host: &str,
+        port: u16,
+        recipe_id: Option<u64>,
+        after_shaping_failover: bool,
+        allow_media_closed_short: bool,
+        verified_bulk_hosts: &HashSet<String>,
+    ) -> DesyncProbeVerdict {
+        let body = if let Some(rid) = recipe_id {
+            json!({ "host": host, "port": port, "recipe_id": rid }).to_string()
+        } else {
+            json!({ "host": host, "port": port }).to_string()
+        };
+        let fut = self.clash_request("POST", "/tachyon/desync/probe", Some(&body));
+        match tokio::time::timeout(Duration::from_secs(10), Box::pin(fut)).await {
+            Ok(Ok(resp)) => classify_desync_probe_outcome_internal(
+                &resp,
+                host,
+                after_shaping_failover,
+                allow_media_closed_short,
+                verified_bulk_hosts,
+            ),
+            _ => DesyncProbeVerdict::Inconclusive,
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn tick_priority_desync_failover(&self) {
-        let (enabled, sections) = {
+        Box::pin(self.tick_priority_desync_failover_live(None, false)).await;
+    }
+
+    fn tick_priority_desync_failover_live<'a>(
+        &'a self,
+        pre_fetched_conns: Option<String>,
+        allow_oneshot_confirm: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let now_unix = crate::store::unix_now_secs();
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(now_unix.saturating_mul(1_000));
+            Box::pin(self.tick_priority_desync_failover_core(
+                now_unix,
+                now_ms,
+                None,
+                pre_fetched_conns,
+                allow_oneshot_confirm,
+            ))
+            .await;
+        })
+    }
+
+    #[cfg(test)]
+    pub async fn tick_priority_desync_failover_at(
+        &self,
+        now_unix: i64,
+        now_ms: i64,
+        recovery_cooldown_secs: i64,
+    ) {
+        Box::pin(self.tick_priority_desync_failover_core(
+            now_unix,
+            now_ms,
+            Some(recovery_cooldown_secs),
+            None,
+            false,
+        ))
+        .await;
+    }
+
+    #[cfg(test)]
+    pub async fn tick_priority_desync_failover_with_ladder_at(&self, now_unix: i64, now_ms: i64) {
+        Box::pin(self.tick_priority_desync_failover_core(now_unix, now_ms, None, None, false))
+            .await;
+    }
+
+    async fn cleanup_disabled_desync_overrides(&self, now_unix: i64) {
+        let to_restore: Vec<(String, String, String, String, Option<String>)> = {
+            let Ok(guard) = priority_desync_states().lock() else {
+                return;
+            };
+            guard
+                .iter()
+                .filter_map(|(group_tag, st)| {
+                    let sel_tag = st.override_selector.clone()?;
+                    let from_backup = st.override_target.clone()?;
+                    let restore_target = st
+                        .restore_target
+                        .clone()
+                        .unwrap_or_else(|| group_tag.clone());
+                    Some((
+                        group_tag.clone(),
+                        sel_tag,
+                        restore_target,
+                        from_backup,
+                        None,
+                    ))
+                })
+                .collect()
+        };
+        for (group_tag, sel_tag, restore_target, from_backup, primary) in to_restore {
+            let encoded = crate::store::url_encode_component(&sel_tag);
+            let payload = json!({ "name": restore_target }).to_string();
+            let _ =
+                Box::pin(self.clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload)))
+                    .await;
+            #[cfg(feature = "switch-history")]
+            if let Some(rec) = self.switch_history.get() {
+                rec.record_desync_degradation_switch(
+                    now_unix.max(0) as u64,
+                    &group_tag,
+                    &from_backup,
+                    &restore_target,
+                    2,
+                    1,
+                    false,
+                    primary.as_deref(),
+                    true,
+                );
+            }
+            #[cfg(not(feature = "switch-history"))]
+            let _ = (&group_tag, &from_backup, &primary, now_unix);
+        }
+        if let Ok(mut guard) = priority_desync_states().lock() {
+            guard.clear();
+            refresh_has_active_desync_override_locked(&guard);
+        }
+    }
+
+    async fn tick_priority_desync_failover_core(
+        &self,
+        now_unix: i64,
+        now_ms: i64,
+        cooldown_override_secs: Option<i64>,
+        pre_fetched_conns: Option<String>,
+        allow_oneshot_confirm: bool,
+    ) {
+        let (enabled, settings_snap, sections_snap, store_gen, sections_fp) = {
             let d = self.state.data.read().await;
+            let enabled = d.settings.priority_desync_degradation_failover;
+            let has_ov = has_active_desync_override();
+            if !enabled && !has_ov {
+                return;
+            }
+            let sections: Vec<DesyncSectionSnap> = d
+                .sections
+                .iter()
+                .map(|s| DesyncSectionSnap {
+                    id: s.id.clone(),
+                    enabled: s.enabled,
+                    balancer_refs: s.balancer_refs.clone(),
+                    active_selected_tag: s.active_selected_tag.clone(),
+                })
+                .collect();
+            let fp = compute_sections_desync_fingerprint(&d);
             (
-                d.settings.priority_desync_degradation_failover,
-                d.sections.clone(),
+                enabled,
+                d.settings.clone(),
+                sections,
+                self.state.store_generation(),
+                fp,
             )
         };
+
         if !enabled {
+            Box::pin(self.cleanup_disabled_desync_overrides(now_unix)).await;
             return;
         }
 
-        let (anomalies_res, conns_res, proxies_res, failover_res) = tokio::join!(
-            self.get_core_anomalies(),
-            self.clash_request("GET", "/connections", None),
-            self.clash_request("GET", "/proxies", None),
-            self.get_core_failover(),
-        );
+        let (cfg_path, cfg_mtime_ns) =
+            Self::resolve_runtime_config_mtime(&self.state, &settings_snap);
+        let runtime_meta =
+            Self::load_runtime_priority_metadata_for(&self.state, &settings_snap, None);
+        let cached_plan = desync_eligibility_cache().lock().ok().and_then(|g| {
+            g.as_ref()
+                .filter(|c| {
+                    c.store_gen == store_gen
+                        && c.sections_fp == sections_fp
+                        && c.config_path == cfg_path
+                        && c.config_mtime_ns == cfg_mtime_ns
+                        && c.enabled == enabled
+                })
+                .cloned()
+        });
+        let eligibility_plan = match cached_plan {
+            Some(p) => p,
+            None => {
+                let meta_with_fallback = if runtime_meta.tiers_by_group.is_empty()
+                    && runtime_meta.selectors.is_empty()
+                {
+                    let store_guard = self.state.data.read().await;
+                    Self::load_runtime_priority_metadata_for(
+                        &self.state,
+                        &settings_snap,
+                        Some(&store_guard),
+                    )
+                } else {
+                    runtime_meta.clone()
+                };
+                let p = build_desync_eligibility_plan(
+                    enabled,
+                    &sections_snap,
+                    &meta_with_fallback,
+                    store_gen,
+                    sections_fp,
+                    cfg_path,
+                    cfg_mtime_ns,
+                );
+                if let Ok(mut guard) = desync_eligibility_cache().lock() {
+                    *guard = Some(p.clone());
+                }
+                p
+            }
+        };
 
-        let telemetry = parse_desync_telemetry_from_anomalies_and_connections(
-            anomalies_res.ok().as_ref(),
-            conns_res.ok().as_ref(),
-        );
+        let has_active_bal_override = priority_desync_states().lock().ok().is_some_and(|g| {
+            g.values()
+                .any(|s| s.override_target.is_some() && s.is_balancer_group)
+        });
+        let has_any_ov = has_active_desync_override();
+        if !eligibility_plan.has_eligible_section && !has_any_ov {
+            return;
+        }
+
+        let need_failover_api = eligibility_plan.has_any_balancer || has_active_bal_override;
+        let since_ms_opt = desync_telemetry_tracker()
+            .lock()
+            .ok()
+            .map(|t| t.last_seen_flight_ms)
+            .filter(|&ms| ms > 0);
+
+        let conns_fut = async {
+            if let Some(raw) = pre_fetched_conns {
+                serde_json::from_str::<Value>(&raw).ok()
+            } else {
+                Box::pin(self.clash_request("GET", "/connections", None))
+                    .await
+                    .ok()
+            }
+        };
+        let proxies_fut = Box::pin(self.clash_request("GET", "/proxies", None));
+        let health_fut = Box::pin(self.get_core_health());
+        let flight_fut =
+            Box::pin(self.get_core_flight_query(false, None, None, None, None, since_ms_opt, 100));
+        let failover_fut = async {
+            if need_failover_api {
+                Some(Box::pin(self.get_core_failover()).await)
+            } else {
+                None
+            }
+        };
+
+        let (conns_val, proxies_res, health_res, flight_res, failover_val) =
+            tokio::join!(conns_fut, proxies_fut, health_fut, flight_fut, failover_fut);
+
         let proxies_map = proxies_res
             .as_ref()
             .ok()
             .and_then(|v| v.get("proxies"))
             .and_then(Value::as_object);
-        let Some(groups) = failover_res.get("groups").and_then(Value::as_array) else {
-            return;
-        };
+        let health_val = health_res.ok();
+        let flight_val = flight_res.ok();
 
-        let mut states_guard = priority_desync_states().lock().await;
-        for group in groups {
-            let mode = group.get("mode").and_then(Value::as_str).unwrap_or("");
-            if !matches!(mode, "priority" | "failover" | "fallback") {
-                continue;
+        let mut group_contexts: Vec<(String, String, Vec<String>)> = Vec::new();
+        let mut backup_selectors: Vec<(String, String)> = Vec::new();
+        let mut candidate_groups: Vec<CandidateDesyncGroup> = Vec::new();
+        let mut recovery_probes_needed: Vec<(String, String, u16, bool, bool, bool)> = Vec::new();
+        let mut pending_confirm_targets: Vec<(String, String, String, u16, DesyncSuspectKind)> =
+            Vec::new();
+        let mut handled_selectors: HashSet<String> = HashSet::new();
+        let mut nested_rotations: Vec<DesyncTickAction> = Vec::new();
+
+        let mut verified_bulk_hosts: HashSet<String> = HashSet::new();
+        {
+            let core_restarted = if let Ok(mut tr) = desync_telemetry_tracker().lock() {
+                let restarted = tr.sync_core_identity(health_val.as_ref());
+                verified_bulk_hosts = tr.verified_bulk_hosts.clone();
+                restarted
+            } else {
+                false
+            };
+            let Ok(mut states_guard) = priority_desync_states().lock() else {
+                return;
+            };
+            if core_restarted {
+                states_guard.clear();
+                refresh_has_active_desync_override_locked(&states_guard);
             }
-            let Some(group_tag) = group.get("tag").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(current_active) = group
-                .get("current")
-                .or_else(|| group.get("now"))
-                .and_then(Value::as_str)
-            else {
-                continue;
-            };
+            if states_guard.len() > DESYNC_GROUP_TRACK_CAP {
+                states_guard.retain(|_, s| s.override_target.is_some());
+            }
 
-            let mut tiers: Vec<Vec<String>> = Vec::new();
-            if let Some(raw_tiers) = group.get("tiers").and_then(Value::as_array) {
-                for tier in raw_tiers {
-                    if let Some(arr) = tier.as_array() {
-                        let items: Vec<String> = arr
+            // Topology 1: `bal-<sec>-*` priority balancers from `/tachyon/failover`
+            if let Some(groups) = failover_val
+                .as_ref()
+                .and_then(|v| v.get("groups"))
+                .and_then(Value::as_array)
+            {
+                for group in groups {
+                    let mode = group.get("mode").and_then(Value::as_str).unwrap_or("");
+                    if !matches!(mode, "priority" | "failover" | "fallback") {
+                        continue;
+                    }
+                    let Some(group_tag) = group.get("tag").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let Some(group_current) = group
+                        .get("current")
+                        .or_else(|| group.get("now"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+
+                    let mut tiers: Vec<Vec<String>> = Vec::new();
+                    if let Some(raw_tiers) = group.get("tiers").and_then(Value::as_array) {
+                        for tier in raw_tiers {
+                            if let Some(arr) = tier.as_array() {
+                                let items: Vec<String> = arr
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                                    .collect();
+                                if !items.is_empty() {
+                                    tiers.push(items);
+                                }
+                            }
+                        }
+                    }
+                    if tiers.is_empty()
+                        && let Some(cfg_tiers) = runtime_meta.tiers_by_group.get(group_tag)
+                    {
+                        tiers = cfg_tiers.clone();
+                    }
+                    if tiers.is_empty()
+                        && let Some(members) = group.get("members").and_then(Value::as_array)
+                    {
+                        let flat: Vec<String> = members
                             .iter()
                             .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
                             .map(str::to_string)
                             .collect();
-                        if !items.is_empty() {
-                            tiers.push(items);
+                        if flat.len() >= 2 {
+                            tiers.push(vec![flat[0].clone()]);
+                            tiers.push(flat[1..].to_vec());
                         }
                     }
-                }
-            }
-            if tiers.is_empty() {
-                continue;
-            }
-
-            let manual_selected = sections
-                .iter()
-                .find(|s| {
-                    s.id == group_tag
-                        || format!("sel-{}", s.id) == group_tag
-                        || s.balancer_refs.iter().any(|b| b == group_tag)
-                })
-                .map(|s| s.active_selected_tag.trim().to_string())
-                .filter(|t| !t.is_empty());
-
-            let mut urltest_healthy = HashMap::new();
-            if let Some(pmap) = proxies_map {
-                for tier in &tiers {
-                    for node in tier {
-                        if let Some(alive) = pmap
-                            .get(node)
-                            .and_then(|v| v.get("alive"))
-                            .and_then(Value::as_bool)
-                        {
-                            urltest_healthy.insert(node.clone(), alive);
-                        }
+                    if tiers.len() < 2 {
+                        continue;
                     }
-                }
-            }
+                    let has_desync_primary = tiers.first().is_some_and(|t0| {
+                        t0.iter()
+                            .any(|n| is_desync_outbound_tag(n, &runtime_meta.desync_tags))
+                    });
+                    let has_active_override = states_guard
+                        .get(group_tag)
+                        .is_some_and(|s| s.override_target.is_some());
+                    if !has_desync_primary && !has_active_override {
+                        continue;
+                    }
 
-            let st = states_guard.entry(group_tag.to_string()).or_default();
-            if let Some(decision) = evaluate_priority_with_desync_degradation(
-                true,
-                &tiers,
-                current_active,
-                manual_selected.as_deref(),
-                &urltest_healthy,
-                &telemetry,
-                st,
-            ) {
-                let encoded = crate::store::url_encode_component(group_tag);
-                let payload = json!({ "name": decision.to }).to_string();
-                let _ = self
-                    .clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload))
-                    .await;
-                let primary = tiers.first().and_then(|t| t.first()).map(String::as_str);
-                #[cfg(feature = "switch-history")]
-                if let Some(rec) = self.switch_history.get() {
-                    rec.record_desync_degradation_switch(
-                        crate::store::unix_now_secs().max(0) as u64,
-                        group_tag,
-                        &decision.from,
-                        &decision.to,
-                        decision.old_level,
-                        decision.new_level,
-                        decision.on_backup,
-                        primary,
+                    let Some((_sec_id, sel_tag, sel_now, sel_members)) =
+                        resolve_controlling_selector_for_priority_group(
+                            group_tag,
+                            &sections_snap,
+                            proxies_map,
+                        )
+                    else {
+                        continue;
+                    };
+                    handled_selectors.insert(sel_tag.clone());
+                    let aliases = vec![sel_tag.clone()];
+                    register_desync_candidate_group(
+                        &mut states_guard,
+                        group_tag.to_string(),
+                        tiers,
+                        sel_tag,
+                        &sel_now,
+                        sel_members,
+                        group_tag.to_string(),
+                        true,
+                        group_current,
+                        now_unix,
+                        cooldown_override_secs,
+                        &runtime_meta.desync_tags,
+                        &verified_bulk_hosts,
+                        proxies_map,
+                        aliases,
+                        &mut group_contexts,
+                        &mut backup_selectors,
+                        &mut pending_confirm_targets,
+                        &mut recovery_probes_needed,
+                        &mut candidate_groups,
                     );
                 }
-                #[cfg(not(feature = "switch-history"))]
-                let _ = primary;
+            }
 
-                self.state.live.write().await.push_event(
-                    if decision.on_backup { "warn" } else { "info" },
-                    "priority_failover",
-                    &format!(
-                        "{group_tag}: {} -> {} ({})",
-                        decision.from, decision.to, decision.reason
-                    ),
+            // Topology 2: Direct `sel-<sec>` Selectors without `bal-*`
+            for sec_plan in &eligibility_plan.eligible_sections {
+                if sec_plan.has_balancer || handled_selectors.contains(&sec_plan.sel_tag) {
+                    continue;
+                }
+                let sel_tag = &sec_plan.sel_tag;
+                let Some(pmap) = proxies_map else {
+                    continue;
+                };
+                let Some(sel_obj) = pmap.get(sel_tag) else {
+                    continue;
+                };
+                if !sel_obj
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+                {
+                    continue;
+                }
+                let sel_members: Vec<String> = sel_obj
+                    .get("all")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if sel_members.len() < 2 {
+                    continue;
+                }
+                let active_trim = sec_plan.active_selected_tag.trim();
+                let meta_def = runtime_meta
+                    .selectors
+                    .get(sel_tag)
+                    .map(|(_, d)| d.trim())
+                    .unwrap_or("");
+                let baseline_primary =
+                    if !active_trim.is_empty() && sel_members.iter().any(|m| m == active_trim) {
+                        active_trim.to_string()
+                    } else if !meta_def.is_empty() && sel_members.iter().any(|m| m == meta_def) {
+                        meta_def.to_string()
+                    } else {
+                        sel_members.first().cloned().unwrap_or_default()
+                    };
+                if !is_desync_outbound_tag(&baseline_primary, &runtime_meta.desync_tags) {
+                    continue;
+                }
+                let backups: Vec<String> = sel_members
+                    .iter()
+                    .filter(|m| {
+                        !is_desync_outbound_tag(m, &runtime_meta.desync_tags)
+                            && !is_non_proxy_builtin_tag(m)
+                            && !m.starts_with("bal-")
+                    })
+                    .cloned()
+                    .collect();
+                if backups.is_empty() {
+                    continue;
+                }
+                let sel_now = sel_obj
+                    .get("now")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let group_tag = sel_tag.clone();
+                let tiers = vec![vec![baseline_primary.clone()], backups];
+                register_desync_candidate_group(
+                    &mut states_guard,
+                    group_tag,
+                    tiers,
+                    sel_tag.clone(),
+                    &sel_now,
+                    sel_members,
+                    baseline_primary.clone(),
+                    false,
+                    &baseline_primary,
+                    now_unix,
+                    cooldown_override_secs,
+                    &runtime_meta.desync_tags,
+                    &verified_bulk_hosts,
+                    proxies_map,
+                    Vec::new(),
+                    &mut group_contexts,
+                    &mut backup_selectors,
+                    &mut pending_confirm_targets,
+                    &mut recovery_probes_needed,
+                    &mut candidate_groups,
                 );
+            }
+
+            refresh_has_active_desync_override_locked(&states_guard);
+        }
+
+        if candidate_groups.is_empty() {
+            return;
+        }
+
+        // Ingest runtime telemetry and decide active suspect probes under tracker lock.
+        let allow_short_shaping_window =
+            !allow_oneshot_confirm && !pending_confirm_targets.is_empty();
+        let mut tracked = if let Ok(mut tr) = desync_telemetry_tracker().lock() {
+            let mut t = collect_desync_runtime_telemetry(
+                &mut tr,
+                now_ms,
+                DesyncTelemetryBatch {
+                    anomalies: None,
+                    connections: conns_val.as_ref(),
+                    health: health_val.as_ref(),
+                    flight: flight_val.as_ref(),
+                },
+                &group_contexts,
+                &backup_selectors,
+                allow_short_shaping_window,
+            );
+            for (grp, target) in &t.control_targets {
+                if tr.last_control_targets.len() >= DESYNC_GROUP_TRACK_CAP
+                    && !tr.last_control_targets.contains_key(grp)
+                {
+                    tr.last_control_targets.clear();
+                }
+                tr.last_control_targets.insert(grp.clone(), target.clone());
+            }
+            for (grp, target) in &t.seen_targets {
+                if tr.last_seen_targets.len() >= DESYNC_GROUP_TRACK_CAP
+                    && !tr.last_seen_targets.contains_key(grp)
+                {
+                    tr.last_seen_targets.clear();
+                }
+                tr.last_seen_targets.insert(grp.clone(), target.clone());
+            }
+            // Merge persisted last_control_targets into out for groups without fresh control targets this tick
+            for (grp, target) in &tr.last_control_targets {
+                t.control_targets
+                    .entry(grp.clone())
+                    .or_insert_with(|| target.clone());
+            }
+            for (grp, target) in &tr.last_seen_targets {
+                t.seen_targets
+                    .entry(grp.clone())
+                    .or_insert_with(|| target.clone());
+            }
+            verified_bulk_hosts = tr.verified_bulk_hosts.clone();
+            t
+        } else {
+            TrackedDesyncInputs::default()
+        };
+
+        let mut suspect_probes_to_run: Vec<DesyncSuspectTarget> = Vec::new();
+        {
+            let Ok(tr) = desync_telemetry_tracker().lock() else {
+                return;
+            };
+            let Ok(states_guard) = priority_desync_states().lock() else {
+                return;
+            };
+            let mut seen_probe_keys: HashSet<(String, String, u16)> = HashSet::new();
+            for cand in &tracked.suspect_targets {
+                if cand.kind == DesyncSuspectKind::Throttle {
+                    continue;
+                }
+                let pkey = (cand.group_tag.clone(), cand.host.clone(), cand.port);
+                if !seen_probe_keys.insert(pkey.clone()) {
+                    continue;
+                }
+                let cached = tr.probe_cache.get(&pkey);
+                let pending_confirm = states_guard
+                    .get(&cand.group_tag)
+                    .and_then(|s| s.consecutive_degraded.get(&cand.node))
+                    .copied()
+                    .unwrap_or(0)
+                    == 1;
+                if let Some(c) = cached {
+                    let age_ms = now_ms.saturating_sub(c.last_probed_ms);
+                    let age_secs = age_ms / 1_000;
+                    match (&c.verdict, cand.kind) {
+                        (DesyncProbeVerdict::Healthy, DesyncSuspectKind::ShortCompleted)
+                            if age_secs < DESYNC_DEGRADATION_HEALTHY_PROBE_BACKOFF_SECS =>
+                        {
+                            continue;
+                        }
+                        (
+                            DesyncProbeVerdict::Healthy | DesyncProbeVerdict::CleanMediaClosedShort,
+                            _,
+                        ) if age_secs < DESYNC_DEGRADATION_PROBE_COOLDOWN_SECS => {
+                            continue;
+                        }
+                        (DesyncProbeVerdict::Degraded(_), _)
+                            if !pending_confirm
+                                && age_secs < DESYNC_DEGRADATION_PROBE_COOLDOWN_SECS =>
+                        {
+                            let entry = tracked.telemetry.entry(cand.node.clone()).or_default();
+                            entry.handshake_ok = true;
+                            entry.stall_count = entry.stall_count.saturating_add(1);
+                            continue;
+                        }
+                        (DesyncProbeVerdict::Degraded(_), _)
+                            if pending_confirm && age_ms < 1_200 =>
+                        {
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                suspect_probes_to_run.push(cand.clone());
+                if suspect_probes_to_run.len() >= 2 {
+                    break;
+                }
+            }
+
+            for (group_tag, node, host, port, kind) in pending_confirm_targets {
+                if kind == DesyncSuspectKind::Throttle {
+                    continue;
+                }
+                if suspect_probes_to_run.len() >= 2 || tracked.has_healthy_bulk.contains(&node) {
+                    continue;
+                }
+                let pkey = (group_tag.clone(), host.clone(), port);
+                if !seen_probe_keys.insert(pkey.clone()) {
+                    continue;
+                }
+                let can_probe = tr
+                    .probe_cache
+                    .get(&pkey)
+                    .is_none_or(|c| now_ms.saturating_sub(c.last_probed_ms) >= 1_200);
+                if can_probe {
+                    suspect_probes_to_run.push(DesyncSuspectTarget {
+                        conn_id: None,
+                        group_tag,
+                        node,
+                        host,
+                        port,
+                        kind,
+                    });
+                }
+            }
+        }
+
+        // Lazy fetch `/tachyon/desync/domains` ONLY when active probe(s) will actually be issued.
+        let domains_val = if !suspect_probes_to_run.is_empty() || !recovery_probes_needed.is_empty()
+        {
+            Box::pin(self.clash_request("GET", "/tachyon/desync/domains", None))
+                .await
+                .ok()
+        } else {
+            None
+        };
+
+        let mut suspect_probe_results: Vec<(DesyncSuspectTarget, DesyncProbeVerdict)> = Vec::new();
+        let mut probed_hosts: HashSet<(String, String, u16)> = HashSet::new();
+        for cand in suspect_probes_to_run {
+            probed_hosts.insert((cand.group_tag.clone(), cand.host.clone(), cand.port));
+            let recipe_id = lookup_desync_recipe_id(domains_val.as_ref(), &cand.host);
+            let mut verdict = self
+                .probe_desync_target_verdict(
+                    &cand.host,
+                    cand.port,
+                    recipe_id,
+                    false,
+                    false,
+                    &verified_bulk_hosts,
+                )
+                .await;
+            if recipe_id.is_none()
+                && matches!(&verdict, DesyncProbeVerdict::Degraded(r) if r == "connect_err")
+                && cand.kind != DesyncSuspectKind::FlightError
+            {
+                verdict = DesyncProbeVerdict::Inconclusive;
+            }
+            if matches!(verdict, DesyncProbeVerdict::CleanMediaClosedShort) {
+                // If a short-root media edge returned clean fast ClosedShort, also probe the group's
+                // >32 KiB control-plane target if known (e.g. control.test.local) so link-wide Cap16k is caught.
+                if let Some((ctrl_host, ctrl_port)) =
+                    tracked.control_targets.get(&cand.group_tag).cloned()
+                    && !probed_hosts.contains(&(
+                        cand.group_tag.clone(),
+                        ctrl_host.clone(),
+                        ctrl_port,
+                    ))
+                {
+                    probed_hosts.insert((cand.group_tag.clone(), ctrl_host.clone(), ctrl_port));
+                    let ctrl_rid = lookup_desync_recipe_id(domains_val.as_ref(), &ctrl_host);
+                    let mut ctrl_verdict = self
+                        .probe_desync_target_verdict(
+                            &ctrl_host,
+                            ctrl_port,
+                            ctrl_rid,
+                            false,
+                            false,
+                            &verified_bulk_hosts,
+                        )
+                        .await;
+                    if ctrl_rid.is_none()
+                        && matches!(&ctrl_verdict, DesyncProbeVerdict::Degraded(r) if r == "connect_err")
+                    {
+                        ctrl_verdict = DesyncProbeVerdict::Inconclusive;
+                    }
+                    suspect_probe_results.push((
+                        DesyncSuspectTarget {
+                            conn_id: None,
+                            group_tag: cand.group_tag.clone(),
+                            node: cand.node.clone(),
+                            host: ctrl_host,
+                            port: ctrl_port,
+                            kind: DesyncSuspectKind::Cap16kStall,
+                        },
+                        ctrl_verdict,
+                    ));
+                }
+            }
+            suspect_probe_results.push((cand, verdict));
+        }
+
+        let mut recovery_probe_results: HashMap<String, DesyncProbeVerdict> = HashMap::new();
+        for (
+            group_tag,
+            host,
+            port,
+            degraded_by_connect_err,
+            degraded_by_shaping,
+            allow_media_closed,
+        ) in recovery_probes_needed.into_iter().take(2)
+        {
+            let recipe_id = lookup_desync_recipe_id(domains_val.as_ref(), &host);
+            let mut verdict = self
+                .probe_desync_target_verdict(
+                    &host,
+                    port,
+                    recipe_id,
+                    degraded_by_shaping,
+                    allow_media_closed,
+                    &verified_bulk_hosts,
+                )
+                .await;
+            if recipe_id.is_none()
+                && matches!(&verdict, DesyncProbeVerdict::Degraded(r) if r == "connect_err")
+                && !degraded_by_connect_err
+            {
+                verdict = DesyncProbeVerdict::Healthy;
+            }
+            if allow_media_closed
+                && matches!(verdict, DesyncProbeVerdict::Healthy)
+                && tracked.health_caps_or_degs_delta > 0
+            {
+                verdict = DesyncProbeVerdict::Degraded("media_post_hs_cap".to_string());
+            }
+            recovery_probe_results.insert(group_tag, verdict);
+        }
+
+        // Apply probe verdicts into tracker cache & telemetry, including verified_idle_conns immunity.
+        let mut confirmed_target_by_group: HashMap<String, (String, u16, bool, bool)> =
+            HashMap::new();
+        let mut verified_targets: HashSet<(String, String, u16)> = HashSet::new();
+        let mut cleared_control_hosts: HashSet<(String, String)> = HashSet::new();
+        if let Ok(mut tr) = desync_telemetry_tracker().lock() {
+            for (cand, verdict) in suspect_probe_results {
+                let pkey = (cand.group_tag.clone(), cand.host.clone(), cand.port);
+                if tr.probe_cache.len() >= DESYNC_PROBE_CACHE_CAP
+                    && !tr.probe_cache.contains_key(&pkey)
+                {
+                    tr.probe_cache.clear();
+                }
+                tr.probe_cache.insert(
+                    pkey,
+                    DesyncProbeCacheEntry {
+                        last_probed_ms: now_ms,
+                        verdict: verdict.clone(),
+                    },
+                );
+                match verdict {
+                    DesyncProbeVerdict::Healthy | DesyncProbeVerdict::CleanMediaClosedShort => {
+                        if matches!(verdict, DesyncProbeVerdict::CleanMediaClosedShort) {
+                            let norm = normalize_desync_host(&cand.host);
+                            if tr
+                                .last_control_targets
+                                .get(&cand.group_tag)
+                                .is_some_and(|(ch, _)| normalize_desync_host(ch) == norm)
+                            {
+                                tr.last_control_targets.remove(&cand.group_tag);
+                            }
+                            if tracked
+                                .control_targets
+                                .get(&cand.group_tag)
+                                .is_some_and(|(ch, _)| normalize_desync_host(ch) == norm)
+                            {
+                                tracked.control_targets.remove(&cand.group_tag);
+                            }
+                            cleared_control_hosts.insert((cand.group_tag.clone(), norm));
+                        }
+                        verified_targets.insert((
+                            cand.group_tag.clone(),
+                            cand.host.clone(),
+                            cand.port,
+                        ));
+                        if let Some((cid, dl)) = cand.conn_id {
+                            if tr.verified_idle_conns.len() >= DESYNC_VERIFIED_IDLE_CAP
+                                && !tr.verified_idle_conns.contains_key(&cid)
+                            {
+                                tr.verified_idle_conns.clear();
+                            }
+                            tr.verified_idle_conns.insert(cid, dl);
+                        }
+                    }
+                    DesyncProbeVerdict::Degraded(ref why) => {
+                        let entry = tracked.telemetry.entry(cand.node.clone()).or_default();
+                        entry.handshake_ok = true;
+                        entry.stall_count = entry.stall_count.saturating_add(1);
+                        confirmed_target_by_group.entry(cand.group_tag).or_insert((
+                            cand.host,
+                            cand.port,
+                            why == "connect_err",
+                            false,
+                        ));
+                    }
+                    DesyncProbeVerdict::Inconclusive => {}
+                }
+            }
+            if !verified_targets.is_empty() {
+                for cand in &tracked.suspect_targets {
+                    if let Some((ref cid, dl)) = cand.conn_id
+                        && verified_targets.contains(&(
+                            cand.group_tag.clone(),
+                            cand.host.clone(),
+                            cand.port,
+                        ))
+                    {
+                        if tr.verified_idle_conns.len() >= DESYNC_VERIFIED_IDLE_CAP
+                            && !tr.verified_idle_conns.contains_key(cid)
+                        {
+                            tr.verified_idle_conns.clear();
+                        }
+                        tr.verified_idle_conns.insert(cid.clone(), dl);
+                    }
+                }
+            }
+        }
+
+        for cand in &tracked.suspect_targets {
+            confirmed_target_by_group
+                .entry(cand.group_tag.clone())
+                .or_insert_with(|| {
+                    (
+                        cand.host.clone(),
+                        cand.port,
+                        cand.kind == DesyncSuspectKind::FlightError,
+                        cand.kind == DesyncSuspectKind::Throttle,
+                    )
+                });
+        }
+
+        let mut actions: Vec<DesyncTickAction> = Vec::new();
+        let mut need_oneshot_confirm = false;
+        {
+            let Ok(mut states_guard) = priority_desync_states().lock() else {
+                return;
+            };
+            for CandidateDesyncGroup {
+                group_tag,
+                tiers,
+                sel_tag,
+                sel_members,
+                restore_target,
+                is_balancer_group,
+                effective_current,
+                override_active,
+            } in candidate_groups
+            {
+                let mut urltest_healthy = HashMap::new();
+                for tier in &tiers {
+                    for node in tier {
+                        let ok = resolve_proxy_node_healthy(node, &group_tag, proxies_map);
+                        urltest_healthy.insert(node.clone(), ok);
+                    }
+                }
+                let primary_node = tiers
+                    .first()
+                    .and_then(|t| t.first())
+                    .cloned()
+                    .unwrap_or_default();
+
+                let st = states_guard.entry(group_tag.clone()).or_default();
+                if let Some((ref ch, _)) = st.last_control_target
+                    && cleared_control_hosts
+                        .contains(&(group_tag.clone(), normalize_desync_host(ch)))
+                {
+                    st.last_control_target = None;
+                }
+                if let Some(ctrl) = tracked.control_targets.get(&group_tag) {
+                    st.last_control_target = Some(ctrl.clone());
+                }
+                if let Some(seen) = tracked.seen_targets.get(&group_tag) {
+                    st.last_seen_host_port = Some(seen.clone());
+                }
+                if let Some((h, p, by_conn_err, by_shaping)) =
+                    confirmed_target_by_group.get(&group_tag)
+                {
+                    if !override_active {
+                        st.degraded_host_port = Some((h.clone(), *p));
+                        st.degraded_by_connect_err = *by_conn_err;
+                        st.degraded_by_shaping = *by_shaping;
+                    }
+                } else if !override_active
+                    && tracked.shaping_nodes.contains(&effective_current)
+                    && st.degraded_host_port.is_none()
+                {
+                    st.degraded_by_shaping = true;
+                    if let Some(ctrl) = st
+                        .last_control_target
+                        .as_ref()
+                        .or(st.last_seen_host_port.as_ref())
+                    {
+                        st.degraded_host_port = Some(ctrl.clone());
+                    }
+                }
+
+                let mut pending = PendingDesyncGroup {
+                    group_tag: group_tag.clone(),
+                    tiers,
+                    sel_tag,
+                    sel_members,
+                    restore_target,
+                    is_balancer_group,
+                    effective_current,
+                    urltest_healthy,
+                    primary_node: primary_node.clone(),
+                    override_active,
+                    hold_within_cooldown: false,
+                    hold_backup_busy: false,
+                    recovery_probe_throttled: false,
+                    recovery_probe_outcome: recovery_probe_results.remove(&group_tag),
+                    backup_unhealthy: false,
+                };
+
+                if pending.override_active {
+                    let backup_bps = tracked
+                        .backup_bps_by_group
+                        .get(&pending.group_tag)
+                        .copied()
+                        .unwrap_or(0);
+                    if tracked.backup_sampled_groups.contains(&pending.group_tag) {
+                        if backup_bps >= DESYNC_BACKUP_IDLE_MAX_BPS {
+                            st.backup_idle_streak = 0;
+                        } else {
+                            st.backup_idle_streak = st.backup_idle_streak.saturating_add(1);
+                        }
+                    }
+
+                    let cur_healthy = pending
+                        .urltest_healthy
+                        .get(&pending.effective_current)
+                        .copied()
+                        .unwrap_or(true);
+                    let q_until = if let Some(ov_secs) = cooldown_override_secs {
+                        st.override_since_unix.saturating_add(ov_secs)
+                    } else {
+                        let step_secs = DESYNC_QUARANTINE_LADDER_SECS[st.quarantine_step.min(3)];
+                        st.quarantine_until_unix
+                            .max(st.override_since_unix.saturating_add(step_secs))
+                    };
+                    if !cur_healthy {
+                        pending.backup_unhealthy = true;
+                    } else if now_unix < q_until {
+                        pending.hold_within_cooldown = true;
+                    } else if let Some(passed_at) = st.recovery_probes_passed_at_unix {
+                        let defer_elapsed = now_unix.saturating_sub(passed_at);
+                        if defer_elapsed < DESYNC_RECOVERY_DEFERRAL_CAP_SECS
+                            && (backup_bps >= DESYNC_BACKUP_IDLE_MAX_BPS
+                                || st.backup_idle_streak < DESYNC_BACKUP_IDLE_TICKS_REQUIRED)
+                        {
+                            pending.hold_backup_busy = true;
+                        }
+                    } else if let Some(ref outcome) = pending.recovery_probe_outcome {
+                        st.last_recovery_probe_unix = now_unix;
+                        if matches!(outcome, DesyncProbeVerdict::Inconclusive) {
+                            pending.recovery_probe_throttled = true;
+                        } else if matches!(outcome, DesyncProbeVerdict::Healthy)
+                            && st
+                                .consecutive_healthy
+                                .get(&pending.primary_node)
+                                .copied()
+                                .unwrap_or(0)
+                                .saturating_add(1)
+                                >= DESYNC_DEGRADATION_RECOVERY_THRESHOLD
+                            && (backup_bps >= DESYNC_BACKUP_IDLE_MAX_BPS
+                                || st.backup_idle_streak < DESYNC_BACKUP_IDLE_TICKS_REQUIRED)
+                        {
+                            // Healthy recovery probes just reached threshold, but backup is still busy;
+                            // latch passed_at timestamp and hold until idle-window opens.
+                            st.consecutive_healthy.insert(
+                                pending.primary_node.clone(),
+                                DESYNC_DEGRADATION_RECOVERY_THRESHOLD,
+                            );
+                            st.recovery_probes_passed_at_unix = Some(now_unix);
+                            pending.hold_backup_busy = true;
+                        }
+                    } else if st
+                        .last_control_target
+                        .as_ref()
+                        .or(st.degraded_host_port.as_ref())
+                        .or(st.last_seen_host_port.as_ref())
+                        .is_some()
+                        && pending
+                            .urltest_healthy
+                            .get(&pending.primary_node)
+                            .copied()
+                            .unwrap_or(true)
+                    {
+                        pending.recovery_probe_throttled = true;
+                    }
+                }
+
+                if pending.backup_unhealthy {
+                    let nested_switch = proxies_map
+                        .and_then(|pm| pm.get(&pending.effective_current))
+                        .filter(|obj| {
+                            obj.get("type")
+                                .and_then(Value::as_str)
+                                .is_some_and(|t| t.eq_ignore_ascii_case("selector"))
+                        })
+                        .and_then(|nested_obj| {
+                            let nested_now = nested_obj
+                                .get("now")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())?;
+                            let nested_members: Vec<String> = nested_obj
+                                .get("all")
+                                .and_then(Value::as_array)?
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect();
+                            let nested_tiers = vec![vec![], nested_members.clone()];
+                            let next_slot = pick_best_backup_candidate(
+                                &nested_tiers,
+                                &nested_members,
+                                Some(nested_now),
+                                &pending.effective_current,
+                                &runtime_meta.desync_tags,
+                                proxies_map,
+                            )?;
+                            Some((nested_now.to_string(), next_slot))
+                        });
+                    if let Some(next_bak) = pick_best_backup_candidate(
+                        &pending.tiers,
+                        &pending.sel_members,
+                        Some(&pending.effective_current),
+                        &pending.group_tag,
+                        &runtime_meta.desync_tags,
+                        proxies_map,
+                    ) {
+                        actions.push(DesyncTickAction::SwitchBackupPeer {
+                            group_tag: pending.group_tag,
+                            put_selector: pending.sel_tag,
+                            keep_override_target: None,
+                            from_backup: pending.effective_current,
+                            to_backup: next_bak,
+                            primary: (!pending.primary_node.is_empty())
+                                .then_some(pending.primary_node),
+                            reason: "backup_unhealthy".to_string(),
+                        });
+                    } else if let Some((nested_now, next_slot)) = nested_switch {
+                        nested_rotations.push(DesyncTickAction::SwitchBackupPeer {
+                            group_tag: pending.group_tag,
+                            put_selector: pending.effective_current.clone(),
+                            keep_override_target: Some(pending.effective_current),
+                            from_backup: nested_now,
+                            to_backup: next_slot,
+                            primary: (!pending.primary_node.is_empty())
+                                .then_some(pending.primary_node),
+                            reason: "backup_slot_unhealthy".to_string(),
+                        });
+                    } else if pending
+                        .urltest_healthy
+                        .get(&pending.primary_node)
+                        .copied()
+                        .unwrap_or(true)
+                    {
+                        actions.push(DesyncTickAction::RestorePriorityGroup {
+                            group_tag: pending.group_tag,
+                            sel_tag: pending.sel_tag,
+                            restore_target: pending.restore_target,
+                            from_backup: pending.effective_current,
+                            old_level: 2,
+                            new_level: 1,
+                            primary: (!pending.primary_node.is_empty())
+                                .then_some(pending.primary_node),
+                        });
+                    }
+                    continue;
+                }
+
+                if pending.hold_within_cooldown
+                    || pending.hold_backup_busy
+                    || pending.recovery_probe_throttled
+                {
+                    if let Some(DesyncProbeVerdict::Degraded(_)) = pending.recovery_probe_outcome {
+                        st.consecutive_healthy.insert(pending.primary_node, 0);
+                    }
+                    continue;
+                }
+
+                let mut local_telemetry = tracked.telemetry.clone();
+                if let Some(DesyncProbeVerdict::Degraded(_)) = pending.recovery_probe_outcome {
+                    let entry = local_telemetry
+                        .entry(pending.primary_node.clone())
+                        .or_default();
+                    entry.handshake_ok = true;
+                    entry.stall_count = entry.stall_count.saturating_add(1);
+                }
+
+                // If backup already passed recovery probes and was waiting for idle window, restore directly.
+                if pending.override_active && st.recovery_probes_passed_at_unix.is_some() {
+                    actions.push(DesyncTickAction::RestorePriorityGroup {
+                        group_tag: pending.group_tag,
+                        sel_tag: pending.sel_tag,
+                        restore_target: pending.restore_target,
+                        from_backup: pending.effective_current,
+                        old_level: 2,
+                        new_level: 1,
+                        primary: (!pending.primary_node.is_empty()).then_some(pending.primary_node),
+                    });
+                    continue;
+                }
+
+                let prev_streak = st
+                    .consecutive_degraded
+                    .get(&pending.primary_node)
+                    .copied()
+                    .unwrap_or(0);
+                let decision = evaluate_priority_with_desync_degradation(
+                    true,
+                    &pending.tiers,
+                    &pending.effective_current,
+                    None,
+                    &pending.urltest_healthy,
+                    &local_telemetry,
+                    st,
+                );
+                let new_streak = st
+                    .consecutive_degraded
+                    .get(&pending.primary_node)
+                    .copied()
+                    .unwrap_or(0);
+
+                if !pending.override_active {
+                    if new_streak == 0 {
+                        st.pending_suspect = None;
+                        if decision.is_none() {
+                            st.degraded_host_port = None;
+                            st.degraded_by_connect_err = false;
+                            st.degraded_by_shaping = false;
+                        }
+                    } else if new_streak == 1 && prev_streak == 0 {
+                        let is_shaping_only = tracked.shaping_nodes.contains(&pending.primary_node)
+                            && local_telemetry
+                                .get(&pending.primary_node)
+                                .is_none_or(|t| t.stall_count == 0 && t.truncated_responses == 0)
+                            && tracked.health_caps_or_degs_delta == 0;
+                        if !is_shaping_only {
+                            need_oneshot_confirm = true;
+                        }
+                        let kind_code = if tracked.suspect_targets.iter().any(|t| {
+                            t.group_tag == pending.group_tag
+                                && t.kind == DesyncSuspectKind::FlightError
+                        }) {
+                            1
+                        } else if tracked.shaping_nodes.contains(&pending.primary_node) {
+                            2
+                        } else if tracked.suspect_targets.iter().any(|t| {
+                            t.group_tag == pending.group_tag
+                                && t.kind == DesyncSuspectKind::ShortCompleted
+                        }) {
+                            3
+                        } else {
+                            0
+                        };
+                        if let Some((h, p, _, _)) =
+                            confirmed_target_by_group.get(&pending.group_tag)
+                        {
+                            st.pending_suspect = Some((h.clone(), *p, kind_code));
+                        } else if let Some((h, p)) = st
+                            .last_control_target
+                            .as_ref()
+                            .or(st.last_seen_host_port.as_ref())
+                        {
+                            st.pending_suspect = Some((h.clone(), *p, kind_code));
+                        }
+                    }
+                }
+
+                if let Some(decision) = decision {
+                    if !decision.on_backup && pending.override_active {
+                        actions.push(DesyncTickAction::RestorePriorityGroup {
+                            group_tag: pending.group_tag,
+                            sel_tag: pending.sel_tag,
+                            restore_target: pending.restore_target,
+                            from_backup: decision.from,
+                            old_level: decision.old_level,
+                            new_level: decision.new_level,
+                            primary: (!pending.primary_node.is_empty())
+                                .then_some(pending.primary_node),
+                        });
+                    } else if decision.on_backup {
+                        let chosen_backup = pick_best_backup_candidate(
+                            &pending.tiers,
+                            &pending.sel_members,
+                            None,
+                            &pending.group_tag,
+                            &runtime_meta.desync_tags,
+                            proxies_map,
+                        );
+                        if let Some(to_backup) = chosen_backup {
+                            let next_step = if st.last_recovered_unix > 0
+                                && now_unix.saturating_sub(st.last_recovered_unix)
+                                    <= DESYNC_HEALTHY_STEP_RESET_SECS
+                            {
+                                st.quarantine_step.saturating_add(1).min(3)
+                            } else {
+                                0
+                            };
+                            let quarantine_secs = cooldown_override_secs
+                                .unwrap_or(DESYNC_QUARANTINE_LADDER_SECS[next_step]);
+                            let by_shaping = st.degraded_by_shaping
+                                || (tracked.shaping_nodes.contains(&pending.primary_node)
+                                    && local_telemetry.get(&pending.primary_node).is_none_or(
+                                        |t| t.stall_count == 0 && t.truncated_responses == 0,
+                                    ));
+                            actions.push(DesyncTickAction::SwitchToBackup {
+                                group_tag: pending.group_tag,
+                                sel_tag: pending.sel_tag,
+                                restore_target: pending.restore_target,
+                                is_balancer_group: pending.is_balancer_group,
+                                from_leaf: decision.from,
+                                to_backup,
+                                old_level: decision.old_level,
+                                new_level: decision.new_level,
+                                primary: (!pending.primary_node.is_empty())
+                                    .then_some(pending.primary_node),
+                                degraded_target: st.degraded_host_port.clone(),
+                                degraded_by_connect_err: st.degraded_by_connect_err,
+                                degraded_by_shaping: by_shaping,
+                                control_target: st.last_control_target.clone(),
+                                health_desync_total: tracked.health_desync_total,
+                                quarantine_secs,
+                                quarantine_step: next_step,
+                                reason: decision.reason,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        actions.extend(nested_rotations);
+
+        let mut switched_to_backup = false;
+        for action in actions {
+            match action {
+                DesyncTickAction::SwitchToBackup {
+                    group_tag,
+                    sel_tag,
+                    restore_target,
+                    is_balancer_group,
+                    from_leaf,
+                    to_backup,
+                    old_level,
+                    new_level,
+                    primary,
+                    degraded_target,
+                    degraded_by_connect_err,
+                    degraded_by_shaping,
+                    control_target,
+                    health_desync_total,
+                    quarantine_secs,
+                    quarantine_step,
+                    reason,
+                } => {
+                    let encoded = crate::store::url_encode_component(&sel_tag);
+                    let payload = json!({ "name": to_backup }).to_string();
+                    let put_res = Box::pin(self.clash_request(
+                        "PUT",
+                        &format!("/proxies/{encoded}"),
+                        Some(&payload),
+                    ))
+                    .await;
+                    if put_res.is_ok() {
+                        switched_to_backup = true;
+                        if let Ok(mut guard) = priority_desync_states().lock()
+                            && let Some(st) = guard.get_mut(&group_tag)
+                        {
+                            st.override_selector = Some(sel_tag.clone());
+                            st.override_target = Some(to_backup.clone());
+                            st.override_section_id =
+                                sel_tag.strip_prefix("sel-").map(str::to_string);
+                            st.restore_target = Some(restore_target);
+                            st.is_balancer_group = is_balancer_group;
+                            st.override_since_unix = now_unix;
+                            st.quarantine_until_unix = now_unix.saturating_add(quarantine_secs);
+                            st.quarantine_step = quarantine_step;
+                            if st.degraded_host_port.is_none() {
+                                st.degraded_host_port = degraded_target;
+                                st.degraded_by_connect_err = degraded_by_connect_err;
+                            }
+                            st.degraded_by_shaping = degraded_by_shaping;
+                            if st.last_control_target.is_none() {
+                                st.last_control_target = control_target;
+                            }
+                            st.pending_suspect = None;
+                            st.recovery_probes_passed_at_unix = None;
+                            st.backup_idle_streak = 0;
+                            st.failover_health_desync_total = health_desync_total;
+                            st.on_backup = true;
+                            refresh_has_active_desync_override_locked(&guard);
+                        }
+                        let _ = Box::pin(self.reset_core_outbound(
+                            &from_leaf,
+                            true,
+                            Some(DESYNC_DEGRADATION_RESET_STALLED_MS),
+                        ))
+                        .await;
+                        #[cfg(feature = "switch-history")]
+                        if let Some(rec) = self.switch_history.get() {
+                            rec.record_desync_degradation_switch(
+                                now_unix.max(0) as u64,
+                                &group_tag,
+                                &from_leaf,
+                                &to_backup,
+                                old_level,
+                                new_level,
+                                true,
+                                primary.as_deref(),
+                                false,
+                            );
+                        }
+                        #[cfg(not(feature = "switch-history"))]
+                        let _ = (&primary, old_level, new_level);
+
+                        self.state.live.write().await.push_event(
+                            "warn",
+                            "priority_failover",
+                            &format!(
+                                "{sel_tag} ({group_tag}): {from_leaf} -> {to_backup} ({reason}, quarantine={quarantine_secs}s)"
+                            ),
+                        );
+                    } else if let Ok(mut guard) = priority_desync_states().lock()
+                        && let Some(st) = guard.get_mut(&group_tag)
+                    {
+                        st.on_backup = false;
+                    }
+                }
+                DesyncTickAction::SwitchBackupPeer {
+                    group_tag,
+                    put_selector,
+                    keep_override_target,
+                    from_backup,
+                    to_backup,
+                    primary,
+                    reason,
+                } => {
+                    let encoded = crate::store::url_encode_component(&put_selector);
+                    let payload = json!({ "name": to_backup }).to_string();
+                    let put_res = Box::pin(self.clash_request(
+                        "PUT",
+                        &format!("/proxies/{encoded}"),
+                        Some(&payload),
+                    ))
+                    .await;
+                    if put_res.is_ok() {
+                        if let Ok(mut guard) = priority_desync_states().lock()
+                            && let Some(st) = guard.get_mut(&group_tag)
+                        {
+                            // Preserve remaining quarantine timer and step during intra-quarantine rotation.
+                            if keep_override_target.is_none() {
+                                st.override_target = Some(to_backup.clone());
+                            }
+                            st.on_backup = true;
+                            refresh_has_active_desync_override_locked(&guard);
+                        }
+                        #[cfg(feature = "switch-history")]
+                        if let Some(rec) = self.switch_history.get() {
+                            rec.record_desync_degradation_switch(
+                                now_unix.max(0) as u64,
+                                &group_tag,
+                                &from_backup,
+                                &to_backup,
+                                2,
+                                2,
+                                true,
+                                primary.as_deref(),
+                                false,
+                            );
+                        }
+                        #[cfg(not(feature = "switch-history"))]
+                        let _ = &primary;
+
+                        self.state.live.write().await.push_event(
+                            "warn",
+                            "priority_failover",
+                            &format!(
+                                "{put_selector} ({group_tag}): {from_backup} -> {to_backup} ({reason})"
+                            ),
+                        );
+                    }
+                }
+                DesyncTickAction::RestorePriorityGroup {
+                    group_tag,
+                    sel_tag,
+                    restore_target,
+                    from_backup,
+                    old_level,
+                    new_level,
+                    primary,
+                } => {
+                    let encoded = crate::store::url_encode_component(&sel_tag);
+                    let payload = json!({ "name": restore_target }).to_string();
+                    let put_res = Box::pin(self.clash_request(
+                        "PUT",
+                        &format!("/proxies/{encoded}"),
+                        Some(&payload),
+                    ))
+                    .await;
+                    if put_res.is_ok() {
+                        if let Ok(mut guard) = priority_desync_states().lock()
+                            && let Some(st) = guard.get_mut(&group_tag)
+                        {
+                            clear_override_fields(st);
+                            st.last_recovered_unix = now_unix;
+                            st.consecutive_degraded.clear();
+                            st.consecutive_healthy.clear();
+                            refresh_has_active_desync_override_locked(&guard);
+                        }
+                        #[cfg(feature = "switch-history")]
+                        if let Some(rec) = self.switch_history.get() {
+                            rec.record_desync_degradation_switch(
+                                now_unix.max(0) as u64,
+                                &group_tag,
+                                &from_backup,
+                                &restore_target,
+                                old_level,
+                                new_level,
+                                false,
+                                primary.as_deref(),
+                                true,
+                            );
+                        }
+                        #[cfg(not(feature = "switch-history"))]
+                        let _ = (&primary, old_level, new_level);
+
+                        self.state.live.write().await.push_event(
+                            "info",
+                            "priority_failover",
+                            &format!(
+                                "{sel_tag} ({group_tag}): {from_backup} -> {restore_target} (higher_priority_eligible)"
+                            ),
+                        );
+                    } else if let Ok(mut guard) = priority_desync_states().lock()
+                        && let Some(st) = guard.get_mut(&group_tag)
+                    {
+                        st.on_backup = true;
+                    }
+                }
+            }
+        }
+
+        if allow_oneshot_confirm
+            && need_oneshot_confirm
+            && !switched_to_backup
+            && self
+                .desync_confirm_in_flight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            if let Some(mgr) = self.self_weak.upgrade() {
+                tokio::spawn(async move {
+                    struct ConfirmGuard<'a>(&'a AtomicBool);
+                    impl Drop for ConfirmGuard<'_> {
+                        fn drop(&mut self) {
+                            self.0.store(false, Ordering::Release);
+                        }
+                    }
+                    let _guard = ConfirmGuard(&mgr.desync_confirm_in_flight);
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    if mgr.is_manually_stopped() || !mgr.state.live.read().await.core_running {
+                        return;
+                    }
+                    let _eval = mgr.desync_eval_lock.lock().await;
+                    Box::pin(mgr.tick_priority_desync_failover_live(None, false)).await;
+                });
+            } else {
+                self.desync_confirm_in_flight
+                    .store(false, Ordering::Release);
             }
         }
     }
@@ -16302,6 +19847,1481 @@ mod core_mgr_tests {
         assert_eq!(dec.to, "backup-vless");
         assert_eq!(dec.reason, "desync_degradation");
         assert!(dec.on_backup);
+    }
+
+    fn desync_runtime_test_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
+    type MockProbeHandler = std::sync::Mutex<Box<dyn Fn(&Value) -> Value + Send>>;
+
+    struct MockDesyncClash {
+        proxies: std::sync::Mutex<Value>,
+        failover_resp: std::sync::Mutex<Value>,
+        anomalies: std::sync::Mutex<Value>,
+        flight: std::sync::Mutex<Value>,
+        connections: std::sync::Mutex<Value>,
+        health: std::sync::Mutex<Value>,
+        domains: std::sync::Mutex<Value>,
+        probe_handler: MockProbeHandler,
+        put_status: std::sync::Mutex<u16>,
+        failover_hits: std::sync::atomic::AtomicUsize,
+        domains_hits: std::sync::atomic::AtomicUsize,
+        probe_requests: std::sync::Mutex<Vec<Value>>,
+        reset_requests: std::sync::Mutex<Vec<Value>>,
+        put_requests: std::sync::Mutex<Vec<(String, String)>>,
+    }
+
+    impl MockDesyncClash {
+        fn new(proxies: Value, failover_resp: Value) -> Arc<Self> {
+            Arc::new(Self {
+                proxies: std::sync::Mutex::new(proxies),
+                failover_resp: std::sync::Mutex::new(failover_resp),
+                anomalies: std::sync::Mutex::new(json!({"hosts": []})),
+                flight: std::sync::Mutex::new(json!({"events": []})),
+                connections: std::sync::Mutex::new(json!({"connections": []})),
+                health: std::sync::Mutex::new(json!({
+                    "config_state": {"pid": 4242},
+                    "uptime_secs": 120,
+                    "desync": {"post_hs_caps": 0, "adaptive_degradations": 0, "short_completed": 0}
+                })),
+                domains: std::sync::Mutex::new(json!({"domains": []})),
+                probe_handler: std::sync::Mutex::new(Box::new(|req| {
+                    json!({
+                        "host": req.get("host").and_then(Value::as_str).unwrap_or("video.test.local"),
+                        "outcome": {
+                            "ok": true,
+                            "verified_32k": true,
+                            "rx_wire_bytes": 32768,
+                            "rx_app_bytes": 32768,
+                            "rtt_ms": 48
+                        }
+                    })
+                })),
+                put_status: std::sync::Mutex::new(204),
+                failover_hits: std::sync::atomic::AtomicUsize::new(0),
+                domains_hits: std::sync::atomic::AtomicUsize::new(0),
+                probe_requests: std::sync::Mutex::new(Vec::new()),
+                reset_requests: std::sync::Mutex::new(Vec::new()),
+                put_requests: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+
+        async fn spawn(self: &Arc<Self>) -> (u16, tokio::task::JoinHandle<()>) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock desync clash");
+            let port = listener.local_addr().unwrap().port();
+            let state = Arc::clone(self);
+            let handle = tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    let st = Arc::clone(&state);
+                    tokio::spawn(async move {
+                        let mut raw = Vec::with_capacity(2048);
+                        let mut tmp = [0u8; 2048];
+                        let Some(hdr_end) = (loop {
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break Some(pos + 4);
+                            }
+                            let Ok(n) = sock.read(&mut tmp).await else {
+                                break None;
+                            };
+                            if n == 0 || raw.len() > 131_072 {
+                                break None;
+                            }
+                            raw.extend_from_slice(&tmp[..n]);
+                        }) else {
+                            return;
+                        };
+                        let hdr_str = String::from_utf8_lossy(&raw[..hdr_end]).to_string();
+                        let first_line = hdr_str.lines().next().unwrap_or("");
+                        let mut parts = first_line.split_whitespace();
+                        let method = parts.next().unwrap_or("").to_string();
+                        let raw_path = parts.next().unwrap_or("").to_string();
+                        let path = raw_path.split('?').next().unwrap_or("").to_string();
+                        let content_len = hdr_str
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        while raw.len() < hdr_end + content_len {
+                            let Ok(n) = sock.read(&mut tmp).await else {
+                                break;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&tmp[..n]);
+                        }
+                        let body_slice = &raw[hdr_end..raw.len().min(hdr_end + content_len)];
+                        let body_str = String::from_utf8_lossy(body_slice).to_string();
+
+                        let (status_line, resp_body) = match (method.as_str(), path.as_str()) {
+                            ("GET", "/proxies") => {
+                                ("200 OK", st.proxies.lock().unwrap().to_string())
+                            }
+                            ("GET", "/tachyon/failover") => {
+                                st.failover_hits
+                                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                ("200 OK", st.failover_resp.lock().unwrap().to_string())
+                            }
+                            ("GET", "/tachyon/anomalies") => {
+                                ("200 OK", st.anomalies.lock().unwrap().to_string())
+                            }
+                            ("GET", "/tachyon/flight") => {
+                                ("200 OK", st.flight.lock().unwrap().to_string())
+                            }
+                            ("GET", "/connections") => {
+                                ("200 OK", st.connections.lock().unwrap().to_string())
+                            }
+                            ("GET", "/tachyon/health") => {
+                                ("200 OK", st.health.lock().unwrap().to_string())
+                            }
+                            ("GET", "/tachyon/desync/domains") => {
+                                st.domains_hits
+                                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                ("200 OK", st.domains.lock().unwrap().to_string())
+                            }
+                            ("POST", "/tachyon/desync/probe") => {
+                                let req_val: Value =
+                                    serde_json::from_str(&body_str).unwrap_or_else(|_| json!({}));
+                                st.probe_requests.lock().unwrap().push(req_val.clone());
+                                let out = (st.probe_handler.lock().unwrap())(&req_val);
+                                ("200 OK", out.to_string())
+                            }
+                            ("POST", "/tachyon/outbound/reset") => {
+                                let req_val: Value =
+                                    serde_json::from_str(&body_str).unwrap_or_else(|_| json!({}));
+                                st.reset_requests.lock().unwrap().push(req_val);
+                                ("200 OK", json!({"ok": true}).to_string())
+                            }
+                            ("PUT", p) if p.starts_with("/proxies/") => {
+                                let sel_enc = p.trim_start_matches("/proxies/");
+                                let sel = sel_enc.replace("%20", " ");
+                                let req_val: Value =
+                                    serde_json::from_str(&body_str).unwrap_or_else(|_| json!({}));
+                                let next_name = req_val
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                st.put_requests
+                                    .lock()
+                                    .unwrap()
+                                    .push((sel.clone(), next_name.clone()));
+                                let code = *st.put_status.lock().unwrap();
+                                if code == 200 || code == 204 {
+                                    let mut pguard = st.proxies.lock().unwrap();
+                                    if let Some(obj) = pguard
+                                        .pointer_mut(&format!("/proxies/{sel}"))
+                                        .and_then(Value::as_object_mut)
+                                    {
+                                        obj.insert("now".to_string(), json!(next_name));
+                                    }
+                                    ("204 No Content", String::new())
+                                } else {
+                                    (
+                                        "500 Internal Server Error",
+                                        json!({"error": "forced"}).to_string(),
+                                    )
+                                }
+                            }
+                            _ => ("404 Not Found", "{}".to_string()),
+                        };
+
+                        let resp = format!(
+                            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+            (port, handle)
+        }
+    }
+
+    async fn setup_desync_test_env(
+        prefix: &str,
+        port: u16,
+        enabled: bool,
+        core_outbounds: Value,
+        sections: Vec<crate::store::RoutingSection>,
+    ) -> (std::path::PathBuf, Arc<AppState>, Arc<CoreManager>) {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_{prefix}_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let cfg_file = dir.join("core-config.json");
+        std::fs::write(
+            &cfg_file,
+            json!({
+                "experimental": {
+                    "clash_api": {
+                        "external_controller": format!("127.0.0.1:{port}"),
+                        "secret": ""
+                    }
+                },
+                "outbounds": core_outbounds
+            })
+            .to_string(),
+        )
+        .expect("write core-config.json");
+
+        let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+            d.settings.clash_api_secret.clear();
+            d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+            d.settings.priority_desync_degradation_failover = enabled;
+            d.sections = sections;
+        }
+        state.live.write().await.core_running = true;
+        CoreManager::invalidate_clash_cred_cache();
+        let mgr = CoreManager::new(Arc::clone(&state));
+        (dir, state, mgr)
+    }
+
+    fn base_sec_cfg(
+        id: &str,
+        bal_id: Option<&str>,
+        active_selected_tag: &str,
+    ) -> crate::store::RoutingSection {
+        crate::store::RoutingSection {
+            id: id.to_string(),
+            enabled: true,
+            label: format!("Sec {id}"),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            balancer_refs: bal_id.into_iter().map(str::to_string).collect(),
+            active_selected_tag: active_selected_tag.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_parse_desync_telemetry_uses_chains_last_and_ignores_zero_speed() {
+        let anomalies = json!({
+            "hosts": [
+                {
+                    "host": "video.test.local",
+                    "last_outbound": "desync-primary",
+                    "fail_count": 3,
+                    "stall_count": 2,
+                    "truncated_responses": 0,
+                    "last_err_class": "stall"
+                }
+            ]
+        });
+        let conns = json!({
+            "connections": [
+                {
+                    "id": "c1",
+                    "chains": ["direct", "sel-main", "desync-primary"],
+                    "downloadSpeed": 90_000u64,
+                    "upload": 512,
+                    "download": 16_384
+                },
+                {
+                    "id": "c2",
+                    "chains": ["sel-main", "wg-backup"],
+                    "downloadSpeed": 0u64
+                },
+                {
+                    "id": "c3",
+                    "chains": ["sel-main", "wg-backup-1"],
+                    "downloadSpeed": 500_000u64
+                }
+            ]
+        });
+        let tel =
+            parse_desync_telemetry_from_anomalies_and_connections(Some(&anomalies), Some(&conns));
+        let p = tel.get("desync-primary").expect("desync-primary parsed");
+        assert!(is_node_desync_degraded(p));
+        assert_eq!(p.stall_count, 2);
+        let zero_b = tel.get("wg-backup").expect("wg-backup zero speed conn");
+        assert!(zero_b.avg_throughput_bps.is_none());
+        assert!(!is_node_desync_degraded(zero_b));
+        let fast_b = tel.get("wg-backup-1").expect("wg-backup-1 parsed");
+        assert!(fast_b.handshake_ok);
+        assert!(!is_node_desync_degraded(fast_b));
+
+        assert!(parse_iso8601_utc_millis("2026-12-09T01:00:00.500Z").is_some());
+        assert_eq!(
+            parse_iso8601_utc_millis("2026-12-09T01:00:01Z").unwrap()
+                - parse_iso8601_utc_millis("2026-12-09T01:00:00Z").unwrap(),
+            1_000
+        );
+        assert!(parse_iso8601_utc_millis("not-a-date").is_none());
+    }
+
+    #[test]
+    fn test_desync_probe_and_recovery_classification_and_recipe_lookup() {
+        assert_eq!(
+            classify_desync_probe_outcome(&json!({
+                "host": "video.test.local",
+                "outcome": {
+                    "ok": true,
+                    "verified_32k": true,
+                    "rx_wire_bytes": 32768,
+                    "rtt_ms": 50
+                }
+            })),
+            DesyncProbeVerdict::Healthy
+        );
+        assert_eq!(
+            classify_desync_probe_outcome(&json!({
+                "host": "video.test.local",
+                "outcome": {
+                    "ok": false,
+                    "block_reason": "cap_16k",
+                    "rx_wire_bytes": 16384
+                }
+            })),
+            DesyncProbeVerdict::Degraded("cap_16k".to_string())
+        );
+        assert_eq!(
+            classify_desync_probe_outcome(&json!({
+                "host": "video.test.local",
+                "outcome": {
+                    "ok": true,
+                    "verified_32k": false,
+                    "rx_app_bytes": 16384
+                }
+            })),
+            DesyncProbeVerdict::Inconclusive
+        );
+        assert_eq!(
+            classify_desync_probe_outcome(&json!({
+                "host": "rr1---sn-test.cdn.test.local",
+                "outcome": {
+                    "ok": false,
+                    "block_reason": "closed_short",
+                    "rtt_ms": 80
+                }
+            })),
+            DesyncProbeVerdict::CleanMediaClosedShort
+        );
+        // Generic non-rr*---sn-* host returns Degraded until dynamically learned via >= 64 KiB bulk transfer
+        let generic_short_probe = json!({
+            "host": "media-edge-2.cdn.test.local",
+            "outcome": {
+                "ok": false,
+                "block_reason": "closed_short",
+                "rtt_ms": 80
+            }
+        });
+        assert_eq!(
+            classify_desync_probe_outcome(&generic_short_probe),
+            DesyncProbeVerdict::Degraded("closed_short".to_string())
+        );
+        let mut bulk_hosts = HashSet::new();
+        bulk_hosts.insert("media-edge-2.cdn.test.local".to_string());
+        assert_eq!(
+            classify_desync_probe_outcome_with_bulk_hosts(&generic_short_probe, &bulk_hosts),
+            DesyncProbeVerdict::CleanMediaClosedShort
+        );
+
+        // Recovery after shaping treats Verified32k <204_800 B/s with rtt>=180 as still shaped
+        assert!(matches!(
+            classify_desync_recovery_probe_outcome(
+                &json!({
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rtt_ms": 280
+                    }
+                }),
+                "video.test.local",
+                true,
+                false
+            ),
+            DesyncProbeVerdict::Degraded(_)
+        ));
+        assert_eq!(
+            classify_desync_recovery_probe_outcome(
+                &json!({
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rtt_ms": 40
+                    }
+                }),
+                "video.test.local",
+                true,
+                false
+            ),
+            DesyncProbeVerdict::Healthy
+        );
+        assert_eq!(
+            classify_desync_recovery_probe_outcome(
+                &json!({
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "closed_short",
+                        "rtt_ms": 110
+                    }
+                }),
+                "rr1---sn-test.cdn.test.local",
+                false,
+                true
+            ),
+            DesyncProbeVerdict::Healthy
+        );
+
+        let domains = json!({
+            "domains": [
+                { "host": "test.local", "recipe_id": 10 },
+                { "host": "video.test.local|edge", "recipe_id": 42 },
+                { "host": "sub.video.test.local", "recipe_id": 99 }
+            ]
+        });
+        assert_eq!(
+            lookup_desync_recipe_id(Some(&domains), "video.test.local"),
+            Some(42)
+        );
+        assert_eq!(
+            lookup_desync_recipe_id(Some(&domains), "cdn.video.test.local"),
+            Some(42)
+        );
+        assert_eq!(
+            lookup_desync_recipe_id(Some(&domains), "api.test.local"),
+            Some(10)
+        );
+        assert_eq!(
+            lookup_desync_recipe_id(Some(&domains), "unrelated.example.invalid"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn test_desync_failover_fast_gate_and_topologies() {
+        let _guard = desync_runtime_test_lock().lock().await;
+        reset_priority_desync_runtime_state();
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_fast_gate_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_file = dir.join("core.json");
+        let write_cfg = |outbounds: Value| {
+            std::fs::write(&cfg_file, json!({ "outbounds": outbounds }).to_string()).unwrap();
+        };
+
+        let bal_outbounds = json!([
+            {"tag": "desync-primary", "type": "desync"},
+            {"tag": "wg-backup", "type": "wireguard"},
+            {"tag": "bal-s1-b1", "type": "urltest", "mode": "priority", "outbounds": ["desync-primary", "wg-backup"],
+             "tiers": [["desync-primary"], ["wg-backup"]]},
+            {"tag": "sel-s1", "type": "selector", "outbounds": ["bal-s1-b1", "wg-backup"], "default": "bal-s1-b1"}
+        ]);
+        write_cfg(bal_outbounds);
+
+        let st = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+        let mgr = CoreManager::new(Arc::clone(&st));
+        {
+            let mut d = st.data.write().await;
+            d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+            d.settings.priority_desync_degradation_failover = false;
+            d.sections = vec![base_sec_cfg("s1", Some("b1"), "bal-s1-b1")];
+        }
+        {
+            let d = st.data.read().await;
+            assert!(
+                !mgr.check_desync_failover_fast_gate(&d),
+                "disabled flag must fast-exit"
+            );
+        }
+        st.data
+            .write()
+            .await
+            .settings
+            .priority_desync_degradation_failover = true;
+        {
+            let d = st.data.read().await;
+            assert!(
+                mgr.check_desync_failover_fast_gate(&d),
+                "Topology 1 bal-* must be eligible"
+            );
+        }
+
+        // Direct selector (Topology 2)
+        write_cfg(json!([
+            {"tag": "desync-primary", "type": "direct"},
+            {"tag": "wg-backup-1", "type": "wireguard"},
+            {"tag": "sel-s2", "type": "selector", "outbounds": ["desync-primary", "wg-backup-1"], "default": "desync-primary"}
+        ]));
+        {
+            let mut d = st.data.write().await;
+            d.sections = vec![base_sec_cfg("s2", None, "")];
+        }
+        {
+            let d = st.data.read().await;
+            assert!(
+                mgr.check_desync_failover_fast_gate(&d),
+                "Topology 2 direct sel-* must be eligible"
+            );
+        }
+        // Manually pinned on backup -> not eligible
+        {
+            let mut d = st.data.write().await;
+            d.sections = vec![base_sec_cfg("s2", None, "wg-backup-1")];
+        }
+        {
+            let d = st.data.read().await;
+            assert!(
+                !mgr.check_desync_failover_fast_gate(&d),
+                "manual backup pin must skip desync gate"
+            );
+        }
+
+        reset_priority_desync_runtime_state();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_tick_priority_desync_failover_mock_clash_lifecycle() {
+        Box::pin(async {
+            let _guard = desync_runtime_test_lock().lock().await;
+            reset_priority_desync_runtime_state();
+
+            let proxies = json!({
+                "proxies": {
+                    "sel-sec": { "type": "Selector", "now": "bal-sec-auto-failover", "all": ["bal-sec-auto-failover", "wg-backup", "wg-backup-2"] },
+                    "bal-sec-auto-failover": { "type": "URLTest", "now": "desync-primary", "all": ["desync-primary", "wg-backup", "wg-backup-2"] },
+                    "desync-primary": { "type": "Direct", "alive": true, "history": [{"delay": 45}] },
+                    "wg-backup": { "type": "WireGuard", "alive": true, "history": [{"delay": 35}] },
+                    "wg-backup-2": { "type": "WireGuard", "alive": true, "history": [{"delay": 95}] }
+                }
+            });
+            let failover = json!({
+                "groups": [{
+                    "tag": "bal-sec-auto-failover",
+                    "mode": "priority",
+                    "tiers": [["desync-primary"], ["wg-backup", "wg-backup-2"]],
+                    "current": "desync-primary",
+                    "selected": "desync-primary"
+                }]
+            });
+            let mock = MockDesyncClash::new(proxies, failover);
+            *mock.domains.lock().unwrap() = json!({
+                "domains": [{ "host": "video.test.local", "recipe_id": 77 }]
+            });
+            let (port, srv) = mock.spawn().await;
+
+            let outbounds = json!([
+                {"tag": "desync-primary", "type": "desync"},
+                {"tag": "wg-backup", "type": "wireguard"},
+                {"tag": "wg-backup-2", "type": "wireguard"},
+                {"tag": "bal-sec-auto-failover", "type": "urltest", "mode": "priority", "outbounds": ["desync-primary", "wg-backup", "wg-backup-2"],
+                 "tiers": [["desync-primary"], ["wg-backup", "wg-backup-2"]]},
+                {"tag": "sel-sec", "type": "selector", "outbounds": ["bal-sec-auto-failover", "wg-backup", "wg-backup-2"], "default": "bal-sec-auto-failover"}
+            ]);
+            let (dir, state, mgr) = setup_desync_test_env(
+                "desync_life",
+                port,
+                true,
+                outbounds,
+                vec![base_sec_cfg("sec", None, "bal-sec-auto-failover")],
+            )
+            .await;
+
+            // 1. Paused H2 keepalive at 16 KiB returns Verified32k -> cached in verified_idle_conns
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rx_app_bytes": 32768,
+                        "rtt_ms": 30
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "idle-h2",
+                    "chains": ["sel-sec", "bal-sec-auto-failover", "desync-primary"],
+                    "upload": 600,
+                    "download": 16384,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            let t0 = 1_796_780_000i64;
+            mgr.tick_priority_desync_failover_at(t0, t0 * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 3, (t0 + 3) * 1000, 120).await;
+            assert_eq!(mock.probe_requests.lock().unwrap().len(), 1, "verified idle conn must cache and probe only once");
+            assert_eq!(mock.probe_requests.lock().unwrap()[0]["recipe_id"], json!(77));
+            assert!(active_desync_selector_overrides().is_empty());
+
+            // 2. Cap16k suspect triggers failover on 2nd strike + resets stalled sockets with 5000ms threshold
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "cap_16k",
+                        "rx_wire_bytes": 16384,
+                        "rtt_ms": 95
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "cap-conn",
+                    "chains": ["sel-sec", "bal-sec-auto-failover", "desync-primary"],
+                    "upload": 900,
+                    "download": 16384,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            mgr.tick_priority_desync_failover_at(t0 + 25, (t0 + 25) * 1000, 120).await;
+            assert_eq!(mock.probe_requests.lock().unwrap().len(), 2, "Strike 1 probes fresh suspect");
+            assert!(active_desync_selector_overrides().is_empty(), "Strike 1 must not switch yet");
+            // Strike 2 confirm tick (>=1.2s later)
+            mgr.tick_priority_desync_failover_at(t0 + 28, (t0 + 28) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-sec/now").and_then(Value::as_str),
+                Some("wg-backup")
+            );
+            assert_eq!(state.data.read().await.sections[0].active_selected_tag, "bal-sec-auto-failover");
+            assert_eq!(active_desync_selector_overrides().len(), 1);
+            {
+                let resets = mock.reset_requests.lock().unwrap();
+                assert_eq!(resets.len(), 1);
+                assert_eq!(resets[0]["tag"], json!("desync-primary"));
+                assert_eq!(resets[0]["stalled_only_ms"], json!(5000));
+            }
+
+            // 3. Dead backup rotation (wg-backup alive=false -> switches to wg-backup-2)
+            mock.proxies.lock().unwrap()["proxies"]["wg-backup"]["alive"] = json!(false);
+            mgr.tick_priority_desync_failover_at(t0 + 40, (t0 + 40) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-sec/now").and_then(Value::as_str),
+                Some("wg-backup-2")
+            );
+
+            // 4. Recovery after cooldown (2 healthy probes >= 15s apart, NO outbound reset on backup!)
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rtt_ms": 40
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({ "connections": [] });
+            mgr.tick_priority_desync_failover_at(t0 + 160, (t0 + 160) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-sec/now").and_then(Value::as_str),
+                Some("wg-backup-2"),
+                "first recovery check must not restore yet"
+            );
+            mgr.tick_priority_desync_failover_at(t0 + 178, (t0 + 178) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-sec/now").and_then(Value::as_str),
+                Some("bal-sec-auto-failover")
+            );
+            assert!(active_desync_selector_overrides().is_empty());
+            assert_eq!(mock.reset_requests.lock().unwrap().len(), 1, "recovery must NEVER reset backup sockets");
+
+            // 5. FlightError + HTTP 500 PUT rollback + manual selection suppression + live tick method
+            *mock.put_status.lock().unwrap() = 500;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64;
+            *mock.flight.lock().unwrap() = json!({
+                "entries": [
+                    {
+                        "id": 91u64,
+                        "timestamp_ms": now_ms - 500,
+                        "status": "error",
+                        "error_kind": "tcp_reset",
+                        "outbound": "desync-primary",
+                        "host": "video.test.local:443"
+                    },
+                    {
+                        "id": 92u64,
+                        "timestamp_ms": now_ms - 400,
+                        "status": "error",
+                        "error_kind": "tcp_reset",
+                        "outbound": "desync-primary",
+                        "host": "video.test.local:443"
+                    }
+                ]
+            });
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "connect_err",
+                        "rtt_ms": 350
+                    }
+                })
+            });
+            mgr.tick_priority_desync_failover().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            mgr.tick_priority_desync_failover_at(t0 + 500, (t0 + 500) * 1000, 120).await;
+            assert!(active_desync_selector_overrides().is_empty(), "PUT 500 must roll back override");
+
+            // Manual pin suppression
+            *mock.put_status.lock().unwrap() = 204;
+            mock.failover_resp.lock().unwrap()["groups"][0]["manual_selected"] = json!("desync-primary");
+            mgr.tick_priority_desync_failover_at(t0 + 600, (t0 + 600) * 1000, 120).await;
+            assert!(active_desync_selector_overrides().is_empty());
+
+            srv.abort();
+            reset_priority_desync_runtime_state();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_direct_selector_topology_and_reload_override_survival() {
+        Box::pin(async {
+            let _guard = desync_runtime_test_lock().lock().await;
+            reset_priority_desync_runtime_state();
+
+            let proxies = json!({
+                "proxies": {
+                    "sel-direct": { "type": "Selector", "now": "desync-primary", "all": ["desync-primary", "wg-backup-1", "wg-backup"] },
+                    "desync-primary": { "type": "Direct", "alive": true },
+                    "wg-backup-1": { "type": "WireGuard", "alive": true, "history": [{"delay": 45}] },
+                    "wg-backup": { "type": "WireGuard", "alive": true, "history": [{"delay": 60}] }
+                }
+            });
+            let mock = MockDesyncClash::new(proxies, json!({"groups": []}));
+            *mock.domains.lock().unwrap() = json!({
+                "domains": [{ "host": "video.test.local", "recipe_id": 5 }]
+            });
+            let (port, srv) = mock.spawn().await;
+
+            let outbounds = json!([
+                {"tag": "desync-primary", "type": "direct"},
+                {"tag": "wg-backup-1", "type": "wireguard"},
+                {"tag": "wg-backup", "type": "wireguard"},
+                {"tag": "sel-direct", "type": "selector", "outbounds": ["desync-primary", "wg-backup-1", "wg-backup"], "default": "desync-primary"}
+            ]);
+            let (dir, state, mgr) = setup_desync_test_env(
+                "desync_direct",
+                port,
+                true,
+                outbounds,
+                vec![base_sec_cfg("direct", None, "")],
+            )
+            .await;
+
+            // Active Cap16k stall on direct selector -> fails over to wg-backup-1 with ZERO /tachyon/failover calls!
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "cap_16k",
+                        "rx_wire_bytes": 16384,
+                        "rtt_ms": 80
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "dir-1",
+                    "chains": ["sel-direct", "desync-primary"],
+                    "upload": 800,
+                    "download": 16384,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            let t0 = 1_796_781_000i64;
+            mgr.tick_priority_desync_failover_at(t0, t0 * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 3, (t0 + 3) * 1000, 120).await;
+            assert_eq!(mock.failover_hits.load(std::sync::atomic::Ordering::SeqCst), 0, "Topology 2 must never query /tachyon/failover");
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-direct/now").and_then(Value::as_str),
+                Some("wg-backup-1")
+            );
+            assert_eq!(
+                active_desync_selector_overrides(),
+                vec![("direct".to_string(), "sel-direct".to_string(), "wg-backup-1".to_string())]
+            );
+
+            // Simulate in_place reload (e.g. dynamic pool update): sync + restore must preserve override and NOT persist backup into store/selector_state.json
+            mgr.sync_active_selectors_from_runtime().await;
+            assert_eq!(state.data.read().await.sections[0].active_selected_tag, "");
+            // Simulate runtime resetting selector back to primary during reload, then restore_saved_selectors re-applies backup override
+            mock.proxies.lock().unwrap()["proxies"]["sel-direct"]["now"] = json!("desync-primary");
+            let store_snap = state.data.read().await.clone();
+            mgr.restore_saved_selectors(&store_snap).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-direct/now").and_then(Value::as_str),
+                Some("wg-backup-1")
+            );
+
+            // Recovery restores back to desync-primary
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rtt_ms": 40
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({ "connections": [] });
+            mgr.tick_priority_desync_failover_at(t0 + 130, (t0 + 130) * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 148, (t0 + 148) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-direct/now").and_then(Value::as_str),
+                Some("desync-primary")
+            );
+            assert!(active_desync_selector_overrides().is_empty());
+
+            srv.abort();
+            reset_priority_desync_runtime_state();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_evening_shaping_active_demand_and_recovery_throttle() {
+        Box::pin(async {
+            let _guard = desync_runtime_test_lock().lock().await;
+            reset_priority_desync_runtime_state();
+
+            let proxies = json!({
+                "proxies": {
+                    "sel-shape": { "type": "Selector", "now": "desync-primary", "all": ["desync-primary", "wg-backup"] },
+                    "desync-primary": { "type": "Direct", "alive": true },
+                    "wg-backup": { "type": "WireGuard", "alive": true, "history": [{"delay": 50}] }
+                }
+            });
+            let mock = MockDesyncClash::new(proxies, json!({"groups": []}));
+            let (port, srv) = mock.spawn().await;
+            let outbounds = json!([
+                {"tag": "desync-primary", "type": "direct"},
+                {"tag": "wg-backup", "type": "wireguard"},
+                {"tag": "sel-shape", "type": "selector", "outbounds": ["desync-primary", "wg-backup"], "default": "desync-primary"}
+            ]);
+            let (dir, _state, mgr) = setup_desync_test_env(
+                "desync_shape",
+                port,
+                true,
+                outbounds,
+                vec![base_sec_cfg("shape", None, "desync-primary")],
+            )
+            .await;
+
+            // Even if confirm probe returns Verified32k (32 KiB fast), shaping goodput <262_144 B/s MUST NOT be vetoed!
+            let t0 = 1_796_782_000i64;
+            // Tick 0: initialize window
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "sh-1",
+                    "chains": ["sel-shape", "desync-primary"],
+                    "upload": 2000,
+                    "download": 50_000,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            mgr.tick_priority_desync_failover_at(t0, t0 * 1000, 120).await;
+
+            // Tick 1 (+3s): +360_000 B/s (>=307_200 healthy bulk -> no shaping strike)
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "sh-1",
+                    "chains": ["sel-shape", "desync-primary"],
+                    "upload": 2000,
+                    "download": 1_250_000,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            mgr.tick_priority_desync_failover_at(t0 + 3, (t0 + 3) * 1000, 120).await;
+            assert!(active_desync_selector_overrides().is_empty());
+
+            // Ticks 2 & 3: +150_000 bytes over 3s (~50 KiB/s < 262_144) on Strike 1 & Strike 2 -> triggers failover despite Verified32k!
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "sh-1",
+                    "chains": ["sel-shape", "desync-primary"],
+                    "upload": 2000,
+                    "download": 1_400_000,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            mgr.tick_priority_desync_failover_at(t0 + 6, (t0 + 6) * 1000, 120).await;
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "sh-1",
+                    "chains": ["sel-shape", "desync-primary"],
+                    "upload": 2000,
+                    "download": 1_550_000,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            mgr.tick_priority_desync_failover_at(t0 + 9, (t0 + 9) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-shape/now").and_then(Value::as_str),
+                Some("wg-backup")
+            );
+
+            // Recovery after cooldown: slow Verified32k (32768 B / 260 ms ~= 126 KiB/s < 204_800 && rtt>=180) holds backup!
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rtt_ms": 260
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({ "connections": [] });
+            mgr.tick_priority_desync_failover_at(t0 + 135, (t0 + 135) * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 153, (t0 + 153) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-shape/now").and_then(Value::as_str),
+                Some("wg-backup"),
+                "shaped recovery probe must NOT restore desync"
+            );
+
+            // Unshaped fast Verified32k restores desync
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": true,
+                        "verified_32k": true,
+                        "rx_wire_bytes": 32768,
+                        "rtt_ms": 45
+                    }
+                })
+            });
+            mgr.tick_priority_desync_failover_at(t0 + 170, (t0 + 170) * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 188, (t0 + 188) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-shape/now").and_then(Value::as_str),
+                Some("desync-primary")
+            );
+
+            srv.abort();
+            reset_priority_desync_runtime_state();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_media_edge_closed_short_immunity_and_media_only_recovery() {
+        Box::pin(async {
+            let _guard = desync_runtime_test_lock().lock().await;
+            reset_priority_desync_runtime_state();
+
+            let proxies = json!({
+                "proxies": {
+                    "sel-media-edge": { "type": "Selector", "now": "desync-primary", "all": ["desync-primary", "wg-backup"] },
+                    "desync-primary": { "type": "Direct", "alive": true },
+                    "wg-backup": { "type": "WireGuard", "alive": true, "history": [{"delay": 50}] }
+                }
+            });
+            let mock = MockDesyncClash::new(proxies, json!({"groups": []}));
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "closed_short",
+                        "rtt_ms": 65
+                    }
+                })
+            });
+            let (port, srv) = mock.spawn().await;
+            let outbounds = json!([
+                {"tag": "desync-primary", "type": "direct"},
+                {"tag": "wg-backup", "type": "wireguard"},
+                {"tag": "sel-media-edge", "type": "selector", "outbounds": ["desync-primary", "wg-backup"], "default": "desync-primary"}
+            ]);
+            let (dir, _state, mgr) = setup_desync_test_env(
+                "desync_media_edge",
+                port,
+                true,
+                outbounds,
+                vec![base_sec_cfg("media-edge", None, "desync-primary")],
+            )
+            .await;
+
+            let t0 = 1_796_783_000i64;
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "media-edge-1",
+                    "chains": ["sel-media-edge", "desync-primary"],
+                    "upload": 512,
+                    "download": 18_000,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "rr1---sn-test.cdn.test.local", "destinationPort": "443" }
+                }]
+            });
+            for step in [0i64, 3, 6, 9] {
+                mgr.tick_priority_desync_failover_at(t0 + step, (t0 + step) * 1000, 120).await;
+            }
+            assert!(active_desync_selector_overrides().is_empty(), "media-edge clean ClosedShort must never fail over");
+            assert_eq!(mock.probe_requests.lock().unwrap().len(), 1, "clean media ClosedShort idle socket must be cached");
+
+            // Dynamic verified_bulk_hosts heuristic: a non-rr*---sn-* CDN host that transferred >= 65_536 bytes
+            // over desync is tracked dynamically and also treated as CleanMediaClosedShort on bare GET /.
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [
+                    {
+                        "id": "bulk-cdn-1",
+                        "chains": ["sel-media-edge", "desync-primary"],
+                        "upload": 512,
+                        "download": 98_304,
+                        "start": "2026-12-09T01:00:00Z",
+                        "metadata": { "host": "edge-dyn.cdn.test.local", "destinationPort": "443" }
+                    },
+                    {
+                        "id": "idle-dyn-1",
+                        "chains": ["sel-media-edge", "desync-primary"],
+                        "upload": 512,
+                        "download": 18_000,
+                        "start": "2026-12-09T01:00:00Z",
+                        "metadata": { "host": "edge-dyn.cdn.test.local", "destinationPort": "443" }
+                    }
+                ]
+            });
+            for step in [12i64, 15] {
+                mgr.tick_priority_desync_failover_at(t0 + step, (t0 + step) * 1000, 120).await;
+            }
+            assert!(
+                active_desync_selector_overrides().is_empty(),
+                "dynamic verified_bulk_hosts CDN host returning fast ClosedShort must never fail over"
+            );
+            {
+                let tr = desync_telemetry_tracker().lock().unwrap();
+                assert!(tr.verified_bulk_hosts.contains("edge-dyn.cdn.test.local"));
+                assert!(tr.verified_bulk_hosts.len() <= DESYNC_VERIFIED_BULK_HOSTS_CAP);
+            }
+
+            // Force failover via flight connect_err when only media host is known -> recovery must NOT deadlock on clean ClosedShort!
+            *mock.domains.lock().unwrap() = json!({
+                "domains": [{ "host": "rr1---sn-test.cdn.test.local", "recipe_id": 12 }]
+            });
+            *mock.flight.lock().unwrap() = json!({
+                "entries": [
+                    {
+                        "id": 500u64,
+                        "timestamp_ms": (t0 + 20) * 1000,
+                        "status": "error",
+                        "error_kind": "eof_early",
+                        "outbound": "desync-primary",
+                        "host": "rr1---sn-test.cdn.test.local:443"
+                    },
+                    {
+                        "id": 501u64,
+                        "timestamp_ms": (t0 + 20) * 1000 + 50,
+                        "status": "error",
+                        "error_kind": "eof_early",
+                        "outbound": "desync-primary",
+                        "host": "rr1---sn-test.cdn.test.local:443"
+                    }
+                ]
+            });
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "connect_err",
+                        "rtt_ms": 200
+                    }
+                })
+            });
+            mgr.tick_priority_desync_failover_at(t0 + 20, (t0 + 20) * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 23, (t0 + 23) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-media-edge/now").and_then(Value::as_str),
+                Some("wg-backup")
+            );
+
+            // Recovery returns clean fast ClosedShort with 0 new health degradations -> must recover cleanly
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "closed_short",
+                        "rtt_ms": 75
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({ "connections": [] });
+            mgr.tick_priority_desync_failover_at(t0 + 150, (t0 + 150) * 1000, 120).await;
+            mgr.tick_priority_desync_failover_at(t0 + 168, (t0 + 168) * 1000, 120).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-media-edge/now").and_then(Value::as_str),
+                Some("desync-primary"),
+                "media-only recovery with clean ClosedShort must not deadlock"
+            );
+
+            // Verify verified_bulk_hosts stays bounded <= 128 entries
+            {
+                let mut tr_guard = desync_telemetry_tracker().lock().unwrap();
+                let tr = &mut *tr_guard;
+                for i in 0..200 {
+                    record_verified_bulk_host(
+                        &mut tr.verified_bulk_hosts,
+                        &mut tr.verified_bulk_order,
+                        &format!("edge-{i}.cdn.test.local"),
+                    );
+                }
+                assert_eq!(tr.verified_bulk_hosts.len(), DESYNC_VERIFIED_BULK_HOSTS_CAP);
+                assert_eq!(tr.verified_bulk_order.len(), DESYNC_VERIFIED_BULK_HOSTS_CAP);
+                assert!(!tr.verified_bulk_hosts.contains("edge-0.cdn.test.local"));
+                assert!(tr.verified_bulk_hosts.contains("edge-199.cdn.test.local"));
+            }
+
+            srv.abort();
+            reset_priority_desync_runtime_state();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_stepped_quarantine_and_idle_window_recovery() {
+        Box::pin(async {
+            let _guard = desync_runtime_test_lock().lock().await;
+            reset_priority_desync_runtime_state();
+
+            let proxies = json!({
+                "proxies": {
+                    "sel-lad": { "type": "Selector", "now": "desync-primary", "all": ["desync-primary", "wg-backup"] },
+                    "desync-primary": { "type": "Direct", "alive": true },
+                    "wg-backup": { "type": "WireGuard", "alive": true, "history": [{"delay": 40}] }
+                }
+            });
+            let mock = MockDesyncClash::new(proxies, json!({"groups": []}));
+            *mock.domains.lock().unwrap() = json!({
+                "domains": [{ "host": "video.test.local", "recipe_id": 8 }]
+            });
+            let (port, srv) = mock.spawn().await;
+            let outbounds = json!([
+                {"tag": "desync-primary", "type": "direct"},
+                {"tag": "wg-backup", "type": "wireguard"},
+                {"tag": "sel-lad", "type": "selector", "outbounds": ["desync-primary", "wg-backup"], "default": "desync-primary"}
+            ]);
+            let (dir, _state, mgr) = setup_desync_test_env(
+                "desync_ladder",
+                port,
+                true,
+                outbounds,
+                vec![base_sec_cfg("lad", None, "desync-primary")],
+            )
+            .await;
+
+            async fn trigger_cap_failover(
+                base_t: i64,
+                fid: u64,
+                mock_c: &MockDesyncClash,
+                mgr_c: &CoreManager,
+            ) {
+                *mock_c.probe_handler.lock().unwrap() = Box::new(|req| {
+                    json!({
+                        "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                        "outcome": {
+                            "ok": false,
+                            "block_reason": "cap_16k",
+                            "rx_wire_bytes": 16384,
+                            "rtt_ms": 90
+                        }
+                    })
+                });
+                *mock_c.flight.lock().unwrap() = json!({
+                    "entries": [
+                        {
+                            "id": fid * 2,
+                            "timestamp_ms": base_t * 1000,
+                            "status": "error",
+                            "error_kind": "tcp_reset",
+                            "outbound": "desync-primary",
+                            "host": "video.test.local:443"
+                        },
+                        {
+                            "id": fid * 2 + 1,
+                            "timestamp_ms": base_t * 1000 + 50,
+                            "status": "error",
+                            "error_kind": "tcp_reset",
+                            "outbound": "desync-primary",
+                            "host": "video.test.local:443"
+                        }
+                    ]
+                });
+                mgr_c.tick_priority_desync_failover_with_ladder_at(base_t, base_t * 1000).await;
+                mgr_c.tick_priority_desync_failover_with_ladder_at(base_t + 3, (base_t + 3) * 1000).await;
+                *mock_c.flight.lock().unwrap() = json!({"entries": []});
+            }
+
+            let t0 = 1_796_784_000i64;
+            // Step 0: 120s quarantine + Idle-Window recovery deferral
+            trigger_cap_failover(t0, 10, &mock, &mgr).await;
+            assert_eq!(mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str), Some("wg-backup"));
+
+            // Not ready at +110s
+            *mock.probe_handler.lock().unwrap() = Box::new(|_| json!({"outcome": {"ok": true, "verified_32k": true, "rx_wire_bytes": 32768, "rtt_ms": 30}}));
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 110, (t0 + 110) * 1000).await;
+            assert_eq!(mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str), Some("wg-backup"));
+
+            // Passes 2 healthy probes at +125s and +142s while backup has active stream (>= 32 KiB/s) -> DEFER restore!
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "bk-stream",
+                    "chains": ["sel-lad", "wg-backup"],
+                    "download": 100_000,
+                    "start": "2026-12-09T01:00:00Z"
+                }]
+            });
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 125, (t0 + 125) * 1000).await;
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "bk-stream",
+                    "chains": ["sel-lad", "wg-backup"],
+                    "download": 1_500_000,
+                    "start": "2026-12-09T01:00:00Z"
+                }]
+            });
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 142, (t0 + 142) * 1000).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str),
+                Some("wg-backup"),
+                "active backup download must defer switchback"
+            );
+
+            // Backup stream goes idle for 2 consecutive 3s ticks -> restores primary
+            *mock.connections.lock().unwrap() = json!({ "connections": [] });
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 145, (t0 + 145) * 1000).await;
+            assert_eq!(mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str), Some("wg-backup"));
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 148, (t0 + 148) * 1000).await;
+            assert_eq!(mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str), Some("desync-primary"));
+
+            // Repeat failover within 1800s -> steps up to Step 1 (900s)
+            trigger_cap_failover(t0 + 200, 11, &mock, &mgr).await;
+            *mock.probe_handler.lock().unwrap() = Box::new(|_| json!({"outcome": {"ok": true, "verified_32k": true, "rx_wire_bytes": 32768, "rtt_ms": 30}}));
+            // At +350s (150s < 900s), must STILL stay quarantined!
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 350, (t0 + 350) * 1000).await;
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 370, (t0 + 370) * 1000).await;
+            assert_eq!(mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str), Some("wg-backup"));
+
+            // After >=900s (+1110s, +1128s, +1131s, +1134s), recovers to desync-primary
+            for dt in [1110i64, 1128, 1131, 1134] {
+                mgr.tick_priority_desync_failover_with_ladder_at(t0 + dt, (t0 + dt) * 1000).await;
+            }
+            assert_eq!(mock.proxies.lock().unwrap().pointer("/proxies/sel-lad/now").and_then(Value::as_str), Some("desync-primary"));
+
+            srv.abort();
+            reset_priority_desync_runtime_state();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_generic_backup_ranking_and_intra_quarantine_rotation() {
+        Box::pin(async {
+            let _guard = desync_runtime_test_lock().lock().await;
+            reset_priority_desync_runtime_state();
+
+            let proxies = json!({
+                "proxies": {
+                    "sel-rank": {
+                        "type": "Selector",
+                        "now": "bal-rank-auto-failover",
+                        "all": [
+                            "bal-rank-auto-failover",
+                            "wg-tier2-slow",
+                            "wg-tier2-dead",
+                            "wg-tier2-tel-dead",
+                            "wg-tier2-fast",
+                            "wg-tier3-fast"
+                        ]
+                    },
+                    "bal-rank-auto-failover": {
+                        "type": "URLTest",
+                        "now": "desync-primary",
+                        "all": [
+                            "desync-primary",
+                            "wg-tier2-slow",
+                            "wg-tier2-dead",
+                            "wg-tier2-tel-dead",
+                            "wg-tier2-fast",
+                            "wg-tier3-fast"
+                        ],
+                        "telemetry": {
+                            "wg-tier2-tel-dead": { "rtt_ms": 0, "loss_penalty_ms": 160, "quarantined": false }
+                        }
+                    },
+                    "desync-primary": { "type": "Direct", "alive": true },
+                    "wg-tier2-slow": { "type": "WireGuard", "alive": true, "history": [{"delay": 90}] },
+                    "wg-tier2-dead": { "type": "WireGuard", "alive": false, "history": [{"delay": 5}] },
+                    "wg-tier2-tel-dead": { "type": "WireGuard", "history": [] },
+                    "wg-tier2-fast": { "type": "WireGuard", "alive": true, "history": [{"delay": 25}] },
+                    "wg-tier3-fast": { "type": "WireGuard", "alive": true, "history": [{"delay": 8}] }
+                }
+            });
+            let failover = json!({
+                "groups": [{
+                    "tag": "bal-rank-auto-failover",
+                    "mode": "priority",
+                    "tiers": [
+                        ["desync-primary"],
+                        ["wg-tier2-slow", "wg-tier2-dead", "wg-tier2-tel-dead", "wg-tier2-fast"],
+                        ["wg-tier3-fast"]
+                    ],
+                    "current": "desync-primary",
+                    "selected": "desync-primary"
+                }]
+            });
+            let mock = MockDesyncClash::new(proxies, failover);
+            *mock.domains.lock().unwrap() = json!({
+                "domains": [{ "host": "video.test.local", "recipe_id": 3 }]
+            });
+            let (port, srv) = mock.spawn().await;
+            let outbounds = json!([
+                {"tag": "desync-primary", "type": "desync"},
+                {"tag": "wg-tier2-slow", "type": "wireguard"},
+                {"tag": "wg-tier2-dead", "type": "wireguard"},
+                {"tag": "wg-tier2-tel-dead", "type": "wireguard"},
+                {"tag": "wg-tier2-fast", "type": "wireguard"},
+                {"tag": "wg-tier3-fast", "type": "wireguard"},
+                {
+                    "tag": "bal-rank-auto-failover",
+                    "type": "urltest",
+                    "mode": "priority",
+                    "outbounds": ["desync-primary", "wg-tier2-slow", "wg-tier2-dead", "wg-tier2-tel-dead", "wg-tier2-fast", "wg-tier3-fast"],
+                    "tiers": [
+                        ["desync-primary"],
+                        ["wg-tier2-slow", "wg-tier2-dead", "wg-tier2-tel-dead", "wg-tier2-fast"],
+                        ["wg-tier3-fast"]
+                    ]
+                },
+                {
+                    "tag": "sel-rank",
+                    "type": "selector",
+                    "outbounds": ["bal-rank-auto-failover", "wg-tier2-slow", "wg-tier2-dead", "wg-tier2-tel-dead", "wg-tier2-fast", "wg-tier3-fast"],
+                    "default": "bal-rank-auto-failover"
+                }
+            ]);
+            let (dir, _state, mgr) = setup_desync_test_env(
+                "desync_rank",
+                port,
+                true,
+                outbounds,
+                vec![base_sec_cfg("rank", None, "bal-rank-auto-failover")],
+            )
+            .await;
+
+            let t0 = 1_796_785_000i64;
+            *mock.probe_handler.lock().unwrap() = Box::new(|req| {
+                json!({
+                    "host": req.get("host").and_then(Value::as_str).unwrap_or(""),
+                    "outcome": {
+                        "ok": false,
+                        "block_reason": "cap_16k",
+                        "rx_wire_bytes": 16384,
+                        "rtt_ms": 95
+                    }
+                })
+            });
+            *mock.connections.lock().unwrap() = json!({
+                "connections": [{
+                    "id": "rank-1",
+                    "chains": ["sel-rank", "bal-rank-auto-failover", "desync-primary"],
+                    "upload": 512,
+                    "download": 16384,
+                    "start": "2026-12-09T01:00:00Z",
+                    "metadata": { "host": "video.test.local", "destinationPort": "443" }
+                }]
+            });
+            mgr.tick_priority_desync_failover_with_ladder_at(t0, t0 * 1000).await;
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 3, (t0 + 3) * 1000).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-rank/now").and_then(Value::as_str),
+                Some("wg-tier2-fast"),
+                "must skip alive=false wg-tier2-dead, pick lowest delay in Tier 2, and prefer Tier 2 over faster Tier 3"
+            );
+
+            // Mid-quarantine (+30s): active backup becomes alive=false -> rotates to remaining live Tier 2 peer
+            mock.proxies.lock().unwrap()["proxies"]["wg-tier2-fast"]["alive"] = json!(false);
+            *mock.connections.lock().unwrap() = json!({ "connections": [] });
+            *mock.probe_handler.lock().unwrap() = Box::new(|_| json!({"outcome": {"ok": true, "verified_32k": true, "rx_wire_bytes": 32768, "rtt_ms": 30}}));
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 30, (t0 + 30) * 1000).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-rank/now").and_then(Value::as_str),
+                Some("wg-tier2-slow"),
+                "must rotate intra-quarantine to next live Tier 2 backup when active backup becomes alive=false"
+            );
+
+            // Remaining quarantine is preserved (does NOT restore primary early at +60s)
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 60, (t0 + 60) * 1000).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-rank/now").and_then(Value::as_str),
+                Some("wg-tier2-slow")
+            );
+
+            // Mid-quarantine (+75s): mark wg-tier2-slow quarantined in group telemetry -> rotates to Tier 3
+            mock.proxies.lock().unwrap()["proxies"]["bal-rank-auto-failover"]["telemetry"]
+                ["wg-tier2-slow"] = json!({ "quarantined": true });
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 75, (t0 + 75) * 1000).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-rank/now").and_then(Value::as_str),
+                Some("wg-tier3-fast"),
+                "quarantined backup must rotate intra-quarantine to live Tier 3 peer"
+            );
+
+            // Mid-quarantine (+90s): all backups dead -> restores primary group
+            mock.proxies.lock().unwrap()["proxies"]["wg-tier3-fast"]["alive"] = json!(false);
+            mgr.tick_priority_desync_failover_with_ladder_at(t0 + 90, (t0 + 90) * 1000).await;
+            assert_eq!(
+                mock.proxies.lock().unwrap().pointer("/proxies/sel-rank/now").and_then(Value::as_str),
+                Some("bal-rank-auto-failover"),
+                "must restore primary when no healthy backup remains"
+            );
+            assert!(active_desync_selector_overrides().is_empty());
+
+            srv.abort();
+            reset_priority_desync_runtime_state();
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .await;
     }
 
     #[test]

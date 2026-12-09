@@ -1034,10 +1034,6 @@ pub async fn run_watchdog_tick(core: &CoreManager, core_alive: bool, _tick_count
     let mut pre =
         run_watchdog_prep_full_boxed(core, core_alive, now, store_gen, wan6_available).await;
 
-    if core_alive && !pre.manual_stop {
-        Box::pin(core.tick_priority_desync_failover()).await;
-    }
-
     if !pre.enable_watchdog || pre.manual_stop {
         return;
     }

@@ -6476,6 +6476,7 @@ fn apply_settings_save_payload(
                     | "luci_launcher_auto_open"
                     | "smart_queue"
                     | "qos_cake_diffserv"
+                    | "priority_desync_degradation_failover"
             ) && v.is_string()
             {
                 let parsed = matches!(
@@ -9359,6 +9360,19 @@ mod tests {
         assert!(
             apply_settings_save_payload(&base, &json!({"qos_inbound_limit_kbps": "abc"})).is_err()
         );
+
+        let desync_on = apply_settings_save_payload(
+            &base,
+            &json!({"priority_desync_degradation_failover": "1"}),
+        )
+        .expect("string boolean for priority_desync_degradation_failover must save");
+        assert!(desync_on.priority_desync_degradation_failover);
+        let desync_off = apply_settings_save_payload(
+            &desync_on,
+            &json!({"priority_desync_degradation_failover": "0"}),
+        )
+        .expect("string '0' must disable priority_desync_degradation_failover");
+        assert!(!desync_off.priority_desync_degradation_failover);
     }
 
     #[test]
