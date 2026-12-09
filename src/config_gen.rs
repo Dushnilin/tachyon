@@ -14023,20 +14023,10 @@ fn passes_source_filters(src: &OutboundSource, tag: &str, country: &str) -> bool
 }
 
 pub(crate) const DISCORD_VOICE_PORT_RANGES: &[&str] = &[
-    "443:443",
     "5000:5020",
     "3478:3478",
     "19294:19344",
     "50000:65535",
-];
-pub(crate) const DISCORD_MEDIA_PORT_RANGES: &[&str] = &[
-    "443:443",
-    "1080:1080",
-    "2053:2053",
-    "2083:2083",
-    "2087:2087",
-    "2096:2096",
-    "8443:8443",
 ];
 pub(crate) const DEFAULT_DISCORD_VOICE_SUBNETS_V4: &[&str] =
     &["104.16.0.0/12", "162.158.0.0/15", "172.64.0.0/13"];
@@ -28060,16 +28050,9 @@ fn collect_atomic_condition_parts_with_tables(
             let mut b = Map::new();
             b.insert("network".into(), json!("udp"));
             b.insert("port_range".into(), json!(DISCORD_VOICE_PORT_RANGES));
-            b.insert("ip_cidr".into(), json!(voice_cidrs.clone()));
-            branches.push(b);
-            discord_udp_voice_fired = true;
-        }
-        if l4.is_empty() || l4 == "all" || l4 == "both" || l4 == "tcp" {
-            let mut b = Map::new();
-            b.insert("network".into(), json!("tcp"));
-            b.insert("port_range".into(), json!(DISCORD_MEDIA_PORT_RANGES));
             b.insert("ip_cidr".into(), json!(voice_cidrs));
             branches.push(b);
+            discord_udp_voice_fired = true;
         }
     }
 
@@ -32308,15 +32291,30 @@ config timeserver 'ntp'
         assert!(cidrs.contains(&json!("149.154.160.0/20")));
         assert!(cidrs.contains(&json!("162.159.128.0/20")));
 
+        assert!(!DISCORD_VOICE_PORT_RANGES.contains(&"443:443"));
         assert!(rules.iter().any(|r| {
             r["network"] == "udp"
                 && r["port_range"] == json!(DISCORD_VOICE_PORT_RANGES)
                 && r["outbound"] == "desync-sec-discord_desync"
         }));
-        assert!(rules.iter().any(|r| {
-            r["network"] == "tcp"
-                && r["port_range"] == json!(DISCORD_MEDIA_PORT_RANGES)
-                && r["outbound"] == "desync-sec-discord_desync"
+        assert!(!rules.iter().any(|r| {
+            r.get("outbound").and_then(Value::as_str) == Some("desync-sec-discord_desync")
+                && r.get("network").and_then(Value::as_str) == Some("tcp")
+                && r.get("ip_cidr")
+                    .and_then(Value::as_array)
+                    .is_some_and(|cidrs| {
+                        cidrs.iter().any(|c| {
+                            matches!(
+                                c.as_str(),
+                                Some(
+                                    "104.16.0.0/12"
+                                        | "162.158.0.0/15"
+                                        | "172.64.0.0/13"
+                                        | "2606:4700::/32"
+                                )
+                            )
+                        })
+                    })
         }));
 
         let inv_rule = rules
@@ -32328,6 +32326,104 @@ config timeserver 'ntp'
         assert_eq!(inner[1]["type"], "logical");
         assert_eq!(inner[1]["mode"], "or");
         assert_eq!(inner[1]["invert"], json!(true));
+    }
+
+    #[test]
+    fn test_discord_community_subnets_do_not_hijack_cloudflare_443() {
+        let mut store = RouterStoreData::default();
+        store.settings.enable_ipv6 = true;
+        store.outbound_sources.push(OutboundSource {
+            id: "discord_desync".to_string(),
+            enabled: true,
+            name: "Discord Desync".to_string(),
+            source_type: "desync".to_string(),
+            desync_preset: "auto".to_string(),
+            ..Default::default()
+        });
+        store.conditions.push(TrafficCondition {
+            id: "cond_discord".to_string(),
+            enabled: true,
+            name: "Discord".to_string(),
+            condition_type: "atomic".to_string(),
+            community_lists: vec!["discord".to_string()],
+            community_subnets: true,
+            ..Default::default()
+        });
+        store.conditions.push(TrafficCondition {
+            id: "cond_main".to_string(),
+            enabled: true,
+            name: "Main".to_string(),
+            condition_type: "atomic".to_string(),
+            user_domains: vec!["chatgpt.com".to_string()],
+            ..Default::default()
+        });
+        store.sections.clear();
+        store.sections.push(RoutingSection {
+            id: "Discord".to_string(),
+            enabled: true,
+            label: "Discord".to_string(),
+            action: "connection".to_string(),
+            connection_type: "desync".to_string(),
+            condition_refs: vec!["cond_discord".to_string()],
+            outbound_source_refs: vec!["discord_desync".to_string()],
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "Main".to_string(),
+            enabled: true,
+            label: "Main".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            condition_refs: vec!["cond_main".to_string()],
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config_with_wan6(&store, true).expect("compile config");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+
+        assert!(rules.iter().any(|r| {
+            r["outbound"] == "desync-discord_desync" && r["rule_set"] == json!(["trs-discord"])
+        }));
+        assert!(rules.iter().any(|r| {
+            r["outbound"] == "desync-discord_desync"
+                && r["ip_cidr"] == json!(["162.159.128.0/20"])
+        }));
+        assert!(rules.iter().any(|r| {
+            r["outbound"] == "desync-discord_desync"
+                && r["network"] == "udp"
+                && r["port_range"] == json!(DISCORD_VOICE_PORT_RANGES)
+        }));
+        assert!(!DISCORD_VOICE_PORT_RANGES.contains(&"443:443"));
+
+        let has_shared_cf_cidr = |r: &Value| {
+            r.get("ip_cidr")
+                .and_then(Value::as_array)
+                .is_some_and(|cidrs| {
+                    cidrs.iter().any(|c| {
+                        matches!(
+                            c.as_str(),
+                            Some(
+                                "104.16.0.0/12"
+                                    | "162.158.0.0/15"
+                                    | "172.64.0.0/13"
+                                    | "2606:4700::/32"
+                            )
+                        )
+                    })
+                })
+        };
+
+        assert!(!rules.iter().any(|r| {
+            r.get("outbound").and_then(Value::as_str) == Some("desync-discord_desync")
+                && r.get("network").and_then(Value::as_str) == Some("tcp")
+                && has_shared_cf_cidr(r)
+        }));
+        assert!(!rules.iter().any(|r| {
+            has_shared_cf_cidr(r)
+                && r.get("port_range")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ports| ports.iter().any(|p| p == "443:443"))
+        }));
     }
 
     #[test]

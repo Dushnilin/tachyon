@@ -772,33 +772,17 @@ fn collect_community_subnet_tokens_for_selective(
             .iter()
             .map(|p| (*p).to_string())
             .collect();
-        let media_ports: Vec<String> = crate::config_gen::DISCORD_MEDIA_PORT_RANGES
-            .iter()
-            .map(|p| (*p).to_string())
-            .collect();
         let udp_rule = SelectiveScopedRule {
-            src_v4: Vec::new(),
-            src_v6: Vec::new(),
-            src_macs: Vec::new(),
-            dst_v4: voice_v4.clone(),
-            dst_v6: voice_v6.clone(),
-            l4_proto: "udp".to_string(),
-            ports: normalize_nft_port_tokens(&voice_ports),
-        };
-        if !scoped_rules.contains(&udp_rule) {
-            scoped_rules.push(udp_rule);
-        }
-        let tcp_rule = SelectiveScopedRule {
             src_v4: Vec::new(),
             src_v6: Vec::new(),
             src_macs: Vec::new(),
             dst_v4: voice_v4,
             dst_v6: voice_v6,
-            l4_proto: "tcp".to_string(),
-            ports: normalize_nft_port_tokens(&media_ports),
+            l4_proto: "udp".to_string(),
+            ports: normalize_nft_port_tokens(&voice_ports),
         };
-        if !scoped_rules.contains(&tcp_rule) {
-            scoped_rules.push(tcp_rule);
+        if !scoped_rules.contains(&udp_rule) {
+            scoped_rules.push(udp_rule);
         }
     }
 }
@@ -11389,7 +11373,9 @@ dhcp.cfg01411c.tachyon_prev_server='1.1.1.1 8.8.8.8'
         assert!(nft.contains("162.159.128.0/20"));
         assert!(nft.contains("198.51.100.0/24"));
         assert!(nft.contains("ip daddr @selective_dst_v4 meta l4proto { tcp, udp } tproxy"));
-        assert!(nft.contains("ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } udp dport { 443, 5000-5020, 3478, 19294-19344, 50000-65535 } tproxy"));
+        assert!(nft.contains("ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } udp dport { 5000-5020, 3478, 19294-19344, 50000-65535 } tproxy"));
+        assert!(!nft.contains("ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } tcp dport"));
+        assert!(!nft.contains("ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } udp dport { 443"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
