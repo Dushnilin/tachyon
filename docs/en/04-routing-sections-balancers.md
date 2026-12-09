@@ -105,6 +105,7 @@ In the Web UI, balancers provide **2 base types**: **`urltest`** (11 dynamic pee
 - **`idle_timeout` and `interrupt_exist_connections`**: reduces background probe frequency when idle and controls whether switching terminates active streams.
 - **Priority Timings**: `pick_fastest`, `switch_to_faster_same_priority`, `active_check_interval`, `check_timeout`, `recovery_check_interval`, `fastest_check_interval`, plus **`fallback_section`** when all tiers fail.
 - **Node Filtering**: in the Web UI, country/substring/regex filtering is configured on the **Routing Section** (legacy `BalancerConfig` filter fields remain supported in the backend).
+  - **How include filters combine**: within one category (for example several countries) any match is enough, while different categories — country, substring/`regex`, prefix — are combined with **AND**: `include_country_flags: [RU]` together with `include_regex: [Shadow WL]` yields only RU nodes carrying that prefix. Exclusions (`exclude_*`) work the other way around: a single match drops the node.
 - **Switch History**: inspect past failover and node-selection events via **`Switch History`**.
 
 ---

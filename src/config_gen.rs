@@ -24154,6 +24154,9 @@ struct FilterCriteria<'a> {
     countries_upper: &'a [String],
     proxy_params_enabled: bool,
     proxy_operator_or: bool,
+    /// `true` for exclusion criteria (any single exclusion drops the node),
+    /// `false` for inclusion criteria (every configured dimension must match).
+    base_operator_or: bool,
     protocols: &'a [String],
     transports: &'a [String],
     securities: &'a [String],
@@ -24462,11 +24465,26 @@ fn candidate_matches_criteria(
             .any(|regex| regex.is_match(tag) || regex.is_match(display_name));
     let country_matched =
         !country_upper.is_empty() && criteria.countries_upper.iter().any(|c| c == country_upper);
-    let base_configured = !criteria.prefixes.is_empty()
-        || !criteria.outbounds_filter.is_empty()
-        || criteria.regex_configured
-        || !criteria.countries_upper.is_empty();
-    let base_matches = prefix_matched || name_matched || country_matched;
+    let prefix_configured = !criteria.prefixes.is_empty();
+    let name_configured = !criteria.outbounds_filter.is_empty() || criteria.regex_configured;
+    let country_configured = !criteria.countries_upper.is_empty();
+    let base_configured = prefix_configured || name_configured || country_configured;
+    // Inclusion filters combine with AND across dimensions: a group with
+    // include_country_flags=["RU"] and include_regex=["Shadow WL"] must yield
+    // RU nodes that also match the regex, not their union. The union was the
+    // behaviour for every multi-dimension spec, which made the generated core
+    // config disagree with the node list shown for the same group.
+    // A single configured dimension keeps the plain match. Exclusions keep OR:
+    // one matching exclusion is enough to drop the node.
+    let dims_configured =
+        prefix_configured as u8 + name_configured as u8 + country_configured as u8;
+    let base_matches = if criteria.base_operator_or || dims_configured < 2 {
+        prefix_matched || name_matched || country_matched
+    } else {
+        (!prefix_configured || prefix_matched)
+            && (!name_configured || name_matched)
+            && (!country_configured || country_matched)
+    };
 
     if !criteria.proxy_params_enabled {
         return base_matches;
@@ -24571,6 +24589,7 @@ fn apply_server_filter_spec<O: std::borrow::Borrow<Value>>(
         countries_upper: &inc_countries_upper,
         proxy_params_enabled: spec.include_proxy_parameters,
         proxy_operator_or: false,
+        base_operator_or: false,
         protocols: &spec.include_protocols,
         transports: &spec.include_transports,
         securities: &spec.include_securities,
@@ -24587,6 +24606,7 @@ fn apply_server_filter_spec<O: std::borrow::Borrow<Value>>(
         countries_upper: &exc_countries_upper,
         proxy_params_enabled: spec.exclude_proxy_parameters,
         proxy_operator_or: true,
+        base_operator_or: true,
         protocols: &spec.exclude_protocols,
         transports: &spec.exclude_transports,
         securities: &spec.exclude_securities,
@@ -31571,6 +31591,67 @@ config timeserver 'ntp'
             .iter()
             .find(|r| r["domain_suffix"] == json!(["example.jp"]));
         assert!(jp_rule.is_none_or(|r| r["outbound"] != "🇩🇪 Germany"));
+    }
+
+    #[test]
+    fn test_outbound_group_country_and_regex_filters_combine_with_and() {
+        let mut store = RouterStoreData::default();
+        store.outbound_sources.push(crate::store::OutboundSource {
+            id: "src_wl".to_string(),
+            enabled: true,
+            source_type: "urls".to_string(),
+            ..Default::default()
+        });
+        store.outbound_groups.push(crate::store::OutboundGroup {
+            id: "grp_ru_wl".to_string(),
+            enabled: true,
+            name: "RU WL".to_string(),
+            primary_refs: vec!["src_wl".to_string()],
+            filter_mode: "mixed".to_string(),
+            detect_server_country_mode: "flag_emoji".to_string(),
+            include_country_flags: vec!["RU".to_string()],
+            include_regex: vec!["(Shadow WL|🏳)".to_string()],
+            ..Default::default()
+        });
+
+        let mut source_tag_map = HashMap::new();
+        source_tag_map.insert(
+            "src_wl".to_string(),
+            vec![
+                "🇷🇺 Россия".to_string(),
+                "🇷🇺 Shadow WL Россия".to_string(),
+                "🇩🇪 Shadow WL Германия".to_string(),
+                "🇩🇪 Германия".to_string(),
+            ],
+        );
+
+        let grp_map = build_outbound_group_map(
+            &store.outbound_groups,
+            &store.outbound_sources,
+            &source_tag_map,
+        );
+        assert_eq!(
+            grp_map.get("grp_ru_wl").map(Vec::as_slice),
+            Some(&["🇷🇺 Shadow WL Россия".to_string()][..]),
+            "country and name filters must intersect, not union: only the RU node marked WL qualifies"
+        );
+
+        // A single configured dimension keeps the plain match.
+        store.outbound_groups[0].include_country_flags.clear();
+        let grp_map = build_outbound_group_map(
+            &store.outbound_groups,
+            &store.outbound_sources,
+            &source_tag_map,
+        );
+        assert_eq!(
+            grp_map.get("grp_ru_wl").map(Vec::as_slice),
+            Some(
+                &[
+                    "🇷🇺 Shadow WL Россия".to_string(),
+                    "🇩🇪 Shadow WL Германия".to_string()
+                ][..]
+            )
+        );
     }
 
     #[test]
