@@ -1307,7 +1307,7 @@ function normalizeFaviconDomainInput(raw: string): string {
   return host;
 }
 
-function buildFaviconCandidateUrls(domainOrUrl: string): string[] {
+export function buildFaviconCandidateUrls(domainOrUrl: string): string[] {
   const norm = normalizeFaviconDomainInput(domainOrUrl);
   if (!norm || norm === 'svg' || !SAFE_FAVICON_DOMAIN_RE.test(norm)) return [];
   if (renderServiceVectorSvg(norm) !== null) return [];
@@ -1315,6 +1315,8 @@ function buildFaviconCandidateUrls(domainOrUrl: string): string[] {
   return [
     `https://icons.duckduckgo.com/ip3/${encoded}.ico`,
     `https://${encoded}/favicon.ico`,
+    `https://favicon.yandex.net/favicon/${encoded}`,
+    `https://www.google.com/s2/favicons?domain=${encoded}&sz=64`,
   ];
 }
 
@@ -1455,7 +1457,7 @@ export function renderSectionCustomPrefixBadge(
   }
 }
 
-function createSectionIconContent(
+export function createSectionIconContent(
   section: Tachyon.OutboundGroup,
   visual: { iconNodes: SVGElement[] },
   overrideDomain?: string | null,
@@ -1520,7 +1522,7 @@ function createSectionIconContent(
     referrerPolicy: 'no-referrer',
   } as any) as HTMLImageElement;
 
-  imgEl.addEventListener('error', () => {
+  const tryNextUrl = () => {
     urlIndex += 1;
     const nextSrc =
       urlIndex < urls.length ? toSafeHttpsUrl(urls[urlIndex]) : null;
@@ -1529,6 +1531,13 @@ function createSectionIconContent(
     } else {
       imgEl.style.display = 'none';
       svgFallback.style.display = '';
+    }
+  };
+
+  imgEl.addEventListener('error', tryNextUrl);
+  imgEl.addEventListener('load', () => {
+    if (imgEl.naturalWidth <= 1 || imgEl.naturalHeight <= 1) {
+      tryNextUrl();
     }
   });
 

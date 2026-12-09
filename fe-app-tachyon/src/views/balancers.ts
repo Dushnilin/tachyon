@@ -128,8 +128,6 @@ const URLTEST_URL_CHOICES = [
   'https://captive.apple.com/hotspot-detect.html',
 ];
 
-const DPI_SOURCE_TYPES = new Set(['desync']);
-
 let cachedPoolChoices = null;
 let cachedPoolFetchedAt = 0;
 
@@ -708,7 +706,6 @@ function currentBalancerPriorityTierChoices(
     const sid = src && src['.name'];
     if (!sid || src.enabled === '0') return;
     const stypeLower = String(src.source_type || 'subscription').toLowerCase();
-    if (DPI_SOURCE_TYPES.has(stypeLower)) return;
     const pfx = src.node_prefix
       ? ` [${src.node_prefix}]`
       : ` [${stypeLower.toUpperCase()}]`;

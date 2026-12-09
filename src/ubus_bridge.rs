@@ -6888,7 +6888,7 @@ fn build_outbound_metadata_and_links_with_prepared(
                 && src.source_type == "warp_auto"
             {
                 let proto_label = match node.protocol.as_str() {
-                    "awg31" => "amneziawg",
+                    "awg20" | "awg31" => "amneziawg",
                     "masque-h2" => "masque",
                     "wg" => "wireguard",
                     other if !other.is_empty() => other,

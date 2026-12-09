@@ -25,8 +25,10 @@ use super::policy::{has_geo_filters, subnet_prefix_24, validate_masque_sni};
 use super::probe::{expand_custom_target_entries, format_endpoint, is_low_ram_host};
 use super::types::{
     BUILTIN_MASQUE_H2_CIDRS, BUILTIN_MASQUE_H3_IPS, BUILTIN_WG_CIDRS, CandidateEndpoint,
-    DEFAULT_AWG_I1, DEFAULT_MASQUE_SNI, ScanControl, WARP_AUTO_AWG31_JC, WARP_AUTO_AWG31_JMAX,
-    WARP_AUTO_AWG31_JMIN, WarpAutoProtocol,
+    DEFAULT_AWG_I1, DEFAULT_MASQUE_SNI, ResolvedWarpAutoAwgProfile, ScanControl,
+    WARP_AUTO_AWG20_JC, WARP_AUTO_AWG20_JMAX, WARP_AUTO_AWG20_JMIN, WARP_AUTO_AWG31_JC,
+    WARP_AUTO_AWG31_JMAX, WARP_AUTO_AWG31_JMIN, WarpAutoProtocol, is_awg_protocol,
+    is_masque_protocol, is_wg_family_protocol, opt_trimmed, resolve_effective_masque_sni,
 };
 use super::wg_noise::{
     build_awg_junk_packets, build_quic_initial_probe, build_tls13_client_hello,
@@ -65,11 +67,15 @@ pub struct NativeScanOptions {
     pub per_probe_timeout: Duration,
     pub rounds: usize,
     pub deadline: Instant,
-    /// Optional custom Noise H1/H2/S1/S2 for AWG tests/servers (defaults to `(1, 2, 0, 0)`).
+    /// Optional custom Noise H1/H2/S1/S2 and junk/CPS overrides for AWG probes.
     pub h1_type: u32,
     pub h2_type: u32,
     pub s1_pad: usize,
     pub s2_pad: usize,
+    pub jc: Option<usize>,
+    pub jmin: Option<usize>,
+    pub jmax: Option<usize>,
+    pub extra_cps_packets: Vec<String>,
     /// Preserve both fast (<30ms) and remote (>=30ms) RTT bands across geo-filtered scans.
     pub diversify_rtt: bool,
     /// Spread top results across distinct UDP ports and /24 subnets.
@@ -98,6 +104,10 @@ impl Default for NativeScanOptions {
             h2_type: 2,
             s1_pad: 0,
             s2_pad: 0,
+            jc: None,
+            jmin: None,
+            jmax: None,
+            extra_cps_packets: Vec::new(),
             diversify_rtt: false,
             diversify_ports: false,
             preferred_wg_ports: Vec::new(),
@@ -211,7 +221,11 @@ fn build_builtin_pool_for_protocol(
             endpoint: ep,
             host,
             port,
-            sni: sni.to_string(),
+            sni: if is_masque_protocol(proto_norm) {
+                sni.to_string()
+            } else {
+                String::new()
+            },
         });
     };
     match proto_norm {
@@ -341,7 +355,11 @@ fn collect_native_scan_targets_with_wg_ports(
                 endpoint: ep,
                 host: host.clone(),
                 port,
-                sni: sni.clone(),
+                sni: if is_masque_protocol(proto_norm) {
+                    sni.clone()
+                } else {
+                    String::new()
+                },
             }) {
                 return out;
             }
@@ -406,23 +424,52 @@ async fn probe_single_udp_wg(
         if !cps.is_empty() {
             let _ = sock.send(&cps).await;
         }
-        for junk in build_awg_junk_packets(
-            usize::from(WARP_AUTO_AWG31_JC),
-            usize::from(WARP_AUTO_AWG31_JMIN),
-            usize::from(WARP_AUTO_AWG31_JMAX),
-        ) {
+        for extra_spec in &opts.extra_cps_packets {
+            let extra = parse_awg_cps_packet(extra_spec);
+            if !extra.is_empty() {
+                let _ = sock.send(&extra).await;
+            }
+        }
+        let jc = opts.jc.unwrap_or(usize::from(WARP_AUTO_AWG31_JC));
+        let jmin = opts.jmin.unwrap_or(usize::from(WARP_AUTO_AWG31_JMIN));
+        let jmax = opts
+            .jmax
+            .unwrap_or(usize::from(WARP_AUTO_AWG31_JMAX))
+            .max(jmin);
+        for junk in build_awg_junk_packets(jc, jmin, jmax) {
+            let _ = sock.send(&junk).await;
+        }
+    } else if proto == "awg20" {
+        let jc = opts.jc.unwrap_or(usize::from(WARP_AUTO_AWG20_JC));
+        let jmin = opts.jmin.unwrap_or(usize::from(WARP_AUTO_AWG20_JMIN));
+        let jmax = opts
+            .jmax
+            .unwrap_or(usize::from(WARP_AUTO_AWG20_JMAX))
+            .max(jmin);
+        for junk in build_awg_junk_packets(jc, jmin, jmax) {
             let _ = sock.send(&junk).await;
         }
     }
+
+    let (eff_h1, eff_h2, eff_s1, eff_s2) = if is_awg_protocol(proto) {
+        (opts.h1_type, opts.h2_type, opts.s1_pad, opts.s2_pad)
+    } else {
+        (1, 2, 0, 0)
+    };
+    let eff_reserved = if proto == "wg" || eff_h1 == 0 || eff_h1 == 1 {
+        keys.wg_reserved
+    } else {
+        [0u8; 3]
+    };
 
     let sender_idx = rand::random::<u32>().max(1);
     let (init_pkt, state) = build_wg_handshake_initiation(
         &keys.client_priv,
         &keys.peer_pub,
         sender_idx,
-        opts.h1_type,
-        opts.s1_pad,
-        keys.wg_reserved,
+        eff_h1,
+        eff_s1,
+        eff_reserved,
     );
 
     let start = Instant::now();
@@ -439,7 +486,7 @@ async fn probe_single_udp_wg(
             Ok(Ok(len)) => len,
             _ => break,
         };
-        if verify_wg_handshake_response(&recv_buf[..n], &state, opts.h2_type, opts.s2_pad) {
+        if verify_wg_handshake_response(&recv_buf[..n], &state, eff_h2, eff_s2) {
             return Some(start.elapsed().as_millis().min(u32::MAX as u128) as u32);
         }
     }
@@ -520,7 +567,7 @@ async fn probe_candidate_phase1(
     if let Some(rtt) = probe_candidate_once(cand, keys, opts).await {
         return Some(rtt);
     }
-    if (cand.protocol == "awg31" || cand.protocol == "wg")
+    if is_wg_family_protocol(&cand.protocol)
         && Instant::now() + opts.per_probe_timeout < opts.deadline
         && !ctrl.is_some_and(|c| c.is_cancelled())
         && !sleep_or_cancel(Duration::from_millis(20), ctrl).await
@@ -1038,7 +1085,7 @@ async fn run_native_warp_scan_report_core(
         },
     );
     let keys = Arc::new(resolve_probe_keys(bundle));
-    let probes_wg = protos.iter().any(|p| *p == "awg31" || *p == "wg");
+    let probes_wg = protos.iter().any(|p| is_wg_family_protocol(p));
     let used_ephemeral_wg_key = probes_wg && !keys.has_registered_wg_key;
 
     let mut discovered_wg_ports = opts.preferred_wg_ports.clone();
@@ -1057,6 +1104,8 @@ async fn run_native_warp_scan_report_core(
             ran_phase0 = true;
             let wg_proto = if protos.contains(&"awg31") {
                 "awg31"
+            } else if protos.contains(&"awg20") {
+                "awg20"
             } else {
                 "wg"
             };
@@ -1302,6 +1351,29 @@ pub(super) struct NativeAcceleratorOutcome {
     pub discovered_wg_ports: Vec<u16>,
 }
 
+fn apply_awg_profile_to_scan_opts(
+    src: &OutboundSource,
+    awg_proto: &str,
+    opts: &mut NativeScanOptions,
+) {
+    if let Some(prof) = ResolvedWarpAutoAwgProfile::resolve_for_protocol(src, awg_proto) {
+        opts.i1 = if prof.is_awg31 {
+            prof.i1.clone()
+        } else {
+            String::new()
+        };
+        opts.extra_cps_packets = prof.extra_cps_packets();
+        opts.jc = Some(usize::from(prof.jc));
+        opts.jmin = Some(usize::from(prof.jmin));
+        let eff_jmax = prof.jmax.max(prof.jmin);
+        opts.jmax = Some(usize::from(eff_jmax));
+        opts.s1_pad = usize::from(prof.s1);
+        opts.s2_pad = usize::from(prof.s2);
+        opts.h1_type = ResolvedWarpAutoAwgProfile::native_h_u32(&prof.h1, 1);
+        opts.h2_type = ResolvedWarpAutoAwgProfile::native_h_u32(&prof.h2, 2);
+    }
+}
+
 /// Convenience wrapper driven by `OutboundSource` + `WarpAccountBundle` for WARP Auto discovery.
 pub(super) async fn run_native_warp_accelerator(
     src: &OutboundSource,
@@ -1312,16 +1384,20 @@ pub(super) async fn run_native_warp_accelerator(
 ) -> anyhow::Result<NativeAcceleratorOutcome> {
     let proto_parsed = WarpAutoProtocol::parse(&src.warp_auto_protocol);
     let proto = proto_parsed.as_str();
-    let user_sni_empty = src.warp_auto_sni.trim().is_empty();
-    let sni = if user_sni_empty {
-        DEFAULT_MASQUE_SNI.to_string()
+    let masque_enabled = matches!(
+        proto_parsed,
+        WarpAutoProtocol::Auto | WarpAutoProtocol::Masque | WarpAutoProtocol::MasqueH2
+    );
+    let user_sni_opt = if masque_enabled {
+        opt_trimmed(src.warp_auto_sni.as_deref())
     } else {
-        validate_masque_sni(&src.warp_auto_sni).map_err(|e| anyhow::anyhow!("{e}"))?
+        None
     };
-    let i1 = if src.warp_auto_awg_i1.trim().is_empty() {
-        DEFAULT_AWG_I1.to_string()
+    let user_sni_empty = user_sni_opt.is_none();
+    let sni = if let Some(raw_sni) = user_sni_opt {
+        validate_masque_sni(raw_sni).map_err(|e| anyhow::anyhow!("{e}"))?
     } else {
-        src.warp_auto_awg_i1.trim().to_string()
+        resolve_effective_masque_sni(src)
     };
 
     let low_ram = is_low_ram_host();
@@ -1334,10 +1410,9 @@ pub(super) async fn run_native_warp_accelerator(
     } else {
         44
     };
-    let opts = NativeScanOptions {
+    let mut opts = NativeScanOptions {
         protocol: proto.to_string(),
         sni,
-        i1: i1.clone(),
         custom_targets: src.warp_auto_custom_targets.clone(),
         max_candidates,
         max_results: max_results.clamp(4, 24),
@@ -1349,6 +1424,12 @@ pub(super) async fn run_native_warp_accelerator(
         diversify_ports: true,
         ..NativeScanOptions::default()
     };
+    let awg_proto_for_scan = if proto_parsed == WarpAutoProtocol::Awg20 {
+        "awg20"
+    } else {
+        "awg31"
+    };
+    apply_awg_profile_to_scan_opts(src, awg_proto_for_scan, &mut opts);
 
     let report = run_native_warp_scan_report_core(opts, Some(bundle), ctrl, true, true).await?;
     let discovered_wg_ports = report.discovered_wg_ports;
@@ -1359,10 +1440,7 @@ pub(super) async fn run_native_warp_accelerator(
     let needs_masque_fallback = user_sni_empty
         && src.warp_auto_custom_targets.is_empty()
         && !bundle.masque_private_key.trim().is_empty()
-        && matches!(
-            proto_parsed,
-            WarpAutoProtocol::Auto | WarpAutoProtocol::Masque | WarpAutoProtocol::MasqueH2
-        )
+        && masque_enabled
         && !cands
             .iter()
             .any(|c| c.protocol == "masque" || c.protocol == "masque-h2")
@@ -1376,7 +1454,6 @@ pub(super) async fn run_native_warp_accelerator(
         let mq_opts = NativeScanOptions {
             protocol: mq_proto.to_string(),
             sni: fallback_sni,
-            i1,
             max_candidates: 16,
             max_results: 6,
             concurrency: if low_ram { 6 } else { 10 },
@@ -1408,15 +1485,9 @@ pub(super) async fn run_native_warp_accelerator_wave(
     preferred_wg_ports: &[u16],
     exclude_endpoints: &HashSet<String>,
 ) -> anyhow::Result<Vec<CandidateEndpoint>> {
-    let i1 = if src.warp_auto_awg_i1.trim().is_empty() {
-        DEFAULT_AWG_I1.to_string()
-    } else {
-        src.warp_auto_awg_i1.trim().to_string()
-    };
     let low_ram = is_low_ram_host();
-    let opts = NativeScanOptions {
+    let mut opts = NativeScanOptions {
         protocol: wg_proto.to_string(),
-        i1,
         max_candidates: 16,
         max_results: 6,
         concurrency: if low_ram { 6 } else { 8 },
@@ -1429,6 +1500,7 @@ pub(super) async fn run_native_warp_accelerator_wave(
         exclude_endpoints: exclude_endpoints.clone(),
         ..NativeScanOptions::default()
     };
+    apply_awg_profile_to_scan_opts(src, wg_proto, &mut opts);
     let hits = run_native_warp_scan_inner(opts, Some(bundle), ctrl, true).await?;
     Ok(to_candidate_endpoints(&hits))
 }
@@ -2217,6 +2289,100 @@ mod tests {
         assert!(
             rtt.is_some(),
             "probe_candidate_phase1 must bind a fresh socket and retry once after first-socket miss"
+        );
+    }
+
+    #[tokio::test]
+    async fn awg20_and_custom_awg_overrides_drive_probe_packets_and_reserved_handling() {
+        let resp_priv = [0x61u8; 32];
+        let resp_pub = PublicKey::from(&StaticSecret::from(resp_priv)).to_bytes();
+        let client_priv = [0x41u8; 32];
+        let bundle = WarpAccountBundle {
+            wg_private_key: BASE64_STD.encode(client_priv),
+            wg_peer_public_key: BASE64_STD.encode(resp_pub),
+            wg_reserved: vec![7, 8, 9],
+            ..Default::default()
+        };
+        let keys = Arc::new(resolve_probe_keys(Some(&bundle)));
+
+        let count_packets = |proto: &'static str, opts: NativeScanOptions| {
+            let keys_c = Arc::clone(&keys);
+            async move {
+                let count = Arc::new(AtomicUsize::new(0));
+                let count_c = Arc::clone(&count);
+                let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let addr = sock.local_addr().unwrap();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    while let Ok((_, _)) = sock.recv_from(&mut buf).await {
+                        count_c.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+                let _ = probe_single_udp_wg(addr, proto, &keys_c, &opts).await;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                count.load(Ordering::Relaxed)
+            }
+        };
+
+        // 1. Default awg20 sends 4 junk + 1 WG initiation = 5 packets (no I1).
+        let opts_20_def = NativeScanOptions {
+            protocol: "awg20".to_string(),
+            per_probe_timeout: Duration::from_millis(80),
+            deadline: Instant::now() + Duration::from_secs(2),
+            ..NativeScanOptions::default()
+        };
+        assert_eq!(count_packets("awg20", opts_20_def).await, 5);
+
+        // 2. Custom jc=2 override in awg20 sends 2 junk + 1 WG initiation = 3 packets.
+        let opts_20_custom = NativeScanOptions {
+            protocol: "awg20".to_string(),
+            jc: Some(2),
+            jmin: Some(20),
+            jmax: Some(30),
+            per_probe_timeout: Duration::from_millis(80),
+            deadline: Instant::now() + Duration::from_secs(2),
+            ..NativeScanOptions::default()
+        };
+        assert_eq!(count_packets("awg20", opts_20_custom).await, 3);
+
+        // 3. awg31 with extra_cps_packets sends I1 (1) + extra (2) + jc (16) + init (1) = 20 packets.
+        let opts_31_cps = NativeScanOptions {
+            protocol: "awg31".to_string(),
+            extra_cps_packets: vec!["<r 4>".to_string(), "<b 0x1122>".to_string()],
+            per_probe_timeout: Duration::from_millis(80),
+            deadline: Instant::now() + Duration::from_secs(2),
+            ..NativeScanOptions::default()
+        };
+        assert_eq!(count_packets("awg31", opts_31_cps).await, 20);
+
+        // 4. Custom H1/H2/S1/S2 AWG 2.0 handshake completes and strips reserved when h1 != 1,
+        // while plain "wg" ignores AWG options and performs standard handshake.
+        let awg20_addr =
+            spawn_mock_wg_udp_endpoint(resp_priv, Duration::ZERO, 77, 12, 88, 16).await;
+        let opts_h = NativeScanOptions {
+            protocol: "awg20".to_string(),
+            jc: Some(2),
+            jmin: Some(16),
+            jmax: Some(32),
+            h1_type: 77,
+            h2_type: 88,
+            s1_pad: 12,
+            s2_pad: 16,
+            per_probe_timeout: Duration::from_millis(400),
+            deadline: Instant::now() + Duration::from_secs(3),
+            ..NativeScanOptions::default()
+        };
+        assert!(
+            probe_single_udp_wg(awg20_addr, "awg20", &keys, &opts_h)
+                .await
+                .is_some(),
+            "awg20 handshake must honor custom h1/h2/s1/s2 overrides"
+        );
+        assert!(
+            probe_single_udp_wg(awg20_addr, "wg", &keys, &opts_h)
+                .await
+                .is_none(),
+            "wg probe must ignore AWG h1/h2/s1/s2 options"
         );
     }
 }

@@ -72,13 +72,10 @@ pub fn generate_candidate_endpoints(
     limit_per_proto: usize,
 ) -> Vec<CandidateEndpoint> {
     let proto = WarpAutoProtocol::parse(&src.warp_auto_protocol);
-    let sni = if src.warp_auto_sni.trim().is_empty() {
-        DEFAULT_MASQUE_SNI.to_string()
-    } else {
-        src.warp_auto_sni.trim().to_string()
-    };
+    let sni = resolve_effective_masque_sni(src);
     let protos: Vec<&str> = match proto {
         WarpAutoProtocol::Auto => vec!["awg31", "masque", "masque-h2"],
+        WarpAutoProtocol::Awg20 => vec!["awg20"],
         WarpAutoProtocol::Awg31 => vec!["awg31"],
         WarpAutoProtocol::Masque => vec!["masque"],
         WarpAutoProtocol::MasqueH2 => vec!["masque-h2"],
@@ -101,7 +98,11 @@ pub fn generate_candidate_endpoints(
                     endpoint: ep,
                     host: host.clone(),
                     port,
-                    sni: sni.clone(),
+                    sni: if is_masque_protocol(p) {
+                        sni.clone()
+                    } else {
+                        String::new()
+                    },
                 });
             }
         }
@@ -172,7 +173,7 @@ pub fn generate_candidate_endpoints(
                                 endpoint: ep,
                                 host: ip,
                                 port,
-                                sni: sni.clone(),
+                                sni: String::new(),
                             });
                         }
                     }
@@ -196,6 +197,83 @@ pub(super) fn format_endpoint(host: &str, port: u16) -> String {
 pub(super) fn pick_ephemeral_port() -> anyhow::Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     Ok(listener.local_addr()?.port())
+}
+
+pub(super) struct ProbeChildGuard(Option<tokio::process::Child>);
+
+impl ProbeChildGuard {
+    async fn kill_and_wait(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        }
+    }
+
+    fn take(&mut self) -> Option<tokio::process::Child> {
+        self.0.take()
+    }
+}
+
+impl Drop for ProbeChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.start_kill();
+        }
+    }
+}
+
+pub fn cleanup_stale_warp_probe_artifacts() {
+    if !active_scans_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty()
+    {
+        return;
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        let self_pid = std::process::id();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(pid_str) = name.to_str() else {
+                continue;
+            };
+            let Ok(pid) = pid_str.parse::<u32>() else {
+                continue;
+            };
+            if pid == 0 || pid == self_pid {
+                continue;
+            }
+            let Ok(raw_cmd) = std::fs::read(entry.path().join("cmdline")) else {
+                continue;
+            };
+            let cmd = String::from_utf8_lossy(&raw_cmd).replace('\0', " ");
+            if cmd.contains("tachyon_warp_probe_") && cmd.contains("probe.json") {
+                let _ = std::process::Command::new("kill")
+                    .args(["-9", pid_str])
+                    .status();
+            }
+        }
+    }
+
+    let Ok(base) = warp_auto_runtime_tmpfs_dir() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with("tachyon_warp_probe_") {
+            let _ = std::fs::remove_dir_all(entry.path());
+        } else if name_str.starts_with("scan-progress-") && name_str.ends_with(".json") {
+            let _ = cleanup_if_stale_progress_file(&entry.path());
+        }
+    }
 }
 
 pub(super) struct TempDirGuard {
@@ -694,7 +772,7 @@ pub(super) fn build_probe_node_json(
     cand: &CandidateEndpoint,
     tag: &str,
     bundle: &WarpAccountBundle,
-    i1: &str,
+    awg_profile: Option<&ResolvedWarpAutoAwgProfile>,
 ) -> (bool, Value) {
     if cand.protocol == "masque" || cand.protocol == "masque-h2" {
         let vhttp = if cand.protocol == "masque-h2" {
@@ -771,21 +849,8 @@ pub(super) fn build_probe_node_json(
         obj.insert("private_key".into(), json!(bundle.wg_private_key));
         obj.insert("mtu".into(), json!(WARP_AUTO_FIXED_MTU));
         obj.insert("peers".into(), json!([Value::Object(peer)]));
-        if cand.protocol == "awg31" {
-            obj.insert("jc".into(), json!(WARP_AUTO_AWG31_JC));
-            obj.insert("jmin".into(), json!(WARP_AUTO_AWG31_JMIN));
-            obj.insert("jmax".into(), json!(WARP_AUTO_AWG31_JMAX));
-            obj.insert("s1".into(), json!(0));
-            obj.insert("s2".into(), json!(0));
-            obj.insert("s3".into(), json!(0));
-            obj.insert("s4".into(), json!(0));
-            obj.insert("h1".into(), json!(1));
-            obj.insert("h2".into(), json!(2));
-            obj.insert("h3".into(), json!(3));
-            obj.insert("h4".into(), json!(4));
-            obj.insert("i1".into(), json!(i1));
-            obj.insert("content_padding_addition".into(), json!("16-128"));
-            obj.insert("random_trailers".into(), json!(true));
+        if let Some(profile) = awg_profile {
+            profile.apply_to_outbound_json(&mut obj);
         }
         (true, Value::Object(obj))
     }
@@ -1006,6 +1071,41 @@ pub(crate) fn build_temp_probe_core_config_with_options(
 
     let mut dns_servers = vec![
         json!({
+            "tag": "dns-local-doh-cf",
+            "type": "https",
+            "server": "1.1.1.1",
+            "server_port": 443,
+            "path": "/dns-query",
+            "tls": { "enabled": true, "server_name": "cloudflare-dns.com" },
+            "detour": "direct"
+        }),
+        json!({
+            "tag": "dns-local-doh-gg",
+            "type": "https",
+            "server": "8.8.8.8",
+            "server_port": 443,
+            "path": "/dns-query",
+            "tls": { "enabled": true, "server_name": "dns.google" },
+            "detour": "direct"
+        }),
+        json!({
+            "tag": "dns-local-doh-q9",
+            "type": "https",
+            "server": "9.9.9.9",
+            "server_port": 443,
+            "path": "/dns-query",
+            "tls": { "enabled": true, "server_name": "dns.quad9.net" },
+            "detour": "direct"
+        }),
+        json!({
+            "tag": "dns-local-doh",
+            "type": "group",
+            "mode": "parallel",
+            "error_ttl": "30s",
+            "timeout": "3s",
+            "servers": ["dns-local-doh-cf", "dns-local-doh-gg", "dns-local-doh-q9"]
+        }),
+        json!({
             "tag": "dns-local-udp",
             "type": "udp",
             "server": "1.1.1.1",
@@ -1020,18 +1120,9 @@ pub(crate) fn build_temp_probe_core_config_with_options(
             "detour": "direct"
         }),
         json!({
-            "tag": "dns-local-doh",
-            "type": "https",
-            "server": "1.1.1.1",
-            "server_port": 443,
-            "path": "/dns-query",
-            "tls": { "enabled": true, "server_name": "cloudflare-dns.com" },
-            "detour": "direct"
-        }),
-        json!({
             "tag": "dns-local",
             "type": "group",
-            "mode": "parallel",
+            "mode": "stable",
             "error_ttl": "30s",
             "timeout": "3s",
             "servers": ["dns-local-doh", "dns-local-udp", "dns-local-udp2"]
@@ -1039,12 +1130,29 @@ pub(crate) fn build_temp_probe_core_config_with_options(
     ];
     for (_, out_tag) in tunnel_dns_pairs {
         // Must use UDP (not TCP) inside the tunnel detour so subsequent CONNECT dials succeed.
+        // Group CF + Google UDP DNS in parallel so an intermittent upstream doesn't stall probes.
+        let cf_tag = format!("dns-{out_tag}-cf");
+        let gg_tag = format!("dns-{out_tag}-gg");
         dns_servers.push(json!({
-            "tag": format!("dns-{out_tag}"),
+            "tag": cf_tag,
             "type": "udp",
             "server": "1.1.1.1",
             "server_port": 53,
             "detour": out_tag
+        }));
+        dns_servers.push(json!({
+            "tag": gg_tag,
+            "type": "udp",
+            "server": "8.8.8.8",
+            "server_port": 53,
+            "detour": out_tag
+        }));
+        dns_servers.push(json!({
+            "tag": format!("dns-{out_tag}"),
+            "type": "group",
+            "mode": "parallel",
+            "timeout": "3s",
+            "servers": [cf_tag, gg_tag]
         }));
     }
 
@@ -1185,11 +1293,11 @@ pub(super) async fn verify_candidates_batch_isolated(
         Ok(p) => p,
         Err(_) => return stats,
     };
-    let i1_val = if src.warp_auto_awg_i1.trim().is_empty() {
-        DEFAULT_AWG_I1.to_string()
-    } else {
-        src.warp_auto_awg_i1.trim().to_string()
-    };
+    let awg20_prof = ResolvedWarpAutoAwgProfile::resolve_for_protocol(src, "awg20");
+    let awg31_prof = ResolvedWarpAutoAwgProfile::resolve_for_protocol(src, "awg31");
+    let i1_val = awg31_prof
+        .as_ref()
+        .map_or_else(|| DEFAULT_AWG_I1.to_string(), |p| p.i1.clone());
 
     let masque_tunnel_dns_ok = core_supports_masque_tunnel_dns(core_version);
     let mut inbounds = Vec::new();
@@ -1216,7 +1324,12 @@ pub(super) async fn verify_candidates_batch_isolated(
             tunnel_dns_pairs.push((in_tag.clone(), tag.clone()));
         }
         rules.push(json!({ "inbound": [in_tag], "outbound": tag }));
-        let (is_ep, node_val) = build_probe_node_json(cand, &tag, bundle, &i1_val);
+        let awg_prof = match cand.protocol.as_str() {
+            "awg31" => awg31_prof.as_ref(),
+            "awg20" => awg20_prof.as_ref(),
+            _ => None,
+        };
+        let (is_ep, node_val) = build_probe_node_json(cand, &tag, bundle, awg_prof);
         if is_ep {
             endpoints.push(node_val);
         } else {
@@ -1276,6 +1389,7 @@ pub(super) async fn verify_candidates_batch_isolated(
             }
         })
     });
+    let mut child_guard = ProbeChildGuard(Some(child));
 
     let mut ready = false;
     let mut exited_early: Option<std::process::ExitStatus> = None;
@@ -1284,18 +1398,19 @@ pub(super) async fn verify_candidates_batch_isolated(
             && c.is_cancelled()
         {
             stats.aborted_reason = Some("cancelled_by_user".to_string());
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            child_guard.kill_and_wait().await;
             return stats;
         }
         if Instant::now() >= deadline {
             stats.aborted_reason = Some("scan_timeout".to_string());
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            child_guard.kill_and_wait().await;
             return stats;
         }
-        if let Ok(Some(status)) = child.try_wait() {
+        if let Some(ref mut ch) = child_guard.0
+            && let Ok(Some(status)) = ch.try_wait()
+        {
             exited_early = Some(status);
+            let _ = child_guard.take();
             break;
         }
         if poll_temp_core_health(clash_port).await {
@@ -1306,16 +1421,14 @@ pub(super) async fn verify_candidates_batch_isolated(
             _ = tokio::time::sleep(Duration::from_millis(120)) => {}
             reason = wait_cancelled_or_deadline(ctrl, deadline) => {
                 stats.aborted_reason = Some(reason.to_string());
-                let _ = child.kill().await;
-                let _ = child.wait().await;
+                child_guard.kill_and_wait().await;
                 return stats;
             }
         }
     }
     if !ready {
         if exited_early.is_none() {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            child_guard.kill_and_wait().await;
         }
         if let Some(task) = stderr_task {
             let _ = tokio::time::timeout(Duration::from_millis(150), task).await;
@@ -1366,7 +1479,8 @@ pub(super) async fn verify_candidates_batch_isolated(
                 (cand, port, res)
             }));
         }
-        for h in stage1_handles {
+        let mut handle_iter = stage1_handles.into_iter();
+        while let Some(h) = handle_iter.next() {
             let Ok((cand, port, (meta_ok, meta_code, meta_sz, meta_ms, meta_body))) = h.await
             else {
                 continue;
@@ -1385,10 +1499,16 @@ pub(super) async fn verify_candidates_batch_isolated(
                 && c.is_cancelled()
             {
                 stats.aborted_reason = Some("cancelled_by_user".to_string());
+                for rem in handle_iter {
+                    rem.abort();
+                }
                 break;
             }
             if Instant::now() >= deadline {
                 stats.aborted_reason = Some("scan_timeout".to_string());
+                for rem in handle_iter {
+                    rem.abort();
+                }
                 break;
             }
             if !meta_ok || meta_code != 200 {
@@ -1661,13 +1781,23 @@ pub(super) async fn verify_candidates_batch_isolated(
             None
         };
 
+        let cand_is_masque = is_masque_protocol(&cand.protocol);
+        let cand_is_awg31 = cand.protocol == "awg31";
         let cand_res = VerifiedCandidate {
             protocol: cand.protocol,
             endpoint: cand.endpoint,
             host: cand.host,
             port: cand.port,
-            sni: cand.sni,
-            i1: i1_val.clone(),
+            sni: if cand_is_masque {
+                cand.sni
+            } else {
+                String::new()
+            },
+            i1: if cand_is_awg31 {
+                i1_val.clone()
+            } else {
+                String::new()
+            },
             colo,
             colo_country: colo_cc,
             exit_country: exit_cc,
@@ -1710,8 +1840,7 @@ pub(super) async fn verify_candidates_batch_isolated(
         stats.verified.push(cand_res);
     }
 
-    let _ = child.kill().await;
-    let _ = child.wait().await;
+    child_guard.kill_and_wait().await;
     stats
 }
 

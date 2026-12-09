@@ -990,7 +990,26 @@ fn build_doctor_store_snapshot(store: &RouterStoreData) -> (RouterStoreData, usi
         .servers
         .iter()
         .map(|server| crate::store::InboundServer {
+            id: server.id.clone(),
             enabled: server.enabled,
+            label: server.label.clone(),
+            country: server.country.clone(),
+            protocol: server.protocol.clone(),
+            listen: server.listen.clone(),
+            listen_port: server.listen_port,
+            listen_port_range: server.listen_port_range.clone(),
+            public_host: server.public_host.clone(),
+            public_port: server.public_port,
+            open_firewall_port: server.open_firewall_port,
+            behind_reverse_proxy: server.behind_reverse_proxy,
+            routing_mode: server.routing_mode.clone(),
+            routing_section: server.routing_section.clone(),
+            security: server.security.clone(),
+            vless_flow: server.vless_flow.clone(),
+            transport: server.transport.clone(),
+            transport_xhttp_mode: server.transport_xhttp_mode.clone(),
+            isolate_lan_for_users: server.isolate_lan_for_users,
+            clients_managed: server.clients_managed,
             ..Default::default()
         })
         .collect();
@@ -11318,10 +11337,20 @@ fn build_effective_inbounds_summary(store: &RouterStoreData) -> Vec<Value> {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
+        let effective_public_port = if srv.public_port > 0 {
+            srv.public_port
+        } else {
+            srv.listen_port
+        };
         out.push(json!({
             "id": srv.id,
             "label": srv.label,
             "protocol": srv.protocol,
+            "listen_port": srv.listen_port,
+            "public_port": srv.public_port,
+            "effective_public_port": effective_public_port,
+            "open_firewall_port": srv.open_firewall_port,
+            "behind_reverse_proxy": srv.behind_reverse_proxy,
             "effective_tags": tags,
             "effective_listeners": effective_listeners,
             "isolate_lan_for_users": srv.isolate_lan_for_users,
@@ -17317,5 +17346,46 @@ IP address       HW type     Flags       HW address            Mask     Device
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn doctor_snapshot_and_effective_inbounds_preserve_firewall_and_public_port() {
+        let mut store = RouterStoreData::default();
+        store.servers.push(crate::store::InboundServer {
+            id: "srv_vless".to_string(),
+            enabled: true,
+            label: "VLESS Reality".to_string(),
+            protocol: "vless".to_string(),
+            listen: "0.0.0.0".to_string(),
+            listen_port: 443,
+            public_port: 8443,
+            open_firewall_port: true,
+            behind_reverse_proxy: false,
+            server_uuid: "secret-uuid-should-not-leak".to_string(),
+            password: "secret-password".to_string(),
+            reality_private_key: "secret-private-key".to_string(),
+            ..Default::default()
+        });
+
+        let (snapshot, _) = build_doctor_store_snapshot(&store);
+        assert_eq!(snapshot.servers.len(), 1);
+        let snap_srv = &snapshot.servers[0];
+        assert_eq!(snap_srv.id, "srv_vless");
+        assert!(snap_srv.open_firewall_port);
+        assert_eq!(snap_srv.listen_port, 443);
+        assert_eq!(snap_srv.public_port, 8443);
+        assert!(snap_srv.server_uuid.is_empty());
+        assert!(snap_srv.password.is_empty());
+        assert!(snap_srv.reality_private_key.is_empty());
+
+        let summary = build_effective_inbounds_summary(&store);
+        assert_eq!(summary.len(), 1);
+        assert_eq!(summary[0]["id"], "srv_vless");
+        assert_eq!(summary[0]["open_firewall_port"], true);
+        assert_eq!(summary[0]["listen_port"], 443);
+        assert_eq!(summary[0]["public_port"], 8443);
+        assert_eq!(summary[0]["effective_public_port"], 8443);
+        assert_eq!(summary[0]["behind_reverse_proxy"], false);
     }
 }

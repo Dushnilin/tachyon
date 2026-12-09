@@ -5878,7 +5878,21 @@ function configureServerSection(sectionRef, options = {}) {
         ? options.loadCapabilities()
         : Promise.resolve();
 
+    const targetConfig = this.uciconfig ?? this.map?.config ?? UCI_PACKAGE;
     return Promise.resolve(capabilitiesTask)
+      .then(async () => {
+        const ds = this.map?.data;
+        if (
+          ds &&
+          typeof ds.get === 'function' &&
+          !ds.get(targetConfig, sectionId) &&
+          typeof uci?.unload === 'function' &&
+          typeof uci?.load === 'function'
+        ) {
+          await Promise.resolve(uci.unload(targetConfig));
+          await Promise.resolve(uci.load(targetConfig));
+        }
+      })
       .then(() => prepareServerModal(sectionId))
       .then(() =>
         form.GridSection.prototype.renderMoreOptionsModal.call(

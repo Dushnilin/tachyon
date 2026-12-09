@@ -593,6 +593,49 @@ where
     }
 }
 
+fn deserialize_opt_non_empty_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(deserializer)?;
+    match v {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
+        }
+        serde_json::Value::Number(n) => Ok(Some(n.to_string())),
+        _ => Err(serde::de::Error::custom("expected string or null")),
+    }
+}
+
+fn deserialize_opt_u16_from_str_or_num<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(deserializer)?;
+    match v {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .and_then(|val| u16::try_from(val).ok())
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("invalid u16")),
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                trimmed
+                    .parse::<u16>()
+                    .map(Some)
+                    .map_err(serde::de::Error::custom)
+            }
+        }
+        _ => Err(serde::de::Error::custom("expected u16, string, or null")),
+    }
+}
+
 fn deserialize_string_or_string_list<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -3004,10 +3047,132 @@ pub struct OutboundSource {
     pub warp_auto_replace_degraded: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub warp_auto_scanner: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub warp_auto_sni: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub warp_auto_awg_i1: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_sni: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_jc: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_jmin: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_jmax: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_s1: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_s2: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_s3: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_s4: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_h1: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_h2: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_h3: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_h4: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_u16_from_str_or_num"
+    )]
+    pub warp_auto_awg_mtu: Option<u16>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_j1: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_j2: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_j3: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_i1: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_i2: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_i3: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_i4: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_non_empty_string"
+    )]
+    pub warp_auto_awg_i5: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warp_auto_custom_targets: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7505,8 +7670,95 @@ impl RouterStoreData {
                             .opt("warp_auto_replace_degraded")
                             .is_some_and(parse_bool),
                         warp_auto_scanner: b.opt("warp_auto_scanner").unwrap_or("").to_string(),
-                        warp_auto_sni: b.opt("warp_auto_sni").unwrap_or("").to_string(),
-                        warp_auto_awg_i1: b.opt("warp_auto_awg_i1").unwrap_or("").to_string(),
+                        warp_auto_sni: b
+                            .opt("warp_auto_sni")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_jc: b
+                            .opt("warp_auto_awg_jc")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_jmin: b
+                            .opt("warp_auto_awg_jmin")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_jmax: b
+                            .opt("warp_auto_awg_jmax")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_s1: b
+                            .opt("warp_auto_awg_s1")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_s2: b
+                            .opt("warp_auto_awg_s2")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_s3: b
+                            .opt("warp_auto_awg_s3")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_s4: b
+                            .opt("warp_auto_awg_s4")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_h1: b
+                            .opt("warp_auto_awg_h1")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_h2: b
+                            .opt("warp_auto_awg_h2")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_h3: b
+                            .opt("warp_auto_awg_h3")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_h4: b
+                            .opt("warp_auto_awg_h4")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_mtu: b
+                            .opt("warp_auto_awg_mtu")
+                            .and_then(|s| s.trim().parse::<u16>().ok()),
+                        warp_auto_awg_j1: b
+                            .opt("warp_auto_awg_j1")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_j2: b
+                            .opt("warp_auto_awg_j2")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_j3: b
+                            .opt("warp_auto_awg_j3")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_i1: b
+                            .opt("warp_auto_awg_i1")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_i2: b
+                            .opt("warp_auto_awg_i2")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_i3: b
+                            .opt("warp_auto_awg_i3")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_i4: b
+                            .opt("warp_auto_awg_i4")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        warp_auto_awg_i5: b
+                            .opt("warp_auto_awg_i5")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
                         warp_auto_custom_targets: b.csv_list("warp_auto_custom_targets"),
                         warp_auto_conservative: b.opt("warp_auto_conservative").map(parse_bool),
                         warp_auto_pinned_slots: b
@@ -10772,7 +11024,26 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 "warp_auto_replace_degraded",
                 "warp_auto_scanner",
                 "warp_auto_sni",
+                "warp_auto_awg_jc",
+                "warp_auto_awg_jmin",
+                "warp_auto_awg_jmax",
+                "warp_auto_awg_s1",
+                "warp_auto_awg_s2",
+                "warp_auto_awg_s3",
+                "warp_auto_awg_s4",
+                "warp_auto_awg_h1",
+                "warp_auto_awg_h2",
+                "warp_auto_awg_h3",
+                "warp_auto_awg_h4",
+                "warp_auto_awg_mtu",
+                "warp_auto_awg_j1",
+                "warp_auto_awg_j2",
+                "warp_auto_awg_j3",
                 "warp_auto_awg_i1",
+                "warp_auto_awg_i2",
+                "warp_auto_awg_i3",
+                "warp_auto_awg_i4",
+                "warp_auto_awg_i5",
                 "warp_auto_custom_targets",
                 "warp_auto_conservative",
                 "warp_auto_pinned_slots",
@@ -19250,8 +19521,14 @@ config outbound_source 'warp_wizard'
                 warp_auto_interval_mins: Some(180),
                 warp_auto_replace_degraded: true,
                 warp_auto_scanner: "builtin".to_string(),
-                warp_auto_sni: "consumer-masque.cloudflareclient.com".to_string(),
-                warp_auto_awg_i1: "<b 0x112233>".to_string(),
+                warp_auto_sni: Some("consumer-masque.cloudflareclient.com".to_string()),
+                warp_auto_awg_jc: Some(0),
+                warp_auto_awg_s3: Some(12),
+                warp_auto_awg_h1: Some("100-200".to_string()),
+                warp_auto_awg_mtu: Some(1360),
+                warp_auto_awg_j1: Some("<r 16>".to_string()),
+                warp_auto_awg_i1: Some("<b 0x112233>".to_string()),
+                warp_auto_awg_i5: Some("<c>".to_string()),
                 warp_auto_custom_targets: vec!["https://example.com/probe".to_string()],
                 warp_auto_conservative: Some(false),
                 warp_auto_pinned_slots: vec![1, 3],
@@ -19369,8 +19646,18 @@ config outbound_source 'warp_wizard'
         assert_eq!(wa.warp_auto_interval_mins, Some(180));
         assert!(wa.warp_auto_replace_degraded);
         assert_eq!(wa.warp_auto_scanner, "builtin");
-        assert_eq!(wa.warp_auto_sni, "consumer-masque.cloudflareclient.com");
-        assert_eq!(wa.warp_auto_awg_i1, "<b 0x112233>");
+        assert_eq!(
+            wa.warp_auto_sni.as_deref(),
+            Some("consumer-masque.cloudflareclient.com")
+        );
+        assert_eq!(wa.warp_auto_awg_jc, Some(0));
+        assert_eq!(wa.warp_auto_awg_jmin, None);
+        assert_eq!(wa.warp_auto_awg_s3, Some(12));
+        assert_eq!(wa.warp_auto_awg_h1.as_deref(), Some("100-200"));
+        assert_eq!(wa.warp_auto_awg_mtu, Some(1360));
+        assert_eq!(wa.warp_auto_awg_j1.as_deref(), Some("<r 16>"));
+        assert_eq!(wa.warp_auto_awg_i1.as_deref(), Some("<b 0x112233>"));
+        assert_eq!(wa.warp_auto_awg_i5.as_deref(), Some("<c>"));
         assert_eq!(
             wa.warp_auto_custom_targets,
             vec!["https://example.com/probe".to_string()]
@@ -19411,6 +19698,8 @@ config outbound_source 'warp_wizard'
         assert_eq!(exported["wa_yaml"]["warp_auto_match_mode"], "and");
         assert_eq!(exported["wa_yaml"]["warp_auto_resource_tier"], "low");
         assert_eq!(exported["wa_yaml"]["warp_auto_scanner"], "builtin");
+        assert_eq!(exported["wa_yaml"]["warp_auto_awg_jc"], "0");
+        assert!(exported["wa_yaml"].get("warp_auto_awg_jmin").is_none());
         assert_eq!(exported["awg_yaml"]["awg_i1"], "<b 0xc700000001>");
 
         let mut via_sections = RouterStoreData::default();
@@ -19431,6 +19720,64 @@ config outbound_source 'warp_wizard'
         assert_eq!(wa_sec.warp_auto_match_mode, "and");
         assert_eq!(wa_sec.warp_auto_resource_tier, "low");
         assert_eq!(wa_sec.warp_auto_scanner, "builtin");
+        assert_eq!(wa_sec.warp_auto_awg_jc, Some(0));
+        assert_eq!(wa_sec.warp_auto_awg_jmin, None);
+        assert_eq!(wa_sec.warp_auto_awg_s3, Some(12));
+        assert_eq!(wa_sec.warp_auto_awg_h1.as_deref(), Some("100-200"));
+        assert_eq!(wa_sec.warp_auto_awg_mtu, Some(1360));
+        assert_eq!(wa_sec.warp_auto_awg_j1.as_deref(), Some("<r 16>"));
+        assert_eq!(wa_sec.warp_auto_awg_i1.as_deref(), Some("<b 0x112233>"));
+        assert_eq!(wa_sec.warp_auto_awg_i5.as_deref(), Some("<c>"));
+
+        let mut cleared_store = d.clone();
+        if let Some(wa_mut) = cleared_store
+            .outbound_sources
+            .iter_mut()
+            .find(|s| s.id == "wa_yaml")
+        {
+            wa_mut.warp_auto_sni = None;
+            wa_mut.warp_auto_awg_jc = None;
+            wa_mut.warp_auto_awg_s3 = None;
+            wa_mut.warp_auto_awg_h1 = None;
+            wa_mut.warp_auto_awg_mtu = None;
+            wa_mut.warp_auto_awg_j1 = None;
+            wa_mut.warp_auto_awg_i1 = None;
+            wa_mut.warp_auto_awg_i5 = None;
+        }
+        let cleared_exported = sync_store_to_json_sections(&cleared_store, Some(&exported));
+        for omitted_key in [
+            "warp_auto_sni",
+            "warp_auto_awg_jc",
+            "warp_auto_awg_s3",
+            "warp_auto_awg_h1",
+            "warp_auto_awg_mtu",
+            "warp_auto_awg_j1",
+            "warp_auto_awg_i1",
+            "warp_auto_awg_i5",
+        ] {
+            assert!(
+                cleared_exported["wa_yaml"].get(omitted_key).is_none(),
+                "clearing {omitted_key} must omit it from config_sections instead of keeping stale value"
+            );
+        }
+        let serialized_json = serde_json::to_value(&cleared_store.outbound_sources[1]).unwrap();
+        assert!(serialized_json.get("warp_auto_sni").is_none());
+        assert!(serialized_json.get("warp_auto_awg_jc").is_none());
+        assert!(serialized_json.get("warp_auto_awg_i1").is_none());
+        let empty_parsed: OutboundSource = serde_json::from_value(serde_json::json!({
+            "id": "wa_empty_strings",
+            "name": "WA Empty",
+            "source_type": "warp_auto",
+            "warp_auto_sni": "   ",
+            "warp_auto_awg_jc": "",
+            "warp_auto_awg_mtu": null,
+            "warp_auto_awg_i1": "  "
+        }))
+        .unwrap();
+        assert_eq!(empty_parsed.warp_auto_sni, None);
+        assert_eq!(empty_parsed.warp_auto_awg_jc, None);
+        assert_eq!(empty_parsed.warp_auto_awg_mtu, None);
+        assert_eq!(empty_parsed.warp_auto_awg_i1, None);
 
         drop(d);
         let raw_yaml = std::fs::read_to_string(&yaml_path).unwrap();

@@ -1794,10 +1794,7 @@ async fn dispatch_api(
                     {
                         return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
                     }
-                    let raw_sni = src.warp_auto_sni.trim();
-                    if !raw_sni.is_empty()
-                        && let Err(err) = crate::warp_auto::validate_masque_sni(raw_sni)
-                    {
+                    if let Err(err) = crate::warp_auto::validate_warp_auto_overrides(src) {
                         return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
                     }
                 }
@@ -2178,10 +2175,7 @@ async fn dispatch_api(
                 {
                     return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
                 }
-                let raw_sni = src.warp_auto_sni.trim();
-                if !raw_sni.is_empty()
-                    && let Err(err) = crate::warp_auto::validate_masque_sni(raw_sni)
-                {
+                if let Err(err) = crate::warp_auto::validate_warp_auto_overrides(&src) {
                     return send_json(stream, 400, &json!({"ok": false, "error": err})).await;
                 }
             }

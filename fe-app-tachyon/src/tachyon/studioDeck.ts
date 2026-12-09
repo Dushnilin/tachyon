@@ -25,6 +25,7 @@ import {
   openServerSubscriptionModal,
 } from './tabs/dashboard/inboundServers';
 import {
+  buildFaviconCandidateUrls,
   openSectionIconPickerModal,
   renderServiceVectorSvg,
   renderSectionCustomPrefixBadge,
@@ -1936,10 +1937,12 @@ function openStudioCreateModal(
           : '';
 
       const dataStore = sectionRef?.map?.data || uci;
-      if (typeof dataStore.add === 'function') {
-        dataStore.add(UCI_PACKAGE, sectionRef.sectiontype || type, uciId);
-      } else {
-        uci.add(UCI_PACKAGE, sectionRef.sectiontype || type, uciId);
+      const addedId =
+        typeof dataStore.add === 'function'
+          ? dataStore.add(UCI_PACKAGE, sectionRef.sectiontype || type, uciId)
+          : uci.add(UCI_PACKAGE, sectionRef.sectiontype || type, uciId);
+      if (typeof addedId === 'string' && addedId.trim()) {
+        uciId = addedId.trim();
       }
       sanitizeStaleUciDeletes(uciId);
       Object.entries(selectedTemplate.defaults || {}).forEach(([k, v]) => {
@@ -2179,13 +2182,36 @@ function openStudioCreateModal(
       }
 
       onCreated();
-      notifyUciChanged().finally(() => {
+      notifyUciChanged().finally(async () => {
         onCreated();
-        if (typeof sectionRef.renderMoreOptionsModal === 'function') {
-          window.setTimeout(() => {
-            sectionRef.renderMoreOptionsModal(uciId);
-          }, 40);
+        if (typeof sectionRef.renderMoreOptionsModal !== 'function') {
+          return;
         }
+        try {
+          const ds = sectionRef?.map?.data || uci;
+          if (
+            typeof ds?.get === 'function' &&
+            !ds.get(UCI_PACKAGE, uciId) &&
+            typeof uci?.unload === 'function' &&
+            typeof uci?.load === 'function'
+          ) {
+            await Promise.resolve(uci.unload(UCI_PACKAGE));
+            await Promise.resolve(uci.load(UCI_PACKAGE));
+          }
+        } catch (err: any) {
+          showToast(
+            err?.message ||
+              tr(
+                'Не удалось обновить конфигурацию',
+                'Failed to reload configuration',
+              ),
+          );
+        }
+        window.setTimeout(() => {
+          if (typeof sectionRef.renderMoreOptionsModal === 'function') {
+            sectionRef.renderMoreOptionsModal(uciId);
+          }
+        }, 40);
       });
     });
   };
@@ -3509,7 +3535,9 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                   return;
                 }
               }
-              openConnectionWizardModal();
+              openConnectionWizardModal({
+                initialDirection: type === 'server' ? 'inbound' : 'outbound',
+              });
             },
           },
           [
@@ -4278,22 +4306,37 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
       const builtInVector = tel.faviconDomain
         ? renderServiceVectorSvg(tel.faviconDomain, 20)
         : null;
+      const createFaviconElement = (domain: string): Element => {
+        const urls = buildFaviconCandidateUrls(domain);
+        if (!urls.length) return renderSectionFallbackIcon();
+        let urlIndex = 0;
+        const imgEl = E('img', {
+          src: urls[0],
+          alt: '',
+          loading: 'lazy',
+          referrerPolicy: 'no-referrer',
+          class: 'tachyon-studio-card__favicon',
+        } as any) as HTMLImageElement;
+        const tryNextUrl = () => {
+          urlIndex += 1;
+          if (urlIndex < urls.length) {
+            imgEl.setAttribute('src', urls[urlIndex]);
+          } else if (imgEl.parentElement) {
+            imgEl.parentElement.replaceChildren(renderSectionFallbackIcon());
+          }
+        };
+        imgEl.addEventListener('error', tryNextUrl);
+        imgEl.addEventListener('load', () => {
+          if (imgEl.naturalWidth <= 1 || imgEl.naturalHeight <= 1) {
+            tryNextUrl();
+          }
+        });
+        return imgEl;
+      };
       const iconContent = builtInVector
         ? builtInVector
         : tel.faviconDomain
-          ? E('img', {
-              src: `https://icons.duckduckgo.com/ip3/${encodeURIComponent(tel.faviconDomain)}.ico`,
-              alt: '',
-              class: 'tachyon-studio-card__favicon',
-              error: (ev: Event) => {
-                const img = ev.currentTarget as HTMLElement;
-                if (img && img.parentElement) {
-                  img.parentElement.replaceChildren(
-                    renderSectionFallbackIcon(),
-                  );
-                }
-              },
-            })
+          ? createFaviconElement(tel.faviconDomain)
           : renderSectionFallbackIcon();
 
       const customPrefix = renderSectionCustomPrefixBadge({

@@ -4189,8 +4189,9 @@ function createOutboundsContent(section) {
         'warp_auto_count',
         'warp_auto_interval_mins',
         'warp_auto_scanner',
-        'warp_auto_sni',
-        'warp_auto_awg_i1',
+        ...(Array.isArray(main.WARP_AUTO_OVERRIDE_OPTION_KEYS)
+          ? main.WARP_AUTO_OVERRIDE_OPTION_KEYS
+          : []),
         'warp_auto_custom_targets',
         'warp_auto_conservative',
         'warp_auto_replace_degraded',
@@ -6551,6 +6552,15 @@ function createOutboundsContent(section) {
 .tachyon-wa-ghost-btn{padding:3px 9px !important;font-size:11px !important;background:transparent !important;color:var(--text2,#a1a1a6) !important;border:1px solid var(--border-strong,rgba(255,255,255,.15)) !important}
 .tachyon-wa-ghost-btn:hover{background:var(--hover,#1c1c1f) !important;color:var(--text,#f5f5f7) !important}
 .tachyon-wa-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border,rgba(255,255,255,.08))}
+.tachyon-wa-override-hdr{margin:6px 0 2px;padding:10px 12px;border-radius:var(--r-btn,8px);border:1px solid var(--border,rgba(255,255,255,.1));border-left:3px solid var(--accent,#0a84ff);background:var(--surface2,#1c1c1f);color:var(--text,#f5f5f7);font-size:12px;line-height:1.45}
+.tachyon-wa-override-hdr--masque{border-left-color:var(--accent,#0a84ff);background:linear-gradient(90deg,var(--accent-soft,rgba(10,132,255,.11)),transparent 72%),var(--surface2,#1c1c1f)}
+.tachyon-wa-override-hdr--awg{border-left-color:var(--success,#30d158);background:linear-gradient(90deg,var(--success-soft,rgba(48,209,88,.10)),transparent 72%),var(--surface2,#1c1c1f)}
+.tachyon-wa-override-hdr__top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px}
+.tachyon-wa-override-hdr__title{font-weight:600;font-size:12.5px;color:var(--text,#f5f5f7)}
+.tachyon-wa-override-hdr__badge{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;font-size:10.5px;font-weight:600;background:var(--accent-soft,rgba(10,132,255,.16));color:var(--accent-text,#409cff);border:1px solid var(--accent-ring,rgba(10,132,255,.35))}
+.tachyon-wa-override-hdr--awg .tachyon-wa-override-hdr__badge{background:var(--success-soft,rgba(48,209,88,.13));color:var(--success,#30d158);border-color:var(--success-border,rgba(48,209,88,.34))}
+.tachyon-wa-override-hdr__desc{color:var(--text2,#a1a1a6);font-size:11.5px;margin-bottom:6px}
+.tachyon-wa-override-hdr__defaults{display:inline-block;padding:3px 7px;border-radius:6px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg,#0b0b0c);font-family:var(--mono,monospace);font-size:11px;color:var(--text2,#a1a1a6);word-break:break-word}
 @media (max-width:768px){
   .tachyon-warp-auto-widget{padding:10px;font-size:12px}
   .tachyon-wa-topbar{flex-direction:column;align-items:stretch}
@@ -6737,6 +6747,126 @@ function createOutboundsContent(section) {
     };
   };
 
+  const normalizeWaProto = (v?: string | null) =>
+    typeof main.normalizeWarpAutoProtocol === 'function'
+      ? main.normalizeWarpAutoProtocol(v)
+      : String(v || 'auto')
+          .trim()
+          .toLowerCase() || 'auto';
+  const warpAutoDefaultMasqueSni =
+    main.WARP_AUTO_DEFAULT_MASQUE_SNI || 'consumer-masque.cloudflareclient.com';
+  const warpAutoDefaultAwgI1 =
+    main.WARP_AUTO_DEFAULT_AWG_I1 ||
+    '<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>';
+  const warpAutoAwg31Def = main.WARP_AUTO_AWG31_DEFAULTS || {
+    jc: '16',
+    jmin: '40',
+    jmax: '120',
+    s1: '0',
+    s2: '0',
+    s3: '0',
+    s4: '0',
+    h1: '1',
+    h2: '2',
+    h3: '3',
+    h4: '4',
+    mtu: '1280',
+    i1: warpAutoDefaultAwgI1,
+  };
+  const warpAutoAwg20Def = main.WARP_AUTO_AWG20_DEFAULTS || {
+    jc: '4',
+    jmin: '40',
+    jmax: '70',
+    s1: '0',
+    s2: '0',
+    h1: '1',
+    h2: '2',
+    h3: '3',
+    h4: '4',
+    mtu: '1280',
+  };
+
+  const syncWarpAutoAdvancedTransportUi = (
+    sectionId: string,
+    explicitProto?: string | null,
+  ) => {
+    if (typeof document === 'undefined') return;
+    let rawProto = explicitProto;
+    if (!rawProto) {
+      const protoSel = document.querySelector(
+        `#modal_overlay [data-field$=".${sectionId}.warp_auto_protocol"] select, [data-field="cbid.${UCI_PACKAGE}.${sectionId}.warp_auto_protocol"] select`,
+      ) as HTMLSelectElement | null;
+      rawProto =
+        (protoSel && protoSel.value) ||
+        uci.get(UCI_PACKAGE, sectionId, 'warp_auto_protocol') ||
+        'auto';
+    }
+    const proto = normalizeWaProto(String(rawProto));
+    const ph =
+      typeof main.getWarpAutoAwgPlaceholders === 'function'
+        ? main.getWarpAutoAwgPlaceholders(proto)
+        : proto === 'awg20'
+          ? warpAutoAwg20Def
+          : warpAutoAwg31Def;
+    const summary =
+      typeof main.formatWarpAutoAwgDefaultsSummary === 'function'
+        ? main.formatWarpAutoAwgDefaultsSummary(proto)
+        : proto === 'awg20'
+          ? 'Jc 4 · Jmin 40 · Jmax 70 · S1–S2 0 · H1–H4 1–4 · MTU 1280'
+          : 'Jc 16 · Jmin 40 · Jmax 120 · S1–S4 0 · H1–H4 1–4 · MTU 1280 · I1 DNS · Pad 16-128';
+
+    const setFieldPlaceholder = (optName: string, placeholderVal: string) => {
+      const input = document.querySelector(
+        `[data-field$=".${sectionId}.${optName}"] input[type="text"], [id="widget.cbid.${UCI_PACKAGE}.${sectionId}.${optName}"] input, [id="widget.cbid.${UCI_PACKAGE}.${sectionId}.${optName}"]`,
+      ) as HTMLInputElement | null;
+      if (input && 'placeholder' in input) {
+        input.placeholder = placeholderVal;
+      }
+    };
+    setFieldPlaceholder('warp_auto_awg_jc', ph.jc);
+    setFieldPlaceholder('warp_auto_awg_jmax', ph.jmax);
+
+    const mqHdr = document.querySelector(
+      `[data-wa-masque-hdr="${sectionId}"]`,
+    ) as HTMLElement | null;
+    if (mqHdr) {
+      const badge = mqHdr.querySelector(
+        '[data-wa-hdr-badge]',
+      ) as HTMLElement | null;
+      if (badge) {
+        badge.textContent =
+          proto === 'auto'
+            ? _tr('Ветка Auto · MASQUE', 'Auto Branch · MASQUE')
+            : proto === 'masque-h2'
+              ? 'MASQUE HTTP/2 TLS'
+              : 'MASQUE HTTP/3 QUIC';
+      }
+    }
+
+    const awgHdr = document.querySelector(
+      `[data-wa-awg-hdr="${sectionId}"]`,
+    ) as HTMLElement | null;
+    if (awgHdr) {
+      const badge = awgHdr.querySelector(
+        '[data-wa-hdr-badge]',
+      ) as HTMLElement | null;
+      const defaultsPill = awgHdr.querySelector(
+        '[data-wa-hdr-defaults]',
+      ) as HTMLElement | null;
+      if (badge) {
+        badge.textContent =
+          proto === 'awg20'
+            ? 'AmneziaWG 2.0'
+            : proto === 'auto'
+              ? _tr('Ветка Auto · AWG 3.1', 'Auto Branch · AWG 3.1')
+              : 'AmneziaWG 3.1';
+      }
+      if (defaultsPill) {
+        defaultsPill.textContent = summary;
+      }
+    }
+  };
+
   if (warpAutoSupported) {
     o = section.taboption(
       'general',
@@ -6758,6 +6888,13 @@ function createOutboundsContent(section) {
       ),
     );
     o.value(
+      'awg20',
+      _tr(
+        'AmneziaWG 2.0 (классическая обфускация)',
+        'AmneziaWG 2.0 (Classic Obfuscation)',
+      ),
+    );
+    o.value(
       'awg31',
       _tr('AmneziaWG 3.1 (экспериментально)', 'AmneziaWG 3.1 (Experimental)'),
     );
@@ -6765,6 +6902,13 @@ function createOutboundsContent(section) {
     o.value('masque-h2', 'MASQUE (HTTP/2 TLS)');
     o.value('wg', _tr('WireGuard (стандартный)', 'WireGuard (Standard)'));
     o.depends('source_type', 'warp_auto');
+    o.cfgvalue = (sectionId: string) =>
+      normalizeWaProto(
+        uci.get(UCI_PACKAGE, sectionId, 'warp_auto_protocol') || 'auto',
+      );
+    o.onchange = (_ev: Event, sectionId: string, value: string) => {
+      syncWarpAutoAdvancedTransportUi(sectionId, value);
+    };
     _enhanceWarpAutoSelect(o);
 
     o = section.taboption(
@@ -11310,33 +11454,446 @@ function createOutboundsContent(section) {
     o.placeholder = 'https://example.com/robots.txt';
     o.depends('source_type', 'warp_auto');
 
+    const warpAutoMasqueProtos = ['auto', 'masque', 'masque-h2'];
+    const warpAutoAwgBaseProtos = ['auto', 'awg20', 'awg31'];
+    const warpAutoAwg31Protos = ['auto', 'awg31'];
+    const addWarpAutoProtoDepends = (opt: any, protos: string[]) => {
+      protos.forEach((p) =>
+        opt.depends({ source_type: 'warp_auto', warp_auto_protocol: p }),
+      );
+    };
+
+    o = section.taboption(
+      'advanced',
+      form.DummyValue,
+      '_warp_auto_masque_section_hdr',
+      _tr('Переопределения MASQUE / TLS', 'MASQUE / TLS Overrides'),
+    );
+    o.modalonly = true;
+    addWarpAutoProtoDepends(o, warpAutoMasqueProtos);
+    o.cfgvalue = () => '';
+    o.renderWidget = (sectionId: string) => {
+      if (warpAutoSupported) _ensureWarpAutoSaStyles();
+      const hdr = E(
+        'div',
+        {
+          class: 'tachyon-wa-override-hdr tachyon-wa-override-hdr--masque',
+          'data-wa-masque-hdr': sectionId,
+        },
+        [
+          E('div', { class: 'tachyon-wa-override-hdr__top' }, [
+            E(
+              'span',
+              { class: 'tachyon-wa-override-hdr__title' },
+              _tr(
+                'Параметры QUIC / TLS для MASQUE',
+                'MASQUE QUIC / TLS Parameters',
+              ),
+            ),
+            E(
+              'span',
+              {
+                class: 'tachyon-wa-override-hdr__badge',
+                'data-wa-hdr-badge': '1',
+              },
+              'MASQUE',
+            ),
+          ]),
+          E(
+            'div',
+            { class: 'tachyon-wa-override-hdr__desc' },
+            _tr(
+              'Оставьте поле пустым для использования апстрим-дефолта и эвристик авто-сканера; заполненное значение принудительно применяется в профиле.',
+              'Leave empty to use upstream defaults and auto-scanner heuristics; filled values forcefully override the runtime profile.',
+            ),
+          ),
+          E(
+            'div',
+            { class: 'tachyon-wa-override-hdr__defaults' },
+            `SNI: ${warpAutoDefaultMasqueSni}`,
+          ),
+        ],
+      );
+      if (typeof window !== 'undefined' && typeof setTimeout === 'function') {
+        setTimeout(() => syncWarpAutoAdvancedTransportUi(sectionId), 0);
+      }
+      return hdr;
+    };
+
     o = section.taboption(
       'advanced',
       form.Value,
       'warp_auto_sni',
       _tr('SNI для MASQUE', 'Custom MASQUE SNI'),
       _tr(
-        'Необязательный Server Name Indication для MASQUE (по умолчанию consumer-masque.cloudflareclient.com).',
-        'Optional TLS Server Name Indication for MASQUE (default consumer-masque.cloudflareclient.com).',
+        'Опциональный TLS Server Name Indication для MASQUE. Пустое поле = апстрим-дефолт (consumer-masque.cloudflareclient.com) или эвристика авто-сканера.',
+        'Optional TLS Server Name Indication for MASQUE. Empty = upstream default (consumer-masque.cloudflareclient.com) or auto-scanner heuristics.',
       ),
     );
     o.modalonly = true;
-    o.placeholder = 'consumer-masque.cloudflareclient.com';
-    o.depends('source_type', 'warp_auto');
+    o.optional = true;
+    o.rmempty = true;
+    o.retain = true;
+    o.placeholder = warpAutoDefaultMasqueSni;
+    addWarpAutoProtoDepends(o, warpAutoMasqueProtos);
+    o.validate = (_sectionId: string, val: string) =>
+      typeof main.validateWarpAutoHostname !== 'function' ||
+      main.validateWarpAutoHostname(val)
+        ? true
+        : _tr(
+            'Укажите корректное DNS-имя хоста для SNI (например, consumer-masque.cloudflareclient.com)',
+            'Enter a valid DNS hostname for SNI (e.g. consumer-masque.cloudflareclient.com)',
+          );
 
     o = section.taboption(
       'advanced',
-      form.Value,
-      'warp_auto_awg_i1',
-      _tr('Сигнатура I1 для AmneziaWG 3.1', 'AWG 3.1 I1 Signature'),
-      _tr(
-        'Опциональная заголовчная имитация (CPS) для AWG 3.1; по умолчанию используется TLS-подобный префикс.',
-        'Optional CPS signature header for AWG 3.1; defaults to TLS-mimicking ClientHello/AppData prefix.',
-      ),
+      form.DummyValue,
+      '_warp_auto_awg_section_hdr',
+      _tr('Переопределения AmneziaWG', 'AmneziaWG Overrides'),
     );
     o.modalonly = true;
-    o.placeholder = '<b 0x1703030020><r 16>';
-    o.depends('source_type', 'warp_auto');
+    addWarpAutoProtoDepends(o, warpAutoAwgBaseProtos);
+    o.cfgvalue = () => '';
+    o.renderWidget = (sectionId: string) => {
+      if (warpAutoSupported) _ensureWarpAutoSaStyles();
+      const initProto = normalizeWaProto(
+        uci.get(UCI_PACKAGE, sectionId, 'warp_auto_protocol') || 'auto',
+      );
+      const initSummary =
+        typeof main.formatWarpAutoAwgDefaultsSummary === 'function'
+          ? main.formatWarpAutoAwgDefaultsSummary(initProto)
+          : initProto === 'awg20'
+            ? 'Jc 4 · Jmin 40 · Jmax 70 · S1–S2 0 · H1–H4 1–4 · MTU 1280'
+            : 'Jc 16 · Jmin 40 · Jmax 120 · S1–S4 0 · H1–H4 1–4 · MTU 1280 · I1 DNS · Pad 16-128';
+      const hdr = E(
+        'div',
+        {
+          class: 'tachyon-wa-override-hdr tachyon-wa-override-hdr--awg',
+          'data-wa-awg-hdr': sectionId,
+        },
+        [
+          E('div', { class: 'tachyon-wa-override-hdr__top' }, [
+            E(
+              'span',
+              { class: 'tachyon-wa-override-hdr__title' },
+              _tr(
+                'Переопределения обфускации AmneziaWG',
+                'AmneziaWG Obfuscation Overrides',
+              ),
+            ),
+            E(
+              'span',
+              {
+                class: 'tachyon-wa-override-hdr__badge',
+                'data-wa-hdr-badge': '1',
+              },
+              initProto === 'awg20' ? 'AmneziaWG 2.0' : 'AmneziaWG 3.1',
+            ),
+          ]),
+          E(
+            'div',
+            { class: 'tachyon-wa-override-hdr__desc' },
+            _tr(
+              'Пустое поле использует пресет апстрима (отображается как плейсхолдер). Заполненное поле принудительно подставляется при сборке профиля и зондах WARP Auto.',
+              'Empty fields inherit upstream presets (shown as placeholders). Populated fields forcefully override runtime config and WARP Auto probes.',
+            ),
+          ),
+          E(
+            'div',
+            {
+              class: 'tachyon-wa-override-hdr__defaults',
+              'data-wa-hdr-defaults': '1',
+            },
+            initSummary,
+          ),
+        ],
+      );
+      if (typeof window !== 'undefined' && typeof setTimeout === 'function') {
+        setTimeout(() => syncWarpAutoAdvancedTransportUi(sectionId), 0);
+      }
+      return hdr;
+    };
+
+    const registerWarpAutoAwgIntOption = (
+      optName: string,
+      title: string,
+      desc: string,
+      placeholder: string,
+      min: number,
+      max: number,
+      protos: string[],
+    ) => {
+      const opt = section.taboption(
+        'advanced',
+        form.Value,
+        optName,
+        title,
+        desc,
+      );
+      opt.modalonly = true;
+      opt.optional = true;
+      opt.rmempty = true;
+      opt.retain = true;
+      opt.placeholder = placeholder;
+      addWarpAutoProtoDepends(opt, protos);
+      opt.validate = (_sectionId: string, val: string) =>
+        typeof main.validateWarpAutoOverrideInt !== 'function' ||
+        main.validateWarpAutoOverrideInt(val, min, max)
+          ? true
+          : _tr(
+              `Допустимо пустое поле (дефолт) или целое число от ${min} до ${max}`,
+              `Must be empty (default) or an integer between ${min} and ${max}`,
+            );
+    };
+
+    const registerWarpAutoAwgHOption = (
+      optName: string,
+      label: string,
+      placeholder: string,
+    ) => {
+      const opt = section.taboption(
+        'advanced',
+        form.Value,
+        optName,
+        label,
+        _tr(
+          `Переопределение заголовка ${label}: ненулевое целое число или диапазон lo-hi (по умолчанию ${placeholder}).`,
+          `${label} header override: non-zero integer or lo-hi range (default ${placeholder}).`,
+        ),
+      );
+      opt.modalonly = true;
+      opt.optional = true;
+      opt.rmempty = true;
+      opt.retain = true;
+      opt.placeholder = placeholder;
+      addWarpAutoProtoDepends(opt, warpAutoAwgBaseProtos);
+      opt.validate = (_sectionId: string, val: string) =>
+        typeof main.validateWarpAutoAwgHInput !== 'function' ||
+        main.validateWarpAutoAwgHInput(val)
+          ? true
+          : _tr(
+              'Оставьте пустым (дефолт) или укажите ненулевое число / диапазон (напр., 1 или 100-200)',
+              'Leave empty (default) or enter a non-zero integer / range (e.g. 1 or 100-200)',
+            );
+    };
+
+    const registerWarpAutoAwgCpsOption = (
+      optName: string,
+      title: string,
+      desc: string,
+      placeholder: string,
+    ) => {
+      const opt = section.taboption(
+        'advanced',
+        form.Value,
+        optName,
+        title,
+        desc,
+      );
+      opt.modalonly = true;
+      opt.optional = true;
+      opt.rmempty = true;
+      opt.retain = true;
+      opt.placeholder = placeholder;
+      addWarpAutoProtoDepends(opt, warpAutoAwg31Protos);
+      opt.validate = (_sectionId: string, val: string) => {
+        const s = String(val || '').trim();
+        if (!s) return true;
+        return s.length <= 2048 && !/[\r\n\0]/.test(s)
+          ? true
+          : _tr(
+              'Максимум 2048 символов без управляющих переносов строк',
+              'Maximum 2048 characters without control line breaks',
+            );
+      };
+    };
+
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_jc',
+      _tr('Jc (кол-во мусорных пакетов)', 'Jc (Junk Packet Count)'),
+      _tr(
+        'Количество мусорных UDP-пакетов перед рукопожатием (AWG 3.1/Auto: 16, AWG 2.0: 4).',
+        'Number of junk UDP packets sent before handshake (AWG 3.1/Auto: 16, AWG 2.0: 4).',
+      ),
+      warpAutoAwg31Def.jc,
+      0,
+      128,
+      warpAutoAwgBaseProtos,
+    );
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_jmin',
+      _tr('Jmin (мин. размер мусора)', 'Jmin (Min Junk Size)'),
+      _tr(
+        'Минимальный размер мусорного пакета в байтах (по умолчанию 40).',
+        'Minimum junk packet size in bytes (default 40).',
+      ),
+      warpAutoAwg31Def.jmin,
+      0,
+      1280,
+      warpAutoAwgBaseProtos,
+    );
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_jmax',
+      _tr('Jmax (макс. размер мусора)', 'Jmax (Max Junk Size)'),
+      _tr(
+        'Максимальный размер мусорного пакета в байтах (AWG 3.1/Auto: 120, AWG 2.0: 70).',
+        'Maximum junk packet size in bytes (AWG 3.1/Auto: 120, AWG 2.0: 70).',
+      ),
+      warpAutoAwg31Def.jmax,
+      0,
+      1280,
+      warpAutoAwgBaseProtos,
+    );
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_s1',
+      _tr('S1 (отступ Init)', 'S1 (Init Junk Prefix)'),
+      _tr(
+        'Случайный отступ в байтах перед пакетом Handshake Initiation (по умолчанию 0).',
+        'Random junk padding bytes before Handshake Initiation (default 0).',
+      ),
+      warpAutoAwg31Def.s1,
+      0,
+      1132,
+      warpAutoAwgBaseProtos,
+    );
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_s2',
+      _tr('S2 (отступ Response)', 'S2 (Response Junk Prefix)'),
+      _tr(
+        'Случайный отступ в байтах перед пакетом Handshake Response (по умолчанию 0).',
+        'Random junk padding bytes before Handshake Response (default 0).',
+      ),
+      warpAutoAwg31Def.s2,
+      0,
+      1188,
+      warpAutoAwgBaseProtos,
+    );
+    registerWarpAutoAwgHOption('warp_auto_awg_h1', 'H1', warpAutoAwg31Def.h1);
+    registerWarpAutoAwgHOption('warp_auto_awg_h2', 'H2', warpAutoAwg31Def.h2);
+    registerWarpAutoAwgHOption('warp_auto_awg_h3', 'H3', warpAutoAwg31Def.h3);
+    registerWarpAutoAwgHOption('warp_auto_awg_h4', 'H4', warpAutoAwg31Def.h4);
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_mtu',
+      _tr('MTU (туннельный MTU AWG)', 'MTU (AWG Tunnel MTU)'),
+      _tr(
+        'MTU туннеля для AmneziaWG (576–1500, апстрим-дефолт 1280).',
+        'Tunnel MTU for AmneziaWG nodes (576–1500, upstream default 1280).',
+      ),
+      warpAutoAwg31Def.mtu,
+      576,
+      1500,
+      warpAutoAwgBaseProtos,
+    );
+
+    // ── AWG 3.1 Extended Parameters ─────────────────────────────────────────
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_s3',
+      _tr('S3 (отступ Cookie · AWG 3.1)', 'S3 (Cookie Padding · AWG 3.1)'),
+      _tr(
+        'Дополнительный отступ перед пакетом Cookie Reply в AWG 3.1 (по умолчанию 0).',
+        'Additional junk padding bytes before Cookie Reply in AWG 3.1 (default 0).',
+      ),
+      warpAutoAwg31Def.s3,
+      0,
+      1216,
+      warpAutoAwg31Protos,
+    );
+    registerWarpAutoAwgIntOption(
+      'warp_auto_awg_s4',
+      _tr('S4 (отступ Data · AWG 3.1)', 'S4 (Data Padding · AWG 3.1)'),
+      _tr(
+        'Дополнительный отступ перед пакетом Transport Data в AWG 3.1 (по умолчанию 0).',
+        'Additional junk padding bytes before Transport Data in AWG 3.1 (default 0).',
+      ),
+      warpAutoAwg31Def.s4,
+      0,
+      1248,
+      warpAutoAwg31Protos,
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_j1',
+      _tr(
+        'J1 (тег-цепочка обфускации · AWG 3.1)',
+        'J1 (Obfuscation Chain · AWG 3.1)',
+      ),
+      _tr(
+        'Опциональная CPS/random тег-цепочка J1 для AWG 3.1 (пусто = не отправляется).',
+        'Optional AWG 3.1 J1 tag chain spec (empty = disabled).',
+      ),
+      '<r 16>',
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_j2',
+      _tr(
+        'J2 (тег-цепочка обфускации · AWG 3.1)',
+        'J2 (Obfuscation Chain · AWG 3.1)',
+      ),
+      _tr(
+        'Опциональная CPS/random тег-цепочка J2 для AWG 3.1 (пусто = не отправляется).',
+        'Optional AWG 3.1 J2 tag chain spec (empty = disabled).',
+      ),
+      '<c>',
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_j3',
+      _tr(
+        'J3 (тег-цепочка обфускации · AWG 3.1)',
+        'J3 (Obfuscation Chain · AWG 3.1)',
+      ),
+      _tr(
+        'Опциональная CPS/random тег-цепочка J3 для AWG 3.1 (пусто = не отправляется).',
+        'Optional AWG 3.1 J3 tag chain spec (empty = disabled).',
+      ),
+      '<t>',
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_i1',
+      _tr(
+        'I1 (CPS-пакет имитации · AWG 3.1)',
+        'I1 (CPS Mimicry Packet · AWG 3.1)',
+      ),
+      _tr(
+        'Цепочка CPS-заголовка I1; пустое поле использует апстрим-пресет icloud.com DNS query.',
+        'CPS signature chain I1; empty inherits upstream icloud.com DNS query preset.',
+      ),
+      warpAutoDefaultAwgI1,
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_i2',
+      _tr('I2 (CPS-пакет · AWG 3.1)', 'I2 (CPS Packet · AWG 3.1)'),
+      _tr(
+        'Опциональный дополнительный CPS-пакет I2 для AWG 3.1 (пусто = отключено).',
+        'Optional secondary AWG 3.1 CPS packet I2 (empty = disabled).',
+      ),
+      '<r 32>',
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_i3',
+      _tr('I3 (CPS-пакет · AWG 3.1)', 'I3 (CPS Packet · AWG 3.1)'),
+      _tr(
+        'Опциональный CPS-пакет I3 для AWG 3.1 (пусто = отключено).',
+        'Optional AWG 3.1 CPS packet I3 (empty = disabled).',
+      ),
+      '<b 0x...>',
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_i4',
+      _tr('I4 (CPS-пакет · AWG 3.1)', 'I4 (CPS Packet · AWG 3.1)'),
+      _tr(
+        'Опциональный CPS-пакет I4 для AWG 3.1 (пусто = отключено).',
+        'Optional AWG 3.1 CPS packet I4 (empty = disabled).',
+      ),
+      '<c>',
+    );
+    registerWarpAutoAwgCpsOption(
+      'warp_auto_awg_i5',
+      _tr('I5 (CPS-пакет · AWG 3.1)', 'I5 (CPS Packet · AWG 3.1)'),
+      _tr(
+        'Опциональный CPS-пакет I5 для AWG 3.1 (пусто = отключено).',
+        'Optional AWG 3.1 CPS packet I5 (empty = disabled).',
+      ),
+      '<t>',
+    );
 
     o = section.taboption(
       'advanced',

@@ -421,7 +421,7 @@ fn warp_scan_cli_help_text() -> &'static str {
         "  version          Print tachyon warp-scan version\n",
         "  help, -h, --help Show this help message\n\n",
         "Options:\n",
-        "  --protocol, -p <PROTO>   auto | awg31 | wg | masque | masque-h2 (auto probes awg31 + masque + masque-h2)\n",
+        "  --protocol, -p <PROTO>   auto | awg20 | awg31 | wg | masque | masque-h2 (auto probes awg31 + masque + masque-h2)\n",
         "  --account, -a <FILE>     Path to WARP account JSON (WarpAuto state, WarpAccountBundle, or Cloudflare JSON)\n",
         "  --limit, --count, -n N   Max working endpoints to return (1..64)\n",
         "  --candidates N           Max candidate endpoints to probe (1..512)\n",
@@ -1615,6 +1615,8 @@ fn main() -> anyhow::Result<()> {
                     ubus_bridge::sync_from_store_to_json_and_cache(&d_snap);
                 }
                 core.spawn_background_loop();
+                #[cfg(feature = "warp-auto")]
+                warp_auto::cleanup_stale_warp_probe_artifacts();
                 #[cfg(feature = "adguard-hosts")]
                 adguard_hosts::spawn_adguard_hosts_loop(Arc::clone(&state), Arc::clone(&core));
                 #[cfg(feature = "smart-detect")]
