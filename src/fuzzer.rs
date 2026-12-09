@@ -627,7 +627,7 @@ pub fn builtin_desync_strategies() -> Vec<StrategySpec> {
         (
             "ds_tcbteardown_multidisorder",
             "TcbTeardown + 7-Point Multi-Disorder",
-            "mode=multidisorder split_pos=1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1 fooling=tcbteardown fake_sni=max.ru",
+            "mode=multidisorder split_pos=1,sniext+1,host+1,midsld-2,midsld,midsld+2,endhost-1 fooling=tcb_teardown fake_sni=max.ru",
             "Предварительный сброс состояния транзитного парсера и 7-точечный обратный порядок сегментов",
         ),
         (

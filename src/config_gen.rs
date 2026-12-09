@@ -6283,6 +6283,15 @@ fn gt_udp_desync_profile(preset: &str) -> Option<(u8, &'static str)> {
     }
 }
 
+fn normalize_desync_fooling(raw: &str) -> &str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "tcbteardown" | "tcb-teardown" => "tcb_teardown",
+        "ip6routing" | "ip6-routing" => "ip6_routing",
+        "ip6destopt" | "ip6-destopt" => "ip6_destopt",
+        _ => raw.trim(),
+    }
+}
+
 fn normalize_split_pos_token(token: &str) -> String {
     let trimmed = token.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -6297,29 +6306,32 @@ fn normalize_split_pos_token(token: &str) -> String {
     trimmed.to_string()
 }
 
-fn parse_split_pos_value(raw: &str) -> Value {
+fn parse_split_pos_value(raw: &str) -> Option<Value> {
     let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
     if trimmed.contains(',') {
         let parts: Vec<Value> = trimmed
             .split(',')
             .map(str::trim)
             .filter(|p| !p.is_empty())
-            .map(|p| {
+            .filter_map(|p| {
                 let norm = normalize_split_pos_token(p);
                 if let Ok(n) = norm.parse::<i64>() {
-                    json!(n)
+                    (n > 0).then(|| json!(n))
                 } else {
-                    json!(norm)
+                    Some(json!(norm))
                 }
             })
             .collect();
-        Value::Array(parts)
+        (!parts.is_empty()).then_some(Value::Array(parts))
     } else {
         let norm = normalize_split_pos_token(trimmed);
         if let Ok(n) = norm.parse::<i64>() {
-            json!(n)
+            (n > 0).then(|| json!(n))
         } else {
-            json!(norm)
+            Some(json!(norm))
         }
     }
 }
@@ -6410,15 +6422,37 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
                 has_preset_or_mode = true;
             }
             "split_pos" => {
-                obj.insert("split_pos".into(), parse_split_pos_value(val));
+                if let Some(sp_val) = parse_split_pos_value(val) {
+                    obj.insert("split_pos".into(), sp_val);
+                }
             }
             "fooling" => {
-                obj.insert("fooling".into(), json!(val));
+                obj.insert("fooling".into(), json!(normalize_desync_fooling(val)));
             }
             "fake_ttl" | "ttl" => {
                 if let Ok(n) = val.parse::<u8>() {
                     obj.insert("fake_ttl".into(), json!(n.clamp(1, 128)));
                 }
+            }
+            "fake_offset" => {
+                if let Ok(n) = val.parse::<u16>() {
+                    obj.insert("fake_offset".into(), json!(n.min(1400)));
+                }
+            }
+            "quic_mode" => {
+                let low = val.to_ascii_lowercase();
+                if matches!(
+                    low.as_str(),
+                    "auto" | "reject" | "fail_fast" | "relay_fallback"
+                ) {
+                    obj.insert("quic_mode".into(), json!(low));
+                }
+            }
+            "disable_wsize_recipes" => {
+                obj.insert(
+                    "disable_wsize_recipes".into(),
+                    json!(val == "true" || val == "1"),
+                );
             }
             "fake_sni" => {
                 obj.insert("fake_sni".into(), json!(val));
@@ -6448,7 +6482,7 @@ pub fn parse_desync_args_to_outbound(args_str: &str, tag: &str, sandbox_mark: bo
             }
             "seqovl" => {
                 if let Ok(n) = val.parse::<u16>() {
-                    obj.insert("seqovl".into(), json!(n));
+                    obj.insert("seqovl".into(), json!(n.min(1024)));
                 }
             }
             "syndata" => {
@@ -6737,28 +6771,14 @@ fn build_desync_outbound_json(tag: &str, p: &DesyncParams<'_>, with_defaults: bo
         } else {
             ""
         };
-        if !sp_raw.is_empty() {
-            if sp_raw.contains(',') {
-                let arr: Vec<Value> = sp_raw
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| {
-                        s.parse::<i64>()
-                            .map(|n| json!(n))
-                            .unwrap_or_else(|_| json!(s))
-                    })
-                    .collect();
-                obj.insert("split_pos".into(), Value::Array(arr));
-            } else if let Ok(n) = sp_raw.parse::<i64>() {
-                obj.insert("split_pos".into(), json!(n));
-            } else {
-                obj.insert("split_pos".into(), json!(sp_raw));
-            }
+        if !sp_raw.is_empty()
+            && let Some(sp_val) = parse_split_pos_value(sp_raw)
+        {
+            obj.insert("split_pos".into(), sp_val);
         }
 
         let fooling = if !p.fooling.trim().is_empty() {
-            p.fooling.trim()
+            normalize_desync_fooling(p.fooling)
         } else if apply_tcp_defaults {
             "autottl"
         } else {
@@ -6768,19 +6788,19 @@ fn build_desync_outbound_json(tag: &str, p: &DesyncParams<'_>, with_defaults: bo
             obj.insert("fooling".into(), json!(fooling));
         }
         if p.fake_ttl > 0 {
-            obj.insert("fake_ttl".into(), json!(p.fake_ttl.min(128)));
+            obj.insert("fake_ttl".into(), json!(p.fake_ttl.clamp(1, 128)));
         }
         if p.repeats > 0 {
-            obj.insert("repeats".into(), json!(p.repeats));
+            obj.insert("repeats".into(), json!(p.repeats.clamp(1, 100)));
         }
         if p.split_delay_ms > 0 {
-            obj.insert("split_delay_ms".into(), json!(p.split_delay_ms));
+            obj.insert("split_delay_ms".into(), json!(p.split_delay_ms.min(1000)));
         }
         if p.tlsrec_first {
             obj.insert("tlsrec_first".into(), json!(true));
         }
         if p.seqovl > 0 {
-            obj.insert("seqovl".into(), json!(p.seqovl));
+            obj.insert("seqovl".into(), json!(p.seqovl.min(1024)));
         }
         if p.syndata {
             obj.insert("syndata".into(), json!(true));
@@ -46842,5 +46862,59 @@ proxies:
             }),
             "subsequent section (4pda.to -> ITDog) must receive its matching route rule"
         );
+    }
+
+    #[test]
+    fn desync_args_and_builder_normalize_fooling_and_clamp_bounds() {
+        let parsed = parse_desync_args_to_outbound(
+            "mode=multidisorder split_pos=0,sni+3,midsld fooling=tcbteardown fake_offset=2000 seqovl=4096 quic_mode=relay_fallback disable_wsize_recipes=true",
+            "desync-test",
+            false,
+        );
+        assert_eq!(parsed["fooling"], json!("tcb_teardown"));
+        assert_eq!(parsed["fake_offset"], json!(1400));
+        assert_eq!(parsed["seqovl"], json!(1024));
+        assert_eq!(parsed["quic_mode"], json!("relay_fallback"));
+        assert_eq!(parsed["disable_wsize_recipes"], json!(true));
+        assert_eq!(parsed["split_pos"], json!(["sniext+1", "midsld"]));
+
+        let built = build_desync_outbound_json(
+            "desync-ui",
+            &DesyncParams {
+                opts: "",
+                preset: "custom",
+                mode: "fake_disorder",
+                auto_tune: false,
+                fooling: "ip6destopt",
+                split_pos: "0",
+                fake_ttl: 6,
+                fake_sni: "www.google.com",
+                sni_pool: &[],
+                repeats: 200,
+                split_delay_ms: 2500,
+                tlsrec_first: false,
+                seqovl: 2048,
+                syndata: false,
+                wsize: 0,
+                wscale: None,
+                host_fake: false,
+                fake_payload: "",
+                fake_tls: "",
+                ipfrag: false,
+                udp_fake: false,
+                udp_repeats: 0,
+                udp_fake_ttl: 0,
+                udp_fake_payload: "",
+                udp_out_range: "",
+                udp_keep_socket: "",
+                udplen: 0,
+            },
+            false,
+        );
+        assert_eq!(built["fooling"], json!("ip6_destopt"));
+        assert!(built.get("split_pos").is_none());
+        assert_eq!(built["repeats"], json!(100));
+        assert_eq!(built["split_delay_ms"], json!(1000));
+        assert_eq!(built["seqovl"], json!(1024));
     }
 }
