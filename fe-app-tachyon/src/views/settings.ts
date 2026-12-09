@@ -6505,6 +6505,22 @@ function createSettingsContent(section, capabilities) {
 
   o = section.taboption(
     'services',
+    form.Flag,
+    'priority_desync_degradation_failover',
+    _tr(
+      'Резервный перенос при деградации потока Desync',
+      'Priority Failover on Desync Stream Degradation',
+    ),
+    _tr(
+      'При замирании потоков (~16 КиБ), дросселировании скорости или обрывах после рукопожатия через Desync подтверждает деградацию контрольной пробой и временно переводит группу приоритета на резервный прокси с автовозвратом.',
+      'Confirms post-handshake Desync stream stalls (~16 KiB), throttling, or resets via probe and temporarily fails over the priority group to backup proxies with cooldown recovery.',
+    ),
+  );
+  o.default = '0';
+  o.rmempty = false;
+
+  o = section.taboption(
+    'services',
     form.Value,
     'desync_extra',
     _tr(
