@@ -14022,12 +14022,8 @@ fn passes_source_filters(src: &OutboundSource, tag: &str, country: &str) -> bool
     true
 }
 
-pub(crate) const DISCORD_VOICE_PORT_RANGES: &[&str] = &[
-    "5000:5020",
-    "3478:3478",
-    "19294:19344",
-    "50000:65535",
-];
+pub(crate) const DISCORD_VOICE_PORT_RANGES: &[&str] =
+    &["5000:5020", "3478:3478", "19294:19344", "50000:65535"];
 pub(crate) const DEFAULT_DISCORD_VOICE_SUBNETS_V4: &[&str] =
     &["104.16.0.0/12", "162.158.0.0/15", "172.64.0.0/13"];
 pub(crate) const DISCORD_VOICE_SUBNET_V6: &str = "2606:4700::/32";
@@ -18418,23 +18414,60 @@ fn compile_core_config_with_rt_dir(
     let first_catchall_idx = enabled_sections.iter().position(|s| {
         !is_bypass_or_block(s) && s.action != "dns" && s.connection_type != "dns" && s.match_all
     });
-    let ordered_sections: Vec<&RoutingSection> = if let Some(catchall_idx) = first_catchall_idx {
-        let mut reordered = Vec::with_capacity(enabled_sections.len());
-        reordered.extend_from_slice(&enabled_sections[..catchall_idx]);
-        for s in &enabled_sections[catchall_idx + 1..] {
-            if is_bypass_or_block(s) {
-                reordered.push(*s);
+    fn is_device_scoped_desync(s: &RoutingSection) -> bool {
+        let is_ds = s.action == "desync" || s.connection_type == "desync";
+        let has_device_scope = !s.source_ip_cidr.is_empty()
+            || !s.source_macs.is_empty()
+            || !s.source_hostnames.is_empty();
+        is_ds && has_device_scope && !s.match_all
+    }
+    let ordered_sections: Vec<&RoutingSection> = {
+        let base_ordered: Vec<&RoutingSection> = if let Some(catchall_idx) = first_catchall_idx {
+            let mut reordered = Vec::with_capacity(enabled_sections.len());
+            reordered.extend_from_slice(&enabled_sections[..catchall_idx]);
+            for s in &enabled_sections[catchall_idx + 1..] {
+                if is_bypass_or_block(s) {
+                    reordered.push(*s);
+                }
+            }
+            reordered.push(enabled_sections[catchall_idx]);
+            for s in &enabled_sections[catchall_idx + 1..] {
+                if !is_bypass_or_block(s) {
+                    reordered.push(*s);
+                }
+            }
+            reordered
+        } else {
+            enabled_sections
+        };
+
+        // Within each contiguous non-bypass/non-block/non-catchall routing segment,
+        // promote device-scoped desync sections ahead of generic desync sections.
+        let mut prioritized = Vec::with_capacity(base_ordered.len());
+        let mut segment: Vec<&RoutingSection> = Vec::new();
+        fn flush_segment<'a>(seg: &mut Vec<&'a RoutingSection>, out: &mut Vec<&'a RoutingSection>) {
+            if seg.is_empty() {
+                return;
+            }
+            let (dev_ds, rest): (Vec<_>, Vec<_>) =
+                seg.drain(..).partition(|s| is_device_scoped_desync(s));
+            out.extend(dev_ds);
+            out.extend(rest);
+        }
+        for s in base_ordered {
+            if is_bypass_or_block(s)
+                || s.action == "dns"
+                || s.connection_type == "dns"
+                || s.match_all
+            {
+                flush_segment(&mut segment, &mut prioritized);
+                prioritized.push(s);
+            } else {
+                segment.push(s);
             }
         }
-        reordered.push(enabled_sections[catchall_idx]);
-        for s in &enabled_sections[catchall_idx + 1..] {
-            if !is_bypass_or_block(s) {
-                reordered.push(*s);
-            }
-        }
-        reordered
-    } else {
-        enabled_sections
+        flush_segment(&mut segment, &mut prioritized);
+        prioritized
     };
     let quic_tunneled_only = crate::net_stack::effective_disable_quic_tunneled(store)
         && !crate::net_stack::effective_disable_quic_global(store);
@@ -19286,13 +19319,7 @@ fn compile_core_config_with_rt_dir(
             || !sec.fully_routed_ips.is_empty()
             || !sec.source_inbounds.is_empty()
             || !sec.server_domain_rules.is_empty();
-        let has_section_exclusions =
-            !sec_exc_dom_and_src_subs.is_empty() || !sec_exc_route_only_subs.is_empty();
-        if sec.match_all
-            || (!section_has_route_matchers
-                && sec.condition_refs.is_empty()
-                && has_section_exclusions)
-        {
+        if sec.match_all {
             let base_catchall = json!({ "outbound": target_outbound_tag });
             let wrapped = wrap_rule_with_inverted_subrules(
                 base_catchall,
@@ -32385,8 +32412,7 @@ config timeserver 'ntp'
             r["outbound"] == "desync-discord_desync" && r["rule_set"] == json!(["trs-discord"])
         }));
         assert!(rules.iter().any(|r| {
-            r["outbound"] == "desync-discord_desync"
-                && r["ip_cidr"] == json!(["162.159.128.0/20"])
+            r["outbound"] == "desync-discord_desync" && r["ip_cidr"] == json!(["162.159.128.0/20"])
         }));
         assert!(rules.iter().any(|r| {
             r["outbound"] == "desync-discord_desync"
@@ -41404,7 +41430,7 @@ proxies:
                 section_filter_mode: "only".to_string(),
                 section_detect_server_country: "none".to_string(),
                 section_include_countries: vec!["DE".to_string()],
-                match_all: false,
+                match_all: true,
                 exclude_domains: vec!["vk.com".to_string()],
                 ..Default::default()
             },
@@ -46590,6 +46616,150 @@ proxies:
         assert!(
             build_endpoint_server(&srv).is_none(),
             "clients_managed=true with 0 active peers must lock out instead of falling back to legacy key"
+        );
+    }
+
+    #[test]
+    fn test_device_scoped_desync_prioritized_after_bypass_and_before_generic_desync() {
+        let store = RouterStoreData {
+            sections: vec![
+                RoutingSection {
+                    id: "ru_direct".to_string(),
+                    enabled: true,
+                    label: "RU Direct".to_string(),
+                    action: "bypass".to_string(),
+                    connection_type: "direct".to_string(),
+                    user_domains: vec!["gosuslugi.ru".to_string()],
+                    ..Default::default()
+                },
+                RoutingSection {
+                    id: "youtube_general".to_string(),
+                    enabled: true,
+                    label: "YouTube General".to_string(),
+                    action: "desync".to_string(),
+                    connection_type: "desync".to_string(),
+                    desync_mode: "fake_split".to_string(),
+                    user_domains: vec!["youtube.com".to_string()],
+                    ..Default::default()
+                },
+                RoutingSection {
+                    id: "youtube_tv_device".to_string(),
+                    enabled: true,
+                    label: "YouTube Smart TV".to_string(),
+                    action: "desync".to_string(),
+                    connection_type: "desync".to_string(),
+                    desync_mode: "tlsrec".to_string(),
+                    source_ip_cidr: vec!["192.168.1.55/32".to_string()],
+                    user_domains: vec!["youtube.com".to_string()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile device desync");
+        let rules = cfg["route"]["rules"].as_array().expect("route rules");
+        let rule_strs: Vec<String> = rules.iter().map(Value::to_string).collect();
+        let ru_idx = rule_strs
+            .iter()
+            .position(|s| s.contains("gosuslugi.ru") && s.contains("\"direct\""))
+            .expect("expected RU Direct bypass rule in route.rules");
+        let tv_idx = rule_strs
+            .iter()
+            .position(|s| s.contains("192.168.1.55/32") && s.contains("youtube.com"))
+            .expect("expected device-scoped desync rule in route.rules");
+        let gen_idx = rule_strs
+            .iter()
+            .position(|s| s.contains("youtube.com") && !s.contains("192.168.1.55/32"))
+            .expect("expected generic desync rule in route.rules");
+        assert!(
+            ru_idx < tv_idx,
+            "preceding bypass rule (RU Direct) must remain before device-scoped desync"
+        );
+        assert!(
+            tv_idx < gen_idx,
+            "device-scoped desync rule must be emitted before generic desync rule"
+        );
+    }
+
+    #[test]
+    fn test_empty_section_with_exclusions_only_does_not_emit_catchall_or_steal_later_sections() {
+        let store = RouterStoreData {
+            outbound_sources: vec![
+                OutboundSource {
+                    id: "src_ihor".to_string(),
+                    enabled: true,
+                    name: "IHor".to_string(),
+                    source_type: "links".to_string(),
+                    proxy_links: vec![
+                        "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443#IHor"
+                            .to_string(),
+                    ],
+                    ..Default::default()
+                },
+                OutboundSource {
+                    id: "src_itdog".to_string(),
+                    enabled: true,
+                    name: "ITDog".to_string(),
+                    source_type: "links".to_string(),
+                    proxy_links: vec![
+                        "vless://22222222-2222-2222-2222-222222222222@198.51.100.20:443#ITDog"
+                            .to_string(),
+                    ],
+                    ..Default::default()
+                },
+            ],
+            sections: vec![
+                RoutingSection {
+                    id: "sec_ihor".to_string(),
+                    enabled: true,
+                    label: "IHor".to_string(),
+                    action: "proxy".to_string(),
+                    connection_type: "proxy".to_string(),
+                    outbound_source_refs: vec!["src_ihor".to_string()],
+                    match_all: false,
+                    excluded_ips: vec!["192.168.1.50".to_string()],
+                    exclude_domains: vec!["vk.com".to_string()],
+                    ..Default::default()
+                },
+                RoutingSection {
+                    id: "sec_itdog".to_string(),
+                    enabled: true,
+                    label: "ITDog".to_string(),
+                    action: "proxy".to_string(),
+                    connection_type: "proxy".to_string(),
+                    outbound_source_refs: vec!["src_itdog".to_string()],
+                    user_domains: vec!["4pda.to".to_string()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let cfg = compile_core_config_with_wan6(&store, false).expect("compile empty exclusions");
+        let rules = cfg["route"]["rules"].as_array().expect("route rules");
+        let ihor_tag = resolve_section_outbound_tags(&store)
+            .get("sec_ihor")
+            .cloned()
+            .expect("sec_ihor tag");
+        let itdog_tag = resolve_section_outbound_tags(&store)
+            .get("sec_itdog")
+            .cloned()
+            .expect("sec_itdog tag");
+        assert!(
+            !rules.iter().any(|r| {
+                r.get("outbound").and_then(Value::as_str) == Some(ihor_tag.as_str())
+                    && r.get("inbound") != Some(&json!(["diag-proxy-in"]))
+            }),
+            "empty section with only exclusions and match_all=false must emit no traffic route rules (ihor_tag={ihor_tag}, itdog_tag={itdog_tag}, rules={})",
+            serde_json::to_string_pretty(rules).unwrap_or_default()
+        );
+        assert!(
+            rules.iter().any(|r| {
+                r.get("outbound").and_then(Value::as_str) == Some(itdog_tag.as_str())
+                    && r.to_string().contains("4pda.to")
+            }),
+            "subsequent section (4pda.to -> ITDog) must receive its matching route rule"
         );
     }
 }

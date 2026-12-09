@@ -2000,6 +2000,27 @@ function formatUptimePretty(seconds: number | undefined): string {
   return `${Math.max(1, minutes)}${tr('м', 'm')}`;
 }
 
+let lastRenderedSystemInfoSignature = '';
+
+function hasActiveTextSelectionInside(container: HTMLElement): boolean {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.getSelection !== 'function'
+  ) {
+    return false;
+  }
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+    return false;
+  }
+  const anchor = sel.anchorNode;
+  const focus = sel.focusNode;
+  return Boolean(
+    (anchor && container.contains(anchor)) ||
+      (focus && container.contains(focus)),
+  );
+}
+
 function renderDiagnosticSystemInfoWidget() {
   logger.debug('[DIAGNOSTIC]', 'renderDiagnosticSystemInfoWidget');
   const diagnosticsSystemInfo = store.get().diagnosticsSystemInfo;
@@ -2344,6 +2365,16 @@ function renderDiagnosticSystemInfoWidget() {
       subvalue: conntrackSub,
     });
   }
+
+  const signature = JSON.stringify(items);
+  if (
+    container.childElementCount > 0 &&
+    (signature === lastRenderedSystemInfoSignature ||
+      hasActiveTextSelectionInside(container))
+  ) {
+    return;
+  }
+  lastRenderedSystemInfoSignature = signature;
 
   const renderedSystemInfo = renderSystemInfo({
     items,

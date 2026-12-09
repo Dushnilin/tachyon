@@ -164,9 +164,11 @@ export namespace Tachyon {
     // fuzzer
     FUZZER_AI_SYNTHESIZE = 'fuzzer_ai_synthesize',
     FUZZER_APPLY = 'fuzzer_apply',
+    FUZZER_APPLY_DEVICE = 'fuzzer_apply_device',
     FUZZER_AUTO_APPLY = 'fuzzer_auto_apply',
     FUZZER_CLEAR_HISTORY = 'fuzzer_clear_history',
     FUZZER_DETECT_DPI = 'fuzzer_detect_dpi',
+    FUZZER_DEVICE_PROFILES = 'fuzzer_device_profiles',
     FUZZER_GENERATE = 'fuzzer_generate',
     FUZZER_GET_PATTERNS = 'fuzzer_get_patterns',
     FUZZER_HISTORY = 'fuzzer_history',
@@ -1707,6 +1709,7 @@ export namespace Tachyon {
     mode: string;
     rule_section: string;
     custom_file?: string;
+    device_profile?: string;
     progress_pct: number;
     current_index: number;
     total_strategies: number;
@@ -1741,6 +1744,40 @@ export namespace Tachyon {
     engine: string;
     applied_to: string;
     args: string;
+    error?: string;
+  }
+
+  export interface FuzzerDeviceProfile {
+    id: string;
+    name: string;
+    name_en: string;
+    quic_policy: string;
+    description: string;
+  }
+
+  export interface FuzzerDeviceProfilesResponse {
+    success: boolean;
+    profiles?: FuzzerDeviceProfile[];
+    error?: string;
+  }
+
+  export interface FuzzerApplyDevicePayload {
+    args: string;
+    device_profile: string;
+    device_label?: string;
+    source_ips: string[];
+    source_macs: string[];
+    target: string;
+    base_section_id?: string;
+    strategy_name?: string;
+  }
+
+  export interface FuzzerApplyDeviceResponse {
+    success: boolean;
+    applied?: boolean;
+    section_id?: string;
+    label?: string;
+    message?: string;
     error?: string;
   }
 
@@ -1888,6 +1925,40 @@ export namespace Tachyon {
     engine: string;
     applied_to: string;
     args: string;
+    error?: string;
+  }
+
+  export interface FuzzerDeviceProfile {
+    id: string;
+    name: string;
+    name_en: string;
+    quic_policy: string;
+    description: string;
+  }
+
+  export interface FuzzerDeviceProfilesResponse {
+    success: boolean;
+    profiles?: FuzzerDeviceProfile[];
+    error?: string;
+  }
+
+  export interface FuzzerApplyDevicePayload {
+    args: string;
+    device_profile: string;
+    device_label?: string;
+    source_ips: string[];
+    source_macs: string[];
+    target: string;
+    base_section_id?: string;
+    strategy_name?: string;
+  }
+
+  export interface FuzzerApplyDeviceResponse {
+    success: boolean;
+    applied?: boolean;
+    section_id?: string;
+    label?: string;
+    message?: string;
     error?: string;
   }
 

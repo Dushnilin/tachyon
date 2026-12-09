@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-09 16:38+0300\n"
-"PO-Revision-Date: 2026-12-09 16:38+0300\n"
+"POT-Creation-Date: 2026-12-09 21:12+0300\n"
+"PO-Revision-Date: 2026-12-09 21:12+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -1559,6 +1559,9 @@ msgstr "Beta и RC (предрелизные сборки)"
 msgid "Bidirectional (default)"
 msgstr "Двунаправленный (по умолчанию)"
 
+msgid "Bind Strategy to LAN Devices"
+msgstr "Привязать стратегию к LAN-устройствам"
+
 msgid "Bind individual servers inside this subscription or share-link pool to specific network interfaces (format: ServerName=interface, e.g. NL-1=eth1 or DE=wg0). Overrides the default connection interface for matching nodes."
 msgstr "Привязать отдельные серверы внутри этой подписки или пула ссылок к конкретным сетевым интерфейсам (формат: ИмяСервера=интерфейс, например NL-1=eth1 или DE=wg0). Переопределяет интерфейс по умолчанию для совпавших узлов."
 
@@ -2753,6 +2756,9 @@ msgstr "Скопировать ссылку прокси"
 msgid "Copy report"
 msgstr "Скопировать отчёт"
 
+msgid "Copy system information for bug report"
+msgstr "Скопировать системную информацию для багрепорта"
+
 msgid "Copy to Clipboard"
 msgstr "Скопировать в буфер"
 
@@ -3475,6 +3481,9 @@ msgstr "ОС устройства (x-device-os)"
 
 msgid "Device Pool"
 msgstr "Пул устройств"
+
+msgid "Device Profile"
+msgstr "Профиль устройства"
 
 msgid "Device Trace & QoS"
 msgstr "Трассировка устройства и приоритет QoS"
@@ -4574,6 +4583,9 @@ msgstr "Не удалось применить QoS"
 msgid "Failed to apply configuration"
 msgstr "Не удалось применить конфигурацию"
 
+msgid "Failed to apply device-scoped strategy"
+msgstr "Не удалось применить стратегию для выбранных устройств"
+
 msgid "Failed to apply fix"
 msgstr "Не удалось применить исправление"
 
@@ -4720,6 +4732,9 @@ msgstr "Не удалось загрузить таблицу L3"
 
 msgid "Failed to load change history"
 msgstr "Не удалось загрузить историю изменений"
+
+msgid "Failed to load device profiles"
+msgstr "Не удалось загрузить профили устройств"
 
 msgid "Failed to load history"
 msgstr "Не удалось загрузить историю"
@@ -7808,6 +7823,9 @@ msgstr "Активные устройства в локальной сети н�
 msgid "No active L3 domain/address observations yet."
 msgstr "Пока нет активных наблюдений L3 по доменам и адресам."
 
+msgid "No active LAN devices reported yet"
+msgstr "Активные LAN-устройства пока не обнаружены"
+
 msgid "No active clients"
 msgstr "Нет активных клиентов"
 
@@ -8473,6 +8491,9 @@ msgstr "Опционально: предпочитаемый адрес серв
 
 msgid "Optional: select routing Sections that should use this group"
 msgstr "Необязательно: выберите секции маршрутизации, которые будут использовать эту группу"
+
+msgid "Optional: select specific LAN devices to create a priority per-device rule above general desync sections."
+msgstr "Необязательно: выберите конкретные LAN-устройства для создания приоритетной секции выше общих правил десинхронизации."
 
 msgid "Optional: select which Reusable Outbound Server Groups include this connection source in their pool."
 msgstr "Необязательно: выберите переиспользуемые группы серверов, в пул которых входит этот источник."

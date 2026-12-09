@@ -115,6 +115,34 @@ export const styles = `
     color: var(--text2);
 }
 
+.tachyon_diagnostic-sys-head-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.tachyon_diagnostic-sys-copy-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text2);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.2;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.tachyon_diagnostic-sys-copy-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+}
+
 .tachyon_diagnostic-sys-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
@@ -122,6 +150,8 @@ export const styles = `
     background: var(--border);
     width: 100%;
     box-sizing: border-box;
+    user-select: text;
+    -webkit-user-select: text;
 }
 
 .tachyon_diagnostic-page__right-bar__system-info__row {
@@ -134,6 +164,8 @@ export const styles = `
     background: var(--surface);
     border: none;
     min-width: 0;
+    user-select: text;
+    -webkit-user-select: text;
 }
 
 .tachyon_diagnostic-page__right-bar__system-info__row > b {

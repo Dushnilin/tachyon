@@ -11374,8 +11374,14 @@ dhcp.cfg01411c.tachyon_prev_server='1.1.1.1 8.8.8.8'
         assert!(nft.contains("198.51.100.0/24"));
         assert!(nft.contains("ip daddr @selective_dst_v4 meta l4proto { tcp, udp } tproxy"));
         assert!(nft.contains("ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } udp dport { 5000-5020, 3478, 19294-19344, 50000-65535 } tproxy"));
-        assert!(!nft.contains("ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } tcp dport"));
-        assert!(!nft.contains("ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } udp dport { 443"));
+        assert!(
+            !nft.contains("ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } tcp dport")
+        );
+        assert!(
+            !nft.contains(
+                "ip daddr { 104.16.0.0/12, 162.158.0.0/15, 172.64.0.0/13 } udp dport { 443"
+            )
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

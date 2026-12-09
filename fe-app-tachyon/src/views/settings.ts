@@ -7192,6 +7192,656 @@ function createSettingsContent(section, capabilities) {
       void fetchStatus(true);
       return card;
     };
+
+    o = section.taboption(
+      'services',
+      form.DummyValue,
+      '_tachyon_tv_skip_panel',
+      _tr('Помощник YouTube для Smart TV', 'Smart TV YouTube Assistant'),
+    );
+    o.render = function () {
+      const card = E('div', { class: 'tachyon-stream-card' });
+
+      const introBox = E('div', { class: 'tachyon-stream-intro' }, [
+        E(
+          'div',
+          { class: 'tachyon-stream-intro-title' },
+          _tr(
+            'Что такое Tachyon TV и как это работает?',
+            'What is Tachyon TV and how does it work?',
+          ),
+        ),
+        E(
+          'div',
+          { class: 'tachyon-stream-intro-desc' },
+          _tr(
+            'Встроенный сервис роутера (Pure Rust) подключается к приложению YouTube на вашем Smart TV, консоли или приставке через официальный YouTube Lounge и автоматически перематывает спонсорские интеграции, интро и рекламные паузы (в том числе приглушает рекламу без кнопки пропуска). Ничего устанавливать на телевизор не нужно.',
+            'Built-in Pure Rust router service connects to the YouTube app on your Smart TV, console, or streaming box via YouTube Lounge and automatically skips sponsor segments, intros, and ads (muting unskippable ads). Nothing needs to be installed on the TV.',
+          ),
+        ),
+        E('div', { class: 'tachyon-stream-intro-tags' }, [
+          E(
+            'span',
+            { class: 'tachyon-stream-tag' },
+            _tr('Автопоиск Smart TV в LAN', 'LAN Smart TV Discovery'),
+          ),
+          E(
+            'span',
+            { class: 'tachyon-stream-tag' },
+            _tr('Привязка по ТВ-коду', 'TV Code Pairing'),
+          ),
+          E(
+            'span',
+            { class: 'tachyon-stream-tag' },
+            _tr('Пропуск сегментов и рекламы', 'Sponsor & Ad Skip'),
+          ),
+        ]),
+      ]);
+
+      const statusRow = E('div', { class: 'tachyon-stream-status-row' });
+      const badgeEl = E('span', { class: 'tachyon-stream-badge is-loading' });
+      const badgeDot = E('span', { class: 'tachyon-stream-badge-dot' });
+      const badgeText = E(
+        'span',
+        {},
+        _tr('Проверка статуса...', 'Checking status...'),
+      );
+      badgeEl.appendChild(badgeDot);
+      badgeEl.appendChild(badgeText);
+
+      const metaEl = E('span', { class: 'tachyon-stream-meta' }, '');
+      statusRow.appendChild(badgeEl);
+      statusRow.appendChild(metaEl);
+
+      const makeBtn = (label, cls = 'btn cbi-button') =>
+        E('button', { type: 'button', class: cls }, label);
+
+      const btnStart = makeBtn(
+        _tr('Запустить', 'Start'),
+        'btn cbi-button cbi-button-apply',
+      );
+      const btnRestart = makeBtn(_tr('Перезапустить', 'Restart'));
+      const btnStop = makeBtn(
+        _tr('Остановить', 'Stop'),
+        'btn cbi-button cbi-button-remove',
+      );
+      const btnRefresh = makeBtn(_tr('Обновить', 'Refresh'));
+      const btnDiscover = makeBtn(
+        _tr('Найти Smart TV в сети', 'Discover LAN TVs'),
+        'btn cbi-button cbi-button-action',
+      );
+
+      const actionsRow = E('div', { class: 'tachyon-stream-actions' }, [
+        btnStart,
+        btnRestart,
+        btnStop,
+        btnRefresh,
+        btnDiscover,
+      ]);
+
+      const discoverListEl = E('div', {
+        style: 'margin-top:8px;display:none;flex-direction:column;gap:6px;',
+      });
+
+      const pairBox = E('div', { class: 'tachyon-stream-settings' }, [
+        E('div', { class: 'tachyon-stream-settings-head' }, [
+          E(
+            'span',
+            { class: 'tachyon-stream-settings-title' },
+            _tr('Привязка телевизора по ТВ-коду', 'Pair TV via Code'),
+          ),
+          E(
+            'span',
+            { class: 'tachyon-stream-meta' },
+            _tr(
+              'YouTube на ТВ -> Настройки -> Связь по ТВ-коду',
+              'YouTube on TV -> Settings -> Link with TV code',
+            ),
+          ),
+        ]),
+      ]);
+
+      const inpTvCode = E('input', {
+        type: 'text',
+        class: 'cbi-input-text tachyon-stream-input',
+        placeholder: _tr('Например: 123 456 789 012', 'e.g. 123 456 789 012'),
+        autocomplete: 'off',
+      });
+      const inpTvName = E('input', {
+        type: 'text',
+        class: 'cbi-input-text tachyon-stream-input',
+        placeholder: _tr(
+          'Название (например: Гостиная LG)',
+          'Name (e.g. Living Room TV)',
+        ),
+        autocomplete: 'off',
+      });
+      const btnPairCode = makeBtn(
+        _tr('Привязать ТВ', 'Pair TV'),
+        'btn cbi-button cbi-button-action',
+      );
+
+      pairBox.appendChild(
+        E('div', { class: 'tachyon-stream-settings-grid' }, [
+          E('label', { class: 'tachyon-stream-field' }, [
+            E(
+              'span',
+              { class: 'tachyon-stream-field-label' },
+              _tr('ТВ-код (9–12 цифр)', 'TV Code (9-12 digits)'),
+            ),
+            inpTvCode,
+          ]),
+          E('label', { class: 'tachyon-stream-field' }, [
+            E(
+              'span',
+              { class: 'tachyon-stream-field-label' },
+              _tr('Имя устройства (опционально)', 'Device Name (optional)'),
+            ),
+            inpTvName,
+          ]),
+        ]),
+      );
+      pairBox.appendChild(
+        E('div', { class: 'tachyon-stream-settings-footer' }, [btnPairCode]),
+      );
+
+      const devicesBox = E('div', { class: 'tachyon-stream-settings' }, [
+        E('div', { class: 'tachyon-stream-settings-head' }, [
+          E(
+            'span',
+            { class: 'tachyon-stream-settings-title' },
+            _tr('Привязанные устройства', 'Paired Devices'),
+          ),
+        ]),
+      ]);
+      const devicesListEl = E('div', {
+        style: 'display:flex;flex-direction:column;gap:8px;',
+      });
+      devicesBox.appendChild(devicesListEl);
+
+      const settingsBox = E('div', { class: 'tachyon-stream-settings' }, [
+        E('div', { class: 'tachyon-stream-settings-head' }, [
+          E(
+            'span',
+            { class: 'tachyon-stream-settings-title' },
+            _tr('Фильтры и параметры пропуска', 'Skip Filters & Parameters'),
+          ),
+        ]),
+      ]);
+
+      const isRuLang = () => _tr('1', '0') === '1';
+      const categoryDefs = Array.isArray(main.TV_SKIP_CATEGORIES)
+        ? main.TV_SKIP_CATEGORIES
+        : [
+            {
+              id: 'sponsor',
+              labelEn: 'Sponsor',
+              labelRu: 'Спонсорские вставки',
+            },
+            { id: 'selfpromo', labelEn: 'Self-promo', labelRu: 'Самореклама' },
+            { id: 'interaction', labelEn: 'Interaction', labelRu: 'Призывы' },
+            { id: 'intro', labelEn: 'Intro', labelRu: 'Заставки' },
+            { id: 'outro', labelEn: 'Outro', labelRu: 'Титры' },
+            { id: 'preview', labelEn: 'Preview', labelRu: 'Анонсы' },
+            {
+              id: 'music_offtopic',
+              labelEn: 'Non-music',
+              labelRu: 'Немузыкальные',
+            },
+            { id: 'filler', labelEn: 'Filler', labelRu: 'Оффтоп' },
+          ];
+
+      const catCheckboxes = new Map();
+      const catGrid = E(
+        'div',
+        { class: 'tachyon-stream-switches', style: 'margin-bottom:10px;' },
+        categoryDefs.map((cat) => {
+          const cb = E('input', { type: 'checkbox' });
+          catCheckboxes.set(cat.id, cb);
+          return E('label', { class: 'tachyon-stream-switch' }, [
+            cb,
+            E('span', {}, isRuLang() ? cat.labelRu : cat.labelEn),
+          ]);
+        }),
+      );
+
+      const cbSkipAds = E('input', { type: 'checkbox' });
+      const cbMuteAds = E('input', { type: 'checkbox' });
+      const adsSwitches = E('div', { class: 'tachyon-stream-switches' }, [
+        E('label', { class: 'tachyon-stream-switch' }, [
+          cbSkipAds,
+          E(
+            'span',
+            {},
+            _tr(
+              'Автоматически нажимать «Пропустить рекламу»',
+              'Auto-click "Skip Ad"',
+            ),
+          ),
+        ]),
+        E('label', { class: 'tachyon-stream-switch' }, [
+          cbMuteAds,
+          E(
+            'span',
+            {},
+            _tr(
+              'Приглушать звук на время рекламы без пропуска',
+              'Mute audio during unskippable ads',
+            ),
+          ),
+        ]),
+      ]);
+
+      const inpMinSeg = E('input', {
+        type: 'number',
+        class: 'cbi-input-text tachyon-stream-input',
+        min: '0.5',
+        max: '30',
+        step: '0.5',
+        placeholder: '2.0',
+      });
+      const inpSkipLead = E('input', {
+        type: 'number',
+        class: 'cbi-input-text tachyon-stream-input',
+        min: '0',
+        max: '5',
+        step: '0.1',
+        placeholder: '0.4',
+      });
+      const inpWhitelist = E('textarea', {
+        class: 'cbi-input-text tachyon-stream-input',
+        rows: '2',
+        placeholder: _tr(
+          'Каналы-исключения (через запятую или с новой строки)',
+          'Whitelisted channel names (comma or newline separated)',
+        ),
+        style: 'min-height:54px;resize:vertical;',
+      });
+
+      const paramsGrid = E('div', { class: 'tachyon-stream-settings-grid' }, [
+        E('label', { class: 'tachyon-stream-field' }, [
+          E(
+            'span',
+            { class: 'tachyon-stream-field-label' },
+            _tr('Мин. длительность сегмента (сек)', 'Min segment length (s)'),
+          ),
+          inpMinSeg,
+        ]),
+        E('label', { class: 'tachyon-stream-field' }, [
+          E(
+            'span',
+            { class: 'tachyon-stream-field-label' },
+            _tr('Упреждение перемотки (сек)', 'Skip lead time (s)'),
+          ),
+          inpSkipLead,
+        ]),
+        E(
+          'label',
+          {
+            class: 'tachyon-stream-field',
+            style: 'grid-column:1 / -1;',
+          },
+          [
+            E(
+              'span',
+              { class: 'tachyon-stream-field-label' },
+              _tr(
+                'Белый список каналов (не перематывать)',
+                'Whitelisted Channels',
+              ),
+            ),
+            inpWhitelist,
+          ],
+        ),
+      ]);
+
+      const btnSaveSettings = makeBtn(
+        _tr('Сохранить настройки', 'Save Settings'),
+        'btn cbi-button cbi-button-action',
+      );
+      const statusMsg = E('div', {
+        class: 'tachyon-stream-msg',
+        hidden: true,
+      });
+
+      settingsBox.appendChild(catGrid);
+      settingsBox.appendChild(adsSwitches);
+      settingsBox.appendChild(paramsGrid);
+      settingsBox.appendChild(
+        E('div', { class: 'tachyon-stream-settings-footer' }, [
+          btnSaveSettings,
+        ]),
+      );
+
+      card.appendChild(introBox);
+      card.appendChild(statusRow);
+      card.appendChild(actionsRow);
+      card.appendChild(discoverListEl);
+      card.appendChild(pairBox);
+      card.appendChild(devicesBox);
+      card.appendChild(settingsBox);
+      card.appendChild(statusMsg);
+
+      let busy = false;
+      let hydrated = false;
+
+      const setMsg = (text, kind = '') => {
+        statusMsg.textContent = text;
+        statusMsg.hidden = !text;
+        statusMsg.className = 'tachyon-stream-msg';
+        if (kind) statusMsg.classList.add(`is-${kind}`);
+      };
+
+      const renderDevicesList = (devices) => {
+        devicesListEl.replaceChildren();
+        if (!Array.isArray(devices) || devices.length === 0) {
+          devicesListEl.appendChild(
+            E(
+              'div',
+              { class: 'tachyon-stream-meta' },
+              _tr(
+                'Пока нет привязанных телевизоров. Нажмите «Найти Smart TV в сети» или введите ТВ-код выше.',
+                'No paired TVs yet. Click "Discover LAN TVs" or enter a TV code above.',
+              ),
+            ),
+          );
+          return;
+        }
+        for (const dev of devices) {
+          const statusLabel =
+            typeof main.formatTvDeviceStatus === 'function'
+              ? main.formatTvDeviceStatus(dev, isRuLang())
+              : dev.connected
+                ? _tr('Подключён', 'Connected')
+                : _tr('Ожидание', 'Waiting');
+          const row = E('div', {
+            style:
+              'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--border-color-low,rgba(128,128,128,0.22));border-radius:8px;flex-wrap:wrap;',
+          });
+          const left = E('div', { style: 'min-width:0;flex:1 1 220px;' }, [
+            E(
+              'div',
+              { style: 'font-weight:600;font-size:13px;' },
+              `${dev.name || dev.screen_id || dev.id}`,
+            ),
+            E(
+              'div',
+              { class: 'tachyon-stream-meta' },
+              [
+                statusLabel,
+                dev.channel_name ? ` · ${dev.channel_name}` : '',
+                ` · ${_tr('сегментов', 'segments')}: ${dev.skipped_segments || 0}`,
+                ` · ${_tr('реклам', 'ads')}: ${dev.skipped_ads || 0}`,
+                dev.last_error ? ` · ${dev.last_error}` : '',
+              ].join(''),
+            ),
+          ]);
+          const btnToggle = makeBtn(
+            dev.enabled ? _tr('Выкл', 'Disable') : _tr('Вкл', 'Enable'),
+          );
+          const btnDel = makeBtn(
+            _tr('Удалить', 'Remove'),
+            'btn cbi-button cbi-button-remove',
+          );
+          btnToggle.addEventListener('click', () => {
+            void callApi('/api/tv-skip/devices/toggle', 'POST', {
+              id: dev.id,
+              enabled: !dev.enabled,
+            });
+          });
+          btnDel.addEventListener('click', () => {
+            void callApi('/api/tv-skip/devices/delete', 'POST', {
+              id: dev.id,
+            });
+          });
+          row.appendChild(left);
+          row.appendChild(
+            E('div', { style: 'display:flex;gap:6px;align-items:center;' }, [
+              btnToggle,
+              btnDel,
+            ]),
+          );
+          devicesListEl.appendChild(row);
+        }
+      };
+
+      const renderStatus = (data, forceSettings = false) => {
+        badgeEl.className = 'tachyon-stream-badge';
+        const running = Boolean(data?.running);
+        const available = data?.available !== false;
+        if (!available) {
+          badgeEl.classList.add('is-missing');
+          badgeText.textContent = _tr(
+            'Доступно только в Full',
+            'Full Edition Only',
+          );
+          btnStart.disabled = true;
+          btnRestart.disabled = true;
+          btnStop.disabled = true;
+          btnDiscover.disabled = true;
+          btnPairCode.disabled = true;
+          btnSaveSettings.disabled = true;
+        } else if (running) {
+          badgeEl.classList.add('is-running');
+          badgeText.textContent = _tr('Сервис активен', 'Service Running');
+        } else {
+          badgeEl.classList.add('is-stopped');
+          badgeText.textContent = _tr('Остановлен', 'Stopped');
+        }
+        metaEl.textContent = _tr(
+          `Пропущено сегментов: ${data?.total_skipped_segments || 0} · реклам: ${data?.total_skipped_ads || 0}`,
+          `Skipped segments: ${data?.total_skipped_segments || 0} · ads: ${data?.total_skipped_ads || 0}`,
+        );
+        if (available) {
+          btnStart.disabled = busy || running;
+          btnRestart.disabled = busy;
+          btnStop.disabled = busy || !running;
+          btnRefresh.disabled = busy;
+        }
+
+        renderDevicesList(data?.devices || []);
+
+        const s = data?.settings;
+        if (s && (!hydrated || forceSettings)) {
+          hydrated = true;
+          const activeCats = new Set(
+            Array.isArray(s.categories) ? s.categories : [],
+          );
+          catCheckboxes.forEach((cb, id) => {
+            cb.checked = activeCats.has(id);
+          });
+          cbSkipAds.checked = s.skip_ads !== false;
+          cbMuteAds.checked = s.mute_ads !== false;
+          inpMinSeg.value = String(s.min_segment_secs ?? 2.0);
+          inpSkipLead.value = String(s.skip_lead_secs ?? 0.4);
+          inpWhitelist.value = Array.isArray(s.channel_whitelist)
+            ? s.channel_whitelist.join('\n')
+            : '';
+        }
+      };
+
+      const callApi = async (
+        url,
+        method = 'GET',
+        body = null,
+        forceSettings = false,
+      ) => {
+        busy = true;
+        try {
+          const resp = await fetch(url, {
+            method,
+            headers: body ? { 'Content-Type': 'application/json' } : undefined,
+            body: body ? JSON.stringify(body) : undefined,
+            cache: 'no-store',
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.ok === false) {
+            throw new Error(data.error || `HTTP ${resp.status}`);
+          }
+          renderStatus(data, forceSettings);
+          return data;
+        } catch (err) {
+          setMsg(err?.message || String(err), 'error');
+          return null;
+        } finally {
+          busy = false;
+        }
+      };
+
+      btnStart.addEventListener('click', () => {
+        setMsg('');
+        void callApi('/api/tv-skip/action', 'POST', { action: 'start' });
+      });
+      btnRestart.addEventListener('click', () => {
+        setMsg('');
+        void callApi('/api/tv-skip/action', 'POST', { action: 'restart' });
+      });
+      btnStop.addEventListener('click', () => {
+        setMsg('');
+        void callApi('/api/tv-skip/action', 'POST', { action: 'stop' });
+      });
+      btnRefresh.addEventListener('click', () => {
+        setMsg('');
+        void callApi('/api/tv-skip/status', 'GET', null, false);
+      });
+
+      btnDiscover.addEventListener('click', async () => {
+        setMsg(
+          _tr(
+            'Поиск Smart TV в локальной сети (SSDP/DIAL)...',
+            'Scanning LAN for Smart TVs...',
+          ),
+        );
+        const res = await callApi('/api/tv-skip/discover', 'GET');
+        discoverListEl.replaceChildren();
+        const found = Array.isArray(res?.devices) ? res.devices : [];
+        if (found.length === 0) {
+          discoverListEl.style.display = 'none';
+          setMsg(
+            _tr(
+              'Smart TV с активным приложением YouTube в сети не найдены. Вы можете привязать устройство по ТВ-коду ниже.',
+              'No Smart TV running YouTube found on LAN. Use TV Code pairing below.',
+            ),
+          );
+          return;
+        }
+        setMsg('');
+        discoverListEl.style.display = 'flex';
+        for (const item of found) {
+          const btnAdd = makeBtn(
+            _tr('Добавить', 'Add'),
+            'btn cbi-button cbi-button-apply',
+          );
+          btnAdd.addEventListener('click', async () => {
+            const paired = await callApi('/api/tv-skip/pair', 'POST', {
+              screen_id: item.screen_id,
+              name: item.name,
+            });
+            if (paired) {
+              setMsg(
+                _tr(
+                  `Устройство ${item.name} привязано.`,
+                  `Paired ${item.name}.`,
+                ),
+                'success',
+              );
+            }
+          });
+          discoverListEl.appendChild(
+            E(
+              'div',
+              {
+                style:
+                  'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border:1px dashed var(--border-color-low,rgba(128,128,128,0.28));border-radius:8px;',
+              },
+              [
+                E(
+                  'span',
+                  { style: 'font-size:12px;' },
+                  `${item.name} (${item.location || item.screen_id})`,
+                ),
+                btnAdd,
+              ],
+            ),
+          );
+        }
+      });
+
+      btnPairCode.addEventListener('click', async () => {
+        const rawCode = inpTvCode.value || '';
+        const normalized =
+          typeof main.normalizeTvPairingCode === 'function'
+            ? main.normalizeTvPairingCode(rawCode)
+            : rawCode.replace(/\D+/g, '');
+        if (!normalized) {
+          setMsg(
+            _tr(
+              'Введите корректный ТВ-код из 9–12 цифр из настроек YouTube на телевизоре.',
+              'Enter a valid 9-12 digit TV code from YouTube settings on your TV.',
+            ),
+            'error',
+          );
+          return;
+        }
+        inpTvCode.value = normalized;
+        setMsg(_tr('Привязка телевизора...', 'Pairing TV...'));
+        const res = await callApi('/api/tv-skip/pair', 'POST', {
+          tv_code: normalized.replace(/\D+/g, ''),
+          name: (inpTvName.value || '').trim(),
+        });
+        if (res) {
+          inpTvCode.value = '';
+          inpTvName.value = '';
+          setMsg(
+            _tr(
+              'Телевизор привязан и добавлен в мониторинг.',
+              'TV paired successfully.',
+            ),
+            'success',
+          );
+        }
+      });
+
+      btnSaveSettings.addEventListener('click', async () => {
+        const categories = [];
+        catCheckboxes.forEach((cb, id) => {
+          if (cb.checked) categories.push(id);
+        });
+        const whitelist =
+          typeof main.parseChannelWhitelist === 'function'
+            ? main.parseChannelWhitelist(inpWhitelist.value || '')
+            : (inpWhitelist.value || '')
+                .split(/[\n,;]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+        const res = await callApi(
+          '/api/tv-skip/settings',
+          'POST',
+          {
+            enabled: true,
+            categories,
+            skip_ads: cbSkipAds.checked,
+            mute_ads: cbMuteAds.checked,
+            min_segment_secs: Number(inpMinSeg.value) || 2.0,
+            skip_lead_secs: Number(inpSkipLead.value) || 0.4,
+            channel_whitelist: whitelist,
+          },
+          true,
+        );
+        if (res) {
+          setMsg(
+            _tr(
+              'Настройки Tachyon TV сохранены.',
+              'Tachyon TV settings saved.',
+            ),
+            'success',
+          );
+        }
+      });
+
+      void callApi('/api/tv-skip/status', 'GET', null, true);
+      return card;
+    };
   }
   /* @tachyon-full-only:end */
 

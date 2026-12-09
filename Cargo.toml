@@ -21,9 +21,11 @@ full = [
     "monitoring-full",
     "warp-auto",
     "stream",
+    "tv-skip",
 ]
 light = []
 stream = ["dep:tachyon-stream"]
+tv-skip = []
 server-inbounds = []
 tg-bot = []
 ai-doctor = []

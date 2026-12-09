@@ -1505,6 +1505,7 @@ export const TachyonShellMethods = {
     customFile?: string,
     mode?: Tachyon.FuzzerMode | string,
     timeoutSeconds?: number,
+    deviceProfile?: string,
   ): Promise<Tachyon.MethodResponse<Tachyon.FuzzerStartResponse>> => {
     const args: string[] = [
       Tachyon.AvailableMethods.FUZZER_START,
@@ -1517,9 +1518,18 @@ export const TachyonShellMethods = {
     else args.push('');
     if (customFile) args.push(customFile);
     else args.push('');
-    if (mode || timeoutSeconds !== undefined) args.push(mode || '');
-    if (timeoutSeconds !== undefined && timeoutSeconds !== null) {
-      args.push(String(timeoutSeconds));
+    const normalizedProfile = String(deviceProfile || '').trim();
+    if (mode || timeoutSeconds !== undefined || normalizedProfile) {
+      args.push(mode || 'presets');
+    }
+    if (
+      (timeoutSeconds !== undefined && timeoutSeconds !== null) ||
+      normalizedProfile
+    ) {
+      args.push(String(timeoutSeconds ?? 2700));
+    }
+    if (normalizedProfile) {
+      args.push(normalizedProfile);
     }
 
     const response = await executeShellCommand({
@@ -1664,6 +1674,59 @@ export const TachyonShellMethods = {
     return {
       success: false,
       error: response.stderr || _('Failed to get fuzzer strategies'),
+    };
+  },
+
+  getFuzzerDeviceProfiles: async (): Promise<
+    Tachyon.MethodResponse<Tachyon.FuzzerDeviceProfilesResponse>
+  > => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [Tachyon.AvailableMethods.FUZZER_DEVICE_PROFILES],
+      timeout: 15000,
+    });
+    const parsed = parseJsonObjectOutput<Tachyon.FuzzerDeviceProfilesResponse>(
+      response.stdout,
+    );
+    if ((response.code ?? 1) === 0 && parsed && parsed.success) {
+      return {
+        success: true,
+        data: parsed,
+      };
+    }
+    return {
+      success: false,
+      error:
+        parsed?.error || response.stderr || _('Failed to load device profiles'),
+    };
+  },
+
+  applyFuzzerDeviceStrategy: async (
+    payload: Tachyon.FuzzerApplyDevicePayload,
+  ): Promise<Tachyon.MethodResponse<Tachyon.FuzzerApplyDeviceResponse>> => {
+    const response = await executeShellCommand({
+      command: '/usr/bin/tachyon',
+      args: [
+        Tachyon.AvailableMethods.FUZZER_APPLY_DEVICE,
+        JSON.stringify(payload),
+      ],
+      timeout: 60000,
+    });
+    const parsed = parseJsonObjectOutput<Tachyon.FuzzerApplyDeviceResponse>(
+      response.stdout,
+    );
+    if ((response.code ?? 1) === 0 && parsed && parsed.success) {
+      return {
+        success: true,
+        data: parsed,
+      };
+    }
+    return {
+      success: false,
+      error:
+        parsed?.error ||
+        response.stderr ||
+        _('Failed to apply device-scoped strategy'),
     };
   },
 

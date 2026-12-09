@@ -879,6 +879,263 @@ pub fn filter_strategies_for_target(
         .collect()
 }
 
+pub fn normalize_device_profile(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "desktop" | "pc" | "windows" | "macos" | "linux" | "browser" => "desktop",
+        "mobile_android" | "android" => "mobile_android",
+        "mobile_ios" | "ios" | "iphone" | "ipad" => "mobile_ios",
+        "smart_tv" | "tv" | "webos" | "tizen" | "android_tv" | "apple_tv" => "smart_tv",
+        "console" | "ps" | "ps4" | "ps5" | "xbox" | "switch" => "console",
+        _ => "auto",
+    }
+}
+
+pub fn infer_device_profile_from_hint(name: &str, vendor: &str, _mac: &str) -> &'static str {
+    let hay = format!("{} {}", name.trim(), vendor.trim()).to_ascii_lowercase();
+    if hay.trim().is_empty() {
+        return "auto";
+    }
+    if [
+        "playstation",
+        "ps4",
+        "ps5",
+        "xbox",
+        "nintendo",
+        "switch",
+        "steamdeck",
+        "steam deck",
+    ]
+    .iter()
+    .any(|kw| hay.contains(kw))
+    {
+        return "console";
+    }
+    if [
+        "smart tv",
+        "smart-tv",
+        "webos",
+        "tizen",
+        "bravia",
+        "appletv",
+        "apple tv",
+        "apple-tv",
+        "mibox",
+        "mi box",
+        "mi tv",
+        "shield",
+        "firetv",
+        "fire tv",
+        "roku",
+        "chromecast",
+        "hisense",
+        "tcl",
+        "lg tv",
+        "lgtv",
+        "oled",
+        "qled",
+        "androidtv",
+        "android tv",
+        "kodi",
+    ]
+    .iter()
+    .any(|kw| hay.contains(kw))
+        || hay
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| matches!(tok, "tv" | "lg" | "bravia" | "webos" | "tizen"))
+    {
+        return "smart_tv";
+    }
+    if ["iphone", "ipad", "ipod", "ios"]
+        .iter()
+        .any(|kw| hay.contains(kw))
+    {
+        return "mobile_ios";
+    }
+    if [
+        "android", "pixel", "galaxy", "xiaomi", "redmi", "poco", "oneplus", "honor", "huawei",
+        "realme", "vivo", "oppo", "nothing",
+    ]
+    .iter()
+    .any(|kw| hay.contains(kw))
+    {
+        return "mobile_android";
+    }
+    if [
+        "windows",
+        "win10",
+        "win11",
+        "workstation",
+        "desktop",
+        "laptop",
+        "macbook",
+        "imac",
+        "mac-mini",
+        "mac mini",
+        "linux",
+        "ubuntu",
+        "debian",
+        "arch",
+        "thinkpad",
+        "zenbook",
+    ]
+    .iter()
+    .any(|kw| hay.contains(kw))
+        || hay
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| matches!(tok, "pc" | "mac"))
+    {
+        return "desktop";
+    }
+    "auto"
+}
+
+pub fn get_device_profiles_catalog() -> Value {
+    json!({
+        "success": true,
+        "profiles": [
+            {
+                "id": "auto",
+                "name": "Общий / Авто (все устройства)",
+                "name_en": "Auto / All Devices",
+                "quic_policy": "optional",
+                "description": "Универсальный профиль: проверка Web TLS + потоковый CDN + опциональный QUIC/HTTP3"
+            },
+            {
+                "id": "desktop",
+                "name": "ПК / Браузер (Chrome, Firefox, macOS/Linux)",
+                "name_en": "Desktop / Browser",
+                "quic_policy": "preferred",
+                "description": "Приоритет гибридным стратегиям и сегментации крупных TLS ClientHello (sniext+1 / tlsrec / hostfakesplit)"
+            },
+            {
+                "id": "mobile_android",
+                "name": "Android (телефон / планшет)",
+                "name_en": "Android Mobile",
+                "quic_policy": "required",
+                "description": "Упор на мобильный клиент YouTube: TLS + YouTube API + обязательная проверка QUIC UDP 443"
+            },
+            {
+                "id": "mobile_ios",
+                "name": "iPhone / iPad (iOS)",
+                "name_en": "iPhone / iPad (iOS)",
+                "quic_policy": "preferred",
+                "description": "Оптимизация под iOS NetworkExtension/QUIC и чистую TCP-сегментацию без агрессивных OOB-флагов"
+            },
+            {
+                "id": "smart_tv",
+                "name": "Smart TV (LG WebOS, Samsung Tizen, Android TV, Apple TV)",
+                "name_en": "Smart TV",
+                "quic_policy": "block",
+                "description": "TCP-приоритет и отключение нестабильных OOB/SYN-Data флагов, на ТВ-клиентах обычно отключается QUIC на 443/UDP"
+            },
+            {
+                "id": "console",
+                "name": "Игровая консоль (PS4/PS5, Xbox, Nintendo Switch)",
+                "name_en": "Gaming Console",
+                "quic_policy": "block",
+                "description": "Строгий TCP TLS-обход без модификации TCP-окна и OOB для максимальной совместимости со стеком консоли"
+            }
+        ]
+    })
+}
+
+fn strategy_device_priority(args: &str, profile: &str) -> (bool, i32) {
+    let low = args.to_ascii_lowercase();
+    let uses_oob_or_syndata = low.contains("mode=oob")
+        || low.contains("mode=disoob")
+        || low.contains("preset=oob")
+        || low.contains("syndata=true")
+        || low.contains("wsize=1");
+    let uses_quic_burst = low.contains("udp_fake=true") || low.contains("quic_fake=true");
+    let uses_clean_split = low.contains("mode=tlsrec")
+        || low.contains("mode=fake_split")
+        || low.contains("mode=hostfakesplit")
+        || low.contains("mode=multidisorder")
+        || low.contains("mode=disorder");
+
+    match normalize_device_profile(profile) {
+        "smart_tv" | "console" => {
+            if uses_oob_or_syndata {
+                return (false, -100);
+            }
+            let mut rank = 0;
+            if low.contains("mode=tlsrec")
+                || low.contains("mode=fake_split")
+                || low.contains("mode=hostfakesplit")
+            {
+                rank += 20;
+            }
+            if !uses_quic_burst {
+                rank += 10;
+            }
+            (true, rank)
+        }
+        "mobile_android" => {
+            let mut rank = 0;
+            if uses_quic_burst {
+                rank += 30;
+            }
+            if uses_clean_split {
+                rank += 10;
+            }
+            (true, rank)
+        }
+        "mobile_ios" => {
+            if uses_oob_or_syndata {
+                return (true, -40);
+            }
+            let mut rank = 0;
+            if uses_quic_burst {
+                rank += 20;
+            }
+            if low.contains("mode=tlsrec") || low.contains("mode=fake_split") {
+                rank += 15;
+            }
+            (true, rank)
+        }
+        "desktop" => {
+            let mut rank = 0;
+            if low.contains("sniext")
+                || low.contains("mode=tlsrec")
+                || low.contains("hostfakesplit")
+            {
+                rank += 20;
+            }
+            if uses_quic_burst {
+                rank += 15;
+            }
+            (true, rank)
+        }
+        _ => (true, 0),
+    }
+}
+
+pub fn filter_and_rank_strategies_for_device_profile(
+    list: Vec<StrategySpec>,
+    target: &str,
+    custom_url: &str,
+    device_profile: &str,
+) -> Vec<StrategySpec> {
+    let base = filter_strategies_for_target(list, target, custom_url);
+    let profile = normalize_device_profile(device_profile);
+    if profile == "auto" {
+        return base;
+    }
+
+    let mut weighted: Vec<(i32, usize, StrategySpec)> = Vec::new();
+    for (idx, s) in base.iter().cloned().enumerate() {
+        let (keep, weight) = strategy_device_priority(&s.args, profile);
+        if keep {
+            weighted.push((weight, idx, s));
+        }
+    }
+    if weighted.is_empty() {
+        return base;
+    }
+    weighted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    weighted.into_iter().map(|(_, _, s)| s).collect()
+}
+
 #[cfg(test)]
 pub fn get_strategies_catalog(mode: &str, engine_filter: &str, bin_path: &str) -> Value {
     get_strategies_catalog_for_target(mode, engine_filter, "", bin_path)
@@ -1382,6 +1639,15 @@ fn is_streaming_url(url: &str) -> bool {
 }
 
 fn resolve_suite_endpoints(target: &str, custom_url: &str) -> Vec<ProbeEndpoint> {
+    resolve_target_endpoints_for_profile(target, custom_url, "auto")
+}
+
+fn resolve_target_endpoints_for_profile(
+    target: &str,
+    custom_url: &str,
+    device_profile: &str,
+) -> Vec<ProbeEndpoint> {
+    let profile = normalize_device_profile(device_profile);
     let mut endpoints: Vec<ProbeEndpoint> = Vec::new();
     let custom_trimmed = custom_url.trim();
     let target_trimmed = target.trim();
@@ -1433,14 +1699,30 @@ fn resolve_suite_endpoints(target: &str, custom_url: &str) -> Vec<ProbeEndpoint>
                     Some("streaming"),
                     true,
                 );
-                push_endpoint_with_opts(
-                    &mut endpoints,
-                    "quic://www.youtube.com:443",
-                    Some("www.youtube.com (QUIC)"),
-                    Some("udp_quic"),
-                    true,
-                    true,
-                );
+                if matches!(
+                    profile,
+                    "mobile_android" | "mobile_ios" | "smart_tv" | "console"
+                ) {
+                    push_endpoint_with_opts(
+                        &mut endpoints,
+                        "https://youtubei.googleapis.com/generate_204",
+                        Some("youtubei.googleapis.com"),
+                        Some("tls_http"),
+                        true,
+                        false,
+                    );
+                }
+                if !matches!(profile, "smart_tv" | "console") {
+                    let quic_optional = !matches!(profile, "mobile_android");
+                    push_endpoint_with_opts(
+                        &mut endpoints,
+                        "quic://www.youtube.com:443",
+                        Some("www.youtube.com (QUIC)"),
+                        Some("udp_quic"),
+                        true,
+                        quic_optional,
+                    );
+                }
             }
             "discord" | "discord_suite" => {
                 push_unique_endpoint(
@@ -4505,6 +4787,32 @@ pub async fn start_benchmark(
     mode: &str,
     timeout_secs: u64,
 ) -> Value {
+    start_benchmark_with_profile(
+        bin_path,
+        requested_engine,
+        target,
+        custom_url,
+        rule_section,
+        custom_file,
+        mode,
+        timeout_secs,
+        "auto",
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn start_benchmark_with_profile(
+    bin_path: String,
+    requested_engine: &str,
+    target: &str,
+    custom_url: &str,
+    rule_section: &str,
+    custom_file: &str,
+    mode: &str,
+    timeout_secs: u64,
+    device_profile: &str,
+) -> Value {
     if let Err(err) = validate_engine_request(requested_engine, &bin_path) {
         return json!({
             "success": false,
@@ -4624,16 +4932,24 @@ pub async fn start_benchmark(
         target_trimmed.to_string()
     };
 
-    candidates = filter_strategies_for_target(candidates, &target_owned, &custom_url_owned);
+    let profile_norm = normalize_device_profile(device_profile);
+    candidates = filter_and_rank_strategies_for_device_profile(
+        candidates,
+        &target_owned,
+        &custom_url_owned,
+        profile_norm,
+    );
     if candidates.is_empty() {
-        candidates = filter_strategies_for_target(
+        candidates = filter_and_rank_strategies_for_device_profile(
             builtin_desync_strategies(),
             &target_owned,
             &custom_url_owned,
+            profile_norm,
         );
     }
 
-    let endpoints = resolve_suite_endpoints(&target_owned, &custom_url_owned);
+    let endpoints =
+        resolve_target_endpoints_for_profile(&target_owned, &custom_url_owned, profile_norm);
     if endpoints.is_empty() {
         return json!({
             "success": false,
@@ -4667,6 +4983,7 @@ pub async fn start_benchmark(
         "completed": false,
         "aborted": false,
         "engine": "desync",
+        "device_profile": profile_norm,
         "target": target_owned,
         "url": endpoints.first().map(|e| e.url.as_str()).unwrap_or("https://www.youtube.com"),
         "endpoints": endpoint_labels,
@@ -6592,5 +6909,65 @@ nameserver 213.180.193.3
         );
         assert!(adj_fs > adj_oob);
         assert_eq!(s_no_quic - adj_oob, 180);
+    }
+
+    #[test]
+    fn test_device_profile_inference_endpoints_and_ranking() {
+        assert_eq!(
+            infer_device_profile_from_hint(
+                "LG-WebOS-OLED55",
+                "LG Electronics",
+                "aa:bb:cc:dd:ee:ff"
+            ),
+            "smart_tv"
+        );
+        assert_eq!(
+            infer_device_profile_from_hint("PS5-LivingRoom", "Sony Interactive", ""),
+            "console"
+        );
+        assert_eq!(
+            infer_device_profile_from_hint("iPhone-15-Pro", "Apple", ""),
+            "mobile_ios"
+        );
+        assert_eq!(
+            infer_device_profile_from_hint("Pixel-9", "Google", ""),
+            "mobile_android"
+        );
+        assert_eq!(
+            infer_device_profile_from_hint("Workstation-Win11", "ASUS", ""),
+            "desktop"
+        );
+        assert_eq!(
+            infer_device_profile_from_hint("UnknownDevice", "", ""),
+            "auto"
+        );
+
+        // Smart TV excludes QUIC probe and OOB/SYN-Data strategies, prioritizes clean TLS splits
+        let tv_eps = resolve_target_endpoints_for_profile("youtube_suite", "", "smart_tv");
+        assert!(
+            tv_eps
+                .iter()
+                .any(|e| e.url.contains("youtubei.googleapis.com"))
+        );
+        assert!(!tv_eps.iter().any(|e| e.url.starts_with("quic://")));
+
+        let android_eps =
+            resolve_target_endpoints_for_profile("youtube_suite", "", "mobile_android");
+        let quic_ep = android_eps
+            .iter()
+            .find(|e| e.url.starts_with("quic://"))
+            .expect("mobile_android must include QUIC endpoint");
+        assert!(!quic_ep.optional);
+
+        let tv_strats = filter_and_rank_strategies_for_device_profile(
+            builtin_desync_strategies(),
+            "youtube_suite",
+            "",
+            "smart_tv",
+        );
+        assert!(
+            !tv_strats.iter().any(|s| s.args.contains("mode=oob")),
+            "Smart TV strategies must exclude unstable OOB strategies"
+        );
     }
 }

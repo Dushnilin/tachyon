@@ -221,6 +221,82 @@ pub fn find_running_process_by_name(comm_name: &str) -> Option<(u32, u64)> {
     }
 }
 
+/// Find all live non-zombie PIDs matching `comm_name` via `/proc/{pid}/comm`, `exe`, or `cmdline`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn find_all_running_processes_by_name(comm_name: &str) -> Vec<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let target = comm_name.trim();
+        if target.is_empty() {
+            return Vec::new();
+        }
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        let self_pid = std::process::id();
+        let mut pids = Vec::new();
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let Some(pid_str) = fname.to_str() else {
+                continue;
+            };
+            let Ok(pid) = pid_str.parse::<u32>() else {
+                continue;
+            };
+            if pid == self_pid {
+                continue;
+            }
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                && let Some(rp) = stat.rfind(") ")
+            {
+                let state = stat[rp + 2..].chars().next().unwrap_or(' ');
+                if matches!(state, 'Z' | 'X' | 'x') {
+                    continue;
+                }
+            }
+            let comm_match = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                .map(|c| c.trim() == target)
+                .unwrap_or(false);
+            let exe_match = if !comm_match {
+                std::fs::read_link(format!("/proc/{pid}/exe"))
+                    .ok()
+                    .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+                    .is_some_and(|name| {
+                        name == target
+                            || name == format!("{target} (deleted)")
+                            || name.starts_with(&format!("{target}."))
+                    })
+            } else {
+                false
+            };
+            let cmd_match = if !comm_match && !exe_match {
+                std::fs::read(format!("/proc/{pid}/cmdline"))
+                    .ok()
+                    .and_then(|raw| {
+                        let first = raw.split(|b| *b == 0).next()?;
+                        let s = std::str::from_utf8(first).ok()?.trim();
+                        let base = s.rsplit('/').next().unwrap_or(s);
+                        Some(base == target)
+                    })
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if comm_match || exe_match || cmd_match {
+                pids.push(pid);
+            }
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = comm_name;
+        Vec::new()
+    }
+}
+
 /// Check whether `dir` is backed by RAM `tmpfs` (never `/opt` USB external storage).
 pub fn is_runtime_dir_on_tmpfs(dir: &Path) -> bool {
     #[cfg(target_os = "linux")]

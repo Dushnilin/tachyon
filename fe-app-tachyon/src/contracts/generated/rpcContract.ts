@@ -97,8 +97,10 @@ export const TACHYON_RPC_METHODS = [
   'failover_check',
   'fuzzer_ai_synthesize',
   'fuzzer_apply',
+  'fuzzer_apply_device',
   'fuzzer_auto_apply',
   'fuzzer_clear_history',
+  'fuzzer_device_profiles',
   'fuzzer_detect_dpi',
   'fuzzer_generate',
   'fuzzer_get_patterns',
@@ -812,6 +814,14 @@ export interface FuzzerapplyParams {
 
 export type FuzzerapplyResult = Record<string, unknown>;
 
+/** apply_device (diagnostics/fuzzer.uc) */
+export interface FuzzerapplydeviceParams {
+  /** positional argument 1 of fuzzer_apply_device */
+  arg1?: string;
+}
+
+export type FuzzerapplydeviceResult = Record<string, unknown>;
+
 /** auto_apply (diagnostics/fuzzer.uc) */
 export interface FuzzerautoapplyParams {
   /** positional argument 1 of fuzzer_auto_apply */
@@ -824,6 +834,11 @@ export type FuzzerautoapplyResult = Record<string, unknown>;
 export type FuzzerclearhistoryParams = Record<string, never>;
 
 export type FuzzerclearhistoryResult = Record<string, unknown>;
+
+/** device_profiles (diagnostics/fuzzer.uc) */
+export type FuzzerdeviceprofilesParams = Record<string, never>;
+
+export type FuzzerdeviceprofilesResult = Record<string, unknown>;
 
 /** detect_dpi (diagnostics/fuzzer.uc) */
 export interface FuzzerdetectdpiParams {
@@ -892,6 +907,8 @@ export interface FuzzerstartParams {
   arg6?: string;
   /** positional argument 7 of fuzzer_start */
   arg7?: string;
+  /** positional argument 8 of fuzzer_start */
+  arg8?: string;
 }
 
 export type FuzzerstartResult = Record<string, unknown>;
@@ -2254,6 +2271,10 @@ export interface TachyonRpcRegistry {
     params: FuzzerapplyParams;
     result: FuzzerapplyResult;
   };
+  fuzzer_apply_device: {
+    params: FuzzerapplydeviceParams;
+    result: FuzzerapplydeviceResult;
+  };
   fuzzer_auto_apply: {
     params: FuzzerautoapplyParams;
     result: FuzzerautoapplyResult;
@@ -2261,6 +2282,10 @@ export interface TachyonRpcRegistry {
   fuzzer_clear_history: {
     params: FuzzerclearhistoryParams;
     result: FuzzerclearhistoryResult;
+  };
+  fuzzer_device_profiles: {
+    params: FuzzerdeviceprofilesParams;
+    result: FuzzerdeviceprofilesResult;
   };
   fuzzer_detect_dpi: {
     params: FuzzerdetectdpiParams;
@@ -4021,6 +4046,23 @@ export const RPC_METADATA_MAP: Record<TachyonRpcMethodName, RpcMethodMetadata> =
         },
       ],
     },
+    fuzzer_apply_device: {
+      name: 'fuzzer_apply_device',
+      cli_command: 'fuzzer_apply_device',
+      category: 'fuzzer',
+      acl: 'write',
+      description: 'apply_device (diagnostics/fuzzer.uc)',
+      async: false,
+      timeout_ms: 60000,
+      params: [
+        {
+          name: 'arg1',
+          type: 'string',
+          required: false,
+          description: 'positional argument 1 of fuzzer_apply_device',
+        },
+      ],
+    },
     fuzzer_auto_apply: {
       name: 'fuzzer_auto_apply',
       cli_command: 'fuzzer_auto_apply',
@@ -4046,6 +4088,16 @@ export const RPC_METADATA_MAP: Record<TachyonRpcMethodName, RpcMethodMetadata> =
       description: 'clear_history (diagnostics/fuzzer.uc)',
       async: false,
       timeout_ms: 60000,
+      params: [],
+    },
+    fuzzer_device_profiles: {
+      name: 'fuzzer_device_profiles',
+      cli_command: 'fuzzer_device_profiles',
+      category: 'fuzzer',
+      acl: 'read',
+      description: 'device_profiles (diagnostics/fuzzer.uc)',
+      async: false,
+      timeout_ms: 15000,
       params: [],
     },
     fuzzer_detect_dpi: {
@@ -4208,6 +4260,12 @@ export const RPC_METADATA_MAP: Record<TachyonRpcMethodName, RpcMethodMetadata> =
           type: 'string',
           required: false,
           description: 'positional argument 7 of fuzzer_start',
+        },
+        {
+          name: 'arg8',
+          type: 'string',
+          required: false,
+          description: 'positional argument 8 of fuzzer_start',
         },
       ],
     },

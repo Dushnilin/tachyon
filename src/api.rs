@@ -2588,6 +2588,112 @@ async fn dispatch_api(
                 }
             }
         }
+        ("GET", "/api/tv-skip/status") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let res = crate::tv_skip::get_status(state).await;
+                send_json(stream, 200, &res).await
+            }
+        }
+        ("POST", "/api/tv-skip/action") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let action = serde_json::from_slice::<Value>(body)
+                    .ok()
+                    .and_then(|v| v.get("action").and_then(Value::as_str).map(str::to_string))
+                    .unwrap_or_default();
+                match crate::tv_skip::run_action(state, &action).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
+        ("POST", "/api/tv-skip/settings") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let parsed = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                match crate::tv_skip::save_settings(state, &parsed).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
+        ("GET", "/api/tv-skip/discover") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let res = crate::tv_skip::discover_devices().await;
+                send_json(stream, 200, &res).await
+            }
+        }
+        ("POST", "/api/tv-skip/pair") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let parsed = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                match crate::tv_skip::pair_device(state, &parsed).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
+        ("POST", "/api/tv-skip/devices/toggle") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let parsed = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let id = parsed.get("id").and_then(Value::as_str).unwrap_or("");
+                let en = parsed
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                match crate::tv_skip::toggle_device(state, id, en).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
+        ("POST", "/api/tv-skip/devices/delete") => {
+            #[cfg(not(feature = "tv-skip"))]
+            {
+                let _ = body;
+                send_requires_full(stream).await
+            }
+            #[cfg(feature = "tv-skip")]
+            {
+                let parsed = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+                let id = parsed.get("id").and_then(Value::as_str).unwrap_or("");
+                match crate::tv_skip::delete_device(state, id).await {
+                    Ok(res) => send_json(stream, 200, &res).await,
+                    Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+                }
+            }
+        }
         ("POST", "/api/balancers/save") => {
             let Ok(bal) = serde_json::from_slice::<BalancerConfig>(body) else {
                 return send_json(stream, 400, &json!({"error": "invalid balancer"})).await;

@@ -3096,6 +3096,19 @@ impl CoreManager {
         let mem_limit = store_snapshot.settings.memory_limit_mb;
         let overlay_path = (!store_snapshot.settings.core_overlay_path.trim().is_empty())
             .then_some(store_snapshot.settings.core_overlay_path.as_str());
+        if let Some(ec_addr) = prepared_cfg
+            .get("experimental")
+            .and_then(|e| e.get("clash_api"))
+            .and_then(|c| c.get("external_controller"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && !Self::wait_for_tcp_port_release(ec_addr, Duration::from_millis(1200)).await
+        {
+            boxed_fut(Self::stop_and_disable_stock_core_service).await;
+            boxed_fut(|| self.stop_locked()).await;
+            let _ = Self::wait_for_tcp_port_release(ec_addr, Duration::from_millis(2000)).await;
+        }
         let mut child = match boxed_fut(|| {
             Self::spawn_and_verify_core(&bin_path, &cfg_path, mem_limit, overlay_path)
         })
@@ -3659,35 +3672,26 @@ impl CoreManager {
         }
         #[cfg(target_os = "linux")]
         {
-            // Also terminate any externally started or orphaned `tachyon-core` process
+            // Also terminate any externally started or orphaned `tachyon-core` processes
             // (e.g., adopted on daemon startup or stale pre-upgrade `(deleted)` binary)
             // so the new binary/config can bind `:1602`, `:53`, and `:9090` cleanly.
-            let mut killed_pids = std::collections::HashSet::new();
-            for _ in 0..4 {
-                let target_info = {
-                    let live = self.state.live.read().await;
-                    live.core_pid
-                        .filter(|p| {
-                            !killed_pids.contains(p)
-                                && Self::verify_external_tachyon_core_pid(
-                                    *p,
-                                    live.core_identity.as_ref(),
-                                )
-                        })
-                        .map(|p| (p, live.core_identity.clone()))
-                        .or_else(|| {
-                            sys_info::find_running_process_by_name("tachyon-core")
-                                .map(|(p, _)| p)
-                                .filter(|p| {
-                                    !killed_pids.contains(p) && Self::is_pid_running_non_zombie(*p)
-                                })
-                                .map(|p| (p, None))
-                        })
-                };
-                let Some((ext_pid, target_identity)) = target_info else {
-                    break;
-                };
-                killed_pids.insert(ext_pid);
+            let mut targets: Vec<(u32, Option<CoreProcessIdentity>)> = Vec::new();
+            let mut seen_pids = std::collections::HashSet::new();
+            {
+                let live = self.state.live.read().await;
+                if let Some(p) = live.core_pid
+                    && Self::verify_external_tachyon_core_pid(p, live.core_identity.as_ref())
+                    && seen_pids.insert(p)
+                {
+                    targets.push((p, live.core_identity.clone()));
+                }
+            }
+            for p in sys_info::find_all_running_processes_by_name("tachyon-core") {
+                if Self::is_pid_running_non_zombie(p) && seen_pids.insert(p) {
+                    targets.push((p, None));
+                }
+            }
+            for (ext_pid, _) in &targets {
                 let _ = tokio::time::timeout(
                     Duration::from_secs(1),
                     Command::new("kill")
@@ -3698,30 +3702,47 @@ impl CoreManager {
                         .status(),
                 )
                 .await;
-                let mut exited = false;
-                for _ in 0..7 {
-                    if !Self::is_pid_running_non_zombie(ext_pid) {
-                        exited = true;
+            }
+            if !targets.is_empty() {
+                for _ in 0..12 {
+                    if targets
+                        .iter()
+                        .all(|(p, _)| !Self::is_pid_running_non_zombie(*p))
+                    {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                if !exited
-                    && Self::should_sigkill_verified_pid(ext_pid, |p| {
-                        Self::verify_external_tachyon_core_pid(p, target_identity.as_ref())
-                    })
-                {
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(1),
-                        Command::new("kill")
-                            .args(["-KILL", &ext_pid.to_string()])
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .kill_on_drop(true)
-                            .status(),
-                    )
-                    .await;
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                let mut sent_kill = false;
+                for (ext_pid, target_identity) in &targets {
+                    if Self::is_pid_running_non_zombie(*ext_pid)
+                        && Self::should_sigkill_verified_pid(*ext_pid, |p| {
+                            Self::verify_external_tachyon_core_pid(p, target_identity.as_ref())
+                        })
+                    {
+                        sent_kill = true;
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(1),
+                            Command::new("kill")
+                                .args(["-KILL", &ext_pid.to_string()])
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .kill_on_drop(true)
+                                .status(),
+                        )
+                        .await;
+                    }
+                }
+                if sent_kill {
+                    for _ in 0..15 {
+                        if targets
+                            .iter()
+                            .all(|(p, _)| !Self::is_pid_running_non_zombie(*p))
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
                 }
             }
         }
@@ -3750,6 +3771,43 @@ impl CoreManager {
             dev.upload_bps = 0;
             dev.download_bps = 0;
             dev.active_sessions = 0;
+        }
+    }
+
+    pub(crate) async fn wait_for_tcp_port_release(addr: &str, timeout: Duration) -> bool {
+        use std::net::ToSocketAddrs;
+
+        let raw = addr.trim();
+        if raw.is_empty() {
+            return true;
+        }
+        let normalized = if raw.starts_with(':') {
+            format!("127.0.0.1{raw}")
+        } else {
+            raw.to_string()
+        };
+        let Ok(sock_addrs_iter) = normalized.to_socket_addrs() else {
+            return true;
+        };
+        let sock_addrs: Vec<std::net::SocketAddr> = sock_addrs_iter.collect();
+        if sock_addrs.is_empty() {
+            return true;
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            match std::net::TcpListener::bind(&sock_addrs[..]) {
+                Ok(listener) => {
+                    drop(listener);
+                    return true;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return false;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(_) => return true,
+            }
         }
     }
 
@@ -22316,5 +22374,27 @@ mod core_mgr_tests {
                 .any(|v| v == "ovpn-broken"),
             "selector must not keep dangling tag to stripped endpoint"
         );
+    }
+
+    #[tokio::test]
+    async fn test_wait_for_tcp_port_release_waits_for_listener_drop() {
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("bind occupied");
+        let port = occupied.local_addr().expect("addr").port();
+        let addr = format!("127.0.0.1:{port}");
+
+        assert!(
+            !CoreManager::wait_for_tcp_port_release(&addr, Duration::from_millis(220)).await,
+            "occupied port must report busy before listener drops"
+        );
+
+        let drop_handle = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            drop(occupied);
+        });
+        assert!(
+            CoreManager::wait_for_tcp_port_release(&addr, Duration::from_millis(1500)).await,
+            "port must report released once listener drops"
+        );
+        let _ = drop_handle.await;
     }
 }

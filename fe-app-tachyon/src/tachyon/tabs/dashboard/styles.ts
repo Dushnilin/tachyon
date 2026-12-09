@@ -3524,4 +3524,21 @@ html[data-tachyon-theme-scheme="light"] body #maincontent .tachyon-temp-override
     border-radius: 999px !important;
 }
 
+.tachyon-kpi-card__sub,
+.tachyon-kpi-card__value,
+.tachyon-kpi-strip__sub,
+.tachyon-kpi-strip__val,
+.tachyon-kpi-telemetry__sub,
+.tachyon-kpi-telemetry__val,
+.tachyon-kpi-minimal-counters__sub,
+.tachyon-kpi-minimal-counters__val,
+.tachyon-kpi-stat-pill__value,
+.tachyon-routing-bento-card__metric,
+[data-row-metric="session-total"] {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+}
+
 `;

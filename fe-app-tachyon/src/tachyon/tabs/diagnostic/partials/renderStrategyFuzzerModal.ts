@@ -16,6 +16,13 @@ import {
 } from '../../../../icons';
 import { showToast } from '../../../../helpers/showToast';
 import { renderClientHelloSliceVisualizer } from '../../../../helpers/clientHelloVisualizer';
+import {
+  FALLBACK_DEVICE_PROFILES,
+  SelectedLanDeviceForFuzzer,
+  buildFuzzerApplyDevicePayload,
+  inferDeviceProfileFromClient,
+  resolveEffectiveDeviceProfile,
+} from '../../../../helpers/fuzzerDeviceUi';
 import { Tachyon } from '../../../types';
 
 export interface FuzzerRuleSection {
@@ -167,6 +174,8 @@ export function renderStrategyFuzzerModal(
   let userChangedRuleSection = Boolean(options.initialRuleSection);
   let selectedMode: Tachyon.FuzzerMode = 'presets';
   let selectedTimeout = 2700;
+  let selectedDeviceProfile = 'auto';
+  let selectedLanDevices: SelectedLanDeviceForFuzzer[] = [];
   let isRunning = false;
   let currentState: Tachyon.FuzzerState | null = null;
   let resultFilter: 'all' | 'success' | 'fast' = 'all';
@@ -743,7 +752,206 @@ export function renderStrategyFuzzerModal(
     [E('label', { style: labelStyle }, _('Apply Strategy To')), ruleSelect],
   );
 
-  controlsGrid.append(modeGroup, timeoutGroup, ruleGroup, targetGroup);
+  // 6. Device Profile & LAN Device Binding Group
+  let deviceProfilesCatalog: Tachyon.FuzzerDeviceProfile[] = [
+    ...FALLBACK_DEVICE_PROFILES,
+  ];
+  const deviceProfileSelect = E(
+    'select',
+    { class: 'cbi-input-select', style: selectStyle },
+    deviceProfilesCatalog.map((p) =>
+      E(
+        'option',
+        { value: p.id, selected: p.id === selectedDeviceProfile },
+        p.name || p.name_en || p.id,
+      ),
+    ),
+  );
+  const deviceProfileHint = E(
+    'div',
+    {
+      style:
+        'font-size: 11px; margin-top: 4px; color: var(--tachyon-text-secondary, var(--text-color-medium, #64748b)); line-height: 1.35;',
+    },
+    deviceProfilesCatalog[0]?.description || '',
+  );
+  const syncDeviceProfileHint = () => {
+    const effective = resolveEffectiveDeviceProfile(
+      selectedDeviceProfile,
+      selectedLanDevices,
+    );
+    const meta =
+      deviceProfilesCatalog.find((p) => p.id === effective) ||
+      deviceProfilesCatalog[0];
+    if (!meta) return;
+    const prefix =
+      selectedDeviceProfile === 'auto' &&
+      effective !== 'auto' &&
+      selectedLanDevices.length > 0
+        ? `[${_('Auto')}: ${meta.name}] `
+        : '';
+    deviceProfileHint.textContent = `${prefix}${meta.description || ''}`;
+  };
+  deviceProfileSelect.addEventListener('change', () => {
+    selectedDeviceProfile = (deviceProfileSelect as HTMLSelectElement).value;
+    syncDeviceProfileHint();
+  });
+
+  const deviceProfileGroup = E(
+    'div',
+    { style: `${groupStyle} grid-column: 1 / -1;` },
+    [
+      E('label', { style: labelStyle }, _('Device Profile')),
+      deviceProfileSelect,
+      deviceProfileHint,
+    ],
+  );
+
+  const lanDevicesListEl = E('div', {
+    style: 'display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;',
+  });
+  const lanDevicesHintEl = E(
+    'div',
+    {
+      style:
+        'font-size: 11px; margin-top: 4px; color: var(--tachyon-text-secondary, var(--text-color-medium, #64748b)); line-height: 1.35;',
+    },
+    _(
+      'Optional: select specific LAN devices to create a priority per-device rule above general desync sections.',
+    ),
+  );
+  const lanDevicesGroup = E(
+    'div',
+    {
+      style: hideSectionPicker
+        ? `${groupStyle} display: none;`
+        : `${groupStyle} grid-column: 1 / -1;`,
+    },
+    [
+      E('label', { style: labelStyle }, _('Bind Strategy to LAN Devices')),
+      lanDevicesListEl,
+      lanDevicesHintEl,
+    ],
+  );
+
+  const renderLanDeviceChips = (clients: Tachyon.LanClient[]) => {
+    lanDevicesListEl.replaceChildren();
+    if (!Array.isArray(clients) || clients.length === 0) {
+      lanDevicesListEl.appendChild(
+        E(
+          'span',
+          { style: 'font-size: 11px; opacity: 0.72;' },
+          _('No active LAN devices reported yet'),
+        ),
+      );
+      return;
+    }
+    for (const c of clients) {
+      const ip = String(c.ip || '').trim();
+      const mac = String(c.mac || '').trim();
+      if (!ip && !mac) continue;
+      const key = `${ip}|${mac}`;
+      const inferred = inferDeviceProfileFromClient({
+        hostname: c.hostname,
+        mac,
+      });
+      const displayName = c.hostname || ip || mac;
+      const chip = E(
+        'button',
+        {
+          type: 'button',
+          class: 'cbi-button',
+          style:
+            'padding: 3px 8px; font-size: 11px; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; transition: all 0.15s ease;',
+          title: `${displayName} (${ip || mac}) · ${inferred}`,
+        },
+        [
+          E('span', {}, displayName),
+          ...(ip && displayName !== ip
+            ? [E('span', { style: 'opacity: 0.7;' }, ip)]
+            : []),
+        ],
+      );
+      const applyChipVisual = () => {
+        const active = selectedLanDevices.some(
+          (d) => `${d.ip}|${d.mac}` === key,
+        );
+        (chip as HTMLElement).style.background = active
+          ? 'var(--tachyon-accent, #0a84ff)'
+          : 'transparent';
+        (chip as HTMLElement).style.color = active ? '#fff' : 'inherit';
+        (chip as HTMLElement).style.borderColor = active
+          ? 'var(--tachyon-accent, #0a84ff)'
+          : 'var(--border-color-low, rgba(128,128,128,0.3))';
+      };
+      applyChipVisual();
+      chip.addEventListener('click', () => {
+        const exists = selectedLanDevices.some(
+          (d) => `${d.ip}|${d.mac}` === key,
+        );
+        if (exists) {
+          selectedLanDevices = selectedLanDevices.filter(
+            (d) => `${d.ip}|${d.mac}` !== key,
+          );
+        } else {
+          selectedLanDevices = [
+            ...selectedLanDevices,
+            {
+              ip,
+              mac,
+              name: displayName,
+              inferredProfile: inferred,
+            },
+          ];
+        }
+        applyChipVisual();
+        syncDeviceProfileHint();
+      });
+      lanDevicesListEl.appendChild(chip);
+    }
+  };
+
+  void TachyonShellMethods.getFuzzerDeviceProfiles()
+    .then((res) => {
+      if (
+        res.success &&
+        Array.isArray(res.data?.profiles) &&
+        res.data.profiles.length > 0
+      ) {
+        const profiles = res.data.profiles;
+        deviceProfilesCatalog = profiles;
+        deviceProfileSelect.replaceChildren(
+          ...profiles.map((p) =>
+            E(
+              'option',
+              { value: p.id, selected: p.id === selectedDeviceProfile },
+              p.name || p.name_en || p.id,
+            ),
+          ),
+        );
+        syncDeviceProfileHint();
+      }
+    })
+    .catch(() => undefined);
+
+  if (!hideSectionPicker) {
+    void TachyonShellMethods.getLanClients()
+      .then((res) => {
+        renderLanDeviceChips(
+          res.success && res.data?.clients ? res.data.clients : [],
+        );
+      })
+      .catch(() => renderLanDeviceChips([]));
+  }
+
+  controlsGrid.append(
+    modeGroup,
+    timeoutGroup,
+    deviceProfileGroup,
+    lanDevicesGroup,
+    ruleGroup,
+    targetGroup,
+  );
 
   // Auto-Apply Toggle
   const autoApplyCheckbox = E('input', {
@@ -2475,7 +2683,7 @@ export function renderStrategyFuzzerModal(
           if (
             !options.onApplyStrategy &&
             autoApplyEnabled &&
-            Boolean(selectedRuleSection) &&
+            (Boolean(selectedRuleSection) || selectedLanDevices.length > 0) &&
             currentState?.progress_pct === 100 &&
             !currentState?.aborted &&
             !currentState?.error &&
@@ -2485,20 +2693,45 @@ export function renderStrategyFuzzerModal(
           ) {
             autoAppliedJobId = currentState.job_id;
             try {
-              const applyRes =
-                await TachyonShellMethods.autoApplyFuzzerStrategy(
-                  selectedRuleSection,
-                );
-              if (applyRes.success) {
-                showToast(
-                  `${_('Auto-applied best strategy')}: ${currentState.best_strategy.name}`,
-                  'success',
-                );
+              if (selectedLanDevices.length > 0) {
+                const payload = buildFuzzerApplyDevicePayload({
+                  args: currentState.best_strategy.args,
+                  selectedProfile: selectedDeviceProfile,
+                  selectedDevices: selectedLanDevices,
+                  target: selectedTarget,
+                  baseSectionId: selectedRuleSection,
+                  strategyName: currentState.best_strategy.name,
+                });
+                const applyRes =
+                  await TachyonShellMethods.applyFuzzerDeviceStrategy(payload);
+                if (applyRes.success) {
+                  showToast(
+                    applyRes.data?.message ||
+                      `${_('Auto-applied best strategy')}: ${currentState.best_strategy.name}`,
+                    'success',
+                  );
+                } else {
+                  showToast(
+                    `${_('Auto-apply failed')}: ${applyRes.error || _('Unknown error')}`,
+                    'error',
+                  );
+                }
               } else {
-                showToast(
-                  `${_('Auto-apply failed')}: ${applyRes.error || _('Unknown error')}`,
-                  'error',
-                );
+                const applyRes =
+                  await TachyonShellMethods.autoApplyFuzzerStrategy(
+                    selectedRuleSection,
+                  );
+                if (applyRes.success) {
+                  showToast(
+                    `${_('Auto-applied best strategy')}: ${currentState.best_strategy.name}`,
+                    'success',
+                  );
+                } else {
+                  showToast(
+                    `${_('Auto-apply failed')}: ${applyRes.error || _('Unknown error')}`,
+                    'error',
+                  );
+                }
               }
             } catch {
               showToast(_('Auto-apply failed'), 'error');
@@ -2980,6 +3213,7 @@ export function renderStrategyFuzzerModal(
       '',
       selectedMode,
       selectedTimeout,
+      resolveEffectiveDeviceProfile(selectedDeviceProfile, selectedLanDevices),
     );
 
     if (res.success) {
@@ -3095,6 +3329,10 @@ export function renderStrategyFuzzerModal(
           res.data.custom_file,
           'ai_custom',
           selectedTimeout,
+          resolveEffectiveDeviceProfile(
+            selectedDeviceProfile,
+            selectedLanDevices,
+          ),
         );
 
         if (startRes.success) {
@@ -3132,6 +3370,53 @@ export function renderStrategyFuzzerModal(
     if (!selectedRuleSection && (ruleSelect as HTMLSelectElement).value) {
       selectedRuleSection = (ruleSelect as HTMLSelectElement).value;
     }
+    if (selectedLanDevices.length > 0) {
+      const payload = buildFuzzerApplyDevicePayload({
+        args: item.args,
+        selectedProfile: selectedDeviceProfile,
+        selectedDevices: selectedLanDevices,
+        target: selectedTarget,
+        baseSectionId: selectedRuleSection,
+        strategyName: item.name,
+      });
+      const devRes =
+        await TachyonShellMethods.applyFuzzerDeviceStrategy(payload);
+      if (devRes.success) {
+        const targetLabel =
+          devRes.data?.label || payload.device_label || selectedDeviceProfile;
+        if (typeof ui?.addNotification === 'function') {
+          ui.addNotification(
+            _('Tachyon'),
+            E(
+              'p',
+              {},
+              devRes.data?.message ||
+                `${_('Strategy applied successfully and service reloaded!')} (${item.name} -> ${targetLabel})`,
+            ),
+            'info',
+          );
+        } else {
+          showToast(
+            devRes.data?.message ||
+              `${_('Applied')} "${item.name}" -> ${targetLabel}`,
+            'success',
+          );
+        }
+        closeModal();
+        if (
+          typeof window !== 'undefined' &&
+          typeof window.location?.reload === 'function'
+        ) {
+          window.location.reload();
+        }
+      } else {
+        const errMsg =
+          !devRes.success && devRes.error ? `: ${devRes.error}` : '';
+        showToast(`${_('Failed to apply strategy')}${errMsg}`, 'error');
+      }
+      return;
+    }
+
     if (!selectedRuleSection) {
       showToast(
         _('Please select an applicable rule section to apply this strategy'),

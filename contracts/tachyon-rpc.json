@@ -1464,6 +1464,27 @@
       }
     },
     {
+      "name": "fuzzer_apply_device",
+      "cli_command": "fuzzer_apply_device",
+      "category": "fuzzer",
+      "acl": "write",
+      "description": "apply_device (diagnostics/fuzzer.uc)",
+      "async": false,
+      "timeout_ms": 60000,
+      "params": [
+        {
+          "name": "arg1",
+          "type": "string",
+          "required": false,
+          "description": "positional argument 1 of fuzzer_apply_device"
+        }
+      ],
+      "returns": {
+        "type": "object",
+        "description": "command output"
+      }
+    },
+    {
       "name": "fuzzer_auto_apply",
       "cli_command": "fuzzer_auto_apply",
       "category": "fuzzer",
@@ -1492,6 +1513,20 @@
       "description": "clear_history (diagnostics/fuzzer.uc)",
       "async": false,
       "timeout_ms": 60000,
+      "params": [],
+      "returns": {
+        "type": "object",
+        "description": "command output"
+      }
+    },
+    {
+      "name": "fuzzer_device_profiles",
+      "cli_command": "fuzzer_device_profiles",
+      "category": "fuzzer",
+      "acl": "read",
+      "description": "device_profiles (diagnostics/fuzzer.uc)",
+      "async": false,
+      "timeout_ms": 15000,
       "params": [],
       "returns": {
         "type": "object",
@@ -1686,6 +1721,12 @@
           "type": "string",
           "required": false,
           "description": "positional argument 7 of fuzzer_start"
+        },
+        {
+          "name": "arg8",
+          "type": "string",
+          "required": false,
+          "description": "positional argument 8 of fuzzer_start"
         }
       ],
       "returns": {

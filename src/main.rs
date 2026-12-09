@@ -49,6 +49,8 @@ mod temp_overrides;
 #[cfg(feature = "tg-bot")]
 mod tg_bot;
 mod transaction;
+#[cfg(feature = "tv-skip")]
+mod tv_skip;
 mod ubus_bridge;
 mod updater;
 mod uplink_route_cache;
@@ -1625,6 +1627,8 @@ fn main() -> anyhow::Result<()> {
                 tg_bot::spawn_tg_bot_loop(Arc::clone(&state), Arc::clone(&core));
                 #[cfg(feature = "stream")]
                 stream_mgr::spawn_autostart_if_enabled(Arc::clone(&state));
+                #[cfg(feature = "tv-skip")]
+                tv_skip::spawn_autostart_if_enabled(Arc::clone(&state));
 
                 server_handle
                     .await

@@ -72,7 +72,9 @@ import {
   patchExistingClientRowsByIp,
   IConnection,
   renderKpiRow,
+  patchKpiRow,
   renderTrafficChartCard,
+  patchTrafficChartCard,
   renderDashboardSectionsAndNodes,
   renderSectionConditionsAndBalancersView,
   confirmAndApplyPolicySectionPriorityMoves,
@@ -6531,37 +6533,47 @@ export async function renderSectionDashboardWidgets() {
     const diagSysInfo = store.get().diagnosticsSystemInfo;
     const activeProxyMode =
       diagSysInfo?.inbound_mode || diagSysInfo?.proxy_mode || 'tproxy';
-    preserveScrollForPage(() => {
-      kpiContainer.replaceChildren(
-        ...renderKpiRow({
-          activeClients: currentConnections.length,
-          activeConnections:
-            store.get().systemInfoWidget.data?.connections ||
-            lastRawConnections.length ||
-            0,
-          activeSections: activeRoutes.length,
-          downloadTotal,
-          uploadTotal,
-          downSpeed,
-          upSpeed,
-          avgLatencyMs,
-          isLiteMode,
-          proxyMode: activeProxyMode,
-          clientsHistory: kpiClientsHistory,
-          sectionsHistory: kpiSectionsHistory,
-          trafficHistory: kpiTrafficHistory,
-          latencyHistory: kpiLatencyHistory,
-        }),
-      );
-    }, kpiContainer);
+    const kpiMetrics = {
+      activeClients: currentConnections.length,
+      activeConnections:
+        store.get().systemInfoWidget.data?.connections ||
+        lastRawConnections.length ||
+        0,
+      activeSections: activeRoutes.length,
+      downloadTotal,
+      uploadTotal,
+      downSpeed,
+      upSpeed,
+      avgLatencyMs,
+      isLiteMode,
+      proxyMode: activeProxyMode,
+      clientsHistory: kpiClientsHistory,
+      sectionsHistory: kpiSectionsHistory,
+      trafficHistory: kpiTrafficHistory,
+      latencyHistory: kpiLatencyHistory,
+    };
+    if (!patchKpiRow(kpiContainer, kpiMetrics)) {
+      preserveScrollForPage(() => {
+        kpiContainer.replaceChildren(...renderKpiRow(kpiMetrics));
+      }, kpiContainer);
+    }
   }
 
   if (chartContainer) {
-    preserveScrollForPage(() => {
-      chartContainer.replaceChildren(
-        renderTrafficChartCard(trafficChartHistory, downSpeed, upSpeed),
-      );
-    }, chartContainer);
+    if (
+      !patchTrafficChartCard(
+        chartContainer,
+        trafficChartHistory,
+        downSpeed,
+        upSpeed,
+      )
+    ) {
+      preserveScrollForPage(() => {
+        chartContainer.replaceChildren(
+          renderTrafficChartCard(trafficChartHistory, downSpeed, upSpeed),
+        );
+      }, chartContainer);
+    }
   }
 
   // Patch compact section row metrics in-place inside #dashboard-sections-grid

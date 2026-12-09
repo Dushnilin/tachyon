@@ -15596,8 +15596,9 @@ async fn execute_cli_part_dns_fuzzer(
                 let mode = rest.get(5).map(String::as_str).unwrap_or("presets");
                 let timeout_secs =
                     crate::fuzzer::parse_fuzzer_timeout_secs(rest.get(6).map(String::as_str), 2700);
+                let device_profile = rest.get(7).map(String::as_str).unwrap_or("auto");
                 let bin_path = core.resolve_bin_path().await;
-                Box::pin(crate::fuzzer::start_benchmark(
+                Box::pin(crate::fuzzer::start_benchmark_with_profile(
                     bin_path,
                     engine,
                     target,
@@ -15606,6 +15607,7 @@ async fn execute_cli_part_dns_fuzzer(
                     custom_file,
                     mode,
                     timeout_secs,
+                    device_profile,
                 ))
                 .await
             }
@@ -15674,6 +15676,73 @@ async fn execute_cli_part_dns_fuzzer(
                         "Применён клиентский билет переноса конфигурации",
                     );
                     response
+                }
+            }
+        }
+        "fuzzer_device_profiles" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            crate::fuzzer::get_device_profiles_catalog()
+        }
+        "fuzzer_apply_device" => {
+            #[cfg(not(feature = "fuzzer"))]
+            {
+                let _ = rest;
+                requires_full_json()
+            }
+            #[cfg(feature = "fuzzer")]
+            {
+                let raw_json = rest.first().map(String::as_str).unwrap_or("{}");
+                let Ok(payload) = serde_json::from_str::<Value>(raw_json) else {
+                    return Some((
+                        0,
+                        json!({
+                            "success": false,
+                            "error": "Некорректный JSON параметров привязки стратегии к устройству"
+                        })
+                        .to_string(),
+                        String::new(),
+                    ));
+                };
+                let _uci_guard = uci_mutex().lock().await;
+                let apply_res = {
+                    if let Ok(mut store) = json_sections_store().write() {
+                        let res = apply_device_desync_strategy_to_store(&mut store, &payload);
+                        if res.is_ok() {
+                            persist_json_sections(&store);
+                        }
+                        res
+                    } else {
+                        Err("Внутренняя блокировка хранилища секций".to_string())
+                    }
+                };
+                drop(_uci_guard);
+
+                match apply_res {
+                    Ok((sec_id, sec_label)) => {
+                        if let Err(err) = Box::pin(sync_uci_to_rust_store(state, core)).await {
+                            json!({
+                                "success": false,
+                                "error": err
+                            })
+                        } else {
+                            let _ = Box::pin(core.apply_or_reload()).await;
+                            json!({
+                                "success": true,
+                                "applied": true,
+                                "section_id": sec_id,
+                                "label": sec_label,
+                                "message": format!("Создана или обновлена приоритетная секция «{sec_label}»")
+                            })
+                        }
+                    }
+                    Err(err) => json!({
+                        "success": false,
+                        "error": err
+                    }),
                 }
             }
         }
@@ -19989,6 +20058,157 @@ fn apply_desync_strategy_to_store(
 }
 
 #[cfg(feature = "fuzzer")]
+fn sanitize_device_section_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_us = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_us = false;
+        } else if !last_us && !out.is_empty() {
+            out.push('_');
+            last_us = true;
+        }
+        if out.len() >= 28 {
+            break;
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
+#[cfg(feature = "fuzzer")]
+fn apply_device_desync_strategy_to_store(
+    store: &mut Map<String, Value>,
+    payload: &Value,
+) -> Result<(String, String), String> {
+    let args_str = payload
+        .get("args")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("preset=auto");
+    let device_label = payload
+        .get("device_label")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let raw_profile = crate::fuzzer::normalize_device_profile(
+        payload
+            .get("device_profile")
+            .and_then(Value::as_str)
+            .unwrap_or("auto"),
+    );
+    let profile = if raw_profile == "auto" && !device_label.is_empty() {
+        crate::fuzzer::infer_device_profile_from_hint(device_label, "", "")
+    } else {
+        raw_profile
+    };
+    let target = payload
+        .get("target")
+        .and_then(Value::as_str)
+        .unwrap_or("youtube_suite")
+        .trim();
+    let base_section_id = payload
+        .get("base_section_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+
+    let source_ips = extract_string_list(payload.get("source_ips"));
+    let source_macs = extract_string_list(payload.get("source_macs"));
+    if source_ips.is_empty() && source_macs.is_empty() {
+        return Err(
+            "Выберите хотя бы одно устройство (IP или MAC) для привязки стратегии".to_string(),
+        );
+    }
+
+    let seed = if !device_label.is_empty() {
+        format!("{profile}_{device_label}")
+    } else if let Some(mac) = source_macs.first() {
+        format!("{profile}_{mac}")
+    } else if let Some(ip) = source_ips.first() {
+        format!("{profile}_{ip}")
+    } else {
+        profile.to_string()
+    };
+    let slug = sanitize_device_section_slug(&seed);
+    let sec_id = if slug.is_empty() {
+        format!("desync_dev_{profile}")
+    } else {
+        format!("desync_dev_{slug}")
+    };
+
+    let target_human = if target.contains("youtube") {
+        "YouTube"
+    } else {
+        "Desync"
+    };
+    let dev_human = if !device_label.is_empty() {
+        device_label.to_string()
+    } else {
+        profile.to_string()
+    };
+    let label = format!("{target_human} ({dev_human})");
+
+    let mut sec_obj = store
+        .get(&sec_id)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    sec_obj.insert(".type".into(), json!("section"));
+    sec_obj.insert(".name".into(), json!(sec_id));
+    sec_obj.insert("enabled".into(), json!("1"));
+    sec_obj.insert("action".into(), json!("desync"));
+    sec_obj.insert("connection_type".into(), json!("desync"));
+    sec_obj.insert("label".into(), json!(label));
+    sec_obj.insert("match_all".into(), json!("0"));
+    if !source_ips.is_empty() {
+        sec_obj.insert("source_ip_cidr".into(), json!(source_ips));
+    } else {
+        sec_obj.remove("source_ip_cidr");
+    }
+    if !source_macs.is_empty() {
+        sec_obj.insert("source_macs".into(), json!(source_macs));
+    } else {
+        sec_obj.remove("source_macs");
+    }
+
+    let target_keys = [
+        "community_lists",
+        "domains",
+        "user_domains",
+        "rule_set",
+        "geosite_codes",
+        "ports",
+    ];
+    if !base_section_id.is_empty()
+        && let Some(base_obj) = store.get(base_section_id).and_then(Value::as_object)
+    {
+        for key in target_keys {
+            if !sec_obj.contains_key(key)
+                && let Some(v) = base_obj.get(key)
+            {
+                sec_obj.insert(key.into(), v.clone());
+            }
+        }
+    }
+    let has_any_domain_target = target_keys
+        .iter()
+        .any(|k| !extract_string_list(sec_obj.get(*k)).is_empty());
+    if !has_any_domain_target && target.to_ascii_lowercase().contains("youtube") {
+        sec_obj.insert("community_lists".into(), json!(["youtube"]));
+    }
+
+    crate::fuzzer::apply_desync_args_to_section_map(&mut sec_obj, args_str);
+    if matches!(profile, "smart_tv" | "console") {
+        sec_obj.insert("desync_block_quic".into(), json!("1"));
+    }
+
+    store.insert(sec_id.clone(), Value::Object(sec_obj));
+    Ok((sec_id, label))
+}
+
+#[cfg(feature = "fuzzer")]
 fn extract_string_list(val: Option<&Value>) -> Vec<String> {
     match val {
         Some(Value::Array(arr)) => arr
@@ -20957,6 +21177,62 @@ mod tests {
             Ok("dpi_src".to_string())
         );
         assert_eq!(store["mod_dpi_sec"]["desync_mode"], "tlsrec");
+    }
+
+    #[cfg(feature = "fuzzer")]
+    #[test]
+    fn apply_device_desync_strategy_creates_reuses_and_inherits_targets() {
+        let mut store = Map::new();
+        store.insert(
+            "yt_main".into(),
+            json!({
+                ".type": "section",
+                "action": "desync",
+                "community_lists": ["youtube"],
+                "user_domains": ["youtube.com"]
+            }),
+        );
+
+        let err_res = apply_device_desync_strategy_to_store(
+            &mut store,
+            &json!({ "args": "mode=tlsrec", "device_profile": "smart_tv" }),
+        );
+        assert!(err_res.is_err());
+
+        let (sec_id, label) = apply_device_desync_strategy_to_store(
+            &mut store,
+            &json!({
+                "args": "mode=tlsrec split_pos=midsld",
+                "device_profile": "smart_tv",
+                "device_label": "LG WebOS OLED",
+                "source_ips": ["192.168.1.55"],
+                "source_macs": ["aa:bb:cc:dd:ee:ff"],
+                "target": "youtube_suite",
+                "base_section_id": "yt_main"
+            }),
+        )
+        .expect("apply device desync should succeed");
+
+        assert!(sec_id.starts_with("desync_dev_smart_tv"));
+        assert!(label.contains("YouTube"));
+        assert_eq!(store[&sec_id]["desync_mode"], "tlsrec");
+        assert_eq!(store[&sec_id]["desync_block_quic"], "1");
+        assert_eq!(store[&sec_id]["community_lists"], json!(["youtube"]));
+        assert_eq!(store[&sec_id]["source_ip_cidr"], json!(["192.168.1.55"]));
+
+        // Idempotent reuse when updated with new strategy
+        let (sec_id_2, _) = apply_device_desync_strategy_to_store(
+            &mut store,
+            &json!({
+                "args": "mode=fake_split split_pos=sni",
+                "device_profile": "smart_tv",
+                "device_label": "LG WebOS OLED",
+                "source_ips": ["192.168.1.55"]
+            }),
+        )
+        .expect("reapply should reuse existing section");
+        assert_eq!(sec_id_2, sec_id);
+        assert_eq!(store[&sec_id]["desync_mode"], "fake_split");
     }
 
     #[cfg(feature = "tg-bot")]

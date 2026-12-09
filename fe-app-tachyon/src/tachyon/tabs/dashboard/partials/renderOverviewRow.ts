@@ -56,11 +56,10 @@ export interface TrafficHistoryPoint {
   up: number;
 }
 
-function buildMiniSparklineSvg(
-  values: number[],
-  strokeVar: string,
-  uid: string,
-): SVGElement {
+function computeMiniSparklinePaths(values: number[]): {
+  linePath: string;
+  areaPath: string;
+} {
   const pts =
     values.length >= 2
       ? values.slice(-20)
@@ -79,6 +78,17 @@ function buildMiniSparklineSvg(
 
   const linePath = `M ${coords.join(' L ')}`;
   const areaPath = `${linePath} L ${w},${h} L 0,${h} Z`;
+  return { linePath, areaPath };
+}
+
+function buildMiniSparklineSvg(
+  values: number[],
+  strokeVar: string,
+  uid: string,
+): SVGElement {
+  const { linePath, areaPath } = computeMiniSparklinePaths(values);
+  const w = 54;
+  const h = 22;
 
   return svgEl(
     'svg',
@@ -88,6 +98,7 @@ function buildMiniSparklineSvg(
       height: String(h),
       class: 'tachyon-kpi-card__spark',
       'aria-hidden': 'true',
+      'data-kpi-spark': uid,
     },
     [
       svgEl('defs', {}, [
@@ -111,6 +122,7 @@ function buildMiniSparklineSvg(
       svgEl('path', {
         d: areaPath,
         fill: `url(#kpi-grad-${uid})`,
+        'data-kpi-spark-area': uid,
       }),
       svgEl('path', {
         d: linePath,
@@ -119,21 +131,37 @@ function buildMiniSparklineSvg(
         'stroke-width': '2',
         'stroke-linecap': 'round',
         'stroke-linejoin': 'round',
+        'data-kpi-spark-line': uid,
       }),
     ],
   );
 }
 
-export function renderKpiRow(
-  metrics: KpiRowMetrics,
-  viewOverride?: string,
-): HTMLElement[] {
-  const viewMode = viewOverride || getWidgetViewMode('kpi') || 'cards';
+interface KpiCardDescriptor {
+  id: 'clients' | 'routes' | 'traffic' | 'latency';
+  title: string;
+  value: string;
+  sub: string;
+  color: string;
+  history: number[];
+  ratio: number;
+  icon: SVGElement[];
+}
+
+function buildKpiCardsData(metrics: KpiRowMetrics): KpiCardDescriptor[] {
   const totalTraffic =
     (metrics.downloadTotal || 0) + (metrics.uploadTotal || 0);
   const totalSpeed = (metrics.downSpeed || 0) + (metrics.upSpeed || 0);
+  const speedRatio = Math.min(
+    100,
+    Math.max(10, Math.round((totalSpeed / (1024 * 1024 * 10)) * 100)),
+  );
+  const latencyRatio =
+    metrics.avgLatencyMs <= 0
+      ? 20
+      : Math.min(100, Math.max(12, 100 - Math.round(metrics.avgLatencyMs / 5)));
 
-  const cards = [
+  return [
     {
       id: 'clients',
       title: tr('Клиенты', 'Clients'),
@@ -141,6 +169,7 @@ export function renderKpiRow(
       sub: `${metrics.activeConnections} ${tr('соединений', 'connections')}`,
       color: '#0a84ff',
       history: metrics.clientsHistory,
+      ratio: Math.min(100, Math.max(8, metrics.activeClients * 12)),
       icon: [
         svgEl('path', { d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2' }),
         svgEl('circle', { cx: '9', cy: '7', r: '4' }),
@@ -164,6 +193,7 @@ export function renderKpiRow(
           })(),
       color: '#0a84ff',
       history: metrics.sectionsHistory,
+      ratio: Math.min(100, Math.max(15, metrics.activeSections * 18)),
       icon: [
         svgEl('circle', { cx: '6', cy: '19', r: '3' }),
         svgEl('path', {
@@ -182,6 +212,7 @@ export function renderKpiRow(
           : `↓ ${prettyBytes(metrics.downloadTotal || 0)} • ↑ ${prettyBytes(metrics.uploadTotal || 0)}`,
       color: '#64d2ff',
       history: metrics.trafficHistory,
+      ratio: speedRatio,
       icon: [
         svgEl('rect', { x: '2', y: '3', width: '20', height: '7', rx: '2' }),
         svgEl('rect', { x: '2', y: '14', width: '20', height: '7', rx: '2' }),
@@ -206,12 +237,21 @@ export function renderKpiRow(
           ? '#ff9f0a'
           : '#30d158',
       history: metrics.latencyHistory,
+      ratio: latencyRatio,
       icon: [
         svgEl('circle', { cx: '12', cy: '12', r: '10' }),
         svgEl('polyline', { points: '12 6 12 12 16 14' }),
       ],
     },
   ];
+}
+
+export function renderKpiRow(
+  metrics: KpiRowMetrics,
+  viewOverride?: string,
+): HTMLElement[] {
+  const viewMode = viewOverride || getWidgetViewMode('kpi') || 'cards';
+  const cards = buildKpiCardsData(metrics);
 
   if (viewMode === 'compact_strip') {
     const stripEl = E(
@@ -231,6 +271,7 @@ export function renderKpiRow(
                 height: '15',
                 fill: 'none',
                 stroke: c.color,
+                'data-kpi-stroke': c.id,
                 'stroke-width': '2',
                 'stroke-linecap': 'round',
                 'stroke-linejoin': 'round',
@@ -241,9 +282,24 @@ export function renderKpiRow(
           E('div', { class: 'tachyon-kpi-strip__content' }, [
             E('div', { class: 'tachyon-kpi-strip__head' }, [
               E('span', { class: 'tachyon-kpi-strip__label' }, c.title),
-              E('strong', { class: 'tachyon-kpi-strip__val' }, c.value),
+              E(
+                'strong',
+                {
+                  class: 'tachyon-kpi-strip__val',
+                  'data-kpi-val': c.id,
+                } as Record<string, unknown>,
+                c.value,
+              ),
             ]),
-            E('div', { class: 'tachyon-kpi-strip__sub' }, c.sub),
+            E(
+              'div',
+              {
+                class: 'tachyon-kpi-strip__sub',
+                'data-kpi-sub': c.id,
+                title: c.sub,
+              } as Record<string, unknown>,
+              c.sub,
+            ),
           ]),
         ]),
       ),
@@ -252,31 +308,8 @@ export function renderKpiRow(
   }
 
   if (viewMode === 'glass_telemetry') {
-    const ratios: Record<string, number> = {
-      clients: Math.min(100, Math.max(8, metrics.activeClients * 12)),
-      routes: Math.min(100, Math.max(15, metrics.activeSections * 18)),
-      traffic: Math.min(
-        100,
-        Math.max(
-          10,
-          Math.round(
-            (((metrics.downSpeed || 0) + (metrics.upSpeed || 0)) /
-              (1024 * 1024 * 10)) *
-              100,
-          ),
-        ),
-      ),
-      latency:
-        metrics.avgLatencyMs <= 0
-          ? 20
-          : Math.min(
-              100,
-              Math.max(12, 100 - Math.round(metrics.avgLatencyMs / 5)),
-            ),
-    };
-    return cards.map((c) => {
-      const pct = ratios[c.id] ?? 50;
-      return E(
+    return cards.map((c) =>
+      E(
         'div',
         {
           class: 'tachyon-kpi-card tachyon-kpi-card--telemetry',
@@ -288,20 +321,37 @@ export function renderKpiRow(
             E('span', { class: 'tachyon-kpi-telemetry__label' }, c.title),
             E('span', {
               class: 'tachyon-kpi-telemetry__pulse',
+              'data-kpi-pulse': c.id,
               style: `background: ${c.color}; box-shadow: 0 0 8px ${c.color};`,
-            }),
+            } as Record<string, unknown>),
           ]),
-          E('div', { class: 'tachyon-kpi-telemetry__val' }, c.value),
+          E(
+            'div',
+            {
+              class: 'tachyon-kpi-telemetry__val',
+              'data-kpi-val': c.id,
+            } as Record<string, unknown>,
+            c.value,
+          ),
           E('div', { class: 'tachyon-kpi-telemetry__bar' }, [
             E('div', {
               class: 'tachyon-kpi-telemetry__bar-fill',
-              style: `width: ${pct}%; background: ${c.color};`,
-            }),
+              'data-kpi-bar': c.id,
+              style: `width: ${c.ratio}%; background: ${c.color};`,
+            } as Record<string, unknown>),
           ]),
-          E('div', { class: 'tachyon-kpi-telemetry__sub' }, c.sub),
+          E(
+            'div',
+            {
+              class: 'tachyon-kpi-telemetry__sub',
+              'data-kpi-sub': c.id,
+              title: c.sub,
+            } as Record<string, unknown>,
+            c.sub,
+          ),
         ],
-      );
-    });
+      ),
+    );
   }
 
   if (viewMode === 'minimal_counters') {
@@ -325,11 +375,21 @@ export function renderKpiRow(
               'strong',
               {
                 class: 'tachyon-kpi-minimal-counters__val',
+                'data-kpi-val': c.id,
+                'data-kpi-color-text': c.id,
                 style: `color: ${c.color};`,
-              },
+              } as Record<string, unknown>,
               c.value,
             ),
-            E('span', { class: 'tachyon-kpi-minimal-counters__sub' }, c.sub),
+            E(
+              'span',
+              {
+                class: 'tachyon-kpi-minimal-counters__sub',
+                'data-kpi-sub': c.id,
+                title: c.sub,
+              } as Record<string, unknown>,
+              c.sub,
+            ),
           ],
         ),
       ),
@@ -349,8 +409,9 @@ export function renderKpiRow(
         [
           E('div', {
             class: 'tachyon-kpi-stat-pill__accent',
+            'data-kpi-accent': c.id,
             style: `background: ${c.color};`,
-          }),
+          } as Record<string, unknown>),
           E('div', { class: 'tachyon-kpi-stat-pill__body' }, [
             E('div', { class: 'tachyon-kpi-stat-pill__head' }, [
               E('span', { class: 'tachyon-kpi-card__title' }, c.title),
@@ -362,6 +423,7 @@ export function renderKpiRow(
                   height: '16',
                   fill: 'none',
                   stroke: c.color,
+                  'data-kpi-stroke': c.id,
                   'stroke-width': '2',
                   'stroke-linecap': 'round',
                   'stroke-linejoin': 'round',
@@ -369,8 +431,23 @@ export function renderKpiRow(
                 c.icon,
               ),
             ]),
-            E('div', { class: 'tachyon-kpi-stat-pill__value' }, c.value),
-            E('div', { class: 'tachyon-kpi-card__sub' }, c.sub),
+            E(
+              'div',
+              {
+                class: 'tachyon-kpi-stat-pill__value',
+                'data-kpi-val': c.id,
+              } as Record<string, unknown>,
+              c.value,
+            ),
+            E(
+              'div',
+              {
+                class: 'tachyon-kpi-card__sub',
+                'data-kpi-sub': c.id,
+                title: c.sub,
+              } as Record<string, unknown>,
+              c.sub,
+            ),
           ]),
         ],
       ),
@@ -380,10 +457,11 @@ export function renderKpiRow(
   return cards.map((c) =>
     E(
       'div',
-      { class: 'tachyon-kpi-card', 'data-kpi': c.id } as Record<
-        string,
-        unknown
-      >,
+      {
+        class: 'tachyon-kpi-card',
+        'data-kpi': c.id,
+        'data-kpi-view': 'cards',
+      } as Record<string, unknown>,
       [
         E('div', { class: 'tachyon-kpi-card__top' }, [
           E('div', { class: 'tachyon-kpi-card__icon-ring' }, [
@@ -395,6 +473,7 @@ export function renderKpiRow(
                 height: '15',
                 fill: 'none',
                 stroke: c.color,
+                'data-kpi-stroke': c.id,
                 'stroke-width': '2',
                 'stroke-linecap': 'round',
                 'stroke-linejoin': 'round',
@@ -409,13 +488,111 @@ export function renderKpiRow(
           ),
         ]),
         E('div', { class: 'tachyon-kpi-card__mid' }, [
-          E('div', { class: 'tachyon-kpi-card__value' }, c.value),
+          E(
+            'div',
+            {
+              class: 'tachyon-kpi-card__value',
+              'data-kpi-val': c.id,
+            } as Record<string, unknown>,
+            c.value,
+          ),
           buildMiniSparklineSvg(c.history, c.color, c.id),
         ]),
-        E('div', { class: 'tachyon-kpi-card__sub', title: c.sub }, c.sub),
+        E(
+          'div',
+          {
+            class: 'tachyon-kpi-card__sub',
+            'data-kpi-sub': c.id,
+            title: c.sub,
+          } as Record<string, unknown>,
+          c.sub,
+        ),
       ],
     ),
   );
+}
+
+export function patchKpiRow(
+  container: HTMLElement,
+  metrics: KpiRowMetrics,
+  viewOverride?: string,
+): boolean {
+  const viewMode = viewOverride || getWidgetViewMode('kpi') || 'cards';
+  const existingView = container
+    .querySelector<HTMLElement>('[data-kpi-view]')
+    ?.getAttribute('data-kpi-view');
+  if (!existingView || existingView !== viewMode) {
+    return false;
+  }
+
+  const cards = buildKpiCardsData(metrics);
+  for (const c of cards) {
+    const valEl = container.querySelector<HTMLElement>(
+      `[data-kpi-val="${c.id}"]`,
+    );
+    const subEl = container.querySelector<HTMLElement>(
+      `[data-kpi-sub="${c.id}"]`,
+    );
+    if (!valEl || !subEl) {
+      return false;
+    }
+    if (valEl.textContent !== c.value) {
+      valEl.textContent = c.value;
+    }
+    if (subEl.textContent !== c.sub) {
+      subEl.textContent = c.sub;
+    }
+    if (subEl.getAttribute('title') !== c.sub) {
+      subEl.setAttribute('title', c.sub);
+    }
+
+    const barEl = container.querySelector<HTMLElement>(
+      `[data-kpi-bar="${c.id}"]`,
+    );
+    if (barEl) {
+      barEl.style.width = `${c.ratio}%`;
+      barEl.style.background = c.color;
+    }
+    const pulseEl = container.querySelector<HTMLElement>(
+      `[data-kpi-pulse="${c.id}"]`,
+    );
+    if (pulseEl) {
+      pulseEl.style.background = c.color;
+      pulseEl.style.boxShadow = `0 0 8px ${c.color}`;
+    }
+    const accentEl = container.querySelector<HTMLElement>(
+      `[data-kpi-accent="${c.id}"]`,
+    );
+    if (accentEl) {
+      accentEl.style.background = c.color;
+    }
+    if (valEl.hasAttribute('data-kpi-color-text')) {
+      valEl.style.color = c.color;
+    }
+    const strokeEl = container.querySelector<SVGElement>(
+      `[data-kpi-stroke="${c.id}"]`,
+    );
+    if (strokeEl && strokeEl.getAttribute('stroke') !== c.color) {
+      strokeEl.setAttribute('stroke', c.color);
+    }
+
+    const sparkArea = container.querySelector<SVGPathElement>(
+      `[data-kpi-spark-area="${c.id}"]`,
+    );
+    const sparkLine = container.querySelector<SVGPathElement>(
+      `[data-kpi-spark-line="${c.id}"]`,
+    );
+    if (sparkArea && sparkLine) {
+      const { linePath, areaPath } = computeMiniSparklinePaths(c.history);
+      if (sparkArea.getAttribute('d') !== areaPath) {
+        sparkArea.setAttribute('d', areaPath);
+      }
+      if (sparkLine.getAttribute('d') !== linePath) {
+        sparkLine.setAttribute('d', linePath);
+      }
+    }
+  }
+  return true;
 }
 
 export function renderTrafficChartCard(
@@ -454,7 +631,7 @@ export function renderTrafficChartCard(
           }),
           E(
             'span',
-            {},
+            { 'data-chart-legend': 'down' } as Record<string, unknown>,
             `${tr('Входящий', 'Downlink')}: ${prettyBytes(currentDown)}/s`,
           ),
         ]),
@@ -465,7 +642,7 @@ export function renderTrafficChartCard(
           }),
           E(
             'span',
-            {},
+            { 'data-chart-legend': 'up' } as Record<string, unknown>,
             `${tr('Исходящий', 'Uplink')}: ${prettyBytes(currentUp)}/s`,
           ),
         ]),
@@ -505,12 +682,18 @@ export function renderTrafficChartCard(
             ]),
             E(
               'div',
-              { class: 'tachyon-traffic-dual-box__value is-down' },
+              {
+                class: 'tachyon-traffic-dual-box__value is-down',
+                'data-chart-val': 'down',
+              } as Record<string, unknown>,
               `${prettyBytes(currentDown)}/s`,
             ),
             E(
               'div',
-              { class: 'tachyon-traffic-dual-box__sub' },
+              {
+                class: 'tachyon-traffic-dual-box__sub',
+                'data-chart-peak': 'down',
+              } as Record<string, unknown>,
               `${tr('Пик сессии', 'Session peak')}: ${prettyBytes(peakDown)}/s`,
             ),
           ]),
@@ -525,12 +708,18 @@ export function renderTrafficChartCard(
             ]),
             E(
               'div',
-              { class: 'tachyon-traffic-dual-box__value is-up' },
+              {
+                class: 'tachyon-traffic-dual-box__value is-up',
+                'data-chart-val': 'up',
+              } as Record<string, unknown>,
               `${prettyBytes(currentUp)}/s`,
             ),
             E(
               'div',
-              { class: 'tachyon-traffic-dual-box__sub' },
+              {
+                class: 'tachyon-traffic-dual-box__sub',
+                'data-chart-peak': 'up',
+              } as Record<string, unknown>,
               `${tr('Пик сессии', 'Session peak')}: ${prettyBytes(peakUp)}/s`,
             ),
           ]),
@@ -562,19 +751,26 @@ export function renderTrafficChartCard(
               ),
               E(
                 'strong',
-                { class: 'tachyon-traffic-gauge-box__val is-down' },
+                {
+                  class: 'tachyon-traffic-gauge-box__val is-down',
+                  'data-chart-val': 'down',
+                } as Record<string, unknown>,
                 `${prettyBytes(currentDown)}/s`,
               ),
             ]),
             E('div', { class: 'tachyon-traffic-gauge-bar' }, [
               E('div', {
                 class: 'tachyon-traffic-gauge-bar__fill is-down',
+                'data-chart-bar': 'down',
                 style: `width: ${Math.max(dlRatio, currentDown > 0 ? 4 : 0)}%;`,
-              }),
+              } as Record<string, unknown>),
             ]),
             E(
               'div',
-              { class: 'tachyon-traffic-gauge-box__foot' },
+              {
+                class: 'tachyon-traffic-gauge-box__foot',
+                'data-chart-peak': 'down',
+              } as Record<string, unknown>,
               `${tr('Пик за сессию', 'Session peak')}: ${prettyBytes(peakDown)}/s`,
             ),
           ]),
@@ -587,19 +783,26 @@ export function renderTrafficChartCard(
               ),
               E(
                 'strong',
-                { class: 'tachyon-traffic-gauge-box__val is-up' },
+                {
+                  class: 'tachyon-traffic-gauge-box__val is-up',
+                  'data-chart-val': 'up',
+                } as Record<string, unknown>,
                 `${prettyBytes(currentUp)}/s`,
               ),
             ]),
             E('div', { class: 'tachyon-traffic-gauge-bar' }, [
               E('div', {
                 class: 'tachyon-traffic-gauge-bar__fill is-up',
+                'data-chart-bar': 'up',
                 style: `width: ${Math.max(ulRatio, currentUp > 0 ? 4 : 0)}%;`,
-              }),
+              } as Record<string, unknown>),
             ]),
             E(
               'div',
-              { class: 'tachyon-traffic-gauge-box__foot' },
+              {
+                class: 'tachyon-traffic-gauge-box__foot',
+                'data-chart-peak': 'up',
+              } as Record<string, unknown>,
               `${tr('Пик за сессию', 'Session peak')}: ${prettyBytes(peakUp)}/s`,
             ),
           ]),
@@ -779,7 +982,11 @@ export function renderTrafficChartCard(
                 'stroke-dasharray': '3,3',
               }),
             ),
-            svgEl('path', { d: downArea, fill: 'url(#tachyon-dl-grad)' }),
+            svgEl('path', {
+              d: downArea,
+              fill: 'url(#tachyon-dl-grad)',
+              'data-chart-dl-area': '1',
+            }),
             svgEl('path', {
               d: downLine,
               fill: 'none',
@@ -787,8 +994,13 @@ export function renderTrafficChartCard(
               'stroke-width': '2.4',
               'stroke-linecap': 'round',
               'stroke-linejoin': 'round',
+              'data-chart-dl-line': '1',
             }),
-            svgEl('path', { d: upArea, fill: 'url(#tachyon-ul-grad)' }),
+            svgEl('path', {
+              d: upArea,
+              fill: 'url(#tachyon-ul-grad)',
+              'data-chart-ul-area': '1',
+            }),
             svgEl('path', {
               d: upLine,
               fill: 'none',
@@ -796,12 +1008,172 @@ export function renderTrafficChartCard(
               'stroke-width': '2.2',
               'stroke-linecap': 'round',
               'stroke-linejoin': 'round',
+              'data-chart-ul-line': '1',
             }),
           ],
         ),
       ]),
     ],
   );
+}
+
+export function patchTrafficChartCard(
+  container: HTMLElement,
+  history: TrafficHistoryPoint[],
+  currentDown: number,
+  currentUp: number,
+  viewOverride?: string,
+): boolean {
+  const viewMode = viewOverride || getWidgetViewMode('traffic_chart') || 'area';
+  const root = container.querySelector<HTMLElement>('[data-chart-view]');
+  if (!root || root.getAttribute('data-chart-view') !== viewMode) {
+    return false;
+  }
+
+  const downLegend = root.querySelector<HTMLElement>(
+    '[data-chart-legend="down"]',
+  );
+  const upLegend = root.querySelector<HTMLElement>('[data-chart-legend="up"]');
+  if (downLegend) {
+    const next = `${tr('Входящий', 'Downlink')}: ${prettyBytes(currentDown)}/s`;
+    if (downLegend.textContent !== next) downLegend.textContent = next;
+  }
+  if (upLegend) {
+    const next = `${tr('Исходящий', 'Uplink')}: ${prettyBytes(currentUp)}/s`;
+    if (upLegend.textContent !== next) upLegend.textContent = next;
+  }
+
+  const pts =
+    history.length >= 2
+      ? history.slice(-30)
+      : [
+          { ts: Date.now() - 3000, down: 0, up: 0 },
+          { ts: Date.now(), down: currentDown, up: currentUp },
+        ];
+  const peakDown = Math.max(...pts.map((p) => p.down), currentDown, 0);
+  const peakUp = Math.max(...pts.map((p) => p.up), currentUp, 0);
+  const maxSpeed = Math.max(peakDown, peakUp, 1024 * 64);
+
+  if (viewMode === 'dual_telemetry') {
+    const dlVal = root.querySelector<HTMLElement>('[data-chart-val="down"]');
+    const ulVal = root.querySelector<HTMLElement>('[data-chart-val="up"]');
+    const dlPeak = root.querySelector<HTMLElement>('[data-chart-peak="down"]');
+    const ulPeak = root.querySelector<HTMLElement>('[data-chart-peak="up"]');
+    const dlArea = root.querySelector<SVGPathElement>(
+      '[data-kpi-spark-area="dl_tele"]',
+    );
+    const dlLine = root.querySelector<SVGPathElement>(
+      '[data-kpi-spark-line="dl_tele"]',
+    );
+    const ulArea = root.querySelector<SVGPathElement>(
+      '[data-kpi-spark-area="ul_tele"]',
+    );
+    const ulLine = root.querySelector<SVGPathElement>(
+      '[data-kpi-spark-line="ul_tele"]',
+    );
+    if (!dlVal || !ulVal) return false;
+
+    const dlTxt = `${prettyBytes(currentDown)}/s`;
+    const ulTxt = `${prettyBytes(currentUp)}/s`;
+    if (dlVal.textContent !== dlTxt) dlVal.textContent = dlTxt;
+    if (ulVal.textContent !== ulTxt) ulVal.textContent = ulTxt;
+    if (dlPeak) {
+      const next = `${tr('Пик сессии', 'Session peak')}: ${prettyBytes(peakDown)}/s`;
+      if (dlPeak.textContent !== next) dlPeak.textContent = next;
+    }
+    if (ulPeak) {
+      const next = `${tr('Пик сессии', 'Session peak')}: ${prettyBytes(peakUp)}/s`;
+      if (ulPeak.textContent !== next) ulPeak.textContent = next;
+    }
+    if (dlArea && dlLine) {
+      const { linePath, areaPath } = computeMiniSparklinePaths(
+        pts.map((p) => p.down),
+      );
+      if (dlArea.getAttribute('d') !== areaPath)
+        dlArea.setAttribute('d', areaPath);
+      if (dlLine.getAttribute('d') !== linePath)
+        dlLine.setAttribute('d', linePath);
+    }
+    if (ulArea && ulLine) {
+      const { linePath, areaPath } = computeMiniSparklinePaths(
+        pts.map((p) => p.up),
+      );
+      if (ulArea.getAttribute('d') !== areaPath)
+        ulArea.setAttribute('d', areaPath);
+      if (ulLine.getAttribute('d') !== linePath)
+        ulLine.setAttribute('d', linePath);
+    }
+    return true;
+  }
+
+  if (viewMode === 'gauges') {
+    const dlVal = root.querySelector<HTMLElement>('[data-chart-val="down"]');
+    const ulVal = root.querySelector<HTMLElement>('[data-chart-val="up"]');
+    const dlBar = root.querySelector<HTMLElement>('[data-chart-bar="down"]');
+    const ulBar = root.querySelector<HTMLElement>('[data-chart-bar="up"]');
+    const dlPeak = root.querySelector<HTMLElement>('[data-chart-peak="down"]');
+    const ulPeak = root.querySelector<HTMLElement>('[data-chart-peak="up"]');
+    if (!dlVal || !ulVal || !dlBar || !ulBar) return false;
+
+    const dlRatio = Math.min(100, Math.round((currentDown / maxSpeed) * 100));
+    const ulRatio = Math.min(100, Math.round((currentUp / maxSpeed) * 100));
+    const dlTxt = `${prettyBytes(currentDown)}/s`;
+    const ulTxt = `${prettyBytes(currentUp)}/s`;
+    if (dlVal.textContent !== dlTxt) dlVal.textContent = dlTxt;
+    if (ulVal.textContent !== ulTxt) ulVal.textContent = ulTxt;
+    dlBar.style.width = `${Math.max(dlRatio, currentDown > 0 ? 4 : 0)}%`;
+    ulBar.style.width = `${Math.max(ulRatio, currentUp > 0 ? 4 : 0)}%`;
+    if (dlPeak) {
+      const next = `${tr('Пик за сессию', 'Session peak')}: ${prettyBytes(peakDown)}/s`;
+      if (dlPeak.textContent !== next) dlPeak.textContent = next;
+    }
+    if (ulPeak) {
+      const next = `${tr('Пик за сессию', 'Session peak')}: ${prettyBytes(peakUp)}/s`;
+      if (ulPeak.textContent !== next) ulPeak.textContent = next;
+    }
+    return true;
+  }
+
+  if (viewMode === 'bars') {
+    return false;
+  }
+
+  const dlAreaEl = root.querySelector<SVGPathElement>('[data-chart-dl-area]');
+  const dlLineEl = root.querySelector<SVGPathElement>('[data-chart-dl-line]');
+  const ulAreaEl = root.querySelector<SVGPathElement>('[data-chart-ul-area]');
+  const ulLineEl = root.querySelector<SVGPathElement>('[data-chart-ul-line]');
+  if (!dlAreaEl || !dlLineEl || !ulAreaEl || !ulLineEl) {
+    return false;
+  }
+
+  const w = 600;
+  const h = 150;
+  const padLeft = 8;
+  const padRight = 8;
+  const padTop = 12;
+  const padBottom = 18;
+  const plotW = w - padLeft - padRight;
+  const plotH = h - padTop - padBottom;
+  const toCoords = (selector: (p: TrafficHistoryPoint) => number) =>
+    pts.map((p, idx) => {
+      const x = padLeft + (idx / Math.max(pts.length - 1, 1)) * plotW;
+      const ratio = Math.min(1, Math.max(0, selector(p) / maxSpeed));
+      const y = padTop + plotH - ratio * plotH;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+
+  const downLine = `M ${toCoords((p) => p.down).join(' L ')}`;
+  const downArea = `${downLine} L ${padLeft + plotW},${padTop + plotH} L ${padLeft},${padTop + plotH} Z`;
+  const upLine = `M ${toCoords((p) => p.up).join(' L ')}`;
+  const upArea = `${upLine} L ${padLeft + plotW},${padTop + plotH} L ${padLeft},${padTop + plotH} Z`;
+
+  if (dlAreaEl.getAttribute('d') !== downArea)
+    dlAreaEl.setAttribute('d', downArea);
+  if (dlLineEl.getAttribute('d') !== downLine)
+    dlLineEl.setAttribute('d', downLine);
+  if (ulAreaEl.getAttribute('d') !== upArea) ulAreaEl.setAttribute('d', upArea);
+  if (ulLineEl.getAttribute('d') !== upLine) ulLineEl.setAttribute('d', upLine);
+  return true;
 }
 
 /* ==========================================================================
