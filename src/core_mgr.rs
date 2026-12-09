@@ -347,6 +347,7 @@ pub struct CoreManager {
     sub_last_attempt: Mutex<HashMap<String, i64>>,
     prev_totals: Mutex<Option<TrafficSampleBaseline>>,
     last_net_stack_fingerprint: Mutex<Option<String>>,
+    last_synced_network_id: Mutex<Option<String>>,
     intentional_stop: AtomicBool,
     auto_rollback_in_flight: AtomicBool,
     desync_tick_in_flight: AtomicBool,
@@ -485,6 +486,7 @@ impl CoreManager {
             sub_last_attempt: Mutex::new(HashMap::new()),
             prev_totals: Mutex::new(None),
             last_net_stack_fingerprint: Mutex::new(None),
+            last_synced_network_id: Mutex::new(None),
             intentional_stop: AtomicBool::new(false),
             auto_rollback_in_flight: AtomicBool::new(false),
             desync_tick_in_flight: AtomicBool::new(false),
@@ -3075,6 +3077,7 @@ impl CoreManager {
             reload_guard_opt = Some(self.reload_lock.lock().await);
         }
         Self::invalidate_clash_cred_cache();
+        *self.last_synced_network_id.lock().await = None;
 
         let bin_path = self.resolve_bin_path().await;
         if !Path::new(&bin_path).exists() {
@@ -3388,6 +3391,7 @@ impl CoreManager {
                 }
             }
         }
+        let _ = boxed_fut(|| self.sync_network_state("startup")).await;
         Ok(())
     }
 
@@ -7996,6 +8000,79 @@ impl CoreManager {
         .await
     }
 
+    pub(crate) fn build_network_state_payload(uplink_key: &str) -> Value {
+        let iface = uplink_key
+            .split('|')
+            .next()
+            .unwrap_or(uplink_key)
+            .trim()
+            .to_ascii_lowercase();
+        let net_type = if [
+            "wwan", "lte", "modem", "rmnet", "qmi", "mbim", "usb", "cdc", "ncm", "ecm",
+        ]
+        .iter()
+        .any(|p| iface.starts_with(p))
+        {
+            "cellular"
+        } else if ["wlan", "phy", "sta", "apcli", "ra"]
+            .iter()
+            .any(|p| iface.starts_with(p))
+        {
+            "wifi"
+        } else {
+            "ethernet"
+        };
+        json!({
+            "network_type": net_type,
+            "network_id": uplink_key,
+        })
+    }
+
+    pub(crate) async fn sync_network_state_for_key(&self, uplink_key: &str, reason: &str) -> bool {
+        let key = uplink_key.trim();
+        if key.is_empty() {
+            return false;
+        }
+        let prev = {
+            let guard = self.last_synced_network_id.lock().await;
+            if guard.as_deref() == Some(key) {
+                return false;
+            }
+            guard.clone()
+        };
+        let payload = Self::build_network_state_payload(key).to_string();
+        if self
+            .clash_request("PUT", "/tachyon/network-state", Some(&payload))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+        {
+            let mut guard = self.last_synced_network_id.lock().await;
+            *guard = Some(key.to_string());
+        }
+        if let Some(prev_key) = prev
+            && prev_key != key
+        {
+            self.state.live.write().await.push_event(
+                "info",
+                "desync",
+                &format!(
+                    "Смена сетевого аплинка ({prev_key} -> {key}, причина: {reason}); адаптивный desync переведён в режим перепроверки"
+                ),
+            );
+        }
+        true
+    }
+
+    pub async fn sync_network_state(&self, reason: &str) -> bool {
+        let Some(uplink_key) = crate::uplink_route_cache::detect_current_uplink_key() else {
+            return false;
+        };
+        self.sync_network_state_for_key(&uplink_key, reason).await
+    }
+
     /// Verify candidate outbound nodes in staging for the active uplink and switch
     /// selectors only after a successful core RTT probe.
     pub async fn reconcile_uplink_routes(&self, reason: &str) -> Value {
@@ -8008,6 +8085,9 @@ impl CoreManager {
                     "reason": "no_uplink",
                 });
             };
+            let _ = self
+                .sync_network_state_for_key(&uplink_key, &reason_owned)
+                .await;
 
             #[cfg(feature = "monitoring-full")]
             let _op_guard = self.selector_op_lock.lock().await;
@@ -22396,5 +22476,157 @@ mod core_mgr_tests {
             "port must report released once listener drops"
         );
         let _ = drop_handle.await;
+    }
+
+    #[test]
+    fn test_build_network_state_payload_classifies_uplink_types() {
+        assert_eq!(
+            CoreManager::build_network_state_payload("wan|192.0.2.1"),
+            json!({ "network_type": "ethernet", "network_id": "wan|192.0.2.1" })
+        );
+        assert_eq!(
+            CoreManager::build_network_state_payload("wwan0|10.64.0.1"),
+            json!({ "network_type": "cellular", "network_id": "wwan0|10.64.0.1" })
+        );
+        assert_eq!(
+            CoreManager::build_network_state_payload("usb0|192.168.42.1"),
+            json!({ "network_type": "cellular", "network_id": "usb0|192.168.42.1" })
+        );
+        assert_eq!(
+            CoreManager::build_network_state_payload("wlan0-1|192.168.8.1"),
+            json!({ "network_type": "wifi", "network_id": "wlan0-1|192.168.8.1" })
+        );
+    }
+
+    #[tokio::test]
+    async fn test_sync_network_state_for_key_deduplicates_and_updates_on_change() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock network-state clash");
+        let port = listener.local_addr().unwrap().port();
+        let cap_srv = Arc::clone(&captured);
+        let srv_handle = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let cap = Arc::clone(&cap_srv);
+                tokio::spawn(async move {
+                    let mut raw = Vec::with_capacity(1024);
+                    let mut tmp = [0u8; 1024];
+                    let Some(hdr_end) = (loop {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(pos + 4);
+                        }
+                        let Ok(n) = sock.read(&mut tmp).await else {
+                            break None;
+                        };
+                        if n == 0 || raw.len() > 65_536 {
+                            break None;
+                        }
+                        raw.extend_from_slice(&tmp[..n]);
+                    }) else {
+                        return;
+                    };
+                    let hdr_str = String::from_utf8_lossy(&raw[..hdr_end]).to_string();
+                    let content_len = hdr_str
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while raw.len() < hdr_end + content_len {
+                        let Ok(n) = sock.read(&mut tmp).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&tmp[..n]);
+                    }
+                    let first_line = hdr_str.lines().next().unwrap_or("");
+                    if first_line.starts_with("PUT /tachyon/network-state")
+                        && let Ok(val) = serde_json::from_slice::<Value>(
+                            &raw[hdr_end..raw.len().min(hdr_end + content_len)],
+                        )
+                    {
+                        cap.lock().unwrap().push(val);
+                    }
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_net_state_test_{}_{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        let cfg_file = dir.join("core-config.json");
+        std::fs::write(
+            &cfg_file,
+            json!({
+                "experimental": {
+                    "clash_api": {
+                        "external_controller": format!("127.0.0.1:{port}"),
+                        "secret": ""
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write core config");
+
+        let state = AppState::load_or_create(dir.join("tachyon.json")).expect("load state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.clash_api_addr = format!("127.0.0.1:{port}");
+            d.settings.clash_api_secret.clear();
+            d.settings.core_config_path = cfg_file.to_string_lossy().to_string();
+        }
+        CoreManager::invalidate_clash_cred_cache();
+        let mgr = CoreManager::new(Arc::clone(&state));
+
+        assert!(
+            mgr.sync_network_state_for_key("eth0|192.0.2.1", "startup")
+                .await
+        );
+        assert!(
+            !mgr.sync_network_state_for_key("eth0|192.0.2.1", "watchdog_uplink")
+                .await,
+            "unchanged uplink must not resend PUT /tachyon/network-state"
+        );
+        assert!(
+            mgr.sync_network_state_for_key("wwan0|10.64.0.1", "wan_failover")
+                .await
+        );
+
+        let calls = captured.lock().unwrap().clone();
+        assert_eq!(
+            calls,
+            vec![
+                json!({ "network_type": "ethernet", "network_id": "eth0|192.0.2.1" }),
+                json!({ "network_type": "cellular", "network_id": "wwan0|10.64.0.1" }),
+            ]
+        );
+        assert!(
+            state
+                .live
+                .read()
+                .await
+                .events
+                .iter()
+                .any(|ev| ev.subsystem == "desync" && ev.message.contains("wwan0|10.64.0.1")),
+            "uplink switch must emit adaptive desync recalibration event"
+        );
+
+        srv_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

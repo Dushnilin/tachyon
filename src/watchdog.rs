@@ -1354,6 +1354,9 @@ fn run_watchdog_prep_light_boxed<'a>(
             now,
         ))
         .await;
+        if core_alive && !manual_stop {
+            let _ = Box::pin(core.sync_network_state("watchdog_uplink")).await;
+        }
         if !core_alive && !manual_stop {
             let store_snapshot = Box::new(core.state.data.read().await.clone());
             let _ = net_stack::hold_kill_switch(&store_snapshot).await;
@@ -1492,6 +1495,9 @@ fn run_watchdog_prep_full_boxed<'a>(
             now,
         ))
         .await;
+        if core_alive && !manual_stop {
+            let _ = Box::pin(core.sync_network_state("watchdog_uplink")).await;
+        }
         if !core_alive && !manual_stop {
             let store_snapshot = Box::new(core.state.data.read().await.clone());
             let _ = net_stack::hold_kill_switch(&store_snapshot).await;
@@ -3651,6 +3657,7 @@ async fn run_wan_failover_check_inner(
             let _ = boxed_core_reload(core).await;
             let _ = Box::pin(core.reconcile_uplink_routes("wan_failover")).await;
         }
+        let _ = Box::pin(core.sync_network_state("wan_failover")).await;
     }
 
     save_wan_failover_state(&wf_state);
