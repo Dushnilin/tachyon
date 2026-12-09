@@ -3585,10 +3585,11 @@ impl CoreManager {
             if let Ok(entries) = std::fs::read_dir("/etc/rc.d") {
                 for entry in entries.flatten() {
                     let s = entry.file_name().to_string_lossy().into_owned();
-                    if (s.starts_with('S') || s.starts_with('K')) && s.contains("tachyon-core") {
-                        if std::fs::remove_file(entry.path()).is_ok() {
-                            removed_rc = true;
-                        }
+                    if (s.starts_with('S') || s.starts_with('K'))
+                        && s.contains("tachyon-core")
+                        && std::fs::remove_file(entry.path()).is_ok()
+                    {
+                        removed_rc = true;
                     }
                 }
             }
