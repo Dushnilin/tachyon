@@ -337,24 +337,64 @@ mod linux_ssdp {
     const IPPROTO_IP: i32 = 0;
     const IP_MULTICAST_IF: i32 = 32;
 
-    #[cfg(any(target_arch = "mips", target_arch = "mips64"))]
+    #[cfg(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6"
+    ))]
     const SOCK_DGRAM: i32 = 1;
-    #[cfg(not(any(target_arch = "mips", target_arch = "mips64")))]
+    #[cfg(not(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6"
+    )))]
     const SOCK_DGRAM: i32 = 2;
 
-    #[cfg(any(target_arch = "mips", target_arch = "mips64"))]
+    #[cfg(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6"
+    ))]
     const SOL_SOCKET: i32 = 0xffff;
-    #[cfg(not(any(target_arch = "mips", target_arch = "mips64")))]
+    #[cfg(not(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6"
+    )))]
     const SOL_SOCKET: i32 = 1;
 
-    #[cfg(any(target_arch = "mips", target_arch = "mips64"))]
+    #[cfg(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6"
+    ))]
     const SO_REUSEADDR: i32 = 0x0004;
-    #[cfg(not(any(target_arch = "mips", target_arch = "mips64")))]
+    #[cfg(not(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6"
+    )))]
     const SO_REUSEADDR: i32 = 2;
 
-    #[cfg(any(target_arch = "mips", target_arch = "mips64"))]
+    #[cfg(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6"
+    ))]
     const SO_REUSEPORT: i32 = 0x0200;
-    #[cfg(not(any(target_arch = "mips", target_arch = "mips64")))]
+    #[cfg(not(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6"
+    )))]
     const SO_REUSEPORT: i32 = 15;
 
     #[repr(C)]
@@ -368,7 +408,13 @@ mod linux_ssdp {
     unsafe extern "C" {
         fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
         fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-        fn setsockopt(fd: i32, level: i32, optname: i32, optval: *const u8, optlen: u32) -> i32;
+        fn setsockopt(
+            sockfd: i32,
+            level: i32,
+            optname: i32,
+            optval: *const core::ffi::c_void,
+            optlen: u32,
+        ) -> i32;
         fn bind(fd: i32, addr: *const SockAddrIn, addrlen: u32) -> i32;
         fn close(fd: i32) -> i32;
     }
@@ -385,14 +431,14 @@ mod linux_ssdp {
                 fd,
                 SOL_SOCKET,
                 SO_REUSEADDR,
-                (&one as *const i32).cast::<u8>(),
+                (&raw const one).cast::<core::ffi::c_void>(),
                 std::mem::size_of::<i32>() as u32,
             );
             let _ = setsockopt(
                 fd,
                 SOL_SOCKET,
                 SO_REUSEPORT,
-                (&one as *const i32).cast::<u8>(),
+                (&raw const one).cast::<core::ffi::c_void>(),
                 std::mem::size_of::<i32>() as u32,
             );
         }
@@ -427,7 +473,7 @@ mod linux_ssdp {
                 sock.as_raw_fd(),
                 IPPROTO_IP,
                 IP_MULTICAST_IF,
-                octets.as_ptr(),
+                octets.as_ptr().cast::<core::ffi::c_void>(),
                 octets.len() as u32,
             );
         }
