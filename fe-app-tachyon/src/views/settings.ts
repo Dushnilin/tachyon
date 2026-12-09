@@ -9972,6 +9972,32 @@ function createTelegramContent(section) {
   };
 
   o = section.option(
+    form.ListValue,
+    'marker_style',
+    _('Status Markers'),
+    _(
+      'How status markers look in bot messages: plain text ([OK], [!], [ON]) or emoji (✅, ⚠️, 🟢).',
+    ),
+  );
+  o.depends('enabled', '1');
+  o.retain = true;
+  o.default = '';
+  o.rmempty = true;
+  o.value('', _('Text: [OK] [!] [ON]'));
+  o.value('emoji', _('Emoji: ✅ ⚠️ 🟢'));
+  o.write = function (section_id, value) {
+    const val = value ? `${value}`.trim() : '';
+    if (val) {
+      uci.set(UCI_PACKAGE, section_id, 'marker_style', val);
+    } else {
+      uci.unset(UCI_PACKAGE, section_id, 'marker_style');
+    }
+  };
+  o.remove = function (section_id) {
+    uci.unset(UCI_PACKAGE, section_id, 'marker_style');
+  };
+
+  o = section.option(
     form.Value,
     'fallback_socks',
     _('Fallback SOCKS5 Proxy'),

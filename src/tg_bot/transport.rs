@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+use super::markers;
+
 static UPLOAD_SEQ: crate::store::PortableAtomicU64 = crate::store::PortableAtomicU64::new(0);
 
 const TELEGRAM_MAX_MESSAGE_CHARS: usize = 3800;
@@ -640,8 +642,11 @@ pub(crate) async fn send_tg_message(
     if clean.is_empty() {
         anyhow::bail!("Bot token is missing");
     }
+    let text = markers::apply(text);
+    let keyboard_owned = keyboard.map(markers::apply_keyboard);
+    let keyboard = keyboard_owned.as_deref();
     let url = format!("https://api.telegram.org/bot{clean}/sendMessage");
-    let chunks = split_long_html_message(text, TELEGRAM_MAX_MESSAGE_CHARS);
+    let chunks = split_long_html_message(&text, TELEGRAM_MAX_MESSAGE_CHARS);
     let last_idx = chunks.len().saturating_sub(1);
     for (idx, chunk) in chunks.iter().enumerate() {
         let kb = if idx == last_idx { keyboard } else { None };
@@ -672,12 +677,15 @@ pub(crate) async fn edit_tg_message(
     if clean.is_empty() {
         anyhow::bail!("Bot token is missing");
     }
-    let chunks = split_long_html_message(text, TELEGRAM_MAX_MESSAGE_CHARS);
+    let text = markers::apply(text);
+    let keyboard_owned = keyboard.map(markers::apply_keyboard);
+    let keyboard = keyboard_owned.as_deref();
+    let chunks = split_long_html_message(&text, TELEGRAM_MAX_MESSAGE_CHARS);
     if chunks.len() != 1 {
         return send_tg_message(
             clean,
             chat_id,
-            text,
+            &text,
             keyboard,
             false,
             proxy_url,
@@ -717,7 +725,7 @@ pub(crate) async fn edit_tg_message(
     send_tg_message(
         clean,
         chat_id,
-        text,
+        &text,
         keyboard,
         false,
         proxy_url,
@@ -742,7 +750,7 @@ pub(crate) async fn answer_callback_query(
         "callback_query_id": callback_query_id,
     });
     if let Some(msg) = text.filter(|s| !s.trim().is_empty()) {
-        body["text"] = json!(truncate_chars_with_ellipsis(msg, 180));
+        body["text"] = json!(truncate_chars_with_ellipsis(&markers::apply(msg), 180));
     }
     let _ = curl_telegram_api(&url, Some(&body.to_string()), 5, proxy_url, direct_fallback).await;
 }
@@ -856,13 +864,16 @@ pub(crate) async fn send_tg_document(
     let _cleanup = RemoveFileOnDrop(tmp_path.clone());
 
     let url = format!("https://api.telegram.org/bot{clean}/sendDocument");
-    let kb_str = doc.keyboard.map(Value::to_string);
+    let caption = markers::apply(doc.caption);
+    let kb_str = doc
+        .keyboard
+        .map(|kb| markers::apply_keyboard(kb).to_string());
     let base_attempt = TgDocumentAttempt {
         url: &url,
         chat_id,
         tmp_path: &tmp_path,
         safe_name: &safe_name,
-        caption: doc.caption,
+        caption: &caption,
         keyboard_json: kb_str.as_deref(),
         disable_notification: doc.disable_notification,
         proxy_url: None,

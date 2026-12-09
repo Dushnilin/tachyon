@@ -3956,6 +3956,9 @@ msgstr "Встроенный Tailscale работает"
 msgid "Emergency Direct Bypass"
 msgstr "Аварийный прямой выход через WAN"
 
+msgid "Emoji: ✅ ⚠️ 🟢"
+msgstr "Эмодзи: ✅ ⚠️ 🟢"
+
 msgid "Empty composite rule"
 msgstr "Пустое составное правило"
 
@@ -5749,6 +5752,9 @@ msgstr "Как часто проверять активные DNS-серверы
 
 msgid "How often to check whether a higher-priority DNS server has recovered."
 msgstr "Как часто проверять, восстановился ли DNS-сервер с более высоким приоритетом."
+
+msgid "How status markers look in bot messages: plain text ([OK], [!], [ON]) or emoji (✅, ⚠️, 🟢)."
+msgstr "Вид меток статуса в сообщениях бота: текст ([OK], [!], [ON]) или эмодзи (✅, ⚠️, 🟢)."
 
 msgid "Human-readable name of this reusable condition."
 msgstr "Понятное название этого переиспользуемого условия."
@@ -11579,6 +11585,9 @@ msgstr "Статус / Задержка"
 msgid "Status / Suite"
 msgstr "Статус / Набор"
 
+msgid "Status Markers"
+msgstr "Маркеры статуса"
+
 msgid "Stays pinned to the current working server regardless of RTT fluctuations until it fails"
 msgstr "Удерживает текущий рабочий сервер без переключений при колебаниях пинга и меняет его только при полном отказе"
 
@@ -12439,6 +12448,9 @@ msgstr "Пресеты цвета текста:"
 
 msgid "Text:"
 msgstr "Текст:"
+
+msgid "Text: [OK] [!] [ON]"
+msgstr "Текст: [OK] [!] [ON]"
 
 msgid "The TLS certificate or DNS answer could not be verified."
 msgstr "Не удалось подтвердить TLS-сертификат или корректность DNS-ответа."

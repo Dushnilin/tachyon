@@ -295,7 +295,7 @@ fn apply_telegram_config_to_sections_map(
     let poll_str = tg.poll_interval.to_string();
     let report_hour_str = tg.daily_report_hour.min(23).to_string();
     let cooldown_str = tg.alert_cooldown_secs.to_string();
-    let pairs: [(&str, &str); 32] = [
+    let pairs: [(&str, &str); 33] = [
         ("enabled", b(tg.enabled)),
         ("bot_token", tg.bot_token.as_str()),
         ("admin_ids", admins_csv.as_str()),
@@ -312,6 +312,7 @@ fn apply_telegram_config_to_sections_map(
             b(tg.quiet_hours_critical_bypass),
         ),
         ("language", tg.language.as_str()),
+        ("marker_style", tg.marker_style.as_str()),
         ("notify_crash", b(tg.notify_crash)),
         ("notify_restart", b(tg.notify_restart)),
         ("notify_server_switch", b(tg.notify_server_switch)),
@@ -20982,10 +20983,12 @@ mod tests {
             quiet_hours_start: "22:30".to_string(),
             quiet_hours_end: "06:30".to_string(),
             webhook_secret: "wh-sec".to_string(),
+            marker_style: "emoji".to_string(),
             ..Default::default()
         };
 
         assert!(apply_telegram_config_to_sections_map(&mut sections, &tg));
+        assert_eq!(sections["telegram"]["marker_style"], "emoji");
         assert_eq!(sections["telegram"]["enabled"], "1");
         assert_eq!(sections["telegram"]["admin_ids"], "111,-222");
         assert_eq!(sections["telegram"]["poll_interval"], "10");

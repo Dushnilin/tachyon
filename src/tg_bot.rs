@@ -5,6 +5,7 @@
 //! `ubus_bridge`, and `updater`.
 
 pub(crate) mod fleet;
+pub(crate) mod markers;
 mod menus;
 mod ops;
 #[cfg(test)]
@@ -3180,6 +3181,7 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
             ) = {
                 let d = state.data.read().await;
                 let core_running = state.live.read().await.core_running;
+                markers::set_marker_style(&d.telegram.marker_style);
                 (
                     is_bot_effectively_running(&d),
                     d.telegram.bot_token.trim().to_string(),
