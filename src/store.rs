@@ -4572,6 +4572,10 @@ pub struct TgBotConfig {
     pub quiet_hours_critical_bypass: bool,
     #[serde(default)]
     pub language: String,
+    /// Status markers in bot messages: "" / "text" = `[OK]`, `[!]`, `[ON]`;
+    /// "emoji" = ✅, ⚠️, 🟢. See `tg_bot::markers`.
+    #[serde(default)]
+    pub marker_style: String,
     #[serde(default)]
     pub quiet_hours_enabled: bool,
     #[serde(default = "default_quiet_start")]
@@ -4616,6 +4620,7 @@ impl Default for TgBotConfig {
             alert_cooldown_secs: default_alert_cooldown_secs(),
             quiet_hours_critical_bypass: true,
             language: "ru".to_string(),
+            marker_style: String::new(),
             quiet_hours_enabled: false,
             quiet_hours_start: default_quiet_start(),
             quiet_hours_end: default_quiet_end(),
@@ -7181,6 +7186,8 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("language") {
                         self.telegram.language = v.to_string();
                     }
+                    self.telegram.marker_style =
+                        b.opt("marker_style").unwrap_or("").trim().to_string();
                     if let Some(v) = b.opt("notify_crash") {
                         self.telegram.notify_crash = parse_bool(v);
                     }
@@ -17207,6 +17214,38 @@ config outbound_source 'awg31_src'
         assert!(
             store.settings.yacd_secret_key.is_empty(),
             "omitted yacd_secret_key must be cleared during JSON sections save"
+        );
+    }
+
+    #[cfg(feature = "tg-bot")]
+    #[test]
+    fn test_telegram_marker_style_imported_and_cleared_when_omitted() {
+        let mut store = RouterStoreData::default();
+
+        let with_style = serde_json::json!({
+            "telegram": {
+                ".type": "telegram",
+                ".name": "telegram",
+                "enabled": "1",
+                "marker_style": " emoji "
+            }
+        });
+        let imported = store.import_from_json_sections(with_style.as_object().unwrap());
+        assert!(imported >= 1);
+        assert_eq!(store.telegram.marker_style, "emoji");
+
+        let without_style = serde_json::json!({
+            "telegram": {
+                ".type": "telegram",
+                ".name": "telegram",
+                "enabled": "1"
+            }
+        });
+        let imported = store.import_from_json_sections(without_style.as_object().unwrap());
+        assert!(imported >= 1);
+        assert!(
+            store.telegram.marker_style.is_empty(),
+            "omitted marker_style must fall back to text markers"
         );
     }
 

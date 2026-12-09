@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-09 18:42+0300\n"
-"PO-Revision-Date: 2026-12-09 18:42+0300\n"
+"POT-Creation-Date: 2026-12-09 19:34+0300\n"
+"PO-Revision-Date: 2026-12-09 19:34+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -925,7 +925,7 @@ msgstr ""
 msgid "Addresses (Address Health)"
 msgstr ""
 
-#: src/views/settings.ts:10817
+#: src/views/settings.ts:10843
 msgid "Admin Chat IDs configured"
 msgstr ""
 
@@ -1054,7 +1054,7 @@ msgstr ""
 msgid "All URLs must respond (worst latency)"
 msgstr ""
 
-#: src/views/settings.ts:10985
+#: src/views/settings.ts:11011
 msgid "All checks passed — Telegram bot should work correctly"
 msgstr ""
 
@@ -4727,7 +4727,7 @@ msgstr ""
 msgid "Daily Quota"
 msgstr ""
 
-#: src/views/settings.ts:10692
+#: src/views/settings.ts:10718
 msgid "Daily Report Hour (0-23)"
 msgstr ""
 
@@ -4736,7 +4736,7 @@ msgstr ""
 msgid "Daily Screen Time Quota (minutes)"
 msgstr ""
 
-#: src/views/settings.ts:10681
+#: src/views/settings.ts:10707
 msgid "Daily Status Report"
 msgstr ""
 
@@ -5215,7 +5215,7 @@ msgstr ""
 msgid "Direct IP"
 msgstr ""
 
-#: src/views/settings.ts:10833
+#: src/views/settings.ts:10859
 msgid "Direct IPv4 to Telegram API works"
 msgstr ""
 
@@ -5801,6 +5801,10 @@ msgstr ""
 msgid "Emergency Direct Bypass"
 msgstr ""
 
+#: src/views/settings.ts:10637
+msgid "Emoji: ✅ ⚠️ 🟢"
+msgstr ""
+
 #: src/views/conditions.ts:210
 msgid "Empty composite rule"
 msgstr ""
@@ -6029,7 +6033,7 @@ msgstr ""
 msgid "End of the schedule interval (e.g. 08:00). Supports spans crossing midnight."
 msgstr ""
 
-#: src/views/settings.ts:10760
+#: src/views/settings.ts:10786
 msgid "End time in H or HH:MM format, e.g. 7 or 07:00 (default: 07:00)."
 msgstr ""
 
@@ -6142,8 +6146,8 @@ msgstr ""
 msgid "Enter a whole number of minutes between 0 and 1440"
 msgstr ""
 
-#: src/views/settings.ts:10651
-#: src/views/settings.ts:10654
+#: src/views/settings.ts:10677
+#: src/views/settings.ts:10680
 msgid "Enter an hour from 0 to 23"
 msgstr ""
 
@@ -6172,7 +6176,7 @@ msgstr ""
 msgid "Enter the subscription URL"
 msgstr ""
 
-#: src/views/settings.ts:10675
+#: src/views/settings.ts:10701
 msgid "Enter time as H or HH:MM (e.g. 23 or 23:00)"
 msgstr ""
 
@@ -7040,8 +7044,8 @@ msgstr ""
 msgid "Failed to rollback update"
 msgstr ""
 
-#: src/views/settings.ts:10921
-#: src/views/settings.ts:11036
+#: src/views/settings.ts:10947
+#: src/views/settings.ts:11062
 msgid "Failed to run diagnostics — is the tachyon binary installed?"
 msgstr ""
 
@@ -7373,7 +7377,7 @@ msgstr ""
 msgid "Fallback DNS servers must be plain UDP (IP or hostname). Path-style DoH (e.g. domain/path) is not allowed here."
 msgstr ""
 
-#: src/views/settings.ts:10627
+#: src/views/settings.ts:10653
 msgid "Fallback SOCKS5 Proxy"
 msgstr ""
 
@@ -8360,7 +8364,7 @@ msgstr ""
 msgid "Hot-reload Tachyon Core"
 msgstr ""
 
-#: src/views/settings.ts:10693
+#: src/views/settings.ts:10719
 msgid "Hour of the day to send the daily report (default: 8)."
 msgstr ""
 
@@ -8410,6 +8414,10 @@ msgstr ""
 
 #: src/views/settings.ts:4590
 msgid "How often to check whether a higher-priority DNS server has recovered."
+msgstr ""
+
+#: src/views/settings.ts:10628
+msgid "How status markers look in bot messages: plain text ([OK], [!], [ON]) or emoji (✅, ⚠️, 🟢)."
 msgstr ""
 
 #: src/views/conditions.ts:1811
@@ -11907,7 +11915,7 @@ msgstr ""
 msgid "Numeric (0-63), hex (0x2e), or class name (ef, cs5, af41)."
 msgstr ""
 
-#: src/views/settings.ts:10811
+#: src/views/settings.ts:10837
 msgid "OK"
 msgstr ""
 
@@ -12217,7 +12225,7 @@ msgstr ""
 msgid "Optional HTTP/HTTPS URLs probed through this section's outbound/strategy (e.g. https://i.ytimg.com/generate_204). Leave empty to use the global latency test URL. Note: HTTP/HTTPS probes do not validate UDP game traffic or Discord voice."
 msgstr ""
 
-#: src/views/settings.ts:10628
+#: src/views/settings.ts:10654
 msgid "Optional SOCKS5 proxy address (host:port, for example 127.0.0.1:1080) used when connecting to Telegram API."
 msgstr ""
 
@@ -13613,7 +13621,7 @@ msgstr ""
 msgid "Proxy outbound is inactive or not configured for local testing."
 msgstr ""
 
-#: src/views/settings.ts:10821
+#: src/views/settings.ts:10847
 msgid "Proxy port"
 msgstr ""
 
@@ -13621,7 +13629,7 @@ msgstr ""
 msgid "Proxy probe"
 msgstr ""
 
-#: src/views/settings.ts:10827
+#: src/views/settings.ts:10853
 msgid "Proxy route to Telegram API works"
 msgstr ""
 
@@ -13772,15 +13780,15 @@ msgstr ""
 msgid "Quick setup for outbound routing & traffic optimization"
 msgstr ""
 
-#: src/views/settings.ts:10718
+#: src/views/settings.ts:10744
 msgid "Quiet Hours"
 msgstr ""
 
-#: src/views/settings.ts:10759
+#: src/views/settings.ts:10785
 msgid "Quiet Hours End"
 msgstr ""
 
-#: src/views/settings.ts:10731
+#: src/views/settings.ts:10757
 msgid "Quiet Hours Start"
 msgstr ""
 
@@ -15084,7 +15092,7 @@ msgstr ""
 msgid "Running benchmarks..."
 msgstr ""
 
-#: src/views/settings.ts:10891
+#: src/views/settings.ts:10917
 msgid "Running diagnostics…"
 msgstr ""
 
@@ -15845,7 +15853,7 @@ msgstr ""
 msgid "Send a Telegram notification when proxy subscriptions are successfully updated."
 msgstr ""
 
-#: src/views/settings.ts:10682
+#: src/views/settings.ts:10708
 msgid "Send a daily summary of system health and proxy status to Telegram."
 msgstr ""
 
@@ -16548,7 +16556,7 @@ msgstr ""
 msgid "Soft traffic cap per node in MiB before shifting new streams to remaining under-quota nodes."
 msgstr ""
 
-#: src/views/settings.ts:11009
+#: src/views/settings.ts:11035
 msgid "Some checks failed — review the items above"
 msgstr ""
 
@@ -16824,7 +16832,7 @@ msgstr ""
 msgid "Start of the daily update window in HH:MM (24h). Inside the window the router waits for a quiet moment instead of updating at a fixed minute. Empty uses the scheduled time above."
 msgstr ""
 
-#: src/views/settings.ts:10732
+#: src/views/settings.ts:10758
 msgid "Start time in H or HH:MM format, e.g. 23 or 23:00 (default: 23:00)."
 msgstr ""
 
@@ -16885,6 +16893,10 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1166
 msgid "Status / Suite"
+msgstr ""
+
+#: src/views/settings.ts:10627
+msgid "Status Markers"
 msgstr ""
 
 #: src/tachyon/studioDeck.ts:1643
@@ -17233,7 +17245,7 @@ msgstr ""
 msgid "Suppress ECH/ALPN hints in HTTPS and SVCB DNS responses so clients do not negotiate alternate QUIC/ECH endpoints."
 msgstr ""
 
-#: src/views/settings.ts:10719
+#: src/views/settings.ts:10745
 msgid "Suppress non-critical Telegram notifications during the configured night window."
 msgstr ""
 
@@ -18021,7 +18033,7 @@ msgstr ""
 msgid "Temporary switch duration"
 msgstr ""
 
-#: src/views/settings.ts:10854
+#: src/views/settings.ts:10880
 msgid "Test Connection"
 msgstr ""
 
@@ -18034,7 +18046,7 @@ msgstr ""
 msgid "Test DNS speed"
 msgstr ""
 
-#: src/views/settings.ts:10841
+#: src/views/settings.ts:10867
 msgid "Test Telegram Connection"
 msgstr ""
 
@@ -18149,7 +18161,7 @@ msgstr ""
 msgid "Testing:"
 msgstr ""
 
-#: src/views/settings.ts:10854
+#: src/views/settings.ts:10880
 msgid "Testing…"
 msgstr ""
 
@@ -18167,6 +18179,10 @@ msgstr ""
 
 #: src/helpers/formatOutboundType.ts:304
 msgid "Text:"
+msgstr ""
+
+#: src/views/settings.ts:10636
+msgid "Text: [OK] [!] [ON]"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:670
@@ -20560,7 +20576,7 @@ msgstr ""
 msgid "ipv6_only warning"
 msgstr ""
 
-#: src/views/settings.ts:10821
+#: src/views/settings.ts:10847
 msgid "is listening"
 msgstr ""
 
