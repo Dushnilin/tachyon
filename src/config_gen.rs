@@ -28668,7 +28668,7 @@ fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
                 }
             }
             if peers.is_empty() {
-                if srv.awg_peer_public_key.is_empty() {
+                if srv.clients_managed || srv.awg_peer_public_key.trim().is_empty() {
                     return None;
                 }
                 let fallback_allowed = normalize_wg_local_addresses(
@@ -30526,6 +30526,26 @@ pub fn build_server_wg_conf(srv: &InboundServer, host_override: Option<&str>) ->
         srv.awg_keepalive.max(25)
     ));
     lines.join("\n")
+}
+
+/// Build an AmneziaWG / WireGuard `.conf` file scoped to a specific managed `InboundClient` peer.
+/// Returns an empty string when the peer only supplied a public key without a stored private key.
+#[cfg(feature = "server-inbounds")]
+pub fn build_client_wg_conf(
+    srv: &InboundServer,
+    client: &InboundClient,
+    host_override: Option<&str>,
+) -> String {
+    let priv_key = client.wg_private_key.trim();
+    if priv_key.is_empty() {
+        return String::new();
+    }
+    let mut scoped = srv.clone();
+    scoped.awg_client_private_key = priv_key.to_string();
+    if !client.wg_client_ip.trim().is_empty() {
+        scoped.awg_client_address = client.wg_client_ip.trim().to_string();
+    }
+    build_server_wg_conf(&scoped, host_override)
 }
 
 /// Build the router's universal subscription payload (`/sub/:token`) across all enabled `InboundServer`s.
@@ -46392,5 +46412,88 @@ proxies:
         assert_eq!(compiled_warp_mtu(1420, 1400), 1320);
         assert_eq!(compiled_warp_mtu(1420, 1320), 1280);
         assert_eq!(compiled_warp_mtu(0, 1460), 1280);
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_awg_multi_peer_endpoint_and_lockout_and_client_conf() {
+        let peer1_kp = crate::crypto_gen::generate_wg_keypair();
+        let peer2_kp = crate::crypto_gen::generate_wg_keypair();
+        let peer3_kp = crate::crypto_gen::generate_wg_keypair();
+        let srv_kp = crate::crypto_gen::generate_wg_keypair();
+        let legacy_kp = crate::crypto_gen::generate_wg_keypair();
+
+        let peer1 = InboundClient {
+            id: "peer_1".to_string(),
+            name: "Phone".to_string(),
+            enabled: true,
+            wg_public_key: peer1_kp.public_key.clone(),
+            wg_private_key: peer1_kp.private_key.clone(),
+            wg_client_ip: "10.8.0.2/32".to_string(),
+            ..Default::default()
+        };
+        let peer2 = InboundClient {
+            id: "peer_2".to_string(),
+            name: "Laptop".to_string(),
+            enabled: true,
+            wg_public_key: peer2_kp.public_key.clone(),
+            wg_private_key: String::new(), // BYO public key only
+            wg_client_ip: "10.8.0.3/32".to_string(),
+            ..Default::default()
+        };
+        let peer3_disabled = InboundClient {
+            id: "peer_3".to_string(),
+            name: "Disabled".to_string(),
+            enabled: false,
+            wg_public_key: peer3_kp.public_key,
+            wg_private_key: peer3_kp.private_key,
+            wg_client_ip: "10.8.0.4/32".to_string(),
+            ..Default::default()
+        };
+
+        let mut srv = InboundServer {
+            id: "awg_multi".to_string(),
+            enabled: true,
+            label: "AWG Multi".to_string(),
+            protocol: "awg".to_string(),
+            listen_port: 51820,
+            public_host: "vpn.example.com".to_string(),
+            awg_private_key: srv_kp.private_key,
+            awg_server_public_key: srv_kp.public_key.clone(),
+            awg_peer_public_key: legacy_kp.public_key,
+            awg_local_address: "10.8.0.1/24".to_string(),
+            clients_managed: true,
+            clients: vec![peer1.clone(), peer2.clone(), peer3_disabled],
+            ..Default::default()
+        };
+
+        let ep = build_endpoint_server(&srv).expect("multi-peer endpoint should compile");
+        assert_eq!(ep["type"], "wireguard");
+        assert_eq!(ep["listen_port"], 51820);
+        let peers = ep["peers"].as_array().expect("peers array");
+        assert_eq!(peers.len(), 2, "only 2 enabled peers should be compiled");
+        assert_eq!(peers[0]["public_key"], peer1_kp.public_key);
+        assert_eq!(peers[0]["allowed_ips"], json!(["10.8.0.2/32"]));
+        assert_eq!(peers[1]["public_key"], peer2_kp.public_key);
+        assert_eq!(peers[1]["allowed_ips"], json!(["10.8.0.3/32"]));
+
+        // Per-peer .conf generation
+        let conf1 = build_client_wg_conf(&srv, &peer1, None);
+        assert!(conf1.contains(&format!("PrivateKey = {}", peer1_kp.private_key)));
+        assert!(conf1.contains("Address = 10.8.0.2/32"));
+        assert!(conf1.contains(&format!("PublicKey = {}", srv_kp.public_key)));
+        assert!(
+            build_client_wg_conf(&srv, &peer2, None).is_empty(),
+            "BYO public key peer without private key must return empty wg_conf"
+        );
+
+        // Lockout: when all managed peers are disabled, do not resurrect legacy awg_peer_public_key
+        for c in &mut srv.clients {
+            c.enabled = false;
+        }
+        assert!(
+            build_endpoint_server(&srv).is_none(),
+            "clients_managed=true with 0 active peers must lock out instead of falling back to legacy key"
+        );
     }
 }

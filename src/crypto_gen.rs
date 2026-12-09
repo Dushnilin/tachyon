@@ -104,6 +104,28 @@ pub fn generate_wg_keypair() -> X25519Keypair {
     }
 }
 
+/// Validate a standard base64 WireGuard / AmneziaWG 32-byte key (rejecting all-zero keys).
+#[cfg(feature = "server-inbounds")]
+pub fn is_valid_wg_key(key_b64: &str) -> bool {
+    let Ok(bytes) = B64_STD.decode(key_b64.trim()) else {
+        return false;
+    };
+    bytes.len() == 32 && bytes.iter().any(|&b| b != 0)
+}
+
+/// Derive the X25519 public key from a standard base64 WireGuard / AmneziaWG private key.
+#[cfg(feature = "server-inbounds")]
+pub fn derive_wg_public_key(private_key_b64: &str) -> Option<String> {
+    let bytes = B64_STD.decode(private_key_b64.trim()).ok()?;
+    if bytes.len() != 32 || bytes.iter().all(|&b| b == 0) {
+        return None;
+    }
+    let arr: [u8; 32] = bytes.try_into().ok()?;
+    let secret = StaticSecret::from(arr);
+    let public = PublicKey::from(&secret);
+    Some(B64_STD.encode(public.as_bytes()))
+}
+
 /// Generate a Shadowsocks-2022 base64 PSK (16 bytes for aes-128-gcm, 32 bytes for 256/chacha20).
 pub fn generate_ss2022_key(method: &str) -> String {
     let len = if method.contains("128") { 16 } else { 32 };

@@ -39,6 +39,7 @@ export function renderCollapsibleInboundsBlock() {}
 export function renderInboundServersDashboardWidget() {}
 export function renderServerTabInboundsOverview() {}
 export function openServerInfoModalForSection() { return false; }
+export function openServerClientsModalForSection() { return false; }
 export function openServerSubscriptionModal() { return false; }
 export function stopServerTabLifecycle() {}
 export function registerServerSectionController() {}

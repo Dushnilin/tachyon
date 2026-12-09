@@ -2824,6 +2824,7 @@ async fn dispatch_api(
                 };
                 let eff_host = resolve_effective_sub_host(&d, host_hdr);
                 let sub_tok = d.settings.server_subscription_token.trim();
+                let is_wg = matches!(srv.protocol.as_str(), "awg" | "wireguard");
                 let now_secs = crate::store::unix_now_secs();
                 let now_ms = now_secs.saturating_mul(1000);
                 let mut active_count = 0usize;
@@ -2850,6 +2851,11 @@ async fn dispatch_api(
                             "active"
                         };
                         let uri = config_gen::build_client_share_uri(srv, c, eff_host.as_deref());
+                        let wg_conf = if is_wg {
+                            config_gen::build_client_wg_conf(srv, c, eff_host.as_deref())
+                        } else {
+                            String::new()
+                        };
                         let sub_url = if !sub_tok.is_empty() && !c.sub_id.trim().is_empty() {
                             format!("/sub/{}/{}", sub_tok, c.sub_id.trim())
                         } else {
@@ -2869,6 +2875,11 @@ async fn dispatch_api(
                             "total_limit_bytes": c.total_limit_bytes,
                             "expiry_time": c.expiry_time,
                             "ip_limit": c.ip_limit,
+                            "wg_public_key": c.wg_public_key,
+                            "wg_private_key": c.wg_private_key,
+                            "wg_client_ip": c.wg_client_ip,
+                            "wg_has_private_key": !c.wg_private_key.trim().is_empty(),
+                            "wg_conf": wg_conf,
                             "uri": uri,
                             "sub_url": sub_url,
                         })
@@ -2882,6 +2893,7 @@ async fn dispatch_api(
                         "server_id": srv.id,
                         "label": srv.label,
                         "protocol": srv.protocol,
+                        "awg_local_address": srv.awg_local_address,
                         "clients_managed": srv.clients_managed,
                         "active_count": active_count,
                         "clients": clients,
@@ -2908,9 +2920,29 @@ async fn dispatch_api(
                     .trim()
                     .to_string();
                 let mut candidate = state.data.read().await.clone();
+                let eff_host = resolve_effective_sub_host(&candidate, host_hdr);
                 let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
                     return send_json(stream, 404, &json!({"error": "server not found"})).await;
                 };
+                let is_wg = matches!(srv.protocol.as_str(), "awg" | "wireguard");
+                if is_wg
+                    && !srv.clients_managed
+                    && srv.clients.is_empty()
+                    && !srv.awg_peer_public_key.trim().is_empty()
+                {
+                    let legacy_ip = normalize_wg_client_ip(&srv.awg_client_address)
+                        .unwrap_or_else(|_| "10.8.0.2/32".to_string());
+                    srv.clients.push(crate::store::InboundClient {
+                        id: "peer-1".to_string(),
+                        name: "Default Peer".to_string(),
+                        enabled: true,
+                        sub_id: crypto_gen::generate_hex(8),
+                        wg_public_key: srv.awg_peer_public_key.trim().to_string(),
+                        wg_private_key: srv.awg_client_private_key.trim().to_string(),
+                        wg_client_ip: legacy_ip,
+                        ..Default::default()
+                    });
+                }
                 let client_val = val.get("client").cloned().unwrap_or_else(|| val.clone());
                 let raw_id = client_val
                     .get("id")
@@ -2946,7 +2978,10 @@ async fn dispatch_api(
                 if let Some(p) = client_val.get("password").and_then(Value::as_str) {
                     next.password = p.to_string();
                 } else if next.password.is_empty()
-                    && !matches!(srv.protocol.as_str(), "vless" | "vmess")
+                    && !matches!(
+                        srv.protocol.as_str(),
+                        "vless" | "vmess" | "awg" | "wireguard"
+                    )
                 {
                     next.password = crypto_gen::generate_hex(12);
                 }
@@ -2973,6 +3008,135 @@ async fn dispatch_api(
                 if let Some(ipl) = client_val.get("ip_limit").and_then(Value::as_u64) {
                     next.ip_limit = ipl as u32;
                 }
+                if is_wg {
+                    let priv_in = client_val
+                        .get("wg_private_key")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let pub_in = client_val
+                        .get("wg_public_key")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+
+                    match (priv_in, pub_in) {
+                        (Some(priv_k), maybe_pub) => {
+                            let Some(derived_pub) = crypto_gen::derive_wg_public_key(priv_k) else {
+                                return send_json(
+                                    stream,
+                                    400,
+                                    &json!({"ok": false, "error": "invalid wg_private_key (expected 32-byte base64 key)"}),
+                                )
+                                .await;
+                            };
+                            if let Some(pub_k) = maybe_pub
+                                && pub_k != derived_pub
+                            {
+                                return send_json(
+                                    stream,
+                                    400,
+                                    &json!({"ok": false, "error": "wg_public_key does not match wg_private_key"}),
+                                )
+                                .await;
+                            }
+                            next.wg_private_key = priv_k.to_string();
+                            next.wg_public_key = derived_pub;
+                        }
+                        (None, Some(pub_k)) => {
+                            if !crypto_gen::is_valid_wg_key(pub_k) {
+                                return send_json(
+                                    stream,
+                                    400,
+                                    &json!({"ok": false, "error": "invalid wg_public_key (expected 32-byte base64 key)"}),
+                                )
+                                .await;
+                            }
+                            if next.wg_public_key != pub_k {
+                                next.wg_private_key.clear();
+                            }
+                            next.wg_public_key = pub_k.to_string();
+                        }
+                        (None, None) => {
+                            if next.wg_public_key.trim().is_empty() {
+                                let kp = crypto_gen::generate_wg_keypair();
+                                next.wg_private_key = kp.private_key;
+                                next.wg_public_key = kp.public_key;
+                            }
+                        }
+                    }
+
+                    let dup_key = srv.clients.iter().any(|c| {
+                        c.id != next.id && c.wg_public_key.trim() == next.wg_public_key.trim()
+                    }) || (!srv.awg_server_public_key.trim().is_empty()
+                        && srv.awg_server_public_key.trim() == next.wg_public_key.trim());
+                    if dup_key {
+                        return send_json(
+                            stream,
+                            400,
+                            &json!({"ok": false, "error": "peer public key already exists on this server"}),
+                        )
+                        .await;
+                    }
+
+                    let used_ips: Vec<String> = srv
+                        .clients
+                        .iter()
+                        .filter(|c| c.id != next.id)
+                        .map(|c| c.wg_client_ip.clone())
+                        .collect();
+                    let ip_in = client_val
+                        .get("wg_client_ip")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(raw_ip) = ip_in {
+                        let normalized = match normalize_wg_client_ip(raw_ip) {
+                            Ok(v) => v,
+                            Err(msg) => {
+                                return send_json(stream, 400, &json!({"ok": false, "error": msg}))
+                                    .await;
+                            }
+                        };
+                        if let Some(v4) = extract_ipv4_host(&normalized) {
+                            let server_v4 = extract_ipv4_host(&srv.awg_local_address);
+                            if server_v4 == Some(v4) {
+                                return send_json(
+                                    stream,
+                                    400,
+                                    &json!({"ok": false, "error": "wg_client_ip conflicts with server tunnel IP"}),
+                                )
+                                .await;
+                            }
+                            if used_ips
+                                .iter()
+                                .filter_map(|u| extract_ipv4_host(u))
+                                .any(|u| u == v4)
+                            {
+                                return send_json(
+                                    stream,
+                                    400,
+                                    &json!({"ok": false, "error": "wg_client_ip is already assigned to another peer"}),
+                                )
+                                .await;
+                            }
+                        }
+                        next.wg_client_ip = normalized;
+                    } else if next.wg_client_ip.trim().is_empty() {
+                        match allocate_next_wg_client_ip(&srv.awg_local_address, &used_ips) {
+                            Ok(ip) => next.wg_client_ip = ip,
+                            Err(msg) => {
+                                return send_json(stream, 400, &json!({"ok": false, "error": msg}))
+                                    .await;
+                            }
+                        }
+                    }
+                }
+                let wg_conf = if is_wg {
+                    config_gen::build_client_wg_conf(srv, &next, eff_host.as_deref())
+                } else {
+                    String::new()
+                };
                 srv.clients_managed = true;
                 if let Some(slot) = srv.clients.iter_mut().find(|c| c.id == next.id) {
                     *slot = next.clone();
@@ -2985,7 +3149,7 @@ async fn dispatch_api(
                         send_json(
                             stream,
                             200,
-                            &json!({"ok": true, "client": next, "plan": plan}),
+                            &json!({"ok": true, "client": next, "wg_conf": wg_conf, "plan": plan}),
                         )
                         .await
                     }
@@ -6252,6 +6416,87 @@ fn extract_router_sub_parts<'a>(
 #[cfg(test)]
 fn extract_router_sub_token<'a>(path: &'a str, query: &'a str) -> Option<&'a str> {
     extract_router_sub_parts(path, query).map(|(tok, _)| tok)
+}
+
+#[cfg(feature = "server-inbounds")]
+fn extract_ipv4_host(cidr_or_ip: &str) -> Option<std::net::Ipv4Addr> {
+    let first = cidr_or_ip.split(',').next()?.trim();
+    let bare = first.split('/').next().unwrap_or("").trim();
+    bare.parse::<std::net::Ipv4Addr>().ok()
+}
+
+#[cfg(feature = "server-inbounds")]
+fn normalize_wg_client_ip(raw: &str) -> Result<String, String> {
+    let entry = raw.split(',').next().unwrap_or("").trim();
+    if entry.is_empty() {
+        return Err("wg_client_ip cannot be empty".to_string());
+    }
+    if let Some((ip_part, prefix_part)) = entry.split_once('/') {
+        let ip = ip_part
+            .trim()
+            .parse::<std::net::IpAddr>()
+            .map_err(|_| format!("invalid wg_client_ip address: {entry}"))?;
+        let prefix = prefix_part
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| format!("invalid wg_client_ip prefix: {entry}"))?;
+        let max_prefix = match ip {
+            std::net::IpAddr::V4(_) => 32,
+            std::net::IpAddr::V6(_) => 128,
+        };
+        if prefix > max_prefix {
+            return Err(format!("invalid wg_client_ip prefix length: {prefix}"));
+        }
+        Ok(format!("{ip}/{prefix}"))
+    } else {
+        let ip = entry
+            .parse::<std::net::IpAddr>()
+            .map_err(|_| format!("invalid wg_client_ip address: {entry}"))?;
+        let prefix = match ip {
+            std::net::IpAddr::V4(_) => 32,
+            std::net::IpAddr::V6(_) => 128,
+        };
+        Ok(format!("{ip}/{prefix}"))
+    }
+}
+
+#[cfg(feature = "server-inbounds")]
+fn allocate_next_wg_client_ip(local_address: &str, used_ips: &[String]) -> Result<String, String> {
+    let entry = local_address
+        .split(',')
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or("10.8.0.1/24");
+    let (ip_str, prefix_opt) = match entry.split_once('/') {
+        Some((ip, pref)) => (ip.trim(), Some(pref.trim())),
+        None => (entry.trim(), None),
+    };
+    let server_ip = ip_str
+        .parse::<std::net::Ipv4Addr>()
+        .unwrap_or(std::net::Ipv4Addr::new(10, 8, 0, 1));
+    let raw_prefix = prefix_opt.and_then(|p| p.parse::<u8>().ok()).unwrap_or(24);
+    let prefix = if (16..=30).contains(&raw_prefix) {
+        raw_prefix
+    } else {
+        24
+    };
+    let mask: u32 = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+    let srv_u32 = u32::from(server_ip);
+    let net_u32 = srv_u32 & mask;
+    let bcast_u32 = net_u32 | !mask;
+
+    let mut taken: std::collections::HashSet<u32> = used_ips
+        .iter()
+        .filter_map(|u| extract_ipv4_host(u).map(u32::from))
+        .collect();
+    taken.insert(srv_u32);
+
+    for host_u32 in (net_u32.saturating_add(1))..bcast_u32 {
+        if !taken.contains(&host_u32) {
+            return Ok(format!("{}/32", std::net::Ipv4Addr::from(host_u32)));
+        }
+    }
+    Err("No free IP addresses left in tunnel subnet".to_string())
 }
 
 #[cfg(feature = "server-inbounds")]
@@ -9540,6 +9785,31 @@ mod tests {
             up_srv.abort();
             let _ = std::fs::remove_dir_all(&dir);
         });
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_wg_client_ip_normalization_and_subnet_allocation() {
+        assert_eq!(normalize_wg_client_ip("10.8.0.5").unwrap(), "10.8.0.5/32");
+        assert_eq!(
+            normalize_wg_client_ip("10.8.0.5/32").unwrap(),
+            "10.8.0.5/32"
+        );
+        assert_eq!(normalize_wg_client_ip("fd00::2").unwrap(), "fd00::2/128");
+        assert!(normalize_wg_client_ip("not-an-ip").is_err());
+        assert!(normalize_wg_client_ip("10.8.0.5/33").is_err());
+
+        let first = allocate_next_wg_client_ip("10.8.0.1/24", &[]).unwrap();
+        assert_eq!(first, "10.8.0.2/32");
+        let used = vec!["10.8.0.2/32".to_string(), "10.8.0.4/32".to_string()];
+        let next = allocate_next_wg_client_ip("10.8.0.1/24", &used).unwrap();
+        assert_eq!(next, "10.8.0.3/32");
+
+        // /30 has .1 (server), .2, .3 (broadcast) -> .2 only free host
+        let p2p = allocate_next_wg_client_ip("10.8.0.1/30", &[]).unwrap();
+        assert_eq!(p2p, "10.8.0.2/32");
+        let full = allocate_next_wg_client_ip("10.8.0.1/30", &["10.8.0.2/32".to_string()]);
+        assert!(full.is_err());
     }
 }
 

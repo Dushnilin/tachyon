@@ -2062,7 +2062,11 @@ function buildAwgClientConfig(sectionId, targetVersion, options = {}) {
   const host = getPublicHost(sectionId, options);
   const port = getClientPort(sectionId);
   const clientPrivateKey =
-    uci.get(UCI_PACKAGE, sectionId, 'awg_client_private_key') || '';
+    (options &&
+      typeof options.clientPrivateKey === 'string' &&
+      options.clientPrivateKey.trim()) ||
+    uci.get(UCI_PACKAGE, sectionId, 'awg_client_private_key') ||
+    '';
   const serverPublicKey =
     uci.get(UCI_PACKAGE, sectionId, 'awg_server_public_key') || '';
   if (!clientPrivateKey || !serverPublicKey) {
@@ -2071,7 +2075,11 @@ function buildAwgClientConfig(sectionId, targetVersion, options = {}) {
   const presharedKey =
     uci.get(UCI_PACKAGE, sectionId, 'awg_preshared_key') || '';
   const clientAddress =
-    uci.get(UCI_PACKAGE, sectionId, 'awg_client_address') || '10.0.0.2/32';
+    (options &&
+      typeof options.clientAddress === 'string' &&
+      options.clientAddress.trim()) ||
+    uci.get(UCI_PACKAGE, sectionId, 'awg_client_address') ||
+    '10.0.0.2/32';
   const mtu = uci.get(UCI_PACKAGE, sectionId, 'awg_mtu') || '1280';
   const keepalive = uci.get(UCI_PACKAGE, sectionId, 'awg_keepalive') || '25';
   const dns = uci.get(UCI_PACKAGE, sectionId, 'awg_dns') || '10.0.0.1';
@@ -2366,13 +2374,21 @@ function buildAwgAmneziaVpnUri(sectionId, targetVersion, options = {}) {
   const host = getPublicHost(sectionId, options);
   const port = getClientPort(sectionId);
   const clientPrivateKey =
-    uci.get(UCI_PACKAGE, sectionId, 'awg_client_private_key') || '';
+    (options &&
+      typeof options.clientPrivateKey === 'string' &&
+      options.clientPrivateKey.trim()) ||
+    uci.get(UCI_PACKAGE, sectionId, 'awg_client_private_key') ||
+    '';
   const serverPublicKey =
     uci.get(UCI_PACKAGE, sectionId, 'awg_server_public_key') || '';
   const presharedKey =
     uci.get(UCI_PACKAGE, sectionId, 'awg_preshared_key') || '';
   const clientAddress =
-    uci.get(UCI_PACKAGE, sectionId, 'awg_client_address') || '10.0.0.2/32';
+    (options &&
+      typeof options.clientAddress === 'string' &&
+      options.clientAddress.trim()) ||
+    uci.get(UCI_PACKAGE, sectionId, 'awg_client_address') ||
+    '10.0.0.2/32';
   const mtu = uci.get(UCI_PACKAGE, sectionId, 'awg_mtu') || '1280';
   const keepalive = uci.get(UCI_PACKAGE, sectionId, 'awg_keepalive') || '25';
   const dns = uci.get(UCI_PACKAGE, sectionId, 'awg_dns') || '10.0.0.1';
@@ -2483,7 +2499,10 @@ function buildAwgAmneziaVpnUri(sectionId, targetVersion, options = {}) {
       },
     ],
     defaultContainer: containerName,
-    description: getServerName(sectionId),
+    description:
+      options && typeof options.peerName === 'string' && options.peerName.trim()
+        ? `${getServerName(sectionId)} (${options.peerName.trim()})`
+        : getServerName(sectionId),
     dns1: dnsParts[0] || '10.0.0.1',
     dns2: dnsParts[1] || '',
     hostName: host,
@@ -3481,6 +3500,8 @@ const MULTI_USER_SERVER_PROTOCOLS = new Set([
   'naive',
   'tewfai',
   'wdtt',
+  'awg',
+  'wireguard',
 ]);
 
 function formatClientTrafficBytes(bytes) {
@@ -3523,11 +3544,28 @@ function showServerClientsModal(sectionId) {
   }
   const serverName = getServerName(sectionId) || sectionId;
   const protocol = getProtocol(sectionId);
+  const isWgProto = protocol === 'awg' || protocol === 'wireguard';
   const wrap = E('div', {
     style: 'display:flex;flex-direction:column;gap:12px;',
   });
   const bodyBox = E('div', {}, E('em', {}, _('Loading users...')));
   wrap.appendChild(bodyBox);
+
+  const downloadTextFile = (filename, content) => {
+    try {
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (_e) {
+      copyText(content);
+    }
+  };
 
   const callJsonApi = async (url, method = 'GET', payload = null) => {
     const res = await fetch(url, {
@@ -3549,6 +3587,19 @@ function showServerClientsModal(sectionId) {
     const clients = Array.isArray(data.clients) ? data.clients : [];
     const activeCount = Number(data.active_count || 0);
 
+    if (isWgProto && data.awg_local_address) {
+      bodyBox.appendChild(
+        E(
+          'div',
+          {
+            style:
+              'font-size:12px;opacity:0.85;margin-bottom:8px;padding:6px 10px;border-radius:6px;background:rgba(128,128,128,0.1);',
+          },
+          `${_('Tunnel subnet')}: ${data.awg_local_address} · ${_('Single port multi-peer endpoint')}`,
+        ),
+      );
+    }
+
     if (data.clients_managed && activeCount === 0) {
       bodyBox.appendChild(
         E(
@@ -3557,9 +3608,13 @@ function showServerClientsModal(sectionId) {
             style:
               'padding:8px 12px;margin-bottom:10px;border-radius:8px;border:1px solid #d97706;background:rgba(217,119,6,0.12);font-size:12px;',
           },
-          _(
-            'Multi-user access is enabled, and there are currently 0 active users. This inbound is locked and will not accept connections until an active user is added.',
-          ),
+          isWgProto
+            ? _(
+                'Multi-peer mode is enabled, and there are currently 0 active peers. This inbound will not accept connections until an active peer is added.',
+              )
+            : _(
+                'Multi-user access is enabled, and there are currently 0 active users. This inbound is locked and will not accept connections until an active user is added.',
+              ),
         ),
       );
     }
@@ -3572,7 +3627,9 @@ function showServerClientsModal(sectionId) {
         E(
           'div',
           { style: 'font-size:12px;opacity:0.75;padding:8px 0;' },
-          _('No users configured yet.'),
+          isWgProto
+            ? _('No peers configured yet.')
+            : _('No users configured yet.'),
         ),
       );
     } else {
@@ -3590,13 +3647,38 @@ function showServerClientsModal(sectionId) {
           Number(cli.total_limit_bytes || 0) > 0
             ? `${formatClientTrafficBytes(usedBytes)} / ${formatClientTrafficBytes(cli.total_limit_bytes)}`
             : formatClientTrafficBytes(usedBytes);
-        const fullSubUrl = cli.sub_url
+        const rawSubUrl = cli.sub_url
           ? `${typeof window !== 'undefined' && window.location ? window.location.origin : ''}${cli.sub_url}`
           : '';
+        const fullSubUrl =
+          rawSubUrl && isWgProto && !rawSubUrl.includes('format=')
+            ? `${rawSubUrl}${rawSubUrl.includes('?') ? '&' : '?'}format=conf`
+            : rawSubUrl;
+        const peerPubKey = String(cli.wg_public_key || '').trim();
+        const shortPubKey =
+          peerPubKey.length > 20
+            ? `${peerPubKey.slice(0, 12)}...${peerPubKey.slice(-6)}`
+            : peerPubKey;
+        const peerConfText = String(cli.wg_conf || '').trim();
+        const peerVpnUri =
+          isWgProto && cli.wg_private_key
+            ? buildAwgAmneziaVpnUri(sectionId, undefined, {
+                clientPrivateKey: cli.wg_private_key,
+                clientAddress: cli.wg_client_ip,
+                peerName: cli.name || cli.id,
+              })
+            : '';
+        const shareUriForQr = peerVpnUri || String(cli.uri || '').trim();
 
         const qrPreviewBox = E('div', {
           style: 'display:none;margin-top:8px;text-align:center;',
         });
+
+        const safePeerSlug =
+          String(cli.name || cli.id || 'peer')
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '-')
+            .replace(/^-+|-+$/g, '') || 'peer';
 
         const rowCard = E(
           'div',
@@ -3614,7 +3696,10 @@ function showServerClientsModal(sectionId) {
               [
                 E(
                   'div',
-                  { style: 'display:flex;align-items:center;gap:8px;' },
+                  {
+                    style:
+                      'display:flex;align-items:center;gap:8px;flex-wrap:wrap;',
+                  },
                   [
                     E(
                       'strong',
@@ -3632,6 +3717,16 @@ function showServerClientsModal(sectionId) {
                       },
                       statusLabel,
                     ),
+                    isWgProto && cli.wg_client_ip
+                      ? E(
+                          'span',
+                          {
+                            style:
+                              'font-size:11px;padding:2px 6px;border-radius:4px;background:rgba(59,130,246,0.12);font-family:monospace;',
+                          },
+                          cli.wg_client_ip,
+                        )
+                      : '',
                   ],
                 ),
                 E(
@@ -3640,12 +3735,41 @@ function showServerClientsModal(sectionId) {
                     style:
                       'font-size:12px;font-variant-numeric:tabular-nums;opacity:0.85;',
                   },
-                  `${_('Traffic')}: ${quotaText} · ${_('Expires')}: ${formatClientExpiryDate(cli.expiry_time)}`,
+                  isWgProto
+                    ? `${_('Public Key')}: ${shortPubKey || '-'} · ${_('Expires')}: ${formatClientExpiryDate(cli.expiry_time)}`
+                    : `${_('Traffic')}: ${quotaText} · ${_('Expires')}: ${formatClientExpiryDate(cli.expiry_time)}`,
                 ),
               ],
             ),
+            isWgProto && !peerConfText
+              ? E(
+                  'div',
+                  { style: 'font-size:11px;opacity:0.7;' },
+                  _(
+                    'Private key is stored on client device (public-key-only peer).',
+                  ),
+                )
+              : '',
             E('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [
-              cli.uri
+              isWgProto && peerConfText
+                ? E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn cbi-button cbi-button-action',
+                      style: 'padding:2px 8px;font-size:11px;',
+                      click: (ev) => {
+                        ev.preventDefault();
+                        downloadTextFile(
+                          `tachyon-${sectionId}-${safePeerSlug}.conf`,
+                          peerConfText,
+                        );
+                      },
+                    },
+                    _('Download .conf'),
+                  )
+                : '',
+              isWgProto && peerConfText
                 ? E(
                     'button',
                     {
@@ -3654,13 +3778,57 @@ function showServerClientsModal(sectionId) {
                       style: 'padding:2px 8px;font-size:11px;',
                       click: (ev) => {
                         ev.preventDefault();
-                        copyText(cli.uri);
+                        copyText(peerConfText);
                       },
                     },
-                    _('Copy URI'),
+                    _('Copy .conf'),
                   )
                 : '',
-              cli.uri
+              isWgProto && peerVpnUri
+                ? E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn cbi-button cbi-button-neutral',
+                      style: 'padding:2px 8px;font-size:11px;',
+                      click: (ev) => {
+                        ev.preventDefault();
+                        copyText(peerVpnUri);
+                      },
+                    },
+                    _('Copy vpn://'),
+                  )
+                : !isWgProto && cli.uri
+                  ? E(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'btn cbi-button cbi-button-neutral',
+                        style: 'padding:2px 8px;font-size:11px;',
+                        click: (ev) => {
+                          ev.preventDefault();
+                          copyText(cli.uri);
+                        },
+                      },
+                      _('Copy URI'),
+                    )
+                  : '',
+              isWgProto && peerPubKey
+                ? E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn cbi-button cbi-button-neutral',
+                      style: 'padding:2px 8px;font-size:11px;',
+                      click: (ev) => {
+                        ev.preventDefault();
+                        copyText(peerPubKey);
+                      },
+                    },
+                    _('Copy Public Key'),
+                  )
+                : '',
+              shareUriForQr
                 ? E(
                     'button',
                     {
@@ -3670,7 +3838,7 @@ function showServerClientsModal(sectionId) {
                       click: (ev) => {
                         ev.preventDefault();
                         if (qrPreviewBox.style.display === 'none') {
-                          const svgUri = qrSvgDataUri(cli.uri);
+                          const svgUri = qrSvgDataUri(shareUriForQr);
                           qrPreviewBox.textContent = '';
                           if (svgUri) {
                             qrPreviewBox.appendChild(
@@ -3724,27 +3892,29 @@ function showServerClientsModal(sectionId) {
                 },
                 cli.enabled ? _('Disable') : _('Enable'),
               ),
-              E(
-                'button',
-                {
-                  type: 'button',
-                  class: 'btn cbi-button cbi-button-neutral',
-                  style: 'padding:2px 8px;font-size:11px;',
-                  click: async (ev) => {
-                    ev.preventDefault();
-                    await callJsonApi(
-                      '/api/servers/clients/reset-traffic',
-                      'POST',
-                      {
-                        server_id: sectionId,
-                        client_id: cli.id,
+              !isWgProto
+                ? E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn cbi-button cbi-button-neutral',
+                      style: 'padding:2px 8px;font-size:11px;',
+                      click: async (ev) => {
+                        ev.preventDefault();
+                        await callJsonApi(
+                          '/api/servers/clients/reset-traffic',
+                          'POST',
+                          {
+                            server_id: sectionId,
+                            client_id: cli.id,
+                          },
+                        );
+                        await reloadClients();
                       },
-                    );
-                    await reloadClients();
-                  },
-                },
-                _('Reset Traffic'),
-              ),
+                    },
+                    _('Reset Traffic'),
+                  )
+                : '',
               E(
                 'button',
                 {
@@ -3774,18 +3944,29 @@ function showServerClientsModal(sectionId) {
     const nameInput = E('input', {
       type: 'text',
       class: 'cbi-input-text',
-      placeholder: _('User name (e.g. Alice)'),
+      placeholder: isWgProto
+        ? _('Peer name (e.g. Phone)')
+        : _('User name (e.g. Alice)'),
       style: 'flex:1;min-width:140px;',
     });
     const secretInput = E('input', {
       type: 'text',
       class: 'cbi-input-text',
-      value: ['vless', 'vmess', 'tuic', 'tewfai'].includes(protocol)
-        ? generateClientUuidV4()
-        : '',
-      placeholder: ['vless', 'vmess', 'tuic', 'tewfai'].includes(protocol)
-        ? _('UUID (auto if empty)')
-        : _('Password (auto if empty)'),
+      value:
+        !isWgProto && ['vless', 'vmess', 'tuic', 'tewfai'].includes(protocol)
+          ? generateClientUuidV4()
+          : '',
+      placeholder: isWgProto
+        ? _('Client public key (auto-generate keypair if empty)')
+        : ['vless', 'vmess', 'tuic', 'tewfai'].includes(protocol)
+          ? _('UUID (auto if empty)')
+          : _('Password (auto if empty)'),
+      style: 'flex:1;min-width:180px;',
+    });
+    const wgIpInput = E('input', {
+      type: 'text',
+      class: 'cbi-input-text',
+      placeholder: _('Client IP (auto if empty, e.g. 10.8.0.3/32)'),
       style: 'flex:1;min-width:180px;',
     });
     const quotaGbInput = E('input', {
@@ -3820,11 +4001,14 @@ function showServerClientsModal(sectionId) {
           errLine.style.display = 'none';
           const name = String(nameInput.value || '').trim();
           if (!name) {
-            errLine.textContent = _('Enter user name');
+            errLine.textContent = isWgProto
+              ? _('Enter peer name')
+              : _('Enter user name');
             errLine.style.display = 'block';
             return;
           }
           const secret = String(secretInput.value || '').trim();
+          const wgIp = String(wgIpInput.value || '').trim();
           const gb = Math.max(0, Number(quotaGbInput.value || 0));
           const days = Math.max(0, Number(expiryPreset.value || 0));
           const nowSec = Math.floor(Date.now() / 1000);
@@ -3836,14 +4020,22 @@ function showServerClientsModal(sectionId) {
           try {
             await callJsonApi('/api/servers/clients', 'POST', {
               server_id: sectionId,
-              client: {
-                name,
-                enabled: true,
-                ...(isUuidProto ? { uuid: secret } : { password: secret }),
-                total_limit_bytes:
-                  gb > 0 ? Math.round(gb * 1024 * 1024 * 1024) : 0,
-                expiry_time: expiryTime,
-              },
+              client: isWgProto
+                ? {
+                    name,
+                    enabled: true,
+                    ...(secret ? { wg_public_key: secret } : {}),
+                    ...(wgIp ? { wg_client_ip: wgIp } : {}),
+                    expiry_time: expiryTime,
+                  }
+                : {
+                    name,
+                    enabled: true,
+                    ...(isUuidProto ? { uuid: secret } : { password: secret }),
+                    total_limit_bytes:
+                      gb > 0 ? Math.round(gb * 1024 * 1024 * 1024) : 0,
+                    expiry_time: expiryTime,
+                  },
             });
             await reloadClients();
           } catch (e) {
@@ -3854,7 +4046,7 @@ function showServerClientsModal(sectionId) {
           }
         },
       },
-      _('Add user'),
+      isWgProto ? _('Add peer') : _('Add user'),
     );
 
     const formBox = E(
@@ -3864,26 +4056,38 @@ function showServerClientsModal(sectionId) {
           'padding:10px 12px;border:1px solid rgba(128,128,128,0.22);border-radius:8px;display:flex;flex-direction:column;gap:8px;',
       },
       [
-        E('div', { style: 'font-weight:600;font-size:12px;' }, _('Add User')),
         E(
           'div',
-          { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' },
-          [nameInput, secretInput],
+          { style: 'font-weight:600;font-size:12px;' },
+          isWgProto ? _('Add Peer') : _('Add User'),
         ),
         E(
           'div',
           { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' },
-          [
-            E(
-              'span',
-              { style: 'font-size:12px;' },
-              `${_('Limit (GiB, 0=unlim)')}:`,
-            ),
-            quotaGbInput,
-            E('span', { style: 'font-size:12px;' }, `${_('Expiry')}:`),
-            expiryPreset,
-            addBtn,
-          ],
+          isWgProto
+            ? [nameInput, wgIpInput, secretInput]
+            : [nameInput, secretInput],
+        ),
+        E(
+          'div',
+          { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' },
+          isWgProto
+            ? [
+                E('span', { style: 'font-size:12px;' }, `${_('Expiry')}:`),
+                expiryPreset,
+                addBtn,
+              ]
+            : [
+                E(
+                  'span',
+                  { style: 'font-size:12px;' },
+                  `${_('Limit (GiB, 0=unlim)')}:`,
+                ),
+                quotaGbInput,
+                E('span', { style: 'font-size:12px;' }, `${_('Expiry')}:`),
+                expiryPreset,
+                addBtn,
+              ],
         ),
         errLine,
       ],
@@ -3910,7 +4114,7 @@ function showServerClientsModal(sectionId) {
   };
 
   ui.showModal(
-    `${_('Users')}: ${serverName}`,
+    `${isWgProto ? _('Peers') : _('Users')}: ${serverName}`,
     [
       wrap,
       E('div', { class: 'button-row' }, [
@@ -4010,7 +4214,9 @@ function renderServerRowActions(sectionRef, sectionId) {
     (typeof main.isLightEdition !== 'function' || !main.isLightEdition()) &&
     MULTI_USER_SERVER_PROTOCOLS.has(getProtocol(sectionId))
   ) {
-    const usersLabel = _('Users');
+    const proto = getProtocol(sectionId);
+    const usersLabel =
+      proto === 'awg' || proto === 'wireguard' ? _('Peers') : _('Users');
     actionButtons.push(
       E(
         'button',
@@ -4018,7 +4224,7 @@ function renderServerRowActions(sectionRef, sectionId) {
           type: 'button',
           title: usersLabel,
           'aria-label': usersLabel,
-          class: 'btn cbi-button cbi-button-neutral',
+          class: 'btn cbi-button cbi-button-neutral fkp-server-clients-button',
           click: (ev) => {
             ev.preventDefault();
             ev.stopPropagation();
@@ -6051,10 +6257,15 @@ function configureServerSection(sectionRef, options = {}) {
   };
 
   if (typeof main.registerServerSectionController === 'function') {
-    main.registerServerSectionController(sectionRef, {
+    const controllerCallbacks: Record<string, any> = {
       showServerInfoModal: (sectionId) => showServerInfoModal(sectionId),
       showSubscriptionModal: () => showSubscriptionModal(sectionRef),
-    });
+    };
+    /* @tachyon-full-only:start */
+    controllerCallbacks.showServerClientsModal = (sectionId) =>
+      showServerClientsModal(sectionId);
+    /* @tachyon-full-only:end */
+    main.registerServerSectionController(sectionRef, controllerCallbacks);
   }
 }
 

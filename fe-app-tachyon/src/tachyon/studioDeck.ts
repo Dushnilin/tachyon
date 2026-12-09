@@ -21,9 +21,28 @@ import { TachyonShellMethods } from './methods';
 import { qrSvgDataUri } from '../helpers/qr';
 import { showToast } from '../helpers/showToast';
 import {
+  openServerClientsModalForSection,
   openServerInfoModalForSection,
   openServerSubscriptionModal,
 } from './tabs/dashboard/inboundServers';
+
+const STUDIO_MULTI_USER_SERVER_PROTOCOLS = new Set([
+  'vless',
+  'vmess',
+  'trojan',
+  'hysteria2',
+  'tuic',
+  'anytls',
+  'shadowsocks',
+  'http',
+  'socks',
+  'mixed',
+  'naive',
+  'tewfai',
+  'wdtt',
+  'awg',
+  'wireguard',
+]);
 import {
   buildFaviconCandidateUrls,
   openSectionIconPickerModal,
@@ -6662,6 +6681,26 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
         }
       };
 
+      const isMultiUserServer =
+        hasEditionFeature('server_inbounds') &&
+        STUDIO_MULTI_USER_SERVER_PROTOCOLS.has(proto);
+      const isWgServerProto = proto === 'awg' || proto === 'wireguard';
+      const triggerServerClientsModal = (ev: MouseEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (openServerClientsModalForSection(sid)) {
+          return;
+        }
+        const backingBtn = containerEl.querySelector(
+          `#cbi-${UCI_PACKAGE}-${sid} .fkp-server-clients-button, tr[data-sid="${sid}"] .fkp-server-clients-button`,
+        ) as HTMLElement | null;
+        if (backingBtn) {
+          backingBtn.click();
+        } else {
+          openEditModal();
+        }
+      };
+
       const card = E(
         'div',
         {
@@ -6742,6 +6781,37 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                 E('span', {}, tr('QR / Подключение', 'QR / Client Link')),
               ],
             ),
+            ...(isMultiUserServer
+              ? [
+                  E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'tachyon-studio-action-btn',
+                      title: isWgServerProto
+                        ? tr(
+                            'Управление пирами и конфигурациями клиентов',
+                            'Manage peers & client configs',
+                          )
+                        : tr(
+                            'Управление пользователями сервера',
+                            'Manage server users',
+                          ),
+                      click: triggerServerClientsModal,
+                    },
+                    [
+                      renderUsersIcon(13),
+                      E(
+                        'span',
+                        {},
+                        isWgServerProto
+                          ? tr('Пиры', 'Peers')
+                          : tr('Пользователи', 'Users'),
+                      ),
+                    ],
+                  ),
+                ]
+              : []),
             E(
               'button',
               {

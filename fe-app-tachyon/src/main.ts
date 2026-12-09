@@ -169,6 +169,7 @@ export {
 } from './tachyon/tabs/dashboard/dashboardLayout';
 export {
   navigateToServerInbound,
+  openServerClientsModalForSection,
   openServerInfoModalForSection,
   registerServerSectionController,
   renderInboundServersDashboardWidget,

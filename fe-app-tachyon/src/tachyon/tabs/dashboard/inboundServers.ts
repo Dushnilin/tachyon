@@ -111,6 +111,7 @@ interface IClosedClientRecord {
 export interface IServerSectionControllerCallbacks {
   sectionRef: any;
   showServerInfoModal?: (sectionId: string) => void;
+  showServerClientsModal?: (sectionId: string) => void;
   showSubscriptionModal?: () => void;
 }
 
@@ -1937,6 +1938,14 @@ function stopServerTabPolling() {
 export function openServerInfoModalForSection(sectionId: string): boolean {
   if (registeredServerController?.showServerInfoModal) {
     registeredServerController.showServerInfoModal(sectionId);
+    return true;
+  }
+  return false;
+}
+
+export function openServerClientsModalForSection(sectionId: string): boolean {
+  if (registeredServerController?.showServerClientsModal) {
+    registeredServerController.showServerClientsModal(sectionId);
     return true;
   }
   return false;

@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-09 14:19+0300\n"
-"PO-Revision-Date: 2026-12-09 14:19+0300\n"
+"POT-Creation-Date: 2026-12-09 16:38+0300\n"
+"PO-Revision-Date: 2026-12-09 16:38+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -506,6 +506,9 @@ msgstr "Добавить группу серверов"
 msgid "Add Outbound Server Group"
 msgstr "Добавить группу серверов (Outbound Group)"
 
+msgid "Add Peer"
+msgstr "Добавить пир"
+
 msgid "Add Prefix to Server Names"
 msgstr "Добавлять префикс к именам серверов"
 
@@ -577,6 +580,9 @@ msgstr "Добавить слово для исключения"
 
 msgid "Add include keyword"
 msgstr "Добавить ключевое слово"
+
+msgid "Add peer"
+msgstr "Добавить пир"
 
 msgid "Add prefix to nodes"
 msgstr "Добавить префикс к узлам"
@@ -2207,6 +2213,9 @@ msgstr "DNS клиента"
 msgid "Client DNS (optional)"
 msgstr "DNS клиента (необязательно)"
 
+msgid "Client IP (auto if empty, e.g. 10.8.0.3/32)"
+msgstr "IP клиента (авто, если пусто, напр. 10.8.0.3/32)"
+
 msgid "Client IP / MAC"
 msgstr "IP / MAC клиента"
 
@@ -2263,6 +2272,9 @@ msgstr "QR-код клиентской ссылки"
 
 msgid "Client link is not available yet"
 msgstr "Клиентская ссылка пока недоступна"
+
+msgid "Client public key (auto-generate keypair if empty)"
+msgstr "Публичный ключ клиента (автогенерация пары ключей, если пусто)"
 
 msgid "Client-only Light edition without inbound server hosting or extra modules"
 msgstr "Облегчённая клиентская редакция без входящих серверов и дополнительных модулей"
@@ -2693,6 +2705,9 @@ msgstr "Скопировано!"
 msgid "Copy"
 msgstr "Копировать"
 
+msgid "Copy .conf"
+msgstr "Копировать .conf"
+
 msgid "Copy Address"
 msgstr "Скопировать"
 
@@ -2704,6 +2719,9 @@ msgstr "Скопировать ссылку"
 
 msgid "Copy PAC snippet"
 msgstr "Копировать PAC-фрагмент"
+
+msgid "Copy Public Key"
+msgstr "Копировать публичный ключ"
 
 msgid "Copy Subscription URL"
 msgstr "Копировать URL подписки"
@@ -2740,6 +2758,9 @@ msgstr "Скопировать в буфер"
 
 msgid "Copy version"
 msgstr "Скопировать версию"
+
+msgid "Copy vpn://"
+msgstr "Копировать vpn://"
 
 msgid "Core"
 msgstr "Ядро"
@@ -4180,6 +4201,9 @@ msgstr "Введите час от 0 до 23"
 
 msgid "Enter or select a local device IP address."
 msgstr "Введите или выберите локальный IP-адрес устройства."
+
+msgid "Enter peer name"
+msgstr "Введите имя пира"
 
 msgid "Enter target host and click \"Run probe-tls\"."
 msgstr "Укажите домен/узел и нажмите «Запустить probe-tls»."
@@ -7253,6 +7277,12 @@ msgstr "Основная подписка"
 msgid "Main internet interface (e.g. wan). Used by default when reachable."
 msgstr "Основной интернет-интерфейс (например, wan). Используется по умолчанию, когда связь исправна."
 
+msgid "Manage peers & client configs"
+msgstr "Управление пирами и конфигурациями клиентов"
+
+msgid "Manage server users"
+msgstr "Управление пользователями сервера"
+
 msgid "Managed Daemons Status"
 msgstr "Статус управляемых демонов"
 
@@ -7595,6 +7625,9 @@ msgstr "Стратегия оценки Multi-URL"
 msgid "Multi-URL strategy"
 msgstr "Стратегия проверки URL"
 
+msgid "Multi-peer mode is enabled, and there are currently 0 active peers. This inbound will not accept connections until an active peer is added."
+msgstr "Режим нескольких пиров включён, но сейчас 0 активных пиров. Этот сервер не будет принимать подключения, пока не будет добавлен хотя бы один активный пир."
+
 msgid "Multi-user access is enabled, and there are currently 0 active users. This inbound is locked and will not accept connections until an active user is added."
 msgstr "Многопользовательский доступ включён, сейчас активных пользователей: 0. Входной узел заблокирован и не принимает подключения, пока не добавлен хотя бы один активный пользователь."
 
@@ -7915,6 +7948,9 @@ msgstr "Другие правила маркировки не найдены"
 
 msgid "No outbound statistics collected yet"
 msgstr "Нет накопленной статистики по направлениям"
+
+msgid "No peers configured yet."
+msgstr "Пиры ещё не настроены."
 
 msgid "No public firewall port required"
 msgstr "Публичный порт в firewall не требуется"
@@ -8723,6 +8759,12 @@ msgstr "Хэши / ключи пиров"
 msgid "Peer Public Key"
 msgstr "Публичный ключ пира"
 
+msgid "Peer name (e.g. Phone)"
+msgstr "Имя пира (напр. Телефон)"
+
+msgid "Peers"
+msgstr "Пиры"
+
 msgid "Penalty"
 msgstr "Штраф"
 
@@ -9143,6 +9185,9 @@ msgstr "Приватный ключ"
 msgid "Private MAC (Wi-Fi)"
 msgstr "Частный MAC (Wi-Fi)"
 
+msgid "Private key is stored on client device (public-key-only peer)."
+msgstr "Приватный ключ хранится на устройстве клиента (пир только с публичным ключом)."
+
 msgid "Private keys are stored on the router. DNS and command hooks from the file are not applied."
 msgstr "Приватные ключи хранятся на роутере. DNS и команды из файла не применяются."
 
@@ -9325,6 +9370,9 @@ msgstr "Изоляция публичного IP-адреса"
 
 msgid "Public IP not required for this configuration"
 msgstr "Публичный IP не требуется для этой конфигурации"
+
+msgid "Public Key"
+msgstr "Публичный ключ"
 
 msgid "Public host"
 msgstr "Публичный хост"
@@ -11231,6 +11279,9 @@ msgstr "Одновременная проверка внешнего IP-адре
 msgid "Singapore (sg)"
 msgstr "Сингапур (sg)"
 
+msgid "Single port multi-peer endpoint"
+msgstr "Многопользовательский узел на одном порту"
+
 msgid "Single ports or ranges (e.g. 80, 443, 1000-2000)."
 msgstr "Отдельные порты или диапазоны (например, 80, 443, 1000-2000)."
 
@@ -12772,6 +12823,9 @@ msgstr "MTU туннеля"
 
 msgid "Tunnel Network (CIDR)"
 msgstr "Сеть туннеля (CIDR)"
+
+msgid "Tunnel subnet"
+msgstr "Подсеть туннеля"
 
 msgid "Tunnels & Protocols"
 msgstr "Туннели и протоколы"
@@ -17224,9 +17278,6 @@ msgstr "Сохраняет кэш FakeIP между перезагрузками
 
 msgid "Configure User-Agent в the item settings"
 msgstr "Настройте User-Agent в параметрах элемента"
-
-msgid "Public Key"
-msgstr "Публичный ключ"
 
 msgid "Installed build \\u2192 Available build"
 msgstr "Установленная сборка \\u2192 Доступная сборка"

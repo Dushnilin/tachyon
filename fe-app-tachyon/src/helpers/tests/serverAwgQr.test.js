@@ -340,4 +340,54 @@ PersistentKeepalive = 25
     const check = validateVpnUrl(vpnUri);
     expect(check.valid).toBe(true);
   });
+
+  it('supports per-peer private key and IP overrides and enables multi-peer AWG/WireGuard UI', () => {
+    const h = loadServerHelpers({
+      'awg1.label': 'Router AWG',
+      'awg1.listen_port': '51820',
+      'awg1.public_host': '198.51.100.10',
+      'awg1.awg_version': '2.0',
+      'awg1.awg_client_private_key': 'LEGACY_PRIV_KEY',
+      'awg1.awg_server_public_key':
+        'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=',
+      'awg1.awg_client_address': '10.8.0.2/32',
+      'awg1.awg_dns': '10.8.0.1',
+      'awg1.awg_mtu': '1280',
+      'awg1.awg_keepalive': '25',
+    });
+
+    const peerConf = h.buildAwgClientConfig('awg1', '2.0', {
+      clientPrivateKey: 'PEER2_PRIV_KEY',
+      clientAddress: '10.8.0.3/32',
+    });
+    expect(peerConf).toContain('PrivateKey = PEER2_PRIV_KEY');
+    expect(peerConf).toContain('Address = 10.8.0.3/32');
+    expect(peerConf).not.toContain('LEGACY_PRIV_KEY');
+
+    const peerVpnUri = h.buildAwgAmneziaVpnUri('awg1', '2.0', {
+      clientPrivateKey: 'PEER2_PRIV_KEY',
+      clientAddress: '10.8.0.3/32',
+      peerName: 'Laptop',
+    });
+    expect(peerVpnUri.startsWith('vpn://')).toBe(true);
+    let b64 = peerVpnUri
+      .slice('vpn://'.length)
+      .replace(/-/g, '+')
+      .replace(/_/g, '/');
+    while (b64.length % 4) b64 += '=';
+    const rawBytes = Buffer.from(b64, 'base64');
+    const parsed = JSON.parse(
+      zlib.inflateSync(rawBytes.subarray(4)).toString('utf8'),
+    );
+    expect(parsed.description).toBe('Router AWG (Laptop)');
+    const lastCfg = JSON.parse(parsed.containers[0].awg.last_config);
+    expect(lastCfg.client_priv_key).toBe('PEER2_PRIV_KEY');
+    expect(lastCfg.client_ip).toBe('10.8.0.3');
+
+    const serverSource = fs.readFileSync(serverTsPath, 'utf8');
+    expect(serverSource).toMatch(/MULTI_USER_SERVER_PROTOCOLS[\s\S]*?'awg'/);
+    expect(serverSource).toMatch(
+      /MULTI_USER_SERVER_PROTOCOLS[\s\S]*?'wireguard'/,
+    );
+  });
 });
