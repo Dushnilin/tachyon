@@ -6,11 +6,9 @@ import { TachyonShellMethods } from '../../methods';
 import { store, type StoreType } from '../../services';
 import type { Tachyon } from '../../types';
 import {
-  getActiveProgressModalController,
   setActiveProgressModalJobId,
   showUpdateProgressModal,
 } from './partials/renderUpdateProgressModal';
-import { safeReloadPage } from './sessionJobs';
 
 let editionSwitchWithCore = true;
 let editionPreflightBusy = false;
@@ -92,14 +90,11 @@ async function executeEditionSwitch(
   withCore: boolean,
 ): Promise<void> {
   const targetLabel = targetEdition === 'light' ? 'Light' : 'Full';
-  let modalController = getActiveProgressModalController();
-  if (!modalController) {
-    modalController = showUpdateProgressModal({
-      component: 'tachyon',
-      action: 'reinstall',
-      componentTitle: `Tachyon (${targetLabel})`,
-    });
-  }
+  const modalController = showUpdateProgressModal({
+    component: 'tachyon',
+    action: 'reinstall',
+    componentTitle: `Tachyon (${targetLabel})`,
+  });
 
   try {
     const startRes = await TachyonShellMethods.switchEdition(
@@ -125,8 +120,11 @@ async function executeEditionSwitch(
             'Редакция переключена. Страница будет перезагружена.',
             'Edition switched. Reloading page.',
           ),
+        {
+          reloadPage: true,
+          expectedEdition: targetEdition,
+        },
       );
-      setTimeout(() => void safeReloadPage(), 1500);
       return;
     }
 
@@ -150,8 +148,11 @@ async function executeEditionSwitch(
             'Переключение редакции завершено. Страница обновляется.',
             'Edition switch complete. Reloading page.',
           ),
+        {
+          reloadPage: true,
+          expectedEdition: targetEdition,
+        },
       );
-      setTimeout(() => void safeReloadPage(), 1500);
     } else {
       modalController.completeError(
         waitRes.error ||

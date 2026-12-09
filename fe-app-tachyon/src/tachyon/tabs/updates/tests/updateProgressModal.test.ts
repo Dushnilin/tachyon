@@ -310,4 +310,141 @@ describe('renderUpdateProgressModal', () => {
     controller.close();
     vi.useRealTimers();
   });
+
+  it('waits past delayed service restart and old version before reloading even when modal started for core', async () => {
+    vi.useFakeTimers();
+    mockUi.showModal.mockReset();
+    mockUi.hideModal.mockReset();
+
+    const { TachyonShellMethods } = await import('../../../methods');
+    const sessionJobs = await import('../sessionJobs');
+    const { showUpdateProgressModal } = await import(
+      '../partials/renderUpdateProgressModal'
+    );
+
+    const reloadSpy = vi
+      .spyOn(sessionJobs, 'safeReloadPage')
+      .mockResolvedValue(undefined as never);
+    let poll = 0;
+    const sysSpy = vi
+      .spyOn(TachyonShellMethods, 'getSystemInfo')
+      .mockImplementation(async () => {
+        poll += 1;
+        if (poll === 1) {
+          return {
+            success: true,
+            data: {
+              tachyon_version: '2.0.2-beta.8',
+              tachyon_commit_sha: '64ae0e9',
+            },
+          } as never;
+        }
+        return {
+          success: true,
+          data: {
+            tachyon_version: '2.0.2-beta.9',
+            tachyon_commit_sha: '179ab27',
+          },
+        } as never;
+      });
+
+    // Simulate a modal originally created with component 'tachyon-core' (updateAll flow fallback)
+    const controller = showUpdateProgressModal({
+      component: 'tachyon-core',
+      action: 'install',
+      componentTitle: 'Tachyon Core',
+      currentVersion: '0.7.5-beta.6',
+      targetVersion: '0.7.5-beta.7',
+    });
+
+    controller.completeSuccess('Tachyon updated to 2.0.2-beta.9', {
+      reloadPage: true,
+      expectedVersion: '2.0.2-beta.9',
+      expectedSha: '179ab27',
+    });
+
+    // Must NOT probe before the 3500ms initial delay covering backend `sleep 3` restart
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(sysSpy).not.toHaveBeenCalled();
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // First probe at 3500ms still gets dying 2.0.2-beta.8 -> must NOT reload
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(sysSpy).toHaveBeenCalledTimes(1);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // Second probe 1500ms later sees 2.0.2-beta.9 -> schedules reload after 800ms settle
+    await vi.advanceTimersByTimeAsync(2400);
+    expect(sysSpy).toHaveBeenCalledTimes(2);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+    controller.close();
+    vi.useRealTimers();
+  });
+
+  it('waits until expectedSha and expectedEdition match before reloading', async () => {
+    vi.useFakeTimers();
+    mockUi.showModal.mockReset();
+    mockUi.hideModal.mockReset();
+
+    const { TachyonShellMethods } = await import('../../../methods');
+    const sessionJobs = await import('../sessionJobs');
+    const { showUpdateProgressModal } = await import(
+      '../partials/renderUpdateProgressModal'
+    );
+
+    const reloadSpy = vi
+      .spyOn(sessionJobs, 'safeReloadPage')
+      .mockResolvedValue(undefined as never);
+    let poll = 0;
+    const sysSpy = vi
+      .spyOn(TachyonShellMethods, 'getSystemInfo')
+      .mockImplementation(async () => {
+        poll += 1;
+        if (poll === 1) {
+          return {
+            success: true,
+            data: {
+              tachyon_version: '2.0.2-beta.9',
+              tachyon_commit_sha: '1111111',
+              tachyon_edition: 'full',
+            },
+          } as never;
+        }
+        return {
+          success: true,
+          data: {
+            tachyon_version: '2.0.2-beta.9',
+            tachyon_commit_sha: '2222222',
+            tachyon_edition: 'light',
+          },
+        } as never;
+      });
+
+    const controller = showUpdateProgressModal({
+      component: 'tachyon',
+      action: 'reinstall',
+      componentTitle: 'Tachyon (Light)',
+      currentVersion: '2.0.2-beta.9',
+      targetVersion: '2.0.2-beta.9',
+    });
+
+    controller.completeSuccess('Edition switch complete', {
+      reloadPage: true,
+      expectedVersion: '2.0.2-beta.9',
+      expectedSha: '2222222',
+      expectedEdition: 'light',
+    });
+
+    await vi.advanceTimersByTimeAsync(3600);
+    expect(sysSpy).toHaveBeenCalledTimes(1);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2400);
+    expect(sysSpy).toHaveBeenCalledTimes(2);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+    controller.close();
+    vi.useRealTimers();
+  });
 });

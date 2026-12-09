@@ -579,16 +579,45 @@ async function refreshSystemInfoAfterMutation() {
   await ensureSystemInfo({ force: true, silent: true });
 }
 
-const RELOAD_POLL_INTERVAL_MS = 1000;
-const RELOAD_POLL_MAX_WAIT_MS = 30000;
+const RELOAD_POLL_INITIAL_DELAY_MS = 3500;
+const RELOAD_POLL_INTERVAL_MS = 1200;
+const RELOAD_POLL_MAX_WAIT_MS = 45000;
 
-async function waitForTachyonResponsive() {
+function normalizeShortSha(sha?: string): string {
+  const clean = (sha || '').trim().toLowerCase();
+  return clean.length >= 7 ? clean.slice(0, 7) : clean;
+}
+
+async function waitForTachyonResponsive(expected?: {
+  expectedVersion?: string;
+  expectedSha?: string;
+}) {
+  await new Promise((resolve) =>
+    setTimeout(resolve, RELOAD_POLL_INITIAL_DELAY_MS),
+  );
+  const targetVer = (expected?.expectedVersion || '').replace(/^v/i, '').trim();
+  const targetSha = normalizeShortSha(expected?.expectedSha);
   const deadline = Date.now() + RELOAD_POLL_MAX_WAIT_MS;
   while (Date.now() < deadline) {
     try {
-      const response = await TachyonShellMethods.getUiState();
+      const response = await TachyonShellMethods.getSystemInfo();
       if (response.success) {
-        return true;
+        const currentVer = (response.data?.tachyon_version || '')
+          .replace(/^v/i, '')
+          .trim();
+        const currentSha = normalizeShortSha(response.data?.tachyon_commit_sha);
+        const verMismatch = Boolean(
+          targetVer && currentVer && currentVer !== targetVer,
+        );
+        const shaMismatch = Boolean(
+          targetSha &&
+            currentSha &&
+            currentSha !== targetSha &&
+            (!targetVer || targetVer === currentVer),
+        );
+        if (!verMismatch && !shaMismatch) {
+          return true;
+        }
       }
     } catch {
       // Backend is restarting — keep polling until it answers again.
@@ -600,14 +629,20 @@ async function waitForTachyonResponsive() {
   return false;
 }
 
-function reloadPageAfterTachyonUpdate(jobId?: string) {
+function reloadPageAfterTachyonUpdate(
+  jobId?: string,
+  expected?: {
+    expectedVersion?: string;
+    expectedSha?: string;
+  },
+) {
   if (jobId) {
     saveHandledJobToSession(jobId);
   }
-  // Reload only after the restarted backend actually answers get_ui_state:
+  // Reload only after the restarted backend actually answers with the new build:
   // a fixed delay either reloaded too early (tab hung on stale component
   // action state) or wasted seconds on fast routers.
-  void waitForTachyonResponsive().finally(() => {
+  void waitForTachyonResponsive(expected).finally(() => {
     void safeReloadPage();
   });
 }
@@ -804,14 +839,23 @@ async function applyCompletedComponentAction({
         ? _('Tachyon updated to') + ' ' + (result.latest_version || '')
         : _('Tachyon has been installed');
 
+    const expectedVersion =
+      result.latest_version || result.current_version || '';
+    const expectedSha = result.latest_sha || result.current_sha || '';
+
     if (notify) {
       showToast(tachyonSuccessMsg, 'success', 1200);
       if (modalController) {
         modalController.completeSuccess(tachyonSuccessMsg, {
           reloadPage: true,
+          expectedVersion,
+          expectedSha,
         });
       } else {
-        reloadPageAfterTachyonUpdate(result.job_id);
+        reloadPageAfterTachyonUpdate(result.job_id, {
+          expectedVersion,
+          expectedSha,
+        });
       }
     } else {
       modalController?.completeSuccess(tachyonSuccessMsg);
@@ -1107,18 +1151,15 @@ async function handleComponentAction(
   const currentSha = checkResult?.current_sha;
   const targetSha = checkResult?.latest_sha;
 
-  let modalController = getActiveProgressModalController();
-  if (!modalController) {
-    modalController = showUpdateProgressModal({
-      component: button.component,
-      action: button.action,
-      componentTitle: cardTitle,
-      currentVersion,
-      targetVersion,
-      currentSha,
-      targetSha,
-    });
-  }
+  const modalController = showUpdateProgressModal({
+    component: button.component,
+    action: button.action,
+    componentTitle: cardTitle,
+    currentVersion,
+    targetVersion,
+    currentSha,
+    targetSha,
+  });
 
   let jobId = '';
   let ownsJobFollow = false;

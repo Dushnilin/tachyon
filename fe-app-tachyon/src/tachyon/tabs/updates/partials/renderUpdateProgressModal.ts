@@ -26,6 +26,9 @@ export interface UpdateProgressModalOptions {
 export interface CompleteSuccessOptions {
   autoCloseMs?: number;
   reloadPage?: boolean;
+  expectedVersion?: string;
+  expectedSha?: string;
+  expectedEdition?: Tachyon.EditionName;
   onInstall?: () => void;
   installText?: string;
 }
@@ -491,8 +494,33 @@ export function showUpdateProgressModal(
         );
 
         const probeAndReload = async () => {
-          // Pause 1.5s initially to allow init scripts and rpcd reload to commence
-          await new Promise((resolve) => setTimeout(resolve, 1500));
+          // Wait past the backend's delayed restart (`sleep 3`) before probing
+          // so the browser never reloads against the outgoing process.
+          await new Promise((resolve) => setTimeout(resolve, 3500));
+
+          const targetVer = (
+            opts.expectedVersion ||
+            currentModalVersions.targetVersion ||
+            ''
+          )
+            .replace(/^v/i, '')
+            .trim();
+          const targetSha = formatSha(
+            opts.expectedSha || currentModalVersions.targetSha,
+          ).toLowerCase();
+          const targetEdition = (opts.expectedEdition || '')
+            .trim()
+            .toLowerCase();
+          const initialVer = (currentModalVersions.currentVersion || '')
+            .replace(/^v/i, '')
+            .trim();
+          const initialSha = formatSha(
+            currentModalVersions.currentSha,
+          ).toLowerCase();
+          const verifyTargetIdentity =
+            options.component === 'tachyon' ||
+            Boolean(targetVer || targetSha || targetEdition);
+          let sawUnavailable = false;
 
           while (
             reloadProbeActive &&
@@ -505,18 +533,52 @@ export function showUpdateProgressModal(
             try {
               const res = await TachyonShellMethods.getSystemInfo();
               if (res && res.success) {
-                const targetVer = currentModalVersions.targetVersion
-                  ?.replace(/^v/i, '')
-                  .trim();
                 const currentVer = res.data?.tachyon_version
                   ?.replace(/^v/i, '')
                   .trim();
+                const currentSha = formatSha(
+                  res.data?.tachyon_commit_sha,
+                ).toLowerCase();
+                const currentEdition = (res.data?.tachyon_edition || '')
+                  .trim()
+                  .toLowerCase();
+
+                const verMismatch = Boolean(
+                  targetVer && currentVer && currentVer !== targetVer,
+                );
+                const shaMismatch = Boolean(
+                  targetSha &&
+                    currentSha &&
+                    currentSha !== targetSha &&
+                    (!targetVer || targetVer === currentVer),
+                );
+                const editionMismatch = Boolean(
+                  targetEdition &&
+                    currentEdition &&
+                    currentEdition !== targetEdition,
+                );
+
                 if (
-                  options.component === 'tachyon' &&
-                  targetVer &&
-                  currentVer &&
-                  currentVer !== targetVer &&
+                  verifyTargetIdentity &&
+                  (verMismatch || shaMismatch || editionMismatch) &&
                   attempt < maxAttempts - 2
+                ) {
+                  await new Promise((resolve) => setTimeout(resolve, 1500));
+                  continue;
+                }
+
+                // When reinstalling an identical build (same version and SHA),
+                // ensure we observed the restart gap or at least 2 clean probes.
+                const expectingIdentityChange = Boolean(
+                  (targetVer && targetVer !== initialVer) ||
+                    (targetSha && targetSha !== initialSha) ||
+                    targetEdition,
+                );
+                if (
+                  verifyTargetIdentity &&
+                  !expectingIdentityChange &&
+                  !sawUnavailable &&
+                  attempt < 2
                 ) {
                   await new Promise((resolve) => setTimeout(resolve, 1500));
                   continue;
@@ -533,8 +595,10 @@ export function showUpdateProgressModal(
                 await safeReloadPage();
                 return;
               }
+              sawUnavailable = true;
             } catch (_err) {
               // RPC is unavailable while daemon/rpcd is reloading; keep probing
+              sawUnavailable = true;
             }
 
             await new Promise((resolve) => setTimeout(resolve, 1500));
