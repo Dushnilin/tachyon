@@ -737,20 +737,30 @@ impl StreamEngine {
             .ok_or_else(|| anyhow::anyhow!("torrent {key} not found"))?;
         rt.touch();
 
-        // Re-open storage if previously closed
-        if let Some(st) = rt.storage.read().await.as_ref()
-            && st.is_closed()
-            && let Some(meta) = rt.meta.read().await.clone()
-        {
+        // Release the read guard before trying to acquire a write guard.
+        let storage_closed = rt
+            .storage
+            .read()
+            .await
+            .as_ref()
+            .is_some_and(|st| st.is_closed());
+        let meta = if storage_closed {
+            rt.meta.read().await.clone()
+        } else {
+            None
+        };
+        if let Some(meta) = meta {
             let s = self.get_settings().await;
             let disk_dir = self.resolve_disk_dir_for_torrent(&s, &rt.hash);
-            let fresh = PieceStorage::new(
-                meta,
-                s.cache_size_mb * 1024 * 1024,
-                s.readahead_pieces,
-                disk_dir,
-            );
-            *rt.storage.write().await = Some(fresh);
+            let mut storage = rt.storage.write().await;
+            if storage.as_ref().is_some_and(|st| st.is_closed()) {
+                *storage = Some(PieceStorage::new(
+                    meta,
+                    s.cache_size_mb * 1024 * 1024,
+                    s.readahead_pieces,
+                    disk_dir,
+                ));
+            }
         }
 
         if rt
@@ -1109,4 +1119,49 @@ async fn fetch_http_bytes(url: &str, direct_bypass: bool) -> Result<Vec<u8>> {
         bail!("http fetch failed: {}", head.lines().next().unwrap_or(""));
     }
     Ok(raw[pos + 4..].to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn resumes_torrent_after_storage_is_closed() {
+        let settings = StreamSettings {
+            enable_dht: false,
+            ..StreamSettings::default()
+        };
+        let engine = StreamEngine::new(0, None, false, settings);
+        let info_hash = [1; 20];
+        let hash = to_hex(&info_hash);
+        engine
+            .add_torrent(&hash, TorrentExtra::default(), None, false)
+            .await
+            .unwrap();
+        let rt = engine.torrents.read().await.get(&hash).unwrap().clone();
+        let meta = TorrentMeta {
+            info_hash,
+            hash_hex: hash.clone(),
+            name: "sample".into(),
+            piece_length: 1,
+            total_size: 1,
+            piece_hashes: vec![[0; 20]],
+            files: vec![],
+            trackers: vec![],
+            raw_info: vec![],
+        };
+        engine.ensure_storage_for_meta(&rt, meta).await;
+        engine.stop_swarm(&rt).await;
+
+        let (_, storage) = tokio::time::timeout(
+            Duration::from_secs(1),
+            engine.wait_for_storage(&hash, Duration::from_secs(1)),
+        )
+        .await
+        .expect("resuming a torrent must not deadlock")
+        .unwrap();
+        assert!(!storage.is_closed());
+        assert_eq!(engine.list_torrents().await.len(), 1);
+        engine.shutdown();
+    }
 }
