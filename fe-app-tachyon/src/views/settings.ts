@@ -6107,7 +6107,13 @@ function createSettingsContent(section, capabilities) {
         style:
           'border:1px solid rgba(128,128,128,0.28);border-radius:8px;padding:12px;background:rgba(128,128,128,0.04);',
       },
-      [E('div', { style: 'opacity:0.75;' }, _tr('Загрузка сценариев…', 'Loading profiles…'))],
+      [
+        E(
+          'div',
+          { style: 'opacity:0.75;' },
+          _tr('Загрузка сценариев…', 'Loading profiles…'),
+        ),
+      ],
     );
 
     let stateOverview = null;
@@ -6126,11 +6132,39 @@ function createSettingsContent(section, capabilities) {
 
     const slugifyRu = (raw, existing) => {
       const trMap = {
-        а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e',
-        ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm',
-        н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u',
-        ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sch',
-        ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+        а: 'a',
+        б: 'b',
+        в: 'v',
+        г: 'g',
+        д: 'd',
+        е: 'e',
+        ё: 'e',
+        ж: 'zh',
+        з: 'z',
+        и: 'i',
+        й: 'y',
+        к: 'k',
+        л: 'l',
+        м: 'm',
+        н: 'n',
+        о: 'o',
+        п: 'p',
+        р: 'r',
+        с: 's',
+        т: 't',
+        у: 'u',
+        ф: 'f',
+        х: 'h',
+        ц: 'ts',
+        ч: 'ch',
+        ш: 'sh',
+        щ: 'sch',
+        ъ: '',
+        ы: 'y',
+        ь: '',
+        э: 'e',
+        ю: 'yu',
+        я: 'ya',
       };
       const baseRaw = String(raw || '')
         .trim()
@@ -6160,14 +6194,21 @@ function createSettingsContent(section, capabilities) {
           : activeProf?.name || activeSlug;
       const mwan = stateOverview.mwan3 || {};
       const secs = (stateOverview.sections || []).filter(
-        (s) => s.action !== 'hosts' && s.connection_type !== 'hosts' && s.action !== 'dns',
+        (s) =>
+          s.action !== 'hosts' &&
+          s.connection_type !== 'hosts' &&
+          s.action !== 'dns',
       );
 
       const children = [];
 
       // Status strip
       const statusChildren = [
-        E('span', { style: 'font-weight:600;' }, `${_tr('Активный сценарий', 'Active Profile')}: ${activeLabel}`),
+        E(
+          'span',
+          { style: 'font-weight:600;' },
+          `${_tr('Активный сценарий', 'Active Profile')}: ${activeLabel}`,
+        ),
         E(
           'span',
           {
@@ -6177,7 +6218,11 @@ function createSettingsContent(section, capabilities) {
           isManual ? _tr('Вручную', 'Manual') : _tr('Авто', 'Auto'),
         ),
         stateOverview.reason
-          ? E('span', { style: 'font-size:12px;opacity:0.75;' }, `(${stateOverview.reason})`)
+          ? E(
+              'span',
+              { style: 'font-size:12px;opacity:0.75;' },
+              `(${stateOverview.reason})`,
+            )
           : null,
       ].filter(Boolean);
 
@@ -6193,12 +6238,22 @@ function createSettingsContent(section, capabilities) {
                 if (busy) return;
                 busy = true;
                 try {
-                  stateOverview = await apiJson('/api/routing-profiles/activate', 'POST', {
-                    profile: 'auto',
-                  });
+                  stateOverview = await apiJson(
+                    '/api/routing-profiles/activate',
+                    'POST',
+                    {
+                      profile: 'auto',
+                    },
+                  );
                   ui.addNotification(
                     null,
-                    E('p', _tr('Включено автоматическое переключение сценариев.', 'Automatic profile switching enabled.')),
+                    E(
+                      'p',
+                      _tr(
+                        'Включено автоматическое переключение сценариев.',
+                        'Automatic profile switching enabled.',
+                      ),
+                    ),
                     'info',
                   );
                 } catch (e) {
@@ -6217,7 +6272,10 @@ function createSettingsContent(section, capabilities) {
       children.push(
         E(
           'div',
-          { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;' },
+          {
+            style:
+              'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;',
+          },
           statusChildren,
         ),
       );
@@ -6253,16 +6311,26 @@ function createSettingsContent(section, capabilities) {
                     if (busy) return;
                     busy = true;
                     try {
-                      stateOverview = await apiJson('/api/routing-profiles/mwan3-hook', 'POST', {
-                        enabled: !mwan.hook_installed,
-                      });
+                      stateOverview = await apiJson(
+                        '/api/routing-profiles/mwan3-hook',
+                        'POST',
+                        {
+                          enabled: !mwan.hook_installed,
+                        },
+                      );
                       ui.addNotification(
                         null,
                         E(
                           'p',
                           !mwan.hook_installed
-                            ? _tr('Хук /etc/mwan3.user подключён.', '/etc/mwan3.user hook connected.')
-                            : _tr('Хук /etc/mwan3.user отключён.', '/etc/mwan3.user hook disconnected.'),
+                            ? _tr(
+                                'Хук /etc/mwan3.user подключён.',
+                                '/etc/mwan3.user hook connected.',
+                              )
+                            : _tr(
+                                'Хук /etc/mwan3.user отключён.',
+                                '/etc/mwan3.user hook disconnected.',
+                              ),
                         ),
                         'info',
                       );
@@ -6301,7 +6369,10 @@ function createSettingsContent(section, capabilities) {
                   );
                   draftProfiles.push({
                     id,
-                    name: id === 'backup' ? _tr('Резервный WAN', 'Backup WAN') : `${_tr('Резервный WAN', 'Backup WAN')} (${id})`,
+                    name:
+                      id === 'backup'
+                        ? _tr('Резервный WAN', 'Backup WAN')
+                        : `${_tr('Резервный WAN', 'Backup WAN')} (${id})`,
                     enabled: true,
                     trigger_mode: 'wan_backup',
                     trigger_ifaces: ['wanb'],
@@ -6327,7 +6398,10 @@ function createSettingsContent(section, capabilities) {
                   );
                   draftProfiles.push({
                     id,
-                    name: id === 'whitelist' ? _tr('Белые списки', 'Whitelist Mode') : `${_tr('Белые списки', 'Whitelist')} (${id})`,
+                    name:
+                      id === 'whitelist'
+                        ? _tr('Белые списки', 'Whitelist Mode')
+                        : `${_tr('Белые списки', 'Whitelist')} (${id})`,
                     enabled: true,
                     trigger_mode: 'manual',
                     trigger_ifaces: [],
@@ -6410,7 +6484,10 @@ function createSettingsContent(section, capabilities) {
             [
               E(
                 'option',
-                { value: '', selected: !prof.default_tunnel_section ? true : undefined },
+                {
+                  value: '',
+                  selected: !prof.default_tunnel_section ? true : undefined,
+                },
                 _tr('Авто (первая VPN-секция)', 'Auto (first tunnel section)'),
               ),
               ...secs.map((s) =>
@@ -6418,7 +6495,8 @@ function createSettingsContent(section, capabilities) {
                   'option',
                   {
                     value: s.id,
-                    selected: prof.default_tunnel_section === s.id ? true : undefined,
+                    selected:
+                      prof.default_tunnel_section === s.id ? true : undefined,
                   },
                   s.label || s.id,
                 ),
@@ -6443,80 +6521,151 @@ function createSettingsContent(section, capabilities) {
                     prof.name = String(ev.target.value || '');
                   },
                 }),
-                E('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [
-                  E(
-                    'select',
-                    {
-                      class: 'cbi-input-select',
-                      change: (ev) => {
-                        prof.trigger_mode = String(ev.target.value || 'manual');
-                        ifaceInput.style.display =
-                          prof.trigger_mode === 'wan_iface' ? 'inline-block' : 'none';
-                      },
-                    },
-                    [
-                      ['manual', _tr('Только вручную', 'Manual only')],
-                      ['wan_backup', _tr('На резервном WAN', 'On backup WAN')],
-                      ['wan_primary', _tr('На основном WAN', 'On primary WAN')],
-                      ['wan_iface', _tr('По интерфейсу (mwan3)', 'By WAN interface')],
-                    ].map(([val, lbl]) =>
-                      E('option', { value: val, selected: prof.trigger_mode === val ? true : undefined }, lbl),
-                    ),
-                  ),
-                  ifaceInput,
-                ]),
-                E('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [
-                  E(
-                    'select',
-                    {
-                      class: 'cbi-input-select',
-                      change: (ev) => {
-                        prof.routing_strategy_override = String(ev.target.value || '');
-                        defaultSecSelect.style.display =
-                          prof.routing_strategy_override === 'full_tunnel' ? 'inline-block' : 'none';
-                      },
-                    },
-                    [
-                      ['', _tr('Обычная (мгновенно, 0 мс)', 'Standard (instant, 0 ms)')],
-                      ['full_tunnel', _tr('Весь трафик в туннель (БС)', 'Full tunnel (Whitelist)')],
-                      ['split', _tr('Принудительно Split', 'Force Split')],
-                    ].map(([val, lbl]) =>
-                      E(
-                        'option',
-                        {
-                          value: val,
-                          selected: (prof.routing_strategy_override || '') === val ? true : undefined,
+                E(
+                  'div',
+                  {
+                    style:
+                      'display:flex;gap:6px;flex-wrap:wrap;align-items:center;',
+                  },
+                  [
+                    E(
+                      'select',
+                      {
+                        class: 'cbi-input-select',
+                        change: (ev) => {
+                          prof.trigger_mode = String(
+                            ev.target.value || 'manual',
+                          );
+                          ifaceInput.style.display =
+                            prof.trigger_mode === 'wan_iface'
+                              ? 'inline-block'
+                              : 'none';
                         },
-                        lbl,
+                      },
+                      [
+                        ['manual', _tr('Только вручную', 'Manual only')],
+                        [
+                          'wan_backup',
+                          _tr('На резервном WAN', 'On backup WAN'),
+                        ],
+                        [
+                          'wan_primary',
+                          _tr('На основном WAN', 'On primary WAN'),
+                        ],
+                        [
+                          'wan_iface',
+                          _tr('По интерфейсу (mwan3)', 'By WAN interface'),
+                        ],
+                      ].map(([val, lbl]) =>
+                        E(
+                          'option',
+                          {
+                            value: val,
+                            selected:
+                              prof.trigger_mode === val ? true : undefined,
+                          },
+                          lbl,
+                        ),
                       ),
                     ),
-                  ),
-                  defaultSecSelect,
-                ]),
-                E('div', { style: 'display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap;' }, [
-                  E('label', { style: 'display:flex;align-items:center;gap:4px;font-size:12px;margin:0;' }, [
-                    E('input', {
-                      type: 'checkbox',
-                      checked: prof.kick_connections !== 'none' ? true : undefined,
-                      change: (ev) => {
-                        prof.kick_connections = ev.target.checked ? 'affected' : 'none';
+                    ifaceInput,
+                  ],
+                ),
+                E(
+                  'div',
+                  {
+                    style:
+                      'display:flex;gap:6px;flex-wrap:wrap;align-items:center;',
+                  },
+                  [
+                    E(
+                      'select',
+                      {
+                        class: 'cbi-input-select',
+                        change: (ev) => {
+                          prof.routing_strategy_override = String(
+                            ev.target.value || '',
+                          );
+                          defaultSecSelect.style.display =
+                            prof.routing_strategy_override === 'full_tunnel'
+                              ? 'inline-block'
+                              : 'none';
+                        },
                       },
-                    }),
-                    _tr('Сброс сессий', 'Drop old conns'),
-                  ]),
-                  E(
-                    'button',
-                    {
-                      type: 'button',
-                      class: 'btn cbi-button cbi-button-remove',
-                      click: () => {
-                        draftProfiles.splice(idx, 1);
-                        render();
+                      [
+                        [
+                          '',
+                          _tr(
+                            'Обычная (мгновенно, 0 мс)',
+                            'Standard (instant, 0 ms)',
+                          ),
+                        ],
+                        [
+                          'full_tunnel',
+                          _tr(
+                            'Весь трафик в туннель (БС)',
+                            'Full tunnel (Whitelist)',
+                          ),
+                        ],
+                        ['split', _tr('Принудительно Split', 'Force Split')],
+                      ].map(([val, lbl]) =>
+                        E(
+                          'option',
+                          {
+                            value: val,
+                            selected:
+                              (prof.routing_strategy_override || '') === val
+                                ? true
+                                : undefined,
+                          },
+                          lbl,
+                        ),
+                      ),
+                    ),
+                    defaultSecSelect,
+                  ],
+                ),
+                E(
+                  'div',
+                  {
+                    style:
+                      'display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap;',
+                  },
+                  [
+                    E(
+                      'label',
+                      {
+                        style:
+                          'display:flex;align-items:center;gap:4px;font-size:12px;margin:0;',
                       },
-                    },
-                    _tr('Удалить', 'Delete'),
-                  ),
-                ]),
+                      [
+                        E('input', {
+                          type: 'checkbox',
+                          checked:
+                            prof.kick_connections !== 'none' ? true : undefined,
+                          change: (ev) => {
+                            prof.kick_connections = ev.target.checked
+                              ? 'affected'
+                              : 'none';
+                          },
+                        }),
+                        _tr('Сброс сессий', 'Drop old conns'),
+                      ],
+                    ),
+                    E(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'btn cbi-button cbi-button-remove',
+                        click: () => {
+                          draftProfiles.splice(idx, 1);
+                          render();
+                        },
+                      },
+                      _tr('Удалить', 'Delete'),
+                    ),
+                  ],
+                ),
               ],
             ),
           );
@@ -6524,44 +6673,63 @@ function createSettingsContent(section, capabilities) {
       }
 
       children.push(
-        E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;' }, [
-          E(
-            'span',
-            { style: 'font-size:12px;opacity:0.7;' },
-            _tr(
-              'Переключение секций (другой узел, Direct или отключение) настраивается внутри каждой секции → Условия.',
-              'Per-section redirects (backup section, Direct, or disable) are configured inside each section → Conditions.',
+        E(
+          'div',
+          {
+            style:
+              'display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;',
+          },
+          [
+            E(
+              'span',
+              { style: 'font-size:12px;opacity:0.7;' },
+              _tr(
+                'Переключение секций (другой узел, Direct или отключение) настраивается внутри каждой секции → Условия.',
+                'Per-section redirects (backup section, Direct, or disable) are configured inside each section → Conditions.',
+              ),
             ),
-          ),
-          E(
-            'button',
-            {
-              type: 'button',
-              class: 'btn cbi-button cbi-button-save',
-              click: async () => {
-                if (busy) return;
-                busy = true;
-                try {
-                  stateOverview = await apiJson('/api/routing-profiles/save', 'POST', {
-                    profiles: draftProfiles,
-                  });
-                  draftProfiles = (stateOverview.profiles || []).map((p) => ({ ...p }));
-                  ui.addNotification(
-                    null,
-                    E('p', _tr('Сценарии маршрутизации сохранены и применены.', 'Routing profiles saved and applied.')),
-                    'info',
-                  );
-                } catch (e) {
-                  ui.addNotification(null, E('p', String(e)), 'danger');
-                } finally {
-                  busy = false;
-                  render();
-                }
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'btn cbi-button cbi-button-save',
+                click: async () => {
+                  if (busy) return;
+                  busy = true;
+                  try {
+                    stateOverview = await apiJson(
+                      '/api/routing-profiles/save',
+                      'POST',
+                      {
+                        profiles: draftProfiles,
+                      },
+                    );
+                    draftProfiles = (stateOverview.profiles || []).map((p) => ({
+                      ...p,
+                    }));
+                    ui.addNotification(
+                      null,
+                      E(
+                        'p',
+                        _tr(
+                          'Сценарии маршрутизации сохранены и применены.',
+                          'Routing profiles saved and applied.',
+                        ),
+                      ),
+                      'info',
+                    );
+                  } catch (e) {
+                    ui.addNotification(null, E('p', String(e)), 'danger');
+                  } finally {
+                    busy = false;
+                    render();
+                  }
+                },
               },
-            },
-            _tr('Сохранить сценарии', 'Save Scenarios'),
-          ),
-        ]),
+              _tr('Сохранить сценарии', 'Save Scenarios'),
+            ),
+          ],
+        ),
       );
 
       while (root.firstChild) root.removeChild(root.firstChild);
@@ -6580,7 +6748,10 @@ function createSettingsContent(section, capabilities) {
           E(
             'div',
             { style: 'font-size:12px;opacity:0.75;' },
-            _tr('Сценарии станут доступны после запуска службы tachyon.', 'Routing profiles require the tachyon daemon.'),
+            _tr(
+              'Сценарии станут доступны после запуска службы tachyon.',
+              'Routing profiles require the tachyon daemon.',
+            ),
           ),
         );
       });

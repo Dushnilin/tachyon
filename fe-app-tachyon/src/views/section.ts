@@ -19364,7 +19364,10 @@ function createSectionContent(section) {
             cachedRoutingProfilesOverview = data;
             for (const p of data.profiles) {
               if (p?.id) {
-                clashModesOption.value(p.id, p.name ? `${p.name} (${p.id})` : p.id);
+                clashModesOption.value(
+                  p.id,
+                  p.name ? `${p.name} (${p.id})` : p.id,
+                );
               }
             }
           }
@@ -19423,7 +19426,11 @@ function createSectionContent(section) {
     delete modeOverridesDraftMap[id];
     unsetIfPresent(id, 'mode_overrides_json');
   };
-  modeOverridesOption.renderWidget = function (section_id, _option_index, cfgvalue) {
+  modeOverridesOption.renderWidget = function (
+    section_id,
+    _option_index,
+    cfgvalue,
+  ) {
     let items = [];
     try {
       const parsed = cfgvalue ? JSON.parse(String(cfgvalue)) : [];
@@ -19431,7 +19438,9 @@ function createSectionContent(section) {
     } catch (_e) {
       items = [];
     }
-    modeOverridesDraftMap[section_id] = items.length ? JSON.stringify(items) : '';
+    modeOverridesDraftMap[section_id] = items.length
+      ? JSON.stringify(items)
+      : '';
 
     const box = E('div', {
       style:
@@ -19440,16 +19449,21 @@ function createSectionContent(section) {
 
     const syncDraft = () => {
       const clean = items.filter((it) => {
-        if (!it || !it.mode || !it.behavior || it.behavior === 'inherit') return false;
+        if (!it || !it.mode || !it.behavior || it.behavior === 'inherit')
+          return false;
         if (it.behavior === 'section' && !it.target_section_id) return false;
         return true;
       });
-      modeOverridesDraftMap[section_id] = clean.length ? JSON.stringify(clean) : '';
+      modeOverridesDraftMap[section_id] = clean.length
+        ? JSON.stringify(clean)
+        : '';
     };
 
     const renderRows = (overview) => {
       while (box.firstChild) box.removeChild(box.firstChild);
-      const profiles = Array.isArray(overview?.profiles) ? overview.profiles : [];
+      const profiles = Array.isArray(overview?.profiles)
+        ? overview.profiles
+        : [];
       if (profiles.length === 0) {
         box.appendChild(
           E(
@@ -19471,7 +19485,12 @@ function createSectionContent(section) {
         if (!prof?.id) return;
         let entry = items.find((x) => x.mode === prof.id);
         if (!entry) {
-          entry = { mode: prof.id, behavior: 'inherit', target_section_id: '', target_outbound: '' };
+          entry = {
+            mode: prof.id,
+            behavior: 'inherit',
+            target_section_id: '',
+            target_outbound: '',
+          };
           items.push(entry);
         }
 
@@ -19488,7 +19507,10 @@ function createSectionContent(section) {
           [
             E(
               'option',
-              { value: '', selected: !entry.target_section_id ? true : undefined },
+              {
+                value: '',
+                selected: !entry.target_section_id ? true : undefined,
+              },
               _tr('— выберите секцию —', '— select section —'),
             ),
             ...otherSections.map((s) =>
@@ -19513,7 +19535,11 @@ function createSectionContent(section) {
               entry.behavior = String(ev.target.value || 'inherit');
               targetSelect.style.display =
                 entry.behavior === 'section' ? 'inline-block' : 'none';
-              if (entry.behavior === 'section' && !entry.target_section_id && otherSections[0]) {
+              if (
+                entry.behavior === 'section' &&
+                !entry.target_section_id &&
+                otherSections[0]
+              ) {
                 entry.target_section_id = otherSections[0].id;
                 targetSelect.value = otherSections[0].id;
               }
@@ -19521,22 +19547,47 @@ function createSectionContent(section) {
             },
           },
           [
-            ['inherit', _tr('Как обычно (без изменений)', 'As usual (default)')],
-            ['section', _tr('Перенаправить в другую секцию', 'Redirect to another section')],
+            [
+              'inherit',
+              _tr('Как обычно (без изменений)', 'As usual (default)'),
+            ],
+            [
+              'section',
+              _tr(
+                'Перенаправить в другую секцию',
+                'Redirect to another section',
+              ),
+            ],
             ['direct', _tr('Напрямую (Direct)', 'Direct (bypass)')],
-            ['disable', _tr('Отключить секцию в сценарии', 'Disable in this scenario')],
+            [
+              'disable',
+              _tr('Отключить секцию в сценарии', 'Disable in this scenario'),
+            ],
             ['block', _tr('Блокировать (Block)', 'Block')],
           ].map(([val, lbl]) =>
-            E('option', { value: val, selected: entry.behavior === val ? true : undefined }, lbl),
+            E(
+              'option',
+              {
+                value: val,
+                selected: entry.behavior === val ? true : undefined,
+              },
+              lbl,
+            ),
           ),
         );
 
         box.appendChild(
           E(
             'div',
-            { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' },
+            {
+              style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;',
+            },
             [
-              E('strong', { style: 'min-width:130px;font-size:12px;' }, prof.name || prof.id),
+              E(
+                'strong',
+                { style: 'min-width:130px;font-size:12px;' },
+                prof.name || prof.id,
+              ),
               behaviorSelect,
               targetSelect,
             ],
@@ -19546,7 +19597,11 @@ function createSectionContent(section) {
     };
 
     box.appendChild(
-      E('div', { style: 'font-size:12px;opacity:0.7;' }, _tr('Загрузка сценариев…', 'Loading scenarios…')),
+      E(
+        'div',
+        { style: 'font-size:12px;opacity:0.7;' },
+        _tr('Загрузка сценариев…', 'Loading scenarios…'),
+      ),
     );
     void loadRoutingProfilesForSectionUi().then((overview) => {
       if (box.isConnected) renderRows(overview);

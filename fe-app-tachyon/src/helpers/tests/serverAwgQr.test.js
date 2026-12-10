@@ -390,4 +390,114 @@ PersistentKeepalive = 25
       /MULTI_USER_SERVER_PROTOCOLS[\s\S]*?'wireguard'/,
     );
   });
+
+  it('never emits unsupported Itime or J1-J3 attributes and only emits valid Interface keys for AWG 2.0/3.0/3.1', () => {
+    const allowedAwg31InterfaceKeys = new Set([
+      'Address',
+      'DNS',
+      'ListenPort',
+      'MTU',
+      'PrivateKey',
+      'Jc',
+      'Jmin',
+      'Jmax',
+      'S1',
+      'S2',
+      'S3',
+      'S4',
+      'H1',
+      'H2',
+      'H3',
+      'H4',
+      'I1',
+      'I2',
+      'I3',
+      'I4',
+      'I5',
+      'HeaderProtectionKey',
+      'ContentPaddingAddition',
+      'RekeyAfterTime',
+      'RekeyTimeout',
+      'RejectAfterTime',
+      'KeepaliveTimeout',
+      'MaxHandshakeAttempts',
+      'RandomTrailers',
+      'DisableCookies',
+    ]);
+
+    for (const itimeVal of ['0', '150']) {
+      const h = loadServerHelpers({
+        'awg1.label': 'Router AWG',
+        'awg1.public_host': '198.51.100.10',
+        'awg1.listen_port': '51820',
+        'awg1.awg_client_private_key':
+          'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        'awg1.awg_server_public_key':
+          'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=',
+        'awg1.awg_client_address': '10.8.0.2/32',
+        'awg1.awg_dns': '10.8.0.1',
+        'awg1.awg_mtu': '1280',
+        'awg1.awg_itime': itimeVal,
+        'awg1.awg_j1': '<r 8>',
+        'awg1.awg_j2': '<r 8>',
+        'awg1.awg_j3': '<r 8>',
+        'awg1.awg_header_protection_key':
+          'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=',
+        'awg1.awg_content_padding_addition': '38-104',
+        'awg1.awg_rekey_after_time': '120',
+        'awg1.awg_rekey_timeout': '5',
+        'awg1.awg_reject_after_time': '180',
+        'awg1.awg_keepalive_timeout': '10',
+        'awg1.awg_max_handshake_attempts': '10',
+        'awg1.awg_random_trailers': '1',
+        'awg1.awg_disable_cookies': '0',
+      });
+
+      for (const ver of ['2.0', '3.0', '3.1']) {
+        const conf = h.buildAwgClientConfig('awg1', ver);
+        expect(conf).not.toMatch(/^(Itime|ITime|J1|J2|J3|DisableCookies)\s*=/m);
+
+        const ifaceBlock = conf.split('[Peer]')[0];
+        const keys = ifaceBlock
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line && line !== '[Interface]')
+          .map((line) => line.split('=')[0].trim());
+        for (const k of keys) {
+          expect(allowedAwg31InterfaceKeys.has(k)).toBe(true);
+        }
+      }
+
+      const conf31 = h.buildAwgClientConfig('awg1', '3.1');
+      expect(conf31).toContain(
+        'HeaderProtectionKey = DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=',
+      );
+      expect(conf31).toContain('ContentPaddingAddition = 38-104');
+      expect(conf31).toContain('RekeyAfterTime = 120');
+      expect(conf31).toContain('RandomTrailers = 1');
+
+      const vpnUri = h.buildAwgAmneziaVpnUri('awg1', '3.1');
+      let b64 = vpnUri
+        .slice('vpn://'.length)
+        .replace(/-/g, '+')
+        .replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      const parsed = JSON.parse(
+        zlib
+          .inflateSync(Buffer.from(b64, 'base64').subarray(4))
+          .toString('utf8'),
+      );
+      const awgObj = parsed.containers[0].awg;
+      expect(awgObj.Itime).toBeUndefined();
+      expect(awgObj.J1).toBeUndefined();
+      expect(awgObj.J2).toBeUndefined();
+      expect(awgObj.J3).toBeUndefined();
+      expect(awgObj.DisableCookies).toBeUndefined();
+      expect(awgObj.RandomTrailers).toBe('1');
+      const lastCfg = JSON.parse(awgObj.last_config);
+      expect(lastCfg.config).not.toMatch(
+        /^(Itime|ITime|J1|J2|J3|DisableCookies)\s*=/m,
+      );
+    }
+  });
 });

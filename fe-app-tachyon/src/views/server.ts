@@ -2131,10 +2131,6 @@ function buildAwgClientConfig(sectionId, targetVersion, options = {}) {
     const i3 = uci.get(UCI_PACKAGE, sectionId, 'awg_i3') || '';
     const i4 = uci.get(UCI_PACKAGE, sectionId, 'awg_i4') || '';
     const i5 = uci.get(UCI_PACKAGE, sectionId, 'awg_i5') || '';
-    const j1 = uci.get(UCI_PACKAGE, sectionId, 'awg_j1') || '';
-    const j2 = uci.get(UCI_PACKAGE, sectionId, 'awg_j2') || '';
-    const j3 = uci.get(UCI_PACKAGE, sectionId, 'awg_j3') || '';
-    const itime = uci.get(UCI_PACKAGE, sectionId, 'awg_itime') || '';
 
     conf += `Jc = ${jc}\nJmin = ${jmin}\nJmax = ${jmax}\nS1 = ${s1}\nS2 = ${s2}\nS3 = ${s3}\nS4 = ${s4}\nH1 = ${h1}\nH2 = ${h2}\nH3 = ${h3}\nH4 = ${h4}\n`;
     if (i1) conf += `I1 = ${i1}\n`;
@@ -2142,16 +2138,13 @@ function buildAwgClientConfig(sectionId, targetVersion, options = {}) {
     if (i3) conf += `I3 = ${i3}\n`;
     if (i4) conf += `I4 = ${i4}\n`;
     if (i5) conf += `I5 = ${i5}\n`;
-    if (j1) conf += `J1 = ${j1}\n`;
-    if (j2) conf += `J2 = ${j2}\n`;
-    if (j3) conf += `J3 = ${j3}\n`;
-    if (itime) conf += `Itime = ${itime}\n`;
 
+    const isNonZero = (v: string) => Boolean(v && v.trim() && v.trim() !== '0');
     if (effectiveVer === '3.0' || effectiveVer === '3.1') {
       const cpa =
         uci.get(UCI_PACKAGE, sectionId, 'awg_content_padding_addition') || '';
       if (hpk) conf += `HeaderProtectionKey = ${hpk}\n`;
-      if (cpa) conf += `ContentPaddingAddition = ${cpa}\n`;
+      if (isNonZero(cpa)) conf += `ContentPaddingAddition = ${cpa.trim()}\n`;
     }
     if (effectiveVer === '3.1') {
       const rka = uci.get(UCI_PACKAGE, sectionId, 'awg_rekey_after_time') || '';
@@ -2162,11 +2155,17 @@ function buildAwgClientConfig(sectionId, targetVersion, options = {}) {
         uci.get(UCI_PACKAGE, sectionId, 'awg_keepalive_timeout') || '';
       const mha =
         uci.get(UCI_PACKAGE, sectionId, 'awg_max_handshake_attempts') || '';
-      if (rka) conf += `RekeyAfterTime = ${rka}\n`;
-      if (rkt) conf += `RekeyTimeout = ${rkt}\n`;
-      if (rja) conf += `RejectAfterTime = ${rja}\n`;
-      if (kpt) conf += `KeepaliveTimeout = ${kpt}\n`;
-      if (mha) conf += `MaxHandshakeAttempts = ${mha}\n`;
+      if (uci.get(UCI_PACKAGE, sectionId, 'awg_random_trailers') === '1') {
+        conf += 'RandomTrailers = 1\n';
+      }
+      if (uci.get(UCI_PACKAGE, sectionId, 'awg_disable_cookies') === '1') {
+        conf += 'DisableCookies = 1\n';
+      }
+      if (isNonZero(rka)) conf += `RekeyAfterTime = ${rka.trim()}\n`;
+      if (isNonZero(rkt)) conf += `RekeyTimeout = ${rkt.trim()}\n`;
+      if (isNonZero(rja)) conf += `RejectAfterTime = ${rja.trim()}\n`;
+      if (isNonZero(kpt)) conf += `KeepaliveTimeout = ${kpt.trim()}\n`;
+      if (isNonZero(mha)) conf += `MaxHandshakeAttempts = ${mha.trim()}\n`;
     }
   }
 
@@ -2460,22 +2459,26 @@ function buildAwgAmneziaVpnUri(sectionId, targetVersion, options = {}) {
         ['awg_i3', 'I3'],
         ['awg_i4', 'I4'],
         ['awg_i5', 'I5'],
-        ['awg_j1', 'J1'],
-        ['awg_j2', 'J2'],
-        ['awg_j3', 'J3'],
-        ['awg_itime', 'Itime'],
       ];
       optionalAwg.forEach(([uciKey, field]) => {
         const val = uci.get(UCI_PACKAGE, sectionId, uciKey) || '';
         if (val) subObj[field] = val;
       });
+      const isNonZero = (v: string) =>
+        Boolean(v && v.trim() && v.trim() !== '0');
       if (effectiveVer === '3.0' || effectiveVer === '3.1') {
         const cpa =
           uci.get(UCI_PACKAGE, sectionId, 'awg_content_padding_addition') || '';
         if (hpk) subObj.HeaderProtectionKey = hpk;
-        if (cpa) subObj.ContentPaddingAddition = cpa;
+        if (isNonZero(cpa)) subObj.ContentPaddingAddition = cpa.trim();
       }
       if (effectiveVer === '3.1') {
+        if (uci.get(UCI_PACKAGE, sectionId, 'awg_random_trailers') === '1') {
+          subObj.RandomTrailers = '1';
+        }
+        if (uci.get(UCI_PACKAGE, sectionId, 'awg_disable_cookies') === '1') {
+          subObj.DisableCookies = '1';
+        }
         const awg31 = [
           ['awg_rekey_after_time', 'RekeyAfterTime'],
           ['awg_rekey_timeout', 'RekeyTimeout'],
@@ -2485,7 +2488,7 @@ function buildAwgAmneziaVpnUri(sectionId, targetVersion, options = {}) {
         ];
         awg31.forEach(([uciKey, field]) => {
           const val = uci.get(UCI_PACKAGE, sectionId, uciKey) || '';
-          if (val) subObj[field] = val;
+          if (isNonZero(val)) subObj[field] = val.trim();
         });
       }
     }

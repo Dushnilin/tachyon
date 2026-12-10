@@ -30993,16 +30993,10 @@ pub fn build_server_wg_conf(srv: &InboundServer, host_override: Option<&str>) ->
             ("I3", &srv.awg_i3),
             ("I4", &srv.awg_i4),
             ("I5", &srv.awg_i5),
-            ("J1", &srv.awg_j1),
-            ("J2", &srv.awg_j2),
-            ("J3", &srv.awg_j3),
         ] {
             if !v.trim().is_empty() {
                 lines.push(format!("{k} = {}", v.trim()));
             }
-        }
-        if srv.awg_itime > 0 {
-            lines.push(format!("ITime = {}", srv.awg_itime));
         }
         if allow_v3 {
             if has_hpk {
@@ -38624,6 +38618,9 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
         assert!(wg_conf.contains("MaxHandshakeAttempts = 20"));
         assert!(wg_conf.contains("RandomTrailers = 1"));
         assert!(wg_conf.contains("DisableCookies = 1"));
+        assert!(!wg_conf.contains("ITime ="));
+        assert!(!wg_conf.contains("Itime ="));
+        assert!(!wg_conf.contains("J1 ="));
 
         let uri = build_server_share_uri(&srv, Some("198.51.100.1"));
         assert!(uri.contains("&s1=20&s2=20"));
@@ -38733,6 +38730,9 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
         assert!(wg_conf.contains("ContentPaddingAddition = 16-64"));
         assert!(wg_conf.contains("RandomTrailers = 1"));
         assert!(wg_conf.contains("DisableCookies = 1"));
+        assert!(!wg_conf.contains("ITime ="));
+        assert!(!wg_conf.contains("Itime ="));
+        assert!(!wg_conf.contains("J1 ="));
         assert!(wg_conf.contains("RekeyAfterTime = 100-120"));
     }
 

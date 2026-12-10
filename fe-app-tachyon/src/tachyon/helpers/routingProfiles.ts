@@ -141,10 +141,15 @@ export function createBackupWanPreset(
   existing: RoutingProfile[] = [],
   defaultIface = 'wanb',
 ): RoutingProfile {
-  const id = slugifyProfileName('backup', existing.map((p) => p.id));
+  const id = slugifyProfileName(
+    'backup',
+    existing.map((p) => p.id),
+  );
   return {
     id,
-    name: existing.some((p) => p.id === 'backup') ? `Резервный WAN (${id})` : 'Резервный WAN',
+    name: existing.some((p) => p.id === 'backup')
+      ? `Резервный WAN (${id})`
+      : 'Резервный WAN',
     enabled: true,
     trigger_mode: 'wan_backup',
     trigger_ifaces: defaultIface ? [defaultIface] : ['wanb'],
@@ -159,7 +164,10 @@ export function createWhitelistPreset(
   existing: RoutingProfile[] = [],
   defaultSection = '',
 ): RoutingProfile {
-  const id = slugifyProfileName('whitelist', existing.map((p) => p.id));
+  const id = slugifyProfileName(
+    'whitelist',
+    existing.map((p) => p.id),
+  );
   return {
     id,
     name: existing.some((p) => p.id === 'whitelist')
@@ -178,7 +186,10 @@ export function createWhitelistPreset(
 export function createCustomProfilePreset(
   existing: RoutingProfile[] = [],
 ): RoutingProfile {
-  const id = slugifyProfileName(`scenario_${existing.length + 1}`, existing.map((p) => p.id));
+  const id = slugifyProfileName(
+    `scenario_${existing.length + 1}`,
+    existing.map((p) => p.id),
+  );
   return {
     id,
     name: `Сценарий ${existing.length + 1}`,
@@ -198,7 +209,9 @@ export function normalizeModeOverrides(
   const seen = new Set<string>();
   const out: SectionModeOverride[] = [];
   for (const raw of items) {
-    const mode = String(raw?.mode || '').trim().toLowerCase();
+    const mode = String(raw?.mode || '')
+      .trim()
+      .toLowerCase();
     if (!mode || mode === 'rule' || seen.has(mode)) continue;
     seen.add(mode);
     const behavior = (raw?.behavior || 'inherit') as SectionOverrideBehavior;
@@ -218,7 +231,9 @@ export function normalizeModeOverrides(
       target_section_id: behavior === 'section' ? targetSection : '',
       target_outbound: behavior === 'outbound' ? targetOutbound : '',
       ...(raw?.replace_conditions ? { replace_conditions: true } : {}),
-      ...(raw?.domains && raw.domains.length > 0 ? { domains: raw.domains } : {}),
+      ...(raw?.domains && raw.domains.length > 0
+        ? { domains: raw.domains }
+        : {}),
       ...(raw?.condition_refs && raw.condition_refs.length > 0
         ? { condition_refs: raw.condition_refs }
         : {}),
@@ -244,15 +259,14 @@ export function parseModeOverridesJson(raw: unknown): SectionModeOverride[] {
   }
 }
 
-export function serializeModeOverridesJson(items: SectionModeOverride[]): string {
+export function serializeModeOverridesJson(
+  items: SectionModeOverride[],
+): string {
   const clean = normalizeModeOverrides(items);
   return clean.length > 0 ? JSON.stringify(clean) : '';
 }
 
-export function formatProfileTrigger(
-  prof: RoutingProfile,
-  ru = true,
-): string {
+export function formatProfileTrigger(prof: RoutingProfile, ru = true): string {
   switch (prof.trigger_mode) {
     case 'wan_backup':
       return ru ? 'Авто: при переходе на резерв' : 'Auto: on backup WAN';

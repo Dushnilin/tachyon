@@ -2562,7 +2562,10 @@ async function refreshLiveClashMode() {
   try {
     const [res, profRes] = await Promise.all([
       fetchClashConfigs(),
-      fetchRoutingProfiles().catch(() => ({ success: false as const, data: undefined })),
+      fetchRoutingProfiles().catch(() => ({
+        success: false as const,
+        data: undefined,
+      })),
     ]);
     if (profRes.success && profRes.data) {
       liveClashModeCache.profilesOverview = profRes.data;
@@ -2636,7 +2639,10 @@ function renderLiveClashModeControl(isTachyonRunning: boolean): HTMLElement {
           !isTachyonRunning || liveClashModeCache.switching ? true : undefined,
         title: overview.reason
           ? `${tr('Сценарий маршрутизации', 'Routing Profile')}: ${overview.reason}`
-          : tr('Переключение сценария маршрутизации в 1 клик', 'One-click routing profile switcher'),
+          : tr(
+              'Переключение сценария маршрутизации в 1 клик',
+              'One-click routing profile switcher',
+            ),
         change: async (ev: Event) => {
           const el = ev.currentTarget as HTMLSelectElement | null;
           const nextProfile = el?.value?.trim();
@@ -2648,7 +2654,10 @@ function renderLiveClashModeControl(isTachyonRunning: boolean): HTMLElement {
             if (!res.success) {
               showToast(
                 res.error ||
-                  tr('Не удалось переключить сценарий', 'Failed to switch routing profile'),
+                  tr(
+                    'Не удалось переключить сценарий',
+                    'Failed to switch routing profile',
+                  ),
                 'error',
               );
             } else if (res.data) {
@@ -2658,7 +2667,8 @@ function renderLiveClashModeControl(isTachyonRunning: boolean): HTMLElement {
               const chosenLabel =
                 nextProfile === 'auto'
                   ? formatProfileLabel(res.data, true)
-                  : options.find((o) => o.value === nextProfile)?.label || nextProfile;
+                  : options.find((o) => o.value === nextProfile)?.label ||
+                    nextProfile;
               showToast(
                 tr(
                   `Сценарий переключён: «${chosenLabel}»`,
@@ -2670,7 +2680,10 @@ function renderLiveClashModeControl(isTachyonRunning: boolean): HTMLElement {
           } catch (err: any) {
             showToast(
               err?.message ||
-                tr('Не удалось переключить сценарий', 'Failed to switch routing profile'),
+                tr(
+                  'Не удалось переключить сценарий',
+                  'Failed to switch routing profile',
+                ),
               'error',
             );
           } finally {

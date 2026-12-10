@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-10 09:53+0300\n"
-"PO-Revision-Date: 2026-12-10 09:53+0300\n"
+"POT-Creation-Date: 2026-12-10 10:35+0300\n"
+"PO-Revision-Date: 2026-12-10 10:35+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -4892,6 +4892,9 @@ msgstr "Не удалось переключить режим ядра"
 msgid "Failed to switch proxy"
 msgstr "Не удалось переключить прокси"
 
+msgid "Failed to switch routing profile"
+msgstr "Не удалось переключить сценарий"
+
 msgid "Failed to switch update channel"
 msgstr "Не удалось сменить канал обновлений"
 
@@ -8282,6 +8285,9 @@ msgstr "Одна или несколько ссылок vless://, hysteria2://, 
 msgid "One record per line: <code>example.com 192.168.1.100</code>, <code>0.0.0.0 ads.example.com</code>, or AdGuard rules (<code>||example.org^</code>, <code>@@||example.org^</code>, <code>$important</code>). Lines starting with <code>#</code> or <code>!</code> are ignored."
 msgstr "Одна запись на строку: <code>example.com 192.168.1.100</code>, <code>0.0.0.0 ads.example.com</code> или правила AdGuard (<code>||example.org^</code>, <code>@@||example.org^</code>, <code>$important</code>). Строки, начинающиеся с <code>#</code> или <code>!</code>, игнорируются."
 
+msgid "One-click routing profile switcher"
+msgstr "Переключение сценария маршрутизации в 1 клик"
+
 msgid "Online"
 msgstr "Онлайн"
 
@@ -9136,6 +9142,9 @@ msgstr "Предыдущее событие"
 
 msgid "Primary"
 msgstr "Основной"
+
+msgid "Primary (manual)"
+msgstr "Основной (вручную)"
 
 msgid "Primary DNS"
 msgstr "Основной DNS"
@@ -10285,6 +10294,9 @@ msgstr "Маршрутизация и система"
 
 msgid "Routing Conditions & Traffic Rules"
 msgstr "Условия маршрутизации и правила фильтрации"
+
+msgid "Routing Profile"
+msgstr "Сценарий маршрутизации"
 
 msgid "Routing Rule Tracer"
 msgstr "Трассировщик правил маршрутизации"

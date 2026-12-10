@@ -10944,6 +10944,7 @@ fn struct_to_json_section<T: Serialize>(
                                 | "bandwidth_limit_mbps"
                                 | "wg_mtu"
                                 | "warp_mtu"
+                                | "awg_itime"
                                 | "early_abort_threshold"
                         );
                     if !omit_zero {
