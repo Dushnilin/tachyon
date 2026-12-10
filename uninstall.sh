@@ -99,6 +99,11 @@ _clean_iptables_family() {
             # shellcheck disable=SC2086
             "$_ipt_bin" -t "$_tbl" -D $_del_spec >/dev/null 2>&1 || true
         done
+        if [ "$_tbl" = "mangle" ]; then
+            for _m in 0x20000000/0x20000000 0x04000000/0x04000000; do
+                while "$_ipt_bin" -t mangle -D INPUT -m mark --mark "$_m" -m addrtype ! --dst-type LOCAL -j ACCEPT >/dev/null 2>&1; do :; done
+            done
+        fi
         _chains="$(printf '%s\n' "$_rules" | sed -n 's/^-N[[:space:]]\+\(TACHYON_[A-Za-z0-9_-]*\).*/\1/p')"
         for _ch in $_chains; do
             "$_ipt_bin" -t "$_tbl" -F "$_ch" >/dev/null 2>&1 || true
@@ -179,8 +184,10 @@ uninstall_entware() {
         done
         for _fam in -4 -6; do
             while ip "$_fam" rule del lookup 100 >/dev/null 2>&1; do :; done
-            ip "$_fam" rule del fwmark 0x04000000/0x04000000 lookup 100 >/dev/null 2>&1 || true
-            ip "$_fam" rule del fwmark 0x04000000 lookup 100 >/dev/null 2>&1 || true
+            for _m in 0x20000000/0x20000000 0x20000000 0x04000000/0x04000000 0x04000000; do
+                while ip "$_fam" rule del iif lo fwmark "$_m" table main >/dev/null 2>&1; do :; done
+                while ip "$_fam" rule del fwmark "$_m" lookup 100 >/dev/null 2>&1; do :; done
+            done
             ip "$_fam" rule del fwmark 0x10000000/0x10000000 lookup 100 >/dev/null 2>&1 || true
             ip "$_fam" rule del fwmark 0x10000000 lookup 100 >/dev/null 2>&1 || true
             ip "$_fam" rule del fwmark 0x1/0x1 lookup 100 >/dev/null 2>&1 || true
@@ -306,9 +313,12 @@ if command -v nft >/dev/null 2>&1; then
     for _h in $(nft -a list chain inet fw4 forward 2>/dev/null | sed -n 's/.*Tachyon: skip flow offload.*# handle \([0-9][0-9]*\).*/\1/p'); do
         nft delete rule inet fw4 forward handle "$_h" >/dev/null 2>&1 || true
     done
-    rm -f /usr/share/nftables.d/chain-pre/input/10-tachyon.nft /usr/share/nftables.d/ruleset-post/90-tachyon-kill-switch.nft /usr/share/nftables.d/ruleset-post/10-tachyon-offload.nft /usr/share/nftables.d/chain-pre/forward/10-tachyon-offload.nft /etc/nftables.d/10-tachyon.nft /etc/sysctl.d/99-tachyon-bbr.conf 2>/dev/null || true
+    for _h in $(nft -a list chain inet fw4 input 2>/dev/null | sed -n 's/.*Tachyon: tproxy local delivery.*# handle \([0-9][0-9]*\).*/\1/p'); do
+        nft delete rule inet fw4 input handle "$_h" >/dev/null 2>&1 || true
+    done
     printf '[OK] nftables tables cleaned\n'
 fi
+rm -f /usr/share/nftables.d/chain-pre/input/10-tachyon.nft /usr/share/nftables.d/ruleset-post/90-tachyon-kill-switch.nft /usr/share/nftables.d/ruleset-post/10-tachyon-offload.nft /usr/share/nftables.d/ruleset-post/20-tachyon-tproxy-input.nft /usr/share/nftables.d/chain-pre/forward/10-tachyon-offload.nft /etc/nftables.d/10-tachyon.nft /etc/sysctl.d/99-tachyon-bbr.conf 2>/dev/null || true
 
 if command -v uci >/dev/null 2>&1 && [ -f /etc/config/firewall ]; then
     _fw_changed=0
@@ -323,6 +333,13 @@ fi
 
 if command -v ip >/dev/null 2>&1; then
     for _fam in -4 -6; do
+        ip "$_fam" rule del iif lo fwmark 0x20000000/0x20000000 table main >/dev/null 2>&1 || true
+        ip "$_fam" rule del iif lo fwmark 0x20000000 table main >/dev/null 2>&1 || true
+        ip "$_fam" rule del iif lo fwmark 0x04000000/0x04000000 table main >/dev/null 2>&1 || true
+        ip "$_fam" rule del iif lo fwmark 0x04000000 table main >/dev/null 2>&1 || true
+        ip "$_fam" rule del fwmark 0x20000000/0x20000000 lookup 100 priority 98 >/dev/null 2>&1 || true
+        ip "$_fam" rule del fwmark 0x20000000/0x20000000 table 100 >/dev/null 2>&1 || true
+        ip "$_fam" rule del fwmark 0x20000000 table 100 >/dev/null 2>&1 || true
         ip "$_fam" rule del fwmark 0x04000000/0x04000000 lookup 100 priority 100 >/dev/null 2>&1 || true
         ip "$_fam" rule del fwmark 0x04000000/0x04000000 table 100 >/dev/null 2>&1 || true
         ip "$_fam" rule del fwmark 0x04000000 table 100 >/dev/null 2>&1 || true

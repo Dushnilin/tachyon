@@ -169,6 +169,8 @@ if [ "$_is_v1" -eq 1 ]; then
             done
         done
         for _fam in -4 -6; do
+            ip "$_fam" rule del fwmark 0x20000000/0x20000000 lookup 100 >/dev/null 2>&1 || true
+            ip "$_fam" rule del fwmark 0x20000000 lookup 100 >/dev/null 2>&1 || true
             ip "$_fam" rule del fwmark 0x04000000/0x04000000 lookup 100 >/dev/null 2>&1 || true
             ip "$_fam" rule del fwmark 0x04000000 lookup 100 >/dev/null 2>&1 || true
             ip "$_fam" rule del fwmark 0x10000000/0x10000000 lookup 100 >/dev/null 2>&1 || true
@@ -360,13 +362,16 @@ _COMMON_DEINSTALL_BODY = """if [ -x /etc/init.d/tachyon ]; then
     /etc/init.d/tachyon stop >/dev/null 2>&1 || true
     /etc/init.d/tachyon disable >/dev/null 2>&1 || true
 fi
-rm -f /etc/nftables.d/10-tachyon.nft /usr/share/nftables.d/chain-pre/input/10-tachyon.nft /usr/share/nftables.d/ruleset-post/90-tachyon-kill-switch.nft /usr/share/nftables.d/ruleset-post/10-tachyon-offload.nft /usr/share/nftables.d/chain-pre/forward/10-tachyon-offload.nft /etc/sysctl.d/99-tachyon-bbr.conf /www/cgi-bin/tachyon-sub /tmp/luci-indexcache* 2>/dev/null || true
+rm -f /etc/nftables.d/10-tachyon.nft /usr/share/nftables.d/chain-pre/input/10-tachyon.nft /usr/share/nftables.d/ruleset-post/90-tachyon-kill-switch.nft /usr/share/nftables.d/ruleset-post/10-tachyon-offload.nft /usr/share/nftables.d/ruleset-post/20-tachyon-tproxy-input.nft /usr/share/nftables.d/chain-pre/forward/10-tachyon-offload.nft /etc/sysctl.d/99-tachyon-bbr.conf /www/cgi-bin/tachyon-sub /tmp/luci-indexcache* 2>/dev/null || true
 if command -v nft >/dev/null 2>&1; then
     nft delete table inet TachyonTable >/dev/null 2>&1 || true
     nft delete table inet TachyonKillSwitch >/dev/null 2>&1 || true
     nft delete table inet tachyon >/dev/null 2>&1 || true
     for _h in $(nft -a list chain inet fw4 forward 2>/dev/null | sed -n 's/.*Tachyon: skip flow offload.*# handle \\([0-9][0-9]*\\).*/\\1/p'); do
         nft delete rule inet fw4 forward handle "$_h" >/dev/null 2>&1 || true
+    done
+    for _h in $(nft -a list chain inet fw4 input 2>/dev/null | sed -n 's/.*Tachyon: tproxy local delivery.*# handle \\([0-9][0-9]*\\).*/\\1/p'); do
+        nft delete rule inet fw4 input handle "$_h" >/dev/null 2>&1 || true
     done
 fi
 if command -v uci >/dev/null 2>&1 && [ -f /etc/config/firewall ]; then
@@ -384,6 +389,19 @@ if command -v ip >/dev/null 2>&1; then
         for _fam in -4 -6; do
             while ip "$_fam" rule del pref "$_p" >/dev/null 2>&1; do :; done
         done
+    done
+    for _fam in -4 -6; do
+        for _m in 0x20000000/0x20000000 0x20000000 0x04000000/0x04000000 0x04000000; do
+            while ip "$_fam" rule del iif lo fwmark "$_m" table main >/dev/null 2>&1; do :; done
+            while ip "$_fam" rule del fwmark "$_m" lookup 100 >/dev/null 2>&1; do :; done
+            while ip "$_fam" rule del fwmark "$_m" lookup tachyon >/dev/null 2>&1; do :; done
+        done
+        for _m in 0x10000000/0x10000000 0x10000000; do
+            while ip "$_fam" rule del fwmark "$_m" lookup 100 >/dev/null 2>&1; do :; done
+            while ip "$_fam" rule del fwmark "$_m" lookup tachyon >/dev/null 2>&1; do :; done
+        done
+        ip "$_fam" route flush table 100 >/dev/null 2>&1 || true
+        ip "$_fam" route flush table tachyon >/dev/null 2>&1 || true
     done
 fi
 """

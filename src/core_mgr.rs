@@ -3566,14 +3566,17 @@ impl CoreManager {
             false
         };
         self.stop_locked().await;
-        net_stack::teardown_network_stack_with_mode(keep_fail_closed).await;
+        let teardown_res =
+            net_stack::teardown_network_stack_with_mode_checked(keep_fail_closed).await;
         let mut live = self.state.live.write().await;
         live.core_running = false;
         live.core_pid = None;
         live.core_identity = None;
-        live.nft_table_active = false;
+        if teardown_res.is_ok() {
+            live.nft_table_active = false;
+        }
         live.safe_minimal_active = false;
-        Ok(())
+        teardown_res
     }
 
     pub async fn force_kill_spawned_child_fast(&self) {

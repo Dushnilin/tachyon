@@ -17,7 +17,11 @@ use crate::crypto_gen;
 use crate::store::{EffectiveIpv6State, GlobalSettings, RouterStoreData};
 
 pub const TPROXY_PORT: u16 = 1602;
-pub const TPROXY_FWMARK: &str = "0x04000000";
+/// LAN TProxy mark uses bit 29 (`0x20000000`), outside Keenetic NDMS policy
+/// marks (`0x0ffffa00`..`0x0fffffff`, issue #770) and disjoint from
+/// `ROUTER_TPROXY_FWMARK` (`0x10000000`) and `BYPASS_FWMARK` (`0x40000000`).
+pub const TPROXY_FWMARK: &str = "0x20000000";
+pub const LEGACY_TPROXY_FWMARK: &str = "0x04000000";
 pub const ROUTER_TPROXY_FWMARK: &str = "0x10000000";
 pub const BYPASS_FWMARK: &str = "0x40000000";
 pub const BYPASS_FWMARK_U32: u32 = 0x4000_0000;
@@ -31,7 +35,8 @@ pub(crate) const TPROXY_RULE_PRIO_LAN: &str = "98";
 pub(crate) const TPROXY_RULE_PRIO_ROUTER: &str = "99";
 pub const TAILSCALE_TUNNEL_BYPASS_MARK_MASK: &str = "0x00340000";
 pub const TAILSCALE_DAEMON_BYPASS_MARK: &str = "0x00080000";
-pub const TPROXY_FWMARK_MASKED: &str = "0x04000000/0x04000000";
+pub const TPROXY_FWMARK_MASKED: &str = "0x20000000/0x20000000";
+pub const LEGACY_TPROXY_FWMARK_MASKED: &str = "0x04000000/0x04000000";
 pub const ROUTER_TPROXY_FWMARK_MASKED: &str = "0x10000000/0x10000000";
 const TAILSCALE_MAGICDNS_SERVERS_FILE: &str = "/var/run/tachyon/dnsmasq-tailscale.servers";
 const TAILSCALE_LEGACY_SERVERS_FILE: &str = "/etc/tachyon/dnsmasq-tailscale.servers";
@@ -3651,7 +3656,7 @@ fn compile_nftables_ruleset_full_with_opts(
         out,
         "        meta skgid {DIRECT_PROBE_SKGID} return
         meta mark & {BYPASS_FWMARK} == {BYPASS_FWMARK} return
-        meta mark & 0x14000000 != 0 return
+        meta mark & 0x30000000 != 0 return
         meta mark & {TAILSCALE_TUNNEL_BYPASS_MARK_MASK} != 0 return
         meta mark & {TAILSCALE_DAEMON_BYPASS_MARK} != 0 return
         meta mark & 0x00ff0000 == {FPTN_TUNNEL_BYPASS_MARK} return"
@@ -5812,6 +5817,21 @@ pub fn legacy_policy_cleanup_specs() -> &'static [(bool, &'static [&'static str]
             &["iif", "lo", "fwmark", TPROXY_FWMARK_MASKED, "table", "main"],
         ),
         (
+            false,
+            &["iif", "lo", "fwmark", LEGACY_TPROXY_FWMARK, "table", "main"],
+        ),
+        (
+            false,
+            &[
+                "iif",
+                "lo",
+                "fwmark",
+                LEGACY_TPROXY_FWMARK_MASKED,
+                "table",
+                "main",
+            ],
+        ),
+        (
             true,
             &["iif", "lo", "fwmark", TPROXY_FWMARK, "table", "main"],
         ),
@@ -5820,12 +5840,40 @@ pub fn legacy_policy_cleanup_specs() -> &'static [(bool, &'static [&'static str]
             &["iif", "lo", "fwmark", TPROXY_FWMARK_MASKED, "table", "main"],
         ),
         (
+            true,
+            &["iif", "lo", "fwmark", LEGACY_TPROXY_FWMARK, "table", "main"],
+        ),
+        (
+            true,
+            &[
+                "iif",
+                "lo",
+                "fwmark",
+                LEGACY_TPROXY_FWMARK_MASKED,
+                "table",
+                "main",
+            ],
+        ),
+        (
             false,
             &["fwmark", TPROXY_FWMARK, "table", TPROXY_ROUTE_TABLE],
         ),
         (
             false,
             &["fwmark", TPROXY_FWMARK_MASKED, "table", TPROXY_ROUTE_TABLE],
+        ),
+        (
+            false,
+            &["fwmark", LEGACY_TPROXY_FWMARK, "table", TPROXY_ROUTE_TABLE],
+        ),
+        (
+            false,
+            &[
+                "fwmark",
+                LEGACY_TPROXY_FWMARK_MASKED,
+                "table",
+                TPROXY_ROUTE_TABLE,
+            ],
         ),
         (
             false,
@@ -5842,6 +5890,11 @@ pub fn legacy_policy_cleanup_specs() -> &'static [(bool, &'static [&'static str]
         ),
         (false, &["fwmark", TPROXY_FWMARK, "table", "tachyon"]),
         (false, &["fwmark", TPROXY_FWMARK_MASKED, "table", "tachyon"]),
+        (false, &["fwmark", LEGACY_TPROXY_FWMARK, "table", "tachyon"]),
+        (
+            false,
+            &["fwmark", LEGACY_TPROXY_FWMARK_MASKED, "table", "tachyon"],
+        ),
         (false, &["fwmark", ROUTER_TPROXY_FWMARK, "table", "tachyon"]),
         (
             false,
@@ -5854,6 +5907,19 @@ pub fn legacy_policy_cleanup_specs() -> &'static [(bool, &'static [&'static str]
         (
             true,
             &["fwmark", TPROXY_FWMARK_MASKED, "table", TPROXY_ROUTE_TABLE],
+        ),
+        (
+            true,
+            &["fwmark", LEGACY_TPROXY_FWMARK, "table", TPROXY_ROUTE_TABLE],
+        ),
+        (
+            true,
+            &[
+                "fwmark",
+                LEGACY_TPROXY_FWMARK_MASKED,
+                "table",
+                TPROXY_ROUTE_TABLE,
+            ],
         ),
         (
             true,
@@ -5870,6 +5936,11 @@ pub fn legacy_policy_cleanup_specs() -> &'static [(bool, &'static [&'static str]
         ),
         (true, &["fwmark", TPROXY_FWMARK, "table", "tachyon"]),
         (true, &["fwmark", TPROXY_FWMARK_MASKED, "table", "tachyon"]),
+        (true, &["fwmark", LEGACY_TPROXY_FWMARK, "table", "tachyon"]),
+        (
+            true,
+            &["fwmark", LEGACY_TPROXY_FWMARK_MASKED, "table", "tachyon"],
+        ),
         (true, &["fwmark", ROUTER_TPROXY_FWMARK, "table", "tachyon"]),
         (
             true,
@@ -5878,35 +5949,353 @@ pub fn legacy_policy_cleanup_specs() -> &'static [(bool, &'static [&'static str]
     ]
 }
 
-async fn flush_tproxy_route_tables() {
-    for fam in ["", "-6"] {
-        let mut r_100 = Vec::new();
-        let mut r_tachyon = Vec::new();
-        if !fam.is_empty() {
-            r_100.push(fam);
-            r_tachyon.push(fam);
+async fn flush_tproxy_route_table_family(ipv6: bool) {
+    let mut r_100 = Vec::new();
+    let mut r_tachyon = Vec::new();
+    if ipv6 {
+        r_100.push("-6");
+        r_tachyon.push("-6");
+    }
+    r_100.extend(["route", "flush", "table", TPROXY_ROUTE_TABLE]);
+    r_tachyon.extend(["route", "flush", "table", "tachyon"]);
+    let _ = Command::new("ip")
+        .args(&r_100)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    let _ = Command::new("ip")
+        .args(&r_tachyon)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+}
+
+fn spec_is_legacy_tproxy_mark(args: &[&str]) -> bool {
+    args.iter()
+        .any(|&a| a == LEGACY_TPROXY_FWMARK || a == LEGACY_TPROXY_FWMARK_MASKED)
+}
+
+pub(crate) async fn read_ip_rules_stdout(ipv6: bool) -> Option<String> {
+    let args: &[&str] = if ipv6 {
+        &["-6", "rule", "show"]
+    } else {
+        &["rule", "show"]
+    };
+    run_ip_stdout_with_timeout(args, Duration::from_secs(3)).await
+}
+
+pub(crate) const FAKEIP_V6_ROUTES_STATE_FILE: &str = "fakeip-v6-routes.state";
+
+pub(crate) fn default_fakeip_v6_state_path() -> std::path::PathBuf {
+    crate::platform::paths()
+        .runtime_tmpfs_dir
+        .join(FAKEIP_V6_ROUTES_STATE_FILE)
+}
+
+fn canonical_ipv6_cidr(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((addr_s, prefix_s)) = trimmed.split_once('/')
+        && let Ok(addr) = addr_s.parse::<std::net::Ipv6Addr>()
+        && let Ok(prefix) = prefix_s.parse::<u8>()
+        && prefix <= 128
+    {
+        let mask = if prefix == 0 {
+            0u128
+        } else {
+            u128::MAX << (128 - u32::from(prefix))
+        };
+        let masked = std::net::Ipv6Addr::from(u128::from(addr) & mask);
+        return format!("{masked}/{prefix}");
+    }
+    if let Ok(addr) = trimmed.parse::<std::net::Ipv6Addr>() {
+        return format!("{addr}/128");
+    }
+    trimmed.to_ascii_lowercase()
+}
+
+pub(crate) fn read_fakeip_v6_state_file(
+    path: &std::path::Path,
+) -> anyhow::Result<std::collections::BTreeSet<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Ok(content
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(canonical_ipv6_cidr)
+            .collect()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Ok(std::collections::BTreeSet::new())
         }
-        r_100.extend(["route", "flush", "table", TPROXY_ROUTE_TABLE]);
-        r_tachyon.extend(["route", "flush", "table", "tachyon"]);
+        Err(err) => anyhow::bail!(
+            "failed to read FakeIP IPv6 route state file {}: {err}",
+            path.display()
+        ),
+    }
+}
+
+pub(crate) fn fakeip_v6_state_file_has_entries(path: &std::path::Path) -> bool {
+    match read_fakeip_v6_state_file(path) {
+        Ok(set) => !set.is_empty(),
+        Err(_) => true,
+    }
+}
+
+fn write_fakeip_v6_state_file(
+    path: &std::path::Path,
+    cidrs: &std::collections::BTreeSet<String>,
+) -> anyhow::Result<()> {
+    if cidrs.is_empty() {
+        return match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => anyhow::bail!(
+                "failed to remove FakeIP IPv6 route state file {}: {err}",
+                path.display()
+            ),
+        };
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            anyhow::anyhow!(
+                "failed to create directory {} for FakeIP IPv6 route state file: {err}",
+                parent.display()
+            )
+        })?;
+    }
+    let body: String = cidrs.iter().map(|c| format!("{c}\n")).collect();
+    static TMP_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(FAKEIP_V6_ROUTES_STATE_FILE);
+    let tmp = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    std::fs::write(&tmp, &body).map_err(|err| {
+        anyhow::anyhow!(
+            "failed to write temp FakeIP IPv6 route state file {}: {err}",
+            tmp.display()
+        )
+    })?;
+    std::fs::rename(&tmp, path).map_err(|err| {
+        let _ = std::fs::remove_file(&tmp);
+        anyhow::anyhow!(
+            "failed to atomically replace FakeIP IPv6 route state file {}: {err}",
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+pub(crate) fn record_applied_fakeip_v6_cidr_at(
+    state_path: &std::path::Path,
+    cidr: &str,
+) -> anyhow::Result<()> {
+    let trimmed = cidr.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let mut set = read_fakeip_v6_state_file(state_path)?;
+    set.insert(canonical_ipv6_cidr(trimmed));
+    write_fakeip_v6_state_file(state_path, &set)
+}
+
+pub(crate) fn collect_stale_fakeip_v6_cidrs(
+    current_cidr_opt: Option<&str>,
+    tracked_cidrs: &[String],
+    keep_cidr_opt: Option<&str>,
+) -> Vec<String> {
+    let mut cidrs = Vec::new();
+    let keep_canon = keep_cidr_opt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(canonical_ipv6_cidr);
+    let mut push_unique = |raw: &str| {
+        let t = raw.trim();
+        if t.is_empty() {
+            return;
+        }
+        let canon = canonical_ipv6_cidr(t);
+        if keep_canon.as_deref() == Some(canon.as_str()) {
+            return;
+        }
+        if !cidrs
+            .iter()
+            .any(|c: &String| canonical_ipv6_cidr(c) == canon)
+        {
+            cidrs.push(canon);
+        }
+    };
+    push_unique("fc00::/18");
+    if let Some(cur) = current_cidr_opt {
+        push_unique(cur);
+    }
+    for prev in tracked_cidrs {
+        push_unique(prev);
+    }
+    cidrs
+}
+
+fn route_show_lo_contains_cidr(route_out: &str, cidr: &str) -> bool {
+    let target = canonical_ipv6_cidr(cidr);
+    route_out.lines().any(|raw| {
+        let mut toks = raw.split_whitespace();
+        let Some(first) = toks.next() else {
+            return false;
+        };
+        let dst = if first.eq_ignore_ascii_case("unicast") {
+            toks.next().unwrap_or("")
+        } else {
+            first
+        };
+        canonical_ipv6_cidr(dst) == target
+    })
+}
+
+pub(crate) async fn cleanup_stale_fakeip_v6_routes_with_runner_at<D, DFut, S, SFut>(
+    state_path: &std::path::Path,
+    current_cidr_opt: Option<&str>,
+    keep_cidr_opt: Option<&str>,
+    mut del_route: D,
+    read_lo_routes: S,
+) -> anyhow::Result<()>
+where
+    D: FnMut(&str) -> DFut,
+    DFut: std::future::Future<Output = ()>,
+    S: FnOnce() -> SFut,
+    SFut: std::future::Future<Output = Option<String>>,
+{
+    let tracked: Vec<String> = read_fakeip_v6_state_file(state_path)?.into_iter().collect();
+    let cidrs = collect_stale_fakeip_v6_cidrs(current_cidr_opt, &tracked, keep_cidr_opt);
+    if !cidrs.is_empty() {
+        for cidr in &cidrs {
+            del_route(cidr).await;
+        }
+        let Some(lo_routes) = read_lo_routes().await else {
+            anyhow::bail!(
+                "failed to verify `ip -6 route show dev lo` after stale FakeIP route cleanup"
+            );
+        };
+        for cidr in &cidrs {
+            if route_show_lo_contains_cidr(&lo_routes, cidr) {
+                anyhow::bail!(
+                    "stale IPv6 FakeIP route `{cidr} dev lo` still present after cleanup"
+                );
+            }
+        }
+    }
+    let mut next_set = std::collections::BTreeSet::new();
+    if let Some(keep) = keep_cidr_opt.map(str::trim).filter(|s| !s.is_empty()) {
+        next_set.insert(canonical_ipv6_cidr(keep));
+    }
+    write_fakeip_v6_state_file(state_path, &next_set)
+}
+
+/// Remove stale IPv6 FakeIP `dev lo` routes (covering default `fc00::/18`, current config CIDR,
+/// and any previously applied custom CIDRs persisted across processes in `state_path`) and
+/// verify via `ip -6 route show dev lo` that none remain before pruning `state_path`.
+pub(crate) async fn cleanup_stale_fakeip_v6_routes_checked_at(
+    state_path: &std::path::Path,
+    current_cidr_opt: Option<&str>,
+    keep_cidr_opt: Option<&str>,
+) -> anyhow::Result<()> {
+    cleanup_stale_fakeip_v6_routes_with_runner_at(
+        state_path,
+        current_cidr_opt,
+        keep_cidr_opt,
+        |cidr| {
+            let owned = cidr.to_string();
+            async move {
+                let _ = Command::new("ip")
+                    .args(["-6", "route", "del", &owned, "dev", "lo"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+            }
+        },
+        || {
+            run_ip_stdout_with_timeout(
+                &["-6", "route", "show", "dev", "lo"],
+                Duration::from_secs(3),
+            )
+        },
+    )
+    .await
+}
+
+pub(crate) async fn cleanup_stale_fakeip_v6_routes_best_effort_at(
+    state_path: &std::path::Path,
+    current_cidr_opt: Option<&str>,
+) {
+    let tracked: Vec<String> = read_fakeip_v6_state_file(state_path)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let del_cidrs = collect_stale_fakeip_v6_cidrs(current_cidr_opt, &tracked, None);
+    for cidr in &del_cidrs {
         let _ = Command::new("ip")
-            .args(&r_100)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-        let _ = Command::new("ip")
-            .args(&r_tachyon)
+            .args(["-6", "route", "del", cidr, "dev", "lo"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .await;
     }
+    if let Some(lo_routes) = run_ip_stdout_with_timeout(
+        &["-6", "route", "show", "dev", "lo"],
+        Duration::from_secs(3),
+    )
+    .await
+        && let Ok(mut on_disk) = read_fakeip_v6_state_file(state_path)
+    {
+        for cidr in &del_cidrs {
+            if !route_show_lo_contains_cidr(&lo_routes, cidr) {
+                on_disk.remove(&canonical_ipv6_cidr(cidr));
+            }
+        }
+        let _ = write_fakeip_v6_state_file(state_path, &on_disk);
+    }
 }
 
-pub(crate) async fn cleanup_policy_rules_for(fakeip_v6_cidr_opt: Option<&str>) {
-    LAST_TPROXY_IPV6_APPLIED.store(false, std::sync::atomic::Ordering::Relaxed);
+pub(crate) async fn verify_no_legacy_tproxy_rpdb_conflict_with<S, SFut>(
+    ipv6: bool,
+    read_rules: S,
+) -> anyhow::Result<()>
+where
+    S: FnOnce() -> SFut,
+    SFut: std::future::Future<Output = Option<String>>,
+{
+    let fam = if ipv6 { "IPv6" } else { "IPv4" };
+    let Some(out) = read_rules().await else {
+        anyhow::bail!("failed to verify {fam} RPDB state after legacy 0x04000000 rule cleanup");
+    };
+    if has_legacy_tproxy_rpdb_conflict(&out) {
+        anyhow::bail!(
+            "legacy 0x04000000 {fam} TProxy RPDB rule still present after Phase-3 cleanup (issue #770)"
+        );
+    }
+    Ok(())
+}
+
+/// Phase-3 cleanup: remove legacy `0x04000000` TProxy RPDB rules and any leftover TUN guard
+/// for one address family AFTER `*mangle` has atomically flipped to `0x20000000`, then
+/// verify that no legacy `0x04000000` rule remains in the kernel RPDB.
+pub(crate) async fn cleanup_legacy_fwmark_policy_rules_checked(ipv6: bool) -> anyhow::Result<()> {
+    for &(spec_v6, args) in legacy_policy_cleanup_specs() {
+        if spec_v6 == ipv6 && spec_is_legacy_tproxy_mark(args) {
+            del_ip_rule_all(ipv6, args).await;
+        }
+    }
+    tun_guard_clear_family(ipv6).await;
+    verify_no_legacy_tproxy_rpdb_conflict_with(ipv6, || read_ip_rules_stdout(ipv6)).await
+}
+
+pub(crate) async fn cleanup_policy_rules_v4() {
     for &(ipv6, args) in legacy_policy_cleanup_specs() {
-        del_ip_rule_all(ipv6, args).await;
+        if !ipv6 {
+            del_ip_rule_all(false, args).await;
+        }
     }
     let _ = Command::new("ip")
         .args([
@@ -5923,6 +6312,17 @@ pub(crate) async fn cleanup_policy_rules_for(fakeip_v6_cidr_opt: Option<&str>) {
         .stderr(Stdio::null())
         .status()
         .await;
+    flush_tproxy_route_table_family(false).await;
+    tun_guard_clear_family(false).await;
+}
+
+pub(crate) async fn cleanup_policy_rules_v6_without_fakeip_routes() {
+    LAST_TPROXY_IPV6_APPLIED.store(false, std::sync::atomic::Ordering::Relaxed);
+    for &(ipv6, args) in legacy_policy_cleanup_specs() {
+        if ipv6 {
+            del_ip_rule_all(true, args).await;
+        }
+    }
     let _ = Command::new("ip")
         .args([
             "-6",
@@ -5939,23 +6339,19 @@ pub(crate) async fn cleanup_policy_rules_for(fakeip_v6_cidr_opt: Option<&str>) {
         .stderr(Stdio::null())
         .status()
         .await;
-    let mut del_cidrs = vec!["fc00::/18"];
-    if let Some(custom) = fakeip_v6_cidr_opt
-        && !custom.is_empty()
-        && custom != "fc00::/18"
-    {
-        del_cidrs.push(custom);
-    }
-    for cidr in del_cidrs {
-        let _ = Command::new("ip")
-            .args(["-6", "route", "del", cidr, "dev", "lo"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-    }
-    flush_tproxy_route_tables().await;
-    tun_guard_clear().await;
+    flush_tproxy_route_table_family(true).await;
+    tun_guard_clear_family(true).await;
+}
+
+pub(crate) async fn cleanup_policy_rules_v6(fakeip_v6_cidr_opt: Option<&str>) {
+    cleanup_policy_rules_v6_without_fakeip_routes().await;
+    let state_path = default_fakeip_v6_state_path();
+    cleanup_stale_fakeip_v6_routes_best_effort_at(&state_path, fakeip_v6_cidr_opt).await;
+}
+
+pub(crate) async fn cleanup_policy_rules_for(fakeip_v6_cidr_opt: Option<&str>) {
+    cleanup_policy_rules_v4().await;
+    cleanup_policy_rules_v6(fakeip_v6_cidr_opt).await;
 }
 
 pub(crate) async fn cleanup_policy_rules() {
@@ -6406,8 +6802,37 @@ pub fn compile_fw4_tproxy_input_guard(store: &RouterStoreData) -> String {
     out
 }
 
-pub fn fw4_tproxy_input_guard_leads_input_chain(listing: &str) -> bool {
+fn fw4_tproxy_input_guard_line_matches_current(line: &str) -> bool {
     let guard = format!("comment \"{TPROXY_INPUT_COMMENT}\"");
+    if !line.contains(&guard) {
+        return false;
+    }
+    let expr = line
+        .split(" # handle ")
+        .next()
+        .unwrap_or(line)
+        .split(" comment ")
+        .next()
+        .unwrap_or(line)
+        .trim()
+        .trim_end_matches(';')
+        .to_ascii_lowercase();
+    let expected_mark = TPROXY_FWMARK
+        .trim_start_matches("0x")
+        .trim_start_matches('0');
+    let words: Vec<&str> = expr.split_whitespace().collect();
+    let has_mark_expr = words.windows(6).any(|w| {
+        w[0] == "meta"
+            && w[1] == "mark"
+            && w[2] == "&"
+            && w[4] == "=="
+            && w[3].trim_start_matches("0x").trim_start_matches('0') == expected_mark
+            && w[5].trim_start_matches("0x").trim_start_matches('0') == expected_mark
+    });
+    has_mark_expr && words.contains(&"accept")
+}
+
+pub fn fw4_tproxy_input_guard_leads_input_chain(listing: &str) -> bool {
     let mut in_chain = false;
     for line in listing.lines() {
         let line = line.trim();
@@ -6421,7 +6846,7 @@ pub fn fw4_tproxy_input_guard_leads_input_chain(listing: &str) -> bool {
         if line == "}" {
             return false;
         }
-        return line.contains(&guard);
+        return fw4_tproxy_input_guard_line_matches_current(line);
     }
     false
 }
@@ -6755,15 +7180,19 @@ pub async fn purge_legacy_bypass_notrack() -> bool {
     .await
 }
 
-async fn tun_guard_clear() {
+async fn tun_guard_clear_family(ipv6: bool) {
     if cfg!(not(target_os = "linux")) {
         return;
     }
-    for fam in [false, true] {
-        for pref in ["9499", "9500", "9501"] {
-            del_ip_rule_all(fam, &["pref", pref]).await;
-        }
+    for pref in ["9499", "9500", "9501"] {
+        del_ip_rule_all(ipv6, &["pref", pref]).await;
     }
+}
+
+#[allow(dead_code)]
+async fn tun_guard_clear() {
+    tun_guard_clear_family(false).await;
+    tun_guard_clear_family(true).await;
 }
 
 async fn probe_local_dns_once(addr: &str) -> bool {
@@ -6996,78 +7425,130 @@ pub(crate) fn should_flush_route_tables_in_tun_guard(proxy_mode: &str) -> bool {
     proxy_mode == "tun"
 }
 
-pub(crate) async fn tun_guard_sync(store: &RouterStoreData) {
-    tun_guard_clear().await;
-    if cfg!(not(target_os = "linux"))
-        || !should_flush_route_tables_in_tun_guard(&store.settings.proxy_mode)
-    {
-        return;
+async fn tun_guard_sync_family_with_runner<C, CFut, R, RFut, S, SFut>(
+    store: &RouterStoreData,
+    ipv6: bool,
+    clear_and_flush: C,
+    mut run_ip: R,
+    mut read_ip_stdout: S,
+) -> anyhow::Result<()>
+where
+    C: FnOnce() -> CFut,
+    CFut: std::future::Future<Output = ()>,
+    R: FnMut(&[&str]) -> RFut,
+    RFut: std::future::Future<Output = anyhow::Result<()>>,
+    S: FnMut(&[&str]) -> SFut,
+    SFut: std::future::Future<Output = Option<String>>,
+{
+    clear_and_flush().await;
+    if !should_flush_route_tables_in_tun_guard(&store.settings.proxy_mode) {
+        return Ok(());
     }
-    flush_tproxy_route_tables().await;
     if !store.settings.tun_kill_switch || direct_fallback_veto(store).is_none() {
-        return;
+        return Ok(());
     }
     for iface in kill_switch_source_interfaces(&store.settings) {
-        for fam in ["", "-6"] {
-            let mut r1 = Vec::new();
-            let mut r2 = Vec::new();
-            let mut r3 = Vec::new();
-            if !fam.is_empty() {
-                r1.push(fam);
-                r2.push(fam);
-                r3.push(fam);
-            }
-            r1.extend([
-                "rule", "add", "iif", &iface, "fwmark", "0x2022", "lookup", "main", "pref", "9499",
-            ]);
-            r2.extend([
-                "rule",
-                "add",
-                "iif",
-                &iface,
-                "lookup",
-                "main",
-                "suppress_prefixlength",
-                "0",
-                "pref",
-                "9500",
-            ]);
-            r3.extend(["rule", "add", "iif", &iface, "unreachable", "pref", "9501"]);
-            let _ = run_checked_ip(&r1).await;
-            let _ = run_checked_ip(&r2).await;
-            let is_v6 = !fam.is_empty();
-            let rule_show_args: &[&str] = if is_v6 {
-                &["-6", "rule", "show"]
+        let mut r1 = Vec::new();
+        let mut r2 = Vec::new();
+        let mut r3 = Vec::new();
+        if ipv6 {
+            r1.push("-6");
+            r2.push("-6");
+            r3.push("-6");
+        }
+        r1.extend([
+            "rule", "add", "iif", &iface, "fwmark", "0x2022", "lookup", "main", "pref", "9499",
+        ]);
+        r2.extend([
+            "rule",
+            "add",
+            "iif",
+            &iface,
+            "lookup",
+            "main",
+            "suppress_prefixlength",
+            "0",
+            "pref",
+            "9500",
+        ]);
+        r3.extend(["rule", "add", "iif", &iface, "unreachable", "pref", "9501"]);
+        run_ip(&r1).await?;
+        run_ip(&r2).await?;
+        let rule_show_args: &[&str] = if ipv6 {
+            &["-6", "rule", "show"]
+        } else {
+            &["rule", "show"]
+        };
+        if read_ip_stdout(rule_show_args)
+            .await
+            .is_some_and(|out| !rule_output_has_suppress_prefixlen(&out, 9500))
+        {
+            // Linux < 3.12 drops FRA_SUPPRESS_PREFIXLEN and leaves a bare `lookup main` rule.
+            del_ip_rule_all(ipv6, &["pref", "9500"]).await;
+            let route_show_args: &[&str] = if ipv6 {
+                &["-6", "route", "show", "table", "main"]
             } else {
-                &["rule", "show"]
+                &["route", "show", "table", "main"]
             };
-            if run_ip_stdout(rule_show_args)
-                .await
-                .is_some_and(|out| !rule_output_has_suppress_prefixlen(&out, 9500))
-            {
-                // Linux < 3.12 drops FRA_SUPPRESS_PREFIXLEN and leaves a bare `lookup main` rule.
-                del_ip_rule_all(is_v6, &["pref", "9500"]).await;
-                let route_show_args: &[&str] = if is_v6 {
-                    &["-6", "route", "show", "table", "main"]
-                } else {
-                    &["route", "show", "table", "main"]
-                };
-                if let Some(rt_out) = run_ip_stdout(route_show_args).await {
-                    for cidr in parse_main_non_default_cidrs(&rt_out, is_v6) {
-                        let mut bypass_rule = Vec::new();
-                        if is_v6 {
-                            bypass_rule.push("-6");
-                        }
-                        bypass_rule.extend([
-                            "rule", "add", "iif", &iface, "to", &cidr, "lookup", "main", "pref",
-                            "9500",
-                        ]);
-                        let _ = run_checked_ip(&bypass_rule).await;
+            if let Some(rt_out) = read_ip_stdout(route_show_args).await {
+                for cidr in parse_main_non_default_cidrs(&rt_out, ipv6) {
+                    let mut bypass_rule = Vec::new();
+                    if ipv6 {
+                        bypass_rule.push("-6");
                     }
+                    bypass_rule.extend([
+                        "rule", "add", "iif", &iface, "to", &cidr, "lookup", "main", "pref", "9500",
+                    ]);
+                    run_ip(&bypass_rule).await?;
                 }
             }
-            let _ = run_checked_ip(&r3).await;
         }
+        run_ip(&r3).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn tun_guard_sync_family(
+    store: &RouterStoreData,
+    ipv6: bool,
+) -> anyhow::Result<()> {
+    if cfg!(not(target_os = "linux")) {
+        return Ok(());
+    }
+    let do_flush = should_flush_route_tables_in_tun_guard(&store.settings.proxy_mode);
+    tun_guard_sync_family_with_runner(
+        store,
+        ipv6,
+        || async move {
+            tun_guard_clear_family(ipv6).await;
+            if do_flush {
+                flush_tproxy_route_table_family(ipv6).await;
+            }
+        },
+        |args| {
+            let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+            async move {
+                let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+                run_checked_ip(&refs).await
+            }
+        },
+        |args| {
+            let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+            async move {
+                let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+                run_ip_stdout(&refs).await
+            }
+        },
+    )
+    .await
+}
+
+pub(crate) async fn tun_guard_sync(store: &RouterStoreData) {
+    if let Err(err) = tun_guard_sync_family(store, false).await {
+        eprintln!("[tachyon] tun_guard IPv4 sync failed: {err:#}");
+    }
+    if let Err(err) = tun_guard_sync_family(store, true).await {
+        eprintln!("[tachyon] tun_guard IPv6 sync failed: {err:#}");
     }
 }
 
@@ -7262,7 +7743,7 @@ async fn apply_tproxy_policy_rules_for_family(ip6: bool) -> anyhow::Result<()> {
         r101.push("-6");
         rt.push("-6");
     }
-    // Rule PRIO_LO answers reverse-path `iif lo` checks for LAN packets (`0x04000000`)
+    // Rule PRIO_LO answers reverse-path `iif lo` checks for LAN packets (`0x20000000`)
     // from `main` when `net.ipv4.conf.all.src_valid_mark=1` (e.g. Tailscale netfilter mode).
     r99.extend([
         "rule",
@@ -7341,7 +7822,12 @@ async fn apply_network_stack_inner(
     }
     if crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables {
         if store.settings.proxy_mode == "socks" {
-            crate::net_stack_iptables::teardown_iptables_network_stack().await;
+            if let Err(err) = crate::net_stack_iptables::apply_iptables_network_stack(store).await {
+                if direct_fallback_veto(store).is_none() {
+                    remove_kill_switch().await;
+                }
+                return Err(err);
+            }
             if direct_fallback_veto(store).is_none() {
                 remove_kill_switch().await;
             } else if keep_kill_switch_held {
@@ -8620,22 +9106,38 @@ const fn magicdns_release_on_teardown(preserve_fail_closed_dns: bool) -> bool {
 }
 
 /// Remove `inet TachyonTable`, policy rules, dnsmasq overrides, Tailscale MagicDNS, and fail-closed kill-switch tables.
-pub async fn restore_native_network_stack() {
-    teardown_network_stack_with_mode(false).await;
+pub async fn restore_native_network_stack() -> anyhow::Result<()> {
+    teardown_network_stack_with_mode_checked(false).await?;
     remove_kill_switch().await;
+    Ok(())
 }
 
-/// Remove `inet TachyonTable` (or iptables `TACHYON_*` chains on Entware), policy routing rules and dnsmasq drop-in cleanly.
-pub async fn teardown_network_stack_with_mode(preserve_fail_closed_dns: bool) {
+/// Remove `inet TachyonTable` (or iptables `TACHYON_*` chains on Entware), policy routing rules and dnsmasq drop-in cleanly,
+/// propagating lock-timeout or IPv6 FakeIP teardown errors on iptables platforms.
+pub async fn teardown_network_stack_with_mode_checked(
+    preserve_fail_closed_dns: bool,
+) -> anyhow::Result<()> {
     if cfg!(not(target_os = "linux")) {
-        return;
+        return Ok(());
     }
     if crate::platform::firewall_kind() == crate::platform::FirewallKind::Iptables {
-        crate::net_stack_iptables::teardown_iptables_network_stack().await;
+        crate::net_stack_iptables::teardown_iptables_network_stack_checked().await?;
         teardown_device_qos_nft().await;
         teardown_sqm_qdisc().await;
-        return;
+        return Ok(());
     }
+    teardown_nftables_network_stack_with_mode(preserve_fail_closed_dns).await;
+    Ok(())
+}
+
+/// Best-effort wrapper around `teardown_network_stack_with_mode_checked` for fire-and-forget callers.
+pub async fn teardown_network_stack_with_mode(preserve_fail_closed_dns: bool) {
+    if let Err(err) = teardown_network_stack_with_mode_checked(preserve_fail_closed_dns).await {
+        eprintln!("[tachyon] network stack teardown incomplete: {err:#}");
+    }
+}
+
+async fn teardown_nftables_network_stack_with_mode(preserve_fail_closed_dns: bool) {
     *nft_skeleton_lock().lock().await = None;
     let _ = Command::new("nft")
         .args(["delete", "table", "inet", "TachyonTable"])
@@ -8718,41 +9220,318 @@ async fn run_ip_stdout_with_timeout(args: &[&str], timeout: std::time::Duration)
 static LAST_TPROXY_IPV6_APPLIED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+fn parse_fwmark_val_and_mask(tok: &str) -> Option<(String, Option<String>)> {
+    let mut parts = tok.split('/');
+    let val = parts
+        .next()?
+        .trim_start_matches("0x")
+        .trim_start_matches('0');
+    let mask_opt = match parts.next() {
+        Some(m) => {
+            if parts.next().is_some() {
+                return None;
+            }
+            Some(
+                m.trim_start_matches("0x")
+                    .trim_start_matches('0')
+                    .to_string(),
+            )
+        }
+        None => None,
+    };
+    Some((val.to_string(), mask_opt))
+}
+
 fn rule_line_has_fwmark(line: &str, hex_no_prefix: &str) -> bool {
     let trimmed = hex_no_prefix.trim_start_matches('0');
-    let mut prev = "";
-    for tok in line.split_whitespace() {
-        let base = tok.split('/').next().unwrap_or(tok);
-        let norm = base.trim_start_matches("0x").trim_start_matches('0');
-        if norm == trimmed && (prev == "fwmark" || base.starts_with("0x")) {
-            return true;
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    for pair in tokens.windows(2) {
+        if pair[0] != "fwmark" {
+            continue;
         }
-        prev = tok;
+        let Some((norm_val, mask_opt)) = parse_fwmark_val_and_mask(pair[1]) else {
+            continue;
+        };
+        if norm_val != trimmed {
+            continue;
+        }
+        if let Some(norm_mask) = mask_opt
+            && norm_mask != trimmed
+        {
+            continue;
+        }
+        return true;
     }
     false
 }
 
-pub(crate) fn has_tproxy_rpdb_rules(rules_output: &str) -> bool {
-    let mut has_lan_rule = false;
-    let mut has_router_rule = false;
-    for raw in rules_output.lines() {
-        let line = raw.trim().to_ascii_lowercase();
-        if !(line.contains("lookup 100")
-            || line.contains("lookup tachyon")
-            || line.contains("table 100")
-            || line.contains("table tachyon"))
-        {
-            continue;
-        }
-        let has_iif_lo = line.contains("iif lo");
-        if !has_iif_lo && rule_line_has_fwmark(&line, "4000000") {
-            has_lan_rule = true;
-        }
-        if rule_line_has_fwmark(&line, "10000000") {
-            has_router_rule = true;
+fn rule_line_table_is_tproxy(line: &str) -> bool {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    tokens.windows(2).any(|pair| {
+        (pair[0] == "lookup" || pair[0] == "table")
+            && (pair[1] == TPROXY_ROUTE_TABLE || pair[1] == "tachyon")
+    })
+}
+
+fn rule_line_has_iif_lo(line: &str) -> bool {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    tokens
+        .windows(2)
+        .any(|pair| pair[0] == "iif" && pair[1] == "lo")
+}
+
+/// Parse priority prefix `<pref>:` at index 0.
+fn parse_rule_priority(tok: &str) -> Option<u32> {
+    let digits = tok.strip_suffix(':')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
+/// Detect an unconditional `<pref>: from all (lookup|table) main [proto <p>]` rule
+/// and return its priority. Conditional `lookup main` rules (e.g. Keenetic `10: from all
+/// fwmark 0xffffa00 lookup main` or `97: from all iif lo fwmark ... lookup main`) return `None`.
+fn parse_unconditional_main_rule_pref(line: &str) -> Option<u32> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let pref = parse_rule_priority(tokens.first().copied()?)?;
+    let mut i = 1usize;
+    let mut saw_from_all = false;
+    let mut saw_main = false;
+    let mut saw_proto = false;
+    while i < tokens.len() {
+        match tokens[i] {
+            "from" => {
+                if saw_from_all || tokens.get(i + 1).copied() != Some("all") {
+                    return None;
+                }
+                saw_from_all = true;
+                i += 2;
+            }
+            "lookup" | "table" => {
+                if saw_main || tokens.get(i + 1).copied() != Some("main") {
+                    return None;
+                }
+                saw_main = true;
+                i += 2;
+            }
+            "proto" => {
+                if saw_proto || tokens.get(i + 1).is_none() {
+                    return None;
+                }
+                saw_proto = true;
+                i += 2;
+            }
+            _ => return None,
         }
     }
-    has_lan_rule && has_router_rule
+    if saw_from_all && saw_main {
+        Some(pref)
+    } else {
+        None
+    }
+}
+
+/// Strict allowlist parser for global unscoped TProxy RPDB rules (`pref 98`/`99`):
+/// `<pref>: from all fwmark <val>/<mask> (lookup|table) (100|tachyon) [proto <p>]`
+/// Requires an explicit numeric priority and an explicit single-bit mask (`mask == val`) so
+/// exact-match rules without a mask and any scoping/suppressing modifiers (`iif`, `oif`,
+/// `not`, `from <cidr>`, `suppress_prefixlength`, `tun_id`, etc.) are rejected.
+fn parse_strict_global_tproxy_rule(line: &str) -> Option<(u32, String)> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let pref = parse_rule_priority(tokens.first().copied()?)?;
+    let mut i = 1usize;
+    let mut saw_from_all = false;
+    let mut saw_tproxy_tbl = false;
+    let mut saw_proto = false;
+    let mut fwmark_val: Option<String> = None;
+    while i < tokens.len() {
+        match tokens[i] {
+            "from" => {
+                if saw_from_all || tokens.get(i + 1).copied() != Some("all") {
+                    return None;
+                }
+                saw_from_all = true;
+                i += 2;
+            }
+            "fwmark" => {
+                if fwmark_val.is_some() {
+                    return None;
+                }
+                let tok = *tokens.get(i + 1)?;
+                let (val, mask_opt) = parse_fwmark_val_and_mask(tok)?;
+                let mask = mask_opt?;
+                if val.is_empty() || mask != val {
+                    return None;
+                }
+                fwmark_val = Some(val);
+                i += 2;
+            }
+            "lookup" | "table" => {
+                if saw_tproxy_tbl {
+                    return None;
+                }
+                let tbl = *tokens.get(i + 1)?;
+                if tbl != TPROXY_ROUTE_TABLE && tbl != "tachyon" {
+                    return None;
+                }
+                saw_tproxy_tbl = true;
+                i += 2;
+            }
+            "proto" => {
+                if saw_proto || tokens.get(i + 1).is_none() {
+                    return None;
+                }
+                saw_proto = true;
+                i += 2;
+            }
+            _ => return None,
+        }
+    }
+    if saw_from_all && saw_tproxy_tbl {
+        fwmark_val.map(|v| (pref, v))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn has_legacy_tproxy_rpdb_conflict(rules_output: &str) -> bool {
+    rules_output.lines().any(|raw| {
+        let line = raw.trim().to_ascii_lowercase();
+        let is_legacy_mark = rule_line_has_fwmark(&line, "4000000");
+        if !is_legacy_mark {
+            return false;
+        }
+        let is_iif_lo = rule_line_has_iif_lo(&line);
+        let is_main_tbl = line
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|p| (p[0] == "lookup" || p[0] == "table") && p[1] == "main");
+        (rule_line_table_is_tproxy(&line) && !is_iif_lo) || (is_main_tbl && is_iif_lo)
+    })
+}
+
+pub(crate) fn has_strict_tproxy_rpdb_rule(
+    rules_output: &str,
+    expected_pref: u32,
+    expected_mark_hex: &str,
+) -> bool {
+    let want = expected_mark_hex
+        .trim_start_matches("0x")
+        .trim_start_matches('0')
+        .to_ascii_lowercase();
+    rules_output.lines().any(|raw| {
+        let line = raw.trim().to_ascii_lowercase();
+        parse_strict_global_tproxy_rule(&line)
+            .is_some_and(|(pref, mark)| pref == expected_pref && mark == want)
+    })
+}
+
+pub(crate) fn has_strict_tproxy_iif_lo_rule(
+    rules_output: &str,
+    expected_pref: u32,
+    expected_mark_hex: &str,
+) -> bool {
+    let want = expected_mark_hex
+        .trim_start_matches("0x")
+        .trim_start_matches('0')
+        .to_ascii_lowercase();
+    rules_output.lines().any(|raw| {
+        let line = raw.trim().to_ascii_lowercase();
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let Some(pref) = tokens.first().copied().and_then(parse_rule_priority) else {
+            return false;
+        };
+        if pref != expected_pref {
+            return false;
+        }
+        let mut i = 1usize;
+        let mut saw_from = false;
+        let mut saw_iif_lo = false;
+        let mut saw_main = false;
+        let mut saw_proto = false;
+        let mut saw_mark = false;
+        while i < tokens.len() {
+            match tokens[i] {
+                "from" => {
+                    if saw_from || tokens.get(i + 1).copied() != Some("all") {
+                        return false;
+                    }
+                    saw_from = true;
+                    i += 2;
+                }
+                "iif" => {
+                    if saw_iif_lo || tokens.get(i + 1).copied() != Some("lo") {
+                        return false;
+                    }
+                    saw_iif_lo = true;
+                    i += 2;
+                }
+                "fwmark" => {
+                    if saw_mark {
+                        return false;
+                    }
+                    let Some(tok) = tokens.get(i + 1).copied() else {
+                        return false;
+                    };
+                    let Some((val, Some(mask))) = parse_fwmark_val_and_mask(tok) else {
+                        return false;
+                    };
+                    if val != want || mask != want {
+                        return false;
+                    }
+                    saw_mark = true;
+                    i += 2;
+                }
+                "lookup" | "table" => {
+                    if saw_main || tokens.get(i + 1).copied() != Some("main") {
+                        return false;
+                    }
+                    saw_main = true;
+                    i += 2;
+                }
+                "proto" => {
+                    if saw_proto || tokens.get(i + 1).is_none() {
+                        return false;
+                    }
+                    saw_proto = true;
+                    i += 2;
+                }
+                _ => return false,
+            }
+        }
+        saw_from && saw_iif_lo && saw_main && saw_mark
+    })
+}
+
+pub(crate) fn has_tproxy_rpdb_rules(rules_output: &str) -> bool {
+    let expected_lo_pref: u32 = TPROXY_RULE_PRIO_LO.parse().unwrap_or(97);
+    let expected_lan_pref: u32 = TPROXY_RULE_PRIO_LAN.parse().unwrap_or(98);
+    let expected_router_pref: u32 = TPROXY_RULE_PRIO_ROUTER.parse().unwrap_or(99);
+    let mut min_main_pref: u32 = 32766;
+    let mut lan_pref: Option<u32> = None;
+    let mut router_pref: Option<u32> = None;
+    let has_lo_rule = has_strict_tproxy_iif_lo_rule(rules_output, expected_lo_pref, TPROXY_FWMARK);
+    let has_legacy_conflict = has_legacy_tproxy_rpdb_conflict(rules_output);
+    for raw in rules_output.lines() {
+        let line = raw.trim().to_ascii_lowercase();
+        if let Some(main_pref) = parse_unconditional_main_rule_pref(&line) {
+            min_main_pref = min_main_pref.min(main_pref);
+        }
+        if let Some((pref, mark)) = parse_strict_global_tproxy_rule(&line) {
+            if mark == "20000000" && pref == expected_lan_pref {
+                lan_pref = Some(pref);
+            } else if mark == "10000000" && pref == expected_router_pref {
+                router_pref = Some(pref);
+            }
+        }
+    }
+    has_lo_rule
+        && expected_lo_pref < min_main_pref
+        && lan_pref.is_some_and(|p| p < min_main_pref)
+        && router_pref.is_some_and(|p| p < min_main_pref)
+        && !has_legacy_conflict
 }
 
 pub(crate) fn has_tproxy_local_route(route_output: &str, ipv6: bool) -> bool {
@@ -8848,7 +9627,7 @@ mod tests {
             "table inet tachyon_raw {\n meta mark & 0x60000000 == 0x60000000 notrack\n}"
         ));
         assert!(!nft_text_has_legacy_bypass_notrack(
-            "table inet TachyonTable {\n meta mark & 0x04000000 == 0x04000000 accept\n}"
+            "table inet TachyonTable {\n meta mark & 0x20000000 == 0x20000000 accept\n}"
         ));
         assert!(!nft_text_has_legacy_bypass_notrack(""));
     }
@@ -8957,13 +9736,13 @@ mod tests {
         let nft = compile_nftables_ruleset(&store);
         assert!(nft.contains("table inet TachyonTable"));
         assert!(
-            nft.contains("tproxy ip to 127.0.0.1:1602 meta mark set 0x04000000 counter accept")
+            nft.contains("tproxy ip to 127.0.0.1:1602 meta mark set 0x20000000 counter accept")
         );
         assert!(nft.contains("udp dport 443 reject"));
         assert!(nft.contains("th dport { 8090 } return"));
         assert!(nft.contains("chain mangle_output"));
         assert!(nft.contains("iifname \"lo\" meta mark & 0x10000000 == 0 return"));
-        assert!(nft.contains("meta mark & 0x14000000 != 0 return"));
+        assert!(nft.contains("meta mark & 0x30000000 != 0 return"));
         assert!(nft.contains(
             "ip daddr 198.18.0.0/15 meta l4proto { tcp, udp } meta mark set 0x10000000 counter accept"
         ));
@@ -8979,8 +9758,8 @@ mod tests {
         store.settings.enable_ipv6 = true;
         let nft = compile_nftables_ruleset(&store);
         assert!(nft.contains("iifname \"lo\" meta mark & 0x10000000 == 0 return"));
-        assert!(nft.contains("meta mark & 0x14000000 != 0 return"));
-        assert!(nft.contains("tproxy ip6 to [::1]:1602 meta mark set 0x04000000 counter accept"));
+        assert!(nft.contains("meta mark & 0x30000000 != 0 return"));
+        assert!(nft.contains("tproxy ip6 to [::1]:1602 meta mark set 0x20000000 counter accept"));
         assert!(nft.contains(
             "ip6 daddr fc00::/18 meta l4proto { tcp, udp } meta mark set 0x10000000 counter accept"
         ));
@@ -9025,7 +9804,7 @@ mod tests {
         assert_eq!(
             compile_fw4_tproxy_input_guard(&store),
             "# Managed by Tachyon - do not edit manually\n\
-             insert rule inet fw4 input meta mark & 0x04000000 == 0x04000000 \
+             insert rule inet fw4 input meta mark & 0x20000000 == 0x20000000 \
              meta l4proto { tcp, udp } counter accept comment \"Tachyon: tproxy local delivery\"\n"
         );
 
@@ -9051,14 +9830,36 @@ mod tests {
         let accepted = rejected.replacen(
             "type filter hook input priority filter; policy accept;\n\t\t",
             "type filter hook input priority filter; policy accept;\n\t\t\
-             meta mark & 0x04000000 == 0x04000000 meta l4proto { tcp, udp } counter accept \
-             comment \"Tachyon: tproxy local delivery\"\n\t\t",
+             meta mark & 0x20000000 == 0x20000000 meta l4proto { tcp, udp } counter packets 0 bytes 0 accept \
+             comment \"Tachyon: tproxy local delivery\" # handle 42\n\t\t",
             1,
         );
         assert!(fw4_tproxy_input_guard_leads_input_chain(&accepted));
+
+        // Hot-upgrade regression (#770): a leading v2.0.2 rule carrying legacy 0x04000000
+        // with the same comment MUST fail the leading-guard check so sync replaces it.
+        for legacy_mark in ["0x04000000", "0x4000000"] {
+            let stale_v202 = rejected.replacen(
+                "type filter hook input priority filter; policy accept;\n\t\t",
+                &format!(
+                    "type filter hook input priority filter; policy accept;\n\t\t\
+                     meta mark & {legacy_mark} == {legacy_mark} meta l4proto {{ tcp, udp }} counter packets 12 bytes 960 accept \
+                     comment \"Tachyon: tproxy local delivery\" # handle 19\n\t\t"
+                ),
+                1,
+            );
+            assert!(
+                !fw4_tproxy_input_guard_leads_input_chain(&stale_v202),
+                "stale fw4 input guard with {legacy_mark} must trigger replacement"
+            );
+            assert_eq!(
+                collect_fw4_rule_handles(&stale_v202, TPROXY_INPUT_COMMENT),
+                vec!["19".to_string()]
+            );
+        }
         assert_eq!(
             collect_fw4_rule_handles(
-                "add rule inet fw4 input meta mark & 0x04000000 != 0 accept \
+                "add rule inet fw4 input meta mark & 0x20000000 != 0 accept \
                  comment \"Tachyon: tproxy local delivery\" # handle 42",
                 TPROXY_INPUT_COMMENT
             ),
@@ -10581,7 +11382,7 @@ config redirect 'restricted_src_ip'
 
         let tproxy_guard = compile_fw4_flow_offload_guard(&store, true);
         assert!(tproxy_guard.contains(
-            "insert rule inet fw4 forward meta mark & 0x04000000 != 0 ct state established,related accept comment \"Tachyon: skip flow offload\""
+            "insert rule inet fw4 forward meta mark & 0x20000000 != 0 ct state established,related accept comment \"Tachyon: skip flow offload\""
         ));
         assert!(tproxy_guard.contains(
             "insert rule inet fw4 forward meta mark & 0x10000000 != 0 ct state established,related accept comment \"Tachyon: skip flow offload\""
@@ -10598,16 +11399,16 @@ config redirect 'restricted_src_ip'
         assert!(tproxy_guard.contains(
             "insert rule inet fw4 forward meta l4proto { tcp, udp } th dport 53 ct state established,related accept comment \"Tachyon: skip flow offload\""
         ));
-        // `sport 53` must appear BEFORE `0x04000000` in file so sequential `insert rule` puts `0x04000000` first in chain.
-        let pos_04 = tproxy_guard
-            .find("0x04000000")
-            .expect("0x04000000 insert rule");
+        // `sport 53` must appear BEFORE `0x20000000` in file so sequential `insert rule` puts `0x20000000` first in chain.
+        let pos_20 = tproxy_guard
+            .find("0x20000000")
+            .expect("0x20000000 insert rule");
         let pos_sport53 = tproxy_guard
             .find("th sport 53")
             .expect("th sport 53 insert rule");
         assert!(
-            pos_sport53 < pos_04,
-            "reverse insert ordering required so 0x04000000 ends up first in chain"
+            pos_sport53 < pos_20,
+            "reverse insert ordering required so 0x20000000 ends up first in chain"
         );
         assert!(!tproxy_guard.contains("ct state new"));
         assert!(!tproxy_guard.contains("iifname \"tun0\""));
@@ -10630,7 +11431,7 @@ config redirect 'restricted_src_ip'
         let sample_listing = "\
 table inet fw4 {
 \tchain forward { # handle 1
-\t\tmeta mark & 0x04000000 != 0 ct state established,related accept comment \"Tachyon: skip flow offload\" # handle 17
+\t\tmeta mark & 0x20000000 != 0 ct state established,related accept comment \"Tachyon: skip flow offload\" # handle 17
 \t\tmeta l4proto { tcp, udp } flow offload @ft; # handle 21
 \t}
 }";
@@ -10648,7 +11449,7 @@ table inet fw4 {
 table inet fw4 {
 \tchain forward {
 \t\tmeta l4proto { tcp, udp } flow add @ft
-\t\tmeta mark & 0x04000000 != 0x00000000 ct state established,related accept comment \"Tachyon: skip flow offload\"
+\t\tmeta mark & 0x20000000 != 0x00000000 ct state established,related accept comment \"Tachyon: skip flow offload\"
 \t}
 }";
         assert!(!fw4_forward_guard_ordered_before_offload(
@@ -10660,7 +11461,7 @@ table inet fw4 {
         let split_listing = "\
 table inet fw4 {
 \tchain forward {
-\t\tmeta mark & 0x04000000 != 0 ct state established,related accept comment \"Tachyon: skip flow offload\"
+\t\tmeta mark & 0x20000000 != 0 ct state established,related accept comment \"Tachyon: skip flow offload\"
 \t\tmeta l4proto { tcp, udp } flow add @ft
 \t\tmeta l4proto { tcp, udp } th dport 53 ct state established,related accept comment \"Tachyon: skip flow offload\"
 \t}
@@ -10703,7 +11504,7 @@ table inet fw4 {
             compile_tun_guard_ruleset_full(&store, true, &[], &[], &[]).expect("tun guard ruleset");
         assert!(tun_nft.contains("chain parental_mac_guard"));
         assert!(tun_nft.contains("ether saddr aa:bb:cc:11:22:33 drop"));
-        assert!(!tun_nft.contains("meta mark & 0x04000000"));
+        assert!(!tun_nft.contains("meta mark & 0x20000000"));
         assert!(tun_nft.contains("ip daddr @localv4 return"));
         assert!(tun_nft.contains("ip6 daddr != fc00::/18 ip6 daddr @localv6 return"));
         assert!(
@@ -12368,7 +13169,7 @@ fe80::/64 dev br0 proto kernel metric 256
         // Firmware rules at 100/101 alone must FAIL TProxy RPDB detection (#729).
         let ndm_only = "\
 0:\tfrom all lookup local
-97:\tfrom all iif lo fwmark 0x4000000/0x4000000 lookup main
+97:\tfrom all iif lo fwmark 0x20000000/0x20000000 lookup main
 100:\tfrom all fwmark 0xffffaab lookup 4098
 101:\tfrom all fwmark 0xffffaab lookup unspec blackhole
 32766:\tfrom all lookup main
@@ -12377,8 +13178,8 @@ fe80::/64 dev br0 proto kernel metric 256
 
         let valid_rules = "\
 0:\tfrom all lookup local
-97:\tfrom all iif lo fwmark 0x4000000/0x4000000 lookup main
-98:\tfrom all fwmark 0x4000000/0x4000000 lookup 100
+97:\tfrom all iif lo fwmark 0x20000000/0x20000000 lookup main
+98:\tfrom all fwmark 0x20000000/0x20000000 lookup 100
 99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
 100:\tfrom all fwmark 0xffffaab lookup 4098
 ";
@@ -12386,18 +13187,171 @@ fe80::/64 dev br0 proto kernel metric 256
 
         let busybox_rules = "\
 0:\tfrom all lookup local
-97:\tfrom all iif lo fwmark 4000000/4000000 table main
-98:\tfrom all fwmark 4000000/4000000 table 100
+97:\tfrom all iif lo fwmark 20000000/20000000 table main
+98:\tfrom all fwmark 20000000/20000000 table 100
 99:\tfrom all fwmark 10000000/10000000 table 100
 ";
         assert!(has_tproxy_rpdb_rules(busybox_rules));
 
-        // 0x40000000 is BYPASS_FWMARK, not TProxy LAN mark 0x04000000.
+        // Legacy 0x04000000 mark must NOT satisfy current TProxy RPDB check (#770).
+        let legacy_only = "\
+98:\tfrom all fwmark 0x4000000/0x4000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(legacy_only));
+
+        // Mixed state (new 0x20000000 present alongside leftover legacy 0x4000000) must FAIL
+        // so reconciler deletes the conflicting legacy rule.
+        let mixed_legacy_and_new = "\
+97:\tfrom all iif lo fwmark 0x20000000/0x20000000 lookup main
+98:\tfrom all fwmark 0x4000000/0x4000000 lookup 100
+98:\tfrom all fwmark 0x20000000/0x20000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(mixed_legacy_and_new));
+
+        // Wrong table prefix (lookup 1000) or wrong mask must NOT match table 100.
+        let wrong_table = "\
+98:\tfrom all fwmark 0x20000000/0x20000000 lookup 1000
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(wrong_table));
+
+        let wrong_mask = "\
+98:\tfrom all fwmark 0x20000000/0xf0000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(wrong_mask));
+
+        let zero_mask = "\
+98:\tfrom all fwmark 0x20000000/0x0 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(zero_mask));
+
+        let lan_only_missing_router = "\
+97:\tfrom all iif lo fwmark 0x20000000/0x20000000 lookup main
+98:\tfrom all fwmark 0x20000000/0x20000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(lan_only_missing_router));
+
+        // Scoped rules (iif guest0, oif, from <cidr>, inverted `not`) do not satisfy global LAN/router RPDB.
+        let scoped_iif_guest = "\
+98:\tfrom all iif guest0 fwmark 0x20000000/0x20000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(scoped_iif_guest));
+
+        let scoped_from_subnet = "\
+98:\tfrom 192.168.1.0/24 fwmark 0x20000000/0x20000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(scoped_from_subnet));
+
+        let inverted_rule = "\
+98:\tnot from all fwmark 0x20000000/0x20000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(inverted_rule));
+
+        // Route suppression modifiers (`suppress_prefixlength 0`, `tun_id`, etc.) and unmasked
+        // exact-match fwmark rules must be rejected.
+        let suppressed_default = "\
+98:\tfrom all fwmark 0x20000000/0x20000000 lookup 100 suppress_prefixlength 0
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(suppressed_default));
+
+        let scoped_tun_id = "\
+98:\tfrom all fwmark 0x20000000/0x20000000 tun_id 10 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(scoped_tun_id));
+
+        let unmasked_exact_match = "\
+98:\tfrom all fwmark 0x20000000 lookup 100
+99:\tfrom all fwmark 0x10000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(unmasked_exact_match));
+
+        // Priority checks: LAN rule after `lookup main` (pref 32767) or unconditional `main`
+        // preceding pref 98/99 must be rejected, while conditional Keenetic `10: fwmark 0xffffa00 lookup main`
+        // must be allowed.
+        let late_lan_rule = "\
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+32766:\tfrom all lookup main
+32767:\tfrom all fwmark 0x20000000/0x20000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(late_lan_rule));
+
+        let early_unconditional_main = "\
+50:\tfrom all lookup main
+97:\tfrom all iif lo fwmark 0x20000000/0x20000000 lookup main
+98:\tfrom all fwmark 0x20000000/0x20000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+";
+        assert!(!has_tproxy_rpdb_rules(early_unconditional_main));
+
+        // Missing pref 97 (`iif lo ... lookup main`) must FAIL health check.
+        let missing_pref_97 = "\
+0:\tfrom all lookup local
+98:\tfrom all fwmark 0x20000000/0x20000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+32766:\tfrom all lookup main
+";
+        assert!(!has_tproxy_rpdb_rules(missing_pref_97));
+
+        // Leftover legacy pref 97 (`iif lo fwmark 0x04000000 ... lookup main`) must be flagged as legacy conflict.
+        let leftover_legacy_pref_97 = "\
+0:\tfrom all lookup local
+97:\tfrom all iif lo fwmark 0x4000000/0x4000000 lookup main
+97:\tfrom all iif lo fwmark 0x20000000/0x20000000 lookup main
+98:\tfrom all fwmark 0x20000000/0x20000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+32766:\tfrom all lookup main
+";
+        assert!(has_legacy_tproxy_rpdb_conflict(leftover_legacy_pref_97));
+        assert!(!has_tproxy_rpdb_rules(leftover_legacy_pref_97));
+
+        let keenetic_conditional_main_valid = concat!(
+            "0:\tfrom all lookup local \n",
+            "10:\tfrom all fwmark 0xffffa00 lookup main \n",
+            "97:\tfrom all fwmark 0x20000000/0x20000000 iif lo lookup main \n",
+            "98:\tfrom all fwmark 0x20000000/0x20000000 lookup 100 \n",
+            "99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100 \n",
+            "100:\tfrom all fwmark 0xffffaaa lookup 4096 \n",
+            "102:\tfrom all fwmark 0xffffaab lookup 4098 \n",
+            "32766:\tfrom all lookup main \n",
+        );
+        assert!(has_tproxy_rpdb_rules(keenetic_conditional_main_valid));
+
+        // 0x40000000 is BYPASS_FWMARK, not TProxy LAN mark 0x20000000.
         let bypass_only = "\
 98:\tfrom all fwmark 0x40000000/0x40000000 lookup 100
 99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
 ";
         assert!(!has_tproxy_rpdb_rules(bypass_only));
+
+        // Regression test for issue #770: TPROXY_FWMARK must not collide with
+        // Keenetic NDMS policy marks (0x0ffffa00..0x0fffffff) or other Tachyon marks.
+        let tproxy_u32 = u32::from_str_radix(TPROXY_FWMARK.trim_start_matches("0x"), 16)
+            .expect("TPROXY_FWMARK hex");
+        let router_u32 = u32::from_str_radix(ROUTER_TPROXY_FWMARK.trim_start_matches("0x"), 16)
+            .expect("ROUTER_TPROXY_FWMARK hex");
+        assert_eq!(
+            tproxy_u32 & 0x0fff_ffff,
+            0,
+            "TPROXY_FWMARK collides with Keenetic 0x0ffff*** marks"
+        );
+        assert_eq!(tproxy_u32 & 0x0fff_faaa, 0);
+        assert_eq!(tproxy_u32 & 0x0fff_faab, 0);
+        assert_eq!(tproxy_u32 & 0x0fff_faac, 0);
+        assert_eq!(tproxy_u32 & router_u32, 0);
+        assert_eq!(tproxy_u32 & BYPASS_FWMARK_U32, 0);
+        let cleanup_specs = legacy_policy_cleanup_specs();
+        assert!(cleanup_specs.iter().any(|(v6, args)| !v6
+            && args.contains(&LEGACY_TPROXY_FWMARK_MASKED)
+            && args.contains(&TPROXY_ROUTE_TABLE)));
 
         assert!(has_tproxy_local_route(
             "local default dev lo scope host\n",
@@ -12416,5 +13370,150 @@ fe80::/64 dev br0 proto kernel metric 256
             "local any dev lo table 100 proto static\n",
             true
         ));
+    }
+
+    #[tokio::test]
+    async fn test_tun_guard_sync_family_propagates_unreachable_rule_error() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.proxy_mode = "tun".into();
+        store.settings.tun_kill_switch = true;
+        store.settings.emergency_direct_bypass = false;
+
+        let res = tun_guard_sync_family_with_runner(
+            &store,
+            true,
+            || async {},
+            |args| {
+                let is_unreachable_9501 = args.contains(&"unreachable") && args.contains(&"9501");
+                async move {
+                    if is_unreachable_9501 {
+                        anyhow::bail!("simulated ip -6 rule add unreachable pref 9501 failure");
+                    }
+                    Ok(())
+                }
+            },
+            |_| async {
+                Some("9500:\tfrom all iif br0 lookup main suppress_prefixlength 0\n".into())
+            },
+        )
+        .await;
+        assert!(
+            res.is_err(),
+            "TUN kill switch must return Err when pref 9501 unreachable rule fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_cleanup_stale_fakeip_v6_routes_tracks_previous_prefix_and_verifies_removal() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("tachyon_fakeip_v6_state_{uniq}"));
+        let state_file = dir.join(FAKEIP_V6_ROUTES_STATE_FILE);
+
+        // 1. Cross-process prefix change (Run 1 installs fd10::/48; fresh Run 2 switches to fd20::/48):
+        //    No in-memory tracker exists — Run 2 reads only `state_file` and shared mock route table.
+        record_applied_fakeip_v6_cidr_at(&state_file, "FD10:0000::/48").unwrap();
+        let mock_routes = std::sync::Arc::new(std::sync::Mutex::new(vec![
+            "fd10::/48 dev lo metric 1024 pref medium".to_string(),
+            "fd20::/48 dev lo metric 1024 pref medium".to_string(),
+            "local ::1 dev lo proto kernel metric 256".to_string(),
+        ]));
+        record_applied_fakeip_v6_cidr_at(&state_file, "fd20::/48").unwrap();
+
+        // 1a. If delete fails to remove fd10::/48, Run 2 MUST return Err AND keep fd10::/48 in state_file.
+        let r_stuck = mock_routes.clone();
+        let err_stuck = cleanup_stale_fakeip_v6_routes_with_runner_at(
+            &state_file,
+            Some("fd20::/48"),
+            Some("FD20:0::/48"),
+            |_| async {},
+            move || {
+                let out = r_stuck.lock().unwrap().join("\n");
+                async move { Some(out) }
+            },
+        )
+        .await;
+        assert!(
+            err_stuck.is_err(),
+            "remaining stale fd10::/48 route on dev lo must fail cleanup verification"
+        );
+        assert!(
+            read_fakeip_v6_state_file(&state_file)
+                .unwrap()
+                .contains("fd10::/48"),
+            "failed cleanup must NOT prune fd10::/48 from persistent state file"
+        );
+
+        // 1b. When Run 2 deletes stale routes from shared route table, fd10::/48 is removed,
+        //     fd20::/48 is preserved, and state_file is updated to keep only fd20::/48.
+        let r_del = mock_routes.clone();
+        let r_read = mock_routes.clone();
+        let ok_rename = cleanup_stale_fakeip_v6_routes_with_runner_at(
+            &state_file,
+            Some("fd20::/48"),
+            Some("fd20::/48"),
+            move |cidr| {
+                let target = canonical_ipv6_cidr(cidr);
+                let routes = r_del.clone();
+                async move {
+                    routes
+                        .lock()
+                        .unwrap()
+                        .retain(|line| !route_show_lo_contains_cidr(line, &target));
+                }
+            },
+            move || {
+                let out = r_read.lock().unwrap().join("\n");
+                async move { Some(out) }
+            },
+        )
+        .await;
+        assert!(
+            ok_rename.is_ok(),
+            "rename cleanup should succeed: {ok_rename:?}"
+        );
+        let remaining_routes = mock_routes.lock().unwrap().join("\n");
+        assert!(!route_show_lo_contains_cidr(&remaining_routes, "fd10::/48"));
+        assert!(route_show_lo_contains_cidr(&remaining_routes, "fd20::/48"));
+        let state_after_rename = read_fakeip_v6_state_file(&state_file).unwrap();
+        assert_eq!(state_after_rename.len(), 1);
+        assert!(state_after_rename.contains("fd20::/48"));
+
+        // 2. Host `/128` route printed by `ip -6 route show dev lo` WITHOUT `/128` suffix (`fd10::1 dev lo ...`):
+        //    must be detected as still present and return Err without clearing state_file;
+        //    once removed, verification succeeds and clears state_file.
+        record_applied_fakeip_v6_cidr_at(&state_file, "fd10::1/128").unwrap();
+        let err_host128 = cleanup_stale_fakeip_v6_routes_with_runner_at(
+            &state_file,
+            Some("fd10::1/128"),
+            None,
+            |_| async {},
+            || async { Some("fd10::1 dev lo metric 1024 pref medium\n".to_string()) },
+        )
+        .await;
+        assert!(
+            err_host128.is_err(),
+            "bare `fd10::1 dev lo` route without /128 suffix must fail cleanup verification"
+        );
+        assert!(
+            read_fakeip_v6_state_file(&state_file)
+                .unwrap()
+                .contains("fd10::1/128"),
+            "failed /128 cleanup must preserve fd10::1/128 in persistent state file"
+        );
+        let ok_host128 = cleanup_stale_fakeip_v6_routes_with_runner_at(
+            &state_file,
+            Some("fd10::1/128"),
+            None,
+            |_| async {},
+            || async { Some("local ::1 dev lo proto kernel metric 256\n".to_string()) },
+        )
+        .await;
+        assert!(ok_host128.is_ok());
+        assert!(read_fakeip_v6_state_file(&state_file).unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

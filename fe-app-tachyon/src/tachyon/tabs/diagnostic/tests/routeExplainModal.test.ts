@@ -309,7 +309,7 @@ describe('renderRouteExplainModal', () => {
             table: 'iptables (filter/nat)',
             chain: 'TACHYON_FORWARD',
             intercepted: true,
-            fwmark: '0x04000000',
+            fwmark: '0x20000000',
             action: 'tun',
             details: 'Packet routed into TUN interface of tachyon-core',
           },
