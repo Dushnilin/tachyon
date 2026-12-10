@@ -1045,6 +1045,21 @@ fn sha256_hex_bytes(bytes: &[u8]) -> String {
     crypto_gen::bytes_to_hex(&h.finalize())
 }
 
+fn sha256_hex_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 32 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(crypto_gen::bytes_to_hex(&hasher.finalize()))
+}
+
 pub fn verify_sha256_for_candidates(
     manifest: &str,
     candidates: &[(&str, String)],
@@ -3518,6 +3533,37 @@ pub fn resolve_tachyon_self_bin_path() -> PathBuf {
     std::env::current_exe().unwrap_or(default_bin)
 }
 
+fn format_exit_status_failure(status: std::process::ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        return format!("Код выхода {code}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        if let Some(sig) = status.signal() {
+            let hint = match sig {
+                4 => "SIGILL — несовместимые инструкции CPU (например VFP/NEON)",
+                6 => "SIGABRT",
+                9 => "SIGKILL — процесс завершён системой (возможна нехватка RAM/tmpfs)",
+                11 => "SIGSEGV",
+                15 => "SIGTERM",
+                _ => "сигнал ОС",
+            };
+            return format!("Прервано сигналом {sig} ({hint})");
+        }
+    }
+    "Код выхода None".to_string()
+}
+
+fn is_sigill_error_msg(err: &str) -> bool {
+    err.contains("SIGILL") || err.contains("сигналом 4")
+}
+
+fn is_armv7_asset_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("armv7")
+}
+
 async fn run_command_checked(bin: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new(bin)
         .args(args)
@@ -3532,7 +3578,7 @@ async fn run_command_checked(bin: &Path, args: &[&str]) -> Result<String, String
         } else if !stdout.is_empty() {
             stdout
         } else {
-            format!("Код выхода {:?}", out.status.code())
+            format_exit_status_failure(out.status)
         });
     }
     Ok(if !stdout.is_empty() { stdout } else { stderr })
@@ -3812,34 +3858,7 @@ async fn stage_release_binary(
         ));
     };
 
-    append_job_log(
-        job_id,
-        Some("downloading"),
-        &format!("[INFO] Скачивание {asset_name}..."),
-    );
-    let archive_bytes =
-        fetch_url_with_mirror_and_proxy(core, &asset_url, &mirror, proxy.as_deref(), 90)
-            .await
-            .map_err(|e| {
-                component_error_payload(
-                    canon,
-                    action,
-                    job_id,
-                    &current,
-                    format!("Ошибка загрузки {asset_name}: {e}"),
-                )
-            })?;
-    if archive_bytes.is_empty() {
-        return Err(component_error_payload(
-            canon,
-            action,
-            job_id,
-            &current,
-            format!("Скачан пустой файл {asset_name}"),
-        ));
-    }
-
-    let sums_manifest: String = if let Some(sums_url) = find_sha256sums_url(assets) {
+    let sums_manifest: Option<String> = if let Some(sums_url) = find_sha256sums_url(assets) {
         append_job_log(
             job_id,
             Some("verifying"),
@@ -3857,27 +3876,9 @@ async fn stage_release_binary(
                         format!("Не удалось загрузить SHA256SUMS для проверки: {e}"),
                     )
                 })?;
-        String::from_utf8_lossy(&sums_bytes).into_owned()
-    } else if let Some(hex_digest) = assets.iter().find_map(|a| {
-        if a.get("name").and_then(Value::as_str) == Some(asset_name.as_str()) {
-            a.get("digest")
-                .and_then(Value::as_str)
-                .and_then(|d| d.strip_prefix("sha256:"))
-                .map(str::trim)
-                .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
-        } else {
-            None
-        }
-    }) {
-        format!("{hex_digest}  {asset_name}\n")
+        Some(String::from_utf8_lossy(&sums_bytes).into_owned())
     } else {
-        return Err(component_error_payload(
-            canon,
-            action,
-            job_id,
-            &current,
-            format!("В релизе {tag} отсутствует файл контрольных сумм SHA256SUMS"),
-        ));
+        None
     };
 
     let stage_dir = if cfg!(target_os = "linux") {
@@ -3887,115 +3888,195 @@ async fn stage_release_binary(
     } else {
         std::env::temp_dir().join(format!("tachyon-update-{job_id}"))
     };
-    let _ = std::fs::remove_dir_all(&stage_dir);
-    if let Err(e) = std::fs::create_dir_all(&stage_dir) {
-        return Err(component_error_payload(
-            canon,
-            action,
-            job_id,
-            &current,
-            format!("Не удалось создать каталог распаковки: {e}"),
-        ));
-    }
 
-    let archive_path = stage_dir.join(&asset_name);
-    if let Err(e) = std::fs::write(&archive_path, &archive_bytes) {
-        let _ = std::fs::remove_dir_all(&stage_dir);
-        return Err(component_error_payload(
-            canon,
-            action,
-            job_id,
-            &current,
-            format!("Не удалось записать архив во временный каталог: {e}"),
-        ));
-    }
+    let mut candidate_asset = (asset_name, asset_url);
+    let mut allow_armv6_fallback = is_armv7_asset_name(&candidate_asset.0);
 
-    append_job_log(
-        job_id,
-        Some("extracting"),
-        "[INFO] Распаковка и проверка бинарного файла...",
-    );
-    let lower_asset = asset_name.to_ascii_lowercase();
-    let is_archive = lower_asset.ends_with(".tar.gz")
-        || lower_asset.ends_with(".tgz")
-        || lower_asset.ends_with(".ipk")
-        || lower_asset.ends_with(".apk");
-    let extracted_bin = if is_archive {
-        if let Err(err) = extract_package_archive(&archive_path, &stage_dir).await {
-            let _ = std::fs::remove_dir_all(&stage_dir);
+    let (archive_path, extracted_bin, ver_output) = loop {
+        let (cur_asset_name, cur_asset_url) = candidate_asset.clone();
+        append_job_log(
+            job_id,
+            Some("downloading"),
+            &format!("[INFO] Скачивание {cur_asset_name}..."),
+        );
+        let archive_bytes =
+            fetch_url_with_mirror_and_proxy(core, &cur_asset_url, &mirror, proxy.as_deref(), 90)
+                .await
+                .map_err(|e| {
+                    component_error_payload(
+                        canon,
+                        action,
+                        job_id,
+                        &current,
+                        format!("Ошибка загрузки {cur_asset_name}: {e}"),
+                    )
+                })?;
+        if archive_bytes.is_empty() {
             return Err(component_error_payload(
-                canon, action, job_id, &current, err,
+                canon,
+                action,
+                job_id,
+                &current,
+                format!("Скачан пустой файл {cur_asset_name}"),
             ));
         }
-        let found = find_extracted_binary(&stage_dir, expected_bin_name).await;
-        match found {
-            Some(p) => p,
-            None => {
-                let _ = std::fs::remove_dir_all(&stage_dir);
-                return Err(component_error_payload(
-                    canon,
-                    action,
-                    job_id,
-                    &current,
-                    format!("В архиве не найден бинарный файл {expected_bin_name}"),
-                ));
-            }
-        }
-    } else {
-        archive_path.clone()
-    };
 
-    {
-        let bin_name = extracted_bin
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&asset_name);
-        let mut candidates = vec![(asset_name.as_str(), sha256_hex_bytes(&archive_bytes))];
-        if bin_name != asset_name {
-            let Ok(bin_bytes) = std::fs::read(&extracted_bin) else {
-                let _ = std::fs::remove_dir_all(&stage_dir);
-                return Err(component_error_payload(
-                    canon,
-                    action,
-                    job_id,
-                    &current,
-                    "Не удалось прочитать распакованный бинарный файл для проверки SHA-256"
-                        .to_string(),
-                ));
-            };
-            candidates.push((bin_name, sha256_hex_bytes(&bin_bytes)));
-        }
-        match verify_sha256_for_candidates(&sums_manifest, &candidates) {
-            Ok(matched_hash) => append_job_log(
+        let effective_sums: String = if let Some(ref manifest) = sums_manifest {
+            manifest.clone()
+        } else if let Some(hex_digest) = assets.iter().find_map(|a| {
+            if a.get("name").and_then(Value::as_str) == Some(cur_asset_name.as_str()) {
+                a.get("digest")
+                    .and_then(Value::as_str)
+                    .and_then(|d| d.strip_prefix("sha256:"))
+                    .map(str::trim)
+                    .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+            } else {
+                None
+            }
+        }) {
+            format!("{hex_digest}  {cur_asset_name}\n")
+        } else {
+            return Err(component_error_payload(
+                canon,
+                action,
                 job_id,
-                Some("verifying"),
-                &format!("[OK] SHA-256 подтверждён: {matched_hash}"),
-            ),
-            Err(err) => {
-                let _ = std::fs::remove_dir_all(&stage_dir);
-                return Err(component_error_payload(
-                    canon, action, job_id, &current, err,
-                ));
-            }
-        }
-    }
+                &current,
+                format!("В релизе {tag} отсутствует файл контрольных сумм SHA256SUMS"),
+            ));
+        };
 
-    let _ = Command::new("chmod")
-        .arg("755")
-        .arg(&extracted_bin)
-        .output()
-        .await;
-    let ver_output = match run_command_checked(&extracted_bin, version_check_args).await {
-        Ok(s) => s,
-        Err(e) => {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        if let Err(e) = std::fs::create_dir_all(&stage_dir) {
+            return Err(component_error_payload(
+                canon,
+                action,
+                job_id,
+                &current,
+                format!("Не удалось создать каталог распаковки: {e}"),
+            ));
+        }
+
+        let cur_archive_path = stage_dir.join(&cur_asset_name);
+        if let Err(e) = std::fs::write(&cur_archive_path, &archive_bytes) {
             let _ = std::fs::remove_dir_all(&stage_dir);
             return Err(component_error_payload(
                 canon,
                 action,
                 job_id,
                 &current,
-                format!("Новый бинарный файл не прошёл проверку версии: {e}"),
+                format!("Не удалось записать архив во временный каталог: {e}"),
             ));
+        }
+        let archive_sha = sha256_hex_bytes(&archive_bytes);
+        drop(archive_bytes);
+
+        append_job_log(
+            job_id,
+            Some("extracting"),
+            "[INFO] Распаковка и проверка бинарного файла...",
+        );
+        let lower_asset = cur_asset_name.to_ascii_lowercase();
+        let is_archive = lower_asset.ends_with(".tar.gz")
+            || lower_asset.ends_with(".tgz")
+            || lower_asset.ends_with(".ipk")
+            || lower_asset.ends_with(".apk");
+        let cur_extracted_bin = if is_archive {
+            if let Err(err) = extract_package_archive(&cur_archive_path, &stage_dir).await {
+                let _ = std::fs::remove_dir_all(&stage_dir);
+                return Err(component_error_payload(
+                    canon, action, job_id, &current, err,
+                ));
+            }
+            let found = find_extracted_binary(&stage_dir, expected_bin_name).await;
+            match found {
+                Some(p) => p,
+                None => {
+                    let _ = std::fs::remove_dir_all(&stage_dir);
+                    return Err(component_error_payload(
+                        canon,
+                        action,
+                        job_id,
+                        &current,
+                        format!("В архиве не найден бинарный файл {expected_bin_name}"),
+                    ));
+                }
+            }
+        } else {
+            cur_archive_path.clone()
+        };
+
+        {
+            let bin_name = cur_extracted_bin
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&cur_asset_name);
+            let mut candidates = vec![(cur_asset_name.as_str(), archive_sha)];
+            if bin_name != cur_asset_name {
+                let Ok(bin_sha) = sha256_hex_file(&cur_extracted_bin) else {
+                    let _ = std::fs::remove_dir_all(&stage_dir);
+                    return Err(component_error_payload(
+                        canon,
+                        action,
+                        job_id,
+                        &current,
+                        "Не удалось прочитать распакованный бинарный файл для проверки SHA-256"
+                            .to_string(),
+                    ));
+                };
+                candidates.push((bin_name, bin_sha));
+            }
+            match verify_sha256_for_candidates(&effective_sums, &candidates) {
+                Ok(matched_hash) => append_job_log(
+                    job_id,
+                    Some("verifying"),
+                    &format!("[OK] SHA-256 подтверждён: {matched_hash}"),
+                ),
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(&stage_dir);
+                    return Err(component_error_payload(
+                        canon, action, job_id, &current, err,
+                    ));
+                }
+            }
+        }
+
+        let _ = Command::new("chmod")
+            .arg("755")
+            .arg(&cur_extracted_bin)
+            .output()
+            .await;
+        match run_command_checked(&cur_extracted_bin, version_check_args).await {
+            Ok(s) => break (cur_archive_path, cur_extracted_bin, s),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&stage_dir);
+                if allow_armv6_fallback && is_sigill_error_msg(&e) {
+                    allow_armv6_fallback = false;
+                    if let Some((fb_name, fb_url)) = select_target_asset_for_component(
+                        assets,
+                        canon,
+                        &["armv6", "armel", "arm"],
+                        &target_edition,
+                    ) && fb_name != cur_asset_name
+                    {
+                        append_job_log(
+                            job_id,
+                            Some("verifying"),
+                            &format!(
+                                "[WARN] Сборка {cur_asset_name} не запустилась на этом CPU ({e}); пробую soft-float сборку {fb_name}..."
+                            ),
+                        );
+                        candidate_asset = (fb_name, fb_url);
+                        continue;
+                    }
+                }
+                return Err(component_error_payload(
+                    canon,
+                    action,
+                    job_id,
+                    &current,
+                    format!("Новый бинарный файл не прошёл проверку версии: {e}"),
+                ));
+            }
         }
     };
     append_job_log(
@@ -10119,6 +10200,46 @@ arch mipsel-3.4_kn 20
         assert!(script.contains("ubus call service delete '{\"name\":\"tachyon\"}'"));
         assert!(!script.contains("exec \"$1\" restart"));
         assert!(!script.contains("sleep 0.2"));
+    }
+
+    #[test]
+    fn test_sigill_detection_streaming_sha256_and_armv6_fallback_asset_issue_773() {
+        assert!(is_armv7_asset_name("tachyon-armv7-v2.0.2.apk"));
+        assert!(!is_armv7_asset_name("tachyon-armv6-v2.0.2.apk"));
+
+        assert!(is_sigill_error_msg(
+            "Прервано сигналом 4 (SIGILL — несовместимые инструкции CPU (например VFP/NEON))"
+        ));
+        assert!(!is_sigill_error_msg("Код выхода 1"));
+
+        let tmp = std::env::temp_dir().join(format!(
+            "tachyon_updater_sha_{}_{:08x}.bin",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let payload = vec![0x5Au8; 100_000];
+        std::fs::write(&tmp, &payload).unwrap();
+        assert_eq!(sha256_hex_file(&tmp).unwrap(), sha256_hex_bytes(&payload));
+        let _ = std::fs::remove_file(&tmp);
+
+        let assets = vec![
+            json!({
+                "name": "tachyon-armv7-v2.0.2.apk",
+                "browser_download_url": "https://example/tachyon-armv7-v2.0.2.apk"
+            }),
+            json!({
+                "name": "tachyon-armv6-v2.0.2.apk",
+                "browser_download_url": "https://example/tachyon-armv6-v2.0.2.apk"
+            }),
+        ];
+        let fb = select_target_asset_for_component(
+            &assets,
+            "tachyon",
+            &["armv6", "armel", "arm"],
+            "full",
+        )
+        .unwrap();
+        assert_eq!(fb.0, "tachyon-armv6-v2.0.2.apk");
     }
 }
 
