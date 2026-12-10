@@ -348,7 +348,7 @@ pub(super) async fn probe_wss_upgrade_via_proxy(
     }
     let px = format!("http://127.0.0.1:{proxy_port}");
     let t_str = timeout_secs.to_string();
-    let mut cmd = Command::new("curl");
+    let mut cmd = Command::new(crate::diagnostics::resolve_curl_bin().await);
     cmd.args([
         "-sS",
         "-i",

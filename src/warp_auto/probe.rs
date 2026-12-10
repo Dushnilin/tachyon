@@ -403,7 +403,7 @@ pub(super) async fn curl_via_proxy(
     args.push(url.to_string());
 
     let started = Instant::now();
-    let mut cmd = Command::new("curl");
+    let mut cmd = Command::new(crate::diagnostics::resolve_curl_bin().await);
     cmd.args(&args);
     let out = match run_cancellable_cmd(cmd, Duration::from_secs(timeout_secs + 2), ctrl, deadline)
         .await
@@ -564,7 +564,7 @@ pub(super) async fn curl_via_proxy_custom_capped(
 ) -> (bool, u16, usize, u32, String) {
     let px = format!("http://127.0.0.1:{proxy_port}");
     let t_str = timeout_secs.to_string();
-    let mut cmd = Command::new("curl");
+    let mut cmd = Command::new(crate::diagnostics::resolve_curl_bin().await);
     cmd.args([
         "-sS",
         "-i",

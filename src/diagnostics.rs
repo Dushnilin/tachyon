@@ -8807,14 +8807,16 @@ pub async fn run_unlock_probe() -> Vec<UnlockProbeEntry> {
     .is_ok_and(|r| r.is_ok());
     let proxy_url = format!("http://127.0.0.1:{mixed_port}");
 
+    let curl_bin = resolve_curl_bin().await;
     let mut handles = Vec::new();
     for (service, category, addr) in services {
         let px = proxy_url.clone();
+        let cbin = curl_bin.clone();
         handles.push(tokio::spawn(async move {
             let host = crate::config_gen::extract_host_only(addr);
             let (ok, latency_ms) = if proxy_listening {
                 let start = Instant::now();
-                let mut cmd = Command::new("curl");
+                let mut cmd = Command::new(&cbin);
                 cmd.kill_on_drop(true).args([
                     "-sS",
                     "-o",
@@ -12178,9 +12180,10 @@ pub async fn run_proxy_check_cli(d: &RouterStoreData, core_running: bool) -> (i3
         "https://api.ipify.org",
         "https://icanhazip.com",
     ];
+    let curl_bin = resolve_curl_bin().await;
     let mut last_error = String::new();
     for probe_url in probe_urls {
-        let mut cmd = Command::new("curl");
+        let mut cmd = Command::new(&curl_bin);
         cmd.kill_on_drop(true).args([
             "-fsSL",
             "--connect-timeout",
@@ -12361,6 +12364,87 @@ fn extract_trace_ip(text: &str) -> Option<String> {
     })
 }
 
+/// Cached path to a curl binary with working HTTP(S) proxy support.
+static CAPABLE_CURL_BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Classify whether the probe `curl -x ...` output came from a binary with
+/// working proxy support (accepting genuine connection/TLS/timeout failures and
+/// rejecting `CURLE_NOT_BUILT_IN` / usage errors / crashes).
+pub(crate) fn curl_proxy_probe_output_ok(exit_code: Option<i32>, stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("not built") || lower.contains("proxy support is disabled") {
+        return false;
+    }
+    matches!(exit_code, Some(0 | 7 | 22 | 28 | 52 | 56))
+}
+
+async fn curl_supports_proxy(bin: &str) -> bool {
+    if (bin.contains('/') || bin.contains('\\')) && !std::path::Path::new(bin).is_file() {
+        return false;
+    }
+    let probe = Command::new(bin)
+        .args([
+            "-fsS",
+            "-x",
+            "http://127.0.0.1:1",
+            "--connect-timeout",
+            "1",
+            "--max-time",
+            "2",
+            "http://127.0.0.1:1/",
+        ])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(Duration::from_secs(4), probe).await {
+        Ok(Ok(out)) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            curl_proxy_probe_output_ok(out.status.code(), &stderr)
+        }
+        _ => false,
+    }
+}
+
+/// Resolve the first available `curl` binary with working proxy support.
+/// Prefers `TACHYON_CURL_BIN`, then Entware's `/opt/bin/curl`, then standard paths.
+pub(crate) async fn resolve_curl_bin() -> String {
+    if let Some(cached) = CAPABLE_CURL_BIN.get() {
+        return cached.clone();
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    let mut push_unique = |cand: &str| {
+        let t = cand.trim();
+        if !t.is_empty() && !candidates.iter().any(|c| c == t) {
+            candidates.push(t.to_string());
+        }
+    };
+    if let Ok(env_bin) = std::env::var("TACHYON_CURL_BIN") {
+        push_unique(&env_bin);
+    }
+    for fixed in [
+        "/opt/bin/curl",
+        "curl",
+        "/usr/local/bin/curl",
+        "/opt/sbin/curl",
+        "/usr/sbin/curl",
+        "/usr/bin/curl",
+        "/bin/curl",
+        "/sbin/curl",
+    ] {
+        push_unique(fixed);
+    }
+    let mut resolved: Option<String> = None;
+    for cand in &candidates {
+        if curl_supports_proxy(cand).await {
+            resolved = Some(cand.clone());
+            break;
+        }
+    }
+    let chosen = resolved.unwrap_or_else(|| "curl".to_string());
+    let _ = CAPABLE_CURL_BIN.set(chosen.clone());
+    chosen
+}
+
 async fn run_curl_trace_ip(mut cmd: Command) -> Option<String> {
     cmd.kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(9), cmd.output())
@@ -12513,12 +12597,13 @@ pub async fn run_fakeip_probe(state: &Arc<AppState>, via_proxy: bool) -> Value {
         .await;
         let port = read_fakeip_probe_proxy_port(&d.settings.core_config_path);
         let proxy_url = format!("http://127.0.0.1:{port}");
+        let curl_bin = resolve_curl_bin().await;
         let mut exit_ip = String::new();
         for url in [
             "https://cloudflare.com/cdn-cgi/trace",
             "https://1.1.1.1/cdn-cgi/trace",
         ] {
-            let mut cmd = Command::new("curl");
+            let mut cmd = Command::new(&curl_bin);
             cmd.args([
                 "-fsSL",
                 "--connect-timeout",
@@ -12547,7 +12632,7 @@ pub async fn run_fakeip_probe(state: &Arc<AppState>, via_proxy: bool) -> Value {
             aaaa_suppressed,
         })
     } else {
-        let mut cmd = Command::new("curl");
+        let mut cmd = Command::new(resolve_curl_bin().await);
         cmd.args([
             "-fsSL",
             "--noproxy",
@@ -12736,7 +12821,7 @@ pub async fn start_speedtest_job(
         use tokio::io::AsyncReadExt as _;
 
         let started = Instant::now();
-        let mut cmd = Command::new("curl");
+        let mut cmd = Command::new(resolve_curl_bin().await);
         cmd.args([
             "-fsSL",
             "--http1.1",
@@ -17387,5 +17472,24 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert_eq!(summary[0]["public_port"], 8443);
         assert_eq!(summary[0]["effective_public_port"], 8443);
         assert_eq!(summary[0]["behind_reverse_proxy"], false);
+    }
+
+    #[test]
+    fn test_curl_proxy_probe_output_ok() {
+        assert!(curl_proxy_probe_output_ok(
+            Some(7),
+            "curl: (7) Failed to connect"
+        ));
+        assert!(curl_proxy_probe_output_ok(Some(28), ""));
+        assert!(curl_proxy_probe_output_ok(Some(0), ""));
+        assert!(!curl_proxy_probe_output_ok(Some(4), ""));
+        assert!(!curl_proxy_probe_output_ok(
+            Some(4),
+            "curl: (4) proxy support is disabled in this libcurl"
+        ));
+        assert!(!curl_proxy_probe_output_ok(Some(7), "feature not built in"));
+        assert!(!curl_proxy_probe_output_ok(Some(2), "unknown option"));
+        assert!(!curl_proxy_probe_output_ok(Some(127), "command not found"));
+        assert!(!curl_proxy_probe_output_ok(None, ""));
     }
 }

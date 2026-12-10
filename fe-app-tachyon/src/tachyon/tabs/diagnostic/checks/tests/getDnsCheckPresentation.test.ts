@@ -32,16 +32,16 @@ describe('getDnsCheckPresentation', () => {
     });
   });
 
-  it('keeps manual DHCP mode as a warning instead of a DNS failure', () => {
+  it('shows manual DHCP mode as informational success when everything else passes', () => {
     expect(
       getDnsCheckPresentation({
         ...baseDnsResult,
         dont_touch_dhcp: 1,
       }),
     ).toMatchObject({
-      state: 'warning',
+      state: 'success',
       description: 'Checks passed with manual DHCP',
-      dhcpItemState: 'warning',
+      dhcpItemState: 'success',
       dhcpItemKey: 'DHCP is managed manually',
     });
   });

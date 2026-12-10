@@ -2426,14 +2426,27 @@ export function resolveSectionEngineMeta(
     sourceTypes.includes('interface') ||
     sourceTypes.includes('tailscale');
 
+  const hasProxyOrBalancerOutbounds = (section.outbounds || []).some((o) => {
+    if (o.priorityInfo || o.urlTestInfo) return true;
+    const t = (o.type || '').toLowerCase().trim();
+    return Boolean(t && !dpiTypes.has(t) && t !== 'dns' && t !== 'selector');
+  });
+
   let primaryEngine = rawAction;
   if (!dpiTypes.has(primaryEngine)) {
-    if (dpiTypes.has(selectedTypeUpper.toLowerCase()) && !isInterfaceSelected) {
+    if (
+      dpiTypes.has(selectedTypeUpper.toLowerCase()) &&
+      !isInterfaceSelected &&
+      !hasProxyOrBalancerOutbounds &&
+      !selectedOutbound?.priorityInfo &&
+      !selectedOutbound?.urlTestInfo
+    ) {
       primaryEngine = selectedTypeUpper.toLowerCase();
     } else if (
       sourceTypes.length > 0 &&
       sourceTypes.every((st) => dpiTypes.has(st)) &&
-      !isInterfaceSelected
+      !isInterfaceSelected &&
+      !hasProxyOrBalancerOutbounds
     ) {
       primaryEngine = sourceTypes[0];
     }
@@ -3162,8 +3175,29 @@ export function resolveSectionCategory(
   const name = (s.sectionName || s.code || '').toLowerCase().trim();
   const displayName = (s.displayName || '').toLowerCase().trim();
 
-  // A configured proxy connection takes precedence over name-based hints.
-  if (action === 'connection' && !meta.isDpiOnly) {
+  const hasProxyOrBalancerOutbounds = (s.outbounds || []).some((o) => {
+    if (o.priorityInfo || o.urlTestInfo) return true;
+    const t = (o.type || '').toLowerCase().trim();
+    return Boolean(
+      t &&
+        ![
+          'desync',
+          'block',
+          'reject',
+          'bypass',
+          'direct',
+          'dns',
+          'selector',
+        ].includes(t),
+    );
+  });
+
+  // A configured proxy connection or priority/proxy pool takes precedence over
+  // name-based hints or an active Priority Tier 1 direct outbound.
+  if (
+    (action === 'connection' && !meta.isDpiOnly) ||
+    (!meta.isDpiOnly && hasProxyOrBalancerOutbounds)
+  ) {
     return 'proxy';
   }
 

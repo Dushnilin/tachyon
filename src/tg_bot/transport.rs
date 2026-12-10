@@ -297,7 +297,7 @@ pub(crate) async fn curl_telegram_api_with_timeouts(
 ) -> anyhow::Result<Vec<u8>> {
     let max_t = max_time_secs.max(1);
     let conn_t = connect_timeout_secs.max(1).min(max_t);
-    let mut cmd = Command::new("curl");
+    let mut cmd = Command::new(crate::diagnostics::resolve_curl_bin().await);
     cmd.kill_on_drop(true);
     cmd.args([
         "-sSL",
@@ -776,7 +776,7 @@ struct TgDocumentAttempt<'a> {
 }
 
 async fn send_tg_document_once(req: &TgDocumentAttempt<'_>) -> anyhow::Result<Vec<u8>> {
-    let mut cmd = Command::new("curl");
+    let mut cmd = Command::new(crate::diagnostics::resolve_curl_bin().await);
     cmd.kill_on_drop(true);
     cmd.args(["-sSL", "--max-time", "25", "-K", "-"]);
     if let Some(px) = req.proxy_url.map(str::trim).filter(|s| !s.is_empty()) {

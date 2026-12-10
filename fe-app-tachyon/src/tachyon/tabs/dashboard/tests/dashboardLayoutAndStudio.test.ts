@@ -681,6 +681,51 @@ describe('Dashboard Widgets, Presets, Transport Badges & Studio Deck', () => {
         '.name': 'main',
       } as any),
     ).toBe('proxy');
+    expect(
+      resolveSectionCategory({
+        code: 'direct-prio-section',
+        sectionName: 'direct-prio-section',
+        displayName: 'Streaming',
+        action: 'proxy',
+        outbounds: [
+          {
+            code: 'direct',
+            displayName: 'Direct',
+            type: 'DIRECT',
+            selected: true,
+          },
+          {
+            code: 'de-vless',
+            displayName: 'DE VLESS',
+            type: 'VLESS',
+            selected: false,
+          },
+        ],
+      } as any),
+    ).toBe('proxy');
+    expect(
+      resolveSectionCategory({
+        code: 'direct-prio-bal',
+        sectionName: 'direct-prio-bal',
+        displayName: 'Priority Direct Tier 1',
+        action: 'connection',
+        outbounds: [
+          {
+            code: 'bal-main-prio',
+            displayName: 'bal-main-prio',
+            type: 'DIRECT',
+            selected: true,
+            priorityInfo: {
+              code: 'bal-main-prio',
+              displayName: 'bal-main-prio',
+              selectedCode: 'direct',
+              selectedName: 'Direct',
+              outbounds: [],
+            },
+          },
+        ],
+      } as any),
+    ).toBe('proxy');
 
     // Update filter
     layoutMod.saveDashboardSectionTypeFilter({

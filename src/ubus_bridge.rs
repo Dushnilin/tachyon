@@ -3850,7 +3850,7 @@ async fn resolve_active_exit_node_tag(
 }
 
 async fn run_exit_country_curl_probe(url: &str, proxy_url: Option<&str>) -> Result<String, String> {
-    let mut cmd = Command::new("curl");
+    let mut cmd = Command::new(crate::diagnostics::resolve_curl_bin().await);
     cmd.args(["--silent", "--show-error", "--max-time", "4"]);
     if let Some(proxy) = proxy_url.filter(|s| !s.trim().is_empty()) {
         cmd.args(["-x", proxy]);
@@ -19514,13 +19514,14 @@ async fn probe_service_target(
     let url = format!("https://{clean_domain}{path}");
 
     let args = service_probe_curl_args(&url, socks_proxy.as_deref());
-    let mut curl_cmd = Command::new("curl");
+    let curl_bin = crate::diagnostics::resolve_curl_bin().await;
+    let mut curl_cmd = Command::new(&curl_bin);
 
     let mut last_out = None;
     for attempt in 0..2u8 {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            curl_cmd = Command::new("curl");
+            curl_cmd = Command::new(&curl_bin);
         }
         curl_cmd
             .args(&args)
