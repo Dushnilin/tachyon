@@ -63,6 +63,7 @@ function loadServerFunctions(values) {
     'buildAnytlsLink',
     'buildNaiveLink',
     'buildMieruLink',
+    'isValidNonZeroAwgHpk',
     'buildAwgClientConfig',
     'buildClientLink',
     'resetOptionValues',
