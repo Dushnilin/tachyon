@@ -283,7 +283,16 @@ async fn write_simple_response(
     send_body: bool,
 ) -> Result<()> {
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Range\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\n\
+         Content-Type: {content_type}\r\n\
+         Content-Length: {}\r\n\
+         Access-Control-Allow-Origin: *\r\n\
+         Access-Control-Allow-Methods: GET, POST, PUT, DELETE, HEAD, OPTIONS\r\n\
+         Access-Control-Allow-Headers: *, Authorization, Content-Type, Range, Accept, Origin, X-Requested-With, Cache-Control, Pragma\r\n\
+         Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n\
+         Access-Control-Allow-Private-Network: true\r\n\
+         Access-Control-Max-Age: 86400\r\n\
+         Connection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes()).await?;
@@ -522,11 +531,11 @@ async fn handle_stream_request(
     let mime = mime_for_filename(&file.path);
     let head = if is_partial {
         format!(
-            "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total_len}\r\nContent-Length: {content_len}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total_len}\r\nContent-Length: {content_len}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\nAccess-Control-Allow-Private-Network: true\r\nConnection: close\r\n\r\n"
         )
     } else {
         format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {content_len}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {content_len}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\nAccess-Control-Allow-Private-Network: true\r\nConnection: close\r\n\r\n"
         )
     };
     stream.write_all(head.as_bytes()).await?;
@@ -578,7 +587,7 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
     }
 
     if !check_basic_auth(&req, &settings) {
-        let head = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Tachyon Stream\"\r\nContent-Length: 12\r\nConnection: close\r\n\r\nUnauthorized";
+        let head = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Tachyon Stream\"\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: WWW-Authenticate\r\nAccess-Control-Allow-Private-Network: true\r\nContent-Length: 12\r\nConnection: close\r\n\r\nUnauthorized";
         stream.write_all(head.as_bytes()).await?;
         return Ok(());
     }
@@ -596,8 +605,8 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
             )
             .await
         }
-        ("GET" | "HEAD", "/echo") => {
-            let banner = format!("tachyon-stream {}", env!("CARGO_PKG_VERSION"));
+        ("GET" | "HEAD" | "POST", "/echo") => {
+            let banner = format!("MatriX.152 (tachyon-stream {})", env!("CARGO_PKG_VERSION"));
             write_simple_response(
                 &mut stream,
                 "200 OK",
@@ -1180,7 +1189,9 @@ mod tests {
         )
         .await;
         assert!(echo_h.contains("200 OK"));
-        assert!(String::from_utf8_lossy(&echo_b).starts_with("tachyon-stream "));
+        let echo_text = String::from_utf8_lossy(&echo_b);
+        assert!(echo_text.starts_with("MatriX.152 (tachyon-stream "));
+        assert!(echo_text.contains("MatriX"));
 
         // 6. Add pure magnet link (no .torrent file!) via POST /torrents
         let magnet = format!(
@@ -1360,5 +1371,47 @@ mod tests {
         let _ = stop_tx.send(true);
         engine.shutdown();
         let _ = std::fs::remove_dir_all(&tmp_cache_dir);
+    }
+
+    #[tokio::test]
+    async fn echo_and_options_expose_matrix_banner_and_pna_cors_headers() {
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+        let engine = StreamEngine::new(http_addr.port(), None, true, StreamSettings::default());
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let eng_srv = Arc::clone(&engine);
+        tokio::spawn(async move {
+            let _ = serve_http(http_listener, eng_srv, stop_rx).await;
+        });
+
+        let (echo_h, echo_b) = http_req(
+            http_addr,
+            &format!("GET /echo HTTP/1.1\r\nHost: {http_addr}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(echo_h.contains("200 OK"));
+        assert!(echo_h.contains("Access-Control-Allow-Origin: *"));
+        assert!(echo_h.contains("Access-Control-Allow-Private-Network: true"));
+        assert!(
+            echo_h.contains("Access-Control-Allow-Headers:") && echo_h.contains("Authorization")
+        );
+        let echo_text = String::from_utf8_lossy(&echo_b);
+        assert!(echo_text.starts_with("MatriX.152 (tachyon-stream "));
+        assert!(echo_text.contains("MatriX"));
+
+        let (opt_h, opt_b) = http_req(
+            http_addr,
+            &format!(
+                "OPTIONS /torrents HTTP/1.1\r\nHost: {http_addr}\r\nAccess-Control-Request-Private-Network: true\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(opt_h.contains("204 No Content"));
+        assert!(opt_h.contains("Access-Control-Allow-Origin: *"));
+        assert!(opt_h.contains("Access-Control-Allow-Private-Network: true"));
+        assert!(opt_b.is_empty());
+
+        let _ = stop_tx.send(true);
+        engine.shutdown();
     }
 }
