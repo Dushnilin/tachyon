@@ -982,6 +982,71 @@ async fn render_help(state: &Arc<AppState>) -> BotReply {
     )
 }
 
+fn collect_smart_detect_domains(d: &RouterStoreData) -> Vec<String> {
+    let mut target_ids: Vec<String> = crate::smart_detect::resolve_target_sections(d);
+    let explicit = d.settings.smart_detect_section.trim();
+    if !explicit.is_empty() && !target_ids.iter().any(|x| x == explicit) {
+        target_ids.push(explicit.to_string());
+    }
+    for id in &d.settings.smart_detect_sections {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && !target_ids.iter().any(|x| x == trimmed) {
+            target_ids.push(trimmed.to_string());
+        }
+    }
+
+    let mut domains: Vec<String> = Vec::new();
+    let mut seen_lower: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut push_domain = |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if seen_lower.insert(lower) {
+            domains.push(trimmed.to_string());
+        }
+    };
+
+    for sec in &d.sections {
+        let is_target = target_ids.iter().any(|id| id == &sec.id);
+        let is_tunnel_section = !matches!(
+            sec.action.trim().to_ascii_lowercase().as_str(),
+            "block" | "reject" | "bypass" | "direct" | "desync" | "zapret" | "zapret2"
+        ) && !matches!(
+            sec.connection_type.trim().to_ascii_lowercase().as_str(),
+            "block" | "reject" | "bypass" | "direct" | "desync" | "zapret" | "zapret2"
+        );
+        if is_target || (is_tunnel_section && !sec.user_domains.is_empty()) {
+            for dom in &sec.user_domains {
+                push_domain(dom);
+            }
+            if is_target {
+                for cref in &sec.condition_refs {
+                    if let Some(cond) = d.conditions.iter().find(|c| c.id == *cref) {
+                        for dom in &cond.user_domains {
+                            push_domain(dom);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Legacy compatibility: conditions with "smart" in id/name.
+    for c in d
+        .conditions
+        .iter()
+        .filter(|c| c.id.contains("smart") || c.name.to_ascii_lowercase().contains("smart"))
+    {
+        for dom in &c.user_domains {
+            push_domain(dom);
+        }
+    }
+
+    domains
+}
+
 pub(crate) async fn build_daily_report_text(
     state: &Arc<AppState>,
     _core: Option<&Arc<CoreManager>>,
@@ -994,12 +1059,7 @@ pub(crate) async fn build_daily_report_text(
     let cpu = sample_cpu_load_percent();
     let sec_on = d.sections.iter().filter(|s| s.enabled).count();
     let src_on = d.outbound_sources.iter().filter(|s| s.enabled).count();
-    let smart_doms: usize = d
-        .conditions
-        .iter()
-        .filter(|c| c.id.contains("smart") || c.name.to_ascii_lowercase().contains("smart"))
-        .map(|c| c.user_domains.len())
-        .sum();
+    let smart_doms = collect_smart_detect_domains(&d).len();
     format!(
         "<b>{}</b>\n\
          <pre>{}: {} | {}: {}\n\
@@ -1435,22 +1495,10 @@ async fn render_qos_view(state: &Arc<AppState>, notice: Option<String>) -> BotRe
     BotReply::with_kb(lines.join("\n"), kb)
 }
 
-async fn render_smart_detect_view(state: &Arc<AppState>) -> BotReply {
+pub(crate) async fn render_smart_detect_view(state: &Arc<AppState>) -> BotReply {
     let d = state.data.read().await.clone();
     let ru = is_ru(&d);
-    let mut domains: Vec<String> = Vec::new();
-    for c in d
-        .conditions
-        .iter()
-        .filter(|c| c.id.contains("smart") || c.name.to_ascii_lowercase().contains("smart"))
-    {
-        for dom in &c.user_domains {
-            let trimmed = dom.trim();
-            if !trimmed.is_empty() && !domains.iter().any(|x| x == trimmed) {
-                domains.push(trimmed.to_string());
-            }
-        }
-    }
+    let domains = collect_smart_detect_domains(&d);
     let mut lines = vec![format!(
         "<b>Smart Detect</b>\n{}: {} | {}: <code>{}</code> | {}: <b>{}</b>",
         tr(ru, "Статус", "Enabled"),
@@ -1460,11 +1508,20 @@ async fn render_smart_detect_view(state: &Arc<AppState>) -> BotReply {
         tr(ru, "Изучено доменов", "Learned domains"),
         domains.len()
     )];
-    if !d.settings.smart_detect_section.trim().is_empty() {
+    let target_sections = if !d.settings.smart_detect_section.trim().is_empty() {
+        vec![d.settings.smart_detect_section.trim().to_string()]
+    } else {
+        crate::smart_detect::resolve_target_sections(&d)
+    };
+    if !target_sections.is_empty() {
         lines.push(format!(
-            "{}: <code>{}</code>",
+            "{}: {}",
             tr(ru, "Целевая секция", "Target section"),
-            escape_html(d.settings.smart_detect_section.trim())
+            target_sections
+                .iter()
+                .map(|s| format!("<code>{}</code>", escape_html(s)))
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     if domains.is_empty() {

@@ -3693,3 +3693,54 @@ async fn test_send_message_ambiguous_error_skips_direct_fallback_and_drops_outbo
     assert_eq!(proxy_calls.load(Ordering::Relaxed), 1);
     assert_eq!(direct_calls.load(Ordering::Relaxed), 1);
 }
+
+#[tokio::test]
+async fn test_smart_detect_bot_view_and_daily_report_show_target_section_domains_issue_774() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_tg_774_{}_{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = AppState::load_or_create(dir.join("tachyon.json")).unwrap();
+    {
+        let mut d = state.data.write().await;
+        d.settings.smart_detect = true;
+        d.settings.smart_detect_section = "main".to_string();
+        d.sections = vec![RoutingSection {
+            id: "main".to_string(),
+            enabled: true,
+            label: "MainVPN".to_string(),
+            action: "proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            condition_refs: vec!["cond_custom".to_string()],
+            user_domains: vec!["learned-a.example".to_string()],
+            ..Default::default()
+        }];
+        d.conditions.push(crate::store::TrafficCondition {
+            id: "cond_custom".to_string(),
+            name: "Custom Rules".to_string(),
+            enabled: true,
+            user_domains: vec!["learned-b.example".to_string()],
+            ..Default::default()
+        });
+    }
+
+    let view = super::menus::render_smart_detect_view(&state).await;
+    assert!(
+        view.text.contains("<b>2</b>"),
+        "expected 2 learned domains in view, got:\n{}",
+        view.text
+    );
+    assert!(view.text.contains("learned-a.example"));
+    assert!(view.text.contains("learned-b.example"));
+    assert!(!view.text.contains("пока пуст"));
+
+    let report = super::menus::build_daily_report_text(&state, None).await;
+    assert!(
+        report.contains("(доменов: 2)"),
+        "expected Smart Detect domains count 2 in daily report, got:\n{report}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
