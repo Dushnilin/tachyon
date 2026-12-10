@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-10 07:48+0300\n"
-"PO-Revision-Date: 2026-12-10 07:48+0300\n"
+"POT-Creation-Date: 2026-12-10 08:44+0300\n"
+"PO-Revision-Date: 2026-12-10 08:44+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -33,7 +33,7 @@ msgstr ""
 msgid "%s: select an Amnezia .conf file up to 64 KiB"
 msgstr ""
 
-#: src/views/settings.ts:9951
+#: src/views/settings.ts:9975
 msgid "(provider default)"
 msgstr ""
 
@@ -306,11 +306,11 @@ msgstr ""
 msgid "AI & Watchdog"
 msgstr ""
 
-#: src/views/settings.ts:9984
+#: src/views/settings.ts:10008
 msgid "AI API Key"
 msgstr ""
 
-#: src/views/settings.ts:9900
+#: src/views/settings.ts:9924
 msgid "AI Agent REST API Bearer Token"
 msgstr ""
 
@@ -330,7 +330,7 @@ msgstr ""
 msgid "AI Doctor Diagnosis"
 msgstr ""
 
-#: src/views/settings.ts:9957
+#: src/views/settings.ts:9981
 msgid "AI Doctor Language"
 msgstr ""
 
@@ -344,11 +344,11 @@ msgstr ""
 msgid "AI Doctor failed"
 msgstr ""
 
-#: src/views/settings.ts:9944
+#: src/views/settings.ts:9968
 msgid "AI Model"
 msgstr ""
 
-#: src/views/settings.ts:9926
+#: src/views/settings.ts:9950
 msgid "AI Provider"
 msgstr ""
 
@@ -394,7 +394,7 @@ msgstr ""
 msgid "AND (all selected conditions must match)"
 msgstr ""
 
-#: src/views/settings.ts:9985
+#: src/views/settings.ts:10009
 msgid "API Key for OpenAI (sk-...), Anthropic, DeepSeek, OpenRouter, or Gemini (optional for Ollama / LM Studio)"
 msgstr ""
 
@@ -684,7 +684,7 @@ msgstr ""
 msgid "Adaptive L3 Desync & Address Scoreboard"
 msgstr ""
 
-#: src/views/settings.ts:10267
+#: src/views/settings.ts:10291
 msgid "Adaptive Probe Scheduling"
 msgstr ""
 
@@ -925,11 +925,11 @@ msgstr ""
 msgid "Addresses (Address Health)"
 msgstr ""
 
-#: src/views/settings.ts:11792
+#: src/views/settings.ts:11816
 msgid "Admin Chat IDs configured"
 msgstr ""
 
-#: src/views/settings.ts:11149
+#: src/views/settings.ts:11173
 msgid "Administrator Chat IDs"
 msgstr ""
 
@@ -988,7 +988,7 @@ msgstr ""
 #: src/tachyon/tabs/monitoring/dnsBlockStatsPanel.ts:25
 #: src/tachyon/tabs/monitoring/initController.ts:1100
 #: src/tachyon/tabs/monitoring/render.ts:66
-#: src/views/settings.ts:10628
+#: src/views/settings.ts:10652
 msgid "All"
 msgstr ""
 
@@ -1055,11 +1055,11 @@ msgstr ""
 msgid "All URLs must respond (worst latency)"
 msgstr ""
 
-#: src/views/settings.ts:11960
+#: src/views/settings.ts:11984
 msgid "All checks passed — Telegram bot should work correctly"
 msgstr ""
 
-#: src/views/settings.ts:9136
+#: src/views/settings.ts:9160
 msgid "All components"
 msgstr ""
 
@@ -1228,7 +1228,7 @@ msgstr ""
 msgid "Allowed domain prefixes are full:, keyword:, and regex:"
 msgstr ""
 
-#: src/views/settings.ts:9915
+#: src/views/settings.ts:9939
 msgid "Allows Tachyon to send diagnostic snapshots to ChatGPT or DeepSeek API for intelligent root-cause analysis and auto-repair recommendations."
 msgstr ""
 
@@ -1531,7 +1531,7 @@ msgstr ""
 msgid "Applying fix"
 msgstr ""
 
-#: src/views/settings.ts:8628
+#: src/views/settings.ts:8652
 msgid "Applying rules"
 msgstr ""
 
@@ -1557,7 +1557,7 @@ msgstr ""
 msgid "Assigned Devices (MAC / IP)"
 msgstr ""
 
-#: src/views/settings.ts:10257
+#: src/views/settings.ts:10281
 msgid "Assist (Bounded Safe Recovery)"
 msgstr ""
 
@@ -1565,7 +1565,7 @@ msgstr ""
 msgid "At least 4 characters"
 msgstr ""
 
-#: src/views/settings.ts:11172
+#: src/views/settings.ts:11196
 msgid "At least one Admin Chat ID is required"
 msgstr ""
 
@@ -1664,7 +1664,7 @@ msgstr ""
 msgid "Auto (by rules)"
 msgstr ""
 
-#: src/views/settings.ts:9424
+#: src/views/settings.ts:9448
 msgid "Auto (cooperative with SQM/CAKE)"
 msgstr ""
 
@@ -1672,11 +1672,11 @@ msgstr ""
 msgid "Auto (domain pool / ClientHello clone)"
 msgstr ""
 
-#: src/views/settings.ts:10376
+#: src/views/settings.ts:10400
 msgid "Auto (first working from test list below)"
 msgstr ""
 
-#: src/views/settings.ts:11558
+#: src/views/settings.ts:11582
 msgid "Auto (follow LuCI)"
 msgstr ""
 
@@ -1685,12 +1685,12 @@ msgid "Auto (from server link)"
 msgstr ""
 
 #: src/tachyon/tabs/updates/initController.ts:245
-#: src/views/settings.ts:8947
+#: src/views/settings.ts:8971
 msgid "Auto (match installed build)"
 msgstr ""
 
 #: src/views/settings.ts:6962
-#: src/views/settings.ts:9380
+#: src/views/settings.ts:9404
 msgid "Auto (on while a section is Fail-Closed)"
 msgstr ""
 
@@ -1782,15 +1782,15 @@ msgstr ""
 msgid "Auto-detected Domains"
 msgstr ""
 
-#: src/views/settings.ts:10805
+#: src/views/settings.ts:10829
 msgid "Auto-detected domains"
 msgstr ""
 
-#: src/views/settings.ts:10313
+#: src/views/settings.ts:10337
 msgid "Auto-detects domains unreachable directly and adds them to the selected target proxy section below (or the first working section from the test list). Block, Bypass, Direct, DNS, and Core Desync sections are never used."
 msgstr ""
 
-#: src/views/settings.ts:9269
+#: src/views/settings.ts:9293
 msgid "Auto-failover of proxy sections"
 msgstr ""
 
@@ -1834,7 +1834,7 @@ msgstr ""
 msgid "Auto-update Subscription"
 msgstr ""
 
-#: src/views/settings.ts:9014
+#: src/views/settings.ts:9038
 msgid "Auto-update mode"
 msgstr ""
 
@@ -1875,11 +1875,11 @@ msgstr ""
 msgid "Automatic WAN Failover"
 msgstr ""
 
-#: src/views/settings.ts:8957
+#: src/views/settings.ts:8981
 msgid "Automatic component update checks"
 msgstr ""
 
-#: src/views/settings.ts:9003
+#: src/views/settings.ts:9027
 msgid "Automatic component updates"
 msgstr ""
 
@@ -1904,7 +1904,7 @@ msgstr ""
 msgid "Automatically benchmark latency, packet loss, and reachability reliability of major DNS servers (UDP/DoH) from this router to find and apply the optimal configuration."
 msgstr ""
 
-#: src/views/settings.ts:8958
+#: src/views/settings.ts:8982
 msgid "Automatically check installed components for new versions"
 msgstr ""
 
@@ -1912,7 +1912,7 @@ msgstr ""
 msgid "Automatically create and maintain the 'tailscale' zone in /etc/config/firewall (device tailscale0, masquerading, MSS clamping, and lan/wan forwardings). Only needed with a system tailscale0 interface; built-in tachyon-core runs in userspace."
 msgstr ""
 
-#: src/views/settings.ts:9004
+#: src/views/settings.ts:9028
 msgid "Automatically download and install new versions of components"
 msgstr ""
 
@@ -1920,7 +1920,7 @@ msgstr ""
 msgid "Automatically generate a Cloudflare WARP account and configure all AmneziaWG settings."
 msgstr ""
 
-#: src/views/settings.ts:10235
+#: src/views/settings.ts:10259
 msgid "Automatically increase check intervals when healthy (to 5 min) and decrease on problems (to 120s)."
 msgstr ""
 
@@ -2222,7 +2222,7 @@ msgid "Best-case + Target check (100% URLs must pass, latency measured by primar
 msgstr ""
 
 #: src/tachyon/tabs/updates/initController.ts:256
-#: src/views/settings.ts:8949
+#: src/views/settings.ts:8973
 msgid "Beta and RC (pre-releases)"
 msgstr ""
 
@@ -2391,11 +2391,11 @@ msgstr ""
 msgid "Bootstrap DNS Servers"
 msgstr ""
 
-#: src/views/settings.ts:11551
+#: src/views/settings.ts:11575
 msgid "Bot Language"
 msgstr ""
 
-#: src/views/settings.ts:11101
+#: src/views/settings.ts:11125
 msgid "Bot Status"
 msgstr ""
 
@@ -2471,7 +2471,7 @@ msgstr ""
 msgid "By flag emoji from name"
 msgstr ""
 
-#: src/views/settings.ts:9021
+#: src/views/settings.ts:9045
 msgid "By schedule"
 msgstr ""
 
@@ -2568,15 +2568,15 @@ msgstr ""
 msgid "CUSTOM DNS → DIRECT"
 msgstr ""
 
-#: src/views/settings.ts:9314
+#: src/views/settings.ts:9338
 msgid "Cache File Path"
 msgstr ""
 
-#: src/views/settings.ts:8930
+#: src/views/settings.ts:8954
 msgid "Cache all built-in lists, databases, and remote lists configured in sections. Recommended if you have plenty of storage space or USB drive."
 msgstr ""
 
-#: src/views/settings.ts:9328
+#: src/views/settings.ts:9352
 msgid "Cache file path cannot be empty"
 msgstr ""
 
@@ -2903,7 +2903,7 @@ msgstr ""
 
 #: src/tachyon/tabs/updates/initController.ts:2634
 #: src/views/settings.ts:1065
-#: src/views/settings.ts:10846
+#: src/views/settings.ts:10870
 msgid "Checking…"
 msgstr ""
 
@@ -2939,7 +2939,7 @@ msgstr ""
 msgid "Choose Preset Architecture"
 msgstr ""
 
-#: src/views/settings.ts:10372
+#: src/views/settings.ts:10396
 msgid "Choose a specific proxy section where all detected domains will be added, or leave Auto to test the checked sections below top-to-bottom. Block, Bypass, Direct, DNS, and Core Desync sections are excluded."
 msgstr ""
 
@@ -2967,11 +2967,11 @@ msgstr ""
 msgid "Choose whether this server listens on all interfaces, only Local (LAN), loopback (127.0.0.1 / ::1 for reverse proxy), or a specific External (WAN) interface IP."
 msgstr ""
 
-#: src/views/settings.ts:9015
+#: src/views/settings.ts:9039
 msgid "Choose whether to install updates immediately when detected or at a scheduled time (e.g. maintenance window)"
 msgstr ""
 
-#: src/views/settings.ts:8943
+#: src/views/settings.ts:8967
 msgid "Choose whether to receive stable releases only or include beta and RC pre-releases"
 msgstr ""
 
@@ -3389,7 +3389,7 @@ msgstr ""
 #: src/views/server.ts:4158
 #: src/views/settings.ts:1451
 #: src/views/settings.ts:2393
-#: src/views/settings.ts:8787
+#: src/views/settings.ts:8811
 msgid "Close"
 msgstr ""
 
@@ -3501,7 +3501,7 @@ msgstr ""
 msgid "Comma-separated Outbound Source IDs (leave empty for all sources)"
 msgstr ""
 
-#: src/views/settings.ts:11150
+#: src/views/settings.ts:11174
 msgid "Comma-separated list of Telegram user IDs authorized to control the bot."
 msgstr ""
 
@@ -3548,7 +3548,7 @@ msgstr ""
 msgid "Component update available"
 msgstr ""
 
-#: src/views/settings.ts:8967
+#: src/views/settings.ts:8991
 msgid "Component update check interval"
 msgstr ""
 
@@ -3636,11 +3636,11 @@ msgstr ""
 msgid "Config"
 msgstr ""
 
-#: src/views/settings.ts:9294
+#: src/views/settings.ts:9318
 msgid "Config File Path"
 msgstr ""
 
-#: src/views/settings.ts:9543
+#: src/views/settings.ts:9567
 msgid "Config Snapshots"
 msgstr ""
 
@@ -3689,7 +3689,7 @@ msgstr ""
 msgid "Configure"
 msgstr ""
 
-#: src/views/settings.ts:11010
+#: src/views/settings.ts:11034
 msgid "Configure Bot Token and Admin Chat IDs first"
 msgstr ""
 
@@ -3950,7 +3950,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderSystemInfo.ts:44
 #: src/views/outbounds.ts:2642
 #: src/views/server.ts:2734
-#: src/views/settings.ts:10752
+#: src/views/settings.ts:10776
 msgid "Copied"
 msgstr ""
 
@@ -3966,8 +3966,8 @@ msgstr ""
 #: src/views/server.ts:3367
 #: src/views/server.ts:3436
 #: src/views/server.ts:8247
-#: src/views/settings.ts:10574
-#: src/views/settings.ts:10755
+#: src/views/settings.ts:10598
+#: src/views/settings.ts:10779
 msgid "Copy"
 msgstr ""
 
@@ -4242,7 +4242,7 @@ msgstr ""
 msgid "Custom"
 msgstr ""
 
-#: src/views/settings.ts:9998
+#: src/views/settings.ts:10022
 msgid "Custom API Endpoint URL"
 msgstr ""
 
@@ -4282,11 +4282,11 @@ msgstr ""
 msgid "Custom MTU, e.g. 1500 (leave empty for default)"
 msgstr ""
 
-#: src/views/settings.ts:9937
+#: src/views/settings.ts:9961
 msgid "Custom OpenAI-Compatible API"
 msgstr ""
 
-#: src/views/settings.ts:9999
+#: src/views/settings.ts:10023
 msgid "Custom OpenAI-compatible API endpoint or base URL (e.g. http://192.168.1.100:1234 or http://192.168.1.100:11434/v1/chat/completions). Leave empty to use official provider URL."
 msgstr ""
 
@@ -4458,7 +4458,7 @@ msgstr ""
 msgid "DNS Check Interval"
 msgstr ""
 
-#: src/views/settings.ts:10123
+#: src/views/settings.ts:10147
 msgid "DNS Check Interval (s)"
 msgstr ""
 
@@ -4732,7 +4732,7 @@ msgstr ""
 msgid "Daily Quota"
 msgstr ""
 
-#: src/views/settings.ts:11667
+#: src/views/settings.ts:11691
 msgid "Daily Report Hour (0-23)"
 msgstr ""
 
@@ -4741,7 +4741,7 @@ msgstr ""
 msgid "Daily Screen Time Quota (minutes)"
 msgstr ""
 
-#: src/views/settings.ts:11656
+#: src/views/settings.ts:11680
 msgid "Daily Status Report"
 msgstr ""
 
@@ -4850,8 +4850,8 @@ msgstr ""
 msgid "Default (BBR)"
 msgstr ""
 
-#: src/views/settings.ts:9444
-#: src/views/settings.ts:9456
+#: src/views/settings.ts:9468
+#: src/views/settings.ts:9480
 msgid "Default (Direct WAN / Default mixed proxy)"
 msgstr ""
 
@@ -4860,12 +4860,12 @@ msgstr ""
 msgid "Default (TCP MD5 / Auto)"
 msgstr ""
 
-#: src/views/settings.ts:11469
-#: src/views/settings.ts:11481
+#: src/views/settings.ts:11493
+#: src/views/settings.ts:11505
 msgid "Default (auto — service mixed proxy)"
 msgstr ""
 
-#: src/views/settings.ts:10336
+#: src/views/settings.ts:10360
 msgid "Default (upstream)"
 msgstr ""
 
@@ -4877,7 +4877,7 @@ msgstr ""
 msgid "Default SVG"
 msgstr ""
 
-#: src/views/settings.ts:9160
+#: src/views/settings.ts:9184
 msgid "Default address for checking server availability and latency. URLTest uses its own address."
 msgstr ""
 
@@ -4891,7 +4891,7 @@ msgstr ""
 msgid "Default vector icon (SVG)"
 msgstr ""
 
-#: src/views/settings.ts:10322
+#: src/views/settings.ts:10346
 msgid "Default: uses Tachyon Core error logs and HTTPS HEAD probes. Adds the detected hostname after repeated Direct failures confirmed at least 120 seconds apart and a successful shared proxy probe."
 msgstr ""
 
@@ -5045,7 +5045,7 @@ msgstr ""
 msgid "Detect server country"
 msgstr ""
 
-#: src/views/settings.ts:9376
+#: src/views/settings.ts:9400
 msgid "Detects and drops STUN/TURN packets in nftables to prevent real IP leaks via WebRTC."
 msgstr ""
 
@@ -5136,7 +5136,7 @@ msgstr ""
 msgid "Devices, IPs & Ports"
 msgstr ""
 
-#: src/views/settings.ts:10256
+#: src/views/settings.ts:10280
 msgid "Diagnostic (Observe Only)"
 msgstr ""
 
@@ -5220,7 +5220,7 @@ msgstr ""
 msgid "Direct IP"
 msgstr ""
 
-#: src/views/settings.ts:11808
+#: src/views/settings.ts:11832
 msgid "Direct IPv4 to Telegram API works"
 msgstr ""
 
@@ -5245,8 +5245,8 @@ msgid "Direct WAN (ISP)"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderSpeedtestModal.ts:43
-#: src/views/settings.ts:11470
-#: src/views/settings.ts:11482
+#: src/views/settings.ts:11494
+#: src/views/settings.ts:11506
 msgid "Direct WAN (no proxy)"
 msgstr ""
 
@@ -5333,7 +5333,7 @@ msgstr ""
 #: src/views/section.ts:14570
 #: src/views/server.ts:3647
 #: src/views/server.ts:8185
-#: src/views/settings.ts:9426
+#: src/views/settings.ts:9450
 msgid "Disabled"
 msgstr ""
 
@@ -5475,7 +5475,7 @@ msgstr ""
 msgid "Documentation & Project Links"
 msgstr ""
 
-#: src/views/settings.ts:8570
+#: src/views/settings.ts:8594
 msgid "Does not look like a GitHub token (expected ghp_… / github_pat_… or a 40-hex classic token)"
 msgstr ""
 
@@ -5515,7 +5515,7 @@ msgstr ""
 msgid "Domain resolved locally"
 msgstr ""
 
-#: src/views/settings.ts:10394
+#: src/views/settings.ts:10418
 msgid "Domain test sections"
 msgstr ""
 
@@ -5546,7 +5546,7 @@ msgstr ""
 msgid "Domains & Suffixes"
 msgstr ""
 
-#: src/views/settings.ts:10439
+#: src/views/settings.ts:10463
 msgid "Domains and subdomains that should never be automatically proxied by Smart Detect (e.g. yandex.net, mail.ru, vk.com)."
 msgstr ""
 
@@ -5570,7 +5570,7 @@ msgstr ""
 msgid "Done"
 msgstr ""
 
-#: src/views/settings.ts:9252
+#: src/views/settings.ts:9276
 msgid "Dont Touch My DHCP!"
 msgstr ""
 
@@ -5605,27 +5605,27 @@ msgstr ""
 msgid "Download Subscription via Proxy Section"
 msgstr ""
 
-#: src/views/settings.ts:9214
+#: src/views/settings.ts:9238
 msgid "Download component packages via the selected section"
 msgstr ""
 
-#: src/views/settings.ts:9222
+#: src/views/settings.ts:9246
 msgid "Download components through"
 msgstr ""
 
-#: src/views/settings.ts:9213
+#: src/views/settings.ts:9237
 msgid "Download components through a section"
 msgstr ""
 
-#: src/views/settings.ts:9199
+#: src/views/settings.ts:9223
 msgid "Download lists through"
 msgstr ""
 
-#: src/views/settings.ts:9190
+#: src/views/settings.ts:9214
 msgid "Download lists through a section"
 msgstr ""
 
-#: src/views/settings.ts:9191
+#: src/views/settings.ts:9215
 msgid "Download remote lists and rule sets via the selected section"
 msgstr ""
 
@@ -5657,7 +5657,7 @@ msgstr ""
 msgid "Downloading"
 msgstr ""
 
-#: src/views/settings.ts:8627
+#: src/views/settings.ts:8651
 msgid "Downloading lists"
 msgstr ""
 
@@ -5794,7 +5794,7 @@ msgstr ""
 msgid "Edition switched. Reloading page."
 msgstr ""
 
-#: src/views/settings.ts:9132
+#: src/views/settings.ts:9156
 msgid "Eligible components for auto-update"
 msgstr ""
 
@@ -5802,11 +5802,11 @@ msgstr ""
 msgid "Embedded Tailscale is running"
 msgstr ""
 
-#: src/views/settings.ts:10087
+#: src/views/settings.ts:10111
 msgid "Emergency Direct Bypass"
 msgstr ""
 
-#: src/views/settings.ts:11586
+#: src/views/settings.ts:11610
 msgid "Emoji: ✅ ⚠️ 🟢"
 msgstr ""
 
@@ -5825,23 +5825,23 @@ msgstr ""
 msgid "Enable"
 msgstr ""
 
-#: src/views/settings.ts:9914
+#: src/views/settings.ts:9938
 msgid "Enable AI Doctor (ChatGPT / LLM Analysis)"
 msgstr ""
 
-#: src/views/settings.ts:10234
+#: src/views/settings.ts:10258
 msgid "Enable Adaptive Intervals"
 msgstr ""
 
-#: src/views/settings.ts:10283
+#: src/views/settings.ts:10307
 msgid "Enable Anomaly Detection"
 msgstr ""
 
-#: src/views/settings.ts:10188
+#: src/views/settings.ts:10212
 msgid "Enable Config Validation"
 msgstr ""
 
-#: src/views/settings.ts:10110
+#: src/views/settings.ts:10134
 msgid "Enable DNS Continuous Check"
 msgstr ""
 
@@ -5861,11 +5861,11 @@ msgstr ""
 msgid "Enable Eco Mode"
 msgstr ""
 
-#: src/views/settings.ts:10135
+#: src/views/settings.ts:10159
 msgid "Enable Firewall Reload Dedup"
 msgstr ""
 
-#: src/views/settings.ts:10202
+#: src/views/settings.ts:10226
 msgid "Enable Graceful Degradation"
 msgstr ""
 
@@ -5877,7 +5877,7 @@ msgstr ""
 msgid "Enable Health Check"
 msgstr ""
 
-#: src/views/settings.ts:10149
+#: src/views/settings.ts:10173
 msgid "Enable Health Metrics"
 msgstr ""
 
@@ -5893,23 +5893,23 @@ msgstr ""
 msgid "Enable Output Network Interface"
 msgstr ""
 
-#: src/views/settings.ts:10042
+#: src/views/settings.ts:10066
 msgid "Enable Proxy Health Monitor"
 msgstr ""
 
-#: src/views/settings.ts:10012
+#: src/views/settings.ts:10036
 msgid "Enable RAG (Knowledge Base Retrieval)"
 msgstr ""
 
-#: src/views/settings.ts:10174
+#: src/views/settings.ts:10198
 msgid "Enable Smart Cooldowns"
 msgstr ""
 
-#: src/views/settings.ts:10312
+#: src/views/settings.ts:10336
 msgid "Enable Smart Detect"
 msgstr ""
 
-#: src/views/settings.ts:11111
+#: src/views/settings.ts:11135
 msgid "Enable Telegram Bot"
 msgstr ""
 
@@ -5930,7 +5930,7 @@ msgstr ""
 msgid "Enable WAN DNS Fallback for Main DNS"
 msgstr ""
 
-#: src/views/settings.ts:9872
+#: src/views/settings.ts:9896
 msgid "Enable Watchdog"
 msgstr ""
 
@@ -5946,7 +5946,7 @@ msgstr ""
 msgid "Enable authentication"
 msgstr ""
 
-#: src/views/settings.ts:8523
+#: src/views/settings.ts:8547
 msgid "Enable automatic updates for remote lists and rule sets"
 msgstr ""
 
@@ -5958,7 +5958,7 @@ msgstr ""
 msgid "Enable built-in DNS resolver for domains handled by this section"
 msgstr ""
 
-#: src/views/settings.ts:8522
+#: src/views/settings.ts:8546
 msgid "Enable list updates"
 msgstr ""
 
@@ -5990,7 +5990,7 @@ msgstr ""
 msgid "Enabled (MIPS Eco)"
 msgstr ""
 
-#: src/views/settings.ts:9425
+#: src/views/settings.ts:9449
 msgid "Enabled (always prioritize)"
 msgstr ""
 
@@ -6002,11 +6002,11 @@ msgstr ""
 msgid "Enables high-capacity local DNS caching in dnsmasq to accelerate DNS queries and absorb transient latency during service restarts."
 msgstr ""
 
-#: src/views/settings.ts:11112
+#: src/views/settings.ts:11136
 msgid "Enables the background daemon that polls Telegram for commands and sends notifications."
 msgstr ""
 
-#: src/views/settings.ts:9873
+#: src/views/settings.ts:9897
 msgid "Enables the background watchdog process to monitor services and auto-recover on failures."
 msgstr ""
 
@@ -6030,7 +6030,7 @@ msgstr ""
 msgid "End of allowed daily access window in HH:MM format (24-hour clock)."
 msgstr ""
 
-#: src/views/settings.ts:9082
+#: src/views/settings.ts:9106
 msgid "End of the daily update window in HH:MM (24h). An end earlier than the start means the window crosses midnight, e.g. 22:00 to 06:00. Empty means one hour after the start."
 msgstr ""
 
@@ -6038,7 +6038,7 @@ msgstr ""
 msgid "End of the schedule interval (e.g. 08:00). Supports spans crossing midnight."
 msgstr ""
 
-#: src/views/settings.ts:11735
+#: src/views/settings.ts:11759
 msgid "End time in H or HH:MM format, e.g. 7 or 07:00 (default: 07:00)."
 msgstr ""
 
@@ -6140,8 +6140,8 @@ msgstr ""
 msgid "Enter a valid public host and port, and select at least one enabled server."
 msgstr ""
 
-#: src/views/settings.ts:9046
-#: src/views/settings.ts:9057
+#: src/views/settings.ts:9070
+#: src/views/settings.ts:9081
 msgid "Enter a valid time in HH:MM format (00:00 to 23:59)"
 msgstr ""
 
@@ -6151,8 +6151,8 @@ msgstr ""
 msgid "Enter a whole number of minutes between 0 and 1440"
 msgstr ""
 
-#: src/views/settings.ts:11626
-#: src/views/settings.ts:11629
+#: src/views/settings.ts:11650
+#: src/views/settings.ts:11653
 msgid "Enter an hour from 0 to 23"
 msgstr ""
 
@@ -6168,7 +6168,7 @@ msgstr ""
 msgid "Enter target host and click \"Run probe-tls\"."
 msgstr ""
 
-#: src/views/settings.ts:11123
+#: src/views/settings.ts:11147
 msgid "Enter the API token obtained from @BotFather."
 msgstr ""
 
@@ -6181,7 +6181,7 @@ msgstr ""
 msgid "Enter the subscription URL"
 msgstr ""
 
-#: src/views/settings.ts:11650
+#: src/views/settings.ts:11674
 msgid "Enter time as H or HH:MM (e.g. 23 or 23:00)"
 msgstr ""
 
@@ -6247,8 +6247,8 @@ msgstr ""
 msgid "Error starting DNS benchmark"
 msgstr ""
 
-#: src/views/settings.ts:8889
-#: src/views/settings.ts:8919
+#: src/views/settings.ts:8913
+#: src/views/settings.ts:8943
 msgid "Error updating lists:"
 msgstr ""
 
@@ -6405,7 +6405,7 @@ msgstr ""
 msgid "Excluded Source Devices (Client IP / MAC)"
 msgstr ""
 
-#: src/views/settings.ts:10438
+#: src/views/settings.ts:10462
 msgid "Excluded domains from Smart Detect"
 msgstr ""
 
@@ -6440,7 +6440,7 @@ msgstr ""
 msgid "Expand check table"
 msgstr ""
 
-#: src/views/settings.ts:10425
+#: src/views/settings.ts:10449
 msgid "Expand detected subdomains to root domain"
 msgstr ""
 
@@ -6666,7 +6666,7 @@ msgstr ""
 msgid "Fail-Closed (Block / Kill-switch)"
 msgstr ""
 
-#: src/views/settings.ts:9397
+#: src/views/settings.ts:9421
 msgid "Fail-Closed is set in sections %h, so in Auto mode WebRTC protection is ON now. Choose Off if direct calls or games need STUN."
 msgstr ""
 
@@ -7049,8 +7049,8 @@ msgstr ""
 msgid "Failed to rollback update"
 msgstr ""
 
-#: src/views/settings.ts:11896
-#: src/views/settings.ts:12011
+#: src/views/settings.ts:11920
+#: src/views/settings.ts:12035
 msgid "Failed to run diagnostics — is the tachyon binary installed?"
 msgstr ""
 
@@ -7108,8 +7108,8 @@ msgstr ""
 msgid "Failed to start benchmark"
 msgstr ""
 
-#: src/views/settings.ts:11024
-#: src/views/settings.ts:11032
+#: src/views/settings.ts:11048
+#: src/views/settings.ts:11056
 msgid "Failed to start bot"
 msgstr ""
 
@@ -7135,8 +7135,8 @@ msgstr ""
 msgid "Failed to stop DNS benchmark"
 msgstr ""
 
-#: src/views/settings.ts:11049
-#: src/views/settings.ts:11057
+#: src/views/settings.ts:11073
+#: src/views/settings.ts:11081
 msgid "Failed to stop bot"
 msgstr ""
 
@@ -7239,7 +7239,7 @@ msgstr ""
 msgid "Failover Threshold (failed checks)"
 msgstr ""
 
-#: src/views/settings.ts:9281
+#: src/views/settings.ts:9305
 msgid "Failover failure threshold"
 msgstr ""
 
@@ -7387,7 +7387,7 @@ msgstr ""
 msgid "Fallback DNS servers must be plain UDP (IP or hostname). Path-style DoH (e.g. domain/path) is not allowed here."
 msgstr ""
 
-#: src/views/settings.ts:11602
+#: src/views/settings.ts:11626
 msgid "Fallback SOCKS5 Proxy"
 msgstr ""
 
@@ -7425,7 +7425,7 @@ msgstr ""
 msgid "Fast (>1MB/s)"
 msgstr ""
 
-#: src/views/settings.ts:10111
+#: src/views/settings.ts:10135
 msgid "Faster DNS health monitoring than the default cycle. Switches bootstrap DNS on failure."
 msgstr ""
 
@@ -7626,7 +7626,7 @@ msgstr ""
 msgid "Font size"
 msgstr ""
 
-#: src/views/settings.ts:8619
+#: src/views/settings.ts:8643
 msgid "Force immediate download and refresh of all remote lists and rule sets"
 msgstr ""
 
@@ -7646,7 +7646,7 @@ msgstr ""
 msgid "Forces SafeSearch on Google, Yandex, Bing, DuckDuckGo and Strict Restricted Mode on YouTube via DNS rewrite for all devices in this profile."
 msgstr ""
 
-#: src/views/settings.ts:9408
+#: src/views/settings.ts:9432
 msgid "Forces Tachyon Core to tunnel DNS requests via DoQ with Encrypted Client Hello (ECH) for SNI hiding."
 msgstr ""
 
@@ -7920,7 +7920,7 @@ msgstr ""
 msgid "Get global check"
 msgstr ""
 
-#: src/views/settings.ts:8541
+#: src/views/settings.ts:8565
 msgid "GitHub API Token (optional)"
 msgstr ""
 
@@ -7949,7 +7949,7 @@ msgstr ""
 msgid "Go to Servers tab"
 msgstr ""
 
-#: src/views/settings.ts:9934
+#: src/views/settings.ts:9958
 msgid "Google Gemini API (gemini-2.5-flash / pro)"
 msgstr ""
 
@@ -8189,8 +8189,8 @@ msgstr ""
 #: src/tachyon/panelAuthCard.ts:257
 #: src/tachyon/studioDeck.ts:5575
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:1284
-#: src/views/settings.ts:10583
-#: src/views/settings.ts:10729
+#: src/views/settings.ts:10607
+#: src/views/settings.ts:10753
 msgid "Hide"
 msgstr ""
 
@@ -8346,7 +8346,7 @@ msgstr ""
 msgid "Hits"
 msgstr ""
 
-#: src/views/settings.ts:11202
+#: src/views/settings.ts:11226
 msgid "Home Router / Office / Dacha"
 msgstr ""
 
@@ -8376,7 +8376,7 @@ msgstr ""
 msgid "Hot-reload Tachyon Core"
 msgstr ""
 
-#: src/views/settings.ts:11668
+#: src/views/settings.ts:11692
 msgid "Hour of the day to send the daily report (default: 8)."
 msgstr ""
 
@@ -8384,7 +8384,7 @@ msgstr ""
 msgid "How combined latency is calculated across multiple URLs when selecting the best server. Note: background probe count scales with URL count (N servers × M URLs); if no server passes 100% of URLs, automatic partial-match Fallback is activated."
 msgstr ""
 
-#: src/views/settings.ts:10163
+#: src/views/settings.ts:10187
 msgid "How many hours of metrics to keep (default 24)."
 msgstr ""
 
@@ -8408,15 +8408,15 @@ msgstr ""
 msgid "How often the currently selected server is checked"
 msgstr ""
 
-#: src/views/settings.ts:10124
+#: src/views/settings.ts:10148
 msgid "How often to check DNS health in seconds (default 180)."
 msgstr ""
 
-#: src/views/settings.ts:11220
+#: src/views/settings.ts:11244
 msgid "How often to check Telegram for new messages (default: 5)."
 msgstr ""
 
-#: src/views/settings.ts:10056
+#: src/views/settings.ts:10080
 msgid "How often to check proxy health in seconds (fast tier, default 60)."
 msgstr ""
 
@@ -8428,7 +8428,7 @@ msgstr ""
 msgid "How often to check whether a higher-priority DNS server has recovered."
 msgstr ""
 
-#: src/views/settings.ts:11577
+#: src/views/settings.ts:11601
 msgid "How status markers look in bot messages: plain text ([OK], [!], [ON]) or emoji (✅, ⚠️, 🟢)."
 msgstr ""
 
@@ -8685,11 +8685,11 @@ msgstr ""
 msgid "If omitted, an interactive login URL is printed in the service logs."
 msgstr ""
 
-#: src/views/settings.ts:10203
+#: src/views/settings.ts:10227
 msgid "If one health check fails with an error, continue running other checks instead of stopping."
 msgstr ""
 
-#: src/views/settings.ts:9020
+#: src/views/settings.ts:9044
 msgid "Immediately upon release"
 msgstr ""
 
@@ -9135,8 +9135,8 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2655
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:643
 #: src/views/section.ts:7514
-#: src/views/settings.ts:9469
-#: src/views/settings.ts:9491
+#: src/views/settings.ts:9493
+#: src/views/settings.ts:9515
 msgid "Interface"
 msgstr ""
 
@@ -9911,11 +9911,11 @@ msgstr ""
 msgid "Keep only subscription nodes whose name contains any of these keywords (empty keeps all). Case-insensitive, emoji supported."
 msgstr ""
 
-#: src/views/settings.ts:9148
+#: src/views/settings.ts:9172
 msgid "Keep the previous working binary/package on the router flash for instant offline rollback if needed. Consumes extra storage."
 msgstr ""
 
-#: src/views/settings.ts:9184
+#: src/views/settings.ts:9208
 msgid "KeepAlive / Warm Latency (Established Session)"
 msgstr ""
 
@@ -10010,7 +10010,7 @@ msgstr ""
 msgid "LIVE CONNECTIVITY PROBER"
 msgstr ""
 
-#: src/views/settings.ts:9936
+#: src/views/settings.ts:9960
 msgid "LM Studio (Local PC / Server)"
 msgstr ""
 
@@ -10018,11 +10018,11 @@ msgstr ""
 msgid "LOCAL LAN"
 msgstr ""
 
-#: src/views/settings.ts:9958
+#: src/views/settings.ts:9982
 msgid "Language for AI Doctor diagnosis responses"
 msgstr ""
 
-#: src/views/settings.ts:11552
+#: src/views/settings.ts:11576
 msgid "Language for Telegram bot replies and notifications."
 msgstr ""
 
@@ -10046,7 +10046,7 @@ msgstr ""
 msgid "Latency"
 msgstr ""
 
-#: src/views/settings.ts:9176
+#: src/views/settings.ts:9200
 msgid "Latency Measurement Mode"
 msgstr ""
 
@@ -10067,7 +10067,7 @@ msgstr ""
 msgid "Latency difference threshold in milliseconds to switch server"
 msgstr ""
 
-#: src/views/settings.ts:9159
+#: src/views/settings.ts:9183
 msgid "Latency test URL"
 msgstr ""
 
@@ -10179,7 +10179,7 @@ msgstr ""
 msgid "Links"
 msgstr ""
 
-#: src/views/settings.ts:8581
+#: src/views/settings.ts:8605
 msgid "List Update Frequency"
 msgstr ""
 
@@ -10187,7 +10187,7 @@ msgstr ""
 msgid "List must be an HTTP(S) URL or a local .lst / .txt path"
 msgstr ""
 
-#: src/views/settings.ts:10806
+#: src/views/settings.ts:10830
 msgid "List of domains automatically detected and the section they were added to. To edit or remove them, open the routing rules of the respective section."
 msgstr ""
 
@@ -10215,16 +10215,16 @@ msgstr ""
 msgid "Lists"
 msgstr ""
 
-#: src/views/settings.ts:8867
-#: src/views/settings.ts:8875
+#: src/views/settings.ts:8891
+#: src/views/settings.ts:8899
 msgid "Lists and rule sets successfully updated!"
 msgstr ""
 
-#: src/views/settings.ts:8782
+#: src/views/settings.ts:8806
 msgid "Lists update is continuing in the background."
 msgstr ""
 
-#: src/views/settings.ts:8856
+#: src/views/settings.ts:8880
 msgid "Lists update is still running in background. You can check system logs."
 msgstr ""
 
@@ -10490,7 +10490,7 @@ msgstr ""
 msgid "Location"
 msgstr ""
 
-#: src/views/settings.ts:9351
+#: src/views/settings.ts:9375
 msgid "Log Level"
 msgstr ""
 
@@ -10522,7 +10522,7 @@ msgstr ""
 msgid "LuCI Launcher URL"
 msgstr ""
 
-#: src/views/settings.ts:9139
+#: src/views/settings.ts:9163
 msgid "LuCI Web UI"
 msgstr ""
 
@@ -10666,7 +10666,7 @@ msgstr ""
 msgid "Manual URL Reachability Tester"
 msgstr ""
 
-#: src/views/settings.ts:8618
+#: src/views/settings.ts:8642
 msgid "Manual list update"
 msgstr ""
 
@@ -10772,15 +10772,15 @@ msgstr ""
 msgid "Max Streams"
 msgstr ""
 
-#: src/views/settings.ts:9115
+#: src/views/settings.ts:9139
 msgid "Max active clients"
 msgstr ""
 
-#: src/views/settings.ts:9098
+#: src/views/settings.ts:9122
 msgid "Max active connections"
 msgstr ""
 
-#: src/views/settings.ts:10297
+#: src/views/settings.ts:10321
 msgid "Max reconnects per hour before alert (default 5)."
 msgstr ""
 
@@ -10866,7 +10866,7 @@ msgstr ""
 msgid "Method used to ensure injected fake ClientHello is inspected by DPI but dropped by the destination server."
 msgstr ""
 
-#: src/views/settings.ts:10162
+#: src/views/settings.ts:10186
 msgid "Metrics Retention (hours)"
 msgstr ""
 
@@ -10974,7 +10974,7 @@ msgstr ""
 msgid "Mode: schedule"
 msgstr ""
 
-#: src/views/settings.ts:9945
+#: src/views/settings.ts:9969
 msgid "Model name to use. Leave empty to auto-detect or use provider default (gpt-4o-mini / claude-haiku-4-5 / deepseek-chat / gemini-2.5-flash / llama3.2)."
 msgstr ""
 
@@ -11002,7 +11002,7 @@ msgstr ""
 msgid "Monitoring"
 msgstr ""
 
-#: src/views/settings.ts:10284
+#: src/views/settings.ts:10308
 msgid "Monitors Tachyon Core reconnect frequency. Alerts if too many reconnects per hour."
 msgstr ""
 
@@ -11139,7 +11139,7 @@ msgstr ""
 msgid "Multiplexing Level"
 msgstr ""
 
-#: src/views/settings.ts:11176
+#: src/views/settings.ts:11200
 msgid "Must be a comma-separated list of numeric IDs"
 msgstr ""
 
@@ -11494,7 +11494,7 @@ msgstr ""
 msgid "No differences with active configuration (secrets masked)."
 msgstr ""
 
-#: src/views/settings.ts:10514
+#: src/views/settings.ts:10538
 msgid "No domains detected yet"
 msgstr ""
 
@@ -11544,7 +11544,7 @@ msgstr ""
 msgid "No matches found"
 msgstr ""
 
-#: src/views/settings.ts:10664
+#: src/views/settings.ts:10688
 msgid "No matching domains"
 msgstr ""
 
@@ -11863,31 +11863,31 @@ msgstr ""
 msgid "Notify in Telegram"
 msgstr ""
 
-#: src/views/settings.ts:11327
+#: src/views/settings.ts:11351
 msgid "Notify on Automatic Updates"
 msgstr ""
 
-#: src/views/settings.ts:11303
+#: src/views/settings.ts:11327
 msgid "Notify on Certificate Warnings"
 msgstr ""
 
-#: src/views/settings.ts:11251
+#: src/views/settings.ts:11275
 msgid "Notify on Core Crashes"
 msgstr ""
 
-#: src/views/settings.ts:11316
+#: src/views/settings.ts:11340
 msgid "Notify on DNS Leaks"
 msgstr ""
 
-#: src/views/settings.ts:11277
+#: src/views/settings.ts:11301
 msgid "Notify on Server Switches"
 msgstr ""
 
-#: src/views/settings.ts:11264
+#: src/views/settings.ts:11288
 msgid "Notify on Service Restarts"
 msgstr ""
 
-#: src/views/settings.ts:11290
+#: src/views/settings.ts:11314
 msgid "Notify on Subscription Updates"
 msgstr ""
 
@@ -11903,11 +11903,11 @@ msgstr ""
 msgid "Number of consecutive failed checks required before switching DNS servers."
 msgstr ""
 
-#: src/views/settings.ts:9282
+#: src/views/settings.ts:9306
 msgid "Number of consecutive failed probes before switching sections"
 msgstr ""
 
-#: src/views/settings.ts:10067
+#: src/views/settings.ts:10091
 msgid "Number of consecutive failures before restarting (default 3)."
 msgstr ""
 
@@ -11931,7 +11931,7 @@ msgstr ""
 msgid "Numeric (0-63), hex (0x2e), or class name (ef, cs5, af41)."
 msgstr ""
 
-#: src/views/settings.ts:11786
+#: src/views/settings.ts:11810
 msgid "OK"
 msgstr ""
 
@@ -11990,7 +11990,7 @@ msgstr ""
 #: src/views/outbounds.ts:8540
 #: src/views/server.ts:7096
 #: src/views/settings.ts:6964
-#: src/views/settings.ts:9382
+#: src/views/settings.ts:9406
 msgid "Off"
 msgstr ""
 
@@ -12002,7 +12002,7 @@ msgstr ""
 msgid "Off (Allow)"
 msgstr ""
 
-#: src/views/settings.ts:10255
+#: src/views/settings.ts:10279
 msgid "Off (Default)"
 msgstr ""
 
@@ -12010,7 +12010,7 @@ msgstr ""
 msgid "Off (require password or token)"
 msgstr ""
 
-#: src/views/settings.ts:10102
+#: src/views/settings.ts:10126
 msgid "Off now: Fail-Closed is set in sections: %s."
 msgstr ""
 
@@ -12019,12 +12019,12 @@ msgstr ""
 msgid "Offline"
 msgstr ""
 
-#: src/views/settings.ts:9935
+#: src/views/settings.ts:9959
 msgid "Ollama (Local PC / Server)"
 msgstr ""
 
 #: src/views/settings.ts:6963
-#: src/views/settings.ts:9381
+#: src/views/settings.ts:9405
 msgid "On"
 msgstr ""
 
@@ -12245,7 +12245,7 @@ msgstr ""
 msgid "Optional HTTP/HTTPS URLs probed through this section's outbound/strategy (e.g. https://i.ytimg.com/generate_204). Leave empty to use the global latency test URL. Note: HTTP/HTTPS probes do not validate UDP game traffic or Discord voice."
 msgstr ""
 
-#: src/views/settings.ts:11603
+#: src/views/settings.ts:11627
 msgid "Optional SOCKS5 proxy address (host:port, for example 127.0.0.1:1080) used when connecting to Telegram API."
 msgstr ""
 
@@ -12289,7 +12289,7 @@ msgstr ""
 msgid "Optional key=value string applied by DPI Strategy Fuzzer (e.g. mode=fake+split split_pos=1 fake_ttl=4)"
 msgstr ""
 
-#: src/views/settings.ts:11198
+#: src/views/settings.ts:11222
 msgid "Optional name displayed at the top of all Telegram bot messages to identify this router when multiple routers share the same bot token."
 msgstr ""
 
@@ -12718,15 +12718,15 @@ msgstr ""
 msgid "Path cannot be empty"
 msgstr ""
 
-#: src/views/settings.ts:9332
+#: src/views/settings.ts:9356
 msgid "Path must be absolute (start with /)"
 msgstr ""
 
-#: src/views/settings.ts:9341
+#: src/views/settings.ts:9365
 msgid "Path must contain at least one directory (like /tmp/cache.db)"
 msgstr ""
 
-#: src/views/settings.ts:9336
+#: src/views/settings.ts:9360
 msgid "Path must end with cache.db"
 msgstr ""
 
@@ -12826,7 +12826,7 @@ msgstr ""
 msgid "Periodically check the current level and switch to a faster server even when the current one works."
 msgstr ""
 
-#: src/views/settings.ts:10043
+#: src/views/settings.ts:10067
 msgid "Periodically checks if the proxy is responding. Restarts Tachyon after consecutive failures."
 msgstr ""
 
@@ -12839,11 +12839,11 @@ msgstr ""
 msgid "Persistent Keepalive (s)"
 msgstr ""
 
-#: src/views/settings.ts:10218
+#: src/views/settings.ts:10242
 msgid "Persistent Smart Detect"
 msgstr ""
 
-#: src/views/settings.ts:8542
+#: src/views/settings.ts:8566
 msgid "Personal access token to avoid the 60 req/hour per-IP GitHub API limit during update checks. Leave empty if update checks work fine."
 msgstr ""
 
@@ -12966,7 +12966,7 @@ msgstr ""
 msgid "Plugin options"
 msgstr ""
 
-#: src/views/settings.ts:10337
+#: src/views/settings.ts:10361
 msgid "Plus"
 msgstr ""
 
@@ -12978,7 +12978,7 @@ msgstr ""
 msgid "Plus tests router DNS, looks for unencrypted test queries on WAN and checks an independent DoH/TLS connection. Select the mode and re-run the test."
 msgstr ""
 
-#: src/views/settings.ts:10325
+#: src/views/settings.ts:10349
 msgid "Plus: also watches stalled LAN HTTP/HTTPS connections and checks full GET responses. Two failed Direct GET probes and a successful shared proxy GET are required. Saves the main domain with its subdomains using the Public Suffix List. DNS resolution and local certificate errors defer detection."
 msgstr ""
 
@@ -13002,11 +13002,11 @@ msgstr ""
 msgid "Policy parameters"
 msgstr ""
 
-#: src/views/settings.ts:11219
+#: src/views/settings.ts:11243
 msgid "Polling Interval (seconds)"
 msgstr ""
 
-#: src/views/settings.ts:11232
+#: src/views/settings.ts:11256
 msgid "Polling interval must be at least 1 second"
 msgstr ""
 
@@ -13113,7 +13113,7 @@ msgstr ""
 msgid "Potential section reorder conflicts"
 msgstr ""
 
-#: src/views/settings.ts:10013
+#: src/views/settings.ts:10037
 msgid "Pre-built index of Tachyon documentation chunks. When enabled, AI Doctor searches relevant docs before generating a diagnosis."
 msgstr ""
 
@@ -13121,7 +13121,7 @@ msgstr ""
 msgid "Pre-configured packet desynchronization profile for tachyon-core native desync"
 msgstr ""
 
-#: src/views/settings.ts:8929
+#: src/views/settings.ts:8953
 msgid "Pre-download all preset lists"
 msgstr ""
 
@@ -13208,7 +13208,7 @@ msgstr ""
 msgid "Preflight warnings"
 msgstr ""
 
-#: src/views/settings.ts:8626
+#: src/views/settings.ts:8650
 msgid "Preparing"
 msgstr ""
 
@@ -13232,7 +13232,7 @@ msgstr ""
 msgid "Prepend a custom badge/prefix to every server imported from this subscription."
 msgstr ""
 
-#: src/views/settings.ts:10450
+#: src/views/settings.ts:10474
 msgid "Preset exclusions for Smart Detect"
 msgstr ""
 
@@ -13256,7 +13256,7 @@ msgstr ""
 msgid "Prevents ISP DNS interference when using foreign resolvers like Cloudflare or Google"
 msgstr ""
 
-#: src/views/settings.ts:10136
+#: src/views/settings.ts:10160
 msgid "Prevents multiple reload_firewall calls within 120 seconds to avoid connection drops."
 msgstr ""
 
@@ -13321,7 +13321,7 @@ msgstr ""
 msgid "Primary routing rule"
 msgstr ""
 
-#: src/views/settings.ts:9420
+#: src/views/settings.ts:9444
 msgid "Prioritizes interactive DNS, VoIP/WebRTC and gaming via DSCP marking in nftables. Works cooperatively with OpenWrt SQM (CAKE/FQ_CoDel) without bufferbloat degradation."
 msgstr ""
 
@@ -13585,15 +13585,15 @@ msgstr ""
 msgid "Proxy / VPN Section"
 msgstr ""
 
-#: src/views/settings.ts:10066
+#: src/views/settings.ts:10090
 msgid "Proxy Fail Threshold"
 msgstr ""
 
-#: src/views/settings.ts:10055
+#: src/views/settings.ts:10079
 msgid "Proxy Health Check Interval (s)"
 msgstr ""
 
-#: src/views/settings.ts:10077
+#: src/views/settings.ts:10101
 msgid "Proxy Health Check URL"
 msgstr ""
 
@@ -13620,7 +13620,7 @@ msgstr ""
 msgid "Proxy Outbound"
 msgstr ""
 
-#: src/views/settings.ts:11460
+#: src/views/settings.ts:11484
 msgid "Proxy Section for Bot"
 msgstr ""
 
@@ -13645,7 +13645,7 @@ msgstr ""
 msgid "Proxy outbound is inactive or not configured for local testing."
 msgstr ""
 
-#: src/views/settings.ts:11796
+#: src/views/settings.ts:11820
 msgid "Proxy port"
 msgstr ""
 
@@ -13653,7 +13653,7 @@ msgstr ""
 msgid "Proxy probe"
 msgstr ""
 
-#: src/views/settings.ts:11802
+#: src/views/settings.ts:11826
 msgid "Proxy route to Telegram API works"
 msgstr ""
 
@@ -13738,7 +13738,7 @@ msgstr ""
 msgid "QUOTA • TRAFFIC CAP"
 msgstr ""
 
-#: src/views/settings.ts:9419
+#: src/views/settings.ts:9443
 msgid "QoS Priority Engine (DSCP)"
 msgstr ""
 
@@ -13804,15 +13804,15 @@ msgstr ""
 msgid "Quick setup for outbound routing & traffic optimization"
 msgstr ""
 
-#: src/views/settings.ts:11693
+#: src/views/settings.ts:11717
 msgid "Quiet Hours"
 msgstr ""
 
-#: src/views/settings.ts:11734
+#: src/views/settings.ts:11758
 msgid "Quiet Hours End"
 msgstr ""
 
-#: src/views/settings.ts:11706
+#: src/views/settings.ts:11730
 msgid "Quiet Hours Start"
 msgstr ""
 
@@ -14053,7 +14053,7 @@ msgstr ""
 msgid "Reconcile nftables rules"
 msgstr ""
 
-#: src/views/settings.ts:10296
+#: src/views/settings.ts:10320
 msgid "Reconnect Threshold"
 msgstr ""
 
@@ -14061,7 +14061,7 @@ msgstr ""
 msgid "Reconnect WAN"
 msgstr ""
 
-#: src/views/settings.ts:10150
+#: src/views/settings.ts:10174
 msgid "Records proxy/DNS latency and health status in hourly buckets for analysis."
 msgstr ""
 
@@ -14089,7 +14089,7 @@ msgstr ""
 msgid "Redirect every LAN DNS query (port 53) to the router resolver, refuse DNS-over-TLS (853) and block well-known DNS-over-HTTPS resolvers, so clients with their own DNS cannot bypass domain sections. Excluded clients are not affected."
 msgstr ""
 
-#: src/views/settings.ts:10268
+#: src/views/settings.ts:10292
 msgid "Reduces idle diagnostic polling with backoff (WAN/DNS up to 60s, diagnostic up to 300s) while snapping to 15s on faults and preserving 5s Native Priority failover intact."
 msgstr ""
 
@@ -14324,7 +14324,7 @@ msgstr ""
 
 #: src/views/settings.ts:1207
 #: src/views/settings.ts:1260
-#: src/views/settings.ts:9526
+#: src/views/settings.ts:9550
 msgid "Reset Settings"
 msgstr ""
 
@@ -14551,7 +14551,7 @@ msgstr ""
 msgid "Restore working"
 msgstr ""
 
-#: src/views/settings.ts:9527
+#: src/views/settings.ts:9551
 msgid "Restores the Tachyon factory defaults: all rules, subscriptions, custom DNS servers and other options will be lost."
 msgstr ""
 
@@ -14725,7 +14725,7 @@ msgstr ""
 msgid "Route all traffic arriving on selected local Inbound Servers (from the Server tab) through this section."
 msgstr ""
 
-#: src/views/settings.ts:11461
+#: src/views/settings.ts:11485
 msgid "Route bot API requests through a selected section (e.g. Main), Direct WAN without proxy, or leave Default (auto) to use the internal mixed proxy."
 msgstr ""
 
@@ -14857,7 +14857,7 @@ msgstr ""
 msgid "Router DNS queries were observed by the test service."
 msgstr ""
 
-#: src/views/settings.ts:11197
+#: src/views/settings.ts:11221
 msgid "Router Name"
 msgstr ""
 
@@ -15104,7 +15104,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:65
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:550
 #: src/views/settings.ts:1091
-#: src/views/settings.ts:10946
+#: src/views/settings.ts:10970
 msgid "Running"
 msgstr ""
 
@@ -15120,7 +15120,7 @@ msgstr ""
 msgid "Running benchmarks..."
 msgstr ""
 
-#: src/views/settings.ts:11866
+#: src/views/settings.ts:11890
 msgid "Running diagnostics…"
 msgstr ""
 
@@ -15298,11 +15298,11 @@ msgstr ""
 msgid "Save Snapshot"
 msgstr ""
 
-#: src/views/settings.ts:9544
+#: src/views/settings.ts:9568
 msgid "Save a snapshot of the working config and restore it later if something breaks."
 msgstr ""
 
-#: src/views/settings.ts:9147
+#: src/views/settings.ts:9171
 msgid "Save component backup before update"
 msgstr ""
 
@@ -15353,7 +15353,7 @@ msgstr ""
 msgid "Scheduled Hours (Time window)"
 msgstr ""
 
-#: src/views/settings.ts:9029
+#: src/views/settings.ts:9053
 msgid "Scheduled auto-update time"
 msgstr ""
 
@@ -15380,7 +15380,7 @@ msgstr ""
 msgid "Search domain, IP, rule or client..."
 msgstr ""
 
-#: src/views/settings.ts:10553
+#: src/views/settings.ts:10577
 msgid "Search domains…"
 msgstr ""
 
@@ -15408,7 +15408,7 @@ msgstr ""
 msgid "Secret key is required when YACD WAN access is enabled"
 msgstr ""
 
-#: src/views/settings.ts:9901
+#: src/views/settings.ts:9925
 msgid "Secret token for authorizing WRITE operations (POST/PUT) on /cgi-bin/tachyon-agent/. Leave empty if auth is not required."
 msgstr ""
 
@@ -15422,7 +15422,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/initController.ts:7073
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:967
 #: src/tachyon/tabs/monitoring/filters.ts:1243
-#: src/views/settings.ts:9463
+#: src/views/settings.ts:9487
 #: src/views/tachyon.ts:3341
 msgid "Section"
 msgstr ""
@@ -15519,7 +15519,7 @@ msgstr ""
 msgid "Section traffic rule"
 msgstr ""
 
-#: src/views/settings.ts:9440
+#: src/views/settings.ts:9464
 msgid "Section used for Cloudflare WARP API registration. If your ISP blocks Cloudflare API on WAN, select a proxy section (with Mixed proxy enabled) or a tunnel interface section (WireGuard / AmneziaWG / VPN). Leave empty to use direct WAN / default mixed proxy."
 msgstr ""
 
@@ -15563,7 +15563,7 @@ msgstr ""
 msgid "Select"
 msgstr ""
 
-#: src/views/settings.ts:9927
+#: src/views/settings.ts:9951
 msgid "Select AI LLM provider for diagnostics"
 msgstr ""
 
@@ -15597,7 +15597,7 @@ msgid "Select a network interface"
 msgstr ""
 
 #: src/views/section.ts:18515
-#: src/views/settings.ts:10485
+#: src/views/settings.ts:10509
 msgid "Select a predefined domain list"
 msgstr ""
 
@@ -15651,7 +15651,7 @@ msgstr ""
 msgid "Select an intermediate section"
 msgstr ""
 
-#: src/views/settings.ts:10395
+#: src/views/settings.ts:10419
 msgid "Select and order proxy sections tested top-to-bottom when Target section is set to Auto. Non-tunnel sections (Block, Bypass, Direct, DNS, Core Desync) are excluded automatically."
 msgstr ""
 
@@ -15699,7 +15699,7 @@ msgstr ""
 msgid "Select or enter a User-Agent"
 msgstr ""
 
-#: src/views/settings.ts:9315
+#: src/views/settings.ts:9339
 msgid "Select or enter path for tachyon-core cache file. Change this ONLY if you know what you are doing"
 msgstr ""
 
@@ -15707,7 +15707,7 @@ msgstr ""
 msgid "Select or enter the IP addresses of your game consoles."
 msgstr ""
 
-#: src/views/settings.ts:9295
+#: src/views/settings.ts:9319
 msgid "Select path for tachyon-core config file. Change this ONLY if you know what you are doing"
 msgstr ""
 
@@ -15742,7 +15742,7 @@ msgstr ""
 msgid "Select the fastest node"
 msgstr ""
 
-#: src/views/settings.ts:9352
+#: src/views/settings.ts:9376
 msgid "Select the log level for Tachyon Core"
 msgstr ""
 
@@ -15774,7 +15774,7 @@ msgstr ""
 msgid "Select whether to disable the target during the schedule or enable it ONLY during the schedule."
 msgstr ""
 
-#: src/views/settings.ts:9133
+#: src/views/settings.ts:9157
 msgid "Select which components are permitted to update automatically"
 msgstr ""
 
@@ -15853,19 +15853,19 @@ msgstr ""
 msgid "Send UDP fakes before the first N packets or within an inclusive range. Requires tachyon-core 0.5.9 or newer."
 msgstr ""
 
-#: src/views/settings.ts:11304
+#: src/views/settings.ts:11328
 msgid "Send a Telegram notification if SSL/TLS certificates are close to expiration."
 msgstr ""
 
-#: src/views/settings.ts:11252
+#: src/views/settings.ts:11276
 msgid "Send a Telegram notification if Tachyon Core or nftables rules crash and get auto-restored."
 msgstr ""
 
-#: src/views/settings.ts:11317
+#: src/views/settings.ts:11341
 msgid "Send a Telegram notification if a potential DNS leak is detected."
 msgstr ""
 
-#: src/views/settings.ts:11265
+#: src/views/settings.ts:11289
 msgid "Send a Telegram notification if the Tachyon service is restarted by the watchdog."
 msgstr ""
 
@@ -15873,19 +15873,19 @@ msgstr ""
 msgid "Send a Telegram notification to admins when a blocked site is accessed. Requires the Telegram bot to be enabled."
 msgstr ""
 
-#: src/views/settings.ts:11278
+#: src/views/settings.ts:11302
 msgid "Send a Telegram notification when a URLTest group switches to a new server."
 msgstr ""
 
-#: src/views/settings.ts:11328
+#: src/views/settings.ts:11352
 msgid "Send a Telegram notification when components are automatically updated."
 msgstr ""
 
-#: src/views/settings.ts:11291
+#: src/views/settings.ts:11315
 msgid "Send a Telegram notification when proxy subscriptions are successfully updated."
 msgstr ""
 
-#: src/views/settings.ts:11657
+#: src/views/settings.ts:11681
 msgid "Send a daily summary of system health and proxy status to Telegram."
 msgstr ""
 
@@ -16168,7 +16168,7 @@ msgstr ""
 msgid "Service Health & Adaptive Probes"
 msgstr ""
 
-#: src/views/settings.ts:10250
+#: src/views/settings.ts:10274
 msgid "Service Health Mode"
 msgstr ""
 
@@ -16197,7 +16197,7 @@ msgid "Service health monitor"
 msgstr ""
 
 #: src/views/section.ts:18519
-#: src/views/settings.ts:10456
+#: src/views/settings.ts:10480
 msgid "Service list"
 msgstr ""
 
@@ -16324,8 +16324,8 @@ msgstr ""
 
 #: src/tachyon/panelAuthCard.ts:258
 #: src/tachyon/panelAuthCard.ts:261
-#: src/views/settings.ts:10583
-#: src/views/settings.ts:10729
+#: src/views/settings.ts:10607
+#: src/views/settings.ts:10753
 msgid "Show"
 msgstr ""
 
@@ -16349,7 +16349,7 @@ msgid "Show Tachyon Core config failed"
 msgstr ""
 
 #: src/tachyon/tabs/monitoring/initController.ts:1655
-#: src/views/settings.ts:10715
+#: src/views/settings.ts:10739
 msgid "Show all"
 msgstr ""
 
@@ -16513,11 +16513,11 @@ msgstr ""
 msgid "Skip loopback & local entries (127.0.0.1, ::1, 0.0.0.0, localhost)"
 msgstr ""
 
-#: src/views/settings.ts:9116
+#: src/views/settings.ts:9140
 msgid "Skip scheduled updates while more LAN clients have active connections. 0 disables the limit."
 msgstr ""
 
-#: src/views/settings.ts:9099
+#: src/views/settings.ts:9123
 msgid "Skip scheduled updates while the core has more active connections than this. 0 disables the limit."
 msgstr ""
 
@@ -16537,7 +16537,7 @@ msgstr ""
 msgid "Skipped: auto-open in firewall is disabled"
 msgstr ""
 
-#: src/views/settings.ts:10333
+#: src/views/settings.ts:10357
 msgid "Smart Detect mode"
 msgstr ""
 
@@ -16591,7 +16591,7 @@ msgstr ""
 msgid "Soft traffic cap per node in MiB before shifting new streams to remaining under-quota nodes."
 msgstr ""
 
-#: src/views/settings.ts:11984
+#: src/views/settings.ts:12008
 msgid "Some checks failed — review the items above"
 msgstr ""
 
@@ -16772,7 +16772,7 @@ msgid "Stability threshold exceeded"
 msgstr ""
 
 #: src/tachyon/tabs/updates/initController.ts:252
-#: src/views/settings.ts:8948
+#: src/views/settings.ts:8972
 msgid "Stable releases only"
 msgstr ""
 
@@ -16802,7 +16802,7 @@ msgstr ""
 msgid "Standard"
 msgstr ""
 
-#: src/views/settings.ts:9183
+#: src/views/settings.ts:9207
 msgid "Standard (Handshake + HTTP HEAD)"
 msgstr ""
 
@@ -16810,7 +16810,7 @@ msgstr ""
 msgid "Standard Item"
 msgstr ""
 
-#: src/views/settings.ts:9177
+#: src/views/settings.ts:9201
 msgid "Standard measures full connection establishment + HTTP HEAD request. KeepAlive / Warm Latency (via experimental.unified_delay) measures the 2nd HTTP HEAD request over an already established TLS session (similar to Happ KeepAlive mode; does not reflect initial handshake RTT)."
 msgstr ""
 
@@ -16851,7 +16851,7 @@ msgstr ""
 msgid "Start Time (HH:MM)"
 msgstr ""
 
-#: src/views/settings.ts:10856
+#: src/views/settings.ts:10880
 msgid "Start bot"
 msgstr ""
 
@@ -16863,11 +16863,11 @@ msgstr ""
 msgid "Start of allowed daily access window in HH:MM format (24-hour clock)."
 msgstr ""
 
-#: src/views/settings.ts:9065
+#: src/views/settings.ts:9089
 msgid "Start of the daily update window in HH:MM (24h). Inside the window the router waits for a quiet moment instead of updating at a fixed minute. Empty uses the scheduled time above."
 msgstr ""
 
-#: src/views/settings.ts:11707
+#: src/views/settings.ts:11731
 msgid "Start time in H or HH:MM format, e.g. 23 or 23:00 (default: 23:00)."
 msgstr ""
 
@@ -16879,7 +16879,7 @@ msgstr ""
 msgid "Starting DNS benchmark..."
 msgstr ""
 
-#: src/views/settings.ts:8718
+#: src/views/settings.ts:8742
 msgid "Starting lists update..."
 msgstr ""
 
@@ -16891,7 +16891,7 @@ msgstr ""
 msgid "Starting..."
 msgstr ""
 
-#: src/views/settings.ts:11003
+#: src/views/settings.ts:11027
 #: src/views/settings.ts:1138
 msgid "Starting…"
 msgstr ""
@@ -16930,7 +16930,7 @@ msgstr ""
 msgid "Status / Suite"
 msgstr ""
 
-#: src/views/settings.ts:11576
+#: src/views/settings.ts:11600
 msgid "Status Markers"
 msgstr ""
 
@@ -16974,7 +16974,7 @@ msgstr ""
 msgid "Stop Tachyon service"
 msgstr ""
 
-#: src/views/settings.ts:10863
+#: src/views/settings.ts:10887
 msgid "Stop bot"
 msgstr ""
 
@@ -17004,8 +17004,8 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:312
 #: src/tachyon/tabs/diagnostic/checks/runTachyonCoreCheck.ts:66
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:550
-#: src/views/settings.ts:10961
 #: src/views/settings.ts:1097
+#: src/views/settings.ts:10985
 msgid "Stopped"
 msgstr ""
 
@@ -17014,7 +17014,7 @@ msgstr ""
 msgid "Stopping..."
 msgstr ""
 
-#: src/views/settings.ts:11039
+#: src/views/settings.ts:11063
 #: src/views/settings.ts:1152
 msgid "Stopping…"
 msgstr ""
@@ -17027,7 +17027,7 @@ msgstr ""
 msgid "Storage filesystem is not POSIX-compliant (ext2/ext3/ext4 required)"
 msgstr ""
 
-#: src/views/settings.ts:10219
+#: src/views/settings.ts:10243
 msgid "Store auto-detected domains in /etc instead of /tmp to survive reboots."
 msgstr ""
 
@@ -17089,7 +17089,7 @@ msgstr ""
 msgid "Strict"
 msgstr ""
 
-#: src/views/settings.ts:9407
+#: src/views/settings.ts:9431
 msgid "Strict ECH + DoQ DNS Enforcer"
 msgstr ""
 
@@ -17280,7 +17280,7 @@ msgstr ""
 msgid "Suppress ECH/ALPN hints in HTTPS and SVCB DNS responses so clients do not negotiate alternate QUIC/ECH endpoints."
 msgstr ""
 
-#: src/views/settings.ts:11694
+#: src/views/settings.ts:11718
 msgid "Suppress non-critical Telegram notifications during the configured night window."
 msgstr ""
 
@@ -17775,7 +17775,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:511
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3389
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3453
-#: src/views/settings.ts:9137
+#: src/views/settings.ts:9161
 msgid "Tachyon"
 msgstr ""
 
@@ -17789,7 +17789,7 @@ msgstr ""
 
 #: src/tachyon/tabs/monitoring/initController.ts:1105
 #: src/tachyon/tabs/monitoring/render.ts:75
-#: src/views/settings.ts:9138
+#: src/views/settings.ts:9162
 msgid "Tachyon Core"
 msgstr ""
 
@@ -17903,7 +17903,7 @@ msgstr ""
 msgid "Tachyon updated to"
 msgstr ""
 
-#: src/views/settings.ts:9253
+#: src/views/settings.ts:9277
 msgid "Tachyon will not modify your DHCP configuration"
 msgstr ""
 
@@ -18014,7 +18014,7 @@ msgstr ""
 msgid "Target host is required."
 msgstr ""
 
-#: src/views/settings.ts:10371
+#: src/views/settings.ts:10395
 msgid "Target section for detected domains"
 msgstr ""
 
@@ -18048,7 +18048,7 @@ msgstr ""
 msgid "Telegram Bot"
 msgstr ""
 
-#: src/views/settings.ts:11122
+#: src/views/settings.ts:11146
 msgid "Telegram Bot Token"
 msgstr ""
 
@@ -18068,7 +18068,7 @@ msgstr ""
 msgid "Temporary switch duration"
 msgstr ""
 
-#: src/views/settings.ts:11829
+#: src/views/settings.ts:11853
 msgid "Test Connection"
 msgstr ""
 
@@ -18081,7 +18081,7 @@ msgstr ""
 msgid "Test DNS speed"
 msgstr ""
 
-#: src/views/settings.ts:11816
+#: src/views/settings.ts:11840
 msgid "Test Telegram Connection"
 msgstr ""
 
@@ -18196,7 +18196,7 @@ msgstr ""
 msgid "Testing:"
 msgstr ""
 
-#: src/views/settings.ts:11829
+#: src/views/settings.ts:11853
 msgid "Testing…"
 msgstr ""
 
@@ -18216,7 +18216,7 @@ msgstr ""
 msgid "Text:"
 msgstr ""
 
-#: src/views/settings.ts:11585
+#: src/views/settings.ts:11609
 msgid "Text: [OK] [!] [ON]"
 msgstr ""
 
@@ -18409,7 +18409,7 @@ msgstr ""
 msgid "Time in seconds for DNS record caching (default: 60)"
 msgstr ""
 
-#: src/views/settings.ts:9030
+#: src/views/settings.ts:9054
 msgid "Time of day to run scheduled component updates in HH:MM (24h) format, e.g. 04:00"
 msgstr ""
 
@@ -18455,7 +18455,7 @@ msgstr ""
 msgid "Toggle details & servers"
 msgstr ""
 
-#: src/views/settings.ts:11129
+#: src/views/settings.ts:11153
 msgid "Token is required when the bot is enabled"
 msgstr ""
 
@@ -18570,7 +18570,7 @@ msgstr ""
 msgid "Tracked addresses"
 msgstr ""
 
-#: src/views/settings.ts:10251
+#: src/views/settings.ts:10275
 msgid "Tracks causal section and root-cause telemetry (WAN vs DNS vs firewall vs node leaf) without interfering with manual pins or Kill Switch. Assist mode additionally clears stalled flows when a healthy backup exists."
 msgstr ""
 
@@ -18905,7 +18905,7 @@ msgstr ""
 msgid "URL probed to verify whether the primary connection (e.g. Desync on YouTube) is working before failing over to the backup connection (e.g. FPTN or AmneziaWG)."
 msgstr ""
 
-#: src/views/settings.ts:10078
+#: src/views/settings.ts:10102
 msgid "URL to test through the proxy (default: Cloudflare 204)."
 msgstr ""
 
@@ -19091,8 +19091,8 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2000
 #: src/tachyon/tabs/diagnostic/checks/runSectionsCheck.ts:322
 #: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:82
-#: src/views/settings.ts:10987
-#: src/views/settings.ts:10994
+#: src/views/settings.ts:11011
+#: src/views/settings.ts:11018
 #: src/views/settings.ts:1129
 msgid "Unknown"
 msgstr ""
@@ -19218,7 +19218,7 @@ msgstr ""
 
 #: src/tachyon/tabs/updates/initController.ts:267
 #: src/tachyon/tabs/updates/initController.ts:268
-#: src/views/settings.ts:8942
+#: src/views/settings.ts:8966
 msgid "Update channel"
 msgstr ""
 
@@ -19230,8 +19230,8 @@ msgstr ""
 msgid "Update confirmed, rollback cancelled"
 msgstr ""
 
-#: src/views/settings.ts:8881
-#: src/views/settings.ts:8891
+#: src/views/settings.ts:8905
+#: src/views/settings.ts:8915
 msgid "Update failed"
 msgstr ""
 
@@ -19245,7 +19245,7 @@ msgstr ""
 msgid "Update is available"
 msgstr ""
 
-#: src/views/settings.ts:8621
+#: src/views/settings.ts:8645
 msgid "Update lists now"
 msgstr ""
 
@@ -19268,11 +19268,11 @@ msgstr ""
 msgid "Update this subscription now"
 msgstr ""
 
-#: src/views/settings.ts:9081
+#: src/views/settings.ts:9105
 msgid "Update window end"
 msgstr ""
 
-#: src/views/settings.ts:9064
+#: src/views/settings.ts:9088
 msgid "Update window start"
 msgstr ""
 
@@ -19307,7 +19307,7 @@ msgstr ""
 msgid "Updating device routing mode..."
 msgstr ""
 
-#: src/views/settings.ts:8796
+#: src/views/settings.ts:8820
 msgid "Updating lists..."
 msgstr ""
 
@@ -19376,7 +19376,7 @@ msgstr ""
 msgid "Uptime"
 msgstr ""
 
-#: src/views/settings.ts:10175
+#: src/views/settings.ts:10199
 msgid "Use 3-tier check intervals: fast (15s), normal (120s), slow (300s) instead of a single interval."
 msgstr ""
 
@@ -19500,11 +19500,11 @@ msgstr ""
 #: src/views/section.ts:8613
 #: src/views/section.ts:8620
 #: src/views/section.ts:8627
-#: src/views/settings.ts:8582
-#: src/views/settings.ts:8604
-#: src/views/settings.ts:8611
-#: src/views/settings.ts:8968
-#: src/views/settings.ts:8996
+#: src/views/settings.ts:8606
+#: src/views/settings.ts:8628
+#: src/views/settings.ts:8635
+#: src/views/settings.ts:8992
+#: src/views/settings.ts:9020
 msgid "Use duration format like 1d, 12h or 30m"
 msgstr ""
 
@@ -19726,7 +19726,7 @@ msgstr ""
 msgid "Valid"
 msgstr ""
 
-#: src/views/settings.ts:10189
+#: src/views/settings.ts:10213
 msgid "Validates Tachyon Core config before restart to prevent boot loops on broken configs."
 msgstr ""
 
@@ -19897,7 +19897,7 @@ msgstr ""
 msgid "WARP Generation Error"
 msgstr ""
 
-#: src/views/settings.ts:9439
+#: src/views/settings.ts:9463
 msgid "WARP Generator Proxy Section"
 msgstr ""
 
@@ -20012,11 +20012,11 @@ msgstr ""
 msgid "Warning: current filter excludes all servers!"
 msgstr ""
 
-#: src/views/settings.ts:10027
+#: src/views/settings.ts:10051
 msgid "Watchdog Status"
 msgstr ""
 
-#: src/views/settings.ts:9270
+#: src/views/settings.ts:9294
 msgid "Watchdog probes every Connection section; when the active one fails several checks in a row, traffic switches to a healthy backup and Telegram is notified. Requires a config reload to take effect."
 msgstr ""
 
@@ -20028,7 +20028,7 @@ msgstr ""
 msgid "Web panel and management daemon"
 msgstr ""
 
-#: src/views/settings.ts:9375
+#: src/views/settings.ts:9399
 msgid "WebRTC Leak Protection"
 msgstr ""
 
@@ -20077,11 +20077,11 @@ msgstr ""
 msgid "When disabled, any client on the local network can open the panel without entering a password."
 msgstr ""
 
-#: src/views/settings.ts:10426
+#: src/views/settings.ts:10450
 msgid "When enabled, detecting a blocked subdomain (e.g. sub.example.com) adds the entire base domain (example.com), unless this would include an excluded subdomain. When disabled, only the specific subdomain is routed through the proxy."
 msgstr ""
 
-#: src/views/settings.ts:10088
+#: src/views/settings.ts:10112
 msgid "When every recovery attempt fails, route all traffic directly and resolve DNS via WAN to keep the Internet working. Disable to block instead (kill-switch for all sections). Always off while any section uses Fail-Closed."
 msgstr ""
 
@@ -20161,7 +20161,7 @@ msgstr ""
 msgid "WireGuard private key from your Cloudflare account"
 msgstr ""
 
-#: src/views/settings.ts:9388
+#: src/views/settings.ts:9412
 msgid "With WebRTC protection off, a site opened through the proxy can learn the real address over STUN."
 msgstr ""
 
@@ -20169,7 +20169,7 @@ msgstr ""
 msgid "With the intercept off, clients using their own DNS get real addresses and skip domain-based sections."
 msgstr ""
 
-#: src/views/settings.ts:9260
+#: src/views/settings.ts:9284
 msgid "Without Tachyon managing dnsmasq, LAN clients stop getting answers through Tachyon and skip domain-based sections."
 msgstr ""
 
@@ -20611,7 +20611,7 @@ msgstr ""
 msgid "ipv6_only warning"
 msgstr ""
 
-#: src/views/settings.ts:11796
+#: src/views/settings.ts:11820
 msgid "is listening"
 msgstr ""
 
