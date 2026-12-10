@@ -47,6 +47,12 @@ Tachyon 2.0 предоставляет машиночитаемый **Agent REST
 - **Аутентификация**: `/api/auth/status`, `/api/login`, `/api/logout`, `/api/auth/credentials`.
 - **Диагностика и самовосстановление**: `/api/diagnostics/core-health`, `anomalies`, `flight-failures`, `blackbox`, `blackbox/capture`, `blackbox/<id>`, `incidents`, `remediation/execute`, `leak-check`, `dns-bench`, `fuzzer`, `sni-scan`, `unlock-probe`, `failover`, `failover-restore`, `known-good/promote`, `known-good/rollback`.
 - **Конфигурация, устройства, DNS и обновления**: `/api/config/history`, `/api/config/history/rollback`, `/api/snapshots*`, `/api/backup`, `/api/restore`, `/api/devices/meta`, `/api/devices/assign`, `/api/profiles/quota`, `/api/dns/block-stats`, `/api/dns/block-stats/clear`, `/api/components/*`, `/api/releases`, `/api/updates/*`, `/api/jobs`, `/api/telemetry`, `/api/bootstrap`, `/api/core/connections`, а также управление стримером `/api/stream/status` и `/api/stream/action` *(Full)* и подписки входящих серверов `/sub/:token` и `/cgi-bin/tachyon-sub/:token`.
+- **Сценарии маршрутизации (`Tachyon 2.0.3+` / `v2.0.3-beta.8+`, ядро `>= 0.7.5`, Full и Light)**:
+  - `GET /api/routing-profiles` — список сценариев, активный профиль, причина, статус аплинка и `mwan3`;
+  - `POST /api/routing-profiles/save` — сохранение и применение списка сценариев (`profiles`, `mode`);
+  - `POST /api/routing-profiles/activate` — переключение (`{"profile": "<slug|auto>"}`);
+  - `POST /api/routing-profiles/mwan3-hook` — установка/удаление хука `/etc/mwan3.user` (`{"enabled": true|false}`);
+  - `POST /api/routing-profiles/mwan3-event` — обработка события смены интерфейса от `mwan3` (`{"action": "...", "interface": "..."}`).
 
 ### Имена узлов с эмодзи и пробелами в Clash API
 

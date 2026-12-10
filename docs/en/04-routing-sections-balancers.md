@@ -110,4 +110,43 @@ In the Web UI, balancers provide **2 base types**: **`urltest`** (11 dynamic pee
 
 ---
 
+## Routing Profiles and Per-Section Behavior (Backup WAN / `mwan3` / Whitelist)
+
+!!! info "Version & Edition Compatibility"
+    - **Minimum full Tachyon release:** **`2.0.3`** and newer (in the beta channel starting from **`v2.0.3-beta.8`**).
+    - **Required `tachyon-core`:** **`>= 0.7.5`**, recommended full release **`0.7.6`** (beta channel **`v0.7.6-beta.4+`**).
+    - **Editions:** supported in both **`Tachyon Full`** and **`Tachyon Light`** (`Light` includes the Web UI, `mwan3`, WAN Failover, CLI, and REST API; only the Telegram bot is excluded).
+
+Routing profiles let you automatically or manually change outbound sections, nodes, DNS rules, and even the global routing strategy (`split` <-> `full_tunnel` for whitelist networks) during uplink switches (**WAN Failover**, OpenWrt **`mwan3`**, or interface change) **without duplicating sections**.
+
+### Quick Setup in 3 Steps
+
+1. **Create a scenario under `Settings -> Network -> Routing Profiles`:**
+   - The card is always visible — even when built-in WAN Failover is disabled (for example, when `mwan3` manages routes).
+   - If **`mwan3`** is detected on the router, a status banner and a one-click **`Connect mwan3 hook`** button appear (safely manages `# TACHYON-MWAN3-HOOK-BEGIN/END` inside `/etc/mwan3.user` without touching user rules).
+   - Click **`+ Backup WAN`**, **`+ Whitelist Mode`**, or **`+ Custom Scenario`** and pick:
+     - **Trigger:** `Manual only`, `On backup WAN`, `On primary WAN`, or `By WAN interface` (e.g., `wanb, wwan0`);
+     - **Strategy:** `Standard (instant, 0 ms)` or `Full tunnel (Whitelist)` (`full_tunnel`) with a default tunnel section;
+     - **Session handling:** whether to drop stale existing connections (`Affected sections` by default, `All`, or `None`).
+2. **Choose how each section reacts (`Sections -> [Section] -> Conditions -> Scenario Overrides`):**
+   - Pick one action per scenario without duplicating rule lists:
+     - `As usual (default)`;
+     - `Redirect to another section` (for example, route traffic through a backup transport section);
+     - `Direct (bypass)` (automatically updates both `route.rules` and FakeIP/RealIP `dns.rules`);
+     - `Disable in this scenario` (for example, disable a `Desync` section on a backup LTE link);
+     - `Block`.
+3. **Switch profiles from anywhere:**
+   - **Dashboard:** the core mode/profile selector (`Auto` showing the trigger reason such as `mwan3: wanb`, `Primary`, and configured scenarios).
+   - **Telegram bot** *(Full)*: `/profile` command or the **`Routing Profiles`** button in the main menu, plus automatic switch notifications.
+   - **CLI / REST API:** `tachyon profile list|set <slug|auto>` and `/api/routing-profiles*` endpoints.
+
+### Two-Tier Switching Architecture
+
+| Tier | Triggered When | Speed | Mechanics |
+|---|---|---|---|
+| **Tier A (Instant)** | Profile changes per-section targets, redirects, `Direct`/`Block`, or disables sections | **0 ms**, zero core restart | Sends `PATCH /configs {"mode": "<slug>"}`; matching `route.rules` and `dns.rules` (FakeIP / `dns-remote`) are pre-scoped in one compiled config so unrelated streams stay open |
+| **Tier B (Deep Reload)** | Profile changes `routing_strategy` (`split` <-> `full_tunnel`) or `default_tunnel_section` | ~0.5–1.5 s | Performs atomic core config + `nftables` rebuild (`selective_tproxy` <-> full tunnel capture) with flap-protection cooldowns |
+
+---
+
 [Previous: Outbound Sources and Protocols](03-outbounds-protocols.md) | [Back to Index](README.md) | [Next: DNS, FakeIP, Hosts, and AdGuard Home](05-dns-hosts-adguard.md)

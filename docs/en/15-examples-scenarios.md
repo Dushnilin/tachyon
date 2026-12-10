@@ -128,15 +128,37 @@ tachyon route_explain 192.168.1.50 api.example.com 443 tcp
 
 ---
 
-## Scenario 6: OpenWrt with `mwan3` Multi-WAN Failover
+## Scenario 6: OpenWrt with `mwan3` Multi-WAN and Dynamic Scenario Switching
 
-When running `mwan3` (for example, wired primary WAN + cellular backup modem), `tachyon-core` defaults to `auto_detect_interface = true`, which binds core and DNS egress sockets directly to the default interface in table `main` and bypasses `mwan3` policy routing during upstream outages where link state stays up.
+> **Minimum versions for automatic `mwan3` profile switching:** full release **`Tachyon 2.0.3+`** (beta **`v2.0.3-beta.8+`**), **`tachyon-core >= 0.7.5`** (recommended **`0.7.6`** / **`v0.7.6-beta.4+`**). Supported in **Full** and **Light**.
 
-1. Open **Settings -> Network & Routing** and enable **`mwan3 Compatibility (Multi-WAN)`** (`mwan3_compat = 1`).
-2. Save and apply (`tachyon compile_config` will emit `"auto_detect_interface": false` with no pinned `"default_interface"`).
-3. Ensure your `/etc/config/mwan3` policy covers router-originated traffic (`local_source`) so failover applies consistently to both LAN clients and `tachyon-core` / DNS sockets.
+When running `mwan3` (for example, wired primary `wan` + cellular backup `wanb`), `tachyon-core` defaults to `auto_detect_interface = true`, which binds core and DNS egress sockets directly to the default interface in table `main` and bypasses `mwan3` policy routing during upstream outages.
+
+1. Open **Settings -> Network & Routing** and enable **`mwan3 Compatibility (Multi-WAN)`** (`mwan3_compat = 1`) so `tachyon compile_config` emits `"auto_detect_interface": false`. Leave Tachyon's built-in WAN Failover **disabled** so `mwan3` retains sole control over default-route metrics.
+2. In the **`Routing Profiles`** card right below:
+   - Click **`Connect mwan3 hook`** so `/etc/mwan3.user` notifies Tachyon immediately on `wan -> wanb` transitions (backed up by a 15-second status poll).
+   - Click **`+ Backup WAN`** (`On backup WAN` trigger, or `By WAN interface` with `wanb, wwan0`).
+3. Open your routing sections (**Sections -> Conditions -> Scenario Overrides**):
+   - Redirect your primary proxy section (`Redirect to another section`) to your backup node/transport section, and set `Disable in this scenario` or `Direct` on sections that should not run on the backup link.
+4. Ensure `/etc/config/mwan3` policy rules include router-originated traffic (`local_source`).
 
 To refresh `.trs` rule-set lists manually after switching WAN links, run `tachyon update-lists`.
+
+---
+
+## Scenario 7: Allowlist / Whitelist Mode (`full_tunnel`) on Backup or Restricted Uplinks
+
+> **Minimum versions:** full release **`Tachyon 2.0.3+`** (beta **`v2.0.3-beta.8+`**), **`tachyon-core >= 0.7.5`** (recommended **`0.7.6`** / **`v0.7.6-beta.4+`**), **Full** and **Light** editions.
+
+When a backup or mobile uplink restricts connectivity and domain split-lists are no longer sufficient, you can switch the router with one click so all traffic goes through a dedicated VPN tunnel except explicit direct exceptions:
+
+1. Create a backup VPN section using a resilient transport, and keep trusted local/banking domains inside your **`Direct / Bypass`** section.
+2. Under **Settings -> Network -> Routing Profiles**, click **`+ Whitelist Mode`**:
+   - Strategy defaults to **`Full tunnel (Whitelist)`** (`full_tunnel`);
+   - Select your backup VPN section as the default tunnel target;
+   - Either keep **`Manual only`** or bind it to an interface (`wwan0`) via **`By WAN interface`**.
+3. Inside sections that should be turned off during whitelist mode (such as `Desync`), set Scenario Override to **`Disable in this scenario`** (keep `Direct` sections as `As usual`).
+4. Toggle between **`Auto` / `Primary` / `Whitelist Mode`** with one click on the **Dashboard**, via `/profile` in Telegram *(Full)*, or with `tachyon profile set whitelist`.
 
 ---
 

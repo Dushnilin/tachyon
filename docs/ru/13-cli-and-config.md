@@ -23,6 +23,7 @@
 | `tachyon doctor` | `[--fix]` | Полная диагностика (`16` проверок); с `--fix` автоматически применяет безопасные исправления |
 | `tachyon diag` | `[--raw]` | Сводная диагностика состояния (включая необработанный вывод с флагом `--raw`) |
 | `tachyon nodes-status` (`outbound-status`) | — | Статус и текущие задержки исходящих узлов и балансировщиков |
+| `tachyon profile` *(с `2.0.3` / `v2.0.3-beta.8+`)* | `list` \| `set <slug\|auto>` \| `mwan3-event <act> <iface>` | Просмотр и мгновенное переключение сценариев маршрутизации или передача события от `mwan3` *(ядро `>= 0.7.5`, Full и Light)* |
 | `tachyon explain` | `<target> [client_ip]` | Объясняет маршрут до цели через живое ядро (`www.youtube.com` / `192.168.1.100` по умолчанию) |
 | `tachyon route_explain` | `[client_ip] [target] [port] [protocol]` | Симуляция прохождения правил по секциям и условиям (`192.168.1.100 www.youtube.com 443 tcp` по умолчанию) |
 | `tachyon config_plan` | — | Проверяет текущую конфигурацию на коллизии правил и выводит план валидации в JSON |
@@ -62,8 +63,8 @@
 
 | Ключ | Назначение |
 |---|---|
-| `settings` | Глобальные параметры (`GlobalSettings`: режим перехвата, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, каналы обновлений, `preferred_edition`, `preferred_core_edition`, SQM/TCP, `mwan3_compat`, `stream_port`, Tailscale, ИИ-диагностика, Web UI, `entware_dns_mode`) |
-| `sections` | Список секций маршрутизации (`RoutingSection`: порядок, `action`, ссылки на `condition_refs`, `outbound_source_refs`, `balancer_refs`, `fail_policy`, `anycast_ip_overrides`, `priority_level`) |
+| `settings` | Глобальные параметры (`GlobalSettings`: режим перехвата, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, каналы обновлений, `preferred_edition`, `preferred_core_edition`, SQM/TCP, `mwan3_compat`, `routing_profiles`, `routing_profile_mode`, `active_routing_profile`, `stream_port`, Tailscale, ИИ-диагностика, Web UI, `entware_dns_mode`) |
+| `sections` | Список секций маршрутизации (`RoutingSection`: порядок, `action`, ссылки на `condition_refs`, `outbound_source_refs`, `balancer_refs`, `fail_policy`, `anycast_ip_overrides`, `mode_overrides`, `priority_level`) |
 | `conditions` | Атомарные и составные булевы условия отбора трафика (`TrafficCondition`, включая `expression`) |
 | `outbound_sources` | Глобальный пул подключений первого уровня (`OutboundSource`: подписки, share-ссылки, `amnezia_config`, `awg`, `warp`, `fptn`, `tewfai`, `csqtt`/`wdtt`, `tor`, `tailscale`, `outbound_json`, `desync` и др.) |
 | `balancers` | Политики балансировки и резервирования (`BalancerConfig`: `balancer_type`, `mode`, URL проверок, интервалы, уровни) |

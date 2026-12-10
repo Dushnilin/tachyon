@@ -23,6 +23,7 @@ Lifecycle and service-bridge commands (`start`, `stop`, `reload`, `restart`, `do
 | `tachyon doctor` | `[--fix]` | Run all `16` diagnostic checks; `--fix` applies safe remediations |
 | `tachyon diag` | `[--raw]` | Compact diagnostics summary (add `--raw` for unformatted output) |
 | `tachyon nodes-status` (`outbound-status`) | — | Inspect outbound node and balancer statuses/latencies |
+| `tachyon profile` *(from `2.0.3` / `v2.0.3-beta.8+`)* | `list` \| `set <slug\|auto>` \| `mwan3-event <act> <iface>` | List or switch routing profiles and deliver `mwan3` uplink transitions *(core `>= 0.7.5`, Full & Light)* |
 | `tachyon explain` | `<target> [client_ip]` | Explain routing via live engine (`www.youtube.com`, `192.168.1.100` defaults) |
 | `tachyon route_explain` | `[client_ip] [target] [port] [protocol]` | Simulate section/condition matching (`192.168.1.100 www.youtube.com 443 tcp` defaults) |
 | `tachyon config_plan` | — | Validate current configuration, detect collisions, and print JSON plan |
@@ -62,8 +63,8 @@ Override environment variables: `TACHYON_DATA_DIR`, `TACHYON_ROOT`, `TACHYON_PLA
 
 | Field | Purpose |
 |---|---|
-| `settings` | Global settings (`GlobalSettings`: proxy mode, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, update channels, `preferred_edition`, `preferred_core_edition`, SQM/TCP, `mwan3_compat`, `stream_port`, Tailscale, AI Doctor, Web UI, `entware_dns_mode`) |
-| `sections` | Ordered list of routing sections (`RoutingSection`: priority, `action`, `condition_refs`, `outbound_source_refs`, `balancer_refs`, `fail_policy`, `anycast_ip_overrides`, `priority_level`) |
+| `settings` | Global settings (`GlobalSettings`: proxy mode, `selective_tproxy`, DNS/FakeIP, IPv6/WebRTC, update channels, `preferred_edition`, `preferred_core_edition`, SQM/TCP, `mwan3_compat`, `routing_profiles`, `routing_profile_mode`, `active_routing_profile`, `stream_port`, Tailscale, AI Doctor, Web UI, `entware_dns_mode`) |
+| `sections` | Ordered list of routing sections (`RoutingSection`: priority, `action`, `condition_refs`, `outbound_source_refs`, `balancer_refs`, `fail_policy`, `anycast_ip_overrides`, `mode_overrides`, `priority_level`) |
 | `conditions` | Atomic and composite boolean traffic matchers (`TrafficCondition`, including `expression`) |
 | `outbound_sources` | Layer-1 server and subscription pool (`OutboundSource`: subscriptions, share URIs, `amnezia_config`, `awg`, `warp`, `fptn`, `tewfai`, `csqtt`/`wdtt`, `tor`, `tailscale`, `outbound_json`, `desync`, etc.) |
 | `balancers` | Decoupled URLTest and Priority policies (`BalancerConfig`: `balancer_type`, `mode`, probe URLs, intervals, tiers) |

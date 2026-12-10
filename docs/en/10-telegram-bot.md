@@ -46,6 +46,7 @@ Add up to **64 peer routers** running Tachyon to **`managed_routers`** using the
 | Command | Description |
 |---|---|
 | `/sections` (`/sec`, `/rules`) | List routing sections, toggle states, and switch active nodes |
+| `/profile` (`/profiles`) | Switch active routing profile (`Auto`, `Primary`, or custom scenarios) *(from `Tachyon 2.0.3` / `v2.0.3-beta.8+`, core `>= 0.7.5`, Full)* |
 | `/sources` (`/subs`, `/outbounds`) | Inspect outbound sources and trigger subscription updates |
 | `/ping` | Run latency probes across active outbound nodes |
 | `/failover` | Show balancer and priority failover tier status |
