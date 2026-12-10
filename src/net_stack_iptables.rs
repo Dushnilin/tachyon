@@ -2271,17 +2271,16 @@ pub(crate) fn sync_installed_ndm_netfilter_hook_for(
     ) {
         return false;
     }
-    match crate::platform::write_file_if_changed_durable(&hook, rendered.as_bytes()) {
-        Ok(changed) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755));
-            }
-            changed
-        }
-        Err(_) => false,
+    let Ok(changed) = crate::platform::write_file_if_changed_durable(&hook, rendered.as_bytes())
+    else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755));
     }
+    changed
 }
 
 fn parse_iptables_mark_eq(tok: &str, expected_hex_trimmed: &str) -> bool {
