@@ -88,6 +88,7 @@ fn current_mwan3_hook_block() -> &'static str {
     )
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn has_mwan3_hook(content: &str) -> bool {
     content.contains(MWAN3_HOOK_BEGIN) && content.contains(MWAN3_HOOK_END)
 }
@@ -179,6 +180,7 @@ pub fn remove_mwan3_hook() -> anyhow::Result<()> {
 }
 
 /// Parse `/etc/config/mwan3` interface metrics (lower metric = higher priority).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_mwan3_uci_metrics(raw: &str) -> HashMap<String, u32> {
     let mut metrics = HashMap::new();
     let mut cur_kind = String::new();
@@ -217,6 +219,7 @@ pub fn parse_mwan3_uci_metrics(raw: &str) -> HashMap<String, u32> {
 }
 
 /// Parse `ubus call mwan3 status` JSON into `(online_ifaces, offline_ifaces, best_online_iface)`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_mwan3_ubus_status(
     json_str: &str,
     metrics: &HashMap<String, u32>,
