@@ -5188,6 +5188,573 @@ pub fn serialize_mieru_outbound(outbound: &Value) -> Option<String> {
     Some(format!("mierus://{userinfo}@{uri_host}{query}{frag}"))
 }
 
+/// Returns `true` if `raw` is a real copyable proxy URI (never internal `json:*` markers).
+pub fn is_copyable_share_uri(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.to_ascii_lowercase().starts_with("json:") {
+        return false;
+    }
+    let Some((scheme, rest)) = s.split_once("://") else {
+        return false;
+    };
+    !rest.trim().is_empty()
+        && matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "vless"
+                | "vmess"
+                | "trojan"
+                | "ss"
+                | "shadowsocks"
+                | "hy2"
+                | "hysteria2"
+                | "tuic"
+                | "anytls"
+                | "shadowtls"
+                | "mieru"
+                | "mierus"
+                | "naive"
+                | "naive+https"
+                | "naive+quic"
+                | "naive+h2"
+                | "naive+http2"
+                | "naive+h3"
+                | "socks"
+                | "socks5"
+                | "http"
+                | "https"
+                | "wg"
+                | "wireguard"
+                | "awg"
+        )
+}
+
+fn push_tls_and_transport_query(outbound: &Value, q: &mut Vec<String>) {
+    let tls = outbound.get("tls");
+    let tls_enabled = tls
+        .and_then(|v| v.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let reality = tls.and_then(|v| v.get("reality"));
+    let reality_enabled = reality
+        .and_then(|v| v.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if reality_enabled {
+        q.push("security=reality".to_string());
+        if let Some(pbk) = reality
+            .and_then(|r| r.get("public_key"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            q.push(format!("pbk={}", url_encode_component(pbk)));
+        }
+        if let Some(sid) = reality
+            .and_then(|r| r.get("short_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            q.push(format!("sid={}", url_encode_component(sid)));
+        }
+    } else if tls_enabled {
+        q.push("security=tls".to_string());
+        if tls.and_then(|t| t.get("insecure")).and_then(Value::as_bool) == Some(true) {
+            q.push("allowInsecure=1".to_string());
+        }
+    } else {
+        q.push("security=none".to_string());
+    }
+
+    if let Some(sni) = tls
+        .and_then(|t| t.get("server_name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        q.push(format!("sni={}", url_encode_component(sni)));
+    }
+    if let Some(fp) = tls
+        .and_then(|t| t.get("utls"))
+        .and_then(|u| u.get("fingerprint"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        q.push(format!("fp={}", url_encode_component(fp)));
+    }
+    if let Some(alpn_arr) = tls.and_then(|t| t.get("alpn")).and_then(Value::as_array) {
+        let joined: Vec<&str> = alpn_arr
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        if !joined.is_empty() {
+            q.push(format!("alpn={}", url_encode_component(&joined.join(","))));
+        }
+    }
+
+    let tr = outbound.get("transport");
+    let tr_type_raw = tr
+        .and_then(|t| t.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("tcp");
+    let tr_type_lower = tr_type_raw.to_ascii_lowercase();
+    let tr_type = match tr_type_lower.as_str() {
+        "splithttp" => "xhttp",
+        other => {
+            if other.is_empty() {
+                "tcp"
+            } else {
+                other
+            }
+        }
+    };
+    q.push(format!("type={}", url_encode_component(tr_type)));
+    if let Some(tr_obj) = tr.and_then(Value::as_object) {
+        if let Some(mode) = tr_obj
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            q.push(format!("mode={}", url_encode_component(mode)));
+        }
+        if let Some(path) = tr_obj
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            q.push(format!("path={}", url_encode_component(path)));
+        } else if let Some(sname) = tr_obj
+            .get("service_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            q.push(format!("serviceName={}", url_encode_component(sname)));
+        }
+        if let Some(host) = tr_obj
+            .get("host")
+            .and_then(|v| {
+                v.as_str().map(|s| vec![s]).or_else(|| {
+                    v.as_array()
+                        .map(|a| a.iter().filter_map(Value::as_str).collect())
+                })
+            })
+            .map(|v| {
+                v.into_iter()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .filter(|s| !s.is_empty())
+        {
+            q.push(format!("host={}", url_encode_component(&host)));
+        } else if let Some(host) = tr_obj
+            .get("headers")
+            .and_then(Value::as_object)
+            .and_then(|h| h.get("Host").or_else(|| h.get("host")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            q.push(format!("host={}", url_encode_component(host)));
+        }
+        if tr_type == "xhttp"
+            && let Some(extra) = tr_obj.get("extra").filter(|v| v.is_object())
+        {
+            q.push(format!(
+                "extra={}",
+                url_encode_component(&extra.to_string())
+            ));
+        }
+    }
+}
+
+/// Synthesize a standard share URI from a normalized sing-box / tachyon-core outbound JSON object.
+pub fn synthesize_share_uri_from_outbound_json(tag: &str, outbound: &Value) -> Option<String> {
+    for key in ["share_link", "link", "__tachyon_link"] {
+        if let Some(candidate) = outbound.get(key).and_then(Value::as_str)
+            && is_copyable_share_uri(candidate)
+        {
+            return Some(candidate.trim().to_string());
+        }
+    }
+    let otype = outbound
+        .get("type")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())?;
+    if otype == "mieru" {
+        if outbound
+            .get("tag")
+            .and_then(Value::as_str)
+            .is_some_and(|t| !t.trim().is_empty())
+        {
+            return serialize_mieru_outbound(outbound);
+        }
+        let mut cloned = outbound.clone();
+        if let Some(obj) = cloned.as_object_mut()
+            && !tag.trim().is_empty()
+        {
+            obj.insert("tag".into(), json!(tag.trim()));
+        }
+        return serialize_mieru_outbound(&cloned);
+    }
+
+    let server = outbound
+        .get("server")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let port =
+        parse_json_u16(outbound.get("server_port").unwrap_or(&Value::Null)).filter(|&p| p > 0)?;
+    let uri_host = format_uri_host_only(server);
+    let label = {
+        let t = tag.trim();
+        if !t.is_empty() {
+            t
+        } else {
+            outbound
+                .get("tag")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+        }
+    };
+    let frag = if label.is_empty() {
+        String::new()
+    } else {
+        format!("#{}", url_encode_component(label))
+    };
+
+    match otype.as_str() {
+        "vless" => {
+            let uuid = outbound
+                .get("uuid")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let enc = outbound
+                .get("encryption")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("none");
+            let mut q = vec![format!("encryption={}", url_encode_component(enc))];
+            if let Some(flow) = outbound
+                .get("flow")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                q.push(format!("flow={}", url_encode_component(flow)));
+            }
+            push_tls_and_transport_query(outbound, &mut q);
+            Some(format!(
+                "vless://{}@{uri_host}:{port}?{}{frag}",
+                url_encode_component(uuid),
+                q.join("&")
+            ))
+        }
+        "trojan" => {
+            let pw = outbound
+                .get("password")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())?;
+            let mut q = Vec::new();
+            push_tls_and_transport_query(outbound, &mut q);
+            Some(format!(
+                "trojan://{}@{uri_host}:{port}?{}{frag}",
+                url_encode_component(pw),
+                q.join("&")
+            ))
+        }
+        "vmess" => {
+            let uuid = outbound
+                .get("uuid")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let tr = outbound.get("transport");
+            let net = tr
+                .and_then(|t| t.get("type"))
+                .and_then(Value::as_str)
+                .unwrap_or("tcp");
+            let path = tr
+                .and_then(|t| t.get("path").or_else(|| t.get("service_name")))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let host_hdr = tr
+                .and_then(|t| {
+                    t.get("host")
+                        .and_then(Value::as_str)
+                        .or_else(|| t.pointer("/headers/Host").and_then(Value::as_str))
+                })
+                .unwrap_or("");
+            let tls_on = outbound.pointer("/tls/enabled").and_then(Value::as_bool) == Some(true);
+            let sni = outbound
+                .pointer("/tls/server_name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let scy = outbound
+                .get("security")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
+            let aid = outbound
+                .get("alter_id")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let v = json!({
+                "v": "2",
+                "ps": label,
+                "add": server,
+                "port": port.to_string(),
+                "id": uuid,
+                "aid": aid.to_string(),
+                "scy": scy,
+                "net": net,
+                "type": "none",
+                "host": host_hdr,
+                "path": path,
+                "tls": if tls_on { "tls" } else { "" },
+                "sni": sni,
+            });
+            Some(format!(
+                "vmess://{}",
+                B64_STD.encode(v.to_string().as_bytes())
+            ))
+        }
+        "shadowsocks" | "ss" => {
+            let method = outbound
+                .get("method")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let pw = outbound
+                .get("password")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())?;
+            let user_b64 = B64_URL.encode(format!("{method}:{pw}"));
+            let plugin = outbound
+                .get("plugin")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let plugin_opts = outbound
+                .get("plugin_opts")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let plugin_q = if plugin.is_empty() {
+                String::new()
+            } else if plugin_opts.is_empty() {
+                format!("?plugin={}", url_encode_component(plugin))
+            } else {
+                format!(
+                    "?plugin={}",
+                    url_encode_component(&format!("{plugin};{plugin_opts}"))
+                )
+            };
+            Some(format!("ss://{user_b64}@{uri_host}:{port}{plugin_q}{frag}"))
+        }
+        "hysteria2" => {
+            let pw = outbound
+                .get("password")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())?;
+            let mut q = Vec::new();
+            if let Some(sni) = outbound
+                .pointer("/tls/server_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                q.push(format!("sni={}", url_encode_component(sni)));
+            }
+            if outbound.pointer("/tls/insecure").and_then(Value::as_bool) == Some(true) {
+                q.push("insecure=1".to_string());
+            }
+            if let Some(obfs_ty) = outbound
+                .pointer("/obfs/type")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                q.push(format!("obfs={}", url_encode_component(obfs_ty)));
+                if let Some(opw) = outbound
+                    .pointer("/obfs/password")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    q.push(format!("obfs-password={}", url_encode_component(opw)));
+                }
+            }
+            let qs = if q.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", q.join("&"))
+            };
+            Some(format!(
+                "hysteria2://{}@{uri_host}:{port}{qs}{frag}",
+                url_encode_component(pw)
+            ))
+        }
+        "tuic" => {
+            let uuid = outbound
+                .get("uuid")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let pw = outbound
+                .get("password")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let mut q = Vec::new();
+            if let Some(cc) = outbound
+                .get("congestion_control")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                q.push(format!("congestion_control={}", url_encode_component(cc)));
+            }
+            if let Some(sni) = outbound
+                .pointer("/tls/server_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                q.push(format!("sni={}", url_encode_component(sni)));
+            }
+            if outbound.pointer("/tls/insecure").and_then(Value::as_bool) == Some(true) {
+                q.push("allow_insecure=1".to_string());
+            }
+            let qs = if q.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", q.join("&"))
+            };
+            Some(format!(
+                "tuic://{}:{}@{uri_host}:{port}{qs}{frag}",
+                url_encode_component(uuid),
+                url_encode_component(pw)
+            ))
+        }
+        "anytls" => {
+            let pw = outbound
+                .get("password")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())?;
+            let mut q = Vec::new();
+            if let Some(sni) = outbound
+                .pointer("/tls/server_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                q.push(format!("sni={}", url_encode_component(sni)));
+            }
+            if outbound.pointer("/tls/insecure").and_then(Value::as_bool) == Some(true) {
+                q.push("insecure=1".to_string());
+            }
+            let qs = if q.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", q.join("&"))
+            };
+            Some(format!(
+                "anytls://{}@{uri_host}:{port}{qs}{frag}",
+                url_encode_component(pw)
+            ))
+        }
+        "shadowtls" => {
+            let pw = outbound
+                .get("password")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())?;
+            let ver = outbound.get("version").and_then(Value::as_u64).unwrap_or(3);
+            let mut q = vec![format!("version={ver}")];
+            if let Some(sni) = outbound
+                .pointer("/tls/server_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                q.push(format!("sni={}", url_encode_component(sni)));
+            }
+            Some(format!(
+                "shadowtls://{}@{uri_host}:{port}?{}{frag}",
+                url_encode_component(pw),
+                q.join("&")
+            ))
+        }
+        "naive" => {
+            let u = outbound
+                .get("username")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let p = outbound
+                .get("password")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let scheme = if outbound.get("quic").and_then(Value::as_bool) == Some(true) {
+                "naive+quic"
+            } else {
+                "naive+https"
+            };
+            let sni_q = outbound
+                .pointer("/tls/server_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("?sni={}", url_encode_component(s)))
+                .unwrap_or_default();
+            let auth = if u.is_empty() && p.is_empty() {
+                String::new()
+            } else {
+                format!("{}:{}@", url_encode_component(u), url_encode_component(p))
+            };
+            Some(format!("{scheme}://{auth}{uri_host}:{port}{sni_q}{frag}"))
+        }
+        "socks" | "http" => {
+            let scheme = if otype == "socks" {
+                "socks5"
+            } else if outbound.pointer("/tls/enabled").and_then(Value::as_bool) == Some(true) {
+                "https"
+            } else {
+                "http"
+            };
+            let u = outbound
+                .get("username")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let p = outbound
+                .get("password")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let auth = if u.is_empty() && p.is_empty() {
+                String::new()
+            } else {
+                format!("{}:{}@", url_encode_component(u), url_encode_component(p))
+            };
+            Some(format!("{scheme}://{auth}{uri_host}:{port}{frag}"))
+        }
+        _ => None,
+    }
+}
+
+/// Resolve a safe user-copyable proxy link for a parsed node without exposing `json:*` sentinels.
+pub fn effective_node_copy_uri(node: &ParsedProxyNode) -> Option<String> {
+    let raw = node.raw_uri.trim();
+    if raw.to_ascii_lowercase().starts_with("json:hidden") {
+        return None;
+    }
+    if is_copyable_share_uri(raw) {
+        return Some(raw.to_string());
+    }
+    synthesize_share_uri_from_outbound_json(&node.tag, &node.outbound_json)
+}
+
 fn decode_ss_userinfo(userinfo: &str) -> Option<(String, String)> {
     if let Some((m, p)) = userinfo.split_once(':') {
         return Some((m.to_string(), p.to_string()));
@@ -29983,19 +30550,19 @@ fn build_inbound_servers(srv: &InboundServer) -> Vec<Value> {
             if users.is_empty() {
                 return Vec::new();
             }
-            vec![json!({
+            let mut obj = json!({
                 "type": "mieru",
                 "tag": tag,
                 "listen": srv.listen,
                 "listen_port": srv.listen_port,
                 "users": users,
                 "transport": if srv.mieru_transport.is_empty() { "TCP" } else { &srv.mieru_transport },
-                "listen_ports": [if srv.listen_port_range.is_empty() {
-                    format!("{}-{}", srv.listen_port, srv.listen_port.saturating_add(10))
-                } else {
-                    srv.listen_port_range.clone()
-                }]
-            })]
+            });
+            let range_clean = srv.listen_port_range.trim();
+            if !range_clean.is_empty() && range_clean != srv.listen_port.to_string() {
+                obj["listen_ports"] = json!([range_clean]);
+            }
+            vec![obj]
         }
         "fptn" | "trusttunnel" | "snell" => {
             let users = build_password_inbound_users(srv, &active_clients, "username");
@@ -30606,9 +31173,16 @@ pub fn build_server_share_uri(srv: &InboundServer, host_override: Option<&str>) 
             )
         }
         "naive" => {
+            let sni_q = if sni.is_empty() {
+                String::new()
+            } else {
+                format!("?sni={}", url_encode_component(sni))
+            };
             format!(
-                "naive+https://{user_or_label}:{}@{host}:{port}#{label}",
-                srv.password
+                "naive+https://{}:{}@{host}:{port}{sni_q}#{}",
+                url_encode_component(user_or_label),
+                url_encode_component(&srv.password),
+                url_encode_component(label),
             )
         }
         "mieru" => {
@@ -31109,6 +31683,26 @@ pub fn build_client_wg_conf(
     build_server_wg_conf(&scoped, host_override)
 }
 
+#[cfg(feature = "server-inbounds")]
+fn router_sub_uri_for_server(srv: &InboundServer, fallback_host: Option<&str>) -> Option<String> {
+    let host_for_srv = if srv.public_host.trim().is_empty() {
+        fallback_host
+    } else {
+        None
+    };
+    let active = active_inbound_clients(srv);
+    if srv.clients_managed && !active.is_empty() {
+        return match active.as_slice() {
+            [single] => Some(build_client_share_uri(srv, single, host_for_srv)),
+            _ => None,
+        };
+    }
+    if active.len() == 1 && srv.password.trim().is_empty() && srv.server_uuid.trim().is_empty() {
+        return Some(build_client_share_uri(srv, active[0], host_for_srv));
+    }
+    Some(build_server_share_uri(srv, host_for_srv))
+}
+
 /// Build the router's universal subscription payload (`/sub/:token`) across all enabled `InboundServer`s.
 /// Supports formats/apps: `raw`/`plain`, `base64`, `happ`, `v2rayng`, `streisand`, `hiddify`, `clash`, `tachyon`, `json`, `amnezia`, `wireguard`.
 #[cfg(feature = "server-inbounds")]
@@ -31152,12 +31746,21 @@ pub fn build_router_subscription_payload(
             .find(|s| s.protocol == "awg" || s.protocol == "wireguard")
             .or_else(|| enabled_servers.first())
     {
-        return build_server_wg_conf(wg_srv, effective_host);
+        let host_for_wg = if wg_srv.public_host.trim().is_empty() {
+            effective_host
+        } else {
+            None
+        };
+        let active = active_inbound_clients(wg_srv);
+        if wg_srv.clients_managed && active.len() == 1 {
+            return build_client_wg_conf(wg_srv, active[0], host_for_wg);
+        }
+        return build_server_wg_conf(wg_srv, host_for_wg);
     }
 
     let uris: Vec<String> = enabled_servers
         .iter()
-        .map(|s| build_server_share_uri(s, effective_host))
+        .filter_map(|s| router_sub_uri_for_server(s, effective_host))
         .collect();
 
     if fmt == "clash" || fmt == "yaml" {
@@ -31303,12 +31906,24 @@ pub fn build_client_subscription_payload(
         if !wg_cli.wg_client_ip.trim().is_empty() {
             scoped.awg_client_address = wg_cli.wg_client_ip.trim().to_string();
         }
-        return Some(build_server_wg_conf(&scoped, effective_host));
+        let host_for_wg = if wg_srv.public_host.trim().is_empty() {
+            effective_host
+        } else {
+            None
+        };
+        return Some(build_server_wg_conf(&scoped, host_for_wg));
     }
 
     let uris: Vec<String> = matches
         .iter()
-        .map(|(srv, cli)| build_client_share_uri(srv, cli, effective_host))
+        .map(|(srv, cli)| {
+            let host_for_srv = if srv.public_host.trim().is_empty() {
+                effective_host
+            } else {
+                None
+            };
+            build_client_share_uri(srv, cli, host_for_srv)
+        })
         .collect();
     let plain = uris.join("\n");
     if fmt == "plain" || fmt == "raw" {
@@ -47826,5 +48441,142 @@ proxies:
                 "mode={proxy_mode}: tachyon/v1 DSL rule must keep both {expected_listener} and src_cidr"
             );
         }
+    }
+
+    #[cfg(feature = "server-inbounds")]
+    #[test]
+    fn test_router_subscription_honors_inbound_public_host_naive_sni_and_managed_clients() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.servers.push(InboundServer {
+            id: "hy2_managed".to_string(),
+            enabled: true,
+            label: "Hy2".to_string(),
+            protocol: "hysteria2".to_string(),
+            listen_port: 8443,
+            public_host: "hy2.custom.example".to_string(),
+            tls_server_name: "hy2.custom.example".to_string(),
+            password: "unused-fallback-secret".to_string(),
+            clients_managed: true,
+            clients: vec![InboundClient {
+                id: "c1".to_string(),
+                name: "alice".to_string(),
+                enabled: true,
+                password: "alice-real-password".to_string(),
+                sub_id: "alice-sub".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        store.servers.push(InboundServer {
+            id: "naive_sni".to_string(),
+            enabled: true,
+            label: "Naive".to_string(),
+            protocol: "naive".to_string(),
+            listen_port: 8444,
+            public_host: "naive.custom.example".to_string(),
+            tls_server_name: "naive.custom.example".to_string(),
+            server_username: "nuser".to_string(),
+            password: "npass".to_string(),
+            ..Default::default()
+        });
+        store.servers.push(InboundServer {
+            id: "vless_fallback".to_string(),
+            enabled: true,
+            label: "VLESS".to_string(),
+            protocol: "vless".to_string(),
+            listen_port: 8445,
+            server_uuid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".to_string(),
+            security: "tls".to_string(),
+            ..Default::default()
+        });
+
+        // Simulate LAN subscription delivery host (must not overwrite explicit srv.public_host)
+        let plain = build_router_subscription_payload(&store, Some("192.168.1.1"), "plain");
+        assert!(plain.contains("hysteria2://alice-real-password@hy2.custom.example:8443"));
+        assert!(!plain.contains("unused-fallback-secret"));
+        assert!(!plain.contains("192.168.1.1:8443"));
+        assert!(plain.contains(
+            "naive+https://nuser:npass@naive.custom.example:8444?sni=naive.custom.example"
+        ));
+        assert!(plain.contains("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@192.168.1.1:8445"));
+
+        // Verify naive URI with ?sni= roundtrips through parse_proxy_uri
+        let naive_line = plain
+            .lines()
+            .find(|l| l.starts_with("naive+https://"))
+            .unwrap();
+        let parsed_naive = parse_proxy_uri(naive_line, 0).expect("parse naive+https with sni");
+        assert_eq!(
+            parsed_naive.outbound_json["tls"]["server_name"],
+            "naive.custom.example"
+        );
+
+        // Multi-client managed server must not leak fallback password or another client secret in shared router sub
+        store.servers[0].clients.push(InboundClient {
+            id: "c2".to_string(),
+            name: "bob".to_string(),
+            enabled: true,
+            password: "bob-secret".to_string(),
+            sub_id: "bob-sub".to_string(),
+            ..Default::default()
+        });
+        let plain_multi = build_router_subscription_payload(&store, Some("192.168.1.1"), "plain");
+        assert!(!plain_multi.contains("hy2.custom.example:8443"));
+        assert!(!plain_multi.contains("alice-real-password"));
+        assert!(!plain_multi.contains("bob-secret"));
+    }
+
+    #[test]
+    fn test_effective_node_copy_uri_synthesizes_share_links_instead_of_json_standalone() {
+        let json_xhttp_node = ParsedProxyNode {
+            tag: "EE Tallinn".to_string(),
+            protocol: "vless".to_string(),
+            server: "198.51.100.20".to_string(),
+            server_port: 443,
+            country: "EE".to_string(),
+            raw_uri: "json:standalone".to_string(),
+            outbound_json: json!({
+                "type": "vless",
+                "tag": "EE Tallinn",
+                "server": "198.51.100.20",
+                "server_port": 443,
+                "uuid": "11111111-2222-3333-4444-555555555555",
+                "transport": {
+                    "type": "xhttp",
+                    "mode": "auto",
+                    "path": "/xhttp",
+                    "host": "cdn.example.com"
+                },
+                "tls": {
+                    "enabled": true,
+                    "server_name": "cdn.example.com",
+                    "utls": { "enabled": true, "fingerprint": "chrome" },
+                    "reality": { "enabled": true, "public_key": "PUBKEY123", "short_id": "abcd" }
+                }
+            }),
+        };
+        let uri = effective_node_copy_uri(&json_xhttp_node).expect("synthesized vless xhttp uri");
+        assert!(!uri.contains("json:standalone"));
+        assert!(uri.starts_with("vless://11111111-2222-3333-4444-555555555555@198.51.100.20:443?"));
+        assert!(uri.contains("security=reality"));
+        assert!(uri.contains("pbk=PUBKEY123"));
+        assert!(uri.contains("sid=abcd"));
+        assert!(uri.contains("type=xhttp"));
+        assert!(uri.contains("path=%2Fxhttp"));
+
+        let parsed_back = parse_proxy_uri(&uri, 0).expect("synthesized URI parses back");
+        assert_eq!(parsed_back.server, "198.51.100.20");
+        assert_eq!(parsed_back.server_port, 443);
+
+        let hidden_node = ParsedProxyNode {
+            tag: "detour-dep".to_string(),
+            protocol: "vless".to_string(),
+            server: "198.51.100.21".to_string(),
+            server_port: 443,
+            country: String::new(),
+            raw_uri: "json:hidden|Group".to_string(),
+            outbound_json: json_xhttp_node.outbound_json.clone(),
+        };
+        assert!(effective_node_copy_uri(&hidden_node).is_none());
     }
 }

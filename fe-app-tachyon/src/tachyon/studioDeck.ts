@@ -3,6 +3,7 @@ import { parseValueList } from '../helpers/parseValueList';
 import { writeLocalStorageIfChanged } from '../helpers/storage';
 import { formatSubscriptionBytes } from '../helpers/prettyBytes';
 import { getProxyUrlTransport } from '../helpers/getProxyUrlTransport';
+import { isCopyableProxyLink } from '../helpers/isCopyableProxyLink';
 import { formatOutboundType } from '../helpers/formatOutboundType';
 import { decodeSubHeaderValue } from '../helpers/decodeSubHeader';
 import { extractMasqueEntries } from '../helpers/masqueConfigList';
@@ -38,6 +39,7 @@ const STUDIO_MULTI_USER_SERVER_PROTOCOLS = new Set([
   'socks',
   'mixed',
   'naive',
+  'mieru',
   'tewfai',
   'wdtt',
   'awg',
@@ -3519,16 +3521,17 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                   const trans = String(
                     ob?.transport?.type || 'tcp',
                   ).toUpperCase();
-                  const link = String(
-                    ob?.share_link ||
-                      ob?.__tachyon_link ||
-                      ob?.link ||
-                      linkByTag.get(name) ||
-                      (linkLines.length >= outbounds.length
-                        ? linkLines[idx]
-                        : '') ||
-                      '',
-                  ).trim();
+                  const candidates = [
+                    ob?.share_link,
+                    ob?.__tachyon_link,
+                    ob?.link,
+                    linkByTag.get(name),
+                    linkLines.length >= outbounds.length ? linkLines[idx] : '',
+                  ];
+                  const link =
+                    candidates
+                      .map((c) => String(c || '').trim())
+                      .find((c) => isCopyableProxyLink(c)) || '';
                   servers.push({ name, proto, trans, link });
                 });
 
@@ -5698,8 +5701,7 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
               const n = String(ob?.displayName || ob?.name || '').trim();
               if (
                 (n === srvName || n.endsWith(` ${srvName}`)) &&
-                ob?.link &&
-                String(ob.link).includes('://')
+                isCopyableProxyLink(ob?.link)
               ) {
                 return String(ob.link);
               }
@@ -5748,7 +5750,10 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
 
           tbody.replaceChildren(
             ...sorted.map((srv) => {
-              const resolvedLink = srv.link || lookupLiveLinkByName(srv.name);
+              const rawCandidate = srv.link || lookupLiveLinkByName(srv.name);
+              const resolvedLink = isCopyableProxyLink(rawCandidate)
+                ? rawCandidate
+                : '';
               const displaySrvName = ensureOutboundDisplayFlag({
                 displayName: srv.name,
               });

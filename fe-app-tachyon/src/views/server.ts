@@ -8589,9 +8589,7 @@ function showSubscriptionModal(section) {
       click: () => {
         token = subscriptionToken();
         update();
-        notice.textContent = _(
-          'The old URL will stop working after Save & Apply.',
-        );
+        notice.textContent = _('Save to activate the new subscription URL.');
       },
     },
     _('Change subscription URL'),
@@ -8599,7 +8597,7 @@ function showSubscriptionModal(section) {
   const notice = E(
     'p',
     { role: 'status' },
-    _('Use Save & Apply on the main page to activate these settings.'),
+    _('Click Save to apply these settings immediately in tachyon.yaml.'),
   );
   const save = E(
     'button',
@@ -8661,13 +8659,7 @@ function showSubscriptionModal(section) {
           ui.hideModal();
           ui.addNotification(
             null,
-            E(
-              'p',
-              {},
-              _(
-                'Subscription settings saved. Use Save & Apply to activate them.',
-              ),
-            ),
+            E('p', {}, _('Subscription settings saved and applied.')),
             'info',
           );
         } catch (error) {

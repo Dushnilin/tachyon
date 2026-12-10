@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-10 20:20+0300\n"
-"PO-Revision-Date: 2026-12-10 20:20+0300\n"
+"POT-Creation-Date: 2026-12-10 01:06+0300\n"
+"PO-Revision-Date: 2026-12-10 01:06+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -2149,6 +2149,9 @@ msgstr "Нажмите кнопку «Сохранить настройки вх
 
 msgid "Click Configure to add services or domains"
 msgstr "Нажмите Изменить для выбора сервисов или доменов"
+
+msgid "Click Save to apply these settings immediately in tachyon.yaml."
+msgstr ""
 
 msgid "Click a ready-made badge theme or use the color pickers to set background and text colors"
 msgstr "Нажмите на готовый пресет бейджа или укажите собственные цвета фона и текста"
@@ -10583,6 +10586,9 @@ msgstr "Сохранять резервную копию перед обновл
 msgid "Save login settings"
 msgstr "Сохранить настройки входа"
 
+msgid "Save to activate the new subscription URL."
+msgstr ""
+
 msgid "Saved revisions (RAM)"
 msgstr "Сохранённые изменения (RAM)"
 
@@ -11819,8 +11825,8 @@ msgstr "Ключевые слова включения подписки"
 msgid "Subscription or Links (optional for DPI Desync mode)"
 msgstr "Подписка или ключи (необязательно для режима DPI Desync)"
 
-msgid "Subscription settings saved. Use Save & Apply to activate them."
-msgstr "Настройки подписки сохранены. Нажмите «Сохранить и применить», чтобы включить их."
+msgid "Subscription settings saved and applied."
+msgstr ""
 
 msgid "Subscription update failed"
 msgstr "Обновление подписки завершилось ошибкой"
@@ -12544,9 +12550,6 @@ msgstr "Не удалось подтвердить TLS-сертификат ил
 
 msgid "The connection will be added to Outbound Connections without creating or modifying routing sections."
 msgstr "Подключение будет добавлено в раздел «Подключения (Аутбаунды)» без создания или изменения секций маршрутизации."
-
-msgid "The old URL will stop working after Save & Apply."
-msgstr "Старая ссылка перестанет работать после «Сохранить и применить»."
 
 msgid "The preview version differs from the saved server version. Keep the server and client AWG versions aligned."
 msgstr "Выбранная версия предпросмотра отличается от сохранённой версии сервера. Версия сервера и клиента AWG должны совпадать."
@@ -13366,9 +13369,6 @@ msgstr "Брать DNS-серверы провайдера с WAN-порта (IS
 
 msgid "Use QUIC (HTTP/3)"
 msgstr "Использовать QUIC (HTTP/3)"
-
-msgid "Use Save & Apply on the main page to activate these settings."
-msgstr "Чтобы включить эти настройки, нажмите «Сохранить и применить» на основной странице."
 
 msgid "Use a domain name or IP address"
 msgstr "Используйте имя домена или IP-адрес"
@@ -14611,6 +14611,15 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Subscription settings saved. Use Save & Apply to activate them."
+msgstr "Настройки подписки сохранены. Нажмите «Сохранить и применить», чтобы включить их."
+
+msgid "The old URL will stop working after Save & Apply."
+msgstr "Старая ссылка перестанет работать после «Сохранить и применить»."
+
+msgid "Use Save & Apply on the main page to activate these settings."
+msgstr "Чтобы включить эти настройки, нажмите «Сохранить и применить» на основной странице."
 
 msgid "Full-device VPN tunnel with junk packet & header obfuscation"
 msgstr "Полноценный VPN-сервер с обфускацией заголовков и шумовыми пакетами"

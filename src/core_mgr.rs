@@ -464,6 +464,12 @@ impl CoreManager {
         CLASH_CRED_EPOCH.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_clash_cred_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
     #[cfg(feature = "smart-detect")]
     pub fn is_telemetry_active(&self) -> bool {
         self.state
@@ -3422,6 +3428,23 @@ impl CoreManager {
         hasher.update(store.settings.sqm_interface.as_bytes());
         hasher.update(store.settings.sqm_upload_kbps.to_le_bytes());
         hasher.update(store.settings.sqm_download_kbps.to_le_bytes());
+        #[cfg(feature = "server-inbounds")]
+        for srv in &store.servers {
+            hasher.update(srv.id.as_bytes());
+            hasher.update([
+                u8::from(srv.enabled),
+                u8::from(srv.open_firewall_port),
+                u8::from(srv.trusttunnel_quic),
+            ]);
+            hasher.update(srv.listen.as_bytes());
+            hasher.update(srv.listen_port.to_le_bytes());
+            hasher.update(srv.listen_port_range.as_bytes());
+            hasher.update(srv.protocol.as_bytes());
+            hasher.update(srv.transport.as_bytes());
+            hasher.update(srv.mieru_transport.as_bytes());
+            hasher.update(srv.wdtt_raw_port.to_le_bytes());
+            hasher.update(srv.inbound_json.as_bytes());
+        }
         let ruleset = net_stack::compile_nftables_ruleset_with_wan6(store, wan6_available, &[]);
         hasher.update(ruleset.as_bytes());
         format!("{:x}", hasher.finalize())
@@ -3916,6 +3939,14 @@ impl CoreManager {
             }
         } else {
             self.state.live.write().await.nft_table_active = true;
+            #[cfg(feature = "server-inbounds")]
+            if store_snapshot
+                .servers
+                .iter()
+                .any(|s| s.enabled && s.open_firewall_port)
+            {
+                net_stack::sync_openwrt_firewall_rules(&store_snapshot).await;
+            }
         }
         let (prev_applied_digest, prev_desired_digest) = {
             let live = self.state.live.read().await;
@@ -18385,6 +18416,7 @@ mod core_mgr_tests {
 
     #[tokio::test]
     async fn test_clash_request_raw_and_restore_saved_selectors_skip_unready_or_unchanged() {
+        let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
         let mock = Arc::new(MockClashState::default());
         let (port, srv_handle) = spawn_test_mock_clash_server(Arc::clone(&mock)).await;
 
@@ -18499,6 +18531,33 @@ mod core_mgr_tests {
             CoreManager::compute_net_stack_fingerprint(&d1, false, false),
             CoreManager::compute_net_stack_fingerprint(&d2, false, false),
         );
+        #[cfg(feature = "server-inbounds")]
+        {
+            let mut d3 = d1.clone();
+            d3.servers.push(crate::store::InboundServer {
+                id: "srv_fp".to_string(),
+                enabled: true,
+                protocol: "http".to_string(),
+                listen_port: 8443,
+                open_firewall_port: true,
+                ..Default::default()
+            });
+            let fp_before = CoreManager::compute_net_stack_fingerprint(&d3, false, false);
+            assert_ne!(
+                fp_before,
+                CoreManager::compute_net_stack_fingerprint(&d1, false, false)
+            );
+            d3.servers[0].listen_port = 9443;
+            assert_ne!(
+                fp_before,
+                CoreManager::compute_net_stack_fingerprint(&d3, false, false)
+            );
+            d3.servers[0].open_firewall_port = false;
+            assert_ne!(
+                CoreManager::compute_net_stack_fingerprint(&d1, false, false),
+                CoreManager::compute_net_stack_fingerprint(&d3, false, false)
+            );
+        }
 
         let child = spawn_dummy_long_process();
         *mgr.proc.lock().await = Some((child, Instant::now()));
@@ -20777,6 +20836,7 @@ mod core_mgr_tests {
     #[tokio::test]
     async fn test_tick_priority_desync_failover_mock_clash_lifecycle() {
         Box::pin(async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
             let _guard = desync_runtime_test_lock().lock().await;
             reset_priority_desync_runtime_state();
 
@@ -20983,6 +21043,7 @@ mod core_mgr_tests {
     #[tokio::test]
     async fn test_direct_selector_topology_and_reload_override_survival() {
         Box::pin(async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
             let _guard = desync_runtime_test_lock().lock().await;
             reset_priority_desync_runtime_state();
 
@@ -21093,6 +21154,7 @@ mod core_mgr_tests {
     #[tokio::test]
     async fn test_evening_shaping_active_demand_and_recovery_throttle() {
         Box::pin(async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
             let _guard = desync_runtime_test_lock().lock().await;
             reset_priority_desync_runtime_state();
 
@@ -21226,6 +21288,7 @@ mod core_mgr_tests {
     #[tokio::test]
     async fn test_media_edge_closed_short_immunity_and_media_only_recovery() {
         Box::pin(async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
             let _guard = desync_runtime_test_lock().lock().await;
             reset_priority_desync_runtime_state();
 
@@ -21402,6 +21465,7 @@ mod core_mgr_tests {
     #[tokio::test]
     async fn test_stepped_quarantine_and_idle_window_recovery() {
         Box::pin(async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
             let _guard = desync_runtime_test_lock().lock().await;
             reset_priority_desync_runtime_state();
 
@@ -21539,6 +21603,7 @@ mod core_mgr_tests {
     #[tokio::test]
     async fn test_generic_backup_ranking_and_intra_quarantine_rotation() {
         Box::pin(async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
             let _guard = desync_runtime_test_lock().lock().await;
             reset_priority_desync_runtime_state();
 
@@ -21882,6 +21947,7 @@ mod core_mgr_tests {
     async fn test_core_mgr_restore_sync_and_select_override_isolation() {
         Box::pin(async {
             let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
             let dir = std::env::temp_dir().join(format!(
                 "tachyon_cm_ov_test_{}_{:08x}",
                 std::process::id(),
@@ -22211,6 +22277,7 @@ mod core_mgr_tests {
             .build()
             .expect("build tokio rt");
         rt.block_on(boxed_fut(|| async {
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             use tokio::net::TcpListener;
 
@@ -22686,6 +22753,7 @@ mod core_mgr_tests {
 
     #[tokio::test]
     async fn test_sync_network_state_for_key_deduplicates_and_updates_on_change() {
+        let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let captured = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));

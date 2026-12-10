@@ -770,6 +770,7 @@ struct TgDocumentAttempt<'a> {
     tmp_path: &'a Path,
     safe_name: &'a str,
     caption: &'a str,
+    use_html: bool,
     keyboard_json: Option<&'a str>,
     disable_notification: bool,
     proxy_url: Option<&'a str>,
@@ -793,12 +794,10 @@ async fn send_tg_document_once(req: &TgDocumentAttempt<'_>) -> anyhow::Result<Ve
     if !req.caption.trim().is_empty() {
         let cap_trunc = truncate_chars_with_ellipsis(req.caption, TELEGRAM_MAX_CAPTION_CHARS);
         let cap_arg = format!("caption={cap_trunc}");
-        cmd.args([
-            "--form-string",
-            &cap_arg,
-            "--form-string",
-            "parse_mode=HTML",
-        ]);
+        cmd.args(["--form-string", &cap_arg]);
+        if req.use_html {
+            cmd.args(["--form-string", "parse_mode=HTML"]);
+        }
     }
     if req.disable_notification {
         cmd.args(["--form-string", "disable_notification=true"]);
@@ -827,6 +826,30 @@ async fn send_tg_document_once(req: &TgDocumentAttempt<'_>) -> anyhow::Result<Ve
         anyhow::bail!("Empty response from Telegram sendDocument");
     }
     Ok(out.stdout)
+}
+
+async fn send_tg_document_routed(
+    attempt: &TgDocumentAttempt<'_>,
+    proxy_url: Option<&str>,
+    direct_fallback: bool,
+) -> anyhow::Result<Vec<u8>> {
+    if let Some(px) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let via_proxy = TgDocumentAttempt {
+            proxy_url: Some(px),
+            ..*attempt
+        };
+        match send_tg_document_once(&via_proxy).await {
+            Ok(b) => Ok(b),
+            Err(e) => {
+                if !direct_fallback {
+                    return Err(e);
+                }
+                send_tg_document_once(attempt).await
+            }
+        }
+    } else {
+        send_tg_document_once(attempt).await
+    }
 }
 
 pub(crate) async fn send_tg_document(
@@ -874,29 +897,13 @@ pub(crate) async fn send_tg_document(
         tmp_path: &tmp_path,
         safe_name: &safe_name,
         caption: &caption,
+        use_html: true,
         keyboard_json: kb_str.as_deref(),
         disable_notification: doc.disable_notification,
         proxy_url: None,
     };
 
-    let raw = if let Some(px) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
-        let via_proxy = TgDocumentAttempt {
-            proxy_url: Some(px),
-            ..base_attempt
-        };
-        match send_tg_document_once(&via_proxy).await {
-            Ok(b) => b,
-            Err(e) => {
-                if !direct_fallback {
-                    return Err(e);
-                }
-                send_tg_document_once(&base_attempt).await?
-            }
-        }
-    } else {
-        send_tg_document_once(&base_attempt).await?
-    };
-
+    let raw = send_tg_document_routed(&base_attempt, proxy_url, direct_fallback).await?;
     let val: Value = serde_json::from_slice(&raw)?;
     if val.get("ok").and_then(Value::as_bool) == Some(true) {
         return Ok(());
@@ -905,6 +912,19 @@ pub(crate) async fn send_tg_document(
         .get("description")
         .and_then(Value::as_str)
         .unwrap_or("Telegram sendDocument failed");
+    if desc.to_ascii_lowercase().contains("can't parse entities")
+        || desc.to_ascii_lowercase().contains("parse entities")
+    {
+        let plain_attempt = TgDocumentAttempt {
+            use_html: false,
+            ..base_attempt
+        };
+        let raw_plain = send_tg_document_routed(&plain_attempt, proxy_url, direct_fallback).await?;
+        let val_plain: Value = serde_json::from_slice(&raw_plain)?;
+        if val_plain.get("ok").and_then(Value::as_bool) == Some(true) {
+            return Ok(());
+        }
+    }
     Err(anyhow::Error::new(TelegramSendError::new(
         TelegramTransportErrKind::ApiRejected,
         format!("Telegram API error: {desc}"),
@@ -935,17 +955,28 @@ pub(crate) async fn register_bot_commands(
                 {"command": "test", "description": "Быстрая проверка сети и DNS"},
                 {"command": "servers", "description": "Входящие VPN-серверы"},
                 {"command": "devices", "description": "Устройства LAN и Wake-on-LAN"},
+                {"command": "wol", "description": "Пробудить устройство Wake-on-LAN"},
+                {"command": "parental", "description": "Родительский контроль и профили"},
+                {"command": "guest", "description": "Гостевой Wi-Fi"},
+                {"command": "schedules", "description": "Расписания работы секций"},
+                {"command": "routers", "description": "Управление парком роутеров"},
                 {"command": "watchdog", "description": "Статус и управление Watchdog"},
                 {"command": "qos", "description": "SQM и лимиты скорости устройств"},
                 {"command": "doctor", "description": "Диагностика 16 подсистем"},
                 {"command": "ai_doctor", "description": "Анализ AI Doctor"},
+                {"command": "fix", "description": "Быстрые автоисправления Doctor"},
+                {"command": "support", "description": "Собрать пакет отчёта YAML"},
                 {"command": "trace", "description": "Трассировка маршрута домена"},
                 {"command": "dns", "description": "Проверка и настройка DNS"},
                 {"command": "fuzzer", "description": "Подбор параметров desync"},
                 {"command": "smart", "description": "Smart Detect и изученные домены"},
                 {"command": "report", "description": "Сводный отчёт по роутеру"},
+                {"command": "logs", "description": "Журнал событий ядра"},
+                {"command": "failover", "description": "Статус переключения на резерв"},
                 {"command": "updates", "description": "Обновления компонентов и списков"},
                 {"command": "snapshots", "description": "Снапшоты и перенос конфигурации"},
+                {"command": "lkg", "description": "Эталон LKG и история ревизий"},
+                {"command": "rollback", "description": "Откатить конфигурацию на LKG"},
                 {"command": "restart", "description": "Перезапуск tachyon-core"},
                 {"command": "toggles", "description": "Быстрые переключатели опций"},
                 {"command": "notify", "description": "Настройки уведомлений"},
@@ -967,17 +998,28 @@ pub(crate) async fn register_bot_commands(
                 {"command": "test", "description": "Quick connectivity and DNS check"},
                 {"command": "servers", "description": "Inbound VPN servers"},
                 {"command": "devices", "description": "LAN devices and Wake-on-LAN"},
+                {"command": "wol", "description": "Wake LAN device via Wake-on-LAN"},
+                {"command": "parental", "description": "Parental control and profiles"},
+                {"command": "guest", "description": "Guest Wi-Fi management"},
+                {"command": "schedules", "description": "Section schedules"},
+                {"command": "routers", "description": "Fleet router management"},
                 {"command": "watchdog", "description": "Watchdog status and toggle"},
                 {"command": "qos", "description": "SQM and per-device bandwidth limits"},
                 {"command": "doctor", "description": "Run 16 subsystem checks"},
                 {"command": "ai_doctor", "description": "AI Doctor analysis"},
+                {"command": "fix", "description": "Apply Doctor quick fixes"},
+                {"command": "support", "description": "Export masked YAML bug report"},
                 {"command": "trace", "description": "Trace domain routing path"},
                 {"command": "dns", "description": "DNS check and presets"},
                 {"command": "fuzzer", "description": "Desync parameter tuner"},
                 {"command": "smart", "description": "Smart Detect and learned domains"},
                 {"command": "report", "description": "Summary status report"},
+                {"command": "logs", "description": "Core event logs"},
+                {"command": "failover", "description": "Failover status"},
                 {"command": "updates", "description": "Component and rule list updates"},
                 {"command": "snapshots", "description": "Snapshots and transfer codes"},
+                {"command": "lkg", "description": "LKG state and revisions"},
+                {"command": "rollback", "description": "Rollback to LKG config"},
                 {"command": "restart", "description": "Reload tachyon-core"},
                 {"command": "toggles", "description": "Quick feature toggles"},
                 {"command": "notify", "description": "Notification filters"},

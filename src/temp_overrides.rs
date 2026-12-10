@@ -1746,6 +1746,9 @@ mod tests {
     async fn test_async_set_chain_rollback_and_expiry_to_native_without_flash_mutation() {
         Box::pin(async {
             let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let _clash_guard = crate::core_mgr::CoreManager::test_clash_cred_lock()
+                .lock()
+                .await;
             let dir = make_test_dir("async_chain_rollback");
             let sec_id = "ov_chain_main";
             let store = Box::new(make_store_with_section(sec_id, "", false));
@@ -1807,6 +1810,9 @@ mod tests {
     async fn test_async_manual_selection_cancels_override_and_blocks_stale_revert() {
         Box::pin(async {
             let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let _clash_guard = crate::core_mgr::CoreManager::test_clash_cred_lock()
+                .lock()
+                .await;
             let dir = make_test_dir("async_manual_race");
             let sec_id = "ov_manual_race";
             let store = Box::new(make_store_with_section(sec_id, "Node-Base", false));
@@ -1887,6 +1893,9 @@ mod tests {
     async fn test_async_kill_switch_sweep_and_target_removed_revert() {
         Box::pin(async {
             let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let _clash_guard = crate::core_mgr::CoreManager::test_clash_cred_lock()
+                .lock()
+                .await;
             let dir = make_test_dir("async_ks_subdrop");
             let sec_id = "ov_ks_main";
             let mut store = Box::new(make_store_with_section(sec_id, "Node-Base", false));
@@ -1951,6 +1960,9 @@ mod tests {
     async fn test_async_concurrent_set_clear_sweep_never_deadlock() {
         Box::pin(async {
             let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let _clash_guard = crate::core_mgr::CoreManager::test_clash_cred_lock()
+                .lock()
+                .await;
             let dir = make_test_dir("async_concurrent_stress");
             let sec_id = "ov_conc";
             let store = Box::new(make_store_with_section(sec_id, "Node-Base", false));
@@ -2002,6 +2014,9 @@ mod tests {
     async fn test_b1_set_override_does_not_discard_other_section_expired_entries() {
         Box::pin(async {
             let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let _clash_guard = crate::core_mgr::CoreManager::test_clash_cred_lock()
+                .lock()
+                .await;
             let dir = make_test_dir("b1_multi_sec");
             let mut store = Box::new(make_store_with_section("main", "Node-Base", false));
             store.sections.push(RoutingSection {
@@ -2060,6 +2075,9 @@ mod tests {
     async fn test_b4_revert_and_clear_with_sanitized_baseline_and_forbidden_direct_fallback() {
         Box::pin(async {
             let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let _clash_guard = crate::core_mgr::CoreManager::test_clash_cred_lock()
+                .lock()
+                .await;
             let dir = make_test_dir("b4_sanitized_baseline");
             let sec_id = "ov_b4";
             let mut store = Box::new(make_store_with_section(sec_id, "direct", false));
@@ -2181,6 +2199,9 @@ mod tests {
     async fn test_temp_ov_yaml_zero_steady_flash_writes_and_cached_nodes_preserved() {
         Box::pin(async {
             let _test_uci_guard = crate::ubus_bridge::test_uci_snapshot_lock().lock().await;
+            let _clash_guard = crate::core_mgr::CoreManager::test_clash_cred_lock()
+                .lock()
+                .await;
             let dir = make_test_dir("yaml_zero_flash");
             let sec_id = "ov_yaml_main";
             let mut store = Box::new(make_store_with_section(sec_id, "", false));

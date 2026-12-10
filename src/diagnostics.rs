@@ -11442,13 +11442,6 @@ async fn assemble_support_bundle(state: &Arc<AppState>, doctor: DoctorReport) ->
     crypto_gen::redact_json_value(&bundle)
 }
 
-/// Assemble a fully redacted Support Bundle JSON snapshot for sharing or AI Doctor analysis.
-#[cfg_attr(not(feature = "tg-bot"), allow(dead_code))]
-pub async fn build_support_bundle(state: &Arc<AppState>) -> Value {
-    let doctor = Box::pin(run_local_doctor(state)).await;
-    Box::pin(assemble_support_bundle(state, doctor)).await
-}
-
 /// Assemble a Support Bundle querying live `tachyon-core` state via `CoreManager`.
 #[cfg_attr(not(feature = "mcp"), allow(dead_code))]
 pub async fn build_support_bundle_with_core(

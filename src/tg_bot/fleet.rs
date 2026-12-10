@@ -2778,8 +2778,14 @@ pub(crate) async fn handle_fleet_prompt(
                 }
             };
 
-            let mut candidate = state.data.read().await.clone();
-            if candidate.telegram.managed_routers.len() >= MAX_MANAGED_ROUTERS {
+            let (limit_reached, probe_id) = {
+                let d = state.data.read().await;
+                (
+                    d.telegram.managed_routers.len() >= MAX_MANAGED_ROUTERS,
+                    generate_unique_router_id(&name, &d.telegram.managed_routers),
+                )
+            };
+            if limit_reached {
                 return Some(BotReply::with_kb(
                     format!(
                         "[ERR] {}",
@@ -2796,9 +2802,8 @@ pub(crate) async fn handle_fleet_prompt(
                 ));
             }
 
-            let new_id = generate_unique_router_id(&name, &candidate.telegram.managed_routers);
-            let new_router = ManagedRouter {
-                id: new_id.clone(),
+            let mut new_router = ManagedRouter {
+                id: probe_id,
                 name: name.clone(),
                 url: url.clone(),
                 api_token: token,
@@ -2829,6 +2834,25 @@ pub(crate) async fn handle_fleet_prompt(
                 ));
             }
 
+            let mut candidate = state.data.read().await.clone();
+            if candidate.telegram.managed_routers.len() >= MAX_MANAGED_ROUTERS {
+                return Some(BotReply::with_kb(
+                    format!(
+                        "[ERR] {}",
+                        tr(
+                            ru,
+                            "Достигнут лимит количества управляемых роутеров.",
+                            "Maximum managed router limit reached."
+                        )
+                    ),
+                    inline_kb(vec![vec![cb_btn(
+                        tr(ru, "Все роутеры", "All Routers"),
+                        "flt_list 0",
+                    )]]),
+                ));
+            }
+            let new_id = generate_unique_router_id(&name, &candidate.telegram.managed_routers);
+            new_router.id = new_id.clone();
             candidate.telegram.managed_routers.push(new_router);
             match Box::pin(commit_transaction(state, candidate)).await {
                 Ok(_) => {

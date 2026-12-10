@@ -1,5 +1,6 @@
 //! Interactive Telegram Bot menus and CRUD handlers for Tachyon Router.
 
+#[cfg(feature = "server-inbounds")]
 use std::collections::HashSet;
 use std::future::Future;
 use std::net::IpAddr;
@@ -8,16 +9,22 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+#[cfg(feature = "server-inbounds")]
 use crate::config_gen::{
     build_router_subscription_payload, build_server_share_uri, build_server_wg_conf,
+};
+use crate::config_gen::{
     compile_core_config, count_fptn_token_servers, decode_fptn_token_json_with_core_bin,
     expand_fptn_token_outbounds, normalize_fptn_token_input, parse_proxy_uri,
 };
 use crate::core_mgr::CoreManager;
+#[cfg(feature = "server-inbounds")]
 use crate::crypto_gen::auto_configure_server;
+#[cfg(feature = "server-inbounds")]
+use crate::store::InboundServer;
 use crate::store::{
-    AppState, InboundServer, LiveTelemetry, OutboundSource, ParsedProxyNode, RouterStoreData,
-    RoutingSection, unix_now_secs,
+    AppState, LiveTelemetry, OutboundSource, ParsedProxyNode, RouterStoreData, RoutingSection,
+    unix_now_secs,
 };
 use crate::sys_info::{
     LanDevice, collect_dnsmasq_status, collect_host_info, count_open_fds, daemon_uptime_secs,
@@ -72,6 +79,7 @@ const DESYNC_PRESETS: &[(&str, &str, &str)] = &[
     ("soft", "Soft", "Soft"),
 ];
 
+#[cfg(feature = "server-inbounds")]
 const SERVER_PROTOCOLS: &[&str] = &[
     "vless",
     "hysteria2",
@@ -426,6 +434,7 @@ fn dispatch_menu_sources<'a>(
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 fn dispatch_menu_servers<'a>(
     cmd: &'a str,
     arg: &'a str,
@@ -450,12 +459,42 @@ fn dispatch_menu_servers<'a>(
             Some(Box::pin(render_server_clients(state, srv_id, page, None)))
         }
         "srv_client_tog" => {
-            let (srv_id, idx_str) = split_id_last(arg);
-            let idx = parse_usize_or(idx_str, usize::MAX);
-            Some(Box::pin(handle_srv_client_toggle(srv_id, idx, state, core)))
+            let (srv_id, client_key) = split_id_last(arg);
+            Some(Box::pin(handle_srv_client_toggle(
+                srv_id, client_key, state, core,
+            )))
         }
         _ => None,
     }
+}
+
+#[cfg(not(feature = "server-inbounds"))]
+fn dispatch_menu_servers<'a>(
+    cmd: &'a str,
+    _arg: &'a str,
+    state: &'a Arc<AppState>,
+    _core: &'a Arc<CoreManager>,
+) -> Option<BoxBotFuture<'a>> {
+    if matches!(cmd, "/servers" | "/srv") || cmd.starts_with("srv_") {
+        return Some(Box::pin(async move {
+            let ru = current_is_ru(state).await;
+            BotReply::with_kb(
+                format!(
+                    "[!] {}",
+                    tr(
+                        ru,
+                        "Входящие VPN-серверы отключены в этой сборке.",
+                        "Inbound VPN servers are disabled in this build."
+                    )
+                ),
+                inline_kb(vec![vec![cb_btn(
+                    tr(ru, "Главное меню", "Main Menu"),
+                    "menu",
+                )]]),
+            )
+        }));
+    }
+    None
 }
 
 fn dispatch_menu_lan<'a>(
@@ -471,36 +510,183 @@ fn dispatch_menu_lan<'a>(
             let page = parse_usize_or(arg, 0);
             Some(Box::pin(render_devices_list(state, page, None)))
         }
-        "dev_view" => {
-            let idx = parse_usize_or(arg, usize::MAX);
-            Some(Box::pin(render_device_view(state, idx, None)))
-        }
+        "dev_view" => Some(Box::pin(render_device_view(state, arg.trim(), None))),
         "dev_sec" => {
-            let (idx_s, sec_arg) = split_pair(arg);
-            let idx = parse_usize_or(idx_s, usize::MAX);
-            Some(Box::pin(handle_dev_section(idx, sec_arg, state, core)))
+            let (dev_key, sec_arg) = split_pair(arg);
+            Some(Box::pin(handle_dev_section(dev_key, sec_arg, state, core)))
         }
-        "dev_block" => {
-            let idx = parse_usize_or(arg, usize::MAX);
-            Some(Box::pin(handle_dev_block(idx, state, core)))
-        }
-        "dev_wol" => {
-            let idx = parse_usize_or(arg, usize::MAX);
-            Some(Box::pin(handle_dev_wol(idx, state, core)))
-        }
+        "dev_block" => Some(Box::pin(handle_dev_block(arg.trim(), state, core))),
+        "dev_wol" => Some(Box::pin(handle_dev_wol(arg.trim(), state, core))),
         "/parental" | "par_list" => {
-            let page = parse_usize_or(arg, 0);
-            Some(Box::pin(render_parental_list(state, page, None)))
+            #[cfg(feature = "parental")]
+            {
+                let page = parse_usize_or(arg, 0);
+                Some(Box::pin(render_parental_list(state, page, None)))
+            }
+            #[cfg(not(feature = "parental"))]
+            Some(Box::pin(async move {
+                let ru = current_is_ru(state).await;
+                BotReply::with_kb(
+                    format!(
+                        "[!] {}",
+                        tr(
+                            ru,
+                            "Родительский контроль отключён в этой сборке.",
+                            "Parental control is disabled in this build."
+                        )
+                    ),
+                    inline_kb(vec![vec![cb_btn(
+                        tr(ru, "Главное меню", "Main Menu"),
+                        "menu",
+                    )]]),
+                )
+            }))
         }
-        "par_tog" => Some(Box::pin(handle_parental_toggle(arg.trim(), state, core))),
-        "/guest" | "guest_view" => Some(Box::pin(render_guest_view(state, None))),
-        "guest_tog" => Some(Box::pin(handle_guest_toggle(false, state, core))),
-        "guest_iso" => Some(Box::pin(handle_guest_toggle(true, state, core))),
+        "par_tog" => {
+            #[cfg(feature = "parental")]
+            {
+                Some(Box::pin(handle_parental_toggle(arg.trim(), state, core)))
+            }
+            #[cfg(not(feature = "parental"))]
+            Some(Box::pin(async move {
+                let ru = current_is_ru(state).await;
+                BotReply::with_kb(
+                    format!(
+                        "[!] {}",
+                        tr(
+                            ru,
+                            "Родительский контроль отключён в этой сборке.",
+                            "Parental control is disabled in this build."
+                        )
+                    ),
+                    inline_kb(vec![vec![cb_btn(
+                        tr(ru, "Главное меню", "Main Menu"),
+                        "menu",
+                    )]]),
+                )
+            }))
+        }
+        "/guest" | "guest_view" => {
+            #[cfg(feature = "parental")]
+            {
+                Some(Box::pin(render_guest_view(state, None)))
+            }
+            #[cfg(not(feature = "parental"))]
+            Some(Box::pin(async move {
+                let ru = current_is_ru(state).await;
+                BotReply::with_kb(
+                    format!(
+                        "[!] {}",
+                        tr(
+                            ru,
+                            "Гостевой режим отключён в этой сборке.",
+                            "Guest mode is disabled in this build."
+                        )
+                    ),
+                    inline_kb(vec![vec![cb_btn(
+                        tr(ru, "Главное меню", "Main Menu"),
+                        "menu",
+                    )]]),
+                )
+            }))
+        }
+        "guest_tog" => {
+            #[cfg(feature = "parental")]
+            {
+                Some(Box::pin(handle_guest_toggle(false, state, core)))
+            }
+            #[cfg(not(feature = "parental"))]
+            Some(Box::pin(async move {
+                let ru = current_is_ru(state).await;
+                BotReply::with_kb(
+                    format!(
+                        "[!] {}",
+                        tr(
+                            ru,
+                            "Гостевой режим отключён в этой сборке.",
+                            "Guest mode is disabled in this build."
+                        )
+                    ),
+                    inline_kb(vec![vec![cb_btn(
+                        tr(ru, "Главное меню", "Main Menu"),
+                        "menu",
+                    )]]),
+                )
+            }))
+        }
+        "guest_iso" => {
+            #[cfg(feature = "parental")]
+            {
+                Some(Box::pin(handle_guest_toggle(true, state, core)))
+            }
+            #[cfg(not(feature = "parental"))]
+            Some(Box::pin(async move {
+                let ru = current_is_ru(state).await;
+                BotReply::with_kb(
+                    format!(
+                        "[!] {}",
+                        tr(
+                            ru,
+                            "Гостевой режим отключён в этой сборке.",
+                            "Guest mode is disabled in this build."
+                        )
+                    ),
+                    inline_kb(vec![vec![cb_btn(
+                        tr(ru, "Главное меню", "Main Menu"),
+                        "menu",
+                    )]]),
+                )
+            }))
+        }
         "/schedules" | "sched_list" => {
-            let page = parse_usize_or(arg, 0);
-            Some(Box::pin(render_schedules_list(state, page, None)))
+            #[cfg(feature = "parental")]
+            {
+                let page = parse_usize_or(arg, 0);
+                Some(Box::pin(render_schedules_list(state, page, None)))
+            }
+            #[cfg(not(feature = "parental"))]
+            Some(Box::pin(async move {
+                let ru = current_is_ru(state).await;
+                BotReply::with_kb(
+                    format!(
+                        "[!] {}",
+                        tr(
+                            ru,
+                            "Расписание отключено в этой сборке.",
+                            "Schedules are disabled in this build."
+                        )
+                    ),
+                    inline_kb(vec![vec![cb_btn(
+                        tr(ru, "Главное меню", "Main Menu"),
+                        "menu",
+                    )]]),
+                )
+            }))
         }
-        "sched_tog" => Some(Box::pin(handle_schedule_toggle(arg.trim(), state, core))),
+        "sched_tog" => {
+            #[cfg(feature = "parental")]
+            {
+                Some(Box::pin(handle_schedule_toggle(arg.trim(), state, core)))
+            }
+            #[cfg(not(feature = "parental"))]
+            Some(Box::pin(async move {
+                let ru = current_is_ru(state).await;
+                BotReply::with_kb(
+                    format!(
+                        "[!] {}",
+                        tr(
+                            ru,
+                            "Расписание отключено в этой сборке.",
+                            "Schedules are disabled in this build."
+                        )
+                    ),
+                    inline_kb(vec![vec![cb_btn(
+                        tr(ru, "Главное меню", "Main Menu"),
+                        "menu",
+                    )]]),
+                )
+            }))
+        }
         _ => None,
     }
 }
@@ -696,6 +882,7 @@ fn split_pair(arg: &str) -> (&str, &str) {
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 fn split_id_last(arg: &str) -> (&str, &str) {
     match arg.trim().rsplit_once(char::is_whitespace) {
         Some((a, b)) => (a.trim(), b.trim()),
@@ -840,7 +1027,10 @@ async fn render_main_menu(state: &Arc<AppState>) -> BotReply {
 
     let sec_on = d.sections.iter().filter(|s| s.enabled).count();
     let src_on = d.outbound_sources.iter().filter(|s| s.enabled).count();
+    #[cfg(feature = "server-inbounds")]
     let srv_on = d.servers.iter().filter(|s| s.enabled).count();
+    #[cfg(not(feature = "server-inbounds"))]
+    let srv_on = 0usize;
     let core_ver = if live.core_version.is_empty() {
         "-"
     } else {
@@ -946,21 +1136,26 @@ async fn render_help(state: &Arc<AppState>) -> BotReply {
          /start, /menu — главная панель управления\n\
          /status, /core — состояние ядра, CPU, RAM и трафика\n\
          /connections — активные сетевые сессии\n\
-         /watchdog — состояние и управление Watchdog\n\
+         /watchdog, /failover — Watchdog и резервирование WAN\n\
          /qos — статус SQM и лимиты устройств\n\
+         /routers — флот управляемых роутеров\n\
          /report — сводный отчёт по роутеру\n\
          /restart — переприменить конфигурацию\n\n\
-         <b>Маршрутизация и источники:</b>\n\
+         <b>Маршрутизация, серверы и LAN:</b>\n\
          /sections — секции маршрутизации и выбор узлов\n\
+         /profile — сценарии маршрутизации\n\
          /sources — подписки, прокси и WARP\n\
          /ping — реальный замер задержки (RTT) через ядро\n\
          /smart — Smart Detect и выученные домены\n\
-         /servers, /devices — VPN-серверы и устройства LAN\n\n\
+         /servers, /devices — VPN-серверы и устройства LAN\n\
+         /parental, /guest, /schedules, /wol — семья, гостевой Wi-Fi, расписание и WoL\n\n\
          <b>Диагностика и обслуживание:</b>\n\
          /speed — тест скорости (Speedtest)\n\
          /test — быстрая проверка сети, DNS и выхода\n\
-         /doctor, /ai_doctor, /trace, /dns, /leak, /fuzzer\n\
-         /updates, /update_lists, /snapshots, /backup\n\n\
+         /doctor, /ai_doctor, /fix — диагностика и автоисправления\n\
+         /trace, /dns, /leak, /fuzzer — трассировка, DNS, утечки и подбор стратегий\n\
+         /logs, /support — журнал событий и багрепорт YAML\n\
+         /updates, /update_lists, /snapshots, /lkg, /rollback, /backup\n\n\
          <b>Настройки бота:</b>\n\
          /bot_settings, /notify, /toggles, /quiet, /lang, /name, /cancel"
     } else {
@@ -969,21 +1164,26 @@ async fn render_help(state: &Arc<AppState>) -> BotReply {
          /start, /menu — main control panel\n\
          /status, /core — core, CPU, RAM and traffic stats\n\
          /connections — live connections list\n\
-         /watchdog — Watchdog status and toggle\n\
+         /watchdog, /failover — Watchdog and WAN failover\n\
          /qos — SQM and per-device bandwidth limits\n\
+         /routers — managed router fleet\n\
          /report — router status summary report\n\
          /restart — apply and reload configuration\n\n\
-         <b>Routing & Sources:</b>\n\
+         <b>Routing, Servers & LAN:</b>\n\
          /sections — routing sections and node selection\n\
+         /profile — routing profiles\n\
          /sources — subscriptions, proxies and WARP\n\
          /ping — real core-verified node RTT checks\n\
          /smart — Smart Detect and learned domains\n\
-         /servers, /devices — VPN servers and LAN devices\n\n\
+         /servers, /devices — VPN servers and LAN devices\n\
+         /parental, /guest, /schedules, /wol — parental, guest Wi-Fi, schedules & WoL\n\n\
          <b>Diagnostics & Maintenance:</b>\n\
          /speed — download speedtest\n\
          /test — quick network, DNS and exit check\n\
-         /doctor, /ai_doctor, /trace, /dns, /leak, /fuzzer\n\
-         /updates, /update_lists, /snapshots, /backup\n\n\
+         /doctor, /ai_doctor, /fix — diagnostics and quick fixes\n\
+         /trace, /dns, /leak, /fuzzer — route trace, DNS, leaks & strategy fuzzer\n\
+         /logs, /support — logs and YAML bug report\n\
+         /updates, /update_lists, /snapshots, /lkg, /rollback, /backup\n\n\
          <b>Bot Settings:</b>\n\
          /bot_settings, /notify, /toggles, /quiet, /lang, /name, /cancel"
     };
@@ -994,7 +1194,10 @@ async fn render_help(state: &Arc<AppState>) -> BotReply {
 }
 
 fn collect_smart_detect_domains(d: &RouterStoreData) -> Vec<String> {
+    #[cfg(feature = "smart-detect")]
     let mut target_ids: Vec<String> = crate::smart_detect::resolve_target_sections(d);
+    #[cfg(not(feature = "smart-detect"))]
+    let mut target_ids: Vec<String> = Vec::new();
     let explicit = d.settings.smart_detect_section.trim();
     if !explicit.is_empty() && !target_ids.iter().any(|x| x == explicit) {
         target_ids.push(explicit.to_string());
@@ -1634,7 +1837,14 @@ pub(crate) async fn render_smart_detect_view(state: &Arc<AppState>) -> BotReply 
     let target_sections = if !d.settings.smart_detect_section.trim().is_empty() {
         vec![d.settings.smart_detect_section.trim().to_string()]
     } else {
-        crate::smart_detect::resolve_target_sections(&d)
+        #[cfg(feature = "smart-detect")]
+        {
+            crate::smart_detect::resolve_target_sections(&d)
+        }
+        #[cfg(not(feature = "smart-detect"))]
+        {
+            Vec::new()
+        }
     };
     if !target_sections.is_empty() {
         lines.push(format!(
@@ -2425,22 +2635,6 @@ async fn handle_sec_mode(
     render_section_view(state, core, sec_id, Some(note)).await
 }
 
-fn url_encode_proxy_tag(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for b in raw.as_bytes() {
-        match *b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*b as char);
-            }
-            _ => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "%{b:02X}");
-            }
-        }
-    }
-    out
-}
-
 fn candidate_section_group_tags(
     sec: &RoutingSection,
     clash_proxies: Option<&Value>,
@@ -2715,47 +2909,8 @@ async fn handle_sec_pick(
     core: &Arc<CoreManager>,
 ) -> BotReply {
     let ru = current_is_ru(state).await;
-    let sec_opt = state
-        .data
-        .read()
-        .await
-        .sections
-        .iter()
-        .find(|s| s.id == sec_id)
-        .cloned();
     let note = match Box::pin(core.select_section_node(sec_id, tag)).await {
         Ok(()) => {
-            if let Some(sec) = sec_opt {
-                let clash_proxies = Box::pin(core.clash_request("GET", "/proxies", None))
-                    .await
-                    .ok();
-                let payload = serde_json::json!({ "name": tag }).to_string();
-                let candidates = candidate_section_group_tags(&sec, clash_proxies.as_ref());
-                let mut switched_via_group = false;
-                for group_tag in candidates {
-                    if let Some(px_map) = clash_proxies
-                        .as_ref()
-                        .and_then(|v| v.get("proxies"))
-                        .and_then(Value::as_object)
-                        && !px_map.contains_key(&group_tag)
-                    {
-                        continue;
-                    }
-                    let encoded = url_encode_proxy_tag(&group_tag);
-                    if Box::pin(core.clash_request(
-                        "PUT",
-                        &format!("/proxies/{encoded}"),
-                        Some(&payload),
-                    ))
-                    .await
-                    .is_ok()
-                    {
-                        switched_via_group = true;
-                        break;
-                    }
-                }
-                let _ = switched_via_group;
-            }
             let node_display = {
                 let d_snap = state.data.read().await.clone();
                 let tag_map = crate::ubus_bridge::build_telemetry_tag_display_map(&d_snap);
@@ -4802,6 +4957,7 @@ async fn handle_import_subscription_or_uri(
 // 5. Inbound VPN Servers
 // =========================================================================
 
+#[cfg(feature = "server-inbounds")]
 fn resolve_public_host_override<'a>(
     d: &'a RouterStoreData,
     srv: &'a InboundServer,
@@ -4818,6 +4974,7 @@ fn resolve_public_host_override<'a>(
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 async fn render_servers_list(
     state: &Arc<AppState>,
     page: usize,
@@ -4886,6 +5043,7 @@ async fn render_servers_list(
     BotReply::with_kb(lines.join("\n"), inline_kb(rows))
 }
 
+#[cfg(feature = "server-inbounds")]
 async fn render_server_view(
     state: &Arc<AppState>,
     srv_id: &str,
@@ -4981,6 +5139,7 @@ async fn render_server_view(
     BotReply::with_kb(lines.join("\n"), inline_kb(rows))
 }
 
+#[cfg(feature = "server-inbounds")]
 async fn handle_srv_toggle(
     srv_id: &str,
     state: &Arc<AppState>,
@@ -5009,6 +5168,7 @@ async fn handle_srv_toggle(
     render_server_view(state, srv_id, Some(note)).await
 }
 
+#[cfg(feature = "server-inbounds")]
 async fn handle_srv_uri(srv_id: &str, state: &Arc<AppState>) -> BotReply {
     let d = state.data.read().await.clone();
     let ru = is_ru(&d);
@@ -5037,6 +5197,7 @@ async fn handle_srv_uri(srv_id: &str, state: &Arc<AppState>) -> BotReply {
     )
 }
 
+#[cfg(feature = "server-inbounds")]
 async fn handle_srv_wg(srv_id: &str, state: &Arc<AppState>) -> BotReply {
     let d = state.data.read().await.clone();
     let ru = is_ru(&d);
@@ -5062,7 +5223,11 @@ async fn handle_srv_wg(srv_id: &str, state: &Arc<AppState>) -> BotReply {
         tr(ru, "<- Сервер", "<- Server"),
         &format!("srv_view {}", srv.id),
     )]]);
-    let caption = format!("{} ({})", srv.label, srv.protocol);
+    let caption = format!(
+        "{} ({})",
+        escape_html(&srv.label),
+        escape_html(&srv.protocol)
+    );
     BotReply::with_doc(
         format!(
             "<b>{}</b>: <code>{}</code>",
@@ -5076,6 +5241,7 @@ async fn handle_srv_wg(srv_id: &str, state: &Arc<AppState>) -> BotReply {
     )
 }
 
+#[cfg(feature = "server-inbounds")]
 async fn handle_srv_sub(state: &Arc<AppState>) -> BotReply {
     let d = state.data.read().await.clone();
     let ru = is_ru(&d);
@@ -5129,6 +5295,7 @@ async fn handle_srv_sub(state: &Arc<AppState>) -> BotReply {
     )
 }
 
+#[cfg(feature = "server-inbounds")]
 async fn render_server_new_menu(state: &Arc<AppState>) -> BotReply {
     let ru = current_is_ru(state).await;
     let mut rows = Vec::new();
@@ -5153,6 +5320,7 @@ async fn render_server_new_menu(state: &Arc<AppState>) -> BotReply {
     )
 }
 
+#[cfg(feature = "server-inbounds")]
 fn pick_free_server_port(d: &RouterStoreData, preferred: u16) -> u16 {
     let mut used: HashSet<u16> = HashSet::new();
     used.insert(d.settings.listen_port);
@@ -5178,26 +5346,32 @@ fn pick_free_server_port(d: &RouterStoreData, preferred: u16) -> u16 {
     44300
 }
 
+#[cfg(feature = "server-inbounds")]
 fn json_str(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+#[cfg(feature = "server-inbounds")]
 fn json_u16(v: &Value, key: &str) -> u16 {
     v.get(key).and_then(Value::as_u64).unwrap_or(0) as u16
 }
 
+#[cfg(feature = "server-inbounds")]
 fn json_u32(v: &Value, key: &str) -> u32 {
     v.get(key).and_then(Value::as_u64).unwrap_or(0) as u32
 }
 
+#[cfg(feature = "server-inbounds")]
 fn json_u64(v: &Value, key: &str) -> u64 {
     v.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
+#[cfg(feature = "server-inbounds")]
 fn json_bool(v: &Value, key: &str) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
+#[cfg(feature = "server-inbounds")]
 async fn handle_srv_create(
     proto_raw: &str,
     state: &Arc<AppState>,
@@ -5328,6 +5502,7 @@ async fn handle_srv_create(
     }
 }
 
+#[cfg(feature = "server-inbounds")]
 async fn render_server_clients(
     state: &Arc<AppState>,
     srv_id: &str,
@@ -5383,13 +5558,18 @@ async fn render_server_clients(
                 fmt_bytes(cli.up),
                 fmt_bytes(cli.down)
             ));
+            let cli_key = if cli.id.trim().is_empty() {
+                idx.to_string()
+            } else {
+                cli.id.trim().to_string()
+            };
             rows.push(vec![cb_btn(
                 &format!(
                     "{} {}",
                     status_badge(cli.enabled),
                     truncate_label(cname, 24)
                 ),
-                &format!("srv_client_tog {} {idx}", srv.id),
+                &format!("srv_client_tog {} {cli_key}", srv.id),
             )]);
         }
     }
@@ -5408,9 +5588,10 @@ async fn render_server_clients(
     BotReply::with_kb(lines.join("\n"), inline_kb(rows))
 }
 
+#[cfg(feature = "server-inbounds")]
 async fn handle_srv_client_toggle(
     srv_id: &str,
-    idx: usize,
+    client_key: &str,
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
 ) -> BotReply {
@@ -5419,7 +5600,18 @@ async fn handle_srv_client_toggle(
     let Some(srv) = candidate.servers.iter_mut().find(|s| s.id == srv_id) else {
         return render_servers_list(state, 0, None).await;
     };
-    let Some(cli) = srv.clients.get_mut(idx) else {
+    let trimmed_key = client_key.trim();
+    let matched_idx = srv
+        .clients
+        .iter()
+        .position(|c| !trimmed_key.is_empty() && c.id.trim() == trimmed_key)
+        .or_else(|| {
+            trimmed_key
+                .parse::<usize>()
+                .ok()
+                .filter(|&i| i < srv.clients.len())
+        });
+    let Some(idx) = matched_idx else {
         return render_server_clients(
             state,
             srv_id,
@@ -5428,6 +5620,7 @@ async fn handle_srv_client_toggle(
         )
         .await;
     };
+    let cli = &mut srv.clients[idx];
     cli.enabled = !cli.enabled;
     let enabled_now = cli.enabled;
     let kick_user = if !cli.name.trim().is_empty() {
@@ -5512,6 +5705,36 @@ fn device_display_name(dev: &LanDevice) -> &str {
     }
 }
 
+fn device_callback_key(dev: &LanDevice, idx: usize) -> String {
+    let ip = dev.ip.trim();
+    if ip.is_empty() {
+        idx.to_string()
+    } else {
+        ip.to_string()
+    }
+}
+
+fn resolve_device_by_key<'a>(
+    devices: &'a [LanDevice],
+    key: &str,
+) -> Option<(usize, &'a LanDevice)> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((idx, dev)) = devices
+        .iter()
+        .enumerate()
+        .find(|(_, d)| d.ip.trim() == trimmed)
+    {
+        return Some((idx, dev));
+    }
+    if let Ok(idx) = trimmed.parse::<usize>() {
+        return devices.get(idx).map(|d| (idx, d));
+    }
+    None
+}
+
 async fn render_devices_list(
     state: &Arc<AppState>,
     page: usize,
@@ -5561,9 +5784,10 @@ async fn render_devices_list(
                 escape_html(&dev.ip),
                 escape_html(route)
             ));
+            let dev_key = device_callback_key(dev, idx);
             rows.push(vec![cb_btn(
                 &format!("{} ({})", truncate_label(name, 16), dev.ip),
-                &format!("dev_view {idx}"),
+                &format!("dev_view {dev_key}"),
             )]);
         }
     }
@@ -5580,14 +5804,18 @@ async fn render_devices_list(
     BotReply::with_kb(lines.join("\n"), inline_kb(rows))
 }
 
-async fn render_device_view(state: &Arc<AppState>, idx: usize, notice: Option<String>) -> BotReply {
+async fn render_device_view(
+    state: &Arc<AppState>,
+    dev_key: &str,
+    notice: Option<String>,
+) -> BotReply {
     state.touch_telemetry_access();
     let d = state.data.read().await.clone();
     let live = state.live.read().await.clone();
     let ru = is_ru(&d);
     let devices = collect_devices(&d, &live);
 
-    let Some(dev) = devices.get(idx) else {
+    let Some((idx, dev)) = resolve_device_by_key(&devices, dev_key) else {
         return render_devices_list(
             state,
             0,
@@ -5595,6 +5823,7 @@ async fn render_device_view(state: &Arc<AppState>, idx: usize, notice: Option<St
         )
         .await;
     };
+    let stable_key = device_callback_key(dev, idx);
 
     let name = device_display_name(dev);
     let is_excluded = d.sections.iter().any(|s| s.excluded_ips.contains(&dev.ip));
@@ -5656,7 +5885,7 @@ async fn render_device_view(state: &Arc<AppState>, idx: usize, notice: Option<St
             let mark = if dev.routed_section == s.id { "* " } else { "" };
             cb_btn(
                 &format!("{mark}{}", truncate_label(section_display_name(s), 16)),
-                &format!("dev_sec {idx} {}", s.id),
+                &format!("dev_sec {stable_key} {}", s.id),
             )
         })
         .collect();
@@ -5667,20 +5896,20 @@ async fn render_device_view(state: &Arc<AppState>, idx: usize, notice: Option<St
     rows.push(vec![
         cb_btn(
             tr(ru, "Сброс (правила)", "Default (Clear)"),
-            &format!("dev_sec {idx} clear"),
+            &format!("dev_sec {stable_key} clear"),
         ),
         cb_btn(
             tr(ru, "Исключить (Direct)", "Exclude IP"),
-            &format!("dev_sec {idx} exclude"),
+            &format!("dev_sec {stable_key} exclude"),
         ),
     ]);
 
     let mut action_row = vec![cb_btn(
         tr(ru, "Заблокировать", "Block Device"),
-        &format!("dev_block {idx}"),
+        &format!("dev_block {stable_key}"),
     )];
     if !dev.mac.is_empty() {
-        action_row.push(cb_btn("Wake-on-LAN", &format!("dev_wol {idx}")));
+        action_row.push(cb_btn("Wake-on-LAN", &format!("dev_wol {stable_key}")));
     }
     rows.push(action_row);
     rows.push(vec![
@@ -5695,7 +5924,7 @@ async fn render_device_view(state: &Arc<AppState>, idx: usize, notice: Option<St
 }
 
 async fn handle_dev_section(
-    idx: usize,
+    dev_key: &str,
     sec_arg: &str,
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -5705,7 +5934,7 @@ async fn handle_dev_section(
     let ru = is_ru(&d_snap);
     let devices = collect_devices(&d_snap, &live_snap);
 
-    let Some(dev) = devices.get(idx) else {
+    let Some((idx, dev)) = resolve_device_by_key(&devices, dev_key) else {
         return render_devices_list(
             state,
             0,
@@ -5713,6 +5942,7 @@ async fn handle_dev_section(
         )
         .await;
     };
+    let stable_key = device_callback_key(dev, idx);
     let ip = dev.ip.clone();
     let mut candidate = d_snap;
 
@@ -5745,7 +5975,7 @@ async fn handle_dev_section(
     } else {
         return render_device_view(
             state,
-            idx,
+            &stable_key,
             Some(tr(ru, "[ERR] Секция не найдена", "[ERR] Section not found").to_string()),
         )
         .await;
@@ -5755,16 +5985,20 @@ async fn handle_dev_section(
         Ok(()) => format!("[OK] {action_desc}"),
         Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
     };
-    render_device_view(state, idx, Some(note)).await
+    render_device_view(state, &stable_key, Some(note)).await
 }
 
-async fn handle_dev_block(idx: usize, state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
+async fn handle_dev_block(
+    dev_key: &str,
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> BotReply {
     let d_snap = Box::new(state.data.read().await.clone());
     let live_snap = state.live.read().await.clone();
     let ru = is_ru(&d_snap);
     let devices = collect_devices(&d_snap, &live_snap);
 
-    let Some(dev) = devices.get(idx) else {
+    let Some((idx, dev)) = resolve_device_by_key(&devices, dev_key) else {
         return render_devices_list(
             state,
             0,
@@ -5772,6 +6006,7 @@ async fn handle_dev_block(idx: usize, state: &Arc<AppState>, core: &Arc<CoreMana
         )
         .await;
     };
+    let stable_key = device_callback_key(dev, idx);
     let ip = dev.ip.clone();
     let mut candidate = d_snap;
 
@@ -5812,16 +6047,16 @@ async fn handle_dev_block(idx: usize, state: &Arc<AppState>, core: &Arc<CoreMana
         ),
         Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
     };
-    render_device_view(state, idx, Some(note)).await
+    render_device_view(state, &stable_key, Some(note)).await
 }
 
-async fn handle_dev_wol(idx: usize, state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
+async fn handle_dev_wol(dev_key: &str, state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
     let d = state.data.read().await.clone();
     let live = state.live.read().await.clone();
     let ru = is_ru(&d);
     let devices = collect_devices(&d, &live);
 
-    let Some(dev) = devices.get(idx) else {
+    let Some((idx, dev)) = resolve_device_by_key(&devices, dev_key) else {
         return render_devices_list(
             state,
             0,
@@ -5829,10 +6064,11 @@ async fn handle_dev_wol(idx: usize, state: &Arc<AppState>, core: &Arc<CoreManage
         )
         .await;
     };
+    let stable_key = device_callback_key(dev, idx);
     if dev.mac.trim().is_empty() {
         return render_device_view(
             state,
-            idx,
+            &stable_key,
             Some(
                 tr(
                     ru,
@@ -5857,7 +6093,7 @@ async fn handle_dev_wol(idx: usize, state: &Arc<AppState>, core: &Arc<CoreManage
         ),
         Err(e) => format!("[ERR] WoL: {}", escape_html(&e.to_string())),
     };
-    render_device_view(state, idx, Some(note)).await
+    render_device_view(state, &stable_key, Some(note)).await
 }
 
 async fn handle_wol_command(arg: &str, state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
@@ -5867,13 +6103,14 @@ async fn handle_wol_command(arg: &str, state: &Arc<AppState>, core: &Arc<CoreMan
     let devices = collect_devices(&d, &live);
 
     if !arg.is_empty() {
-        if let Some((idx, _)) = devices.iter().enumerate().find(|(_, dev)| {
+        if let Some((idx, dev)) = devices.iter().enumerate().find(|(_, dev)| {
             dev.mac.eq_ignore_ascii_case(arg)
                 || dev.ip == arg
                 || dev.hostname.eq_ignore_ascii_case(arg)
                 || dev.custom_name.eq_ignore_ascii_case(arg)
         }) {
-            return handle_dev_wol(idx, state, core).await;
+            let key = device_callback_key(dev, idx);
+            return handle_dev_wol(&key, state, core).await;
         }
         let msg = match Box::pin(core.send_wake_on_lan(arg, "br-lan")).await {
             Ok(()) => format!("[OK] WoL -> <code>{}</code>", escape_html(arg)),
@@ -5908,9 +6145,10 @@ async fn handle_wol_command(arg: &str, state: &Arc<AppState>, core: &Arc<CoreMan
             escape_html(&dev.mac),
             escape_html(&dev.ip)
         ));
+        let dev_key = device_callback_key(dev, idx);
         rows.push(vec![cb_btn(
             &format!("WoL: {} ({})", truncate_label(name, 16), dev.mac),
-            &format!("dev_wol {idx}"),
+            &format!("dev_wol {dev_key}"),
         )]);
     }
     if rows.is_empty() {
@@ -5930,6 +6168,7 @@ async fn handle_wol_command(arg: &str, state: &Arc<AppState>, core: &Arc<CoreMan
     BotReply::with_kb(lines.join("\n"), inline_kb(rows))
 }
 
+#[cfg(feature = "parental")]
 async fn render_parental_list(
     state: &Arc<AppState>,
     page: usize,
@@ -6004,6 +6243,7 @@ async fn render_parental_list(
     BotReply::with_kb(lines.join("\n"), inline_kb(rows))
 }
 
+#[cfg(feature = "parental")]
 async fn handle_parental_toggle(
     prof_id: &str,
     state: &Arc<AppState>,
@@ -6032,6 +6272,7 @@ async fn handle_parental_toggle(
     render_parental_list(state, 0, Some(note)).await
 }
 
+#[cfg(feature = "parental")]
 async fn render_guest_view(state: &Arc<AppState>, notice: Option<String>) -> BotReply {
     let d = state.data.read().await.clone();
     let ru = is_ru(&d);
@@ -6099,6 +6340,7 @@ async fn render_guest_view(state: &Arc<AppState>, notice: Option<String>) -> Bot
     BotReply::with_kb(lines.join("\n"), kb)
 }
 
+#[cfg(feature = "parental")]
 async fn handle_guest_toggle(
     toggle_iso: bool,
     state: &Arc<AppState>,
@@ -6125,6 +6367,7 @@ async fn handle_guest_toggle(
     render_guest_view(state, Some(note)).await
 }
 
+#[cfg(feature = "parental")]
 async fn render_schedules_list(
     state: &Arc<AppState>,
     page: usize,
@@ -6209,6 +6452,7 @@ async fn render_schedules_list(
     BotReply::with_kb(lines.join("\n"), inline_kb(rows))
 }
 
+#[cfg(feature = "parental")]
 async fn handle_schedule_toggle(
     sched_id: &str,
     state: &Arc<AppState>,
@@ -6264,10 +6508,12 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
     out
 }
 
+#[cfg(feature = "server-inbounds")]
 trait StrFallback {
     fn if_empty_then(self, fallback: &str) -> String;
 }
 
+#[cfg(feature = "server-inbounds")]
 impl StrFallback for String {
     fn if_empty_then(self, fallback: &str) -> String {
         if self.trim().is_empty() {

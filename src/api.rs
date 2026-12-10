@@ -2933,6 +2933,18 @@ async fn dispatch_api(
                         srv.clients_managed = existing.clients_managed;
                         srv.clients = existing.clients.clone();
                     }
+                    // Drop stale Mieru port-range when the primary listen_port moves outside it.
+                    if srv.protocol.eq_ignore_ascii_case("mieru")
+                        && srv.listen_port != existing.listen_port
+                        && !srv.listen_port_range.trim().is_empty()
+                        && srv.listen_port_range.trim() == existing.listen_port_range.trim()
+                        && !crate::store::port_in_range_spec(
+                            srv.listen_port,
+                            &srv.listen_port_range,
+                        )
+                    {
+                        srv.listen_port_range.clear();
+                    }
                     *existing = srv;
                 } else {
                     candidate.servers.push(srv);
@@ -9972,6 +9984,9 @@ mod tests {
             .build()
             .expect("build rt");
         rt.block_on(async {
+            let _clash_guard = crate::core_mgr::CoreManager::test_clash_cred_lock()
+                .lock()
+                .await;
             let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind mock ws");

@@ -5544,6 +5544,25 @@ impl InboundServer {
     }
 }
 
+#[cfg(feature = "server-inbounds")]
+pub(crate) fn port_in_range_spec(port: u16, spec: &str) -> bool {
+    if port == 0 {
+        return false;
+    }
+    for tok in spec.split([',', ' ', '\t']).filter(|s| !s.is_empty()) {
+        if let Some((a, b)) = tok.split_once('-').or_else(|| tok.split_once(':'))
+            && let (Ok(lo), Ok(hi)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>())
+            && lo <= port
+            && port <= hi
+        {
+            return true;
+        } else if tok.trim().parse::<u16>().ok() == Some(port) {
+            return true;
+        }
+    }
+    false
+}
+
 impl RouterStoreData {
     pub fn seed_defaults(&mut self) {
         if self.conditions.is_empty() {

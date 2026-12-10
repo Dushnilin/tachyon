@@ -6827,13 +6827,10 @@ fn build_outbound_metadata_and_links_with_prepared(
             std::collections::HashMap::new();
         if include_links {
             for node in &src.cached_nodes {
-                if !node.raw_uri.trim().is_empty() {
-                    uri_by_tag.insert(node.tag.clone(), node.raw_uri.clone());
+                if let Some(link) = crate::config_gen::effective_node_copy_uri(node) {
+                    uri_by_tag.insert(node.tag.clone(), link.clone());
                     if !src.node_prefix.trim().is_empty() {
-                        uri_by_tag.insert(
-                            format!("{}{}", src.node_prefix, node.tag),
-                            node.raw_uri.clone(),
-                        );
+                        uri_by_tag.insert(format!("{}{}", src.node_prefix, node.tag), link);
                     }
                 }
             }
@@ -6960,7 +6957,13 @@ fn build_outbound_metadata_and_links_with_prepared(
             if let Some(port) = out_val.get("server_port").and_then(Value::as_u64) {
                 ports.entry(tag.clone()).or_insert_with(|| json!(port));
             }
-            if let Some(raw_uri) = lookup_uri_by_tag(&uri_by_tag, tag) {
+            if let Some(raw_uri) = lookup_uri_by_tag(&uri_by_tag, tag)
+                .filter(|u| crate::config_gen::is_copyable_share_uri(u))
+                .map(str::to_string)
+                .or_else(|| {
+                    crate::config_gen::synthesize_share_uri_from_outbound_json(tag, out_val)
+                })
+            {
                 links.insert(tag.clone(), json!(raw_uri));
             }
             source_ids.insert(tag.clone(), json!(src.id));
@@ -7424,15 +7427,11 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
         let mut link_by_tag: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
         for node in &src.cached_nodes {
-            let trimmed = node.raw_uri.trim();
-            if !trimmed.is_empty() {
-                raw_links.push(trimmed.to_string());
-                link_by_tag.insert(node.tag.clone(), trimmed.to_string());
+            if let Some(link) = crate::config_gen::effective_node_copy_uri(node) {
+                raw_links.push(link.clone());
+                link_by_tag.insert(node.tag.clone(), link.clone());
                 if !src.node_prefix.trim().is_empty() {
-                    link_by_tag.insert(
-                        format!("{}{}", src.node_prefix, node.tag),
-                        trimmed.to_string(),
-                    );
+                    link_by_tag.insert(format!("{}{}", src.node_prefix, node.tag), link);
                 }
             }
         }
@@ -7455,9 +7454,15 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
                 continue;
             }
             let mut ob_val = ob_val.clone();
+            let resolved_link = lookup_uri_by_tag(&link_by_tag, tag)
+                .filter(|u| crate::config_gen::is_copyable_share_uri(u))
+                .map(str::to_string)
+                .or_else(|| {
+                    crate::config_gen::synthesize_share_uri_from_outbound_json(tag, &ob_val)
+                });
             if let Some(obj) = ob_val.as_object_mut() {
                 obj.entry("tag").or_insert_with(|| json!(tag));
-                if let Some(lnk) = lookup_uri_by_tag(&link_by_tag, tag) {
+                if let Some(lnk) = resolved_link {
                     obj.insert("share_link".into(), json!(lnk));
                 }
             }
@@ -7467,10 +7472,14 @@ pub fn sync_section_cache(store: &crate::store::RouterStoreData) {
         if !src.enabled && outbounds_arr.is_empty() {
             for node in &src.cached_nodes {
                 let mut ob = node.outbound_json.clone();
+                let copy_uri = crate::config_gen::effective_node_copy_uri(node);
                 if let Some(obj) = ob.as_object_mut() {
                     obj.entry("tag").or_insert_with(|| json!(node.tag));
-                    if !node.raw_uri.trim().is_empty() {
-                        obj.insert("share_link".into(), json!(node.raw_uri.trim()));
+                    if let Some(lnk) = copy_uri {
+                        obj.insert("share_link".into(), json!(lnk));
+                    } else {
+                        obj.remove("share_link");
+                        obj.remove("link");
                     }
                 }
                 outbounds_arr.push(ob);
@@ -25124,6 +25133,8 @@ tls=TLSv1.3
 
     #[tokio::test]
     async fn test_get_proxies_ttl_cache_avoids_redundant_clash_requests_and_invalidates() {
+        let _uci_guard = test_uci_snapshot_lock().lock().await;
+        let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -26659,6 +26670,7 @@ tls=TLSv1.3
                     .unwrap();
                 rt.block_on(Box::pin(async {
             let _test_uci_guard = test_uci_snapshot_lock().lock().await;
+            let _clash_guard = CoreManager::test_clash_cred_lock().lock().await;
             let dir = std::env::temp_dir().join(format!(
                 "tachyon_ubus_temp_ov_test_{}_{:08x}",
                 std::process::id(),

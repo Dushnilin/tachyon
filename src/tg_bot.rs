@@ -131,15 +131,26 @@ impl BotReply {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PendingPromptKind {
-    AddDomainToSection { sec_id: String },
-    RemoveDomainFromSection { sec_id: String },
-    AddIpToSection { sec_id: String },
-    UpdateFptnToken { sec_id: String },
-    UpdateSourceFptnToken { src_id: String },
+    AddDomainToSection {
+        sec_id: String,
+    },
+    RemoveDomainFromSection {
+        sec_id: String,
+    },
+    AddIpToSection {
+        sec_id: String,
+    },
+    UpdateFptnToken {
+        sec_id: String,
+    },
+    UpdateSourceFptnToken {
+        src_id: String,
+    },
     AddSubscriptionOrUri,
     RouteTraceInput,
     DnsCheckInput,
     AiDoctorQuestion,
+    #[cfg(feature = "fuzzer")]
     FuzzerCustomTarget,
     CreateSnapshotName,
     ImportSnapshotPayload,
@@ -148,10 +159,17 @@ pub(crate) enum PendingPromptKind {
     SetBotFallbackSocks,
     AddAdminId,
     CreateSectionLabel,
-    RenameSection { sec_id: String },
+    RenameSection {
+        sec_id: String,
+    },
     FleetAddName,
-    FleetAddUrl { name: String },
-    FleetAddToken { name: String, url: String },
+    FleetAddUrl {
+        name: String,
+    },
+    FleetAddToken {
+        name: String,
+        url: String,
+    },
 }
 
 #[derive(Default)]
@@ -215,10 +233,14 @@ pub(crate) fn cb_btn(label: &str, cmd: &str) -> serde_json::Value {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
 
-    if let Some(existing) = guard.rev.get(cmd) {
+    if let Some(existing) = guard.rev.get(cmd).cloned() {
+        if let Some(pos) = guard.order.iter().position(|k| k == &existing) {
+            guard.order.remove(pos);
+        }
+        guard.order.push_back(existing.clone());
         return json!({
             "text": label,
-            "callback_data": existing.clone(),
+            "callback_data": existing,
         });
     }
 
@@ -1407,16 +1429,26 @@ impl OutboxRetryState {
     }
 }
 
-async fn drain_telegram_outbox(
-    token: &str,
-    admins: &[i64],
-    header: &str,
+fn should_suppress_outbox_message(
     quiet_now: bool,
-    proxy_url: Option<&str>,
+    critical: bool,
+    quiet_hours_critical_bypass: bool,
+) -> bool {
+    quiet_now && (!critical || !quiet_hours_critical_bypass)
+}
+
+struct OutboxDrainCtx<'a> {
+    token: &'a str,
+    admins: &'a [i64],
+    header: &'a str,
+    quiet_now: bool,
+    quiet_hours_critical_bypass: bool,
+    proxy_url: Option<&'a str>,
     direct_fallback: bool,
-    retry_state: &mut OutboxRetryState,
-) {
-    let current_bot_id = bot_id_from_token(token);
+}
+
+async fn drain_telegram_outbox(ctx: &OutboxDrainCtx<'_>, retry_state: &mut OutboxRetryState) {
+    let current_bot_id = bot_id_from_token(ctx.token);
     let outbox = tg_outbox_dir();
     let entries = list_outbox_entries(&outbox);
     let now = unix_now_secs();
@@ -1445,19 +1477,23 @@ async fn drain_telegram_outbox(
                 continue;
             }
             let critical = is_critical_outbox_message(&notice.text, notice.dedup_key.as_deref());
-            if quiet_now && !critical {
+            if should_suppress_outbox_message(
+                ctx.quiet_now,
+                critical,
+                ctx.quiet_hours_critical_bypass,
+            ) {
                 let _ = std::fs::remove_file(&path);
                 retry_state.record_success(&path);
                 continue;
             }
             match transport::send_tg_message(
-                token,
+                ctx.token,
                 notice.chat_id,
                 &notice.text,
                 None,
                 false,
-                proxy_url,
-                direct_fallback,
+                ctx.proxy_url,
+                ctx.direct_fallback,
             )
             .await
             {
@@ -1475,23 +1511,25 @@ async fn drain_telegram_outbox(
             }
             continue;
         }
-        if quiet_now && !is_critical_outbox_message(&raw_text, None) {
+        let critical = is_critical_outbox_message(&raw_text, None);
+        if should_suppress_outbox_message(ctx.quiet_now, critical, ctx.quiet_hours_critical_bypass)
+        {
             let _ = std::fs::remove_file(&path);
             retry_state.record_success(&path);
             continue;
         }
-        let html = format_outbox_html(&raw_text, header);
+        let html = format_outbox_html(&raw_text, ctx.header);
         let mut any_ok = false;
         let mut last_err: Option<anyhow::Error> = None;
-        for chat_id in crate::store::dedup_admin_ids(admins.iter().copied()) {
+        for chat_id in crate::store::dedup_admin_ids(ctx.admins.iter().copied()) {
             match transport::send_tg_message(
-                token,
+                ctx.token,
                 chat_id,
                 &html,
                 None,
                 false,
-                proxy_url,
-                direct_fallback,
+                ctx.proxy_url,
+                ctx.direct_fallback,
             )
             .await
             {
@@ -1515,7 +1553,7 @@ async fn drain_telegram_outbox(
 }
 
 pub async fn send_test_notification(state: &Arc<AppState>) -> anyhow::Result<usize> {
-    let (token, admins, proxy_opt, direct_fallback, header, ru) = {
+    let (token, admins, proxy_opt, direct_fallback, header, ru, marker_style) = {
         let d = state.data.read().await;
         let core_running = state.live.read().await.core_running;
         (
@@ -1525,8 +1563,10 @@ pub async fn send_test_notification(state: &Arc<AppState>) -> anyhow::Result<usi
             d.telegram.bot_direct_fallback,
             build_message_header(&d),
             is_ru(&d),
+            d.telegram.marker_style.clone(),
         )
     };
+    markers::set_marker_style(&marker_style);
     if token.is_empty() || admins.is_empty() {
         anyhow::bail!(
             "{}",
@@ -1776,6 +1816,7 @@ fn dispatch_callback_query<'a>(
     core: &'a Arc<CoreManager>,
 ) -> Pin<Box<dyn Future<Output = BotReply> + Send + 'a>> {
     Box::pin(async move {
+        clear_chat_prompt(chat_id);
         let resolved = resolve_callback_data(raw_data);
         let trimmed = resolved.trim();
         if trimmed.is_empty() {
@@ -1796,10 +1837,6 @@ fn dispatch_callback_query<'a>(
         } else {
             cmd_clean.to_string()
         };
-
-        if matches!(cmd_norm.as_str(), "/start" | "/menu" | "menu") {
-            clear_chat_prompt(chat_id);
-        }
 
         dispatch_command_or_callback(&cmd_norm, rest_arg, chat_id, state, core).await
     })
@@ -2094,11 +2131,14 @@ pub(crate) struct BotEventObserver {
     section_active_nodes: HashMap<String, String>,
     clash_active_nodes: HashMap<String, String>,
     sub_state: HashMap<String, SubObservedState>,
+    #[cfg(feature = "parental")]
     parental_blocked: HashMap<String, bool>,
     smart_detect_domain_count: usize,
     smart_detect_domains: HashSet<String>,
     last_clash_poll_unix: i64,
+    #[cfg(feature = "server-inbounds")]
     last_cert_check_unix: i64,
+    #[cfg(feature = "server-inbounds")]
     warned_cert_paths: HashSet<String>,
     pub(crate) alert_cooldown_secs: i64,
     pub(crate) last_crash_alerts: HashMap<String, i64>,
@@ -2589,6 +2629,7 @@ fn push_bounded_key(q: &mut VecDeque<String>, key: String, max: usize) -> bool {
     true
 }
 
+#[cfg(feature = "server-inbounds")]
 async fn check_cert_expiring_soon(path: &str) -> bool {
     if cfg!(windows) || path.trim().is_empty() || !std::path::Path::new(path).exists() {
         return false;
@@ -2877,14 +2918,18 @@ async fn observe_and_notify_events(
     let ru = is_ru(&d);
     obs.alert_cooldown_secs = i64::from(d.telegram.alert_cooldown_secs.clamp(30, 86_400));
 
-    let mut cur_parental = HashMap::new();
-    for prof in &d.profiles {
-        let blocked = prof.enabled
-            && (prof.paused_until_unix > now
-                || (prof.daily_quota_minutes > 0
-                    && prof.used_minutes_today >= prof.daily_quota_minutes));
-        cur_parental.insert(prof.id.clone(), blocked);
-    }
+    #[cfg(feature = "parental")]
+    let cur_parental = {
+        let mut map = HashMap::new();
+        for prof in &d.profiles {
+            let blocked = prof.enabled
+                && (prof.paused_until_unix > now
+                    || (prof.daily_quota_minutes > 0
+                        && prof.used_minutes_today >= prof.daily_quota_minutes));
+            map.insert(prof.id.clone(), blocked);
+        }
+        map
+    };
 
     let mut cur_smart_domains: Vec<String> = Vec::new();
     for cond in d
@@ -2930,7 +2975,10 @@ async fn observe_and_notify_events(
             }
         }
         let _ = collect_subscription_notifications(obs, &d, ru);
-        obs.parental_blocked = cur_parental;
+        #[cfg(feature = "parental")]
+        {
+            obs.parental_blocked = cur_parental;
+        }
         obs.smart_detect_domain_count = cur_smart_count;
         obs.smart_detect_domains = cur_smart_domains.into_iter().collect();
         obs.last_clash_poll_unix = now;
@@ -3061,23 +3109,26 @@ async fn observe_and_notify_events(
         emit_observed_notice(obs, &d, kind, &txt, now);
     }
 
-    for (pid, &blocked) in &cur_parental {
-        if obs.parental_blocked.get(pid).copied() == Some(false) && blocked {
-            let txt = if ru {
-                format!(
-                    "<b>Семейный режим:</b> профиль <code>{}</code> ограничен (пауза или квота)",
-                    escape_html(pid)
-                )
-            } else {
-                format!(
-                    "<b>Parental Control:</b> profile <code>{}</code> paused or quota reached",
-                    escape_html(pid)
-                )
-            };
-            emit_observed_notice(obs, &d, "parental", &txt, now);
+    #[cfg(feature = "parental")]
+    {
+        for (pid, &blocked) in &cur_parental {
+            if obs.parental_blocked.get(pid).copied() == Some(false) && blocked {
+                let txt = if ru {
+                    format!(
+                        "<b>Семейный режим:</b> профиль <code>{}</code> ограничен (пауза или квота)",
+                        escape_html(pid)
+                    )
+                } else {
+                    format!(
+                        "<b>Parental Control:</b> profile <code>{}</code> paused or quota reached",
+                        escape_html(pid)
+                    )
+                };
+                emit_observed_notice(obs, &d, "parental", &txt, now);
+            }
         }
+        obs.parental_blocked = cur_parental;
     }
-    obs.parental_blocked = cur_parental;
 
     if let Some(notice) =
         finalize_smart_detect_tick(obs, &cur_smart_domains, emitted_smart_detect_event, ru)
@@ -3085,6 +3136,7 @@ async fn observe_and_notify_events(
         emit_observed_notice(obs, &d, "smart_detect", &notice, now);
     }
 
+    #[cfg(feature = "server-inbounds")]
     if d.telegram.notify_cert && now.saturating_sub(obs.last_cert_check_unix) >= 6 * 3600 {
         obs.last_cert_check_unix = now;
         for srv in d
@@ -3180,6 +3232,7 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
                 quiet_enabled,
                 quiet_start,
                 quiet_end,
+                quiet_hours_critical_bypass,
                 notify_auto_update,
                 notify_route_alert,
                 notify_fleet,
@@ -3202,6 +3255,7 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
                     d.telegram.quiet_hours_enabled,
                     d.telegram.quiet_hours_start.clone(),
                     d.telegram.quiet_hours_end.clone(),
+                    d.telegram.quiet_hours_critical_bypass,
                     d.telegram.notify_auto_update,
                     d.telegram.notify_route_alert,
                     d.telegram.notify_fleet,
@@ -3305,16 +3359,16 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
             ))
             .await;
 
-            Box::pin(drain_telegram_outbox(
-                &token,
-                &admins,
-                &header,
+            let outbox_ctx = OutboxDrainCtx {
+                token: &token,
+                admins: &admins,
+                header: &header,
                 quiet_now,
-                proxy_opt.as_deref(),
+                quiet_hours_critical_bypass,
+                proxy_url: proxy_opt.as_deref(),
                 direct_fallback,
-                &mut outbox_retries,
-            ))
-            .await;
+            };
+            Box::pin(drain_telegram_outbox(&outbox_ctx, &mut outbox_retries)).await;
 
             let poll_req = transport::PollTransportRequest {
                 token: token.clone(),
@@ -3417,7 +3471,7 @@ pub fn spawn_tg_bot_loop(state: Arc<AppState>, core: Arc<CoreManager>) {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .trim();
-                    let owned_doc_text = if text.is_empty()
+                    let owned_doc_text = if !text.starts_with('/')
                         && let Some(doc) = msg.get("document")
                         && let Some(file_id) = doc
                             .get("file_id")

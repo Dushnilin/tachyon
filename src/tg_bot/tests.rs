@@ -802,12 +802,13 @@ async fn test_ops_support_bundle_redacts_secrets() {
         .await
         .expect("/support reply");
     let doc = rep.document.expect("support bundle document");
-    assert_eq!(doc.filename, "tachyon-support-bundle.json");
-    let payload = String::from_utf8(doc.bytes).expect("utf8 json bundle");
+    assert_eq!(doc.filename, "tachyon-bugreport.yaml");
+    let payload = String::from_utf8(doc.bytes).expect("utf8 yaml bugreport");
+    assert!(payload.contains("tachyon-bugreport/v1"));
     assert!(!payload.contains(secret_token));
     assert!(!payload.contains(secret_webhook));
     assert!(!rep.text.contains(secret_token));
-    assert!(payload.contains("[REDACTED]"));
+    assert!(payload.contains("***"));
 }
 
 #[tokio::test]
@@ -3772,4 +3773,140 @@ async fn render_profile_view_lists_configured_profiles_and_auto_button() {
     assert!(kb_str.contains("profile:set:auto"));
     assert!(kb_str.contains("profile:set:backup"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_ops_fix_apply_preserves_spaces_in_arg() {
+    let admin_id: i64 = 555_777_888;
+    let env = TempTestEnv::new("fix_spaces", admin_id).await;
+
+    let rep = ops::try_handle_ops(
+        "fix_apply",
+        "reset_outbound_pool:DE 1",
+        admin_id,
+        &env.state,
+        &env.core,
+    )
+    .await
+    .expect("fix_apply reply");
+    assert!(
+        rep.text.contains("reset_outbound_pool:DE 1"),
+        "expected full fix id with space, got:\n{}",
+        rep.text
+    );
+}
+
+#[tokio::test]
+async fn test_callback_clears_pending_prompt_for_non_menu_navigation() {
+    let _guard = prompt_test_lock().lock().await;
+    let admin_id: i64 = 555_888_999;
+    let env = TempTestEnv::new("cb_clear_prompt", admin_id).await;
+
+    let _ = handle_incoming_callback(admin_id, "trace_prompt", &env.state, &env.core)
+        .await
+        .expect("trace_prompt reply");
+    assert_eq!(
+        peek_chat_prompt(admin_id),
+        Some(PendingPromptKind::RouteTraceInput)
+    );
+
+    let _ = handle_incoming_callback(admin_id, "sec_list 0", &env.state, &env.core)
+        .await
+        .expect("sec_list reply");
+    assert!(
+        peek_chat_prompt(admin_id).is_none(),
+        "expected pending prompt to be cleared on non-menu callback navigation"
+    );
+}
+
+#[test]
+fn test_outbox_quiet_hours_critical_bypass_flag() {
+    assert!(!should_suppress_outbox_message(false, false, false));
+    assert!(!should_suppress_outbox_message(false, true, false));
+    assert!(should_suppress_outbox_message(true, false, true));
+    assert!(!should_suppress_outbox_message(true, true, true));
+    assert!(should_suppress_outbox_message(true, true, false));
+}
+
+#[test]
+fn test_cb_btn_lru_refreshes_popular_token() {
+    let prefix = format!(
+        "lru_cb_test_{}_{}_",
+        std::process::id(),
+        TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let hot_cmd = format!("{prefix}hot_{}", "h".repeat(48));
+    let hot_tok = cb_btn("Hot", &hot_cmd)["callback_data"]
+        .as_str()
+        .expect("hot token")
+        .to_string();
+
+    let victim_cmd = format!("{prefix}victim_{}", "v".repeat(48));
+    let victim_tok = cb_btn("Victim", &victim_cmd)["callback_data"]
+        .as_str()
+        .expect("victim token")
+        .to_string();
+
+    // Fill almost to capacity so hot_cmd & victim_cmd stay near the front.
+    for i in 0..(MAX_CB_TOKENS - 10) {
+        let cmd = format!("{prefix}pad_{i:04}_{}", "p".repeat(48));
+        let _ = cb_btn("Pad", &cmd);
+    }
+
+    // Re-emitting hot_cmd must refresh it to the back of the LRU queue.
+    let refreshed_tok = cb_btn("HotAgain", &hot_cmd)["callback_data"]
+        .as_str()
+        .expect("refreshed hot token")
+        .to_string();
+    assert_eq!(refreshed_tok, hot_tok);
+
+    // Push past capacity so old non-refreshed tokens (including victim_cmd) evict.
+    for i in 0..32 {
+        let cmd = format!("{prefix}push_{i:04}_{}", "q".repeat(48));
+        let _ = cb_btn("Push", &cmd);
+    }
+
+    assert_eq!(resolve_callback_data(&hot_tok), hot_cmd);
+    assert_eq!(resolve_callback_data(&victim_tok), victim_tok);
+}
+
+#[tokio::test]
+async fn test_dev_view_resolves_by_ip_across_reordered_devices() {
+    let admin_id: i64 = 555_999_111;
+    let env = TempTestEnv::new("dev_ip_lookup", admin_id).await;
+    {
+        let mut live = env.state.live.write().await;
+        live.lan_devices = vec![
+            crate::sys_info::LanDevice {
+                ip: "192.168.1.50".to_string(),
+                hostname: "appletv".to_string(),
+                mac: "AA:BB:CC:DD:EE:01".to_string(),
+                ..Default::default()
+            },
+            crate::sys_info::LanDevice {
+                ip: "192.168.1.51".to_string(),
+                hostname: "workstation".to_string(),
+                mac: "AA:BB:CC:DD:EE:02".to_string(),
+                ..Default::default()
+            },
+        ];
+    }
+
+    let list_rep = handle_incoming_callback(admin_id, "dev_list 0", &env.state, &env.core)
+        .await
+        .expect("dev_list");
+    let kb_str = serde_json::to_string(&list_rep.keyboard).unwrap();
+    assert!(kb_str.contains("dev_view 192.168.1.51"));
+
+    // Reverse device order before user clicks old "dev_view 192.168.1.51" button.
+    {
+        let mut live = env.state.live.write().await;
+        live.lan_devices.reverse();
+    }
+    let view_rep =
+        handle_incoming_callback(admin_id, "dev_view 192.168.1.51", &env.state, &env.core)
+            .await
+            .expect("dev_view");
+    assert!(view_rep.text.contains("192.168.1.51"));
+    assert!(view_rep.text.contains("workstation"));
 }

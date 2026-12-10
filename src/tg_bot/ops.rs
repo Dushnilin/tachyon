@@ -13,9 +13,12 @@ use serde_json::Value;
 use crate::core_mgr::CoreManager;
 use crate::crypto_gen;
 use crate::diagnostics;
+#[cfg(feature = "fuzzer")]
 use crate::fuzzer;
 use crate::snapshots;
-use crate::store::{AppState, RouterStoreData, RoutingSection, TgBotConfig};
+#[cfg(feature = "fuzzer")]
+use crate::store::RoutingSection;
+use crate::store::{AppState, RouterStoreData, TgBotConfig};
 use crate::transaction;
 use crate::ubus_bridge;
 use crate::updater;
@@ -61,12 +64,14 @@ fn sanitize_trace_target(raw: &str) -> String {
     host_port.to_string()
 }
 
+#[cfg(feature = "fuzzer")]
 fn is_desync_section(s: &RoutingSection) -> bool {
     s.connection_type.eq_ignore_ascii_case("desync") || s.action.eq_ignore_ascii_case("desync")
 }
 
 /// Apply parsed `desync` strategy tokens (`mode=... split_pos=... fooling=...`)
 /// directly onto a `RoutingSection` in `RouterStoreData`.
+#[cfg(feature = "fuzzer")]
 pub(crate) fn apply_desync_strategy_to_section(sec: &mut RoutingSection, args_str: &str) {
     sec.desync_preset.clear();
     sec.desync_mode.clear();
@@ -242,6 +247,7 @@ async fn commit_tx_boxed_store(
     .map_err(|e| anyhow::anyhow!("commit task panicked: {e}"))?
 }
 
+#[cfg(feature = "fuzzer")]
 async fn commit_tx_boxed(state: &Arc<AppState>, candidate: RouterStoreData) -> anyhow::Result<()> {
     commit_tx_boxed_store(state, Box::new(candidate)).await
 }
@@ -380,7 +386,7 @@ async fn render_doctor(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotRep
     rows.push(vec![
         cb_btn(tr(ru, "Утечки", "Leak Check"), "leak_run"),
         cb_btn(tr(ru, "Трассировка", "Route Trace"), "trace_menu"),
-        cb_btn(tr(ru, "Отчёт JSON", "Support Bundle"), "support_bundle"),
+        cb_btn(tr(ru, "Отчёт YAML", "Bug Report YAML"), "support_bundle"),
     ]);
     rows.push(vec![
         cb_btn(tr(ru, "Обновить", "Refresh"), "doc_run"),
@@ -496,50 +502,71 @@ async fn render_ai_doctor(
         let d = state.data.read().await;
         is_ru(&d)
     };
-    let clean_query = query.map(str::trim).filter(|s| !s.is_empty());
-    let res = Box::pin(diagnostics::run_ai_doctor_with_core(
-        state,
-        Some(core),
-        clean_query,
-    ))
-    .await;
-    let analysis = res.get("analysis").and_then(Value::as_str).unwrap_or("OK");
+    #[cfg(not(feature = "ai-doctor"))]
+    {
+        let _ = (core, query);
+        return BotReply::with_kb(
+            format!(
+                "[!] {}",
+                tr(
+                    ru,
+                    "AI Doctor отключён в этой сборке.",
+                    "AI Doctor is disabled in this build."
+                )
+            ),
+            inline_kb(vec![
+                vec![cb_btn(tr(ru, "Диагностика", "Doctor"), "doc_run")],
+                vec![cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu")],
+            ]),
+        );
+    }
+    #[cfg(feature = "ai-doctor")]
+    {
+        let clean_query = query.map(str::trim).filter(|s| !s.is_empty());
+        let res = Box::pin(diagnostics::run_ai_doctor_with_core(
+            state,
+            Some(core),
+            clean_query,
+        ))
+        .await;
+        let analysis = res.get("analysis").and_then(Value::as_str).unwrap_or("OK");
 
-    let mut rows: Vec<Vec<Value>> = Vec::new();
-    let mut rec_btns: Vec<Value> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    if let Some(recs) = res.get("recommendations").and_then(Value::as_array) {
-        for r in recs.iter().take(6) {
-            let fid = r.get("fix_id").and_then(Value::as_str).unwrap_or("").trim();
-            if fid.is_empty() || !seen.insert(fid.to_string()) {
-                continue;
+        let mut rows: Vec<Vec<Value>> = Vec::new();
+        let mut rec_btns: Vec<Value> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        if let Some(recs) = res.get("recommendations").and_then(Value::as_array) {
+            for r in recs.iter().take(6) {
+                let fid = r.get("fix_id").and_then(Value::as_str).unwrap_or("").trim();
+                if fid.is_empty() || !seen.insert(fid.to_string()) {
+                    continue;
+                }
+                let lbl = r
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(fid);
+                rec_btns.push(cb_btn(&format!("[Fix] {lbl}"), &format!("fix_apply {fid}")));
             }
-            let lbl = r
-                .get("label")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(fid);
-            rec_btns.push(cb_btn(&format!("[Fix] {lbl}"), &format!("fix_apply {fid}")));
         }
-    }
-    for chunk in rec_btns.chunks(2) {
-        rows.push(chunk.to_vec());
-    }
-    rows.push(vec![
-        cb_btn(tr(ru, "Задать вопрос", "Ask Question"), "ai_doc_ask"),
-        cb_btn(tr(ru, "Обновить анализ", "Re-run"), "ai_doc_run"),
-    ]);
-    rows.push(vec![
-        cb_btn(tr(ru, "Диагностика", "Doctor"), "doc_run"),
-        cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu"),
-    ]);
+        for chunk in rec_btns.chunks(2) {
+            rows.push(chunk.to_vec());
+        }
+        rows.push(vec![
+            cb_btn(tr(ru, "Задать вопрос", "Ask Question"), "ai_doc_ask"),
+            cb_btn(tr(ru, "Обновить анализ", "Re-run"), "ai_doc_run"),
+        ]);
+        rows.push(vec![
+            cb_btn(tr(ru, "Диагностика", "Doctor"), "doc_run"),
+            cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu"),
+        ]);
 
-    let body = format!(
-        "<b>{}</b>\n<pre>{}</pre>",
-        tr(ru, "Заключение AI Doctor", "AI Doctor Report"),
-        escape_html(&truncate_for_tg(analysis, 3200))
-    );
-    BotReply::with_kb(body, inline_kb(rows))
+        let body = format!(
+            "<b>{}</b>\n<pre>{}</pre>",
+            tr(ru, "Заключение AI Doctor", "AI Doctor Report"),
+            escape_html(&truncate_for_tg(analysis, 3200))
+        );
+        BotReply::with_kb(body, inline_kb(rows))
+    }
 }
 
 fn render_trace_menu(ru: bool) -> BotReply {
@@ -997,15 +1024,15 @@ async fn run_leak_reply(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotRe
         ),
         format!(
             "IPv6: {} | {}: {} | FakeIP: {}, {}",
-            ipv6_state_str,
+            escape_html(ipv6_state_str),
             tr(ru, "Утечка IPv6", "IPv6 leak"),
             if ipv6_leaked {
                 tr(ru, "ДА", "YES")
             } else {
                 tr(ru, "нет", "no")
             },
-            fakeip_range,
-            fakeip_v6_range
+            escape_html(fakeip_range),
+            escape_html(fakeip_v6_range)
         ),
         format!(
             "{}: {} | nftables: {} | DNS listener: {}",
@@ -1269,54 +1296,45 @@ async fn render_logs_view(state: &Arc<AppState>, arg: &str) -> BotReply {
     BotReply::with_kb(text, kb)
 }
 
-async fn build_support_bundle_reply(state: &Arc<AppState>) -> BotReply {
+async fn build_support_bundle_reply(state: &Arc<AppState>, core: &Arc<CoreManager>) -> BotReply {
     let ru = {
         let d = state.data.read().await;
         is_ru(&d)
     };
-    let raw_bundle = Box::pin(diagnostics::build_support_bundle(state)).await;
-    let redacted = crypto_gen::redact_json_value(&raw_bundle);
-    let bytes = serde_json::to_vec_pretty(&redacted).unwrap_or_else(|_| b"{}".to_vec());
+    let yaml = Box::pin(diagnostics::build_bugreport_yaml(state, core)).await;
+    let healthy = yaml.lines().any(|line| line.trim() == "healthy: true");
+    let bytes = yaml.into_bytes();
 
-    let healthy = redacted
-        .pointer("/doctor/healthy")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let size_label = format_bytes_human(bytes.len() as u64);
     let caption = format!(
         "{}: {} ({})",
-        tr(ru, "Пакет диагностики", "Support bundle"),
+        tr(ru, "Багрепорт YAML", "Bug report YAML"),
         if healthy { "healthy" } else { "warnings" },
-        size_label
+        escape_html(&size_label)
     );
     let text = format!(
-        "[OK] <b>{}</b>\n{}: <code>tachyon-support-bundle.json</code> (<code>{}</code>)\n{}",
-        tr(ru, "Пакет поддержки сформирован", "Support Bundle Ready"),
+        "[OK] <b>{}</b>\n{}: <code>tachyon-bugreport.yaml</code> (<code>{}</code>)\n{}",
+        tr(ru, "Отчёт диагностики сформирован", "Bug Report Ready"),
         tr(ru, "Файл", "File"),
         escape_html(&size_label),
         tr(
             ru,
-            "Токены, пароли и приватные ключи автоматически скрыты.",
-            "Tokens, passwords, and private keys are redacted."
+            "Токены, подписки, пароли и приватные ключи автоматически скрыты звёздочками.",
+            "Tokens, subscriptions, passwords, and private keys are masked with ***."
         )
     );
     let kb = inline_kb(vec![vec![
         cb_btn(tr(ru, "Диагностика", "Doctor"), "doc_run"),
         cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu"),
     ]]);
-    BotReply::with_doc(
-        text,
-        Some(kb),
-        "tachyon-support-bundle.json",
-        bytes,
-        caption,
-    )
+    BotReply::with_doc(text, Some(kb), "tachyon-bugreport.yaml", bytes, caption)
 }
 
 // ---------------------------------------------------------------------------
 // 2. Desync Strategy Fuzzer
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "fuzzer")]
 #[derive(Clone, Debug)]
 struct FuzzerWinner {
     name: String,
@@ -1325,6 +1343,7 @@ struct FuzzerWinner {
     ttfb_ms: u64,
 }
 
+#[cfg(feature = "fuzzer")]
 fn collect_fuzzer_winners(status: &Value) -> Vec<FuzzerWinner> {
     let mut out = Vec::new();
     if let Some(arr) = status.get("results").and_then(Value::as_array) {
@@ -1386,6 +1405,7 @@ fn collect_fuzzer_winners(status: &Value) -> Vec<FuzzerWinner> {
     out
 }
 
+#[cfg(feature = "fuzzer")]
 async fn render_fuzzer_view(state: &Arc<AppState>) -> BotReply {
     let ru = {
         let d = state.data.read().await;
@@ -1501,6 +1521,7 @@ async fn render_fuzzer_view(state: &Arc<AppState>) -> BotReply {
     )
 }
 
+#[cfg(feature = "fuzzer")]
 async fn start_fuzzer_reply(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -1574,6 +1595,7 @@ async fn start_fuzzer_reply(
     BotReply::with_kb(text, kb)
 }
 
+#[cfg(feature = "fuzzer")]
 async fn stop_fuzzer_reply(state: &Arc<AppState>) -> BotReply {
     let ru = {
         let d = state.data.read().await;
@@ -1597,6 +1619,7 @@ async fn stop_fuzzer_reply(state: &Arc<AppState>) -> BotReply {
     )
 }
 
+#[cfg(feature = "fuzzer")]
 async fn render_fuzzer_apply_menu(state: &Arc<AppState>, rank: usize) -> BotReply {
     let d = state.data.read().await.clone();
     let ru = is_ru(&d);
@@ -1663,6 +1686,7 @@ async fn render_fuzzer_apply_menu(state: &Arc<AppState>, rank: usize) -> BotRepl
     BotReply::with_kb(text, inline_kb(rows))
 }
 
+#[cfg(feature = "fuzzer")]
 async fn apply_fuzzer_strategy_reply(
     state: &Arc<AppState>,
     core: &Arc<CoreManager>,
@@ -1909,6 +1933,34 @@ async fn run_update_install_reply(
         Some("latest"),
     ))
     .await;
+    let ok =
+        res.get("success").and_then(Value::as_bool) != Some(false) && res.get("error").is_none();
+    if !ok {
+        let err_msg = res
+            .get("error")
+            .or_else(|| res.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("Update failed to start");
+        return BotReply::with_kb(
+            format!(
+                "[ERR] <b>{}</b> (<code>{}</code>)\n{}",
+                tr(
+                    ru,
+                    "Не удалось запустить обновление",
+                    "Failed to Start Update"
+                ),
+                escape_html(target),
+                escape_html(err_msg)
+            ),
+            inline_kb(vec![
+                vec![
+                    cb_btn(tr(ru, "Статус обновлений", "Updates Status"), "upd_view"),
+                    cb_btn(tr(ru, "Журнал", "Logs"), "logs_view"),
+                ],
+                vec![cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu")],
+            ]),
+        );
+    }
     let job_id = res.get("job_id").and_then(Value::as_str).unwrap_or("-");
     let msg = res
         .get("message")
@@ -1988,6 +2040,30 @@ async fn run_lists_update_reply(state: &Arc<AppState>, core: &Arc<CoreManager>) 
         is_ru(&d)
     };
     let res = Box::pin(updater::start_list_update_async(core)).await;
+    let ok =
+        res.get("success").and_then(Value::as_bool) != Some(false) && res.get("error").is_none();
+    if !ok {
+        let err_msg = res
+            .get("error")
+            .or_else(|| res.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("Lists update failed to start");
+        return BotReply::with_kb(
+            format!(
+                "[ERR] <b>{}</b>\n{}",
+                tr(
+                    ru,
+                    "Не удалось запустить обновление списков",
+                    "Failed to Start Rule Lists Update"
+                ),
+                escape_html(err_msg)
+            ),
+            inline_kb(vec![vec![
+                cb_btn(tr(ru, "Статус", "Refresh Status"), "upd_view"),
+                cb_btn(tr(ru, "Главное меню", "Main Menu"), "menu"),
+            ]]),
+        );
+    }
     let msg = res
         .get("message")
         .and_then(Value::as_str)
@@ -2189,7 +2265,11 @@ async fn save_snapshot_reply(state: &Arc<AppState>, raw_name: &str, send_doc: bo
             Some(kb),
             fname,
             bytes,
-            format!("{}: {}", tr(ru, "Снапшот", "Snapshot"), snap_name),
+            format!(
+                "{}: {}",
+                tr(ru, "Снапшот", "Snapshot"),
+                escape_html(snap_name)
+            ),
         );
     }
     BotReply::with_kb(text, kb)
@@ -2359,7 +2439,7 @@ async fn download_snapshot_doc(state: &Arc<AppState>, file_arg: &str) -> BotRepl
                 Some(kb),
                 fname.clone(),
                 bytes,
-                fname,
+                escape_html(&fname),
             )
         }
         Err(e) => BotReply::with_kb(
@@ -3036,11 +3116,20 @@ async fn set_quiet_hours_window_reply(state: &Arc<AppState>, raw: &str) -> BotRe
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("on") || trimmed.eq_ignore_ascii_case("off") {
         let target = trimmed.eq_ignore_ascii_case("on");
-        let _ = update_telegram_cfg(state, |tg| {
+        if let Err(e) = update_telegram_cfg(state, |tg| {
             tg.quiet_hours_enabled = target;
             Ok(())
         })
-        .await;
+        .await
+        {
+            return BotReply::with_kb(
+                format!("[ERR] {}", escape_html(&e.to_string())),
+                inline_kb(vec![vec![cb_btn(
+                    tr(ru, "Назад", "Back"),
+                    "bot_quiet_menu",
+                )]]),
+            );
+        }
         return render_quiet_hours_view(state).await;
     }
 
@@ -3216,7 +3305,7 @@ async fn toggle_notify_field_reply(state: &Arc<AppState>, field: &str) -> BotRep
 
 async fn set_all_notify_reply(state: &Arc<AppState>, arg: &str) -> BotReply {
     let target = arg.trim() != "0";
-    let _ = update_telegram_cfg(state, |tg| {
+    if let Err(e) = update_telegram_cfg(state, |tg| {
         tg.notify_smart_detect = target;
         tg.notify_crash = target;
         tg.notify_restart = target;
@@ -3234,7 +3323,13 @@ async fn set_all_notify_reply(state: &Arc<AppState>, arg: &str) -> BotReply {
         tg.notify_fleet = target;
         Ok(())
     })
-    .await;
+    .await
+    {
+        return BotReply::with_kb(
+            format!("[ERR] {}", escape_html(&e.to_string())),
+            inline_kb(vec![vec![cb_btn("Notifications", "bot_notify_menu")]]),
+        );
+    }
     render_notify_menu(state).await
 }
 
@@ -3316,7 +3411,7 @@ const QUICK_TOGGLE_SPECS: &[QuickToggleSpec] = &[
         group: "net",
         ru: "Перехват всего DNS",
         en: "Intercept All LAN DNS",
-        apply: ToggleApplyKind::Firewall,
+        apply: ToggleApplyKind::Reload,
     },
     QuickToggleSpec {
         key: "block_doh",
@@ -3504,17 +3599,17 @@ async fn render_toggles_menu(
     let mut rows: Vec<Vec<Value>> = vec![vec![
         cb_btn(
             if group == "core" {
-                "• Ядро / Система"
+                tr(ru, "• Ядро / Система", "• Core / System")
             } else {
-                "Ядро / Система"
+                tr(ru, "Ядро / Система", "Core / System")
             },
             "bot_toggles_menu core",
         ),
         cb_btn(
             if group == "net" {
-                "• Сеть / DNS"
+                tr(ru, "• Сеть / DNS", "• Network / DNS")
             } else {
-                "Сеть / DNS"
+                tr(ru, "Сеть / DNS", "Network / DNS")
             },
             "bot_toggles_menu net",
         ),
@@ -3877,20 +3972,32 @@ async fn remove_admin_id_reply(
 }
 
 async fn toggle_direct_fallback_reply(state: &Arc<AppState>) -> BotReply {
-    let _ = update_telegram_cfg(state, |tg| {
+    if let Err(e) = update_telegram_cfg(state, |tg| {
         tg.bot_direct_fallback = !tg.bot_direct_fallback;
         Ok(())
     })
-    .await;
+    .await
+    {
+        return BotReply::with_kb(
+            format!("[ERR] {}", escape_html(&e.to_string())),
+            inline_kb(vec![vec![cb_btn("Bot Settings", "bot_cfg")]]),
+        );
+    }
     render_bot_settings(state).await
 }
 
 async fn toggle_quiet_crit_bypass_reply(state: &Arc<AppState>) -> BotReply {
-    let _ = update_telegram_cfg(state, |tg| {
+    if let Err(e) = update_telegram_cfg(state, |tg| {
         tg.quiet_hours_critical_bypass = !tg.quiet_hours_critical_bypass;
         Ok(())
     })
-    .await;
+    .await
+    {
+        return BotReply::with_kb(
+            format!("[ERR] {}", escape_html(&e.to_string())),
+            inline_kb(vec![vec![cb_btn("Quiet Hours", "bot_quiet_menu")]]),
+        );
+    }
     render_quiet_hours_view(state).await
 }
 
@@ -3922,20 +4029,20 @@ async fn render_poll_interval_menu(state: &Arc<AppState>) -> BotReply {
 
 async fn set_poll_interval_reply(state: &Arc<AppState>, arg: &str) -> BotReply {
     let secs = arg.trim().parse::<u32>().unwrap_or(5).clamp(1, 300);
-    let _ = update_telegram_cfg(state, |tg| {
+    let save_res = update_telegram_cfg(state, |tg| {
         tg.poll_interval = secs;
         Ok(())
     })
     .await;
     let ru = is_ru(&*state.data.read().await);
-    render_bot_settings_with_notice(
-        state,
-        Some(format!(
+    let notice = match save_res {
+        Ok(_) => format!(
             "[OK] {}: <code>{secs}s</code>",
             tr(ru, "Интервал обновлён", "Poll interval updated")
-        )),
-    )
-    .await
+        ),
+        Err(e) => format!("[ERR] {}", escape_html(&e.to_string())),
+    };
+    render_bot_settings_with_notice(state, Some(notice)).await
 }
 
 async fn set_fallback_socks_reply(state: &Arc<AppState>, raw: &str) -> BotReply {
@@ -4046,32 +4153,50 @@ async fn render_daily_report_menu(state: &Arc<AppState>) -> BotReply {
 }
 
 async fn toggle_daily_report_reply(state: &Arc<AppState>) -> BotReply {
-    let _ = update_telegram_cfg(state, |tg| {
+    if let Err(e) = update_telegram_cfg(state, |tg| {
         tg.daily_report_enabled = !tg.daily_report_enabled;
         Ok(())
     })
-    .await;
+    .await
+    {
+        return BotReply::with_kb(
+            format!("[ERR] {}", escape_html(&e.to_string())),
+            inline_kb(vec![vec![cb_btn("Daily Report", "bot_report_menu")]]),
+        );
+    }
     render_daily_report_menu(state).await
 }
 
 async fn set_daily_report_hour_reply(state: &Arc<AppState>, arg: &str) -> BotReply {
     let hr = arg.trim().parse::<u8>().unwrap_or(9).min(23);
-    let _ = update_telegram_cfg(state, |tg| {
+    if let Err(e) = update_telegram_cfg(state, |tg| {
         tg.daily_report_hour = hr;
         tg.daily_report_enabled = true;
         Ok(())
     })
-    .await;
+    .await
+    {
+        return BotReply::with_kb(
+            format!("[ERR] {}", escape_html(&e.to_string())),
+            inline_kb(vec![vec![cb_btn("Daily Report", "bot_report_menu")]]),
+        );
+    }
     render_daily_report_menu(state).await
 }
 
 async fn set_cooldown_reply(state: &Arc<AppState>, arg: &str) -> BotReply {
     let secs = arg.trim().parse::<u32>().unwrap_or(300).clamp(30, 86_400);
-    let _ = update_telegram_cfg(state, |tg| {
+    if let Err(e) = update_telegram_cfg(state, |tg| {
         tg.alert_cooldown_secs = secs;
         Ok(())
     })
-    .await;
+    .await
+    {
+        return BotReply::with_kb(
+            format!("[ERR] {}", escape_html(&e.to_string())),
+            inline_kb(vec![vec![cb_btn("Notifications", "bot_notify_menu")]]),
+        );
+    }
     render_notify_menu(state).await
 }
 
@@ -4176,18 +4301,18 @@ async fn dispatch_diag_ops(
     let fut: BoxOpsFuture<'_> = match cmd_lc {
         "/doctor" | "/diag" | "doc_run" => Box::pin(render_doctor(state, core)),
         "/fix" => {
-            if arg.trim().is_empty() {
+            let fid = arg.trim();
+            if fid.is_empty() {
                 Box::pin(async move {
                     let ru = is_ru(&*state.data.read().await);
                     render_fix_menu(ru)
                 })
             } else {
-                let fid = arg.split_whitespace().next().unwrap_or("");
                 Box::pin(run_quick_fix_reply(state, core, fid))
             }
         }
         "fix_apply" => {
-            let fid = arg.split_whitespace().next().unwrap_or("");
+            let fid = arg.trim();
             Box::pin(run_quick_fix_reply(state, core, fid))
         }
         "/ai_doctor" | "ai_doc_run" => {
@@ -4203,7 +4328,7 @@ async fn dispatch_diag_ops(
             "ai_doc_run",
         )),
         "/logs" | "logs_view" => Box::pin(render_logs_view(state, arg)),
-        "/support" | "support_bundle" => Box::pin(build_support_bundle_reply(state)),
+        "/support" | "support_bundle" => Box::pin(build_support_bundle_reply(state, core)),
         _ => return None,
     };
     Some(fut.await)
@@ -4265,6 +4390,7 @@ async fn dispatch_net_ops(
     Some(fut.await)
 }
 
+#[cfg(feature = "fuzzer")]
 async fn dispatch_fuzzer_ops(
     cmd_lc: &str,
     arg: &str,
@@ -4305,6 +4431,34 @@ async fn dispatch_fuzzer_ops(
         _ => return None,
     };
     Some(fut.await)
+}
+
+#[cfg(not(feature = "fuzzer"))]
+async fn dispatch_fuzzer_ops(
+    cmd_lc: &str,
+    _arg: &str,
+    _chat_id: i64,
+    state: &Arc<AppState>,
+    _core: &Arc<CoreManager>,
+) -> Option<BotReply> {
+    if cmd_lc == "/fuzzer" || cmd_lc.starts_with("fuz_") {
+        let ru = is_ru(&*state.data.read().await);
+        return Some(BotReply::with_kb(
+            format!(
+                "[!] {}",
+                tr(
+                    ru,
+                    "Подбор стратегий отключён в этой сборке.",
+                    "Strategy fuzzer is disabled in this build."
+                )
+            ),
+            inline_kb(vec![vec![cb_btn(
+                tr(ru, "Главное меню", "Main Menu"),
+                "menu",
+            )]]),
+        ));
+    }
+    None
 }
 
 async fn dispatch_updates_ops(
@@ -4581,6 +4735,7 @@ async fn handle_ops_prompt_inner(
             let q = (!input.trim().is_empty()).then_some(input.trim());
             Box::pin(render_ai_doctor(state, core, q))
         }
+        #[cfg(feature = "fuzzer")]
         PendingPromptKind::FuzzerCustomTarget => {
             clear_chat_prompt(chat_id);
             Box::pin(start_fuzzer_reply(

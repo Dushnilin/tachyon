@@ -8159,6 +8159,7 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
             proto_lower.as_str(),
             "awg" | "wireguard" | "hysteria2" | "tuic" | "masque" | "wdtt"
         ) || (proto_lower == "trusttunnel" && srv.trusttunnel_quic)
+            || (proto_lower == "mieru" && srv.mieru_transport.trim().eq_ignore_ascii_case("udp"))
             || (matches!(
                 proto_lower.as_str(),
                 "vless" | "vmess" | "trojan" | "shadowsocks" | "ss"
@@ -8167,7 +8168,7 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
             "udp"
         } else if matches!(
             proto_lower.as_str(),
-            "shadowsocks" | "ss" | "socks" | "mixed" | "mieru" | "tewfai" | "json_inbound"
+            "shadowsocks" | "ss" | "socks" | "mixed" | "tewfai" | "json_inbound"
         ) {
             "tcp udp"
         } else {
@@ -8396,7 +8397,7 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
     cmds
 }
 
-async fn sync_openwrt_firewall_rules(store: &RouterStoreData) {
+pub(crate) async fn sync_openwrt_firewall_rules(store: &RouterStoreData) {
     if cfg!(not(target_os = "linux")) || !Path::new("/etc/config/firewall").is_file() {
         return;
     }
@@ -10843,6 +10844,48 @@ firewall.tachyon_srv_VlessReality.enabled='1'
             cmds2
                 .iter()
                 .any(|c| c == &vec!["set", "firewall.tachyon_srv_Hy2.proto=udp"])
+        );
+
+        let mut store3 = RouterStoreData::default();
+        store3.servers.push(crate::store::InboundServer {
+            id: "MieruTcp".to_string(),
+            enabled: true,
+            protocol: "mieru".to_string(),
+            listen_port: 8447,
+            mieru_transport: "TCP".to_string(),
+            open_firewall_port: true,
+            ..Default::default()
+        });
+        store3.servers.push(crate::store::InboundServer {
+            id: "MieruUdp".to_string(),
+            enabled: true,
+            protocol: "mieru".to_string(),
+            listen_port: 9000,
+            listen_port_range: "9000-9005".to_string(),
+            mieru_transport: "UDP".to_string(),
+            open_firewall_port: true,
+            ..Default::default()
+        });
+        let cmds3 = build_firewall_sync_commands(&store3, "");
+        assert!(
+            cmds3
+                .iter()
+                .any(|c| c == &vec!["set", "firewall.tachyon_srv_MieruTcp.dest_port=8447"])
+        );
+        assert!(
+            cmds3
+                .iter()
+                .any(|c| c == &vec!["set", "firewall.tachyon_srv_MieruTcp.proto=tcp"])
+        );
+        assert!(cmds3.iter().any(|c| c
+            == &vec![
+                "set",
+                "firewall.tachyon_srv_MieruUdp.dest_port=9000 9000-9005"
+            ]));
+        assert!(
+            cmds3
+                .iter()
+                .any(|c| c == &vec!["set", "firewall.tachyon_srv_MieruUdp.proto=udp"])
         );
     }
 
