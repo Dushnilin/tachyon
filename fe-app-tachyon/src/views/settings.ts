@@ -8194,6 +8194,28 @@ function createSettingsContent(section, capabilities) {
 
       let busy = false;
       let hydrated = false;
+      let lastAvailable = true;
+      let lastRunning = false;
+
+      const syncActionButtons = () => {
+        if (!lastAvailable) {
+          btnStart.disabled = true;
+          btnRestart.disabled = true;
+          btnStop.disabled = true;
+          btnRefresh.disabled = true;
+          btnDiscover.disabled = true;
+          btnPairCode.disabled = true;
+          btnSaveSettings.disabled = true;
+          return;
+        }
+        btnStart.disabled = busy || lastRunning;
+        btnRestart.disabled = busy || !lastRunning;
+        btnStop.disabled = busy || !lastRunning;
+        btnRefresh.disabled = busy;
+        btnDiscover.disabled = busy;
+        btnPairCode.disabled = busy;
+        btnSaveSettings.disabled = busy;
+      };
 
       const setMsg = (text, kind = '') => {
         statusMsg.textContent = text;
@@ -8279,18 +8301,14 @@ function createSettingsContent(section, capabilities) {
         badgeEl.className = 'tachyon-stream-badge';
         const running = Boolean(data?.running);
         const available = data?.available !== false;
+        lastRunning = running;
+        lastAvailable = available;
         if (!available) {
           badgeEl.classList.add('is-missing');
           badgeText.textContent = _tr(
             'Доступно только в Full',
             'Full Edition Only',
           );
-          btnStart.disabled = true;
-          btnRestart.disabled = true;
-          btnStop.disabled = true;
-          btnDiscover.disabled = true;
-          btnPairCode.disabled = true;
-          btnSaveSettings.disabled = true;
         } else if (running) {
           badgeEl.classList.add('is-running');
           badgeText.textContent = _tr('Сервис активен', 'Service Running');
@@ -8302,12 +8320,7 @@ function createSettingsContent(section, capabilities) {
           `Пропущено сегментов: ${data?.total_skipped_segments || 0} · реклам: ${data?.total_skipped_ads || 0}`,
           `Skipped segments: ${data?.total_skipped_segments || 0} · ads: ${data?.total_skipped_ads || 0}`,
         );
-        if (available) {
-          btnStart.disabled = busy || running;
-          btnRestart.disabled = busy;
-          btnStop.disabled = busy || !running;
-          btnRefresh.disabled = busy;
-        }
+        syncActionButtons();
 
         renderDevicesList(data?.devices || []);
 
@@ -8335,8 +8348,10 @@ function createSettingsContent(section, capabilities) {
         method = 'GET',
         body = null,
         forceSettings = false,
+        applyStatus = true,
       ) => {
         busy = true;
+        syncActionButtons();
         try {
           const resp = await fetch(url, {
             method,
@@ -8348,13 +8363,16 @@ function createSettingsContent(section, capabilities) {
           if (!resp.ok || data.ok === false) {
             throw new Error(data.error || `HTTP ${resp.status}`);
           }
-          renderStatus(data, forceSettings);
+          if (applyStatus) {
+            renderStatus(data, forceSettings);
+          }
           return data;
         } catch (err) {
           setMsg(err?.message || String(err), 'error');
           return null;
         } finally {
           busy = false;
+          syncActionButtons();
         }
       };
 
@@ -8382,7 +8400,13 @@ function createSettingsContent(section, capabilities) {
             'Scanning LAN for Smart TVs...',
           ),
         );
-        const res = await callApi('/api/tv-skip/discover', 'GET');
+        const res = await callApi(
+          '/api/tv-skip/discover',
+          'GET',
+          null,
+          false,
+          false,
+        );
         discoverListEl.replaceChildren();
         const found = Array.isArray(res?.devices) ? res.devices : [];
         if (found.length === 0) {
