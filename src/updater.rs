@@ -3625,6 +3625,25 @@ fn component_error_payload(
     })
 }
 
+fn is_enospc(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::StorageFull || err.raw_os_error() == Some(28)
+}
+
+pub(crate) fn should_write_flash_backup(
+    avail_bytes: Option<u64>,
+    cur_size: u64,
+    new_size: u64,
+    existing_backup_size: u64,
+) -> bool {
+    let Some(avail) = avail_bytes else {
+        return true;
+    };
+    avail.saturating_add(existing_backup_size)
+        >= cur_size
+            .saturating_add(new_size)
+            .saturating_add(2 * 1024 * 1024)
+}
+
 fn atomic_swap_binary(extracted_bin: &Path, target_bin: &Path) -> std::io::Result<()> {
     let tmp_swap = target_bin.with_extension("new");
     let res = (|| -> std::io::Result<()> {
@@ -4193,19 +4212,76 @@ async fn install_core_binary_release(
     }
 
     let data_dir = snapshots::data_dir_for_state(&core.state);
-    if staged.backup_enabled && core_bin_path.is_file() {
+    let freed_tmp = snapshots::cleanup_stale_backup_temps(&data_dir, "tachyon-core");
+    if freed_tmp > 0 {
         append_job_log(
             job_id,
             Some("backup"),
-            &format!("[INFO] Создание резервной копии текущей версии ({current})..."),
+            &format!(
+                "[INFO] Очищены незавершённые временные файлы резервной копии ({:.1} МБ)",
+                freed_tmp as f64 / (1024.0 * 1024.0)
+            ),
         );
-        let dd = data_dir.clone();
-        let src = core_bin_path.clone();
-        let cv = current.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            snapshots::backup_binary(&dd, "tachyon-core", &src, &cv)
-        })
-        .await;
+    }
+    let ram_rollback = stage_dir.join("rollback-tachyon-core");
+    let copy_ram_rollback = |src: &Path, dst: &Path| -> std::io::Result<bool> {
+        if dst.is_file() {
+            return Ok(true);
+        }
+        if src.is_file() {
+            std::fs::copy(src, dst)?;
+            return Ok(true);
+        }
+        Ok(false)
+    };
+    if staged.backup_enabled && core_bin_path.is_file() {
+        let new_size = std::fs::metadata(&extracted_bin)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let cur_size = std::fs::metadata(&core_bin_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let existing_backup_size =
+            std::fs::metadata(snapshots::backups_dir(&data_dir).join("tachyon-core/binary"))
+                .map(|m| m.len())
+                .unwrap_or(0);
+        let avail_flash = query_available_space_bytes(&core_bin_path);
+        if should_write_flash_backup(avail_flash, cur_size, new_size, existing_backup_size) {
+            append_job_log(
+                job_id,
+                Some("backup"),
+                &format!("[INFO] Создание резервной копии текущей версии ({current})..."),
+            );
+            let dd = data_dir.clone();
+            let src = core_bin_path.clone();
+            let cv = current.clone();
+            let backup_res = tokio::task::spawn_blocking(move || {
+                snapshots::backup_binary(&dd, "tachyon-core", &src, &cv)
+            })
+            .await;
+            let backup_err = match backup_res {
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(err_str) = backup_err {
+                append_job_log(
+                    job_id,
+                    Some("backup"),
+                    &format!(
+                        "[WARN] Не удалось сохранить резервную копию во флеш ({err_str}) — использую временную копию в RAM для отката"
+                    ),
+                );
+                let _ = copy_ram_rollback(&core_bin_path, &ram_rollback);
+            }
+        } else {
+            let _ = copy_ram_rollback(&core_bin_path, &ram_rollback);
+            append_job_log(
+                job_id,
+                Some("backup"),
+                "[INFO] Во флеш-памяти ограничен запас места — постоянный бэкап на диске пропущен, резервная копия для отката сохранена в RAM (/tmp)",
+            );
+        }
     }
 
     append_job_log(
@@ -4236,7 +4312,66 @@ async fn install_core_binary_release(
     let install_res = if crate::platform::is_entware() {
         install_binary_durable(&extracted_bin, &core_bin_path)
     } else {
-        atomic_swap_binary(&extracted_bin, &core_bin_path)
+        match atomic_swap_binary(&extracted_bin, &core_bin_path) {
+            Ok(()) => Ok(()),
+            Err(e) if is_enospc(&e) => {
+                append_job_log(
+                    job_id,
+                    Some("installing"),
+                    "[WARN] Недостаточно места для атомарной копии рядом со старым файлом — выполняю замену на месте (с откатом из RAM)...",
+                );
+                match copy_ram_rollback(&core_bin_path, &ram_rollback) {
+                    Ok(true) => {
+                        let _ = std::fs::remove_file(&core_bin_path);
+                        match atomic_swap_binary(&extracted_bin, &core_bin_path) {
+                            Ok(()) => Ok(()),
+                            Err(e2) if is_enospc(&e2) => {
+                                let freed =
+                                    snapshots::remove_binary_backup(&data_dir, "tachyon-core");
+                                if freed > 0 {
+                                    append_job_log(
+                                        job_id,
+                                        Some("installing"),
+                                        &format!(
+                                            "[WARN] Удалена старая дисковая резервная копия ядра ({:.1} МБ) для освобождения места во флеш-памяти",
+                                            freed as f64 / (1024.0 * 1024.0)
+                                        ),
+                                    );
+                                }
+                                match atomic_swap_binary(&extracted_bin, &core_bin_path) {
+                                    Ok(()) => Ok(()),
+                                    Err(e3) => {
+                                        if ram_rollback.is_file() {
+                                            let _ =
+                                                atomic_swap_binary(&ram_rollback, &core_bin_path);
+                                        }
+                                        Err(e3)
+                                    }
+                                }
+                            }
+                            Err(e2) => {
+                                if ram_rollback.is_file() {
+                                    let _ = atomic_swap_binary(&ram_rollback, &core_bin_path);
+                                }
+                                Err(e2)
+                            }
+                        }
+                    }
+                    Ok(false) => atomic_swap_binary(&extracted_bin, &core_bin_path),
+                    Err(ram_err) => {
+                        append_job_log(
+                            job_id,
+                            Some("installing"),
+                            &format!(
+                                "[WARN] Не удалось создать копию отката в RAM ({ram_err}) — исходный бинарный файл сохранён"
+                            ),
+                        );
+                        Err(e)
+                    }
+                }
+            }
+            Err(e) => Err(e),
+        }
     };
 
     if let Err(e) = install_res {
@@ -4254,7 +4389,8 @@ async fn install_core_binary_release(
     if !crate::platform::is_entware() && core_bin_path == Path::new("/usr/bin/tachyon-core") {
         sync_apk_pkg_db(job_id, &archive_path, true).await;
     }
-    let _ = std::fs::remove_dir_all(&stage_dir);
+    let _ = std::fs::remove_file(&archive_path);
+    let _ = std::fs::remove_file(&extracted_bin);
 
     let core_ver_path = store::runtime_state_dir().join("tachyon-core-version");
     let _ = crypto_gen::write_file_if_changed(&core_ver_path, format!("{target_ver}\n").as_bytes());
@@ -4284,10 +4420,19 @@ async fn install_core_binary_release(
         );
         let dd = data_dir.clone();
         let dst = core_bin_path.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            snapshots::rollback_binary(&dd, "tachyon-core", &dst)
+        let flash_rolled_back = tokio::task::spawn_blocking(move || {
+            snapshots::rollback_binary(&dd, "tachyon-core", &dst).is_ok()
         })
-        .await;
+        .await
+        .unwrap_or(false);
+        if !flash_rolled_back
+            && ram_rollback.is_file()
+            && atomic_swap_binary(&ram_rollback, &core_bin_path).is_err()
+        {
+            let _ = std::fs::remove_file(&core_bin_path);
+            let _ = atomic_swap_binary(&ram_rollback, &core_bin_path);
+        }
+        let _ = std::fs::remove_dir_all(&stage_dir);
         let _ =
             crypto_gen::write_file_if_changed(&core_ver_path, format!("{current}\n").as_bytes());
         let _ = core.start().await;
@@ -4300,6 +4445,7 @@ async fn install_core_binary_release(
             format!("Новое ядро не запустилось ({e}); выполнен откат на {current}"),
         );
     }
+    let _ = std::fs::remove_dir_all(&stage_dir);
 
     write_installed_build_entry(
         &data_dir,
@@ -4630,19 +4776,62 @@ async fn install_tachyon_release(
     let current = staged.current;
 
     let data_dir = snapshots::data_dir_for_state(&core.state);
-    if staged.backup_enabled && self_bin_path.is_file() {
+    let freed_tmp = snapshots::cleanup_stale_backup_temps(&data_dir, "tachyon");
+    if freed_tmp > 0 {
         append_job_log(
             job_id,
             Some("backup"),
-            &format!("[INFO] Создание резервной копии текущей версии ({current})..."),
+            &format!(
+                "[INFO] Очищены незавершённые временные файлы резервной копии ({:.1} МБ)",
+                freed_tmp as f64 / (1024.0 * 1024.0)
+            ),
         );
-        let dd = data_dir.clone();
-        let src = self_bin_path.clone();
-        let cv = current.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            snapshots::backup_binary(&dd, "tachyon", &src, &cv)
-        })
-        .await;
+    }
+    if staged.backup_enabled && self_bin_path.is_file() {
+        let new_size = std::fs::metadata(&extracted_bin)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let cur_size = std::fs::metadata(&self_bin_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let existing_backup_size =
+            std::fs::metadata(snapshots::backups_dir(&data_dir).join("tachyon/binary"))
+                .map(|m| m.len())
+                .unwrap_or(0);
+        let avail_flash = query_available_space_bytes(&self_bin_path);
+        if should_write_flash_backup(avail_flash, cur_size, new_size, existing_backup_size) {
+            append_job_log(
+                job_id,
+                Some("backup"),
+                &format!("[INFO] Создание резервной копии текущей версии ({current})..."),
+            );
+            let dd = data_dir.clone();
+            let src = self_bin_path.clone();
+            let cv = current.clone();
+            match tokio::task::spawn_blocking(move || {
+                snapshots::backup_binary(&dd, "tachyon", &src, &cv)
+            })
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => append_job_log(
+                    job_id,
+                    Some("backup"),
+                    &format!("[WARN] Не удалось сохранить резервную копию во флеш ({e})"),
+                ),
+                Err(e) => append_job_log(
+                    job_id,
+                    Some("backup"),
+                    &format!("[WARN] Задача резервного копирования прервалась ({e})"),
+                ),
+            }
+        } else {
+            append_job_log(
+                job_id,
+                Some("backup"),
+                "[INFO] Во флеш-памяти ограничен запас места — постоянный бэкап на диске пропущен для успешного обновления",
+            );
+        }
     }
 
     append_job_log(
@@ -7839,6 +8028,48 @@ mod tests {
         );
         assert_eq!(classify_version_status("0.4.8", "0.5.1"), "outdated");
         assert_eq!(classify_version_status("0.5.1", "0.5.1"), "latest");
+    }
+
+    #[test]
+    fn should_write_flash_backup_respects_tight_overlay_space() {
+        let core_sz = 10_500_000;
+        let mb = 1024 * 1024;
+        assert!(!should_write_flash_backup(
+            Some(15 * mb),
+            core_sz,
+            core_sz,
+            0
+        ));
+        assert!(should_write_flash_backup(
+            Some(30 * mb),
+            core_sz,
+            core_sz,
+            0
+        ));
+        assert!(!should_write_flash_backup(
+            Some(12 * mb),
+            core_sz,
+            core_sz,
+            core_sz
+        ));
+        assert!(should_write_flash_backup(
+            Some(25 * mb),
+            core_sz,
+            core_sz,
+            0
+        ));
+        assert!(should_write_flash_backup(None, core_sz, core_sz, 0));
+    }
+
+    #[test]
+    fn is_enospc_detects_storage_full_and_errno_28() {
+        assert!(is_enospc(&std::io::Error::from(
+            std::io::ErrorKind::StorageFull
+        )));
+        assert!(is_enospc(&std::io::Error::from_raw_os_error(28)));
+        assert!(!is_enospc(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
     }
 
     #[test]

@@ -45,6 +45,7 @@ function loadServerHelpers(values) {
     'qrSvgDataUri',
     'deflateFixedHuffman',
     'zlibCompressQt',
+    'sanitizeAwgFilename',
     'buildAwgClientConfig',
     'buildAwgAmneziaVpnUri',
   ];
@@ -118,7 +119,7 @@ function loadServerHelpers(values) {
     'uci',
     'UCI_PACKAGE',
     'window',
-    `${jsCode}; return { qrEncodeText, qrDataCodewords, qrBuildDataCodewords, qrMakeMatrix, qrPenaltyScore, qrSvgDataUri, zlibCompressQt, buildAwgClientConfig, buildAwgAmneziaVpnUri };`,
+    `${jsCode}; return { qrEncodeText, qrDataCodewords, qrBuildDataCodewords, qrMakeMatrix, qrPenaltyScore, qrSvgDataUri, zlibCompressQt, sanitizeAwgFilename, buildAwgClientConfig, buildAwgAmneziaVpnUri };`,
   );
 
   return factory(uci, 'tachyon', { location: { hostname: '198.51.100.10' } });
@@ -322,14 +323,16 @@ PersistentKeepalive = 25
     expect(Buffer.byteLength(inflatedJson, 'utf8')).toBe(declaredLen);
 
     const parsed = JSON.parse(inflatedJson);
-    expect(parsed.defaultContainer).toBe('amnezia-awg');
+    expect(parsed.defaultContainer).toBe('amnezia-awg2');
     expect(parsed.hostName).toBe('198.51.100.10');
     expect(parsed.description).toBe('Router AWG');
     expect(parsed.dns1).toBe('10.8.0.1');
     expect(parsed.dns2).toBe('1.1.1.1');
-    expect(parsed.containers[0].container).toBe('amnezia-awg');
+    expect(parsed.containers[0].container).toBe('amnezia-awg2');
     expect(parsed.containers[0].awg.S1).toBe('15');
     expect(parsed.containers[0].awg.S2).toBe('25');
+    expect(parsed.containers[0].awg.S3).toBeUndefined();
+    expect(parsed.containers[0].awg.S4).toBeUndefined();
 
     const lastCfg = JSON.parse(parsed.containers[0].awg.last_config);
     expect(lastCfg.server_pub_key).toBe(
@@ -468,13 +471,16 @@ PersistentKeepalive = 25
         }
       }
 
+      const conf20 = h.buildAwgClientConfig('awg1', '2.0');
+      expect(conf20).not.toMatch(/^(S3|S4)\s*=\s*0$/m);
+
       const conf31 = h.buildAwgClientConfig('awg1', '3.1');
       expect(conf31).toContain(
         'HeaderProtectionKey = DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=',
       );
       expect(conf31).toContain('ContentPaddingAddition = 38-104');
       expect(conf31).toContain('RekeyAfterTime = 120');
-      expect(conf31).toContain('RandomTrailers = 1');
+      expect(conf31).toContain('RandomTrailers = on');
 
       const vpnUri = h.buildAwgAmneziaVpnUri('awg1', '3.1');
       let b64 = vpnUri
@@ -487,17 +493,53 @@ PersistentKeepalive = 25
           .inflateSync(Buffer.from(b64, 'base64').subarray(4))
           .toString('utf8'),
       );
+      expect(parsed.defaultContainer).toBe('amnezia-awg2');
       const awgObj = parsed.containers[0].awg;
       expect(awgObj.Itime).toBeUndefined();
       expect(awgObj.J1).toBeUndefined();
       expect(awgObj.J2).toBeUndefined();
       expect(awgObj.J3).toBeUndefined();
       expect(awgObj.DisableCookies).toBeUndefined();
-      expect(awgObj.RandomTrailers).toBe('1');
+      expect(awgObj.RandomTrailers).toBe('on');
       const lastCfg = JSON.parse(awgObj.last_config);
       expect(lastCfg.config).not.toMatch(
         /^(Itime|ITime|J1|J2|J3|DisableCookies)\s*=/m,
       );
     }
+
+    const vpnUri10 = loadServerHelpers({
+      'awg1.public_host': '198.51.100.10',
+      'awg1.listen_port': '51820',
+      'awg1.awg_client_private_key':
+        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      'awg1.awg_server_public_key':
+        'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=',
+    }).buildAwgAmneziaVpnUri('awg1', '1.0');
+    let b6410 = vpnUri10
+      .slice('vpn://'.length)
+      .replace(/-/g, '+')
+      .replace(/_/g, '/');
+    while (b6410.length % 4) b6410 += '=';
+    const parsed10 = JSON.parse(
+      zlib
+        .inflateSync(Buffer.from(b6410, 'base64').subarray(4))
+        .toString('utf8'),
+    );
+    expect(parsed10.defaultContainer).toBe('amnezia-awg');
+
+    const hFile = loadServerHelpers({});
+    for (const [rawName, ver] of [
+      ['Tachyon AmneziaWG', '3.1'],
+      ['Очень длинное имя', '2.0'],
+      ['', '3.0'],
+    ]) {
+      const fn = hFile.sanitizeAwgFilename(rawName, ver);
+      expect(fn).toMatch(/^[a-zA-Z0-9_=+.-]{1,15}\.conf$/);
+    }
+
+    const serverSource = fs.readFileSync(serverTsPath, 'utf8');
+    expect(serverSource).not.toMatch(/name:\s*'awg_(j1|j2|j3|itime)'/);
+    expect(serverSource).toMatch(/name:\s*'awg_random_trailers'/);
+    expect(serverSource).toMatch(/name:\s*'awg_disable_cookies'/);
   });
 });

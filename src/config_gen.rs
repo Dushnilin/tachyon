@@ -12252,6 +12252,8 @@ fn build_filtered_source_nodes(src: &OutboundSource) -> Vec<(String, Value, bool
                         "idle_timeout".into(),
                         json!(src.urltest_idle_timeout.trim()),
                     );
+                } else if !m.contains_key("idle_timeout") {
+                    m.insert("idle_timeout".into(), json!("5m"));
                 }
             }
             staged.push((final_tag, val, true, true));
@@ -26276,7 +26278,7 @@ fn resolve_section_outbound(
                 "interval": "60s",
                 "tolerance": 150,
                 "interrupt_exist_connections": false,
-                "idle_timeout": "30m",
+                "idle_timeout": "5m",
                 "balancer": {
                     "early_abort_threshold": 6,
                     "early_abort_quarantine": "300s"
@@ -26494,7 +26496,7 @@ fn build_balancer_outbound(
     let idle_timeout_str = {
         let t = bal.idle_timeout.trim();
         if t.is_empty() || t == "0" {
-            "30m".to_string()
+            "5m".to_string()
         } else if t.bytes().all(|b| b.is_ascii_digit()) {
             format!("{t}s")
         } else {
@@ -26506,7 +26508,7 @@ fn build_balancer_outbound(
             {
                 t.to_string()
             } else {
-                "30m".to_string()
+                "5m".to_string()
             }
         }
     };
@@ -27024,7 +27026,7 @@ pub(crate) fn build_all_section_balancer_caches_with_prepared(
                             "interval": format!("{}s", bal.check_interval.max(15)),
                             "tolerance": bal.tolerance,
                             "idle_timeout": if bal.idle_timeout.trim().is_empty() {
-                                "30m"
+                                "5m"
                             } else {
                                 bal.idle_timeout.trim()
                             },
@@ -29262,14 +29264,14 @@ fn build_endpoint_server(srv: &InboundServer) -> Option<Value> {
                 {
                     ep["content_padding_addition"] = val;
                 }
+            }
+            if allow_v31 {
                 if srv.awg_random_trailers {
                     ep["random_trailers"] = json!(true);
                 }
                 if srv.awg_disable_cookies {
                     ep["disable_cookies"] = json!(true);
                 }
-            }
-            if allow_v31 {
                 for (r_key, r_raw) in [
                     ("rekey_after_time", &srv.awg_rekey_after_time),
                     ("rekey_timeout", &srv.awg_rekey_timeout),
@@ -31009,10 +31011,10 @@ pub fn build_server_wg_conf(srv: &InboundServer, host_override: Option<&str>) ->
         }
         if allow_v31 {
             if srv.awg_random_trailers {
-                lines.push("RandomTrailers = 1".to_string());
+                lines.push("RandomTrailers = on".to_string());
             }
             if srv.awg_disable_cookies {
-                lines.push("DisableCookies = 1".to_string());
+                lines.push("DisableCookies = on".to_string());
             }
             for (conf_key, raw) in [
                 ("RekeyAfterTime", &srv.awg_rekey_after_time),
@@ -38617,8 +38619,8 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
         assert!(wg_conf.contains("RejectAfterTime = 240"));
         assert!(wg_conf.contains("KeepaliveTimeout = 10-15"));
         assert!(wg_conf.contains("MaxHandshakeAttempts = 20"));
-        assert!(wg_conf.contains("RandomTrailers = 1"));
-        assert!(wg_conf.contains("DisableCookies = 1"));
+        assert!(wg_conf.contains("RandomTrailers = on"));
+        assert!(wg_conf.contains("DisableCookies = on"));
         assert!(!wg_conf.contains("ITime ="));
         assert!(!wg_conf.contains("Itime ="));
         assert!(!wg_conf.contains("J1 ="));
@@ -38729,8 +38731,8 @@ vless://11111111-1111-4111-8111-111111111111@valid.example.org:443?security=tls#
         assert!(wg_conf.contains("I1 = <b 0x1122>"));
         assert!(wg_conf.contains(&format!("HeaderProtectionKey = {hpk}")));
         assert!(wg_conf.contains("ContentPaddingAddition = 16-64"));
-        assert!(wg_conf.contains("RandomTrailers = 1"));
-        assert!(wg_conf.contains("DisableCookies = 1"));
+        assert!(wg_conf.contains("RandomTrailers = on"));
+        assert!(wg_conf.contains("DisableCookies = on"));
         assert!(!wg_conf.contains("ITime ="));
         assert!(!wg_conf.contains("Itime ="));
         assert!(!wg_conf.contains("J1 ="));

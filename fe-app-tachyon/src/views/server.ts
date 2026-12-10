@@ -2132,7 +2132,10 @@ function buildAwgClientConfig(sectionId, targetVersion, options = {}) {
     const i4 = uci.get(UCI_PACKAGE, sectionId, 'awg_i4') || '';
     const i5 = uci.get(UCI_PACKAGE, sectionId, 'awg_i5') || '';
 
-    conf += `Jc = ${jc}\nJmin = ${jmin}\nJmax = ${jmax}\nS1 = ${s1}\nS2 = ${s2}\nS3 = ${s3}\nS4 = ${s4}\nH1 = ${h1}\nH2 = ${h2}\nH3 = ${h3}\nH4 = ${h4}\n`;
+    conf += `Jc = ${jc}\nJmin = ${jmin}\nJmax = ${jmax}\nS1 = ${s1}\nS2 = ${s2}\n`;
+    if ((parseInt(s3, 10) || 0) > 0) conf += `S3 = ${s3}\n`;
+    if ((parseInt(s4, 10) || 0) > 0) conf += `S4 = ${s4}\n`;
+    conf += `H1 = ${h1}\nH2 = ${h2}\nH3 = ${h3}\nH4 = ${h4}\n`;
     if (i1) conf += `I1 = ${i1}\n`;
     if (i2) conf += `I2 = ${i2}\n`;
     if (i3) conf += `I3 = ${i3}\n`;
@@ -2156,10 +2159,10 @@ function buildAwgClientConfig(sectionId, targetVersion, options = {}) {
       const mha =
         uci.get(UCI_PACKAGE, sectionId, 'awg_max_handshake_attempts') || '';
       if (uci.get(UCI_PACKAGE, sectionId, 'awg_random_trailers') === '1') {
-        conf += 'RandomTrailers = 1\n';
+        conf += 'RandomTrailers = on\n';
       }
       if (uci.get(UCI_PACKAGE, sectionId, 'awg_disable_cookies') === '1') {
-        conf += 'DisableCookies = 1\n';
+        conf += 'DisableCookies = on\n';
       }
       if (isNonZero(rka)) conf += `RekeyAfterTime = ${rka.trim()}\n`;
       if (isNonZero(rkt)) conf += `RekeyTimeout = ${rkt.trim()}\n`;
@@ -2364,6 +2367,19 @@ function zlibCompressQt(inputBytes) {
   return out;
 }
 
+function sanitizeAwgFilename(name, version) {
+  const rawVer = String(version || '2.0').replace(/[^a-zA-Z0-9]/g, '');
+  const verSuffix = rawVer ? `_awg${rawVer}` : '';
+  const cleanBase = String(name || 'awg')
+    .replace(/[^a-zA-Z0-9_=+.-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[_.-]+|[_.-]+$/g, '');
+  const maxBaseLen = Math.max(1, 15 - verSuffix.length);
+  const shortBase =
+    (cleanBase || 'awg').slice(0, maxBaseLen).replace(/[_.-]+$/, '') || 'awg';
+  return `${shortBase}${verSuffix}.conf`;
+}
+
 function buildAwgAmneziaVpnUri(sectionId, targetVersion, options = {}) {
   const confText = buildAwgClientConfig(sectionId, targetVersion, options);
   if (!confText) {
@@ -2399,7 +2415,11 @@ function buildAwgAmneziaVpnUri(sectionId, targetVersion, options = {}) {
   const effectiveVer =
     targetVersion || uci.get(UCI_PACKAGE, sectionId, 'awg_version') || '2.0';
   const isWg = effectiveVer === 'wg';
-  const containerName = isWg ? 'amnezia-wireguard' : 'amnezia-awg';
+  const containerName = isWg
+    ? 'amnezia-wireguard'
+    : effectiveVer === '1.0'
+      ? 'amnezia-awg'
+      : 'amnezia-awg2';
   const subKey = isWg ? 'wireguard' : 'awg';
 
   const lastConfig = {
@@ -2451,8 +2471,8 @@ function buildAwgAmneziaVpnUri(sectionId, targetVersion, options = {}) {
     subObj.H3 = uci.get(UCI_PACKAGE, sectionId, 'awg_h3') || '3';
     subObj.H4 = uci.get(UCI_PACKAGE, sectionId, 'awg_h4') || '4';
     if (effectiveVer !== '1.0') {
-      subObj.S3 = s3;
-      subObj.S4 = s4;
+      if ((parseInt(s3, 10) || 0) > 0) subObj.S3 = s3;
+      if ((parseInt(s4, 10) || 0) > 0) subObj.S4 = s4;
       const optionalAwg = [
         ['awg_i1', 'I1'],
         ['awg_i2', 'I2'],
@@ -2474,10 +2494,10 @@ function buildAwgAmneziaVpnUri(sectionId, targetVersion, options = {}) {
       }
       if (effectiveVer === '3.1') {
         if (uci.get(UCI_PACKAGE, sectionId, 'awg_random_trailers') === '1') {
-          subObj.RandomTrailers = '1';
+          subObj.RandomTrailers = 'on';
         }
         if (uci.get(UCI_PACKAGE, sectionId, 'awg_disable_cookies') === '1') {
-          subObj.DisableCookies = '1';
+          subObj.DisableCookies = 'on';
         }
         const awg31 = [
           ['awg_rekey_after_time', 'RekeyAfterTime'],
@@ -2937,6 +2957,11 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
   ];
 
   if (protocol === 'awg') {
+    const awgFormatHint = E(
+      'span',
+      { class: 'fkp-server-info-modal__qr-hint' },
+      _('For AmneziaWG / WireGuard apps (.conf)'),
+    );
     const btnAwgConf = E(
       'button',
       {
@@ -2948,6 +2973,9 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
           awgFormat = 'conf';
           btnAwgConf.className = 'btn cbi-button cbi-button-action';
           btnAwgVpn.className = 'btn cbi-button cbi-button-neutral';
+          awgFormatHint.textContent = _(
+            'For AmneziaWG / WireGuard apps (.conf)',
+          );
           if (typeof onAwgFormatChange === 'function') {
             onAwgFormatChange();
           }
@@ -2966,6 +2994,9 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
           awgFormat = 'vpn';
           btnAwgVpn.className = 'btn cbi-button cbi-button-action';
           btnAwgConf.className = 'btn cbi-button cbi-button-neutral';
+          awgFormatHint.textContent = _(
+            'For AmneziaVPN app only (not supported in AmneziaWG)',
+          );
           if (typeof onAwgFormatChange === 'function') {
             onAwgFormatChange();
           }
@@ -2982,6 +3013,7 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
         },
         [btnAwgConf, btnAwgVpn],
       ),
+      awgFormatHint,
     );
   }
 
@@ -3245,6 +3277,20 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
       if (newQr) qrImg.src = newQr;
     };
   } else if (protocol === 'awg') {
+    const savedAwgVersion =
+      uci.get(UCI_PACKAGE, sectionId, 'awg_version') || '2.0';
+    const serverHasHpk =
+      (savedAwgVersion === '3.0' || savedAwgVersion === '3.1') &&
+      Boolean(
+        (
+          uci.get(UCI_PACKAGE, sectionId, 'awg_header_protection_key') || ''
+        ).trim(),
+      );
+    const awgVersionWarn = E('div', {
+      class: 'fkp-server-info-modal__warning alert-message warning',
+      style: 'display:none;margin-bottom:8px;',
+    });
+
     const awgVersions = [
       { id: '2.0', label: 'AmneziaWG 2.0' },
       { id: '1.0', label: 'AmneziaWG 1.0' },
@@ -3280,6 +3326,33 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
       confTextarea.value = payload;
       const newQr = qrSvgDataUri(payload);
       if (newQr) qrImg.src = newQr;
+      if (activeAwgVersion !== savedAwgVersion) {
+        if (
+          serverHasHpk &&
+          (activeAwgVersion === 'wg' ||
+            activeAwgVersion === '1.0' ||
+            activeAwgVersion === '2.0')
+        ) {
+          awgVersionWarn.textContent = _(
+            'The server uses HeaderProtectionKey (AWG 3.0/3.1). A 1.0/2.0/WG config will not connect without changing server settings.',
+          );
+          awgVersionWarn.style.display = '';
+        } else if (
+          (savedAwgVersion === '2.0' ||
+            savedAwgVersion === '1.0' ||
+            savedAwgVersion === 'wg') &&
+          (activeAwgVersion === '3.0' || activeAwgVersion === '3.1')
+        ) {
+          awgVersionWarn.textContent = _(
+            'The preview version differs from the saved server version. Keep the server and client AWG versions aligned.',
+          );
+          awgVersionWarn.style.display = '';
+        } else {
+          awgVersionWarn.style.display = 'none';
+        }
+      } else {
+        awgVersionWarn.style.display = 'none';
+      }
     };
 
     const vBtns = {};
@@ -3342,6 +3415,8 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
       ),
     );
     linkSection.appendChild(versionBar);
+    linkSection.appendChild(awgVersionWarn);
+    refreshAwgDisplay();
 
     linkSection.appendChild(
       E(
@@ -3380,7 +3455,7 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `${name || 'amneziawg'}_${activeAwgVersion}.conf`;
+            a.download = sanitizeAwgFilename(name, activeAwgVersion);
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
@@ -7844,12 +7919,16 @@ function createServerContent(section, options = {}) {
       uci.unset(UCI_PACKAGE, section_id, 'awg_reject_after_time');
       uci.unset(UCI_PACKAGE, section_id, 'awg_keepalive_timeout');
       uci.unset(UCI_PACKAGE, section_id, 'awg_max_handshake_attempts');
+      uci.unset(UCI_PACKAGE, section_id, 'awg_random_trailers');
+      uci.unset(UCI_PACKAGE, section_id, 'awg_disable_cookies');
     } else if (formvalue === '3.0') {
       uci.unset(UCI_PACKAGE, section_id, 'awg_rekey_after_time');
       uci.unset(UCI_PACKAGE, section_id, 'awg_rekey_timeout');
       uci.unset(UCI_PACKAGE, section_id, 'awg_reject_after_time');
       uci.unset(UCI_PACKAGE, section_id, 'awg_keepalive_timeout');
       uci.unset(UCI_PACKAGE, section_id, 'awg_max_handshake_attempts');
+      uci.unset(UCI_PACKAGE, section_id, 'awg_random_trailers');
+      uci.unset(UCI_PACKAGE, section_id, 'awg_disable_cookies');
     }
     if (formvalue === '3.0' || formvalue === '3.1') {
       for (const sk of ['awg_s1', 'awg_s2', 'awg_s3', 'awg_s4']) {
@@ -7973,30 +8052,6 @@ function createServerContent(section, options = {}) {
       default: '',
     },
     {
-      name: 'awg_j1',
-      title: _('Junk payload (J1)'),
-      desc: _('Hex or binary junk payload'),
-      default: '',
-    },
-    {
-      name: 'awg_j2',
-      title: _('Junk payload (J2)'),
-      desc: _('Hex or binary junk payload'),
-      default: '',
-    },
-    {
-      name: 'awg_j3',
-      title: _('Junk payload (J3)'),
-      desc: _('Hex or binary junk payload'),
-      default: '',
-    },
-    {
-      name: 'awg_itime',
-      title: _('Init timeout (Itime)'),
-      desc: _('Init handshake timeout'),
-      default: '',
-    },
-    {
       name: 'awg_header_protection_key',
       title: _('Header Protection Key'),
       desc: _('AmneziaWG 3.1 header protection key'),
@@ -8053,6 +8108,30 @@ function createServerContent(section, options = {}) {
     } else {
       opt.depends('protocol', 'awg');
     }
+  });
+
+  const awgFlags = [
+    {
+      name: 'awg_random_trailers',
+      title: _('Random packet trailers (RandomTrailers)'),
+      desc: _(
+        'AmneziaWG 3.1: appends random-length trailers to handshake and transport packets',
+      ),
+    },
+    {
+      name: 'awg_disable_cookies',
+      title: _('Disable cookie replies (DisableCookies)'),
+      desc: _(
+        'AmneziaWG 3.1: disables under-load WireGuard cookie reply packets',
+      ),
+    },
+  ];
+  awgFlags.forEach((flag) => {
+    const opt = section.option(form.Flag, flag.name, flag.title, flag.desc);
+    opt.modalonly = true;
+    opt.rmempty = true;
+    opt.default = '0';
+    opt.depends({ protocol: 'awg', awg_version: '3.1' });
   });
 }
 

@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-10 11:44+0300\n"
-"PO-Revision-Date: 2026-12-10 11:44+0300\n"
+"POT-Creation-Date: 2026-12-10 12:34+0300\n"
+"PO-Revision-Date: 2026-12-10 12:34+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -961,6 +961,12 @@ msgstr "Интервал смены ключей AmneziaWG 3.1"
 
 msgid "AmneziaWG 3.1 rekey timeout"
 msgstr "Таймаут смены ключей AmneziaWG 3.1"
+
+msgid "AmneziaWG 3.1: appends random-length trailers to handshake and transport packets"
+msgstr "AmneziaWG 3.1: добавляет случайный хвост к пакетам рукопожатия и данных"
+
+msgid "AmneziaWG 3.1: disables under-load WireGuard cookie reply packets"
+msgstr "AmneziaWG 3.1: отключает ответы Cookie под нагрузкой"
 
 msgid "AmneziaWG Generator"
 msgstr "Генератор AmneziaWG"
@@ -3641,6 +3647,9 @@ msgstr "Отключить UDP DTLS (работать только поверх 
 msgid "Disable autostart"
 msgstr "Отключить автостарт"
 
+msgid "Disable cookie replies (DisableCookies)"
+msgstr "Отключить Cookie-ответы (DisableCookies)"
+
 msgid "Disable flow offloading"
 msgstr "Отключить Flow Offloading"
 
@@ -5216,6 +5225,12 @@ msgstr "Как в браузере"
 msgid "Font size"
 msgstr "Размер текста"
 
+msgid "For AmneziaVPN app only (not supported in AmneziaWG)"
+msgstr "Только для приложения AmneziaVPN (в AmneziaWG не импортируется)"
+
+msgid "For AmneziaWG / WireGuard apps (.conf)"
+msgstr "Для приложения AmneziaWG / WireGuard (.conf)"
+
 msgid "Force immediate download and refresh of all remote lists and rule sets"
 msgstr "Принудительно скачать и обновить все удаленные списки и наборы правил"
 
@@ -5575,9 +5590,6 @@ msgstr "Параллельный резерв (Hedged / Happy Eyeballs)"
 
 msgid "Hello! I am Tachyon AI Assistant. How can I help you today? Ask me about domain blocks, diagnostics, or router settings."
 msgstr "Привет! Я ИИ-ассистент Tachyon. Чем могу помочь? Задайте вопрос о блокировках, диагностике или настройках роутера."
-
-msgid "Hex or binary junk payload"
-msgstr "Hex или бинарный мусор"
 
 msgid "Hex or binary payload"
 msgstr "Hex или бинарный полезный груз"
@@ -6188,9 +6200,6 @@ msgstr "Полезная нагрузка пакета инициализаци�
 msgid "Init Packet Payload (I5)"
 msgstr "Полезная нагрузка пакета инициализации (I5)"
 
-msgid "Init handshake timeout"
-msgstr "Таймаут начального рукопожатия"
-
 msgid "Init packet header (H1)"
 msgstr "Заголовок init-пакета (H1)"
 
@@ -6199,9 +6208,6 @@ msgstr "Размер мусора init-пакета (S1)"
 
 msgid "Init payload (I1)"
 msgstr "Полезный груз init (I1)"
-
-msgid "Init timeout (Itime)"
-msgstr "Таймаут init (Itime)"
 
 msgid "Init.d conflict"
 msgstr "Конфликт init.d"
@@ -6763,15 +6769,6 @@ msgstr "Максимальный размер мусорного пакета (J
 
 msgid "Junk packet min size (Jmin)"
 msgstr "Минимальный размер мусорного пакета (Jmin)"
-
-msgid "Junk payload (J1)"
-msgstr "Мусорный полезный груз (J1)"
-
-msgid "Junk payload (J2)"
-msgstr "Мусорный полезный груз (J2)"
-
-msgid "Junk payload (J3)"
-msgstr "Мусорный полезный груз (J3)"
 
 msgid "Junk size for cookie packet"
 msgstr "Размер мусора для пакета cookie"
@@ -9562,6 +9559,9 @@ msgstr "Случайное смещение последовательности
 
 msgid "Random Trailers"
 msgstr "Случайные трейлеры (Random Trailers)"
+
+msgid "Random packet trailers (RandomTrailers)"
+msgstr "Случайный хвост пакетов (RandomTrailers)"
 
 msgid "RandomTrailers (AWG 3.1)"
 msgstr "RandomTrailers (AWG 3.1)"
@@ -12500,6 +12500,9 @@ msgstr "Подключение будет добавлено в раздел «�
 msgid "The old URL will stop working after Save & Apply."
 msgstr "Старая ссылка перестанет работать после «Сохранить и применить»."
 
+msgid "The preview version differs from the saved server version. Keep the server and client AWG versions aligned."
+msgstr "Выбранная версия предпросмотра отличается от сохранённой версии сервера. Версия сервера и клиента AWG должны совпадать."
+
 msgid "The public address must reach this router's subscription endpoint. HTTPS needs a valid certificate. This setting does not open WAN ports or publish LuCI."
 msgstr "Публичный адрес должен вести к обработчику подписки на этом роутере. Для HTTPS нужен действующий сертификат. Эта настройка не открывает WAN-порты и не публикует LuCI."
 
@@ -12511,6 +12514,9 @@ msgstr "Обнаружено изменение выбранного узла. �
 
 msgid "The server is running and ready to accept client connections."
 msgstr "Сервер работает и готов принимать подключения клиентов."
+
+msgid "The server uses HeaderProtectionKey (AWG 3.0/3.1). A 1.0/2.0/WG config will not connect without changing server settings."
+msgstr "На сервере включён HeaderProtectionKey (AWG 3.0/3.1). Конфиг 1.0/2.0/WG не подключится без изменения настроек сервера."
 
 msgid "Their routing settings are preserved. Enable these servers manually after enabling the section."
 msgstr "Настройки маршрутизации сохранены. После включения секции включите нужные серверы вручную."
@@ -14545,6 +14551,24 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Hex or binary junk payload"
+msgstr "Hex или бинарный мусор"
+
+msgid "Init handshake timeout"
+msgstr "Таймаут начального рукопожатия"
+
+msgid "Init timeout (Itime)"
+msgstr "Таймаут init (Itime)"
+
+msgid "Junk payload (J1)"
+msgstr "Мусорный полезный груз (J1)"
+
+msgid "Junk payload (J2)"
+msgstr "Мусорный полезный груз (J2)"
+
+msgid "Junk payload (J3)"
+msgstr "Мусорный полезный груз (J3)"
 
 msgid "No result"
 msgstr "Нет результата"

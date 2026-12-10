@@ -2804,29 +2804,74 @@ fn stream_copy_executable(src: &Path, dst: &Path) -> anyhow::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = dst.with_extension(format!("tmp.{}", std::process::id()));
-    {
-        let mut reader = std::fs::File::open(src)?;
-        let mut writer = std::fs::File::create(&tmp)?;
-        let mut buf = [0u8; 65_536];
-        loop {
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
+    let res = (|| -> anyhow::Result<()> {
+        {
+            let mut reader = std::fs::File::open(src)?;
+            let mut writer = std::fs::File::create(&tmp)?;
+            let mut buf = [0u8; 65_536];
+            loop {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                writer.write_all(&buf[..n])?;
             }
-            writer.write_all(&buf[..n])?;
+            writer.sync_all()?;
         }
-        writer.sync_all()?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
-    }
-    if std::fs::rename(&tmp, dst).is_err() {
-        std::fs::copy(&tmp, dst)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
+        }
+        if std::fs::rename(&tmp, dst).is_err() {
+            std::fs::copy(&tmp, dst)?;
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Ok(())
+    })();
+    if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    Ok(())
+    res
+}
+
+pub fn cleanup_stale_backup_temps(data_dir: &Path, component: &str) -> u64 {
+    let Some(norm) = normalize_backup_component(component) else {
+        return 0;
+    };
+    let comp_dir = backups_dir(data_dir).join(norm);
+    let Ok(entries) = std::fs::read_dir(&comp_dir) else {
+        return 0;
+    };
+    let mut freed = 0u64;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with("binary.tmp.") {
+            let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            if std::fs::remove_file(entry.path()).is_ok() {
+                freed = freed.saturating_add(sz);
+            }
+        }
+    }
+    freed
+}
+
+pub fn remove_binary_backup(data_dir: &Path, component: &str) -> u64 {
+    let Some(norm) = normalize_backup_component(component) else {
+        return 0;
+    };
+    let comp_dir = backups_dir(data_dir).join(norm);
+    let mut freed = cleanup_stale_backup_temps(data_dir, norm);
+    for fname in ["binary", "meta.json"] {
+        let p = comp_dir.join(fname);
+        if p.is_file() {
+            let sz = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            if std::fs::remove_file(&p).is_ok() {
+                freed = freed.saturating_add(sz);
+            }
+        }
+    }
+    freed
 }
 
 pub fn read_backup_meta(data_dir: &Path, component: &str) -> Option<BinaryBackupMeta> {
@@ -2860,6 +2905,7 @@ pub fn backup_binary(
     let (sha256, size) = sha256_file_streaming(src_bin_path)?;
     let comp_dir = backups_dir(data_dir).join(norm);
     std::fs::create_dir_all(&comp_dir)?;
+    cleanup_stale_backup_temps(data_dir, norm);
     let dst_bin = comp_dir.join("binary");
     let meta_path = comp_dir.join("meta.json");
 
@@ -2867,6 +2913,12 @@ pub fn backup_binary(
         .is_some_and(|m| m.sha256 == sha256 && m.size == size && dst_bin.is_file());
 
     if !existing_matches {
+        if dst_bin.is_file()
+            && let Some(avail) = crate::updater::query_available_space_bytes(&comp_dir)
+            && avail < size.saturating_add(2 * 1024 * 1024)
+        {
+            let _ = std::fs::remove_file(&dst_bin);
+        }
         stream_copy_executable(src_bin_path, &dst_bin)?;
     }
 
@@ -3904,6 +3956,32 @@ mod tests {
         let parsed: Value = serde_json::from_str(&full).expect("valid merged json");
         assert_eq!(parsed["name"], "MultiChunk");
         assert_eq!(parsed["version"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_stale_backup_temps_removes_only_tmp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon_bk_cleanup_{}_{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let comp_dir = backups_dir(&dir).join("tachyon-core");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&comp_dir).expect("mkdir");
+
+        std::fs::write(comp_dir.join("binary"), b"valid-bin").expect("write bin");
+        std::fs::write(comp_dir.join("meta.json"), b"{}").expect("write meta");
+        std::fs::write(comp_dir.join("binary.tmp.1234"), b"stale1").expect("write tmp1");
+        std::fs::write(comp_dir.join("binary.tmp.9999"), b"stale2").expect("write tmp2");
+
+        let freed = cleanup_stale_backup_temps(&dir, "tachyon-core");
+        assert_eq!(freed, 12);
+        assert!(comp_dir.join("binary").is_file());
+        assert!(comp_dir.join("meta.json").is_file());
+        assert!(!comp_dir.join("binary.tmp.1234").exists());
+        assert!(!comp_dir.join("binary.tmp.9999").exists());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
