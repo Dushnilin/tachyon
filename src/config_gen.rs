@@ -47539,6 +47539,7 @@ proxies:
         }));
     }
 
+    #[cfg(feature = "server-inbounds")]
     #[test]
     fn test_awg_server_hijack_dns_precedes_lan_isolation() {
         let mut store = RouterStoreData::factory_defaults();
