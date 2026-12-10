@@ -228,6 +228,13 @@ export {
   isTabAllowedInEdition,
 } from './tachyon/helpers/edition';
 export { detectOutboundCountry } from './tachyon/helpers/country';
+export {
+  SMART_DETECT_AUTO_COLLAPSE_THRESHOLD,
+  SMART_DETECT_RENDER_LIMIT,
+  collectSmartDetectDomains,
+  filterSmartDetectDomains,
+  summarizeSmartDetectSections,
+} from './tachyon/helpers/smartDetectDomains';
 export { formatSnapshotStamp } from './helpers/formatSnapshotStamp';
 export {
   extractRawTvPairingDigits,

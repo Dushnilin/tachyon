@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-10 10:35+0300\n"
-"PO-Revision-Date: 2026-12-10 10:35+0300\n"
+"POT-Creation-Date: 2026-12-10 10:48+0300\n"
+"PO-Revision-Date: 2026-12-10 10:48+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -7955,6 +7955,9 @@ msgstr "Критерии не заданы"
 msgid "No matches found"
 msgstr "Ничего не найдено"
 
+msgid "No matching domains"
+msgstr "Совпадений не найдено"
+
 msgid "No matching entries found"
 msgstr "Записи не найдены"
 
@@ -10585,6 +10588,9 @@ msgstr "Поиск домена или сервиса..."
 
 msgid "Search domain, IP, rule or client..."
 msgstr "Поиск домена, IP, правила или клиента..."
+
+msgid "Search domains…"
+msgstr "Поиск по доменам…"
 
 msgid "Search or enter custom value..."
 msgstr "Поиск или ввод своего значения..."

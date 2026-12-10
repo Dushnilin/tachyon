@@ -10492,6 +10492,312 @@ function createSettingsContent(section, capabilities) {
       main.attachSearchableMultiSelectToOption(sdExcludeListsOpt);
     }
 
+    function createSmartDetectDomainsWidget() {
+      const autoCollapseThreshold =
+        typeof main.SMART_DETECT_AUTO_COLLAPSE_THRESHOLD === 'number'
+          ? main.SMART_DETECT_AUTO_COLLAPSE_THRESHOLD
+          : 12;
+      const renderLimit =
+        typeof main.SMART_DETECT_RENDER_LIMIT === 'number'
+          ? main.SMART_DETECT_RENDER_LIMIT
+          : 200;
+
+      const allSections = uci.sections(UCI_PACKAGE, 'section') || [];
+      const entries = main.collectSmartDetectDomains(allSections);
+
+      if (entries.length === 0) {
+        return E(
+          'em',
+          {
+            style: 'color:var(--text-color-medium,#888);font-size:0.9rem;',
+          },
+          _('No domains detected yet'),
+        );
+      }
+
+      const sectionSummaries = main.summarizeSmartDetectSections(entries);
+      let activeSection = '__all__';
+      let searchQuery = '';
+      let expanded = entries.length <= autoCollapseThreshold;
+      let showAll = false;
+
+      const root = E('div', {
+        id: 'tachyon-smart-detect-domains-widget',
+        style:
+          'border:1px solid var(--border-color-medium,rgba(148,163,184,0.22));border-radius:10px;background:var(--background-color-low,rgba(255,255,255,0.02));overflow:hidden;',
+      });
+
+      const header = E('div', {
+        style:
+          'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:8px 10px;',
+      });
+      const filterBar = E('div', {
+        style: 'display:flex;align-items:center;flex-wrap:wrap;gap:5px;',
+      });
+      const actionsBar = E('div', {
+        style: 'display:flex;align-items:center;gap:6px;margin-left:auto;',
+      });
+
+      const body = E('div', {
+        style:
+          'border-top:1px solid var(--border-color-medium,rgba(148,163,184,0.16));padding:8px 10px 10px;',
+      });
+
+      const searchRow = E('div', {
+        style:
+          'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;',
+      });
+      const searchInput = E('input', {
+        type: 'search',
+        class: 'cbi-input-text',
+        placeholder: _('Search domains…'),
+        style:
+          'flex:1;min-width:180px;max-width:340px;height:30px;padding:4px 8px;font-size:12px;',
+      });
+      const countMeta = E('span', {
+        style:
+          'font-size:12px;color:var(--text-color-medium,#888);white-space:nowrap;',
+      });
+
+      const chipsContainer = E('div', {
+        style:
+          'display:flex;flex-wrap:wrap;gap:6px;max-height:260px;overflow-y:auto;padding:2px 0;align-content:flex-start;',
+      });
+
+      const copyBtn = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+          style: 'font-size:12px;padding:3px 9px;min-height:26px;',
+        },
+        _('Copy'),
+      );
+      const toggleBtn = E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button',
+          style: 'font-size:12px;padding:3px 9px;min-height:26px;',
+        },
+        expanded ? _('Hide') : _('Show'),
+      );
+
+      let copyResetTimer = null;
+
+      function getFiltered() {
+        return main.filterSmartDetectDomains(entries, {
+          section: activeSection,
+          query: searchQuery,
+        });
+      }
+
+      function renderHeaderFilters() {
+        filterBar.innerHTML = '';
+
+        const makeFilterBtn = function (sectionKey, labelText) {
+          const isActive = activeSection === sectionKey;
+          const btn = E(
+            'button',
+            {
+              type: 'button',
+              class: isActive
+                ? 'btn cbi-button cbi-button-action'
+                : 'btn cbi-button',
+              style:
+                'font-size:12px;padding:3px 9px;min-height:26px;line-height:1.25;',
+            },
+            labelText,
+          );
+          btn.addEventListener('click', function () {
+            if (sectionKey === '__all__') {
+              activeSection = '__all__';
+            } else if (activeSection === sectionKey) {
+              activeSection = '__all__';
+            } else {
+              activeSection = sectionKey;
+              expanded = true;
+            }
+            showAll = false;
+            renderState();
+          });
+          return btn;
+        };
+
+        filterBar.appendChild(
+          makeFilterBtn('__all__', `${_('All')} (${entries.length})`),
+        );
+        sectionSummaries.forEach(function (summary) {
+          filterBar.appendChild(
+            makeFilterBtn(
+              summary.section,
+              `${summary.label} (${summary.count})`,
+            ),
+          );
+        });
+      }
+
+      function renderChips() {
+        const filtered = getFiltered();
+        const showSectionBadge =
+          activeSection === '__all__' && sectionSummaries.length > 1;
+        const limit = showAll ? filtered.length : renderLimit;
+        const visible = filtered.slice(0, limit);
+
+        if (filtered.length !== entries.length || searchQuery.trim()) {
+          countMeta.textContent = `${filtered.length} / ${entries.length}`;
+          countMeta.style.display = '';
+        } else {
+          countMeta.textContent = '';
+          countMeta.style.display = 'none';
+        }
+
+        chipsContainer.innerHTML = '';
+        if (filtered.length === 0) {
+          chipsContainer.appendChild(
+            E(
+              'em',
+              {
+                style:
+                  'color:var(--text-color-medium,#888);font-size:12px;padding:4px 0;',
+              },
+              _('No matching domains'),
+            ),
+          );
+          return;
+        }
+
+        const frag = document.createDocumentFragment();
+        visible.forEach(function (item) {
+          const chipChildren = [
+            E(
+              'code',
+              {
+                style:
+                  'font-size:12px;word-break:break-all;background:none;padding:0;border:0;',
+              },
+              item.domain,
+            ),
+          ];
+          if (showSectionBadge) {
+            chipChildren.push(
+              E(
+                'span',
+                {
+                  style:
+                    'font-size:10px;opacity:0.75;padding:1px 5px;border-radius:4px;background:rgba(148,163,184,0.16);white-space:nowrap;',
+                },
+                item.sectionLabel,
+              ),
+            );
+          }
+          frag.appendChild(
+            E(
+              'span',
+              {
+                style:
+                  'display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:6px;font-size:12px;border:1px solid var(--border-color-medium,rgba(148,163,184,0.2));background:var(--background-color-high,rgba(148,163,184,0.08));max-width:100%;',
+              },
+              chipChildren,
+            ),
+          );
+        });
+
+        if (filtered.length > visible.length) {
+          const remaining = filtered.length - visible.length;
+          const showAllBtn = E(
+            'button',
+            {
+              type: 'button',
+              class: 'btn cbi-button',
+              style: 'font-size:12px;padding:3px 9px;min-height:26px;',
+            },
+            `${_('Show all')} (+${remaining})`,
+          );
+          showAllBtn.addEventListener('click', function () {
+            showAll = true;
+            renderChips();
+          });
+          frag.appendChild(showAllBtn);
+        }
+
+        chipsContainer.appendChild(frag);
+      }
+
+      function renderState() {
+        renderHeaderFilters();
+        toggleBtn.textContent = expanded ? _('Hide') : _('Show');
+        body.style.display = expanded ? '' : 'none';
+        searchRow.style.display = entries.length > 6 ? 'flex' : 'none';
+        if (expanded) {
+          renderChips();
+        }
+      }
+
+      searchInput.addEventListener('input', function () {
+        searchQuery = searchInput.value || '';
+        showAll = false;
+        renderChips();
+      });
+
+      toggleBtn.addEventListener('click', function () {
+        expanded = !expanded;
+        renderState();
+      });
+
+      copyBtn.addEventListener('click', function () {
+        const filtered = getFiltered();
+        const text = filtered.map((item) => item.domain).join('\n');
+        const markCopied = function () {
+          copyBtn.textContent = _('Copied');
+          if (copyResetTimer) clearTimeout(copyResetTimer);
+          copyResetTimer = setTimeout(function () {
+            copyBtn.textContent = _('Copy');
+          }, 1500);
+        };
+        const copyFallback = function () {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try {
+            document.execCommand('copy');
+          } catch {
+            // ignore clipboard fallback failure
+          }
+          document.body.removeChild(ta);
+          markCopied();
+        };
+        if (
+          navigator.clipboard &&
+          typeof navigator.clipboard.writeText === 'function'
+        ) {
+          navigator.clipboard
+            .writeText(text)
+            .then(markCopied)
+            .catch(copyFallback);
+          return;
+        }
+        copyFallback();
+      });
+
+      actionsBar.appendChild(copyBtn);
+      actionsBar.appendChild(toggleBtn);
+      header.appendChild(filterBar);
+      header.appendChild(actionsBar);
+      searchRow.appendChild(searchInput);
+      searchRow.appendChild(countMeta);
+      body.appendChild(searchRow);
+      body.appendChild(chipsContainer);
+      root.appendChild(header);
+      root.appendChild(body);
+
+      renderState();
+      return root;
+    }
+
     const sdDomainsOpt = section.taboption(
       'services',
       form.DummyValue,
@@ -10503,38 +10809,11 @@ function createSettingsContent(section, capabilities) {
     );
     sdDomainsOpt.depends('smart_detect', '1');
     sdDomainsOpt.rawhtml = true;
-    sdDomainsOpt.cfgvalue = function (section_id) {
-      const allDomains = [];
-      const allSections = uci.sections(UCI_PACKAGE, 'section') || [];
-      allSections.forEach(function (s) {
-        const ud = L.toArray(s.user_domains || []);
-        ud.forEach(function (d) {
-          allDomains.push({ domain: d, section: s['.name'] });
-        });
-      });
-
-      if (allDomains.length === 0) {
-        return '<em>' + _('No domains detected yet') + '</em>';
-      }
-
-      function esc(s) {
-        return String(s || '')
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;');
-      }
-      let html = '<ul style="margin:0;padding-left:1.5rem;">';
-      allDomains.forEach(function (item) {
-        html +=
-          '<li><code>' +
-          esc(item.domain) +
-          '</code> &rarr; <b>' +
-          esc(item.section) +
-          '</b></li>';
-      });
-      html += '</ul>';
-      return html;
+    sdDomainsOpt.renderWidget = function () {
+      return createSmartDetectDomainsWidget();
     };
+    sdDomainsOpt.write = function () {};
+    sdDomainsOpt.remove = function () {};
   }
   /* @tachyon-full-only:end */
 
