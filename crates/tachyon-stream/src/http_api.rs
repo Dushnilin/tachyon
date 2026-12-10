@@ -764,7 +764,13 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
         }
         ("GET", "/settings") => {
             let cur = engine.get_settings().await;
-            write_json_response(&mut stream, "200 OK", &serde_json::to_value(cur)?, true).await
+            write_json_response(
+                &mut stream,
+                "200 OK",
+                &stream_settings_to_compat_json(&cur),
+                true,
+            )
+            .await
         }
         ("POST", "/settings") => {
             let body_json: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
@@ -774,28 +780,23 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                 .unwrap_or("get");
             match action {
                 "set" => {
-                    let next_val = body_json.get("settings").cloned().unwrap_or(body_json);
-                    match serde_json::from_value::<StreamSettings>(next_val) {
-                        Ok(parsed) => match engine.update_settings(parsed).await {
-                            Ok(saved) => {
-                                write_json_response(
-                                    &mut stream,
-                                    "200 OK",
-                                    &serde_json::to_value(saved)?,
-                                    true,
-                                )
-                                .await
-                            }
-                            Err(e) => {
-                                write_json_response(
-                                    &mut stream,
-                                    "400 Bad Request",
-                                    &json!({"error": e.to_string()}),
-                                    true,
-                                )
-                                .await
-                            }
-                        },
+                    let next_val = body_json
+                        .get("settings")
+                        .or_else(|| body_json.get("sets"))
+                        .cloned()
+                        .unwrap_or(body_json);
+                    let cur = engine.get_settings().await;
+                    let merged = merge_stream_settings_patch(cur, &next_val);
+                    match engine.update_settings(merged).await {
+                        Ok(saved) => {
+                            write_json_response(
+                                &mut stream,
+                                "200 OK",
+                                &stream_settings_to_compat_json(&saved),
+                                true,
+                            )
+                            .await
+                        }
                         Err(e) => {
                             write_json_response(
                                 &mut stream,
@@ -809,13 +810,23 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                 }
                 "def" => {
                     let def = engine.reset_settings().await;
-                    write_json_response(&mut stream, "200 OK", &serde_json::to_value(def)?, true)
-                        .await
+                    write_json_response(
+                        &mut stream,
+                        "200 OK",
+                        &stream_settings_to_compat_json(&def),
+                        true,
+                    )
+                    .await
                 }
                 _ => {
                     let cur = engine.get_settings().await;
-                    write_json_response(&mut stream, "200 OK", &serde_json::to_value(cur)?, true)
-                        .await
+                    write_json_response(
+                        &mut stream,
+                        "200 OK",
+                        &stream_settings_to_compat_json(&cur),
+                        true,
+                    )
+                    .await
                 }
             }
         }
@@ -956,6 +967,96 @@ pub async fn serve_http(
         }
     }
     Ok(())
+}
+
+fn stream_settings_to_compat_json(s: &StreamSettings) -> Value {
+    let mut obj = match serde_json::to_value(s) {
+        Ok(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    let cache_bytes = (s.cache_size_mb as u64).saturating_mul(1024 * 1024);
+    let use_disk = !s.disk_cache_path.trim().is_empty();
+    obj.insert("CacheSize".to_string(), json!(cache_bytes));
+    obj.insert("ReaderReadAHead".to_string(), json!(95));
+    obj.insert("PreloadCache".to_string(), json!(50));
+    obj.insert("ConnectionsLimit".to_string(), json!(s.connections_limit));
+    obj.insert("PeersListenPort".to_string(), json!(0));
+    obj.insert("Strategy".to_string(), json!(0));
+    obj.insert("RemoveCacheOnDrop".to_string(), json!(false));
+    obj.insert("EnableDLNA".to_string(), json!(s.enable_dlna));
+    obj.insert("FriendlyName".to_string(), json!("Tachyon Stream"));
+    obj.insert("EnableRutorSearch".to_string(), json!(false));
+    obj.insert("EnableIPv6".to_string(), json!(false));
+    obj.insert("ForceEncrypt".to_string(), json!(false));
+    obj.insert("UseDisk".to_string(), json!(use_disk));
+    obj.insert("TorrentsSavePath".to_string(), json!(s.disk_cache_path));
+    obj.insert("DownloadRateLimit".to_string(), json!(0));
+    obj.insert("UploadRateLimit".to_string(), json!(0));
+    obj.insert("DisableTCP".to_string(), json!(false));
+    obj.insert("DisableUTP".to_string(), json!(false));
+    obj.insert("DisablePEX".to_string(), json!(false));
+    obj.insert("DisableUpload".to_string(), json!(false));
+    obj.insert("DisableDHT".to_string(), json!(!s.enable_dht));
+    obj.insert("DisableUPNP".to_string(), json!(false));
+    obj.insert("RetrackersMode".to_string(), json!(1));
+    obj.insert("ResponsiveMode".to_string(), json!(true));
+    obj.insert("ShowFSActiveTorr".to_string(), json!(true));
+    Value::Object(obj)
+}
+
+fn merge_stream_settings_patch(mut cur: StreamSettings, patch: &Value) -> StreamSettings {
+    if let Some(mb) = patch.get("cache_size_mb").and_then(Value::as_u64) {
+        cur.cache_size_mb = mb as usize;
+    } else if let Some(bytes) = patch.get("CacheSize").and_then(Value::as_u64) {
+        cur.cache_size_mb = bytes.div_ceil(1024 * 1024).max(1) as usize;
+    }
+    if let Some(v) = patch.get("readahead_pieces").and_then(Value::as_u64) {
+        cur.readahead_pieces = v as usize;
+    }
+    if let Some(v) = patch
+        .get("connections_limit")
+        .or_else(|| patch.get("ConnectionsLimit"))
+        .and_then(Value::as_u64)
+    {
+        cur.connections_limit = v as usize;
+    }
+    if let Some(v) = patch.get("max_total_peers").and_then(Value::as_u64) {
+        cur.max_total_peers = v as usize;
+    }
+    if let Some(v) = patch.get("enable_dht").and_then(Value::as_bool) {
+        cur.enable_dht = v;
+    } else if let Some(v) = patch.get("DisableDHT").and_then(Value::as_bool) {
+        cur.enable_dht = !v;
+    }
+    if let Some(v) = patch
+        .get("enable_dlna")
+        .or_else(|| patch.get("EnableDLNA"))
+        .and_then(Value::as_bool)
+    {
+        cur.enable_dlna = v;
+    }
+    if let Some(v) = patch
+        .get("disk_cache_path")
+        .or_else(|| patch.get("TorrentsSavePath"))
+        .and_then(Value::as_str)
+    {
+        cur.disk_cache_path = v.trim().to_string();
+    } else if patch.get("UseDisk").and_then(Value::as_bool) == Some(false) {
+        cur.disk_cache_path.clear();
+    }
+    if let Some(v) = patch.get("disconnect_timeout_secs").and_then(Value::as_u64) {
+        cur.disconnect_timeout_secs = v as usize;
+    }
+    if let Some(v) = patch.get("direct_bypass").and_then(Value::as_bool) {
+        cur.direct_bypass = v;
+    }
+    if let Some(v) = patch.get("username").and_then(Value::as_str) {
+        cur.username = v.to_string();
+    }
+    if let Some(v) = patch.get("password").and_then(Value::as_str) {
+        cur.password = v.to_string();
+    }
+    cur.normalized()
 }
 
 #[cfg(test)]
@@ -1160,6 +1261,92 @@ mod tests {
         )
         .await;
         assert!(rh.contains("200 OK"));
+
+        let _ = stop_tx.send(true);
+        engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn settings_endpoint_exposes_matrix_and_snake_case_compat_for_lampa() {
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+        let engine = StreamEngine::new(http_addr.port(), None, true, StreamSettings::default());
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let eng_srv = Arc::clone(&engine);
+        tokio::spawn(async move {
+            let _ = serve_http(http_listener, eng_srv, stop_rx).await;
+        });
+
+        let get_body = r#"{"action":"get"}"#;
+        let (gh, gb) = http_req(
+            http_addr,
+            &format!(
+                "POST /settings HTTP/1.1\r\nHost: {http_addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                get_body.len(),
+                get_body
+            ),
+        )
+        .await;
+        assert!(gh.contains("200 OK"));
+        let v: Value = serde_json::from_slice(&gb).unwrap();
+        assert_eq!(v["cache_size_mb"], 32);
+        assert_eq!(v["CacheSize"], 32 * 1024 * 1024);
+        assert_eq!(v["ConnectionsLimit"], 24);
+        assert_eq!(v["DisableDHT"], false);
+        assert_eq!(v["ReaderReadAHead"], 95);
+
+        let set_body = serde_json::json!({
+            "action": "set",
+            "sets": {
+                "CacheSize": 64 * 1024 * 1024,
+                "ConnectionsLimit": 40,
+                "DisableDHT": true,
+                "EnableDLNA": true
+            }
+        })
+        .to_string();
+        let (sh, sb) = http_req(
+            http_addr,
+            &format!(
+                "POST /settings HTTP/1.1\r\nHost: {http_addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                set_body.len(),
+                set_body
+            ),
+        )
+        .await;
+        assert!(sh.contains("200 OK"));
+        let sv: Value = serde_json::from_slice(&sb).unwrap();
+        assert_eq!(sv["cache_size_mb"], 64);
+        assert_eq!(sv["CacheSize"], 64 * 1024 * 1024);
+        assert_eq!(sv["connections_limit"], 40);
+        assert_eq!(sv["enable_dht"], false);
+        assert_eq!(sv["DisableDHT"], true);
+        assert_eq!(sv["enable_dlna"], true);
+        assert_eq!(sv["EnableDLNA"], true);
+
+        // Snake-case web UI save carries UseDisk: false from GET /settings; disk_cache_path must win.
+        let ui_set = serde_json::json!({
+            "action": "set",
+            "settings": {
+                "cache_size_mb": 32,
+                "disk_cache_path": "/mnt/sda1/stream-cache",
+                "UseDisk": false
+            }
+        })
+        .to_string();
+        let (uh, ub) = http_req(
+            http_addr,
+            &format!(
+                "POST /settings HTTP/1.1\r\nHost: {http_addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                ui_set.len(),
+                ui_set
+            ),
+        )
+        .await;
+        assert!(uh.contains("200 OK"));
+        let uv: Value = serde_json::from_slice(&ub).unwrap();
+        assert_eq!(uv["disk_cache_path"], "/mnt/sda1/stream-cache");
+        assert_eq!(uv["UseDisk"], true);
 
         let _ = stop_tx.send(true);
         engine.shutdown();
