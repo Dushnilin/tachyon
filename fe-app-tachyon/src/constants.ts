@@ -531,7 +531,10 @@ export const DNS_SERVERS_BY_PROTOCOL: Record<string, Record<string, string>> = {
     '194.242.2.3': '194.242.2.3 (Mullvad Adblock)',
     '194.242.2.4': '194.242.2.4 (Mullvad Extended)',
     '185.222.222.222': '185.222.222.222 (DNS.SB)',
-    '193.110.81.0': '193.110.81.0 (DNS0.EU Zero)',
+    '86.54.11.100': '86.54.11.100 (DNS4EU Unfiltered)',
+    '86.54.11.1': '86.54.11.1 (DNS4EU Protective)',
+    '86.54.11.13': '86.54.11.13 (DNS4EU Adblock)',
+    '86.54.11.12': '86.54.11.12 (DNS4EU Child)',
     '193.17.47.1': '193.17.47.1 (CZ.NIC ODVR)',
     '208.67.222.222': '208.67.222.222 (OpenDNS)',
     '223.5.5.5': '223.5.5.5 (AliDNS)',
@@ -572,7 +575,15 @@ export const DNS_SERVERS_BY_PROTOCOL: Record<string, Record<string, string>> = {
     'https://freedns.controld.com/p2':
       '76.76.2.2 — freedns.controld.com/p2 (Control D Adblock)',
     'https://doh.dns.sb/dns-query': '185.222.222.222 — doh.dns.sb (DNS.SB)',
-    'https://zero.dns0.eu': '193.110.81.0 — zero.dns0.eu (DNS0.EU Zero)',
+    'https://unfiltered.joindns4.eu/dns-query':
+      '86.54.11.100 — unfiltered.joindns4.eu (DNS4EU Unfiltered)',
+    'https://protective.joindns4.eu/dns-query':
+      '86.54.11.1 — protective.joindns4.eu (DNS4EU Protective)',
+    'https://noads.joindns4.eu/dns-query':
+      '86.54.11.13 — noads.joindns4.eu (DNS4EU Adblock)',
+    'https://child.joindns4.eu/dns-query':
+      '86.54.11.12 — child.joindns4.eu (DNS4EU Child)',
+    'https://dns.dns-ai.ru/dns-query': '45.15.184.29 — dns.dns-ai.ru (DNS-AI)',
     'https://odvr.nic.cz/doh': '193.17.47.1 — odvr.nic.cz/doh (CZ.NIC ODVR)',
     'https://dns.alidns.com/dns-query': '223.5.5.5 — dns.alidns.com (AliDNS)',
     'https://doh.opendns.com/dns-query':
@@ -613,7 +624,13 @@ export const DNS_SERVERS_BY_PROTOCOL: Record<string, Record<string, string>> = {
     'p2.freedns.controld.com':
       '76.76.2.2 — p2.freedns.controld.com (Control D Adblock)',
     'dot.sb': '185.222.222.222 — dot.sb (DNS.SB)',
-    'zero.dns0.eu': '193.110.81.0 — zero.dns0.eu (DNS0.EU Zero)',
+    'unfiltered.joindns4.eu':
+      '86.54.11.100 — unfiltered.joindns4.eu (DNS4EU Unfiltered)',
+    'protective.joindns4.eu':
+      '86.54.11.1 — protective.joindns4.eu (DNS4EU Protective)',
+    'noads.joindns4.eu': '86.54.11.13 — noads.joindns4.eu (DNS4EU Adblock)',
+    'child.joindns4.eu': '86.54.11.12 — child.joindns4.eu (DNS4EU Child)',
+    'dns.dns-ai.ru': '45.15.184.29 — dns.dns-ai.ru (DNS-AI)',
     'odvr.nic.cz': '193.17.47.1 — odvr.nic.cz (CZ.NIC ODVR)',
     'dns.alidns.com': '223.5.5.5 — dns.alidns.com (AliDNS)',
     'security-filter-dns.cleanbrowsing.org':
@@ -641,7 +658,8 @@ export const DNS_SERVERS_BY_PROTOCOL: Record<string, Record<string, string>> = {
       '76.76.2.0 — p0.freedns.controld.com:853 (Control D Uncensored)',
     'p2.freedns.controld.com:853':
       '76.76.2.2 — p2.freedns.controld.com:853 (Control D Adblock)',
-    'zero.dns0.eu:853': '193.110.81.0 — zero.dns0.eu:853 (DNS0.EU Zero)',
+    'dns.dns-ai.ru:853': '45.15.184.29 — dns.dns-ai.ru:853 (DNS-AI)',
+    'doq.ffmuc.net:853': 'doq.ffmuc.net:853 (FFMUC Germany)',
   },
 };
 export const BOOTSTRAP_DNS_SERVER_OPTIONS = {
@@ -656,7 +674,7 @@ export const BOOTSTRAP_DNS_SERVER_OPTIONS = {
   '76.76.2.0': '76.76.2.0 (Control D)',
   '194.242.2.2': '194.242.2.2 (Mullvad DNS)',
   '185.222.222.222': '185.222.222.222 (DNS.SB)',
-  '193.110.81.0': '193.110.81.0 (DNS0.EU)',
+  '86.54.11.100': '86.54.11.100 (DNS4EU)',
   '193.17.47.1': '193.17.47.1 (CZ.NIC ODVR)',
   '208.67.222.222': '208.67.222.222 (OpenDNS)',
   '223.5.5.5': '223.5.5.5 (AliDNS)',
