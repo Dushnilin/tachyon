@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-10 11:04+0300\n"
-"PO-Revision-Date: 2026-12-10 11:04+0300\n"
+"POT-Creation-Date: 2026-12-10 13:03+0300\n"
+"PO-Revision-Date: 2026-12-10 13:03+0300\n"
 "Last-Translator: Tachyon <dushnilin@gmail.com>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
@@ -65,7 +65,7 @@ msgstr ""
 msgid "+ Create custom theme..."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5405
+#: src/tachyon/connectionWizard.ts:5513
 msgid "+ Create new routing section"
 msgstr ""
 
@@ -77,15 +77,15 @@ msgstr ""
 msgid "+ add"
 msgstr ""
 
-#: src/views/server.ts:4102
+#: src/views/server.ts:4212
 msgid "+30 days"
 msgstr ""
 
-#: src/views/server.ts:4101
+#: src/views/server.ts:4211
 msgid "+7 days"
 msgstr ""
 
-#: src/views/server.ts:4103
+#: src/views/server.ts:4213
 msgid "+90 days"
 msgstr ""
 
@@ -172,7 +172,7 @@ msgstr ""
 msgid "1,sniext+1,midsld (3-way compound split)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2016
+#: src/tachyon/connectionWizard.ts:2124
 msgid "1-Click Preset Quick Start — paste subscription & launch"
 msgstr ""
 
@@ -180,7 +180,7 @@ msgstr ""
 msgid "1. Dashboard Presets (5 layouts)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5681
+#: src/tachyon/connectionWizard.ts:5789
 msgid "1. Router Primary DNS"
 msgstr ""
 
@@ -188,7 +188,7 @@ msgstr ""
 msgid "1. Where is the argument present? (Presence Search)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5372
+#: src/tachyon/connectionWizard.ts:5480
 msgid "1. Where should this connection be used?"
 msgstr ""
 
@@ -225,7 +225,7 @@ msgstr ""
 msgid "2-letter ISO country codes (e.g. ru, us, de, nl). Automatically downloads and caches the corresponding GeoIP rule-sets."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6126
+#: src/tachyon/connectionWizard.ts:6234
 msgid "2. Direct ISP Route for Games & RU Services + Yandex DNS"
 msgstr ""
 
@@ -377,11 +377,11 @@ msgid "AI synthesis timed out waiting for LLM response"
 msgstr ""
 
 #: src/helpers/formatOutboundType.ts:438
-#: src/views/server.ts:6776
+#: src/views/server.ts:6926
 msgid "ALPN"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3156
+#: src/tachyon/connectionWizard.ts:3264
 msgid "ALPN Protocols (comma-separated)"
 msgstr ""
 
@@ -394,12 +394,16 @@ msgstr ""
 msgid "API Key for OpenAI (sk-...), Anthropic, DeepSeek, OpenRouter, or Gemini (optional for Ollama / LM Studio)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6168
+#: src/tachyon/studioDeck.ts:6579
 msgid "ATOMIC"
 msgstr ""
 
 #: src/views/outbounds.ts:6088
 msgid "AWG 1.0 / 1.5 / 2.0 (Standard)"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:1760
+msgid "AWG 2.0 mode for legacy desktop and mobile AmneziaWG clients"
 msgstr ""
 
 #: src/views/outbounds.ts:6089
@@ -410,7 +414,7 @@ msgstr ""
 msgid "AWG 3.1 (Random Trailers & Cookie Control)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2533
+#: src/tachyon/connectionWizard.ts:2641
 msgid "AWG Fake Packets / MTU"
 msgstr ""
 
@@ -418,13 +422,13 @@ msgstr ""
 msgid "Accent"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4869
+#: src/tachyon/connectionWizard.ts:4977
 #: src/views/outbounds.ts:10238
-#: src/views/server.ts:7747
+#: src/views/server.ts:7897
 msgid "Accept Tailscale DNS (MagicDNS)"
 msgstr ""
 
-#: src/views/server.ts:7758
+#: src/views/server.ts:7908
 msgid "Accept default DNS resolvers"
 msgstr ""
 
@@ -432,16 +436,16 @@ msgstr ""
 msgid "Accept external proxy connections and route them with Tachyon Core."
 msgstr ""
 
-#: src/views/server.ts:7759
+#: src/views/server.ts:7909
 msgid "Accept fallback DNS resolvers distributed by the tailnet when Tailscale DNS is enabled."
 msgstr ""
 
 #: src/views/outbounds.ts:10226
-#: src/views/server.ts:7725
+#: src/views/server.ts:7875
 msgid "Accept routes"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4855
+#: src/tachyon/connectionWizard.ts:4963
 msgid "Accept subnet routes"
 msgstr ""
 
@@ -453,7 +457,7 @@ msgstr ""
 msgid "Accept-Language Header"
 msgstr ""
 
-#: src/views/server.ts:3227
+#: src/views/server.ts:3322
 msgid "Access Token (FPTN)"
 msgstr ""
 
@@ -510,7 +514,7 @@ msgstr ""
 #: src/tachyon/themes/themeControls.ts:1242
 #: src/views/parental.ts:520
 #: src/views/parental.ts:526
-#: src/views/server.ts:3754
+#: src/views/server.ts:3864
 msgid "Active"
 msgstr ""
 
@@ -579,7 +583,7 @@ msgstr ""
 msgid "Active Main DNS"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2443
+#: src/tachyon/studioDeck.ts:2854
 msgid "Active Only"
 msgstr ""
 
@@ -649,7 +653,7 @@ msgstr ""
 msgid "Actual outbound"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1093
+#: src/tachyon/studioDeck.ts:1113
 msgid "Ad & Telemetry Blocker (Block)"
 msgstr ""
 
@@ -657,12 +661,12 @@ msgstr ""
 msgid "Ad & unwanted traffic blocking"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:7769
-#: src/tachyon/connectionWizard.ts:7775
+#: src/tachyon/connectionWizard.ts:7878
+#: src/tachyon/connectionWizard.ts:7884
 msgid "Ad Blocker"
 msgstr ""
 
-#: src/views/server.ts:7238
+#: src/views/server.ts:7388
 msgid "Adaptive"
 msgstr ""
 
@@ -696,11 +700,11 @@ msgstr ""
 msgid "Add"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2421
+#: src/tachyon/studioDeck.ts:2832
 msgid "Add Balancer"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2402
+#: src/tachyon/studioDeck.ts:2813
 msgid "Add Condition"
 msgstr ""
 
@@ -712,7 +716,7 @@ msgstr ""
 msgid "Add Custom Strategy"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2440
+#: src/tachyon/studioDeck.ts:2851
 msgid "Add Inbound Server"
 msgstr ""
 
@@ -724,7 +728,7 @@ msgstr ""
 msgid "Add Outbound Server Group"
 msgstr ""
 
-#: src/views/server.ts:4177
+#: src/views/server.ts:4287
 msgid "Add Peer"
 msgstr ""
 
@@ -732,23 +736,23 @@ msgstr ""
 msgid "Add Prefix to Server Names"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2458
+#: src/tachyon/studioDeck.ts:2869
 msgid "Add Profile"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2472
+#: src/tachyon/studioDeck.ts:2883
 msgid "Add Schedule"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2366
+#: src/tachyon/studioDeck.ts:2777
 msgid "Add Section"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2255
+#: src/tachyon/studioDeck.ts:2665
 msgid "Add Server Source or Tunnel"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2382
+#: src/tachyon/studioDeck.ts:2793
 msgid "Add Source"
 msgstr ""
 
@@ -772,7 +776,7 @@ msgstr ""
 msgid "Add URLs or local paths to .trs / .srs / .json / .lst / .txt lists. Subnets are ignored by default."
 msgstr ""
 
-#: src/views/server.ts:4177
+#: src/views/server.ts:4287
 msgid "Add User"
 msgstr ""
 
@@ -826,7 +830,7 @@ msgstr ""
 msgid "Add include keyword"
 msgstr ""
 
-#: src/views/server.ts:4164
+#: src/views/server.ts:4274
 msgid "Add peer"
 msgstr ""
 
@@ -839,11 +843,11 @@ msgstr ""
 msgid "Add subscription, proxy link, tunnel or server step by step"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5420
+#: src/tachyon/connectionWizard.ts:5528
 msgid "Add to Connections Pool only"
 msgstr ""
 
-#: src/views/server.ts:4164
+#: src/views/server.ts:4274
 msgid "Add user"
 msgstr ""
 
@@ -863,7 +867,7 @@ msgstr ""
 msgid "Additional Testing URLs (Multi-URL)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5343
+#: src/tachyon/connectionWizard.ts:5451
 msgid "Additional custom domains (optional, comma or newline separated)"
 msgstr ""
 
@@ -896,8 +900,8 @@ msgid "Additionally show servers by protocol, transport, and security. Add only 
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:63
-#: src/views/server.ts:2824
-#: src/views/server.ts:3162
+#: src/views/server.ts:2889
+#: src/views/server.ts:3227
 msgid "Address"
 msgstr ""
 
@@ -929,7 +933,7 @@ msgstr ""
 msgid "Administrator Chat IDs"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:7754
+#: src/tachyon/connectionWizard.ts:7863
 msgid "Ads & Telemetry"
 msgstr ""
 
@@ -962,11 +966,11 @@ msgstr ""
 msgid "Advanced mode: all tabs, conditions, balancers and expert settings"
 msgstr ""
 
-#: src/views/server.ts:7708
+#: src/views/server.ts:7858
 msgid "Advertise exit node"
 msgstr ""
 
-#: src/views/server.ts:7718
+#: src/views/server.ts:7868
 msgid "Advertise routes"
 msgstr ""
 
@@ -991,7 +995,7 @@ msgstr ""
 msgid "All Active Outbound Servers"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2404
+#: src/tachyon/studioDeck.ts:2815
 msgid "All Conditions"
 msgstr ""
 
@@ -999,11 +1003,11 @@ msgstr ""
 msgid "All Devices are Guests EXCEPT Trusted (Zero-Trust)"
 msgstr ""
 
-#: src/views/server.ts:4849
+#: src/views/server.ts:4959
 msgid "All IPv4 interfaces"
 msgstr ""
 
-#: src/views/server.ts:4850
+#: src/views/server.ts:4960
 msgid "All IPv4/IPv6 interfaces"
 msgstr ""
 
@@ -1016,15 +1020,15 @@ msgstr ""
 msgid "All Internet (Screen time quota or total internet cutoff)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2423
+#: src/tachyon/studioDeck.ts:2834
 msgid "All Policies"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2459
+#: src/tachyon/studioDeck.ts:2870
 msgid "All Profiles"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2442
+#: src/tachyon/studioDeck.ts:2853
 msgid "All Protocols"
 msgstr ""
 
@@ -1034,15 +1038,15 @@ msgstr ""
 msgid "All Routes"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2473
+#: src/tachyon/studioDeck.ts:2884
 msgid "All Schedules"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2368
+#: src/tachyon/studioDeck.ts:2779
 msgid "All Sections"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2384
+#: src/tachyon/studioDeck.ts:2795
 msgid "All Sources"
 msgstr ""
 
@@ -1080,7 +1084,7 @@ msgstr ""
 msgid "All groups"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4075
+#: src/tachyon/studioDeck.ts:4486
 msgid "All matching entries are currently disabled and collapsed in the drawer below."
 msgstr ""
 
@@ -1128,7 +1132,7 @@ msgstr ""
 msgid "All sources"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3260
+#: src/tachyon/studioDeck.ts:3671
 msgid "All subscriptions updated."
 msgstr ""
 
@@ -1144,7 +1148,7 @@ msgstr ""
 msgid "All traffic from these IP addresses will be routed through the section unconditionally, ignoring all other conditions."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6591
+#: src/tachyon/connectionWizard.ts:6700
 msgid "All traffic through selected section"
 msgstr ""
 
@@ -1163,7 +1167,7 @@ msgid "Allow Insecure TLS"
 msgstr ""
 
 #: src/views/outbounds.ts:10264
-#: src/views/server.ts:7788
+#: src/views/server.ts:7938
 msgid "Allow LAN access when using exit node"
 msgstr ""
 
@@ -1177,7 +1181,7 @@ msgid "Allow always"
 msgstr ""
 
 #: src/views/outbounds.ts:10265
-#: src/views/server.ts:7789
+#: src/views/server.ts:7939
 msgid "Allow direct access to local LAN subnets while forwarding outbound traffic through an exit node."
 msgstr ""
 
@@ -1231,11 +1235,11 @@ msgstr ""
 msgid "Allows access to YACD from the WAN. Make sure to open the appropriate port in your firewall."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5490
+#: src/tachyon/connectionWizard.ts:5598
 msgid "Allows attaching selected service lists and custom domains to the existing section right away"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6684
+#: src/tachyon/connectionWizard.ts:6793
 msgid "Allows inbound WAN connections to the selected server port"
 msgstr ""
 
@@ -1243,7 +1247,7 @@ msgstr ""
 msgid "Allows limiting the list of servers for URLTest"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5482
+#: src/tachyon/connectionWizard.ts:5590
 msgid "Also add tachyon-lists rules to the selected section"
 msgstr ""
 
@@ -1255,7 +1259,7 @@ msgstr ""
 msgid "Also switch tachyon-core"
 msgstr ""
 
-#: src/views/server.ts:7461
+#: src/views/server.ts:7611
 msgid "Alter ID"
 msgstr ""
 
@@ -1305,11 +1309,11 @@ msgstr ""
 msgid "Amnezia configurations"
 msgstr ""
 
-#: src/views/server.ts:3042
+#: src/views/server.ts:3107
 msgid "AmneziaVPN (vpn://)"
 msgstr ""
 
-#: src/views/server.ts:3021
+#: src/views/server.ts:3086
 msgid "AmneziaWG (.conf)"
 msgstr ""
 
@@ -1317,7 +1321,7 @@ msgstr ""
 msgid "AmneziaWG (Cloudflare WARP) configuration generated and loaded successfully!"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1171
+#: src/tachyon/studioDeck.ts:1191
 msgid "AmneziaWG / WireGuard"
 msgstr ""
 
@@ -1333,7 +1337,11 @@ msgstr ""
 msgid "AmneziaWG 3.0 / 3.1 header protection key"
 msgstr ""
 
-#: src/views/server.ts:8132
+#: src/views/server.ts:3494
+msgid "AmneziaWG 3.0/3.1 uses HeaderProtectionKey and requires an AmneziaWG 3.1+ mobile/desktop client. Legacy AmneziaWG 2.0 apps will fail to connect unless you switch the server version to 2.0."
+msgstr ""
+
+#: src/views/server.ts:8282
 msgid "AmneziaWG 3.1 content padding range, e.g. 38-104"
 msgstr ""
 
@@ -1341,17 +1349,17 @@ msgstr ""
 msgid "AmneziaWG 3.1 disable cookie replies"
 msgstr ""
 
-#: src/views/server.ts:8126
+#: src/views/server.ts:8276
 msgid "AmneziaWG 3.1 header protection key"
 msgstr ""
 
 #: src/views/section.ts:13733
-#: src/views/server.ts:8156
+#: src/views/server.ts:8306
 msgid "AmneziaWG 3.1 keepalive timeout"
 msgstr ""
 
 #: src/views/section.ts:13738
-#: src/views/server.ts:8162
+#: src/views/server.ts:8312
 msgid "AmneziaWG 3.1 max handshake attempts"
 msgstr ""
 
@@ -1360,25 +1368,25 @@ msgid "AmneziaWG 3.1 random packet trailers"
 msgstr ""
 
 #: src/views/section.ts:13728
-#: src/views/server.ts:8150
+#: src/views/server.ts:8300
 msgid "AmneziaWG 3.1 reject after time"
 msgstr ""
 
 #: src/views/section.ts:13718
-#: src/views/server.ts:8138
+#: src/views/server.ts:8288
 msgid "AmneziaWG 3.1 rekey after time"
 msgstr ""
 
 #: src/views/section.ts:13723
-#: src/views/server.ts:8144
+#: src/views/server.ts:8294
 msgid "AmneziaWG 3.1 rekey timeout"
 msgstr ""
 
-#: src/views/server.ts:8186
+#: src/views/server.ts:8361
 msgid "AmneziaWG 3.1: appends random-length trailers to handshake and transport packets"
 msgstr ""
 
-#: src/views/server.ts:8193
+#: src/views/server.ts:8368
 msgid "AmneziaWG 3.1: disables under-load WireGuard cookie reply packets"
 msgstr ""
 
@@ -1391,7 +1399,7 @@ msgid "AmneziaWG Protocol Version"
 msgstr ""
 
 #: src/views/section.ts:13627
-#: src/views/server.ts:7931
+#: src/views/server.ts:8081
 msgid "AmneziaWG Version"
 msgstr ""
 
@@ -1423,7 +1431,7 @@ msgstr ""
 msgid "Animation"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5560
+#: src/tachyon/studioDeck.ts:5971
 msgid "Announcement:"
 msgstr ""
 
@@ -1445,15 +1453,15 @@ msgstr ""
 msgid "Anti-Bypass: Block Private DNS / DoH / DoT"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3627
+#: src/tachyon/studioDeck.ts:4038
 msgid "Anti-Cheat: Direct On"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3123
+#: src/tachyon/connectionWizard.ts:3231
 msgid "AnyTLS Password"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1259
+#: src/tachyon/studioDeck.ts:1279
 msgid "AnyTLS protocol with session multiplexing"
 msgstr ""
 
@@ -1487,7 +1495,7 @@ msgstr ""
 msgid "Apply JSON"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5074
+#: src/tachyon/connectionWizard.ts:5182
 msgid "Apply Preset & Launch in 1 Click"
 msgstr ""
 
@@ -1602,11 +1610,11 @@ msgstr ""
 msgid "Attach initial payload to TCP SYN packet when supported by kernel."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5389
+#: src/tachyon/connectionWizard.ts:5497
 msgid "Attach to existing routing section"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2407
+#: src/tachyon/studioDeck.ts:2818
 msgid "Attached to Sections"
 msgstr ""
 
@@ -1623,7 +1631,7 @@ msgstr ""
 msgid "Auth Group"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4512
+#: src/tachyon/connectionWizard.ts:4620
 msgid "Auth Group (optional)"
 msgstr ""
 
@@ -1671,7 +1679,7 @@ msgstr ""
 msgid "Auto (cooperative with SQM/CAKE)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2787
+#: src/tachyon/connectionWizard.ts:2895
 msgid "Auto (domain pool / ClientHello clone)"
 msgstr ""
 
@@ -1701,10 +1709,10 @@ msgstr ""
 msgid "Auto (when Tailscale is active)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3918
+#: src/tachyon/connectionWizard.ts:4026
 #: src/views/outbounds.ts:9835
 #: src/views/section.ts:15034
-#: src/views/server.ts:7191
+#: src/views/server.ts:7341
 msgid "Auto / Adaptive Transformer"
 msgstr ""
 
@@ -1713,7 +1721,7 @@ msgstr ""
 msgid "Auto / Adaptive Transformer (Default)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4115
+#: src/tachyon/connectionWizard.ts:4223
 #: src/views/outbounds.ts:9933
 #: src/views/section.ts:15238
 msgid "Auto / None"
@@ -1727,11 +1735,11 @@ msgstr ""
 msgid "Auto selection modes"
 msgstr ""
 
-#: src/views/server.ts:7618
+#: src/views/server.ts:7768
 msgid "Auto update"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2582
+#: src/tachyon/connectionWizard.ts:2690
 msgid "Auto — adaptive strategy selection (recommended)"
 msgstr ""
 
@@ -1767,15 +1775,15 @@ msgstr ""
 msgid "Auto-apply failed"
 msgstr ""
 
-#: src/views/server.ts:6526
+#: src/views/server.ts:6676
 msgid "Auto-configuration"
 msgstr ""
 
-#: src/views/server.ts:6527
+#: src/views/server.ts:6677
 msgid "Auto-configure (Generate all in 1 click)"
 msgstr ""
 
-#: src/views/server.ts:7828
+#: src/views/server.ts:7978
 msgid "Auto-configure Tailscale firewall zone"
 msgstr ""
 
@@ -1797,7 +1805,7 @@ msgstr ""
 msgid "Auto-failover of proxy sections"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2426
+#: src/tachyon/connectionWizard.ts:2534
 msgid "Auto-generate Cloudflare WARP keys in 1 click"
 msgstr ""
 
@@ -1821,11 +1829,11 @@ msgstr ""
 msgid "Auto-rollback"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3026
+#: src/tachyon/connectionWizard.ts:3134
 msgid "Auto-select fastest node from token"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5537
+#: src/tachyon/connectionWizard.ts:5645
 msgid "Auto-select fastest server (URLTest)"
 msgstr ""
 
@@ -1841,11 +1849,11 @@ msgstr ""
 msgid "Auto-update mode"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4978
+#: src/tachyon/studioDeck.ts:5389
 msgid "Auto-update: Off"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1121
+#: src/tachyon/studioDeck.ts:1141
 msgid "Auto-updated HTTP/HTTPS subscription link (VLESS, Hysteria2, Trojan, SS)"
 msgstr ""
 
@@ -1878,7 +1886,7 @@ msgstr ""
 msgid "Automatic WAN Failover"
 msgstr ""
 
-#: src/views/server.ts:2867
+#: src/views/server.ts:2932
 msgid "Automatic client URI and QR export are not supported for custom JSON Inbound"
 msgstr ""
 
@@ -1903,7 +1911,7 @@ msgstr ""
 msgid "Automatically add text to the name of each server from this subscription for convenient filtering."
 msgstr ""
 
-#: src/views/server.ts:6567
+#: src/views/server.ts:6717
 msgid "Automatically allow inbound WAN traffic to the server port in nftables firewall"
 msgstr ""
 
@@ -1915,7 +1923,7 @@ msgstr ""
 msgid "Automatically check installed components for new versions"
 msgstr ""
 
-#: src/views/server.ts:7829
+#: src/views/server.ts:7979
 msgid "Automatically create and maintain the 'tailscale' zone in /etc/config/firewall (device tailscale0, masquerading, MSS clamping, and lan/wan forwardings). Only needed with a system tailscale0 interface; built-in tachyon-core runs in userspace."
 msgstr ""
 
@@ -1931,7 +1939,7 @@ msgstr ""
 msgid "Automatically increase check intervals when healthy (to 5 min) and decrease on problems (to 120s)."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6675
+#: src/tachyon/connectionWizard.ts:6784
 msgid "Automatically open port in router firewall (nftables)"
 msgstr ""
 
@@ -1943,7 +1951,7 @@ msgstr ""
 msgid "Automatically probe the primary WAN interface and switch the default route to the backup WAN interface (e.g. 4G modem or secondary router) when the primary provider loses connectivity, without breaking routing or firewall rules."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1528
+#: src/tachyon/studioDeck.ts:1548
 msgid "Automatically quarantines nodes that drop live connections early (< 64 KiB in < 3 s)"
 msgstr ""
 
@@ -2064,7 +2072,7 @@ msgstr ""
 msgid "Background color presets:"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3784
+#: src/tachyon/connectionWizard.ts:3892
 msgid "Background tunnel health check"
 msgstr ""
 
@@ -2122,7 +2130,7 @@ msgstr ""
 msgid "Balancer settings updated in draft. Save the section to apply changes."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2416
+#: src/tachyon/studioDeck.ts:2827
 #: src/views/settings.ts:2149
 #: src/views/tachyon.ts:3100
 #: src/views/tachyon.ts:3392
@@ -2133,7 +2141,7 @@ msgstr ""
 msgid "Balancers & Failover Policies"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2415
+#: src/tachyon/studioDeck.ts:2826
 msgid "Balancers & Failover Settings"
 msgstr ""
 
@@ -2196,7 +2204,7 @@ msgstr ""
 msgid "Benchmark stopped"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5644
+#: src/tachyon/connectionWizard.ts:5752
 msgid "Benchmarking DNS..."
 msgstr ""
 
@@ -2208,11 +2216,11 @@ msgstr ""
 msgid "Benchmarking in progress..."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5693
+#: src/tachyon/connectionWizard.ts:5801
 msgid "Benchmarking..."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3828
+#: src/tachyon/studioDeck.ts:4239
 msgid "Bento Cards View"
 msgstr ""
 
@@ -2260,14 +2268,14 @@ msgid "BitTorrent / P2P Policy"
 msgstr ""
 
 #: src/tachyon/helpers/humanizeTag.ts:247
-#: src/tachyon/studioDeck.ts:713
+#: src/tachyon/studioDeck.ts:733
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2485
 #: src/views/parental.ts:1053
 msgid "Block"
 msgstr ""
 
 #: src/tachyon/methods/custom/getDashboardSections.ts:5023
-#: src/tachyon/studioDeck.ts:4484
+#: src/tachyon/studioDeck.ts:4895
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2798
 msgid "Block (Reject)"
 msgstr ""
@@ -2284,7 +2292,7 @@ msgstr ""
 msgid "Block / Disable in scheduled hours (Standard)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6421
+#: src/tachyon/connectionWizard.ts:6529
 msgid "Block Ads, Trackers & Windows Telemetry (Hagezi PRO + WinSpy)"
 msgstr ""
 
@@ -2300,7 +2308,7 @@ msgstr ""
 msgid "Block Router Administration"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1097
+#: src/tachyon/studioDeck.ts:1117
 msgid "Block ads, trackers, or unwanted domains at the router level"
 msgstr ""
 
@@ -2368,7 +2376,7 @@ msgstr ""
 msgid "Blocked requests"
 msgstr ""
 
-#: src/views/server.ts:6680
+#: src/views/server.ts:6830
 msgid "Blocks access to private/LAN IP addresses (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, etc.) for selected users before applying routing mode."
 msgstr ""
 
@@ -2426,7 +2434,7 @@ msgstr ""
 
 #: src/views/outbounds.ts:9836
 #: src/views/section.ts:15035
-#: src/views/server.ts:7192
+#: src/views/server.ts:7342
 msgid "Browsing"
 msgstr ""
 
@@ -2438,11 +2446,11 @@ msgstr ""
 msgid "Build edition"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1182
+#: src/tachyon/studioDeck.ts:1202
 msgid "Built-in Cloudflare WARP tunnel with Amnezia obfuscation"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1219
+#: src/tachyon/studioDeck.ts:1239
 msgid "Built-in OpenVPN client via .ovpn import or manual settings"
 msgstr ""
 
@@ -2450,7 +2458,7 @@ msgstr ""
 msgid "Built-in interface theme"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4502
+#: src/tachyon/studioDeck.ts:4913
 msgid "Built-in output"
 msgstr ""
 
@@ -2461,7 +2469,7 @@ msgstr ""
 
 #: src/views/outbounds.ts:9839
 #: src/views/section.ts:15038
-#: src/views/server.ts:7195
+#: src/views/server.ts:7345
 msgid "Bulk"
 msgstr ""
 
@@ -2482,12 +2490,12 @@ msgstr ""
 msgid "By schedule"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5678
+#: src/tachyon/studioDeck.ts:6089
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2493
 msgid "Bypass"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:716
+#: src/tachyon/studioDeck.ts:736
 msgid "Bypass (Direct)"
 msgstr ""
 
@@ -2499,8 +2507,8 @@ msgstr ""
 msgid "Bypass FakeIP (resolve real IP addresses)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3600
-#: src/tachyon/studioDeck.ts:3628
+#: src/tachyon/studioDeck.ts:4011
+#: src/tachyon/studioDeck.ts:4039
 msgid "Bypass Gaming Anti-Cheat"
 msgstr ""
 
@@ -2520,7 +2528,7 @@ msgstr ""
 msgid "CIDR must be between 0 and 32 for IPv4 or 0 and 128 for IPv6"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6167
+#: src/tachyon/studioDeck.ts:6578
 msgid "COMPOSITE"
 msgstr ""
 
@@ -2545,11 +2553,11 @@ msgstr ""
 msgid "CS2 / Faceit / Cybershoke (Web + API + UDP)"
 msgstr ""
 
-#: src/views/server.ts:7252
+#: src/views/server.ts:7402
 msgid "CSQTT / WDTT Mode"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3962
+#: src/tachyon/connectionWizard.ts:4070
 msgid "CSQTT / WDTT Server Host"
 msgstr ""
 
@@ -2558,16 +2566,16 @@ msgstr ""
 msgid "CSQTT / WDTT URI (optional override)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1239
+#: src/tachyon/studioDeck.ts:1259
 msgid "CSQTT / WDTT v3 transport with server pools"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3986
+#: src/tachyon/connectionWizard.ts:4094
 #: src/views/outbounds.ts:9857
 msgid "CSQTT Mode"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3971
+#: src/tachyon/connectionWizard.ts:4079
 msgid "CSQTT Password / Key"
 msgstr ""
 
@@ -2587,7 +2595,7 @@ msgstr ""
 msgid "Cache file path cannot be empty"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5622
+#: src/tachyon/studioDeck.ts:6033
 msgid "Cached nodes not loaded yet — click \"Update\" on the subscription card"
 msgstr ""
 
@@ -2595,13 +2603,13 @@ msgstr ""
 msgid "Camou"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2998
+#: src/tachyon/connectionWizard.ts:3106
 msgid "Camouflage SNI Domain (optional)"
 msgstr ""
 
 #: src/helpers/formatOutboundType.ts:336
-#: src/tachyon/connectionWizard.ts:8822
-#: src/tachyon/studioDeck.ts:2298
+#: src/tachyon/connectionWizard.ts:9139
+#: src/tachyon/studioDeck.ts:2709
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2192
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3802
 #: src/tachyon/tabs/diagnostic/initController.ts:1383
@@ -2613,7 +2621,7 @@ msgstr ""
 #: src/views/dns_speed_test.ts:355
 #: src/views/outbounds.ts:2303
 #: src/views/section.ts:12337
-#: src/views/server.ts:8557
+#: src/views/server.ts:8732
 #: src/views/settings.ts:1279
 #: src/views/settings.ts:1752
 #: src/views/settings.ts:1803
@@ -2653,7 +2661,7 @@ msgstr ""
 msgid "Cannot receive checks result"
 msgstr ""
 
-#: src/views/server.ts:5113
+#: src/views/server.ts:5223
 msgid "Cannot save server"
 msgstr ""
 
@@ -2669,7 +2677,7 @@ msgstr ""
 msgid "Capture diagnostics blackbox"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3835
+#: src/tachyon/studioDeck.ts:4246
 msgid "Cards"
 msgstr ""
 
@@ -2689,11 +2697,11 @@ msgstr ""
 msgid "Centered compact container or full-bleed viewport width"
 msgstr ""
 
-#: src/views/server.ts:6786
+#: src/views/server.ts:6936
 msgid "Certificate path"
 msgstr ""
 
-#: src/views/server.ts:2926
+#: src/views/server.ts:2991
 msgid "Certificate pin is unavailable. Apply or restart the server to generate the default certificate, then open this dialog again."
 msgstr ""
 
@@ -2713,7 +2721,7 @@ msgstr ""
 msgid "Change interface language"
 msgstr ""
 
-#: src/views/server.ts:8422
+#: src/views/server.ts:8597
 msgid "Change subscription URL"
 msgstr ""
 
@@ -2942,7 +2950,7 @@ msgstr ""
 msgid "Choose Hosts File..."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2284
+#: src/tachyon/studioDeck.ts:2694
 msgid "Choose Preset Architecture"
 msgstr ""
 
@@ -2970,7 +2978,7 @@ msgstr ""
 msgid "Choose whether this schedule rule is permanently active (24/7) or restricted to specific hours."
 msgstr ""
 
-#: src/views/server.ts:6588
+#: src/views/server.ts:6738
 msgid "Choose whether this server listens on all interfaces, only Local (LAN), loopback (127.0.0.1 / ::1 for reverse proxy), or a specific External (WAN) interface IP."
 msgstr ""
 
@@ -3002,7 +3010,7 @@ msgstr ""
 msgid "Chrome (Recommended for REALITY + ML-KEM)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4390
+#: src/tachyon/connectionWizard.ts:4498
 #: src/views/outbounds.ts:10032
 #: src/views/section.ts:15342
 msgid "Chunk1 Framing (chunk1)"
@@ -3052,6 +3060,14 @@ msgstr ""
 msgid "Class Window: TCP Window Clamp"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:2037
+msgid "Classic HTTP/HTTPS forward proxy with authentication support"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:1945
+msgid "Classic TLS-based proxy protocol supported by virtually all clients"
+msgstr ""
+
 #: src/tachyon/tabs/diagnostic/checks/runNftCheck.ts:180
 msgid "Clean"
 msgstr ""
@@ -3093,7 +3109,7 @@ msgstr ""
 msgid "Click \"Save login settings\" below to apply — the general router save button does not apply panel login settings."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6127
+#: src/tachyon/studioDeck.ts:6538
 msgid "Click Configure to add services or domains"
 msgstr ""
 
@@ -3101,7 +3117,7 @@ msgstr ""
 msgid "Click a ready-made badge theme or use the color pickers to set background and text colors"
 msgstr ""
 
-#: src/views/server.ts:2946
+#: src/views/server.ts:3011
 msgid "Click anywhere or press Esc to close"
 msgstr ""
 
@@ -3125,7 +3141,7 @@ msgstr ""
 msgid "Click to change section icon and badge"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4580
+#: src/tachyon/studioDeck.ts:4991
 msgid "Click to choose section icon"
 msgstr ""
 
@@ -3136,7 +3152,7 @@ msgstr ""
 msgid "Click to customize prefix colors"
 msgstr ""
 
-#: src/views/server.ts:2972
+#: src/views/server.ts:3037
 msgid "Click to enlarge QR code"
 msgstr ""
 
@@ -3196,7 +3212,7 @@ msgstr ""
 msgid "Client"
 msgstr ""
 
-#: src/views/server.ts:7854
+#: src/views/server.ts:8004
 msgid "Client Address"
 msgstr ""
 
@@ -3212,15 +3228,15 @@ msgstr ""
 msgid "Client Classification"
 msgstr ""
 
-#: src/views/server.ts:7866
+#: src/views/server.ts:8016
 msgid "Client DNS"
 msgstr ""
 
-#: src/views/server.ts:7296
+#: src/views/server.ts:7446
 msgid "Client DNS (optional)"
 msgstr ""
 
-#: src/views/server.ts:4084
+#: src/views/server.ts:4194
 msgid "Client IP (auto if empty, e.g. 10.8.0.3/32)"
 msgstr ""
 
@@ -3241,7 +3257,7 @@ msgid "Client LAN IP (source_ip)"
 msgstr ""
 
 #: src/views/outbounds.ts:5981
-#: src/views/server.ts:7906
+#: src/views/server.ts:8056
 msgid "Client Private Key"
 msgstr ""
 
@@ -3253,15 +3269,15 @@ msgstr ""
 msgid "Client Private Key (Base64 DER / PEM)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2441
+#: src/tachyon/connectionWizard.ts:2549
 msgid "Client Private Key (Base64)"
 msgstr ""
 
-#: src/views/server.ts:7913
+#: src/views/server.ts:8063
 msgid "Client Public Key"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6547
+#: src/tachyon/connectionWizard.ts:6656
 msgid "Client Traffic Routing"
 msgstr ""
 
@@ -3278,33 +3294,33 @@ msgstr ""
 msgid "Client Tunnel IPv6 / CIDR"
 msgstr ""
 
-#: src/views/server.ts:7855
+#: src/views/server.ts:8005
 msgid "Client VPN IP address (e.g. 10.0.0.2/32)"
 msgstr ""
 
-#: src/views/server.ts:7384
+#: src/views/server.ts:7534
 msgid "Client address"
 msgstr ""
 
-#: src/views/server.ts:6884
+#: src/views/server.ts:7034
 msgid "Client fingerprint"
 msgstr ""
 
-#: src/views/server.ts:3267
-#: src/views/server.ts:3511
+#: src/views/server.ts:3362
+#: src/views/server.ts:3621
 msgid "Client link"
 msgstr ""
 
-#: src/views/server.ts:2971
-#: src/views/server.ts:2975
+#: src/views/server.ts:3036
+#: src/views/server.ts:3040
 msgid "Client link QR code"
 msgstr ""
 
-#: src/views/server.ts:2888
+#: src/views/server.ts:2953
 msgid "Client link is not available yet"
 msgstr ""
 
-#: src/views/server.ts:4075
+#: src/views/server.ts:4185
 msgid "Client public key (auto-generate keypair if empty)"
 msgstr ""
 
@@ -3341,8 +3357,8 @@ msgstr ""
 msgid "Clients in Pool"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4687
-#: src/tachyon/studioDeck.ts:5959
+#: src/tachyon/studioDeck.ts:5098
+#: src/tachyon/studioDeck.ts:6370
 #: src/views/outbounds.ts:3091
 #: src/views/outbounds.ts:3136
 #: src/views/tachyon.ts:1314
@@ -3350,18 +3366,18 @@ msgstr ""
 msgid "Clone"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4674
+#: src/tachyon/studioDeck.ts:5085
 msgid "Clone Section"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5915
+#: src/tachyon/studioDeck.ts:6326
 msgid "Clone Source"
 msgstr ""
 
 #: src/partials/modal/renderModal.ts:299
 #: src/tachyon/appShell.ts:906
 #: src/tachyon/appShell.ts:907
-#: src/tachyon/studioDeck.ts:3759
+#: src/tachyon/studioDeck.ts:4170
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1269
 #: src/tachyon/tabs/dashboard/initController.ts:1851
 #: src/tachyon/tabs/dashboard/initController.ts:3753
@@ -3392,8 +3408,8 @@ msgstr ""
 #: src/views/dns_speed_test.ts:140
 #: src/views/section.ts:21917
 #: src/views/section.ts:6599
-#: src/views/server.ts:4243
-#: src/views/server.ts:4270
+#: src/views/server.ts:4353
+#: src/views/server.ts:4380
 #: src/views/settings.ts:1451
 #: src/views/settings.ts:2393
 #: src/views/settings.ts:8850
@@ -3441,7 +3457,7 @@ msgstr ""
 msgid "Cloudflare API access token"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2463
+#: src/tachyon/connectionWizard.ts:2571
 msgid "Cloudflare Peer Public Key"
 msgstr ""
 
@@ -3458,7 +3474,7 @@ msgstr ""
 msgid "Cloudflare WARP account / device ID"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2384
+#: src/tachyon/connectionWizard.ts:2492
 msgid "Cloudflare WARP keys registered!"
 msgstr ""
 
@@ -3496,8 +3512,12 @@ msgstr ""
 msgid "Combinatorial Deep Fuzzing (~150-300+)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1393
+#: src/tachyon/studioDeck.ts:1413
 msgid "Combine multiple atomic conditions with boolean logic expressions"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:2007
+msgid "Combined SOCKS5 and HTTP/HTTPS proxy on a single port"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:91
@@ -3530,7 +3550,7 @@ msgstr ""
 msgid "Community Service Lists"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3814
+#: src/tachyon/studioDeck.ts:4225
 msgid "Compact Pipeline View"
 msgstr ""
 
@@ -3567,12 +3587,12 @@ msgstr ""
 msgid "Components & Core"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1389
+#: src/tachyon/studioDeck.ts:1409
 #: src/views/conditions.ts:1829
 msgid "Composite Boolean Rule (AND / OR / NOT)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1440
+#: src/tachyon/studioDeck.ts:1460
 msgid "Composite score combining EWMA RTT, RFC 3550 jitter, and packet loss penalty"
 msgstr ""
 
@@ -3585,7 +3605,7 @@ msgstr ""
 msgid "Comprehensive eco mode for low-power MIPS/MIPSEL routers (QCA9531 / MT7628): lower proxy priority (nice 15), nftables ct mark Short-Circuit + connlimit, tighter conntrack limits (600s / 256KB), and Control Plane hibernation under heavy load"
 msgstr ""
 
-#: src/views/server.ts:7570
+#: src/views/server.ts:7720
 msgid "Concurrency"
 msgstr ""
 
@@ -3618,7 +3638,7 @@ msgstr ""
 msgid "Conditional DNS query routing"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4641
+#: src/tachyon/studioDeck.ts:5052
 #: src/views/section.ts:10952
 #: src/views/settings.ts:2152
 #: src/views/tachyon.ts:3098
@@ -3655,7 +3675,7 @@ msgstr ""
 msgid "Config rollbacks:"
 msgstr ""
 
-#: src/views/server.ts:3462
+#: src/views/server.ts:3572
 msgid "Configuration File"
 msgstr ""
 
@@ -3688,11 +3708,11 @@ msgstr ""
 msgid "Configuration rolled back on disk, but service reload failed"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4699
-#: src/tachyon/studioDeck.ts:5971
-#: src/tachyon/studioDeck.ts:6273
-#: src/tachyon/studioDeck.ts:6843
-#: src/tachyon/studioDeck.ts:6906
+#: src/tachyon/studioDeck.ts:5110
+#: src/tachyon/studioDeck.ts:6382
+#: src/tachyon/studioDeck.ts:6684
+#: src/tachyon/studioDeck.ts:7254
+#: src/tachyon/studioDeck.ts:7317
 msgid "Configure"
 msgstr ""
 
@@ -3700,7 +3720,7 @@ msgstr ""
 msgid "Configure Bot Token and Admin Chat IDs first"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6585
+#: src/tachyon/studioDeck.ts:6996
 msgid "Configure Policy"
 msgstr ""
 
@@ -3724,10 +3744,10 @@ msgstr ""
 msgid "Configure section & rules →"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3516
+#: src/tachyon/studioDeck.ts:3927
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1709
-#: src/views/server.ts:8509
-#: src/views/server.ts:8582
+#: src/views/server.ts:8684
+#: src/views/server.ts:8757
 msgid "Configure subscription"
 msgstr ""
 
@@ -3735,7 +3755,7 @@ msgstr ""
 msgid "Configure subscription URL & QR code for inbound servers"
 msgstr ""
 
-#: src/views/server.ts:2874
+#: src/views/server.ts:2939
 msgid "Configure your client app manually using the parameters from Inbound JSON, or create a standard HTTP+TLS / VLESS server to generate URI, QR code, and PAC."
 msgstr ""
 
@@ -3786,11 +3806,11 @@ msgstr ""
 msgid "Conflict"
 msgstr ""
 
-#: src/views/server.ts:7422
+#: src/views/server.ts:7572
 msgid "Congestion control"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2070
+#: src/tachyon/connectionWizard.ts:2178
 msgid "Connect & Launch in 1 Click"
 msgstr ""
 
@@ -3817,14 +3837,14 @@ msgid "Connected clients and active connections"
 msgstr ""
 
 #: src/tachyon/appShell.ts:2641
-#: src/tachyon/connectionWizard.ts:1801
-#: src/tachyon/studioDeck.ts:725
+#: src/tachyon/connectionWizard.ts:1909
+#: src/tachyon/studioDeck.ts:745
 #: src/tachyon/tabs/diagnostic/initController.ts:1294
 #: src/views/section.ts:11004
 msgid "Connection"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4650
+#: src/tachyon/studioDeck.ts:5061
 msgid "Connection & Balancer"
 msgstr ""
 
@@ -3832,11 +3852,11 @@ msgstr ""
 msgid "Connection / Source Type"
 msgstr ""
 
-#: src/views/server.ts:7213
+#: src/views/server.ts:7363
 msgid "Connection Handover"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2229
+#: src/tachyon/connectionWizard.ts:2337
 #: src/views/outbounds.ts:4022
 msgid "Connection Name"
 msgstr ""
@@ -3857,7 +3877,7 @@ msgstr ""
 msgid "Connection URL"
 msgstr ""
 
-#: src/views/server.ts:8310
+#: src/views/server.ts:8485
 msgid "Connection URLs (text)"
 msgstr ""
 
@@ -3917,7 +3937,7 @@ msgid "Content Mode"
 msgstr ""
 
 #: src/views/section.ts:13712
-#: src/views/server.ts:8131
+#: src/views/server.ts:8281
 msgid "Content Padding Addition"
 msgstr ""
 
@@ -3925,7 +3945,7 @@ msgstr ""
 msgid "ContentPaddingAddition"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1415
+#: src/tachyon/studioDeck.ts:1435
 msgid "Continuously probe servers and route traffic through the lowest-latency alive node"
 msgstr ""
 
@@ -3949,23 +3969,23 @@ msgstr ""
 msgid "Control how BitTorrent and P2P traffic is handled: allow normal routing, force direct via WAN to prevent VPN bans, or block completely."
 msgstr ""
 
-#: src/views/server.ts:7328
+#: src/views/server.ts:7478
 msgid "Cookie"
 msgstr ""
 
-#: src/views/server.ts:8059
+#: src/views/server.ts:8209
 msgid "Cookie packet junk size (S3)"
 msgstr ""
 
 #: src/helpers/copyToClipboard.ts:10
 #: src/tachyon/tabs/diagnostic/partials/renderSystemInfo.ts:44
 #: src/views/outbounds.ts:2642
-#: src/views/server.ts:2766
+#: src/views/server.ts:2828
 #: src/views/settings.ts:10815
 msgid "Copied"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5247
+#: src/tachyon/studioDeck.ts:5658
 #: src/tachyon/tabs/diagnostic/partials/renderSupportModal.ts:332
 msgid "Copied!"
 msgstr ""
@@ -3974,15 +3994,15 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderSystemInfo.ts:24
 #: src/tachyon/tabs/diagnostic/partials/renderSystemInfo.ts:47
 #: src/tachyon/tabs/updates/initController.ts:1895
-#: src/views/server.ts:3479
-#: src/views/server.ts:3548
-#: src/views/server.ts:8395
+#: src/views/server.ts:3589
+#: src/views/server.ts:3658
+#: src/views/server.ts:8570
 #: src/views/settings.ts:10637
 #: src/views/settings.ts:10818
 msgid "Copy"
 msgstr ""
 
-#: src/views/server.ts:3899
+#: src/views/server.ts:4009
 msgid "Copy .conf"
 msgstr ""
 
@@ -3995,19 +4015,19 @@ msgstr ""
 msgid "Copy JSON"
 msgstr ""
 
-#: src/views/server.ts:3297
+#: src/views/server.ts:3392
 msgid "Copy Link"
 msgstr ""
 
-#: src/views/server.ts:3585
+#: src/views/server.ts:3695
 msgid "Copy PAC snippet"
 msgstr ""
 
-#: src/views/server.ts:3943
+#: src/views/server.ts:4053
 msgid "Copy Public Key"
 msgstr ""
 
-#: src/views/server.ts:3989
+#: src/views/server.ts:4099
 msgid "Copy Subscription URL"
 msgstr ""
 
@@ -4015,7 +4035,7 @@ msgstr ""
 msgid "Copy Support Report"
 msgstr ""
 
-#: src/views/server.ts:3257
+#: src/views/server.ts:3352
 msgid "Copy Token"
 msgstr ""
 
@@ -4024,8 +4044,8 @@ msgstr ""
 msgid "Copy Transfer Code"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3707
-#: src/views/server.ts:3928
+#: src/tachyon/studioDeck.ts:4118
+#: src/views/server.ts:4038
 msgid "Copy URI"
 msgstr ""
 
@@ -4033,7 +4053,7 @@ msgstr ""
 msgid "Copy a compact transfer code to move routes or the entire configuration to another router."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5393
+#: src/tachyon/studioDeck.ts:5804
 #: src/views/outbounds.ts:2890
 msgid "Copy link"
 msgstr ""
@@ -4042,7 +4062,7 @@ msgstr ""
 msgid "Copy log"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5378
+#: src/tachyon/studioDeck.ts:5789
 #: src/tachyon/tabs/dashboard/initController.ts:3604
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2521
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:2522
@@ -4068,7 +4088,7 @@ msgstr ""
 msgid "Copy version"
 msgstr ""
 
-#: src/views/server.ts:3914
+#: src/views/server.ts:4024
 msgid "Copy vpn://"
 msgstr ""
 
@@ -4117,7 +4137,7 @@ msgstr ""
 msgid "Country"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6605
+#: src/tachyon/connectionWizard.ts:6714
 msgid "Country Flag Code"
 msgstr ""
 
@@ -4129,23 +4149,23 @@ msgstr ""
 msgid "Country filter"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:8942
+#: src/tachyon/connectionWizard.ts:9259
 msgid "Create & Apply"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2307
+#: src/tachyon/studioDeck.ts:2718
 msgid "Create & Configure"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:8943
+#: src/tachyon/connectionWizard.ts:9260
 msgid "Create & Start"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:8921
+#: src/tachyon/connectionWizard.ts:9238
 msgid "Create (Draft)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2260
+#: src/tachyon/studioDeck.ts:2670
 msgid "Create Balancer Policy"
 msgstr ""
 
@@ -4153,43 +4173,43 @@ msgstr ""
 msgid "Create Custom Theme / Import JSON"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2262
+#: src/tachyon/studioDeck.ts:2672
 msgid "Create Family Profile"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2261
+#: src/tachyon/studioDeck.ts:2671
 msgid "Create Inbound Server"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2267
+#: src/tachyon/studioDeck.ts:2677
 msgid "Create Item"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2254
+#: src/tachyon/studioDeck.ts:2664
 msgid "Create Routing Section"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2263
+#: src/tachyon/studioDeck.ts:2673
 msgid "Create Schedule Rule"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:8922
+#: src/tachyon/connectionWizard.ts:9239
 msgid "Create Server (Draft)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2259
+#: src/tachyon/studioDeck.ts:2669
 msgid "Create Traffic Condition"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1780
+#: src/tachyon/studioDeck.ts:2083
 msgid "Create a new configuration entry and open its settings modal"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6430
+#: src/tachyon/connectionWizard.ts:6538
 msgid "Creates a router-level Block section using ads_hagezi_pro and win_spy lists from tachyon-lists"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6160
+#: src/tachyon/connectionWizard.ts:6268
 msgid "Creates a top-priority direct bypass section with Russian DNS resolution (Yandex 77.88.8.8) so games and local services get minimal latency and connect to the nearest ISP CDN servers."
 msgstr ""
 
@@ -4233,7 +4253,7 @@ msgstr ""
 msgid "Current router (LuCI) password"
 msgstr ""
 
-#: src/views/server.ts:4928
+#: src/views/server.ts:5038
 msgid "Current router address"
 msgstr ""
 
@@ -4261,7 +4281,7 @@ msgstr ""
 msgid "Custom DNS Records (Hosts / AdGuard)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1106
+#: src/tachyon/studioDeck.ts:1126
 msgid "Custom DNS Route"
 msgstr ""
 
@@ -4277,7 +4297,7 @@ msgstr ""
 msgid "Custom Domains"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1376
+#: src/tachyon/studioDeck.ts:1396
 msgid "Custom Domains, Subnets & Devices"
 msgstr ""
 
@@ -4345,7 +4365,7 @@ msgstr ""
 msgid "Custom device headers"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6361
+#: src/tachyon/connectionWizard.ts:6469
 msgid "Custom direct domains/games (optional)"
 msgstr ""
 
@@ -4353,19 +4373,19 @@ msgstr ""
 msgid "Custom domains"
 msgstr ""
 
-#: src/views/server.ts:8084
+#: src/views/server.ts:8234
 msgid "Custom header for cookie packet"
 msgstr ""
 
-#: src/views/server.ts:8090
+#: src/views/server.ts:8240
 msgid "Custom header for data packet"
 msgstr ""
 
-#: src/views/server.ts:8072
+#: src/views/server.ts:8222
 msgid "Custom header for handshake initiation"
 msgstr ""
 
-#: src/views/server.ts:8078
+#: src/views/server.ts:8228
 msgid "Custom header for handshake response"
 msgstr ""
 
@@ -4377,11 +4397,15 @@ msgstr ""
 msgid "Custom outbound configurations in JSON format"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2652
+#: src/tachyon/connectionWizard.ts:2760
 msgid "Custom parameters (Manual)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1353
+#: src/tachyon/studioDeck.ts:2066
+msgid "Custom raw JSON inbound configuration for the core engine"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:1373
 msgid "Custom raw outbound or endpoint JSON for tachyon-core"
 msgstr ""
 
@@ -4397,7 +4421,7 @@ msgstr ""
 msgid "Custom • Widgets"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2103
+#: src/tachyon/connectionWizard.ts:2211
 msgid "Customize Step-by-Step (4 steps) →"
 msgstr ""
 
@@ -4414,7 +4438,7 @@ msgstr ""
 msgid "Cyan"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1621
+#: src/tachyon/studioDeck.ts:1641
 msgid "Cycles new connections evenly across healthy nodes in the active latency pool"
 msgstr ""
 
@@ -4441,7 +4465,7 @@ msgstr ""
 msgid "DNS"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:1803
+#: src/tachyon/connectionWizard.ts:1911
 msgid "DNS & Games / Direct"
 msgstr ""
 
@@ -4449,7 +4473,7 @@ msgstr ""
 msgid "DNS & Intercept"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5612
+#: src/tachyon/connectionWizard.ts:5720
 msgid "DNS Auto-Tune completed! Optimal stack selected."
 msgstr ""
 
@@ -4477,8 +4501,8 @@ msgstr ""
 msgid "DNS Failures Before Switching"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6001
-#: src/tachyon/connectionWizard.ts:6054
+#: src/tachyon/connectionWizard.ts:6109
+#: src/tachyon/connectionWizard.ts:6162
 msgid "DNS IPv4 / IPv6 Priority"
 msgstr ""
 
@@ -4494,7 +4518,7 @@ msgstr ""
 msgid "DNS Path Doctor"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5760
+#: src/tachyon/connectionWizard.ts:5868
 #: src/tachyon/tabs/diagnostic/partials/renderDnsBenchmarkModal.ts:232
 msgid "DNS Protocol"
 msgstr ""
@@ -4515,7 +4539,7 @@ msgstr ""
 msgid "DNS Resolution Filtering"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6175
+#: src/tachyon/connectionWizard.ts:6283
 msgid "DNS Resolver for Direct Games & RU Route"
 msgstr ""
 
@@ -4527,7 +4551,7 @@ msgstr ""
 msgid "DNS Server"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5792
+#: src/tachyon/connectionWizard.ts:5900
 msgid "DNS Server Address"
 msgstr ""
 
@@ -4563,8 +4587,8 @@ msgstr ""
 msgid "DNS failovers:"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:7886
-#: src/tachyon/connectionWizard.ts:7892
+#: src/tachyon/connectionWizard.ts:7995
+#: src/tachyon/connectionWizard.ts:8001
 msgid "DNS for Games & RU"
 msgstr ""
 
@@ -4636,7 +4660,7 @@ msgstr ""
 msgid "DNS server addresses for domain resolution in this section (e.g. 1.1.1.1, https://cloudflare-dns.com/dns-query)."
 msgstr ""
 
-#: src/views/server.ts:7867
+#: src/views/server.ts:8017
 msgid "DNS server pushed to the client configuration"
 msgstr ""
 
@@ -4836,12 +4860,16 @@ msgstr ""
 msgid "Decoy hostname injected into fake ClientHello (choose a Russian whitelist domain or enter your own)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1064
+#: src/tachyon/studioDeck.ts:1992
+msgid "Dedicated Telegram proxy server with FakeTLS support"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:1084
 msgid "Dedicated UDP gaming ports route via native desync (GT1-GT4) automatically placed at priority #1"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3927
-#: src/tachyon/connectionWizard.ts:4231
+#: src/tachyon/connectionWizard.ts:4035
+#: src/tachyon/connectionWizard.ts:4339
 #: src/views/outbounds.ts:10851
 #: src/views/outbounds.ts:3784
 #: src/views/outbounds.ts:8539
@@ -4930,16 +4958,16 @@ msgstr ""
 msgid "Delay value cannot be empty"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4708
-#: src/tachyon/studioDeck.ts:5980
-#: src/tachyon/studioDeck.ts:6282
-#: src/tachyon/studioDeck.ts:6594
-#: src/tachyon/studioDeck.ts:6852
-#: src/tachyon/studioDeck.ts:6915
+#: src/tachyon/studioDeck.ts:5119
+#: src/tachyon/studioDeck.ts:6391
+#: src/tachyon/studioDeck.ts:6693
+#: src/tachyon/studioDeck.ts:7005
+#: src/tachyon/studioDeck.ts:7263
+#: src/tachyon/studioDeck.ts:7326
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1658
 #: src/views/outbounds.ts:3166
-#: src/views/server.ts:4048
-#: src/views/server.ts:4296
+#: src/views/server.ts:4158
+#: src/views/server.ts:4406
 #: src/views/settings.ts:1815
 #: src/views/settings.ts:1823
 msgid "Delete"
@@ -4999,7 +5027,7 @@ msgstr ""
 msgid "Desync (Built-in TCP/UDP Fragmentation)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2695
+#: src/tachyon/connectionWizard.ts:2803
 #: src/views/outbounds.ts:10487
 #: src/views/section.ts:14152
 msgid "Desync Mode"
@@ -5009,7 +5037,7 @@ msgstr ""
 msgid "Desync Modes (--mode)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2663
+#: src/tachyon/connectionWizard.ts:2771
 #: src/views/outbounds.ts:10446
 #: src/views/section.ts:14116
 msgid "Desync Preset"
@@ -5019,7 +5047,7 @@ msgstr ""
 msgid "Desync Strategy"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1140
+#: src/tachyon/studioDeck.ts:1160
 msgid "Desync Strategy (Adaptive 2.0)"
 msgstr ""
 
@@ -5069,7 +5097,7 @@ msgstr ""
 msgid "Device / Host"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4171
+#: src/tachyon/connectionWizard.ts:4279
 #: src/views/outbounds.ts:10042
 #: src/views/section.ts:15352
 msgid "Device ID (optional)"
@@ -5180,7 +5208,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/partials/renderCoreTelemetry.ts:417
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:26
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:33
-#: src/views/server.ts:6657
+#: src/views/server.ts:6807
 msgid "Direct"
 msgstr ""
 
@@ -5193,7 +5221,7 @@ msgid "Direct (Default)"
 msgstr ""
 
 #: src/tachyon/methods/custom/getDashboardSections.ts:5053
-#: src/tachyon/studioDeck.ts:4489
+#: src/tachyon/studioDeck.ts:4900
 #: src/tachyon/tabs/dashboard/inboundServers.ts:408
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2805
 msgid "Direct (WAN)"
@@ -5235,7 +5263,7 @@ msgstr ""
 msgid "Direct IPv6:"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1083
+#: src/tachyon/studioDeck.ts:1103
 msgid "Direct Route (Bypass)"
 msgstr ""
 
@@ -5285,11 +5313,11 @@ msgstr ""
 msgid "Direct routing bypassing proxy (WAN)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6577
+#: src/tachyon/connectionWizard.ts:6686
 msgid "Direct via router WAN"
 msgstr ""
 
-#: src/views/server.ts:4008
+#: src/views/server.ts:4118
 msgid "Disable"
 msgstr ""
 
@@ -5313,7 +5341,7 @@ msgstr ""
 msgid "Disable TLS certificate validation when connecting to proxy nodes imported from this source (only enable if a server uses a self-signed or mismatched certificate)."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4590
+#: src/tachyon/connectionWizard.ts:4698
 msgid "Disable UDP DTLS (force TCP TLS only)"
 msgstr ""
 
@@ -5321,7 +5349,7 @@ msgstr ""
 msgid "Disable autostart"
 msgstr ""
 
-#: src/views/server.ts:8192
+#: src/views/server.ts:8367
 msgid "Disable cookie replies (DisableCookies)"
 msgstr ""
 
@@ -5342,8 +5370,8 @@ msgstr ""
 #: src/views/parental.ts:513
 #: src/views/parental.ts:526
 #: src/views/section.ts:14570
-#: src/views/server.ts:3759
-#: src/views/server.ts:8333
+#: src/views/server.ts:3869
+#: src/views/server.ts:8508
 #: src/views/settings.ts:9489
 msgid "Disabled"
 msgstr ""
@@ -5359,7 +5387,7 @@ msgstr ""
 msgid "Disabled (Keep full group/source pool)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:902
+#: src/tachyon/studioDeck.ts:922
 msgid "Disabled (click to enable)"
 msgstr ""
 
@@ -5389,11 +5417,11 @@ msgstr ""
 msgid "Disorder (Out-of-order TCP Split)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2624
+#: src/tachyon/connectionWizard.ts:2732
 msgid "Disorder (out-of-order TCP segments without fake)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2274
+#: src/tachyon/studioDeck.ts:2684
 #: src/views/outbounds.ts:2189
 msgid "Display Name"
 msgstr ""
@@ -5549,7 +5577,7 @@ msgstr ""
 msgid "Domains & Lists"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2410
+#: src/tachyon/studioDeck.ts:2821
 msgid "Domains & Subnets"
 msgstr ""
 
@@ -5599,8 +5627,8 @@ msgstr ""
 msgid "Download"
 msgstr ""
 
-#: src/views/server.ts:3502
-#: src/views/server.ts:3884
+#: src/views/server.ts:3612
+#: src/views/server.ts:3994
 msgid "Download .conf"
 msgstr ""
 
@@ -5692,7 +5720,7 @@ msgstr ""
 msgid "Drag to reorder"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4203
+#: src/tachyon/studioDeck.ts:4614
 msgid "Drag to reorder priority"
 msgstr ""
 
@@ -5708,7 +5736,7 @@ msgstr ""
 msgid "Drop subscription nodes whose name contains any of these keywords. Case-insensitive, emoji supported."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6045
+#: src/tachyon/studioDeck.ts:6456
 #: src/views/conditions.ts:1776
 msgid "Duplicate IPs"
 msgstr ""
@@ -5721,7 +5749,7 @@ msgstr ""
 msgid "Duplicate auto-domains"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6041
+#: src/tachyon/studioDeck.ts:6452
 #: src/views/conditions.ts:1744
 msgid "Duplicate domains"
 msgstr ""
@@ -5769,7 +5797,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:5197
 #: src/tachyon/themes/themeControls.ts:1337
 #: src/views/outbounds.ts:3157
-#: src/views/server.ts:4291
+#: src/views/server.ts:4401
 #: src/views/tachyon.ts:233
 msgid "Edit"
 msgstr ""
@@ -5831,8 +5859,8 @@ msgstr ""
 #: src/views/parental.ts:323
 #: src/views/parental.ts:762
 #: src/views/section.ts:10956
-#: src/views/server.ts:4008
-#: src/views/server.ts:6425
+#: src/views/server.ts:4118
+#: src/views/server.ts:6575
 msgid "Enable"
 msgstr ""
 
@@ -5924,12 +5952,12 @@ msgstr ""
 msgid "Enable Telegram Bot"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3349
-#: src/tachyon/connectionWizard.ts:3590
+#: src/tachyon/connectionWizard.ts:3457
+#: src/tachyon/connectionWizard.ts:3698
 msgid "Enable UDP over TCP (UoT)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3694
+#: src/tachyon/connectionWizard.ts:3802
 msgid "Enable Virtual HTTP/3 Wrapper (vHTTP)"
 msgstr ""
 
@@ -5953,7 +5981,7 @@ msgstr ""
 msgid "Enable YACD WAN Access"
 msgstr ""
 
-#: src/views/server.ts:7051
+#: src/views/server.ts:7201
 msgid "Enable authentication"
 msgstr ""
 
@@ -5981,11 +6009,11 @@ msgstr ""
 msgid "Enable service autostart"
 msgstr ""
 
-#: src/views/server.ts:8518
+#: src/views/server.ts:8693
 msgid "Enable subscription"
 msgstr ""
 
-#: src/views/server.ts:6538
+#: src/views/server.ts:6688
 msgid "Enable when an external reverse proxy (Nginx, HAProxy, etc. with SNI routing) forwards external traffic to this server on a local address. Keeps the internal port closed on WAN and avoids false firewall warnings."
 msgstr ""
 
@@ -6005,7 +6033,7 @@ msgstr ""
 msgid "Enabled (always prioritize)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:901
+#: src/tachyon/studioDeck.ts:921
 msgid "Enabled (click to disable)"
 msgstr ""
 
@@ -6057,7 +6085,7 @@ msgstr ""
 msgid "Endpoint"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2499
+#: src/tachyon/connectionWizard.ts:2607
 msgid "Endpoint UDP Port"
 msgstr ""
 
@@ -6087,7 +6115,7 @@ msgstr ""
 msgid "Enter HWID"
 msgstr ""
 
-#: src/views/server.ts:6703
+#: src/views/server.ts:6853
 msgid "Enter a complete Tachyon Core inbound object"
 msgstr ""
 
@@ -6147,7 +6175,7 @@ msgstr ""
 msgid "Enter a valid IP, CIDR subnet, or hostname"
 msgstr ""
 
-#: src/views/server.ts:8448
+#: src/views/server.ts:8623
 msgid "Enter a valid public host and port, and select at least one enabled server."
 msgstr ""
 
@@ -6171,7 +6199,7 @@ msgstr ""
 msgid "Enter or select a local device IP address."
 msgstr ""
 
-#: src/views/server.ts:4120
+#: src/views/server.ts:4230
 msgid "Enter peer name"
 msgstr ""
 
@@ -6196,7 +6224,7 @@ msgstr ""
 msgid "Enter time as H or HH:MM (e.g. 23 or 23:00)"
 msgstr ""
 
-#: src/views/server.ts:4121
+#: src/views/server.ts:4231
 msgid "Enter user name"
 msgstr ""
 
@@ -6215,11 +6243,11 @@ msgid "Environment"
 msgstr ""
 
 #: src/views/outbounds.ts:10278
-#: src/views/server.ts:7734
+#: src/views/server.ts:7884
 msgid "Ephemeral node"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4886
+#: src/tachyon/connectionWizard.ts:4994
 msgid "Ephemeral node (remove on disconnect)"
 msgstr ""
 
@@ -6254,7 +6282,7 @@ msgstr ""
 msgid "Error running trace:"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5671
+#: src/tachyon/connectionWizard.ts:5779
 msgid "Error starting DNS benchmark"
 msgstr ""
 
@@ -6433,12 +6461,12 @@ msgstr ""
 msgid "Exit Country"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4829
+#: src/tachyon/connectionWizard.ts:4937
 msgid "Exit Node (optional)"
 msgstr ""
 
 #: src/views/outbounds.ts:10250
-#: src/views/server.ts:7774
+#: src/views/server.ts:7924
 msgid "Exit node"
 msgstr ""
 
@@ -6494,17 +6522,17 @@ msgstr ""
 msgid "Expecting: %s"
 msgstr ""
 
-#: src/views/server.ts:3756
+#: src/views/server.ts:3866
 msgid "Expired"
 msgstr ""
 
-#: src/views/server.ts:3854
-#: src/views/server.ts:3855
+#: src/views/server.ts:3964
+#: src/views/server.ts:3965
 msgid "Expires"
 msgstr ""
 
-#: src/views/server.ts:4191
-#: src/views/server.ts:4202
+#: src/views/server.ts:4301
+#: src/views/server.ts:4312
 msgid "Expiry"
 msgstr ""
 
@@ -6512,11 +6540,11 @@ msgstr ""
 msgid "Export"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3680
+#: src/tachyon/studioDeck.ts:4091
 msgid "Export Configuration URI"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3770
+#: src/tachyon/studioDeck.ts:4181
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:366
 msgid "Export failed"
 msgstr ""
@@ -6537,26 +6565,26 @@ msgstr ""
 msgid "Exposed"
 msgstr ""
 
-#: src/views/server.ts:2811
+#: src/views/server.ts:2876
 msgid "External"
 msgstr ""
 
-#: src/views/server.ts:2790
-#: src/views/server.ts:4892
+#: src/views/server.ts:2852
+#: src/views/server.ts:5002
 msgid "External (DDNS)"
 msgstr ""
 
-#: src/views/server.ts:4901
+#: src/views/server.ts:5011
 msgid "External (WAN IP)"
 msgstr ""
 
-#: src/views/server.ts:4875
-#: src/views/server.ts:4912
+#: src/views/server.ts:4985
+#: src/views/server.ts:5022
 msgid "External (WAN interface)"
 msgstr ""
 
-#: src/views/server.ts:2795
-#: src/views/server.ts:2800
+#: src/views/server.ts:2857
+#: src/views/server.ts:2864
 msgid "External (WAN)"
 msgstr ""
 
@@ -6564,15 +6592,15 @@ msgstr ""
 msgid "External fwmark"
 msgstr ""
 
-#: src/views/server.ts:6639
+#: src/views/server.ts:6789
 msgid "External port"
 msgstr ""
 
-#: src/views/server.ts:6640
+#: src/views/server.ts:6790
 msgid "External port advertised in client links, subscriptions, and QR codes (e.g. 443 behind Nginx/HAProxy). Leave empty to use the listen port."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2893
+#: src/tachyon/connectionWizard.ts:3001
 msgid "Extra CLI Strategy String (optional)"
 msgstr ""
 
@@ -6588,7 +6616,7 @@ msgstr ""
 msgid "FAILED"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1026
+#: src/tachyon/studioDeck.ts:1046
 msgid "FAILOVER • PIN UNTIL DOWN"
 msgstr ""
 
@@ -6609,7 +6637,7 @@ msgstr ""
 msgid "FPTN Access Token"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2946
+#: src/tachyon/connectionWizard.ts:3054
 msgid "FPTN Access Token (fptn:// or fptnb://)"
 msgstr ""
 
@@ -6633,7 +6661,7 @@ msgstr ""
 msgid "FPTN VPN (fptn:// Access Token)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1192
+#: src/tachyon/studioDeck.ts:1212
 msgid "FPTN adaptive VPN tunnel via fptn:// access token"
 msgstr ""
 
@@ -6817,7 +6845,7 @@ msgid "Failed to copy report to clipboard"
 msgstr ""
 
 #: src/helpers/copyToClipboard.ts:12
-#: src/views/server.ts:2768
+#: src/views/server.ts:2830
 msgid "Failed to copy!"
 msgstr ""
 
@@ -6967,7 +6995,7 @@ msgstr ""
 msgid "Failed to load snapshots"
 msgstr ""
 
-#: src/views/server.ts:4225
+#: src/views/server.ts:4335
 msgid "Failed to load users"
 msgstr ""
 
@@ -7016,7 +7044,7 @@ msgstr ""
 msgid "Failed to reload Tachyon service"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2231
+#: src/tachyon/studioDeck.ts:2641
 msgid "Failed to reload configuration"
 msgstr ""
 
@@ -7069,7 +7097,7 @@ msgstr ""
 msgid "Failed to save changes."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6759
+#: src/tachyon/connectionWizard.ts:6868
 msgid "Failed to save configuration"
 msgstr ""
 
@@ -7109,7 +7137,7 @@ msgstr ""
 msgid "Failed to set temporary override"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5658
+#: src/tachyon/connectionWizard.ts:5766
 #: src/tachyon/methods/shell/index.ts:2086
 msgid "Failed to start DNS benchmark"
 msgstr ""
@@ -7208,8 +7236,8 @@ msgstr ""
 msgid "Failed to update login settings."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3274
-#: src/tachyon/studioDeck.ts:3293
+#: src/tachyon/studioDeck.ts:3685
+#: src/tachyon/studioDeck.ts:3704
 msgid "Failed to update subscription."
 msgstr ""
 
@@ -7223,8 +7251,8 @@ msgstr ""
 msgid "Failed to update subscriptions"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3278
-#: src/tachyon/studioDeck.ts:3297
+#: src/tachyon/studioDeck.ts:3689
+#: src/tachyon/studioDeck.ts:3708
 msgid "Failed to update subscriptions."
 msgstr ""
 
@@ -7236,7 +7264,7 @@ msgstr ""
 msgid "Failover & Balancer Groups"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1639
+#: src/tachyon/studioDeck.ts:1659
 #: src/tachyon/tabs/dashboard/initController.ts:2898
 #: src/views/balancers.ts:850
 msgid "Failover (Pin Current Until Failure)"
@@ -7276,7 +7304,7 @@ msgstr ""
 msgid "Fake + Disorder (RAW Fake + Out-of-order MidSLD)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2589
+#: src/tachyon/connectionWizard.ts:2697
 msgid "Fake + Disorder (fake + out-of-order TCP segments)"
 msgstr ""
 
@@ -7285,11 +7313,11 @@ msgstr ""
 msgid "Fake + Split (RAW Fake + MidSLD Split)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2603
+#: src/tachyon/connectionWizard.ts:2711
 msgid "Fake + Split at SNI (fake + 2 TCP segments)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2638
+#: src/tachyon/connectionWizard.ts:2746
 msgid "Fake ClientHello with low TTL / Fooling"
 msgstr ""
 
@@ -7303,7 +7331,7 @@ msgstr ""
 msgid "Fake Packet Injection Only (RAW/TTL)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2833
+#: src/tachyon/connectionWizard.ts:2941
 #: src/views/outbounds.ts:10612
 #: src/views/section.ts:14279
 msgid "Fake Packet TTL"
@@ -7334,7 +7362,7 @@ msgstr ""
 msgid "Fake Repeats (--repeats)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2849
+#: src/tachyon/connectionWizard.ts:2957
 msgid "Fake SNI Domain (Whitelist)"
 msgstr ""
 
@@ -7374,11 +7402,11 @@ msgstr ""
 msgid "FakeIP works; public IP comparison is inconclusive"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5941
+#: src/tachyon/connectionWizard.ts:6049
 msgid "FakeIPv6: off"
 msgstr ""
 
-#: src/views/server.ts:7545
+#: src/views/server.ts:7695
 msgid "FakeTLS host"
 msgstr ""
 
@@ -7406,7 +7434,7 @@ msgstr ""
 msgid "Fallback internet interface (e.g. wan2, wwan, usb, tethering) activated when the primary WAN fails."
 msgstr ""
 
-#: src/views/server.ts:7627
+#: src/views/server.ts:7777
 msgid "Fallback on unknown DC"
 msgstr ""
 
@@ -7423,17 +7451,21 @@ msgid "Family Profile"
 msgstr ""
 
 #: src/tachyon/appShell.ts:2165
-#: src/tachyon/studioDeck.ts:2453
+#: src/tachyon/studioDeck.ts:2864
 #: src/views/tachyon.ts:3449
 msgid "Family Profiles"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2452
+#: src/tachyon/studioDeck.ts:2863
 msgid "Family Profiles Settings"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1094
 msgid "Fast (>1MB/s)"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:1977
+msgid "Fast AEAD cipher proxy with minimal router CPU overhead"
 msgstr ""
 
 #: src/views/settings.ts:10174
@@ -7468,7 +7500,7 @@ msgstr ""
 msgid "Files"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3348
+#: src/tachyon/studioDeck.ts:3759
 msgid "Filter"
 msgstr ""
 
@@ -7486,6 +7518,10 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderServiceCheckModal.ts:433
 msgid "Filter by service:"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:2147
+msgid "Filter protocol (VLESS, AmneziaWG, Hysteria2, MTProto, OpenConnect...)"
 msgstr ""
 
 #: src/views/outbounds.ts:3249
@@ -7529,7 +7565,7 @@ msgstr ""
 msgid "Finland (fi)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1549
+#: src/tachyon/studioDeck.ts:1569
 msgid "Fires a parallel backup dial if primary handshake stalls and uses whichever connects first"
 msgstr ""
 
@@ -7570,13 +7606,13 @@ msgid "Fix resolv.conf"
 msgstr ""
 
 #: src/views/section.ts:6478
-#: src/views/server.ts:5114
+#: src/views/server.ts:5224
 msgid "Fix the highlighted fields and save again."
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/initController.ts:960
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:405
-#: src/views/server.ts:7239
+#: src/views/server.ts:7389
 msgid "Fixed"
 msgstr ""
 
@@ -7589,7 +7625,7 @@ msgstr ""
 msgid "Flaky"
 msgstr ""
 
-#: src/views/server.ts:7344
+#: src/views/server.ts:7494
 msgid "Flavor"
 msgstr ""
 
@@ -7637,12 +7673,12 @@ msgstr ""
 msgid "Font size"
 msgstr ""
 
-#: src/views/server.ts:3034
+#: src/views/server.ts:3099
 msgid "For AmneziaVPN app only (not supported in AmneziaWG)"
 msgstr ""
 
-#: src/views/server.ts:3000
-#: src/views/server.ts:3013
+#: src/views/server.ts:3065
+#: src/views/server.ts:3078
 msgid "For AmneziaWG / WireGuard apps (.conf)"
 msgstr ""
 
@@ -7670,12 +7706,12 @@ msgstr ""
 msgid "Forces Tachyon Core to tunnel DNS requests via DoQ with Encrypted Client Hello (ECH) for SNI hiding."
 msgstr ""
 
-#: src/views/server.ts:8523
+#: src/views/server.ts:8698
 msgid "Format"
 msgstr ""
 
 #: src/views/section.ts:15101
-#: src/views/server.ts:7222
+#: src/views/server.ts:7372
 msgid "Forward Error Correction (FEC)"
 msgstr ""
 
@@ -7699,10 +7735,10 @@ msgstr ""
 msgid "Fragment fake/split packets at IPv4/IPv6 network layer."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4019
+#: src/tachyon/connectionWizard.ts:4127
 #: src/views/outbounds.ts:9871
 #: src/views/section.ts:15172
-#: src/views/server.ts:7262
+#: src/views/server.ts:7412
 msgid "Framing Profile (obfs)"
 msgstr ""
 
@@ -7727,15 +7763,15 @@ msgstr ""
 msgid "Friday"
 msgstr ""
 
-#: src/views/server.ts:7590
+#: src/views/server.ts:7740
 msgid "Fronting IP"
 msgstr ""
 
-#: src/views/server.ts:7579
+#: src/views/server.ts:7729
 msgid "Fronting port"
 msgstr ""
 
-#: src/views/server.ts:7600
+#: src/views/server.ts:7750
 msgid "Fronting proxy protocol"
 msgstr ""
 
@@ -7761,10 +7797,6 @@ msgstr ""
 
 #: src/tachyon/tabs/dashboard/dashboardLayout.ts:1656
 msgid "Full width (100%)"
-msgstr ""
-
-#: src/tachyon/studioDeck.ts:1718
-msgid "Full-device VPN tunnel with junk packet & header obfuscation"
 msgstr ""
 
 #: src/tachyon/tabs/updates/editionCard.ts:408
@@ -7811,12 +7843,12 @@ msgstr ""
 msgid "Gamer"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:7935
-#: src/tachyon/connectionWizard.ts:7941
+#: src/tachyon/connectionWizard.ts:8044
+#: src/tachyon/connectionWizard.ts:8050
 msgid "Games & RU Direct"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:7808
+#: src/tachyon/connectionWizard.ts:7917
 msgid "Games & RU Services (Direct)"
 msgstr ""
 
@@ -7828,11 +7860,11 @@ msgstr ""
 msgid "Gaming & Voice UDP (STUN + Source)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3589
+#: src/tachyon/studioDeck.ts:4000
 msgid "Gaming anti-cheat bypass disabled"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3611
+#: src/tachyon/studioDeck.ts:4022
 msgid "Gaming anti-cheat direct bypass enabled"
 msgstr ""
 
@@ -7881,7 +7913,7 @@ msgid "Generate for 2.0"
 msgstr ""
 
 #: src/views/outbounds.ts:10183
-#: src/views/server.ts:7671
+#: src/views/server.ts:7821
 msgid "Generate in Tailscale Admin Console"
 msgstr ""
 
@@ -7898,7 +7930,7 @@ msgstr ""
 msgid "Generating transfer code..."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3645
+#: src/tachyon/studioDeck.ts:4056
 msgid "Generating transfer ticket..."
 msgstr ""
 
@@ -7944,7 +7976,7 @@ msgstr ""
 msgid "GitHub API Token (optional)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4498
+#: src/tachyon/studioDeck.ts:4909
 msgid "Global DNS"
 msgstr ""
 
@@ -8003,7 +8035,7 @@ msgstr ""
 msgid "Group devices into family profiles to manage content filtering, SafeSearch, and screen time limits in one place."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2454
+#: src/tachyon/studioDeck.ts:2865
 msgid "Group household devices to apply SafeSearch, ad blocking, and parental schedules."
 msgstr ""
 
@@ -8052,7 +8084,7 @@ msgstr ""
 msgid "H4 (Transport Header)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1016
+#: src/tachyon/studioDeck.ts:1036
 msgid "HEDGED • HAPPY EYEBALLS"
 msgstr ""
 
@@ -8078,7 +8110,7 @@ msgstr ""
 msgid "HTTP error: %s"
 msgstr ""
 
-#: src/views/server.ts:6967
+#: src/views/server.ts:7117
 msgid "HTTP hosts"
 msgstr ""
 
@@ -8094,12 +8126,20 @@ msgstr ""
 msgid "HTTP/HTTPS subscription link imported into the global connection pool."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3705
+#: src/tachyon/studioDeck.ts:1870
+msgid "HTTPS / HTTP/3 tunnel compatible with modern web edge infrastructure"
+msgstr ""
+
+#: src/tachyon/connectionWizard.ts:3813
 msgid "HTTPS / QUIC Port"
 msgstr ""
 
-#: src/views/server.ts:3567
+#: src/views/server.ts:3677
 msgid "HTTPS Forward Proxy (PAC)"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:1885
+msgid "HTTPS/HTTP2/HTTP3 forward proxy mimicking standard browser traffic"
 msgstr ""
 
 #: src/views/section.ts:4939
@@ -8114,19 +8154,19 @@ msgstr ""
 msgid "Handshake Mode"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1054
+#: src/tachyon/studioDeck.ts:1074
 msgid "Handshake desynchronization for YouTube, Discord, or Telegram without a proxy server"
 msgstr ""
 
-#: src/views/server.ts:7434
+#: src/views/server.ts:7584
 msgid "Handshake server"
 msgstr ""
 
-#: src/views/server.ts:7443
+#: src/views/server.ts:7593
 msgid "Handshake server port"
 msgstr ""
 
-#: src/views/server.ts:7655
+#: src/views/server.ts:7805
 msgid "Handshake timeout"
 msgstr ""
 
@@ -8136,7 +8176,7 @@ msgid "Has errors"
 msgstr ""
 
 #: src/views/section.ts:13707
-#: src/views/server.ts:8125
+#: src/views/server.ts:8275
 msgid "Header Protection Key"
 msgstr ""
 
@@ -8153,7 +8193,7 @@ msgstr ""
 msgid "Healthy"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1545
+#: src/tachyon/studioDeck.ts:1565
 #: src/tachyon/tabs/dashboard/initController.ts:2890
 #: src/views/balancers.ts:846
 msgid "Hedged (Happy Eyeballs Parallel Backup)"
@@ -8163,17 +8203,17 @@ msgstr ""
 msgid "Hello! I am Tachyon AI Assistant. How can I help you today? Ask me about domain blocks, diagnostics, or router settings."
 msgstr ""
 
-#: src/views/server.ts:8108
-#: src/views/server.ts:8114
-#: src/views/server.ts:8120
+#: src/views/server.ts:8258
+#: src/views/server.ts:8264
+#: src/views/server.ts:8270
 msgid "Hex or binary payload"
 msgstr ""
 
-#: src/views/server.ts:8096
+#: src/views/server.ts:8246
 msgid "Hex or binary payload for init"
 msgstr ""
 
-#: src/views/server.ts:8102
+#: src/views/server.ts:8252
 msgid "Hex or binary payload for response"
 msgstr ""
 
@@ -8201,7 +8241,7 @@ msgid "Hidden widgets (click \"+\" to restore to dashboard)"
 msgstr ""
 
 #: src/tachyon/panelAuthCard.ts:257
-#: src/tachyon/studioDeck.ts:5577
+#: src/tachyon/studioDeck.ts:5988
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:1284
 #: src/views/settings.ts:10646
 #: src/views/settings.ts:10792
@@ -8331,7 +8371,7 @@ msgstr ""
 msgid "High"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1704
+#: src/tachyon/studioDeck.ts:1724
 msgid "High-throughput QUIC proxy ideal for congested or lossy mobile networks"
 msgstr ""
 
@@ -8370,11 +8410,11 @@ msgstr ""
 msgid "Host"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2436
+#: src/tachyon/studioDeck.ts:2847
 msgid "Host your own VLESS Reality, Hysteria2, TUIC, AmneziaWG, or SOCKS5 server for remote access."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2179
+#: src/tachyon/connectionWizard.ts:2287
 msgid "Host your own VPN/proxy server on this router (VLESS Reality, AmneziaWG, Hysteria2, TUIC, TewFai, AnyTLS) with 1-click key generation."
 msgstr ""
 
@@ -8511,7 +8551,7 @@ msgstr ""
 msgid "IP and DNS leak check timed out"
 msgstr ""
 
-#: src/views/server.ts:7396
+#: src/views/server.ts:7546
 msgid "IP tunnel mode"
 msgstr ""
 
@@ -8552,11 +8592,11 @@ msgstr ""
 msgid "IPv4 + IPv6: Over IPv4 Tunnel"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6021
+#: src/tachyon/connectionWizard.ts:6129
 msgid "IPv4 DNS only (A)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6062
+#: src/tachyon/connectionWizard.ts:6170
 msgid "IPv4 DNS only (A) — locked in IPv4 Only mode"
 msgstr ""
 
@@ -8564,7 +8604,7 @@ msgstr ""
 msgid "IPv4 Only (no IPv6 on LAN devices)"
 msgstr ""
 
-#: src/views/server.ts:7282
+#: src/views/server.ts:7432
 msgid "IPv4 Pool (optional)"
 msgstr ""
 
@@ -8572,7 +8612,7 @@ msgstr ""
 msgid "IPv4 Route"
 msgstr ""
 
-#: src/views/server.ts:7309
+#: src/views/server.ts:7459
 msgid "IPv4 pool (CIDR)"
 msgstr ""
 
@@ -8580,7 +8620,7 @@ msgstr ""
 msgid "IPv6 & Leak Guard"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6025
+#: src/tachyon/connectionWizard.ts:6133
 msgid "IPv6 DNS only (AAAA)"
 msgstr ""
 
@@ -8606,11 +8646,11 @@ msgstr ""
 msgid "IPv6 Leak Guard is disabled — enabling leak protection is recommended for strict route isolation."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6089
+#: src/tachyon/connectionWizard.ts:6197
 msgid "IPv6 Leak Protection (IPv6 Leak Guard)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5949
+#: src/tachyon/connectionWizard.ts:6057
 msgid "IPv6 Mode"
 msgstr ""
 
@@ -8635,11 +8675,11 @@ msgstr ""
 msgid "IPv6 egress leak detected: IPv4 traffic is concealed, but direct WAN IPv6 matches proxy IPv6."
 msgstr ""
 
-#: src/views/server.ts:7315
+#: src/views/server.ts:7465
 msgid "IPv6 pool (CIDR)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5902
+#: src/tachyon/connectionWizard.ts:6010
 msgid "IPv6, FakeIPv6 & Leak Protection"
 msgstr ""
 
@@ -8651,7 +8691,7 @@ msgstr ""
 msgid "ISP DNS"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6208
+#: src/tachyon/connectionWizard.ts:6316
 msgid "ISP DNS IP address (comma separated)"
 msgstr ""
 
@@ -8679,7 +8719,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/initController.ts:3811
 #: src/views/section.ts:11249
 #: src/views/section.ts:5434
-#: src/views/server.ts:7645
+#: src/views/server.ts:7795
 msgid "Idle timeout"
 msgstr ""
 
@@ -8695,7 +8735,7 @@ msgstr ""
 msgid "If all Main DNS fail 3 times, queries will be sent to your ISP's DNS in plaintext. Only use as a last resort to prevent complete internet loss."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4785
+#: src/tachyon/connectionWizard.ts:4893
 msgid "If omitted, an interactive login URL is printed in the service logs."
 msgstr ""
 
@@ -8708,7 +8748,7 @@ msgid "Immediately upon release"
 msgstr ""
 
 #: src/tachyon/configHistoryModal.ts:684
-#: src/tachyon/studioDeck.ts:3750
+#: src/tachyon/studioDeck.ts:4161
 #: src/views/section.ts:12083
 #: src/views/section.ts:12105
 #: src/views/section.ts:12195
@@ -8761,7 +8801,7 @@ msgstr ""
 msgid "Import Snapshot Profile"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3715
+#: src/tachyon/studioDeck.ts:4126
 msgid "Import Transfer Ticket"
 msgstr ""
 
@@ -8774,7 +8814,7 @@ msgstr ""
 msgid "Import URLTest groups returned by this subscription provider"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3744
+#: src/tachyon/studioDeck.ts:4155
 msgid "Import failed"
 msgstr ""
 
@@ -8798,15 +8838,15 @@ msgstr ""
 msgid "Imported usque config.json"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5236
+#: src/tachyon/studioDeck.ts:5647
 msgid "In Outbound Group"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5895
+#: src/tachyon/studioDeck.ts:6306
 msgid "In groups:"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5227
+#: src/tachyon/studioDeck.ts:5638
 msgid "In pool"
 msgstr ""
 
@@ -8814,24 +8854,24 @@ msgstr ""
 msgid "Inbound"
 msgstr ""
 
-#: src/views/server.ts:6702
+#: src/views/server.ts:6852
 msgid "Inbound JSON"
 msgstr ""
 
-#: src/views/server.ts:4635
+#: src/views/server.ts:4745
 msgid "Inbound JSON cannot be empty"
 msgstr ""
 
-#: src/views/server.ts:4646
+#: src/views/server.ts:4756
 msgid "Inbound JSON must be an object with a type field"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2169
+#: src/tachyon/connectionWizard.ts:2277
 msgid "Inbound Server on Router (Host)"
 msgstr ""
 
 #: src/tachyon/appShell.ts:2177
-#: src/tachyon/studioDeck.ts:2435
+#: src/tachyon/studioDeck.ts:2846
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1639
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:4340
 msgid "Inbound Servers"
@@ -8845,7 +8885,7 @@ msgstr ""
 msgid "Inbound Servers (Capture Traffic)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2431
+#: src/tachyon/studioDeck.ts:2842
 msgid "Inbound Servers Settings"
 msgstr ""
 
@@ -8906,7 +8946,7 @@ msgstr ""
 msgid "Include Transports"
 msgstr ""
 
-#: src/views/server.ts:8532
+#: src/views/server.ts:8707
 msgid "Include all enabled servers"
 msgstr ""
 
@@ -8983,7 +9023,7 @@ msgstr ""
 msgid "Indigo"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5185
+#: src/tachyon/connectionWizard.ts:5293
 msgid "Individual Lists from tachyon-lists Catalog"
 msgstr ""
 
@@ -8991,7 +9031,7 @@ msgstr ""
 msgid "Info"
 msgstr ""
 
-#: src/views/server.ts:4297
+#: src/views/server.ts:4407
 msgid "Information"
 msgstr ""
 
@@ -9031,15 +9071,15 @@ msgstr ""
 msgid "Init Packet Payload (I5)"
 msgstr ""
 
-#: src/views/server.ts:8071
+#: src/views/server.ts:8221
 msgid "Init packet header (H1)"
 msgstr ""
 
-#: src/views/server.ts:8047
+#: src/views/server.ts:8197
 msgid "Init packet junk size (S1)"
 msgstr ""
 
-#: src/views/server.ts:8095
+#: src/views/server.ts:8245
 msgid "Init payload (I1)"
 msgstr ""
 
@@ -9047,7 +9087,7 @@ msgstr ""
 msgid "Init.d conflict"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1158
+#: src/tachyon/studioDeck.ts:1178
 msgid "Initial UDP packet adaptation for game servers with built-in STUN profile (without routing through VPN)"
 msgstr ""
 
@@ -9076,11 +9116,11 @@ msgstr ""
 msgid "Inner Cipher"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3872
+#: src/tachyon/connectionWizard.ts:3980
 msgid "Inner PQC Cipher"
 msgstr ""
 
-#: src/views/server.ts:7178
+#: src/views/server.ts:7328
 msgid "Inner cipher"
 msgstr ""
 
@@ -9202,7 +9242,7 @@ msgstr ""
 msgid "Interrupt existing connections when group URLTest switches the active server"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6348
+#: src/tachyon/studioDeck.ts:6759
 #: src/tachyon/tabs/dashboard/initController.ts:3803
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:5147
 #: src/views/balancers.ts:580
@@ -9417,7 +9457,7 @@ msgid "Invalid IPv6 CIDR format (expected prefix, e.g. fc00::/18)"
 msgstr ""
 
 #: src/validators/validateOutboundJson.ts:79
-#: src/views/server.ts:4648
+#: src/views/server.ts:4758
 msgid "Invalid JSON format"
 msgstr ""
 
@@ -9643,7 +9683,7 @@ msgstr ""
 msgid "Invalid global rule \"%s\": expected \"option: value\" with a supported option"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6807
+#: src/tachyon/connectionWizard.ts:6916
 msgid "Invalid link format"
 msgstr ""
 
@@ -9850,31 +9890,31 @@ msgstr ""
 msgid "Junk Packet Count (Jc)"
 msgstr ""
 
-#: src/views/server.ts:8029
+#: src/views/server.ts:8179
 msgid "Junk packet count (Jc)"
 msgstr ""
 
-#: src/views/server.ts:8041
+#: src/views/server.ts:8191
 msgid "Junk packet max size (Jmax)"
 msgstr ""
 
-#: src/views/server.ts:8035
+#: src/views/server.ts:8185
 msgid "Junk packet min size (Jmin)"
 msgstr ""
 
-#: src/views/server.ts:8060
+#: src/views/server.ts:8210
 msgid "Junk size for cookie packet"
 msgstr ""
 
-#: src/views/server.ts:8048
+#: src/views/server.ts:8198
 msgid "Junk size for initiation packet"
 msgstr ""
 
-#: src/views/server.ts:8054
+#: src/views/server.ts:8204
 msgid "Junk size for response packet"
 msgstr ""
 
-#: src/views/server.ts:8066
+#: src/views/server.ts:8216
 msgid "Junk size for transport packet"
 msgstr ""
 
@@ -9914,7 +9954,7 @@ msgid "KeepAlive / Warm Latency (Established Session)"
 msgstr ""
 
 #: src/views/section.ts:13732
-#: src/views/server.ts:8155
+#: src/views/server.ts:8305
 msgid "Keepalive Timeout"
 msgstr ""
 
@@ -9934,7 +9974,7 @@ msgstr ""
 msgid "Key direction for tls-auth (0 = server, 1 = client, empty = bidirectional)"
 msgstr ""
 
-#: src/views/server.ts:6801
+#: src/views/server.ts:6951
 msgid "Key path"
 msgstr ""
 
@@ -9964,7 +10004,7 @@ msgstr ""
 msgid "LAN Clients"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6383
+#: src/tachyon/connectionWizard.ts:6491
 msgid "LAN Device IPs for direct bypass (optional)"
 msgstr ""
 
@@ -9988,15 +10028,15 @@ msgstr ""
 msgid "LAN client hostnames matched directly in core routing rules (source_hostname)."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5983
+#: src/tachyon/connectionWizard.ts:6091
 msgid "LAN devices receive no IPv6 addresses (RA/DHCPv6/ULA disabled) and operate strictly over IPv4."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1010
+#: src/tachyon/studioDeck.ts:1030
 msgid "LEAST LOAD • ACTIVE × RTT"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5037
+#: src/tachyon/studioDeck.ts:5448
 msgid "LINKS"
 msgstr ""
 
@@ -10048,7 +10088,7 @@ msgstr ""
 msgid "Latency Tolerance (ms)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2417
+#: src/tachyon/studioDeck.ts:2828
 msgid "Latency URLTest, Stability EWMA+Jitter, Sticky HRW, Least Load, Weighted, Hedged, Throughput, Quota, and tiered Priority failover."
 msgstr ""
 
@@ -10070,6 +10110,10 @@ msgstr ""
 msgid "Latency test failed"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:1739
+msgid "Latest AWG 3.1 with header protection, content padding, and timers"
+msgstr ""
+
 #: src/tachyon/tabs/updates/initController.ts:1864
 msgid "Latest release"
 msgstr ""
@@ -10078,7 +10122,7 @@ msgstr ""
 msgid "Latest version is installed"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:1808
+#: src/tachyon/connectionWizard.ts:1916
 msgid "Launch Settings"
 msgstr ""
 
@@ -10111,11 +10155,11 @@ msgstr ""
 msgid "Least Load (Active Connections × RTT)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1480
+#: src/tachyon/studioDeck.ts:1500
 msgid "Least Load (Active Streams × RTT)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2449
+#: src/tachyon/connectionWizard.ts:2557
 msgid "Leave blank to auto-generate on start or click button above"
 msgstr ""
 
@@ -10161,11 +10205,7 @@ msgstr ""
 msgid "Light base"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1763
-msgid "Lightweight proxy server for LAN devices or Telegram MTProto"
-msgstr ""
-
-#: src/views/server.ts:4199
+#: src/views/server.ts:4309
 msgid "Limit (GiB, 0=unlim)"
 msgstr ""
 
@@ -10185,19 +10225,19 @@ msgstr ""
 msgid "List of domains automatically detected and the section they were added to. To edit or remove them, open the routing rules of the respective section."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6508
+#: src/tachyon/connectionWizard.ts:6616
 msgid "Listen Port"
 msgstr ""
 
-#: src/views/server.ts:6587
+#: src/views/server.ts:6737
 msgid "Listen address"
 msgstr ""
 
-#: src/views/server.ts:6605
+#: src/views/server.ts:6755
 msgid "Listen port"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6777
+#: src/tachyon/studioDeck.ts:7188
 msgid "Listening"
 msgstr ""
 
@@ -10358,7 +10398,7 @@ msgstr ""
 msgid "Loading change history..."
 msgstr ""
 
-#: src/views/server.ts:4255
+#: src/views/server.ts:4365
 msgid "Loading client link..."
 msgstr ""
 
@@ -10392,7 +10432,7 @@ msgstr ""
 msgid "Loading stability metrics..."
 msgstr ""
 
-#: src/views/server.ts:3666
+#: src/views/server.ts:3776
 msgid "Loading users..."
 msgstr ""
 
@@ -10411,19 +10451,19 @@ msgstr ""
 msgid "Loading…"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4306
+#: src/tachyon/connectionWizard.ts:4414
 msgid "Local"
 msgstr ""
 
-#: src/views/server.ts:4859
+#: src/views/server.ts:4969
 msgid "Local (LAN IPv6)"
 msgstr ""
 
-#: src/views/server.ts:2804
-#: src/views/server.ts:2810
-#: src/views/server.ts:2823
-#: src/views/server.ts:4854
-#: src/views/server.ts:4920
+#: src/views/server.ts:2869
+#: src/views/server.ts:2875
+#: src/views/server.ts:2888
+#: src/views/server.ts:4964
+#: src/views/server.ts:5030
 msgid "Local (LAN)"
 msgstr ""
 
@@ -10443,7 +10483,7 @@ msgstr ""
 msgid "Local Process (process)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4920
+#: src/tachyon/connectionWizard.ts:5028
 msgid "Local Tor Daemon SOCKS5 Port (127.0.0.1)"
 msgstr ""
 
@@ -10451,15 +10491,15 @@ msgstr ""
 msgid "Local Tor SOCKS5 port on router (default: 9050)."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1339
+#: src/tachyon/studioDeck.ts:1359
 msgid "Local Tor SOCKS5 proxy running on router"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2517
+#: src/tachyon/connectionWizard.ts:2625
 msgid "Local Tunnel IPv4 CIDR"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3621
+#: src/tachyon/connectionWizard.ts:3729
 msgid "Local Tunnel IPv4 CIDR / MTU"
 msgstr ""
 
@@ -10468,15 +10508,15 @@ msgstr ""
 msgid "Local UDP Port (optional)"
 msgstr ""
 
-#: src/views/server.ts:7373
+#: src/views/server.ts:7523
 msgid "Local hostname"
 msgstr ""
 
-#: src/views/server.ts:4880
+#: src/views/server.ts:4990
 msgid "Localhost"
 msgstr ""
 
-#: src/views/server.ts:4881
+#: src/views/server.ts:4991
 msgid "Localhost (IPv6)"
 msgstr ""
 
@@ -10502,6 +10542,10 @@ msgstr ""
 
 #: src/views/outbounds.ts:8541
 msgid "Low"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:1775
+msgid "Low-latency multiplexed QUIC server with BBR and 0-RTT"
 msgstr ""
 
 #: src/views/outbounds.ts:11196
@@ -10532,7 +10576,7 @@ msgstr ""
 msgid "MASQUE Account ID"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1299
+#: src/tachyon/studioDeck.ts:1319
 msgid "MASQUE IP tunnel over HTTP/3 QUIC (RFC 9484)"
 msgstr ""
 
@@ -10552,7 +10596,7 @@ msgstr ""
 msgid "MASQUE Profile"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3602
+#: src/tachyon/connectionWizard.ts:3710
 msgid "MASQUE Server Public Key (Base64)"
 msgstr ""
 
@@ -10564,11 +10608,11 @@ msgstr ""
 msgid "MASQUE URI"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3669
+#: src/tachyon/connectionWizard.ts:3777
 msgid "MASQUE URI Template"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5739
+#: src/tachyon/studioDeck.ts:6150
 msgid "MASQUE nodes in source"
 msgstr ""
 
@@ -10582,15 +10626,15 @@ msgstr ""
 #: src/views/section.ts:15117
 #: src/views/section.ts:15331
 #: src/views/section.ts:15545
-#: src/views/server.ts:7245
-#: src/views/server.ts:7302
-#: src/views/server.ts:7320
-#: src/views/server.ts:7389
-#: src/views/server.ts:7874
+#: src/views/server.ts:7395
+#: src/views/server.ts:7452
+#: src/views/server.ts:7470
+#: src/views/server.ts:7539
+#: src/views/server.ts:8024
 msgid "MTU"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4086
+#: src/tachyon/connectionWizard.ts:4194
 msgid "MTU (optional)"
 msgstr ""
 
@@ -10607,7 +10651,7 @@ msgstr ""
 msgid "Main DNS server. If multiple servers are selected, a timeout switches to a backup."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:1761
+#: src/tachyon/connectionWizard.ts:1869
 msgid "Main Subscription"
 msgstr ""
 
@@ -10615,11 +10659,11 @@ msgstr ""
 msgid "Main internet interface (e.g. wan). Used by default when reachable."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6810
+#: src/tachyon/studioDeck.ts:7221
 msgid "Manage peers & client configs"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6814
+#: src/tachyon/studioDeck.ts:7225
 msgid "Manage server users"
 msgstr ""
 
@@ -10664,7 +10708,7 @@ msgstr ""
 msgid "Manual list update"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2146
+#: src/tachyon/connectionWizard.ts:2254
 msgid "Manual protocol selection (Subscription, VLESS / HY2 / TUIC / SS, AmneziaWG, WARP, Core Desync, OpenVPN, Tor, etc.) and routing."
 msgstr ""
 
@@ -10688,11 +10732,11 @@ msgstr ""
 msgid "Match Found"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1367
+#: src/tachyon/studioDeck.ts:1387
 msgid "Match curated service lists (YouTube, Discord, Telegram, AI, Meta, Ads)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1380
+#: src/tachyon/studioDeck.ts:1400
 msgid "Match custom domain suffixes, keywords, CIDR subnets, or LAN client IPs/MACs"
 msgstr ""
 
@@ -10727,7 +10771,7 @@ msgstr ""
 msgid "Matched Sections"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6216
+#: src/tachyon/studioDeck.ts:6627
 msgid "Matched Services, Domains & Subnets"
 msgstr ""
 
@@ -10758,7 +10802,7 @@ msgid "Matching servers in pool"
 msgstr ""
 
 #: src/views/section.ts:13737
-#: src/views/server.ts:8161
+#: src/views/server.ts:8311
 msgid "Max Handshake Attempts"
 msgstr ""
 
@@ -10802,7 +10846,7 @@ msgstr ""
 msgid "Maximum number of fastest healthy nodes included in the active balancing pool (0 or empty = all healthy nodes within tolerance)."
 msgstr ""
 
-#: src/views/server.ts:8042
+#: src/views/server.ts:8192
 msgid "Maximum size of junk packets"
 msgstr ""
 
@@ -10851,7 +10895,7 @@ msgstr ""
 msgid "Messengers"
 msgstr ""
 
-#: src/views/server.ts:7013
+#: src/views/server.ts:7163
 msgid "Method"
 msgstr ""
 
@@ -10872,20 +10916,20 @@ msgstr ""
 msgid "Middle"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3356
+#: src/tachyon/connectionWizard.ts:3464
 msgid "Mieru Server Address"
 msgstr ""
 
 #: src/views/outbounds.ts:8524
-#: src/views/server.ts:7125
+#: src/views/server.ts:7275
 msgid "Mieru Transport"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1279
+#: src/tachyon/studioDeck.ts:1299
 msgid "Mieru protocol over TCP or UDP with port ranges"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3175
+#: src/tachyon/connectionWizard.ts:3283
 msgid "Min Idle Sessions / Timeout"
 msgstr ""
 
@@ -10917,7 +10961,7 @@ msgstr ""
 msgid "Minimum latency difference in ms required to switch servers. In strict Priority mode without switching to a faster node in the same tier, latency tolerance is not applied."
 msgstr ""
 
-#: src/views/server.ts:8036
+#: src/views/server.ts:8186
 msgid "Minimum size of junk packets"
 msgstr ""
 
@@ -10972,10 +11016,6 @@ msgstr ""
 msgid "Model name to use. Leave empty to auto-detect or use provider default (gpt-4o-mini / claude-haiku-4-5 / deepseek-chat / gemini-2.5-flash / llama3.2)."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1749
-msgid "Modern multiplexed QUIC or TLS-padding inbound server"
-msgstr ""
-
 #: src/views/parental.ts:71
 msgid "Mon"
 msgstr ""
@@ -11015,7 +11055,7 @@ msgstr ""
 
 #: src/views/outbounds.ts:9831
 #: src/views/section.ts:15029
-#: src/views/server.ts:7189
+#: src/views/server.ts:7339
 msgid "Morph Profile"
 msgstr ""
 
@@ -11023,7 +11063,7 @@ msgstr ""
 msgid "Move Down"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4236
+#: src/tachyon/studioDeck.ts:4647
 msgid "Move Down (Lower Priority)"
 msgstr ""
 
@@ -11031,7 +11071,7 @@ msgstr ""
 msgid "Move Up"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4216
+#: src/tachyon/studioDeck.ts:4627
 msgid "Move Up (Higher Priority)"
 msgstr ""
 
@@ -11091,7 +11131,7 @@ msgstr ""
 msgid "Multi-Disorder (TLSRec + Fake + 3-way Out-of-order Split)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2596
+#: src/tachyon/connectionWizard.ts:2704
 msgid "Multi-Disorder (multi-cut reverse TCP segments)"
 msgstr ""
 
@@ -11100,7 +11140,7 @@ msgstr ""
 msgid "Multi-Split (3-way TLS Record + SNI + MidSLD)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2610
+#: src/tachyon/connectionWizard.ts:2718
 msgid "Multi-Split (multiple small TCP segments)"
 msgstr ""
 
@@ -11113,11 +11153,15 @@ msgstr ""
 msgid "Multi-URL strategy"
 msgstr ""
 
-#: src/views/server.ts:3727
+#: src/tachyon/studioDeck.ts:1915
+msgid "Multi-dialect SSL VPN server (AnyConnect, GlobalProtect, NC, F5, Fortinet)"
+msgstr ""
+
+#: src/views/server.ts:3837
 msgid "Multi-peer mode is enabled, and there are currently 0 active peers. This inbound will not accept connections until an active peer is added."
 msgstr ""
 
-#: src/views/server.ts:3730
+#: src/views/server.ts:3840
 msgid "Multi-user access is enabled, and there are currently 0 active users. This inbound is locked and will not accept connections until an active user is added."
 msgstr ""
 
@@ -11125,7 +11169,7 @@ msgstr ""
 msgid "Multiplex"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3423
+#: src/tachyon/connectionWizard.ts:3531
 msgid "Multiplexing & Handshake Mode"
 msgstr ""
 
@@ -11154,7 +11198,7 @@ msgstr ""
 msgid "My Strategies"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6177
+#: src/tachyon/studioDeck.ts:6588
 msgid "NOT (INVERTED)"
 msgstr ""
 
@@ -11166,7 +11210,7 @@ msgstr ""
 msgid "NOT (none of the selected conditions match)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1269
+#: src/tachyon/studioDeck.ts:1289
 msgid "NaiveProxy tunnel over HTTPS / HTTP/3 QUIC"
 msgstr ""
 
@@ -11196,15 +11240,15 @@ msgstr ""
 msgid "Native Rust kernel balancing mode for URLTest pools: Stability filters out jittery/lossy nodes, Sticky pins flows via Rendezvous HRW hashing, Least Load spreads concurrent streams, Weighted distributes proportionally to 1/RTT², Passive quarantines nodes dropping streams early (< 64 KiB), and Hedged races a backup node when handshake stalls."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1202
+#: src/tachyon/studioDeck.ts:1222
 msgid "Native Tailscale / Headscale node (MagicDNS, subnet routes & Exit Node)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1329
+#: src/tachyon/studioDeck.ts:1349
 msgid "Native TewFai transport in tachyon-core"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1249
+#: src/tachyon/studioDeck.ts:1269
 msgid "Native WDTT transport in tachyon-core"
 msgstr ""
 
@@ -11238,7 +11282,7 @@ msgstr ""
 msgid "Network Filter Diagnosis"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1228
+#: src/tachyon/studioDeck.ts:1248
 #: src/views/outbounds.ts:1728
 #: src/views/section.ts:17384
 #: src/views/section.ts:3672
@@ -11253,7 +11297,7 @@ msgstr ""
 msgid "Network Interface Name"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4948
+#: src/tachyon/connectionWizard.ts:5056
 msgid "Network Interface Name (wg0, awg0, tun0)"
 msgstr ""
 
@@ -11277,7 +11321,7 @@ msgstr ""
 msgid "Network routing core"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5505
+#: src/tachyon/connectionWizard.ts:5613
 msgid "New Section Name"
 msgstr ""
 
@@ -11305,7 +11349,7 @@ msgstr ""
 msgid "Next"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:8899
+#: src/tachyon/connectionWizard.ts:9216
 msgid "Next →"
 msgstr ""
 
@@ -11349,7 +11393,7 @@ msgstr ""
 msgid "No Outbound Groups defined yet. Create reusable filtered groups (by prefix, country flag, regex, protocol) to use in Sections and Priority Balancers."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5153
+#: src/tachyon/studioDeck.ts:5564
 msgid "No URL configured"
 msgstr ""
 
@@ -11387,7 +11431,7 @@ msgstr ""
 msgid "No active core connections matched the filter."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4070
+#: src/tachyon/studioDeck.ts:4481
 msgid "No active entries"
 msgstr ""
 
@@ -11501,8 +11545,8 @@ msgstr ""
 msgid "No events match the selected filters"
 msgstr ""
 
-#: src/views/server.ts:3633
-#: src/views/server.ts:4100
+#: src/views/server.ts:3743
+#: src/views/server.ts:4210
 msgid "No expiry"
 msgstr ""
 
@@ -11538,7 +11582,7 @@ msgstr ""
 msgid "No matching domains"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4036
+#: src/tachyon/studioDeck.ts:4447
 msgid "No matching entries found"
 msgstr ""
 
@@ -11548,6 +11592,10 @@ msgstr ""
 
 #: src/tachyon/tabs/monitoring/initController.ts:2774
 msgid "No matching sections"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:2213
+msgid "No matching templates"
 msgstr ""
 
 #: src/tachyon/tabs/updates/initController.ts:1618
@@ -11566,7 +11614,7 @@ msgstr ""
 msgid "No outbound statistics collected yet"
 msgstr ""
 
-#: src/views/server.ts:3746
+#: src/views/server.ts:3856
 msgid "No peers configured yet."
 msgstr ""
 
@@ -11632,7 +11680,7 @@ msgstr ""
 msgid "No strategies match the active filter."
 msgstr ""
 
-#: src/views/server.ts:8331
+#: src/views/server.ts:8506
 msgid "No subscription URL"
 msgstr ""
 
@@ -11652,7 +11700,7 @@ msgstr ""
 msgid "No tiers selected — all section connections are used."
 msgstr ""
 
-#: src/views/server.ts:3747
+#: src/views/server.ts:3857
 msgid "No users configured yet."
 msgstr ""
 
@@ -11674,11 +11722,11 @@ msgstr ""
 msgid "Node list is empty"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4957
-#: src/tachyon/studioDeck.ts:5093
-#: src/tachyon/studioDeck.ts:5121
-#: src/tachyon/studioDeck.ts:5164
-#: src/tachyon/studioDeck.ts:5168
+#: src/tachyon/studioDeck.ts:5368
+#: src/tachyon/studioDeck.ts:5504
+#: src/tachyon/studioDeck.ts:5532
+#: src/tachyon/studioDeck.ts:5575
+#: src/tachyon/studioDeck.ts:5579
 #: src/tachyon/tabs/dashboard/initController.ts:3681
 #: src/views/settings.ts:2144
 msgid "Nodes"
@@ -11689,11 +11737,11 @@ msgstr ""
 msgid "Nodes & Balancers"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2377
+#: src/tachyon/studioDeck.ts:2788
 msgid "Nodes & Subscriptions"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2376
+#: src/tachyon/studioDeck.ts:2787
 msgid "Nodes & Subscriptions Settings"
 msgstr ""
 
@@ -11705,7 +11753,7 @@ msgstr ""
 msgid "Non-empty include categories (Prefix, Country Flag, Servers, Regex, Protocol) are combined via logical AND (intersection)."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3549
+#: src/tachyon/connectionWizard.ts:3657
 #: src/tachyon/tabs/diagnostic/partials/renderAiDoctorModal.ts:266
 #: src/views/balancers.ts:108
 #: src/views/conditions.ts:477
@@ -11718,15 +11766,15 @@ msgstr ""
 #: src/views/parental.ts:994
 #: src/views/section.ts:15022
 #: src/views/server.ts:211
-#: src/views/server.ts:6717
-#: src/views/server.ts:6982
-#: src/views/server.ts:7035
-#: src/views/server.ts:7474
-#: src/views/server.ts:7483
+#: src/views/server.ts:6867
+#: src/views/server.ts:7132
+#: src/views/server.ts:7185
+#: src/views/server.ts:7624
+#: src/views/server.ts:7633
 msgid "None"
 msgstr ""
 
-#: src/views/server.ts:7180
+#: src/views/server.ts:7330
 msgid "None (TLS/QUIC only)"
 msgstr ""
 
@@ -11738,11 +11786,11 @@ msgstr ""
 msgid "Not applicable for current engine"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6200
+#: src/tachyon/studioDeck.ts:6611
 msgid "Not attached to any section yet"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2363
+#: src/tachyon/connectionWizard.ts:2471
 msgid "Not available in demo mode — enter WARP private key manually"
 msgstr ""
 
@@ -11913,7 +11961,7 @@ msgstr ""
 msgid "Number of fake TCP packets to send"
 msgstr ""
 
-#: src/views/server.ts:8030
+#: src/views/server.ts:8180
 msgid "Number of junk packets before handshake (1-10)"
 msgstr ""
 
@@ -11938,15 +11986,15 @@ msgstr ""
 msgid "OS Version (x-ver-os)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3566
+#: src/tachyon/connectionWizard.ts:3674
 msgid "Obfs Host Domain"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1172
+#: src/tachyon/studioDeck.ts:1192
 msgid "Obfuscated AmneziaWG 1.5/2.0 or WireGuard tunnel (.conf / vpn://)"
 msgstr ""
 
-#: src/views/server.ts:7482
+#: src/views/server.ts:7632
 msgid "Obfuscation"
 msgstr ""
 
@@ -11954,12 +12002,12 @@ msgstr ""
 msgid "Obfuscation Host"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3535
+#: src/tachyon/connectionWizard.ts:3643
 #: src/views/outbounds.ts:8492
 msgid "Obfuscation Mode"
 msgstr ""
 
-#: src/views/server.ts:7505
+#: src/views/server.ts:7655
 msgid "Obfuscation password"
 msgstr ""
 
@@ -11978,7 +12026,7 @@ msgstr ""
 #: src/tachyon/tabs/dashboard/initController.ts:7259
 #: src/tachyon/tabs/diagnostic/partials/renderAddressesModal.ts:122
 #: src/views/outbounds.ts:8540
-#: src/views/server.ts:7240
+#: src/views/server.ts:7390
 #: src/views/settings.ts:6964
 #: src/views/settings.ts:9445
 msgid "Off"
@@ -12026,7 +12074,7 @@ msgstr ""
 msgid "On Backup"
 msgstr ""
 
-#: src/views/server.ts:8514
+#: src/views/server.ts:8689
 msgid "One URL imports the selected enabled servers and updates their connection settings in the client."
 msgstr ""
 
@@ -12042,7 +12090,7 @@ msgstr ""
 msgid "One header per line (Header: Value)."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1131
+#: src/tachyon/studioDeck.ts:1151
 msgid "One or multiple vless://, hysteria2://, tuic://, trojan://, ss:// links"
 msgstr ""
 
@@ -12118,7 +12166,7 @@ msgstr ""
 msgid "Open Updates"
 msgstr ""
 
-#: src/views/server.ts:6566
+#: src/views/server.ts:6716
 msgid "Open firewall port"
 msgstr ""
 
@@ -12144,11 +12192,11 @@ msgstr ""
 msgid "Open priority settings and enter a display name"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4477
+#: src/tachyon/connectionWizard.ts:4585
 msgid "OpenConnect Gateway Protocol"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4661
+#: src/tachyon/connectionWizard.ts:4769
 msgid "OpenVPN Configuration Profile (.ovpn)"
 msgstr ""
 
@@ -12160,7 +12208,7 @@ msgstr ""
 msgid "OpenVPN Protocol"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4682
+#: src/tachyon/connectionWizard.ts:4790
 msgid "OpenVPN Remote Server"
 msgstr ""
 
@@ -12239,7 +12287,7 @@ msgstr ""
 msgid "Optional SOCKS5 proxy address (host:port, for example 127.0.0.1:1080) used when connecting to Telegram API."
 msgstr ""
 
-#: src/views/server.ts:7802
+#: src/views/server.ts:7952
 msgid "Optional UDP port to expose this endpoint as a Tailscale peer relay server. Not yet supported by tachyon-core (leave empty)."
 msgstr ""
 
@@ -12288,7 +12336,7 @@ msgid "Optional per-rule UDP association inactivity timeout (e.g. 30s, 5m)."
 msgstr ""
 
 #: src/views/outbounds.ts:10179
-#: src/views/server.ts:7667
+#: src/views/server.ts:7817
 msgid "Optional reusable or ephemeral pre-authentication key to join your Tailnet (e.g. tskey-auth-...). If omitted, an interactive login URL is printed in the service logs."
 msgstr ""
 
@@ -12304,11 +12352,11 @@ msgstr ""
 msgid "Optional server name or IP from the token to prefer."
 msgstr ""
 
-#: src/views/server.ts:7816
+#: src/views/server.ts:7966
 msgid "Optional static host:port or IP:port endpoints advertised for the peer relay server. Not yet supported by tachyon-core (leave empty)."
 msgstr ""
 
-#: src/views/server.ts:7775
+#: src/views/server.ts:7925
 msgid "Optional tailnet peer hostname or Tailscale IP to route outbound endpoint traffic through."
 msgstr ""
 
@@ -12332,7 +12380,7 @@ msgstr ""
 msgid "Optional: combine nodes from additional subscription sources into this subscription."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:1890
+#: src/tachyon/connectionWizard.ts:1998
 msgid "Optional: leave blank for proxy-free Desync or paste a subscription URL https://..."
 msgstr ""
 
@@ -12372,7 +12420,7 @@ msgstr ""
 msgid "Optionally specify individual devices not in a profile. MAC addresses (e.g. AA:BB:CC:DD:EE:FF) work even if the IP changes."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2114
+#: src/tachyon/connectionWizard.ts:2222
 msgid "Or choose manual step-by-step configuration"
 msgstr ""
 
@@ -12473,7 +12521,7 @@ msgstr ""
 msgid "PACKET DESYNC (CORE)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1014
+#: src/tachyon/studioDeck.ts:1034
 msgid "PASSIVE • CIRCUIT BREAKER"
 msgstr ""
 
@@ -12489,7 +12537,7 @@ msgstr ""
 msgid "PEM-encoded client private key"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:999
+#: src/tachyon/studioDeck.ts:1019
 msgid "PRIORITY • CASCADE"
 msgstr ""
 
@@ -12513,13 +12561,13 @@ msgstr ""
 msgid "Package is not installed"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2370
-#: src/tachyon/studioDeck.ts:2391
-#: src/tachyon/studioDeck.ts:722
+#: src/tachyon/studioDeck.ts:2781
+#: src/tachyon/studioDeck.ts:2802
+#: src/tachyon/studioDeck.ts:742
 msgid "Packet Desync"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1050
+#: src/tachyon/studioDeck.ts:1070
 msgid "Packet Desync (Tachyon Core)"
 msgstr ""
 
@@ -12531,15 +12579,15 @@ msgstr ""
 msgid "Packet desync & modification"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1144
+#: src/tachyon/studioDeck.ts:1164
 msgid "Packet fragmentation and fake ClientHello for YouTube, Discord & Telegram"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2362
+#: src/tachyon/studioDeck.ts:2773
 msgid "Packets are matched from top (#1) to bottom. Drag cards or use priority arrows to reorder."
 msgstr ""
 
-#: src/views/server.ts:7564
+#: src/views/server.ts:7714
 msgid "Padding"
 msgstr ""
 
@@ -12576,12 +12624,12 @@ msgid "Parallel queries all configured servers simultaneously (faster). Sequenti
 msgstr ""
 
 #: src/tachyon/appShell.ts:2169
-#: src/tachyon/studioDeck.ts:2467
+#: src/tachyon/studioDeck.ts:2878
 #: src/views/tachyon.ts:3471
 msgid "Parental Control"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2463
+#: src/tachyon/studioDeck.ts:2874
 msgid "Parental Control Settings"
 msgstr ""
 
@@ -12593,17 +12641,17 @@ msgstr ""
 msgid "Partial presence match — other AND conditions not supplied"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1524
+#: src/tachyon/studioDeck.ts:1544
 #: src/tachyon/tabs/dashboard/initController.ts:2888
 #: src/views/balancers.ts:845
 msgid "Passive Circuit Breaker (Early-Abort Quarantine)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3245
-#: src/tachyon/connectionWizard.ts:3379
-#: src/tachyon/connectionWizard.ts:3727
-#: src/tachyon/connectionWizard.ts:4548
-#: src/tachyon/connectionWizard.ts:4750
+#: src/tachyon/connectionWizard.ts:3353
+#: src/tachyon/connectionWizard.ts:3487
+#: src/tachyon/connectionWizard.ts:3835
+#: src/tachyon/connectionWizard.ts:4656
+#: src/tachyon/connectionWizard.ts:4858
 #: src/views/section.ts:13847
 #: src/views/section.ts:14009
 #: src/views/section.ts:14056
@@ -12611,7 +12659,7 @@ msgstr ""
 #: src/views/section.ts:14897
 #: src/views/section.ts:15456
 #: src/views/section.ts:15871
-#: src/views/server.ts:7096
+#: src/views/server.ts:7246
 msgid "Password"
 msgstr ""
 
@@ -12619,12 +12667,12 @@ msgstr ""
 msgid "Password (Optional)"
 msgstr ""
 
-#: src/views/server.ts:4078
+#: src/views/server.ts:4188
 msgid "Password (auto if empty)"
 msgstr ""
 
 #: src/views/section.ts:14965
-#: src/views/server.ts:7153
+#: src/views/server.ts:7303
 msgid "Password (optional second PSK)"
 msgstr ""
 
@@ -12680,7 +12728,7 @@ msgstr ""
 msgid "Paste fptn://, fptn:..., or fptnb:... access token."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:1949
+#: src/tachyon/connectionWizard.ts:2057
 msgid "Paste from clipboard"
 msgstr ""
 
@@ -12692,7 +12740,7 @@ msgstr ""
 msgid "Paste proxy links one per line; they form a URLTest group with automatic fastest selection"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:1886
+#: src/tachyon/connectionWizard.ts:1994
 msgid "Paste subscription URL (https://...) or proxy links (vless://, hysteria2://, tuic://, trojan://, ss://, vpn://)"
 msgstr ""
 
@@ -12746,19 +12794,19 @@ msgstr ""
 msgid "Pause updates"
 msgstr ""
 
-#: src/views/server.ts:8107
+#: src/views/server.ts:8257
 msgid "Payload (I3)"
 msgstr ""
 
-#: src/views/server.ts:8113
+#: src/views/server.ts:8263
 msgid "Payload (I4)"
 msgstr ""
 
-#: src/views/server.ts:8119
+#: src/views/server.ts:8269
 msgid "Payload (I5)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4049
+#: src/tachyon/connectionWizard.ts:4157
 msgid "Peer Hashes (comma-separated)"
 msgstr ""
 
@@ -12771,13 +12819,13 @@ msgstr ""
 msgid "Peer Public Key"
 msgstr ""
 
-#: src/views/server.ts:4063
+#: src/views/server.ts:4173
 msgid "Peer name (e.g. Phone)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6826
-#: src/views/server.ts:4232
-#: src/views/server.ts:4334
+#: src/tachyon/studioDeck.ts:7237
+#: src/views/server.ts:4342
+#: src/views/server.ts:4444
 msgid "Peers"
 msgstr ""
 
@@ -12821,7 +12869,7 @@ msgid "Periodically checks if the proxy is responding. Restarts Tachyon after co
 msgstr ""
 
 #: src/views/section.ts:13609
-#: src/views/server.ts:7881
+#: src/views/server.ts:8031
 msgid "Persistent Keepalive"
 msgstr ""
 
@@ -12865,7 +12913,7 @@ msgstr ""
 msgid "Ping"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2424
+#: src/tachyon/studioDeck.ts:2835
 msgid "Ping / Stability"
 msgstr ""
 
@@ -12878,7 +12926,7 @@ msgstr ""
 msgid "Pinning"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3821
+#: src/tachyon/studioDeck.ts:4232
 msgid "Pipeline"
 msgstr ""
 
@@ -12898,12 +12946,12 @@ msgstr ""
 msgid "Platform"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6838
-#: src/tachyon/connectionWizard.ts:8854
+#: src/tachyon/connectionWizard.ts:6947
+#: src/tachyon/connectionWizard.ts:9171
 msgid "Please enter Subscription URL"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1922
+#: src/tachyon/studioDeck.ts:2266
 msgid "Please enter a name."
 msgstr ""
 
@@ -12927,16 +12975,16 @@ msgstr ""
 msgid "Please fix invalid MASQUE node fields before saving."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:8886
+#: src/tachyon/connectionWizard.ts:9203
 msgid "Please paste FPTN access token"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6795
+#: src/tachyon/connectionWizard.ts:6904
 msgid "Please paste a vpn:// link or upload a .conf file"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6845
-#: src/tachyon/connectionWizard.ts:8867
+#: src/tachyon/connectionWizard.ts:6954
+#: src/tachyon/connectionWizard.ts:9184
 msgid "Please paste at least one share link"
 msgstr ""
 
@@ -12952,7 +13000,7 @@ msgstr ""
 msgid "Please wait..."
 msgstr ""
 
-#: src/views/server.ts:7042
+#: src/views/server.ts:7192
 msgid "Plugin options"
 msgstr ""
 
@@ -13000,12 +13048,12 @@ msgstr ""
 msgid "Polling interval must be at least 1 second"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6381
+#: src/tachyon/studioDeck.ts:6792
 #: src/views/outbounds.ts:1353
 msgid "Pool"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2425
+#: src/tachyon/studioDeck.ts:2836
 msgid "Pool / Load Balance"
 msgstr ""
 
@@ -13014,15 +13062,15 @@ msgid "Popular domains:"
 msgstr ""
 
 #: src/helpers/formatOutboundType.ts:451
-#: src/tachyon/connectionWizard.ts:3085
-#: src/tachyon/connectionWizard.ts:3795
-#: src/tachyon/connectionWizard.ts:3963
-#: src/tachyon/connectionWizard.ts:4470
-#: src/tachyon/connectionWizard.ts:4683
-#: src/tachyon/studioDeck.ts:6777
+#: src/tachyon/connectionWizard.ts:3193
+#: src/tachyon/connectionWizard.ts:3903
+#: src/tachyon/connectionWizard.ts:4071
+#: src/tachyon/connectionWizard.ts:4578
+#: src/tachyon/connectionWizard.ts:4791
+#: src/tachyon/studioDeck.ts:7188
 #: src/tachyon/tabs/diagnostic/partials/renderRouteExplainModal.ts:745
 #: src/views/section.ts:4066
-#: src/views/server.ts:8522
+#: src/views/server.ts:8697
 msgid "Port"
 msgstr ""
 
@@ -13050,10 +13098,10 @@ msgstr ""
 #: src/views/outbounds.ts:8331
 #: src/views/section.ts:13964
 #: src/views/section.ts:9686
-#: src/views/server.ts:4394
-#: src/views/server.ts:4402
-#: src/views/server.ts:4406
-#: src/views/server.ts:4412
+#: src/views/server.ts:4504
+#: src/views/server.ts:4512
+#: src/views/server.ts:4516
+#: src/views/server.ts:4522
 msgid "Port must be between 1 and 65535"
 msgstr ""
 
@@ -13061,7 +13109,7 @@ msgstr ""
 msgid "Port must be in range 1..65535"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3357
+#: src/tachyon/connectionWizard.ts:3465
 msgid "Port or Range"
 msgstr ""
 
@@ -13091,12 +13139,16 @@ msgstr ""
 msgid "Post-Handshake Cap (16-32 KB)"
 msgstr ""
 
-#: src/views/server.ts:7204
+#: src/views/server.ts:7354
 msgid "Post-Quantum (PQC ML-KEM)"
 msgstr ""
 
 #: src/views/section.ts:15057
 msgid "Post-Quantum Key Exchange (PQC)"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:1836
+msgid "Post-quantum cryptography, adaptive traffic shaping, and seamless handover"
 msgstr ""
 
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:3819
@@ -13120,7 +13172,7 @@ msgstr ""
 msgid "Pre-flight TCB Teardown (RST + FIN|ACK)"
 msgstr ""
 
-#: src/views/server.ts:7922
+#: src/views/server.ts:8072
 msgid "Pre-shared Key (PSK)"
 msgstr ""
 
@@ -13132,15 +13184,15 @@ msgstr ""
 msgid "Predefined service domain/subnet lists."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6017
+#: src/tachyon/connectionWizard.ts:6125
 msgid "Prefer IPv4"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6018
+#: src/tachyon/connectionWizard.ts:6126
 msgid "Prefer IPv6"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5683
+#: src/tachyon/studioDeck.ts:6094
 msgid "Preferred"
 msgstr ""
 
@@ -13148,15 +13200,15 @@ msgstr ""
 msgid "Preferred FPTN Server (Optional)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3018
+#: src/tachyon/connectionWizard.ts:3126
 msgid "Preferred FPTN Server Host/IP (optional)"
 msgstr ""
 
-#: src/views/server.ts:7607
+#: src/views/server.ts:7757
 msgid "Preferred IP"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1571
+#: src/tachyon/studioDeck.ts:1591
 msgid "Prefers nodes with the highest measured peak throughput with exponential decay"
 msgstr ""
 
@@ -13242,7 +13294,7 @@ msgstr ""
 msgid "Prevent guest devices from accessing router management services (LuCI Web UI, SSH, Clash API). DHCP and DNS remain accessible."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5835
+#: src/tachyon/connectionWizard.ts:5943
 msgid "Prevents ISP DNS interference when using foreign resolvers like Cloudflare or Google"
 msgstr ""
 
@@ -13326,7 +13378,7 @@ msgstr ""
 msgid "Priority (Ordered Failover Tiers)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1663
+#: src/tachyon/studioDeck.ts:1683
 msgid "Priority Cascade (Tiered Failover)"
 msgstr ""
 
@@ -13387,7 +13439,7 @@ msgstr ""
 msgid "Private MAC (Wi-Fi)"
 msgstr ""
 
-#: src/views/server.ts:3863
+#: src/views/server.ts:3973
 msgid "Private key is stored on client device (public-key-only peer)."
 msgstr ""
 
@@ -13511,7 +13563,7 @@ msgid "Proto"
 msgstr ""
 
 #: src/helpers/formatOutboundType.ts:399
-#: src/tachyon/studioDeck.ts:5432
+#: src/tachyon/studioDeck.ts:5843
 #: src/tachyon/tabs/dashboard/initController.ts:3690
 #: src/tachyon/tabs/dashboard/initController.ts:6995
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2811
@@ -13521,13 +13573,13 @@ msgstr ""
 #: src/views/outbounds.ts:2933
 #: src/views/section.ts:15847
 #: src/views/section.ts:4045
-#: src/views/server.ts:6431
-#: src/views/server.ts:6502
-#: src/views/server.ts:8521
+#: src/views/server.ts:6581
+#: src/views/server.ts:6652
+#: src/views/server.ts:8696
 msgid "Protocol"
 msgstr ""
 
-#: src/views/server.ts:3451
+#: src/views/server.ts:3561
 msgid "Protocol Version"
 msgstr ""
 
@@ -13535,7 +13587,7 @@ msgstr ""
 msgid "Protocol for the routed DNS resolver."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3043
+#: src/tachyon/connectionWizard.ts:3151
 msgid "Protocol or Source"
 msgstr ""
 
@@ -13543,7 +13595,7 @@ msgstr ""
 msgid "Protocol version: 2.0 (standard headers, WARP compatible), 3.0 (header protection key, padding ranges), or 3.1 (header protection key, padding ranges, advanced timers)"
 msgstr ""
 
-#: src/views/server.ts:7932
+#: src/views/server.ts:8082
 msgid "Protocol version: 2.0 (standard integer headers) or 3.1 (header protection key, padding ranges, advanced timers)"
 msgstr ""
 
@@ -13563,15 +13615,15 @@ msgstr ""
 msgid "Proxy / DPI"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:710
+#: src/tachyon/studioDeck.ts:730
 msgid "Proxy / Tunnel"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2369
+#: src/tachyon/studioDeck.ts:2780
 msgid "Proxy / VPN"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1040
+#: src/tachyon/studioDeck.ts:1060
 msgid "Proxy / VPN Section"
 msgstr ""
 
@@ -13591,18 +13643,18 @@ msgstr ""
 msgid "Proxy IPv6:"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5436
+#: src/tachyon/studioDeck.ts:5847
 #: src/views/outbounds.ts:2937
 msgid "Proxy Link"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2386
+#: src/tachyon/studioDeck.ts:2797
 #: src/views/outbounds.ts:1642
 msgid "Proxy Links"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:1766
-#: src/tachyon/connectionWizard.ts:6825
+#: src/tachyon/connectionWizard.ts:1874
+#: src/tachyon/connectionWizard.ts:6934
 msgid "Proxy Nodes"
 msgstr ""
 
@@ -13618,7 +13670,7 @@ msgstr ""
 msgid "Proxy Section for Download"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1130
+#: src/tachyon/studioDeck.ts:1150
 #: src/views/outbounds.ts:4838
 msgid "Proxy Share Links"
 msgstr ""
@@ -13663,13 +13715,13 @@ msgstr ""
 msgid "Public IP not required for this configuration"
 msgstr ""
 
-#: src/views/server.ts:3854
+#: src/views/server.ts:3964
 msgid "Public Key"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:41
-#: src/views/server.ts:6616
-#: src/views/server.ts:8519
+#: src/views/server.ts:6766
+#: src/views/server.ts:8694
 msgid "Public host"
 msgstr ""
 
@@ -13678,31 +13730,31 @@ msgstr ""
 msgid "Purple"
 msgstr ""
 
-#: src/views/server.ts:3974
+#: src/views/server.ts:4084
 msgid "QR"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6799
+#: src/tachyon/studioDeck.ts:7210
 msgid "QR / Client Link"
 msgstr ""
 
-#: src/views/server.ts:8407
+#: src/views/server.ts:8582
 msgid "QR code"
 msgstr ""
 
-#: src/views/server.ts:2991
+#: src/views/server.ts:3056
 msgid "QR code (click to enlarge)"
 msgstr ""
 
-#: src/views/server.ts:2982
+#: src/views/server.ts:3047
 msgid "QR code is too large"
 msgstr ""
 
-#: src/views/server.ts:3077
+#: src/views/server.ts:3142
 msgid "QR: Link"
 msgstr ""
 
-#: src/views/server.ts:3099
+#: src/views/server.ts:3164
 msgid "QR: Token"
 msgstr ""
 
@@ -13720,11 +13772,11 @@ msgstr ""
 msgid "QUIC Congestion Control"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3278
+#: src/tachyon/connectionWizard.ts:3386
 msgid "QUIC Congestion Control & Concurrency"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1020
+#: src/tachyon/studioDeck.ts:1040
 msgid "QUOTA • TRAFFIC CAP"
 msgstr ""
 
@@ -13762,7 +13814,7 @@ msgstr ""
 msgid "Quick Benchmark (Presets ~30+)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5115
+#: src/tachyon/connectionWizard.ts:5223
 msgid "Quick Routing Presets (tachyon-lists)"
 msgstr ""
 
@@ -13786,11 +13838,11 @@ msgstr ""
 msgid "Quick search and commands (Ctrl+K)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:8785
+#: src/tachyon/connectionWizard.ts:9102
 msgid "Quick setup for hosting your own VPN / Proxy server"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:8781
+#: src/tachyon/connectionWizard.ts:9098
 msgid "Quick setup for outbound routing & traffic optimization"
 msgstr ""
 
@@ -13806,11 +13858,11 @@ msgstr ""
 msgid "Quiet Hours Start"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6402
+#: src/tachyon/studioDeck.ts:6813
 msgid "Quota"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1589
+#: src/tachyon/studioDeck.ts:1609
 msgid "Quota (Traffic Cap Balancer)"
 msgstr ""
 
@@ -13819,7 +13871,7 @@ msgstr ""
 msgid "Quota (Traffic Quota Balancer)"
 msgstr ""
 
-#: src/views/server.ts:3758
+#: src/views/server.ts:3868
 msgid "Quota exceeded"
 msgstr ""
 
@@ -13843,7 +13895,7 @@ msgstr ""
 msgid "RAM usage:"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1024
+#: src/tachyon/studioDeck.ts:1044
 msgid "RANDOM • POOL"
 msgstr ""
 
@@ -13857,7 +13909,11 @@ msgstr ""
 msgid "REALITY Handshake"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1022
+#: src/tachyon/studioDeck.ts:1900
+msgid "RFC 9298/9484 IP/UDP tunneling over HTTP/3 QUIC"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:1042
 msgid "ROUND-ROBIN • POOL"
 msgstr ""
 
@@ -13878,7 +13934,7 @@ msgstr ""
 msgid "Random Trailers"
 msgstr ""
 
-#: src/views/server.ts:8185
+#: src/views/server.ts:8360
 msgid "Random packet trailers (RandomTrailers)"
 msgstr ""
 
@@ -13902,7 +13958,7 @@ msgstr ""
 msgid "Rating"
 msgstr ""
 
-#: src/views/server.ts:7290
+#: src/views/server.ts:7440
 msgid "Raw IPv4 Pool (optional)"
 msgstr ""
 
@@ -13910,7 +13966,7 @@ msgstr ""
 msgid "Raw OpenVPN Configuration (.ovpn)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4998
+#: src/tachyon/connectionWizard.ts:5106
 msgid "Raw Outbound JSON Object (Tachyon Core)"
 msgstr ""
 
@@ -13920,7 +13976,7 @@ msgstr ""
 
 #: src/views/outbounds.ts:9884
 #: src/views/section.ts:15185
-#: src/views/server.ts:7270
+#: src/views/server.ts:7420
 msgid "Raw UDP Port (optional)"
 msgstr ""
 
@@ -13940,7 +13996,7 @@ msgstr ""
 msgid "Re-run diagnostics"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5740
+#: src/tachyon/connectionWizard.ts:5848
 msgid "Re-test"
 msgstr ""
 
@@ -13961,39 +14017,39 @@ msgstr ""
 msgid "Ready to start."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5031
+#: src/tachyon/connectionWizard.ts:5139
 msgid "Ready-made routing preset — 1-click launch right from this step:"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6526
+#: src/tachyon/connectionWizard.ts:6635
 msgid "Reality Camouflage Domain (SNI)"
 msgstr ""
 
-#: src/views/server.ts:6819
+#: src/views/server.ts:6969
 msgid "Reality fake site"
 msgstr ""
 
-#: src/views/server.ts:6830
+#: src/views/server.ts:6980
 msgid "Reality fake site port"
 msgstr ""
 
-#: src/views/server.ts:6873
+#: src/views/server.ts:7023
 msgid "Reality max time difference"
 msgstr ""
 
-#: src/views/server.ts:6841
+#: src/views/server.ts:6991
 msgid "Reality private key"
 msgstr ""
 
-#: src/views/server.ts:6848
+#: src/views/server.ts:6998
 msgid "Reality public key"
 msgstr ""
 
-#: src/views/server.ts:6854
+#: src/views/server.ts:7004
 msgid "Reality short ID"
 msgstr ""
 
-#: src/views/server.ts:4759
+#: src/views/server.ts:4869
 msgid "Reality short ID must contain 1-8 hex digits"
 msgstr ""
 
@@ -14118,15 +14174,15 @@ msgid "Regex"
 msgstr ""
 
 #: src/views/outbounds.ts:10279
-#: src/views/server.ts:7735
+#: src/views/server.ts:7885
 msgid "Register as an ephemeral node that is automatically removed from the tailnet when the service stops."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2415
+#: src/tachyon/connectionWizard.ts:2523
 msgid "Registering Cloudflare WARP account..."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6953
+#: src/tachyon/connectionWizard.ts:7062
 msgid "Registering Cloudflare WARP keys..."
 msgstr ""
 
@@ -14155,7 +14211,7 @@ msgid "Reinstall the current component package? The service will restart briefly
 msgstr ""
 
 #: src/views/section.ts:13727
-#: src/views/server.ts:8149
+#: src/views/server.ts:8299
 msgid "Reject After Time"
 msgstr ""
 
@@ -14167,17 +14223,17 @@ msgstr ""
 msgid "RejectAfterTime (s)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6097
+#: src/tachyon/connectionWizard.ts:6205
 msgid "Rejects unproxied IPv6 traffic across WAN/LAN boundaries when IPv6 proxying is disabled or unavailable"
 msgstr ""
 
 #: src/views/section.ts:13717
-#: src/views/server.ts:8137
+#: src/views/server.ts:8287
 msgid "Rekey After Time"
 msgstr ""
 
 #: src/views/section.ts:13722
-#: src/views/server.ts:8143
+#: src/views/server.ts:8293
 msgid "Rekey Timeout"
 msgstr ""
 
@@ -14189,11 +14245,11 @@ msgstr ""
 msgid "RekeyTimeout (s)"
 msgstr ""
 
-#: src/views/server.ts:7801
+#: src/views/server.ts:7951
 msgid "Relay server UDP port"
 msgstr ""
 
-#: src/views/server.ts:7815
+#: src/views/server.ts:7965
 msgid "Relay server static endpoints"
 msgstr ""
 
@@ -14268,7 +14324,7 @@ msgstr ""
 msgid "Removing"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1461
+#: src/tachyon/studioDeck.ts:1481
 msgid "Rendezvous HRW hashing keeps each client + eTLD+1 domain pinned to the same healthy exit IP"
 msgstr ""
 
@@ -14326,12 +14382,12 @@ msgstr ""
 msgid "Reset Stats"
 msgstr ""
 
-#: src/views/server.ts:4030
+#: src/views/server.ts:4140
 msgid "Reset Traffic"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6411
-#: src/tachyon/studioDeck.ts:6446
+#: src/tachyon/studioDeck.ts:6822
+#: src/tachyon/studioDeck.ts:6857
 msgid "Reset active sessions"
 msgstr ""
 
@@ -14363,7 +14419,7 @@ msgstr ""
 msgid "Resetting…"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1733
+#: src/tachyon/studioDeck.ts:1820
 msgid "Resilient multi-port protocol (2012-2022) with AEAD obfuscation and multiplexing"
 msgstr ""
 
@@ -14387,7 +14443,7 @@ msgstr ""
 msgid "Resolve real IP for routing"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1107
+#: src/tachyon/studioDeck.ts:1127
 msgid "Resolve specific domains via a dedicated DoH / DoT / UDP DNS server or ISP WAN DNS"
 msgstr ""
 
@@ -14431,15 +14487,15 @@ msgstr ""
 msgid "Response Packet Magic Header (S4)"
 msgstr ""
 
-#: src/views/server.ts:8077
+#: src/views/server.ts:8227
 msgid "Response packet header (H2)"
 msgstr ""
 
-#: src/views/server.ts:8053
+#: src/views/server.ts:8203
 msgid "Response packet junk size (S2)"
 msgstr ""
 
-#: src/views/server.ts:8101
+#: src/views/server.ts:8251
 msgid "Response payload (I2)"
 msgstr ""
 
@@ -14554,11 +14610,11 @@ msgstr ""
 msgid "Restoring native direct internet (stopping Tachyon)..."
 msgstr ""
 
-#: src/views/server.ts:6679
+#: src/views/server.ts:6829
 msgid "Restrict LAN access for specific users"
 msgstr ""
 
-#: src/views/server.ts:6690
+#: src/views/server.ts:6840
 msgid "Restricted users (auth_user)"
 msgstr ""
 
@@ -14595,7 +14651,7 @@ msgstr ""
 msgid "Reusable atomic traffic conditions and composite boolean rules (AND / OR / NOT) with 2-mode Rule Tracer."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2398
+#: src/tachyon/studioDeck.ts:2809
 msgid "Reusable service lists, domain/IP sets, and boolean rules (AND / OR / NOT) attached to routing sections."
 msgstr ""
 
@@ -14603,7 +14659,7 @@ msgstr ""
 #: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:160
 #: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:162
 #: src/tachyon/tabs/diagnostic/checks/runInboundsCheck.ts:163
-#: src/views/server.ts:6537
+#: src/views/server.ts:6687
 msgid "Reverse proxy mode"
 msgstr ""
 
@@ -14665,7 +14721,7 @@ msgstr ""
 msgid "Rose"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1617
+#: src/tachyon/studioDeck.ts:1637
 #: src/tachyon/tabs/dashboard/initController.ts:2896
 #: src/views/balancers.ts:849
 msgid "Round-Robin Pool"
@@ -14682,7 +14738,7 @@ msgstr ""
 msgid "Route / Target"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5826
+#: src/tachyon/connectionWizard.ts:5934
 msgid "Route DNS queries through this tunnel (DNS Detour)"
 msgstr ""
 
@@ -14735,7 +14791,7 @@ msgstr ""
 msgid "Route explanation failed."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6151
+#: src/tachyon/connectionWizard.ts:6259
 msgid "Route games & Russian services directly via ISP with Yandex DNS (77.88.8.8)"
 msgstr ""
 
@@ -14764,7 +14820,7 @@ msgstr ""
 msgid "Route requests to this DNS server through another section."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1041
+#: src/tachyon/studioDeck.ts:1061
 msgid "Route selected services or domains through subscriptions, VLESS, AWG, or balancers"
 msgstr ""
 
@@ -14780,7 +14836,7 @@ msgstr ""
 msgid "Route traffic arriving from selected local Inbound servers (created in the Server tab) through this condition/section."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1229
+#: src/tachyon/studioDeck.ts:1249
 msgid "Route traffic through an existing router interface (wg0, awg0, tun0, wan)"
 msgstr ""
 
@@ -14788,11 +14844,11 @@ msgstr ""
 msgid "Route via Proxy"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6670
+#: src/tachyon/studioDeck.ts:7081
 msgid "Route: By router rules"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6675
+#: src/tachyon/studioDeck.ts:7086
 msgid "Route: Direct (WAN)"
 msgstr ""
 
@@ -14873,11 +14929,11 @@ msgstr ""
 msgid "Router Traffic Target Section"
 msgstr ""
 
-#: src/views/server.ts:3207
+#: src/views/server.ts:3300
 msgid "Router address"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5545
+#: src/tachyon/connectionWizard.ts:5653
 msgid "Router automatically measures latency and switches to the fastest available server without dropping connections"
 msgstr ""
 
@@ -14890,7 +14946,7 @@ msgstr ""
 msgid "Routes"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1484
+#: src/tachyon/studioDeck.ts:1504
 msgid "Routes new connections to the node with the lowest (active_connections + 1) × RTT score"
 msgstr ""
 
@@ -14906,7 +14962,7 @@ msgstr ""
 msgid "Routing"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:1802
+#: src/tachyon/connectionWizard.ts:1910
 msgid "Routing & Lists"
 msgstr ""
 
@@ -14931,7 +14987,7 @@ msgstr ""
 msgid "Routing Rule Tracer"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2361
+#: src/tachyon/studioDeck.ts:2772
 #: src/tachyon/tabs/dashboard/initController.ts:7274
 msgid "Routing Sections"
 msgstr ""
@@ -14940,11 +14996,11 @@ msgstr ""
 msgid "Routing Sections & Live Nodes"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2360
+#: src/tachyon/studioDeck.ts:2771
 msgid "Routing Sections Settings"
 msgstr ""
 
-#: src/views/server.ts:6655
+#: src/views/server.ts:6805
 msgid "Routing mode"
 msgstr ""
 
@@ -14959,7 +15015,7 @@ msgid "Routing rules"
 msgstr ""
 
 #: src/tachyon/commandPalette.ts:330
-#: src/views/server.ts:6664
+#: src/views/server.ts:6814
 msgid "Routing section"
 msgstr ""
 
@@ -15023,8 +15079,8 @@ msgstr ""
 msgid "Rule-sets that also extract IP/CIDR subnets into nftables."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4667
-#: src/views/server.ts:6656
+#: src/tachyon/studioDeck.ts:5078
+#: src/views/server.ts:6806
 #: src/views/tachyon.ts:1299
 #: src/views/tachyon.ts:1306
 msgid "Rules"
@@ -15171,7 +15227,7 @@ msgstr ""
 msgid "SERVER FILTERING • LAYER 2"
 msgstr ""
 
-#: src/views/server.ts:7034
+#: src/views/server.ts:7184
 msgid "SIP003 Plugin"
 msgstr ""
 
@@ -15197,7 +15253,7 @@ msgstr ""
 msgid "SSH"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1006
+#: src/tachyon/studioDeck.ts:1026
 msgid "STABILITY • EWMA + JITTER"
 msgstr ""
 
@@ -15205,7 +15261,7 @@ msgstr ""
 msgid "STATIC HOSTS → DIRECT"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1008
+#: src/tachyon/studioDeck.ts:1028
 msgid "STICKY • HRW AFFINITY"
 msgstr ""
 
@@ -15219,7 +15275,7 @@ msgstr ""
 msgid "STUN (P2P Calls)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4949
+#: src/tachyon/studioDeck.ts:5360
 msgid "SUBSCRIPTION"
 msgstr ""
 
@@ -15264,7 +15320,7 @@ msgstr ""
 #: src/views/outbounds.ts:38
 #: src/views/section.ts:37
 #: src/views/section.ts:6609
-#: src/views/server.ts:8505
+#: src/views/server.ts:8680
 #: src/views/settings.ts:1912
 #: src/views/settings.ts:39
 msgid "Save"
@@ -15320,7 +15376,7 @@ msgstr ""
 msgid "Scan MTU"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2935
+#: src/tachyon/connectionWizard.ts:3043
 #: src/views/outbounds.ts:3934
 #: src/views/section.ts:11643
 msgid "Scan Strategies"
@@ -15390,7 +15446,7 @@ msgstr ""
 msgid "Search..."
 msgstr ""
 
-#: src/views/server.ts:7521
+#: src/views/server.ts:7671
 msgid "Secret"
 msgstr ""
 
@@ -15501,7 +15557,7 @@ msgstr ""
 msgid "Section quarantined due to error (other sections continue working):"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4432
+#: src/tachyon/studioDeck.ts:4843
 msgid "Section rules"
 msgstr ""
 
@@ -15517,7 +15573,7 @@ msgstr ""
 msgid "Section used for Cloudflare WARP API registration. If your ISP blocks Cloudflare API on WAN, select a proxy section (with Mixed proxy enabled) or a tunnel interface section (WireGuard / AmneziaWG / VPN). Leave empty to use direct WAN / default mixed proxy."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6515
+#: src/tachyon/studioDeck.ts:6926
 #: src/views/settings.ts:2143
 #: src/views/tachyon.ts:3097
 #: src/views/tachyon.ts:3341
@@ -15536,7 +15592,7 @@ msgstr ""
 msgid "Sections merged into one flat URLTest group: their rules keep matching traffic, but all their servers are selected together by one URLTest. DPI, marker and route-only sections cannot be members."
 msgstr ""
 
-#: src/views/server.ts:8265
+#: src/views/server.ts:8440
 msgid "Secure random generator is unavailable"
 msgstr ""
 
@@ -15544,7 +15600,7 @@ msgstr ""
 #: src/views/outbounds.ts:1859
 #: src/views/outbounds.ts:1861
 #: src/views/section.ts:4059
-#: src/views/server.ts:6714
+#: src/views/server.ts:6864
 msgid "Security"
 msgstr ""
 
@@ -15569,7 +15625,7 @@ msgstr ""
 msgid "Select LAN devices to assign to this profile, or enter IP or MAC addresses manually. MAC addresses (e.g. AA:BB:CC:DD:EE:FF) work even if the device's IP changes via DHCP."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5442
+#: src/tachyon/connectionWizard.ts:5550
 msgid "Select Section"
 msgstr ""
 
@@ -15607,7 +15663,7 @@ msgstr ""
 msgid "Select a routing section or outbound source"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2025
+#: src/tachyon/connectionWizard.ts:2133
 msgid "Select a scenario, paste your subscription URL or proxy links, and click \"Connect & Launch in 1 Click\"."
 msgstr ""
 
@@ -15722,7 +15778,7 @@ msgstr ""
 msgid "Select servers below or enter comma-separated server names"
 msgstr ""
 
-#: src/views/server.ts:6617
+#: src/views/server.ts:6767
 msgid "Select the Local (LAN) or External (WAN / DDNS) router address advertised in client connection links and QR codes."
 msgstr ""
 
@@ -15748,7 +15804,7 @@ msgstr ""
 msgid "Select the network interface to which the traffic will originate"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6447
+#: src/tachyon/connectionWizard.ts:6555
 msgid "Select the protocol for your router inbound server. Encryption keys, UUIDs, and certificates will be generated automatically."
 msgstr ""
 
@@ -15795,7 +15851,7 @@ msgstr ""
 msgid "Selected node"
 msgstr ""
 
-#: src/views/server.ts:6658
+#: src/views/server.ts:6808
 msgid "Selected section"
 msgstr ""
 
@@ -15808,7 +15864,7 @@ msgstr ""
 msgid "Selected: specified devices become guests. Inverted: all devices on the network become guests EXCEPT the trusted ones (Zero-Trust)."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6528
+#: src/tachyon/studioDeck.ts:6939
 msgid "Selection & Filter Parameters"
 msgstr ""
 
@@ -15888,7 +15944,7 @@ msgstr ""
 msgid "Send custom x-device-os, x-ver-os, x-device-model, and x-device-locale headers."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1084
+#: src/tachyon/studioDeck.ts:1104
 msgid "Send domestic sites, banks, or LAN subnets directly bypassing all tunnels"
 msgstr ""
 
@@ -15922,7 +15978,7 @@ msgstr ""
 
 #: src/helpers/priorityTiersEditor.ts:446
 #: src/tachyon/configHistoryModal.ts:662
-#: src/tachyon/studioDeck.ts:5431
+#: src/tachyon/studioDeck.ts:5842
 #: src/tachyon/tabs/dashboard/initController.ts:3689
 #: src/tachyon/tabs/dashboard/initController.ts:6966
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:2759
@@ -15950,15 +16006,15 @@ msgstr ""
 #: src/views/section.ts:15130
 #: src/views/section.ts:15407
 #: src/views/section.ts:15824
-#: src/views/server.ts:7842
+#: src/views/server.ts:7992
 msgid "Server Address"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3081
+#: src/tachyon/connectionWizard.ts:3189
 msgid "Server Address (Host / IP)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4564
+#: src/tachyon/connectionWizard.ts:4672
 msgid "Server Certificate Fingerprint (pin-sha256:..., optional)"
 msgstr ""
 
@@ -15986,7 +16042,7 @@ msgstr ""
 msgid "Server Host / IP"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6493
+#: src/tachyon/connectionWizard.ts:6601
 msgid "Server Label"
 msgstr ""
 
@@ -16017,16 +16073,16 @@ msgstr ""
 msgid "Server Port"
 msgstr ""
 
-#: src/views/server.ts:7888
+#: src/views/server.ts:8038
 msgid "Server Private Key"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:1807
+#: src/tachyon/connectionWizard.ts:1915
 msgid "Server Protocol"
 msgstr ""
 
 #: src/views/outbounds.ts:5991
-#: src/views/server.ts:7897
+#: src/views/server.ts:8047
 msgid "Server Public Key"
 msgstr ""
 
@@ -16038,19 +16094,19 @@ msgstr ""
 msgid "Server Selection in This Section"
 msgstr ""
 
-#: src/views/server.ts:7843
+#: src/views/server.ts:7993
 msgid "Server VPN IP address and subnet (e.g. 10.0.0.1/24)"
 msgstr ""
 
-#: src/views/server.ts:6025
+#: src/views/server.ts:6135
 msgid "Server configuration generated"
 msgstr ""
 
-#: src/views/server.ts:2892
+#: src/views/server.ts:2957
 msgid "Server configuration is incomplete. Please edit the server settings and apply changes."
 msgstr ""
 
-#: src/views/server.ts:6468
+#: src/views/server.ts:6618
 msgid "Server country"
 msgstr ""
 
@@ -16067,16 +16123,16 @@ msgstr ""
 msgid "Server group for priority failover"
 msgstr ""
 
-#: src/views/server.ts:4259
+#: src/views/server.ts:4369
 msgid "Server information"
 msgstr ""
 
-#: src/views/server.ts:3136
-#: src/views/server.ts:6442
+#: src/views/server.ts:3201
+#: src/views/server.ts:6592
 msgid "Server name"
 msgstr ""
 
-#: src/views/server.ts:6757
+#: src/views/server.ts:6907
 msgid "Server name / SNI"
 msgstr ""
 
@@ -16096,7 +16152,7 @@ msgstr ""
 msgid "Server received fakes"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2271
+#: src/tachyon/connectionWizard.ts:2379
 msgid "Server share links (one per line)"
 msgstr ""
 
@@ -16120,16 +16176,16 @@ msgstr ""
 msgid "Servers"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5657
+#: src/tachyon/studioDeck.ts:6068
 msgid "Servers in source"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5602
-#: src/tachyon/studioDeck.ts:5714
+#: src/tachyon/studioDeck.ts:6013
+#: src/tachyon/studioDeck.ts:6125
 msgid "Servers in subscription"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5614
+#: src/tachyon/studioDeck.ts:6025
 msgid "Servers in subscription:"
 msgstr ""
 
@@ -16142,12 +16198,12 @@ msgid "Servers →"
 msgstr ""
 
 #: src/tachyon/commandPalette.ts:289
-#: src/tachyon/studioDeck.ts:5668
+#: src/tachyon/studioDeck.ts:6079
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:621
 msgid "Service"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1366
+#: src/tachyon/studioDeck.ts:1386
 msgid "Service & Geo Lists"
 msgstr ""
 
@@ -16167,7 +16223,7 @@ msgstr ""
 msgid "Service Health Mode"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2409
+#: src/tachyon/studioDeck.ts:2820
 msgid "Service Lists"
 msgstr ""
 
@@ -16262,12 +16318,12 @@ msgstr ""
 msgid "Settings saved and applied"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6729
-#: src/tachyon/connectionWizard.ts:6749
+#: src/tachyon/connectionWizard.ts:6838
+#: src/tachyon/connectionWizard.ts:6858
 msgid "Settings saved, but service reload failed"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3566
+#: src/tachyon/studioDeck.ts:3977
 msgid "Setup Wizard"
 msgstr ""
 
@@ -16275,25 +16331,25 @@ msgstr ""
 msgid "Severity"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4404
+#: src/tachyon/connectionWizard.ts:4512
 msgid "ShadowTLS Password"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4419
+#: src/tachyon/connectionWizard.ts:4527
 #: src/views/outbounds.ts:9764
 #: src/views/section.ts:14837
 msgid "ShadowTLS Version"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1309
+#: src/tachyon/studioDeck.ts:1329
 msgid "ShadowTLS v3 TLS 1.3 handshake transport"
 msgstr ""
 
-#: src/views/server.ts:7453
+#: src/views/server.ts:7603
 msgid "ShadowTLS version"
 msgstr ""
 
-#: src/views/server.ts:7236
+#: src/views/server.ts:7386
 msgid "Shaper Profile"
 msgstr ""
 
@@ -16305,7 +16361,7 @@ msgstr ""
 msgid "Shared Priority Tiers (Groups / Sources / Servers)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1593
+#: src/tachyon/studioDeck.ts:1613
 msgid "Shifts new streams to remaining under-quota nodes once a node reaches its MiB cap"
 msgstr ""
 
@@ -16320,7 +16376,7 @@ msgstr ""
 msgid "Show"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6791
+#: src/tachyon/studioDeck.ts:7202
 msgid "Show QR code & client share links"
 msgstr ""
 
@@ -16366,8 +16422,8 @@ msgid "Show metadata on dashboard"
 msgstr ""
 
 #: src/helpers/searchableCheckboxMultiSelect.ts:1154
-#: src/tachyon/studioDeck.ts:5552
-#: src/tachyon/studioDeck.ts:5578
+#: src/tachyon/studioDeck.ts:5963
+#: src/tachyon/studioDeck.ts:5989
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:1266
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:1285
 msgid "Show more"
@@ -16467,7 +16523,7 @@ msgstr ""
 msgid "Singapore (sg)"
 msgstr ""
 
-#: src/views/server.ts:3713
+#: src/views/server.ts:3823
 msgid "Single port multi-peer endpoint"
 msgstr ""
 
@@ -16492,7 +16548,7 @@ msgstr ""
 msgid "Skip TLS Verification when Downloading Subscription"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3215
+#: src/tachyon/connectionWizard.ts:3323
 msgid "Skip TLS certificate verification (Allow Insecure)"
 msgstr ""
 
@@ -16532,7 +16588,7 @@ msgstr ""
 msgid "Smart Detect mode"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1506
+#: src/tachyon/studioDeck.ts:1526
 msgid "Smooth weighted round-robin across top healthy nodes proportional to 1/RTT²"
 msgstr ""
 
@@ -16552,11 +16608,11 @@ msgstr ""
 msgid "Snapshot restored. The service restarts and the page will reload."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3488
+#: src/tachyon/connectionWizard.ts:3596
 msgid "Snell PSK"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3503
+#: src/tachyon/connectionWizard.ts:3611
 #: src/views/outbounds.ts:8479
 msgid "Snell Protocol Version"
 msgstr ""
@@ -16565,7 +16621,7 @@ msgstr ""
 msgid "Snell Version"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1289
+#: src/tachyon/studioDeck.ts:1309
 msgid "Snell proxy protocol with optional obfuscation"
 msgstr ""
 
@@ -16662,7 +16718,7 @@ msgstr ""
 msgid "Source Settings"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5222
+#: src/tachyon/studioDeck.ts:5633
 msgid "Source is in the global pool and not attached directly to a specific section"
 msgstr ""
 
@@ -16679,13 +16735,13 @@ msgstr ""
 msgid "Specify a device, host, or route filter before closing filtered connections."
 msgstr ""
 
-#: src/views/server.ts:4594
+#: src/views/server.ts:4704
 msgid "Specify a file path"
 msgstr ""
 
 #: src/views/outbounds.ts:8343
 #: src/views/section.ts:13976
-#: src/views/server.ts:4424
+#: src/views/server.ts:4534
 msgid "Specify a port (1-65535) or port range (e.g. 2000-2010)"
 msgstr ""
 
@@ -16693,8 +16749,8 @@ msgstr ""
 msgid "Specify a website domain (e.g. youtube.com, discord.com, chatgpt.com) to automatically load its favicon.ico on the Dashboard, or leave empty for automatic detection."
 msgstr ""
 
-#: src/views/server.ts:4605
-#: src/views/server.ts:4617
+#: src/views/server.ts:4715
+#: src/views/server.ts:4727
 msgid "Specify different files"
 msgstr ""
 
@@ -16723,7 +16779,7 @@ msgstr ""
 msgid "Split Delays ms (--split-delay)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2731
+#: src/tachyon/connectionWizard.ts:2839
 #: src/views/outbounds.ts:10569
 #: src/views/section.ts:14235
 msgid "Split Position"
@@ -16745,7 +16801,7 @@ msgstr ""
 msgid "Stability & Fleet Report"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1436
+#: src/tachyon/studioDeck.ts:1456
 msgid "Stability (EWMA + Jitter + Loss Filter)"
 msgstr ""
 
@@ -16797,8 +16853,12 @@ msgstr ""
 msgid "Standard (Handshake + HTTP HEAD)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1779
+#: src/tachyon/studioDeck.ts:2082
 msgid "Standard Item"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:2022
+msgid "Standard SOCKS5 server with TCP/UDP relay and optional auth"
 msgstr ""
 
 #: src/views/settings.ts:9240
@@ -16925,15 +16985,15 @@ msgstr ""
 msgid "Status Markers"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1643
+#: src/tachyon/studioDeck.ts:1663
 msgid "Stays pinned to the current working server regardless of RTT fluctuations until it fails"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2136
+#: src/tachyon/connectionWizard.ts:2244
 msgid "Step-by-Step Outbound Connection (Client / DPI)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1457
+#: src/tachyon/studioDeck.ts:1477
 msgid "Sticky Flow (Rendezvous HRW Affinity)"
 msgstr ""
 
@@ -16983,7 +17043,7 @@ msgstr ""
 #: src/tachyon/appShell.ts:3853
 #: src/tachyon/methods/custom/getDashboardSections.ts:4481
 #: src/tachyon/methods/custom/getDashboardSections.ts:4987
-#: src/tachyon/studioDeck.ts:6777
+#: src/tachyon/studioDeck.ts:7188
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1494
 #: src/tachyon/tabs/dashboard/initController.ts:7560
 #: src/tachyon/tabs/dashboard/initController.ts:7663
@@ -17112,8 +17172,8 @@ msgstr ""
 msgid "Subnets from the list will be extracted and added to nftables"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6823
-#: src/tachyon/studioDeck.ts:736
+#: src/tachyon/connectionWizard.ts:6932
+#: src/tachyon/studioDeck.ts:756
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:1095
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:3225
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:3226
@@ -17124,28 +17184,28 @@ msgstr ""
 msgid "Subscription"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5513
+#: src/tachyon/studioDeck.ts:5924
 msgid "Subscription Info:"
 msgstr ""
 
-#: src/views/server.ts:8378
+#: src/views/server.ts:8553
 msgid "Subscription QR code"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1120
+#: src/tachyon/studioDeck.ts:1140
 #: src/views/outbounds.ts:4037
 #: src/views/outbounds.ts:4409
 #: src/views/section.ts:17275
-#: src/views/server.ts:8359
 #: src/views/server.ts:8534
+#: src/views/server.ts:8709
 msgid "Subscription URL"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2252
+#: src/tachyon/connectionWizard.ts:2360
 msgid "Subscription URL (HTTPS)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2041
+#: src/tachyon/connectionWizard.ts:2149
 msgid "Subscription URL or Proxy Share Links"
 msgstr ""
 
@@ -17157,7 +17217,7 @@ msgstr ""
 msgid "Subscription auto update"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5025
+#: src/tachyon/studioDeck.ts:5436
 msgid "Subscription cache last updated"
 msgstr ""
 
@@ -17169,11 +17229,11 @@ msgstr ""
 msgid "Subscription include keywords"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2045
+#: src/tachyon/connectionWizard.ts:2153
 msgid "Subscription or Links (optional for DPI Desync mode)"
 msgstr ""
 
-#: src/views/server.ts:8492
+#: src/views/server.ts:8667
 msgid "Subscription settings saved. Use Save & Apply to activate them."
 msgstr ""
 
@@ -17194,16 +17254,16 @@ msgstr ""
 msgid "Subscription update returned no valid nodes; previous list preserved"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3269
+#: src/tachyon/studioDeck.ts:3680
 msgid "Subscription update timed out."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3259
+#: src/tachyon/studioDeck.ts:3670
 msgid "Subscription updated."
 msgstr ""
 
 #: src/tachyon/configHistoryModal.ts:682
-#: src/tachyon/studioDeck.ts:2385
+#: src/tachyon/studioDeck.ts:2796
 #: src/views/settings.ts:2146
 msgid "Subscriptions"
 msgstr ""
@@ -17292,7 +17352,7 @@ msgstr ""
 msgid "Switch core to Full"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3480
+#: src/tachyon/studioDeck.ts:3891
 #: src/tachyon/switchHistory.ts:420
 msgid "Switch history"
 msgstr ""
@@ -17438,7 +17498,7 @@ msgstr ""
 msgid "TCP"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1074
+#: src/tachyon/studioDeck.ts:1094
 msgid "TCP (multi_disorder) for discord with Anycast IP overrides for media domains and higher-priority UDP (gt3) for voice and streams"
 msgstr ""
 
@@ -17462,7 +17522,7 @@ msgstr ""
 msgid "TCP Fast Open SYN Data (syndata)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3952
+#: src/tachyon/connectionWizard.ts:4060
 msgid "TCP First-Flight Desync (ClientHello Split)"
 msgstr ""
 
@@ -17488,7 +17548,7 @@ msgstr ""
 msgid "TCP MD5 Signature (Option 19 via TCP_REPAIR)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2645
+#: src/tachyon/connectionWizard.ts:2753
 msgid "TCP Out-of-Band (URG byte at SNI)"
 msgstr ""
 
@@ -17510,7 +17570,7 @@ msgstr ""
 msgid "TCP Split Only (midsld)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2631
+#: src/tachyon/connectionWizard.ts:2739
 msgid "TCP Split at SNI (pure segmentation without fake)"
 msgstr ""
 
@@ -17533,7 +17593,7 @@ msgstr ""
 msgid "TCP connect timed out before TLS handshake — endpoint is unreachable at the IP layer. Packet desync does not apply; route this domain via a proxy/tunnel outbound."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1018
+#: src/tachyon/studioDeck.ts:1038
 msgid "THROUGHPUT • PEAK BANDWIDTH"
 msgstr ""
 
@@ -17581,12 +17641,16 @@ msgstr ""
 msgid "TLS 1.3 Only SNI Filtering"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1688
+#: src/tachyon/studioDeck.ts:1708
 msgid "TLS 1.3 REALITY inbound server without owning a domain name"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:2903
 msgid "TLS 1.3 Unsupported by Server"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:1805
+msgid "TLS 1.3 handshake camouflage server paired with inner stream cipher"
 msgstr ""
 
 #: src/views/outbounds.ts:8438
@@ -17609,7 +17673,7 @@ msgstr ""
 msgid "TLS Fingerprint Override (uTLS)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4450
+#: src/tachyon/connectionWizard.ts:4558
 msgid "TLS Handshake Camouflage Domain (SNI)"
 msgstr ""
 
@@ -17643,7 +17707,7 @@ msgstr ""
 msgid "TLS Record Split Before TCP Desync (tlsrec_first)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2617
+#: src/tachyon/connectionWizard.ts:2725
 msgid "TLS Record Split before SNI (clean, no fake packets)"
 msgstr ""
 
@@ -17658,11 +17722,11 @@ msgstr ""
 msgid "TLS SNI (Server Name)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3138
-#: src/tachyon/connectionWizard.ts:3262
-#: src/tachyon/connectionWizard.ts:3653
-#: src/tachyon/connectionWizard.ts:3743
-#: src/tachyon/connectionWizard.ts:3835
+#: src/tachyon/connectionWizard.ts:3246
+#: src/tachyon/connectionWizard.ts:3370
+#: src/tachyon/connectionWizard.ts:3761
+#: src/tachyon/connectionWizard.ts:3851
+#: src/tachyon/connectionWizard.ts:3943
 msgid "TLS SNI Domain"
 msgstr ""
 
@@ -17676,6 +17740,10 @@ msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:667
 msgid "TLS probe supports the active DoH server; other DNS protocols are not verified."
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:1930
+msgid "TLS tunnel with certificate pinning and token-based client access"
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:680
@@ -17714,25 +17782,25 @@ msgstr ""
 msgid "TUN"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4203
+#: src/tachyon/connectionWizard.ts:4311
 #: src/views/outbounds.ts:9974
 #: src/views/section.ts:15281
 msgid "TURN Password (optional)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4137
+#: src/tachyon/connectionWizard.ts:4245
 #: src/views/outbounds.ts:9945
 #: src/views/section.ts:15250
 msgid "TURN Server (optional)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4104
+#: src/tachyon/connectionWizard.ts:4212
 #: src/views/outbounds.ts:9930
 #: src/views/section.ts:15235
 msgid "TURN Transport"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4155
+#: src/tachyon/connectionWizard.ts:4263
 msgid "TURN URLs (comma-separated)"
 msgstr ""
 
@@ -17741,7 +17809,7 @@ msgstr ""
 msgid "TURN URLs (optional)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4188
+#: src/tachyon/connectionWizard.ts:4296
 #: src/views/outbounds.ts:9965
 #: src/views/section.ts:15271
 msgid "TURN Username (optional)"
@@ -17774,7 +17842,7 @@ msgstr ""
 msgid "Tachyon Command Palette"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:8775
+#: src/tachyon/connectionWizard.ts:9092
 msgid "Tachyon Connection Wizard"
 msgstr ""
 
@@ -17898,19 +17966,23 @@ msgstr ""
 msgid "Tachyon will not modify your DHCP configuration"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:2052
+msgid "Tailnet endpoint with Exit Node and LAN subnet routing support"
+msgstr ""
+
 #: src/views/outbounds.ts:1720
 msgid "Tailscale"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4766
+#: src/tachyon/connectionWizard.ts:4874
 msgid "Tailscale Auth Key (optional)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4812
+#: src/tachyon/connectionWizard.ts:4920
 msgid "Tailscale Control URL"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4796
+#: src/tachyon/connectionWizard.ts:4904
 msgid "Tailscale Hostname"
 msgstr ""
 
@@ -17923,12 +17995,12 @@ msgid "Tailscale Web UI Access (:1680)"
 msgstr ""
 
 #: src/views/outbounds.ts:10178
-#: src/views/server.ts:7666
+#: src/views/server.ts:7816
 msgid "Tailscale auth key (optional)"
 msgstr ""
 
 #: src/views/outbounds.ts:10195
-#: src/views/server.ts:7682
+#: src/views/server.ts:7832
 msgid "Tailscale control URL"
 msgstr ""
 
@@ -17941,7 +18013,7 @@ msgid "Tailscale endpoint"
 msgstr ""
 
 #: src/views/outbounds.ts:10214
-#: src/views/server.ts:7690
+#: src/views/server.ts:7840
 msgid "Tailscale hostname"
 msgstr ""
 
@@ -17977,7 +18049,7 @@ msgstr ""
 msgid "Target IPv4/IPv6 addresses or CIDR blocks, one per line or comma-separated (supports // comments). Checked for syntax errors and duplicates in real time."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6626
+#: src/tachyon/connectionWizard.ts:6735
 msgid "Target Routing Section for All Inbound Traffic"
 msgstr ""
 
@@ -18191,11 +18263,11 @@ msgstr ""
 msgid "Testing…"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3818
+#: src/tachyon/connectionWizard.ts:3926
 msgid "TewFai Key / Password"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3794
+#: src/tachyon/connectionWizard.ts:3902
 msgid "TewFai Server Host"
 msgstr ""
 
@@ -18215,19 +18287,19 @@ msgstr ""
 msgid "The TLS certificate or DNS answer could not be verified."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5431
+#: src/tachyon/connectionWizard.ts:5539
 msgid "The connection will be added to Outbound Connections without creating or modifying routing sections."
 msgstr ""
 
-#: src/views/server.ts:8417
+#: src/views/server.ts:8592
 msgid "The old URL will stop working after Save & Apply."
 msgstr ""
 
-#: src/views/server.ts:3383
+#: src/views/server.ts:3482
 msgid "The preview version differs from the saved server version. Keep the server and client AWG versions aligned."
 msgstr ""
 
-#: src/views/server.ts:8528
+#: src/views/server.ts:8703
 msgid "The public address must reach this router's subscription endpoint. HTTPS needs a valid certificate. This setting does not open WAN ports or publish LuCI."
 msgstr ""
 
@@ -18243,7 +18315,7 @@ msgstr ""
 msgid "The server is running and ready to accept client connections."
 msgstr ""
 
-#: src/views/server.ts:3373
+#: src/views/server.ts:3470
 msgid "The server uses HeaderProtectionKey (AWG 3.0/3.1). A 1.0/2.0/WG config will not connect without changing server settings."
 msgstr ""
 
@@ -18279,8 +18351,12 @@ msgstr ""
 msgid "Thinking..."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4629
+#: src/tachyon/studioDeck.ts:5040
 msgid "This UDP section is placed below a VPN/proxy section — move it higher in the pipeline so game traffic avoids the tunnel."
+msgstr ""
+
+#: src/views/server.ts:3256
+msgid "This WAN address belongs to a private/CGNAT range and is unreachable from mobile networks. Switch to Local (LAN) for Wi-Fi testing at home, or use a public WAN IP / DDNS / Tailscale for external access."
 msgstr ""
 
 #: src/tachyon/tabs/diagnostic/initController.ts:1369
@@ -18295,12 +18371,12 @@ msgstr ""
 #: src/views/section.ts:13954
 #: src/views/section.ts:13958
 #: src/views/section.ts:22390
-#: src/views/server.ts:4448
-#: src/views/server.ts:4467
-#: src/views/server.ts:4472
-#: src/views/server.ts:4588
-#: src/views/server.ts:4750
-#: src/views/server.ts:7468
+#: src/views/server.ts:4558
+#: src/views/server.ts:4577
+#: src/views/server.ts:4582
+#: src/views/server.ts:4698
+#: src/views/server.ts:4860
+#: src/views/server.ts:7618
 #: src/views/settings.ts:4968
 #: src/views/settings.ts:5009
 msgid "This field is required"
@@ -18338,7 +18414,7 @@ msgstr ""
 msgid "Throttled at 16KB"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6565
+#: src/tachyon/connectionWizard.ts:6674
 msgid "Through Tachyon Routing Rules"
 msgstr ""
 
@@ -18355,7 +18431,7 @@ msgstr ""
 msgid "Throughput (Active Bandwidth Decay)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1567
+#: src/tachyon/studioDeck.ts:1587
 msgid "Throughput (Peak Bandwidth Selection)"
 msgstr ""
 
@@ -18367,11 +18443,11 @@ msgstr ""
 msgid "Thursday"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3702
+#: src/tachyon/studioDeck.ts:4113
 msgid "Ticket copied"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3793
+#: src/tachyon/studioDeck.ts:4204
 msgid "Ticket too large for QR — copy URI below."
 msgstr ""
 
@@ -18416,11 +18492,11 @@ msgstr ""
 msgid "Time range HH:MM-HH:MM is required, e.g. 09:00-18:00 or Mon-Fri 09:00-18:00."
 msgstr ""
 
-#: src/views/server.ts:7637
+#: src/views/server.ts:7787
 msgid "Time skew tolerance"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2468
+#: src/tachyon/studioDeck.ts:2879
 msgid "Time-based internet access and section restrictions by day of week."
 msgstr ""
 
@@ -18434,7 +18510,7 @@ msgstr ""
 msgid "Timeout in milliseconds for each probe request through this section."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5478
+#: src/tachyon/studioDeck.ts:5889
 msgid "Title"
 msgstr ""
 
@@ -18450,7 +18526,7 @@ msgstr ""
 msgid "Toggle detailed form parameters"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5762
+#: src/tachyon/studioDeck.ts:6173
 msgid "Toggle details & servers"
 msgstr ""
 
@@ -18458,7 +18534,7 @@ msgstr ""
 msgid "Token is required when the bot is enabled"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6360
+#: src/tachyon/studioDeck.ts:6771
 #: src/tachyon/tabs/dashboard/initController.ts:3805
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:5157
 #: src/views/balancers.ts:580
@@ -18496,7 +18572,7 @@ msgstr ""
 msgid "Tor SOCKS5 Port"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4899
+#: src/tachyon/connectionWizard.ts:5007
 msgid "Tor SOCKS5 Server Host (empty = 127.0.0.1)"
 msgstr ""
 
@@ -18573,13 +18649,13 @@ msgstr ""
 msgid "Tracks causal section and root-cause telemetry (WAN vs DNS vs firewall vs node leaf) without interfering with manual pins or Kill Switch. Assist mode additionally clears stalled flows when a healthy backup exists."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5486
+#: src/tachyon/studioDeck.ts:5897
 #: src/tachyon/tabs/dashboard/inboundServers.ts:1232
 #: src/tachyon/tabs/dashboard/initController.ts:3424
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4510
 #: src/tachyon/tabs/dashboard/partials/renderOverviewRow.ts:4727
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:905
-#: src/views/server.ts:3855
+#: src/views/server.ts:3965
 msgid "Traffic"
 msgstr ""
 
@@ -18587,11 +18663,11 @@ msgstr ""
 msgid "Traffic & Speed"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2397
+#: src/tachyon/studioDeck.ts:2808
 msgid "Traffic Conditions"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2396
+#: src/tachyon/studioDeck.ts:2807
 msgid "Traffic Conditions Settings"
 msgstr ""
 
@@ -18599,11 +18675,11 @@ msgstr ""
 msgid "Traffic Graph"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2966
+#: src/tachyon/connectionWizard.ts:3074
 msgid "Traffic Masking Method"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3902
+#: src/tachyon/connectionWizard.ts:4010
 msgid "Traffic Morphing Profile"
 msgstr ""
 
@@ -18611,7 +18687,7 @@ msgstr ""
 msgid "Traffic Quota per Node (MiB)"
 msgstr ""
 
-#: src/views/server.ts:7228
+#: src/views/server.ts:7378
 msgid "Traffic Shaper"
 msgstr ""
 
@@ -18627,7 +18703,7 @@ msgstr ""
 msgid "Traffic from these client IP addresses, CIDRs, or MAC addresses (source_ip_cidr) will never be routed through this section. To exclude destination IPs/subnets, use \"Excluded Destination Subnets (CIDR)\" below."
 msgstr ""
 
-#: src/views/server.ts:4093
+#: src/views/server.ts:4203
 msgid "Traffic limit in GiB (0 = unlimited)"
 msgstr ""
 
@@ -18645,11 +18721,11 @@ msgstr ""
 msgid "Traffic will go through the default route (Direct/Default)."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3802
+#: src/tachyon/studioDeck.ts:4213
 msgid "Transfer Ticket"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3668
+#: src/tachyon/studioDeck.ts:4079
 msgid "Transfer Ticket (QR / tachyon://)"
 msgstr ""
 
@@ -18661,7 +18737,7 @@ msgstr ""
 msgid "Transfer code copied to clipboard"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3734
+#: src/tachyon/studioDeck.ts:4145
 msgid "Transfer ticket imported"
 msgstr ""
 
@@ -18685,20 +18761,20 @@ msgstr ""
 #: src/views/outbounds.ts:1857
 #: src/views/section.ts:13985
 #: src/views/section.ts:4052
-#: src/views/server.ts:6895
-#: src/views/server.ts:7162
+#: src/views/server.ts:7045
+#: src/views/server.ts:7312
 msgid "Transport"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4691
+#: src/tachyon/connectionWizard.ts:4799
 msgid "Transport & Cipher"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3851
+#: src/tachyon/connectionWizard.ts:3959
 msgid "Transport Fallback Chain"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3396
+#: src/tachyon/connectionWizard.ts:3504
 msgid "Transport Protocol"
 msgstr ""
 
@@ -18707,23 +18783,23 @@ msgstr ""
 msgid "Transport Race List"
 msgstr ""
 
-#: src/views/server.ts:6942
+#: src/views/server.ts:7092
 msgid "Transport host"
 msgstr ""
 
-#: src/views/server.ts:8089
+#: src/views/server.ts:8239
 msgid "Transport packet header (H4)"
 msgstr ""
 
-#: src/views/server.ts:8065
+#: src/views/server.ts:8215
 msgid "Transport packet junk size (S4)"
 msgstr ""
 
-#: src/views/server.ts:6926
+#: src/views/server.ts:7076
 msgid "Transport path"
 msgstr ""
 
-#: src/views/server.ts:4671
+#: src/views/server.ts:4781
 msgid "Transport path must start with /"
 msgstr ""
 
@@ -18747,11 +18823,11 @@ msgstr ""
 msgid "Trust Tailscale peers (100.64.0.0/10 and fd7a:115c:a1e0::/48) to open the Web UI on port 1680 without a password or token. In Auto mode this is active only when a Tailscale interface, firewall zone, or Tailscale node is configured on the router."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3704
+#: src/tachyon/connectionWizard.ts:3812
 msgid "TrustTunnel Endpoint Host"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1319
+#: src/tachyon/studioDeck.ts:1339
 msgid "TrustTunnel HTTP/2 and HTTP/3 transport"
 msgstr ""
 
@@ -18759,7 +18835,7 @@ msgstr ""
 msgid "Trusted Master Devices (MAC / IP)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4041
+#: src/tachyon/studioDeck.ts:4452
 msgid "Try clearing the filter or click the create button above to add a new entry."
 msgstr ""
 
@@ -18782,15 +18858,15 @@ msgstr ""
 msgid "Tunnel MTU"
 msgstr ""
 
-#: src/views/server.ts:7276
+#: src/views/server.ts:7426
 msgid "Tunnel Network (CIDR)"
 msgstr ""
 
-#: src/views/server.ts:3713
+#: src/views/server.ts:3823
 msgid "Tunnel subnet"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2389
+#: src/tachyon/studioDeck.ts:2800
 msgid "Tunnels & Protocols"
 msgstr ""
 
@@ -18803,17 +18879,17 @@ msgstr ""
 msgid "Twitch (Live Stream + HLS CDN)"
 msgstr ""
 
-#: src/views/server.ts:6469
+#: src/views/server.ts:6619
 msgid "Two-letter ISO country code (e.g. RU, NL, DE) advertised as a flag emoji in client links and subscriptions."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:1800
-#: src/tachyon/connectionWizard.ts:1806
+#: src/tachyon/connectionWizard.ts:1908
+#: src/tachyon/connectionWizard.ts:1914
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:968
 #: src/tachyon/tabs/monitoring/initController.ts:1524
 #: src/tachyon/tabs/monitoring/initController.ts:1719
 #: src/tachyon/tabs/monitoring/render.ts:181
-#: src/views/server.ts:3148
+#: src/views/server.ts:3213
 msgid "Type"
 msgstr ""
 
@@ -18876,6 +18952,10 @@ msgstr ""
 msgid "UDP over TCP (UoT)"
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:1851
+msgid "UDP/DTLS tunnel with audio, rtp, dtls, and raw framing profiles"
+msgstr ""
+
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:500
 msgid "UNCONFIRMED"
 msgstr ""
@@ -18896,7 +18976,7 @@ msgstr ""
 msgid "URL must use one of the following protocols:"
 msgstr ""
 
-#: src/views/server.ts:7379
+#: src/views/server.ts:7529
 msgid "URL path"
 msgstr ""
 
@@ -18920,7 +19000,7 @@ msgstr ""
 msgid "URL used to test server latency and availability"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1028
+#: src/tachyon/studioDeck.ts:1048
 msgid "URLTEST • FASTEST PING"
 msgstr ""
 
@@ -18928,7 +19008,7 @@ msgstr ""
 msgid "URLTest"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1411
+#: src/tachyon/studioDeck.ts:1431
 msgid "URLTest (Fastest Ping Auto-Select)"
 msgstr ""
 
@@ -18976,16 +19056,16 @@ msgstr ""
 msgid "URLs or local paths to plain-text domain/IP lists."
 msgstr ""
 
-#: src/views/server.ts:7058
+#: src/views/server.ts:7208
 msgid "UUID"
 msgstr ""
 
-#: src/views/server.ts:4077
+#: src/views/server.ts:4187
 msgid "UUID (auto if empty)"
 msgstr ""
 
 #: src/views/section.ts:14953
-#: src/views/server.ts:7137
+#: src/views/server.ts:7287
 msgid "UUID / Password"
 msgstr ""
 
@@ -19030,7 +19110,7 @@ msgstr ""
 msgid "Underload Packet Magic Header (H4)"
 msgstr ""
 
-#: src/views/server.ts:8083
+#: src/views/server.ts:8233
 msgid "Underload packet header (H3)"
 msgstr ""
 
@@ -19062,7 +19142,7 @@ msgstr ""
 msgid "Unhealthy"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:2378
+#: src/tachyon/studioDeck.ts:2789
 msgid "Unified pool of subscriptions, VLESS/Hysteria2 links, AmneziaWG/WARP tunnels, and packet desync strategies."
 msgstr ""
 
@@ -19082,6 +19162,10 @@ msgstr ""
 #: src/views/conditions.ts:2907
 #: src/views/section.ts:18359
 msgid "United States (us)"
+msgstr ""
+
+#: src/tachyon/studioDeck.ts:1790
+msgid "Universal TLS proxy with flexible packet-padding scheme"
 msgstr ""
 
 #: src/tachyon/methods/custom/getDashboardSections.ts:4989
@@ -19120,7 +19204,7 @@ msgstr ""
 msgid "Unlimited"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5482
+#: src/tachyon/studioDeck.ts:5893
 msgid "Unlimited (∞)"
 msgstr ""
 
@@ -19152,7 +19236,7 @@ msgstr ""
 msgid "Unsupported by the routing engine"
 msgstr ""
 
-#: src/views/server.ts:4784
+#: src/views/server.ts:4894
 msgid "Unsupported security mode for this protocol"
 msgstr ""
 
@@ -19176,7 +19260,7 @@ msgstr ""
 msgid "Up to date"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5851
+#: src/tachyon/studioDeck.ts:6262
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:995
 #: src/tachyon/tabs/updates/cardDefinitions.ts:108
 #: src/tachyon/tabs/updates/cardDefinitions.ts:118
@@ -19185,7 +19269,7 @@ msgstr ""
 msgid "Update"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3542
+#: src/tachyon/studioDeck.ts:3953
 msgid "Update All Subscriptions"
 msgstr ""
 
@@ -19263,7 +19347,7 @@ msgstr ""
 msgid "Update this subscription automatically"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5834
+#: src/tachyon/studioDeck.ts:6245
 msgid "Update this subscription now"
 msgstr ""
 
@@ -19275,9 +19359,9 @@ msgstr ""
 msgid "Update window start"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5027
-#: src/tachyon/studioDeck.ts:5160
-#: src/tachyon/studioDeck.ts:5504
+#: src/tachyon/studioDeck.ts:5438
+#: src/tachyon/studioDeck.ts:5571
+#: src/tachyon/studioDeck.ts:5915
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:929
 msgid "Updated"
 msgstr ""
@@ -19306,11 +19390,11 @@ msgstr ""
 msgid "Updating lists..."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3541
+#: src/tachyon/studioDeck.ts:3952
 msgid "Updating subscriptions..."
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5850
+#: src/tachyon/studioDeck.ts:6261
 #: src/tachyon/tabs/dashboard/initController.ts:4871
 #: src/tachyon/tabs/dashboard/partials/renderSections.ts:966
 msgid "Updating..."
@@ -19334,11 +19418,11 @@ msgstr ""
 msgid "Uplink Stream"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2320
+#: src/tachyon/connectionWizard.ts:2428
 msgid "Upload .conf file"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4651
+#: src/tachyon/connectionWizard.ts:4759
 msgid "Upload .ovpn profile"
 msgstr ""
 
@@ -19375,15 +19459,15 @@ msgstr ""
 msgid "Use 3-tier check intervals: fast (15s), normal (120s), slow (300s) instead of a single interval."
 msgstr ""
 
-#: src/views/server.ts:4768
+#: src/views/server.ts:4878
 msgid "Use 32 hex characters"
 msgstr ""
 
-#: src/views/server.ts:4728
+#: src/views/server.ts:4838
 msgid "Use CIDR prefixes like 192.168.1.0/24 or 2001:db8::/32"
 msgstr ""
 
-#: src/views/server.ts:4742
+#: src/views/server.ts:4852
 msgid "Use CIDR prefixes or IP addresses like 192.168.1.0/24, 192.168.1.10, or 2001:db8::1"
 msgstr ""
 
@@ -19392,15 +19476,15 @@ msgid "Use Compact Layout (1360px)"
 msgstr ""
 
 #: src/views/outbounds.ts:10239
-#: src/views/server.ts:7748
+#: src/views/server.ts:7898
 msgid "Use DNS configuration advertised by the tailnet (MagicDNS)."
 msgstr ""
 
-#: src/views/server.ts:7413
+#: src/views/server.ts:7563
 msgid "Use DTLS (anyconnect only)"
 msgstr ""
 
-#: src/views/server.ts:7404
+#: src/views/server.ts:7554
 msgid "Use ESP (needs IP mode)"
 msgstr ""
 
@@ -19412,11 +19496,11 @@ msgstr ""
 msgid "Use Global DNS Servers"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3766
+#: src/tachyon/connectionWizard.ts:3874
 msgid "Use HTTP/3 QUIC transport instead of HTTP/2"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3332
+#: src/tachyon/connectionWizard.ts:3440
 msgid "Use HTTP/3 QUIC transport instead of HTTP/2 TLS"
 msgstr ""
 
@@ -19424,37 +19508,37 @@ msgstr ""
 msgid "Use ISP DNS from WAN port"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1866
+#: src/tachyon/studioDeck.ts:2182
 msgid "Use ISP DNS servers from WAN port"
 msgstr ""
 
 #: src/views/outbounds.ts:8563
 #: src/views/outbounds.ts:9778
 #: src/views/section.ts:14918
-#: src/views/server.ts:7132
+#: src/views/server.ts:7282
 msgid "Use QUIC (HTTP/3)"
 msgstr ""
 
-#: src/views/server.ts:8427
+#: src/views/server.ts:8602
 msgid "Use Save & Apply on the main page to activate these settings."
 msgstr ""
 
-#: src/views/server.ts:4558
-#: src/views/server.ts:4564
-#: src/views/server.ts:4680
+#: src/views/server.ts:4668
+#: src/views/server.ts:4674
+#: src/views/server.ts:4790
 msgid "Use a domain name or IP address"
 msgstr ""
 
-#: src/views/server.ts:4659
+#: src/views/server.ts:4769
 msgid "Use a duration like 30s, 5m, or 1h30m"
 msgstr ""
 
-#: src/views/server.ts:4665
-#: src/views/server.ts:7470
+#: src/views/server.ts:4775
+#: src/views/server.ts:7620
 msgid "Use a non-negative integer"
 msgstr ""
 
-#: src/views/server.ts:4771
+#: src/views/server.ts:4881
 msgid "Use a non-zero secret"
 msgstr ""
 
@@ -19462,16 +19546,16 @@ msgstr ""
 msgid "Use a valid HTTP or HTTPS URL (e.g. https://tachyon.example.com)"
 msgstr ""
 
-#: src/views/server.ts:4627
-#: src/views/server.ts:4629
+#: src/views/server.ts:4737
+#: src/views/server.ts:4739
 msgid "Use an HTTP or HTTPS URL"
 msgstr ""
 
-#: src/views/server.ts:4581
+#: src/views/server.ts:4691
 msgid "Use an IP address"
 msgstr ""
 
-#: src/views/server.ts:4574
+#: src/views/server.ts:4684
 msgid "Use an IP listen address"
 msgstr ""
 
@@ -19508,11 +19592,11 @@ msgstr ""
 msgid "Use duration format like 1d, 12h or 6h"
 msgstr ""
 
-#: src/views/server.ts:4686
+#: src/views/server.ts:4796
 msgid "Use letters, digits, dots, underscores, or hyphens"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1667
+#: src/tachyon/studioDeck.ts:1687
 msgid "Use primary server tier first and automatically fail over to backup tiers on outage"
 msgstr ""
 
@@ -19524,7 +19608,7 @@ msgstr ""
 msgid "Used by"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6199
+#: src/tachyon/studioDeck.ts:6610
 msgid "Used in"
 msgstr ""
 
@@ -19540,8 +19624,8 @@ msgstr ""
 msgid "Used in Section"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6230
-#: src/tachyon/studioDeck.ts:6542
+#: src/tachyon/studioDeck.ts:6641
+#: src/tachyon/studioDeck.ts:6953
 #: src/views/balancers.ts:904
 #: src/views/balancers.ts:919
 #: src/views/conditions.ts:1835
@@ -19556,11 +19640,11 @@ msgstr ""
 msgid "Used in sections"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:5673
+#: src/tachyon/studioDeck.ts:6084
 msgid "User"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3803
+#: src/tachyon/connectionWizard.ts:3911
 msgid "User ID / UUID"
 msgstr ""
 
@@ -19568,34 +19652,34 @@ msgstr ""
 msgid "User custom strategy"
 msgstr ""
 
-#: src/views/server.ts:4064
+#: src/views/server.ts:4174
 msgid "User name (e.g. Alice)"
 msgstr ""
 
-#: src/views/server.ts:6691
+#: src/views/server.ts:6841
 msgid "User names (e.g. from VLESS/Trojan/SS/JSON inbound users) that are forbidden from reaching LAN subnets. Leave empty to restrict all users on this inbound."
 msgstr ""
 
 #: src/views/section.ts:4910
-#: src/views/server.ts:7365
+#: src/views/server.ts:7515
 msgid "User-Agent"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:3230
-#: src/tachyon/connectionWizard.ts:3364
-#: src/tachyon/connectionWizard.ts:3712
-#: src/tachyon/connectionWizard.ts:4533
-#: src/tachyon/connectionWizard.ts:4741
+#: src/tachyon/connectionWizard.ts:3338
+#: src/tachyon/connectionWizard.ts:3472
+#: src/tachyon/connectionWizard.ts:3820
+#: src/tachyon/connectionWizard.ts:4641
+#: src/tachyon/connectionWizard.ts:4849
 #: src/views/section.ts:13998
 #: src/views/section.ts:14045
 #: src/views/section.ts:14887
 #: src/views/section.ts:15446
 #: src/views/section.ts:15860
-#: src/views/server.ts:7073
+#: src/views/server.ts:7223
 msgid "Username"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4732
+#: src/tachyon/connectionWizard.ts:4840
 msgid "Username & Password (optional)"
 msgstr ""
 
@@ -19615,9 +19699,9 @@ msgstr ""
 msgid "Username for auth-user-pass authentication"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6827
-#: src/views/server.ts:4232
-#: src/views/server.ts:4334
+#: src/tachyon/studioDeck.ts:7238
+#: src/views/server.ts:4342
+#: src/views/server.ts:4444
 msgid "Users"
 msgstr ""
 
@@ -19625,13 +19709,13 @@ msgstr ""
 msgid "Uses router system credentials (verified via OpenWrt ubus session). Changing the router password in System -> Administration applies here automatically."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4220
+#: src/tachyon/connectionWizard.ts:4328
 #: src/views/outbounds.ts:9984
 #: src/views/section.ts:15292
 msgid "VK Auth Mode"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4273
+#: src/tachyon/connectionWizard.ts:4381
 msgid "VK Client IDs (comma-separated)"
 msgstr ""
 
@@ -19640,7 +19724,7 @@ msgstr ""
 msgid "VK Client IDs (optional)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4255
+#: src/tachyon/connectionWizard.ts:4363
 msgid "VK Cookie (cookie mode)"
 msgstr ""
 
@@ -19659,7 +19743,7 @@ msgstr ""
 msgid "VK session Cookie header value used when VK Auth Mode is cookie (or auto-detected when non-empty)."
 msgstr ""
 
-#: src/views/server.ts:7473
+#: src/views/server.ts:7623
 msgid "VLESS flow"
 msgstr ""
 
@@ -19667,7 +19751,7 @@ msgstr ""
 msgid "VPN Flavor"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4469
+#: src/tachyon/connectionWizard.ts:4577
 msgid "VPN Gateway Host / IP"
 msgstr ""
 
@@ -19675,7 +19759,7 @@ msgstr ""
 msgid "VPN Protocol"
 msgstr ""
 
-#: src/views/server.ts:7345
+#: src/views/server.ts:7495
 msgid "VPN client flavor the inbound emulates"
 msgstr ""
 
@@ -19743,12 +19827,12 @@ msgstr ""
 msgid "Value cannot be empty"
 msgstr ""
 
-#: src/views/server.ts:4452
+#: src/views/server.ts:4562
 msgid "Value must be a positive integer"
 msgstr ""
 
 #: src/views/section.ts:22393
-#: src/views/server.ts:4476
+#: src/views/server.ts:4586
 msgid "Value must not contain control characters"
 msgstr ""
 
@@ -19781,12 +19865,16 @@ msgstr ""
 msgid "Verifying router and service readiness..."
 msgstr ""
 
+#: src/tachyon/studioDeck.ts:1961
+msgid "Versatile proxy protocol supporting WebSocket, gRPC, and XHTTP"
+msgstr ""
+
 #: src/tachyon/tabs/updates/initController.ts:1568
 #: src/tachyon/tabs/updates/initController.ts:2560
 msgid "Versions"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:4997
+#: src/tachyon/studioDeck.ts:5408
 msgid "Via"
 msgstr ""
 
@@ -19803,13 +19891,13 @@ msgstr ""
 msgid "Via proxy"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6683
+#: src/tachyon/studioDeck.ts:7094
 msgid "Via section"
 msgstr ""
 
 #: src/views/outbounds.ts:9837
 #: src/views/section.ts:15036
-#: src/views/server.ts:7193
+#: src/views/server.ts:7343
 msgid "Video"
 msgstr ""
 
@@ -19843,6 +19931,11 @@ msgstr ""
 msgid "WAN"
 msgstr ""
 
+#: src/views/server.ts:2856
+#: src/views/server.ts:2863
+msgid "WAN (CGNAT / private)"
+msgstr ""
+
 #: src/tachyon/tabs/diagnostic/partials/renderLeakCheckModal.ts:488
 msgid "WAN DNS"
 msgstr ""
@@ -19859,7 +19952,7 @@ msgstr ""
 msgid "WAN public IP"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5927
+#: src/tachyon/connectionWizard.ts:6035
 msgid "WAN6: not detected (IPv4 only)"
 msgstr ""
 
@@ -19875,7 +19968,7 @@ msgstr ""
 msgid "WARP Auto sources"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2483
+#: src/tachyon/connectionWizard.ts:2591
 msgid "WARP Endpoint Host"
 msgstr ""
 
@@ -19887,8 +19980,8 @@ msgstr ""
 msgid "WARP Endpoint Server"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2394
-#: src/tachyon/connectionWizard.ts:2403
+#: src/tachyon/connectionWizard.ts:2502
+#: src/tachyon/connectionWizard.ts:2511
 msgid "WARP Generation Error"
 msgstr ""
 
@@ -19983,11 +20076,11 @@ msgstr ""
 msgid "WDTT connection URI (wdtt://...)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1012
+#: src/tachyon/studioDeck.ts:1032
 msgid "WEIGHTED • SMOOTH WRR"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4291
+#: src/tachyon/connectionWizard.ts:4399
 msgid "WG Port / Local Port"
 msgstr ""
 
@@ -19999,7 +20092,7 @@ msgstr ""
 msgid "Warning"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6110
+#: src/tachyon/connectionWizard.ts:6218
 msgid "Warning: DNS strategy is currently set to \"IPv6 DNS only (AAAA)\". Destinations without AAAA records may fail without end-to-end IPv6."
 msgstr ""
 
@@ -20047,7 +20140,7 @@ msgstr ""
 msgid "Weekends (Sat-Sun)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1502
+#: src/tachyon/studioDeck.ts:1522
 #: src/tachyon/tabs/dashboard/initController.ts:2886
 #: src/views/balancers.ts:844
 msgid "Weighted (Smooth WRR by 1/RTT²)"
@@ -20084,7 +20177,7 @@ msgstr ""
 msgid "When switching to another level, test every server and select the fastest instead of the first working one."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:6239
+#: src/tachyon/connectionWizard.ts:6347
 msgid "Which games & services should go directly through your ISP?"
 msgstr ""
 
@@ -20116,7 +20209,7 @@ msgstr ""
 msgid "Wins / Fails"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4338
+#: src/tachyon/connectionWizard.ts:4446
 msgid "WireGuard Peer Public Key (wg mode)"
 msgstr ""
 
@@ -20130,7 +20223,7 @@ msgstr ""
 msgid "WireGuard Port (wg mode, optional)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4320
+#: src/tachyon/connectionWizard.ts:4428
 msgid "WireGuard Private Key (wg mode)"
 msgstr ""
 
@@ -20139,7 +20232,7 @@ msgstr ""
 msgid "WireGuard Private Key (wg mode, optional)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4358
+#: src/tachyon/connectionWizard.ts:4466
 msgid "WireGuard Tunnel Address (wg mode)"
 msgstr ""
 
@@ -20172,7 +20265,7 @@ msgstr ""
 msgid "Wizard"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:4070
+#: src/tachyon/connectionWizard.ts:4178
 #: src/views/outbounds.ts:9920
 #: src/views/section.ts:15224
 msgid "Workers"
@@ -20195,7 +20288,7 @@ msgstr ""
 msgid "X / Twitter (API + Media CDN)"
 msgstr ""
 
-#: src/views/server.ts:6955
+#: src/views/server.ts:7105
 msgid "XHTTP mode"
 msgstr ""
 
@@ -20236,7 +20329,7 @@ msgstr ""
 msgid "absent"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:3871
+#: src/tachyon/studioDeck.ts:4282
 #: src/tachyon/tabs/dashboard/inboundServers.ts:975
 #: src/tachyon/tabs/diagnostic/initController.ts:2094
 #: src/tachyon/tabs/diagnostic/initController.ts:2105
@@ -20349,7 +20442,7 @@ msgstr ""
 msgid "disorder (Out-of-order TCP Split)"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6081
+#: src/tachyon/studioDeck.ts:6492
 msgid "domains"
 msgstr ""
 
@@ -20377,7 +20470,7 @@ msgstr ""
 msgid "e.g. Banned Domains or My Devices"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1819
+#: src/tachyon/studioDeck.ts:2122
 msgid "e.g. Fast Europe URLTest, Backup Failover"
 msgstr ""
 
@@ -20385,7 +20478,7 @@ msgstr ""
 msgid "e.g. Fastest"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1823
+#: src/tachyon/studioDeck.ts:2126
 msgid "e.g. Home VLESS Reality, Mobile Hysteria2"
 msgstr ""
 
@@ -20401,15 +20494,15 @@ msgstr ""
 msgid "e.g. Kids Phone (Night YouTube)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5510
+#: src/tachyon/connectionWizard.ts:5618
 msgid "e.g. Main Route, Streaming, Work"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1809
+#: src/tachyon/studioDeck.ts:2112
 msgid "e.g. Main Subscription, EU VLESS, YouTube Desync"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2234
+#: src/tachyon/connectionWizard.ts:2342
 msgid "e.g. Main Subscription, Germany VLESS, My AWG"
 msgstr ""
 
@@ -20425,7 +20518,7 @@ msgstr ""
 msgid "e.g. SHA256 — leave empty for default"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1814
+#: src/tachyon/studioDeck.ts:2117
 msgid "e.g. Streaming Sites, Gaming Ports, Home Devices"
 msgstr ""
 
@@ -20445,7 +20538,7 @@ msgstr ""
 msgid "e.g. Unlim_RU or Fast_EU"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:1804
+#: src/tachyon/studioDeck.ts:2107
 msgid "e.g. YouTube, Gaming, AI Services, Work VPN"
 msgstr ""
 
@@ -20497,8 +20590,8 @@ msgstr ""
 msgid "elapsed"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:1954
-#: src/tachyon/studioDeck.ts:5488
+#: src/tachyon/connectionWizard.ts:2062
+#: src/tachyon/studioDeck.ts:5899
 msgid "en"
 msgstr ""
 
@@ -20563,7 +20656,7 @@ msgstr ""
 msgid "firstbyte (1B PSH=0 Pacing + TLS Minor)"
 msgstr ""
 
-#: src/views/server.ts:6974
+#: src/views/server.ts:7124
 msgid "gRPC service"
 msgstr ""
 
@@ -20645,15 +20738,15 @@ msgstr ""
 msgid "m"
 msgstr ""
 
-#: src/views/server.ts:7005
+#: src/views/server.ts:7155
 msgid "mKCP congestion control (BBR)"
 msgstr ""
 
-#: src/views/server.ts:6981
+#: src/views/server.ts:7131
 msgid "mKCP header type"
 msgstr ""
 
-#: src/views/server.ts:6995
+#: src/views/server.ts:7145
 msgid "mKCP seed"
 msgstr ""
 
@@ -20802,7 +20895,7 @@ msgstr ""
 msgid "padencap (max.ru + TLS Padding 1:1 exact length)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2794
+#: src/tachyon/connectionWizard.ts:2902
 msgid "padencap (max.ru + exact-length TLS Padding)"
 msgstr ""
 
@@ -20856,7 +20949,7 @@ msgstr ""
 msgid "rndsni (Random same-length ASCII SNI)"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2801
+#: src/tachyon/connectionWizard.ts:2909
 msgid "rndsni (random same-length SNI)"
 msgstr ""
 
@@ -20893,7 +20986,7 @@ msgstr ""
 msgid "server_port must be a number from 1 to 65535"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6474
+#: src/tachyon/studioDeck.ts:6885
 #: src/tachyon/tabs/diagnostic/partials/renderStabilityModal.ts:829
 #: src/tachyon/tabs/updates/editionCard.ts:32
 msgid "servers"
@@ -20953,7 +21046,7 @@ msgstr ""
 msgid "strategy to section configured for"
 msgstr ""
 
-#: src/tachyon/studioDeck.ts:6099
+#: src/tachyon/studioDeck.ts:6510
 msgid "subnets"
 msgstr ""
 
@@ -20961,7 +21054,7 @@ msgstr ""
 msgid "tachyon-core Light is installed while inbound servers are enabled in config. Switch tachyon-core to Full to start inbound servers."
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2571
+#: src/tachyon/connectionWizard.ts:2679
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1490
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:1530
 #: src/tachyon/tabs/diagnostic/partials/renderStrategyFuzzerModal.ts:3132
@@ -21035,7 +21128,7 @@ msgstr ""
 msgid "vpn:// is available only with Tachyon Core"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:2329
+#: src/tachyon/connectionWizard.ts:2437
 msgid "vpn:// link or .conf file content"
 msgstr ""
 
@@ -21246,11 +21339,11 @@ msgstr ""
 msgid "Янтарь"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:8838
+#: src/tachyon/connectionWizard.ts:9155
 msgid "← Back"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:5203
+#: src/tachyon/connectionWizard.ts:5311
 msgid "▲ Hide full catalog"
 msgstr ""
 
@@ -21274,8 +21367,8 @@ msgstr ""
 msgid "✓ Background animation: On"
 msgstr ""
 
-#: src/tachyon/connectionWizard.ts:1872
-#: src/tachyon/connectionWizard.ts:1910
+#: src/tachyon/connectionWizard.ts:1980
+#: src/tachyon/connectionWizard.ts:2018
 msgid "✓ No subscription needed for this preset — uses built-in Tachyon Core Desync"
 msgstr ""
 

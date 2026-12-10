@@ -212,7 +212,7 @@ const CUSTOM_PROTO_LIST: Array<{
   },
 ];
 
-const INBOUND_PROTOCOLS: Array<{
+export const INBOUND_PROTOCOLS: Array<{
   id: string;
   title: string;
   badge: string;
@@ -226,19 +226,29 @@ const INBOUND_PROTOCOLS: Array<{
     badge: 'РЕКОМЕНДУЕТСЯ',
     defaultPort: '443',
     descRu:
-      'Максимальная защита от DPI: маскируется под популярный сайт (например microsoft.com), не требует покупки домена',
+      'Защищённая маскировка под популярный сайт (например microsoft.com), не требует покупки домена',
     descEn:
-      'Maximum DPI resistance: camouflages as a popular website (e.g. microsoft.com), no domain required',
+      'Camouflages TLS 1.3 handshake as a popular website (e.g. microsoft.com), no domain required',
   },
   {
     id: 'awg',
-    title: 'AmneziaWG (AWG 3.0)',
-    badge: 'UDP TUNNEL',
+    title: 'AmneziaWG 3.1',
+    badge: 'AWG 3.1 VPN',
     defaultPort: '51820',
     descRu:
-      'Современный защищённый WireGuard с обфускацией пакетов и защитой заголовков',
+      'Новейшая версия с защитой заголовков, случайным паддингом и адаптивными таймерами',
     descEn:
-      'Modern obfuscated WireGuard with packet junk and header protection',
+      'Latest AmneziaWG 3.1 with header protection, content padding, and adaptive timers',
+  },
+  {
+    id: 'awg2',
+    title: 'AmneziaWG 2.0',
+    badge: 'AWG 2.0 VPN',
+    defaultPort: '51820',
+    descRu:
+      'Совместимый режим AWG 2.0 с обфускацией заголовков для клиентов старых версий',
+    descEn:
+      'Compatible AWG 2.0 mode with header and junk obfuscation for legacy clients',
   },
   {
     id: 'hysteria2',
@@ -285,12 +295,61 @@ const INBOUND_PROTOCOLS: Array<{
     descEn: 'Flexible packet padding scheme over TLS',
   },
   {
+    id: 'shadowtls',
+    title: 'ShadowTLS v3',
+    badge: 'TLS CAMOUFLAGE',
+    defaultPort: '443',
+    descRu: 'Маскировка под внешний TLS 1.3 handshake с выбранным SNI',
+    descEn: 'TLS 1.3 handshake camouflage paired with stream cipher',
+  },
+  {
+    id: 'mieru',
+    title: 'Mieru Multi-Port',
+    badge: 'MULTI-PORT',
+    defaultPort: '2012-2022',
+    descRu:
+      'Устойчивый мультипортовый протокол (TCP/UDP) с обфускацией и мультиплексированием',
+    descEn: 'Resilient multi-port TCP/UDP proxy with AEAD obfuscation and mux',
+  },
+  {
     id: 'trusttunnel',
     title: 'TrustTunnel',
     badge: 'HTTP/2 + H3',
     defaultPort: '443',
     descRu: 'Незаметный туннель поверх стандартного HTTPS / HTTP/3',
     descEn: 'Stealth tunnel over standard HTTPS / HTTP/3',
+  },
+  {
+    id: 'naive',
+    title: 'NaiveProxy',
+    badge: 'HTTPS / H3',
+    defaultPort: '443',
+    descRu: 'Прокси поверх стандартного HTTPS с эмуляцией браузерного трафика',
+    descEn: 'Standard HTTPS/HTTP2/HTTP3 proxy with browser-like framing',
+  },
+  {
+    id: 'masque',
+    title: 'MASQUE (Connect-IP)',
+    badge: 'HTTP/3 VPN',
+    defaultPort: '8443',
+    descRu: 'IP/UDP-туннель стандарта RFC 9298/9484 поверх HTTP/3 QUIC',
+    descEn: 'RFC 9298/9484 IP/UDP tunnel over HTTP/3 QUIC',
+  },
+  {
+    id: 'openconnect',
+    title: 'OpenConnect VPN',
+    badge: 'SSL VPN',
+    defaultPort: '443',
+    descRu: 'Поддержка AnyConnect, GlobalProtect, Juniper NC, F5 и Fortinet',
+    descEn: 'AnyConnect, GlobalProtect, Juniper NC, F5, and Fortinet server',
+  },
+  {
+    id: 'fptn',
+    title: 'FPTN',
+    badge: 'PINNED TLS',
+    defaultPort: '443',
+    descRu: 'TLS-туннель с пиннингом сертификата и доступом по токену',
+    descEn: 'TLS tunnel with certificate pinning and token access',
   },
   {
     id: 'trojan',
@@ -301,6 +360,14 @@ const INBOUND_PROTOCOLS: Array<{
     descEn: 'Classic TLS-based proxy protocol supported by all clients',
   },
   {
+    id: 'vmess',
+    title: 'VMess (TLS / WS)',
+    badge: 'WS / GRPC',
+    defaultPort: '443',
+    descRu: 'Универсальный протокол с поддержкой WebSocket, gRPC и XHTTP',
+    descEn: 'Versatile proxy supporting WebSocket, gRPC, and XHTTP',
+  },
+  {
     id: 'shadowsocks',
     title: 'Shadowsocks 2022 / AEAD',
     badge: 'LIGHTWEIGHT',
@@ -309,12 +376,53 @@ const INBOUND_PROTOCOLS: Array<{
     descEn: 'Lightweight and fast AEAD cipher proxy with minimal CPU overhead',
   },
   {
-    id: 'socks',
-    title: 'SOCKS5 / Mixed',
+    id: 'mtproto',
+    title: 'MTProto (Telegram)',
+    badge: 'TELEGRAM',
+    defaultPort: '443',
+    descRu: 'Специализированный прокси-сервер для Telegram с FakeTLS',
+    descEn: 'Dedicated Telegram proxy server with FakeTLS support',
+  },
+  {
+    id: 'mixed',
+    title: 'Mixed (SOCKS5 + HTTP)',
     badge: 'LAN / WAN',
+    defaultPort: '2080',
+    descRu: 'Единый порт SOCKS5 и HTTP/HTTPS-прокси с авторизацией',
+    descEn: 'Combined SOCKS5 and HTTP/HTTPS proxy on a single port',
+  },
+  {
+    id: 'socks',
+    title: 'SOCKS5 Proxy',
+    badge: 'SOCKS5',
     defaultPort: '1080',
-    descRu: 'Универсальный прокси с авторизацией по логину и паролю',
-    descEn: 'Universal proxy with username and password authentication',
+    descRu: 'Универсальный SOCKS5-прокси с авторизацией по логину и паролю',
+    descEn: 'Universal SOCKS5 proxy with username and password auth',
+  },
+  {
+    id: 'http',
+    title: 'HTTP / HTTPS Proxy',
+    badge: 'HTTP',
+    defaultPort: '8080',
+    descRu: 'Классический HTTP CONNECT-прокси для браузеров и приложений',
+    descEn: 'Classic HTTP/HTTPS forward proxy for browsers and apps',
+  },
+  {
+    id: 'tailscale',
+    title: 'Tailscale (Mesh VPN)',
+    badge: 'TAILNET',
+    defaultPort: '',
+    descRu:
+      'Узел Tailscale в вашем tailnet с поддержкой Exit Node и LAN-маршрутов',
+    descEn: 'Tailscale node with Exit Node and LAN subnet routing',
+  },
+  {
+    id: 'json_inbound',
+    title: 'JSON Inbound',
+    badge: 'CUSTOM JSON',
+    defaultPort: '8444',
+    descRu: 'Произвольный входящий инбаунд ядра в формате JSON',
+    descEn: 'Custom raw JSON inbound configuration for the core engine',
   },
 ];
 
@@ -6508,9 +6616,10 @@ export function openConnectionWizardModal(
               tr('Порт прослушивания', 'Listen Port'),
             ),
             E('input', {
-              type: 'number',
+              type: 'text',
               class: 'cbi-input-text tachyon-wizard__input',
               value: inboundPort,
+              placeholder: '443 / 51820 / 2012-2022',
               input: (ev: Event) => {
                 inboundPort = (ev.target as HTMLInputElement).value;
               },
@@ -8344,7 +8453,8 @@ export function openConnectionWizardModal(
   }
 
   async function finishInboundWizard(applyImmediately = false) {
-    const label = inboundName.trim() || `Tachyon ${inboundProto.toUpperCase()}`;
+    const actualProto = inboundProto === 'awg2' ? 'awg' : inboundProto;
+    const label = inboundName.trim() || `Tachyon ${actualProto.toUpperCase()}`;
     const baseSrvId = sanitizeId(label, 'srv');
     let srvId = baseSrvId;
     let srvSuffix = 1;
@@ -8365,14 +8475,16 @@ export function openConnectionWizardModal(
     uciObj.add(TACHYON_UCI_PACKAGE, 'server', srvId);
     uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'enabled', '1');
     uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'label', label);
-    uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'protocol', inboundProto);
+    uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'protocol', actualProto);
     uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'listen', '0.0.0.0');
-    uciObj.set(
-      TACHYON_UCI_PACKAGE,
-      srvId,
-      'listen_port',
-      inboundPort.trim() || '443',
-    );
+    if (actualProto !== 'tailscale' && actualProto !== 'json_inbound') {
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'listen_port',
+        inboundPort.trim() || '443',
+      );
+    }
     uciObj.set(
       TACHYON_UCI_PACKAGE,
       srvId,
@@ -8449,7 +8561,8 @@ export function openConnectionWizardModal(
       } catch {
         // Fallback if shell is unavailable in test environment
       }
-    } else if (inboundProto === 'awg') {
+    } else if (actualProto === 'awg') {
+      const isAwg31 = inboundProto === 'awg';
       const serverSections =
         uciObj.sections(TACHYON_UCI_PACKAGE, 'server') || [];
       const usedSubnets = new Set<string>();
@@ -8481,7 +8594,12 @@ export function openConnectionWizardModal(
       uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_dns', dnsAddr);
       uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_mtu', '1280');
       uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_keepalive', '25');
-      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_version', '2.0');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'awg_version',
+        isAwg31 ? '3.1' : '2.0',
+      );
       uciObj.set(
         TACHYON_UCI_PACKAGE,
         srvId,
@@ -8508,8 +8626,42 @@ export function openConnectionWizardModal(
         'awg_s2',
         String(randomIntInRange(15, 45)),
       );
-      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_s3', '0');
-      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_s4', '0');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'awg_s3',
+        isAwg31 ? String(randomIntInRange(15, 45)) : '0',
+      );
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'awg_s4',
+        isAwg31 ? String(randomIntInRange(15, 45)) : '0',
+      );
+      if (isAwg31) {
+        uciObj.set(
+          TACHYON_UCI_PACKAGE,
+          srvId,
+          'awg_header_protection_key',
+          generateBase64Key(32),
+        );
+        uciObj.set(
+          TACHYON_UCI_PACKAGE,
+          srvId,
+          'awg_content_padding_addition',
+          '38-104',
+        );
+        uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_rekey_after_time', '120');
+        uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_rekey_timeout', '5');
+        uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_reject_after_time', '180');
+        uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'awg_keepalive_timeout', '10');
+        uciObj.set(
+          TACHYON_UCI_PACKAGE,
+          srvId,
+          'awg_max_handshake_attempts',
+          '10',
+        );
+      }
       uciObj.set(
         TACHYON_UCI_PACKAGE,
         srvId,
@@ -8735,11 +8887,176 @@ export function openConnectionWizardModal(
         'server_password',
         generateRandomHex(12),
       );
-    } else if (inboundProto === 'vmess') {
-      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
-      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'transport', 'tcp');
+    } else if (actualProto === 'vmess') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'tls');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'transport', 'ws');
       uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_uuid', generateUuidV4());
       uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'vmess_alter_id', '0');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_server_name', defaultTlsSni);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_certificate_path', certPath);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_key_path', keyPath);
+      needsTlsCert = true;
+    } else if (actualProto === 'mieru') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_username', 'tachyon');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'mieru_transport', 'TCP');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'mieru_multiplexing',
+        'MULTIPLEXING_HIGH',
+      );
+    } else if (actualProto === 'shadowtls') {
+      const sni = inboundSni.trim() || 'www.microsoft.com';
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'shadowtls_version', '3');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_server_name', sni);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'reality_handshake_server', sni);
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'reality_handshake_server_port',
+        '443',
+      );
+    } else if (actualProto === 'naive') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'tls');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_username', 'tachyon');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_server_name', defaultTlsSni);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_alpn', ['h2', 'http/1.1']);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_certificate_path', certPath);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_key_path', keyPath);
+      needsTlsCert = true;
+    } else if (actualProto === 'masque') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'tls');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_username', 'tachyon');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_server_name', defaultTlsSni);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_alpn', ['h3']);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_certificate_path', certPath);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_key_path', keyPath);
+      needsTlsCert = true;
+    } else if (actualProto === 'openconnect') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'tls');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_username', 'tachyon');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'openconnect_cookie',
+        generateRandomHex(16),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_server_name', defaultTlsSni);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_certificate_path', certPath);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_key_path', keyPath);
+      needsTlsCert = true;
+    } else if (actualProto === 'fptn') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'tls');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_username', 'tachyon');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_server_name', defaultTlsSni);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_certificate_path', certPath);
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tls_key_path', keyPath);
+      needsTlsCert = true;
+    } else if (actualProto === 'mtproto') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'mtproto_secret',
+        generateRandomHex(16),
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'mtproto_faketls', 'google.com');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'mtproto_padding', '1');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'mtproto_domain_fronting_port',
+        '443',
+      );
+    } else if (actualProto === 'mixed' || actualProto === 'http') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'server_username', 'tachyon');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'server_password',
+        generateRandomHex(12),
+      );
+    } else if (actualProto === 'tailscale') {
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'tailscale_control_url',
+        'https://controlplane.tailscale.com',
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tailscale_hostname', srvId);
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'tailscale_advertise_exit_node',
+        '1',
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tailscale_accept_dns', '1');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'tailscale_accept_default_resolvers',
+        '1',
+      );
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'tailscale_auto_firewall', '1');
+    } else if (actualProto === 'json_inbound') {
+      const jp = parseInt(inboundPort.trim(), 10) || 8444;
+      uciObj.set(TACHYON_UCI_PACKAGE, srvId, 'security', 'none');
+      uciObj.set(
+        TACHYON_UCI_PACKAGE,
+        srvId,
+        'inbound_json',
+        JSON.stringify(
+          {
+            type: 'vless',
+            tag: `server-${srvId}-in`,
+            listen: '0.0.0.0',
+            listen_port: jp,
+            users: [{ name: label, uuid: generateUuidV4() }],
+          },
+          null,
+          2,
+        ),
+      );
     } else {
       uciObj.set(
         TACHYON_UCI_PACKAGE,

@@ -19788,37 +19788,40 @@ fn compile_core_config_with_rt_dir(
             }
         }
 
-        // Splice isolation rules immediately after `sniff` so they execute before
-        // `excluded_ips`, parental controls, bypass policies, and `server_mode_rules`.
+        // Splice server DNS hijack before LAN isolation rules so server DNS (e.g. AWG DNS = 10.8.0.1:53)
+        // is never rejected by private-CIDR isolation, followed immediately by `server_isolate_rules`,
+        // right after `sniff` and before `excluded_ips`, parental controls, bypass policies, and `server_mode_rules`.
         let sniff_insert_idx = rules
             .iter()
             .position(|r| r.get("action").and_then(Value::as_str) == Some("sniff"))
             .map_or(0, |i| i + 1);
-        let iso_len = server_isolate_rules.len();
-        if !server_isolate_rules.is_empty() {
-            rules.splice(sniff_insert_idx..sniff_insert_idx, server_isolate_rules);
-        }
-        let eff_ts_route_insert_idx = if ts_route_insert_idx >= sniff_insert_idx {
-            ts_route_insert_idx + iso_len
-        } else {
-            ts_route_insert_idx
-        };
-
-        // Splice remaining server-pre rules at `eff_ts_route_insert_idx` in exact top-to-bottom order:
-        // hijack-dns -> lo/lan direct -> Tailscale CGNAT/ULA/preferred_by -> ip_is_private -> routing_mode.
-        let mut combined_server_pre_rules: Vec<Value> = Vec::new();
+        let mut sniff_splice_rules: Vec<Value> = Vec::new();
         if !all_server_inbounds.is_empty() {
-            combined_server_pre_rules.push(json!({
+            sniff_splice_rules.push(json!({
                 "action": "hijack-dns",
                 "inbound": all_server_inbounds.clone(),
                 "port": 53
             }));
-            combined_server_pre_rules.push(json!({
+            sniff_splice_rules.push(json!({
                 "action": "hijack-dns",
                 "inbound": all_server_inbounds.clone(),
                 "protocol": "dns"
             }));
         }
+        sniff_splice_rules.extend(server_isolate_rules);
+        let splice_len = sniff_splice_rules.len();
+        if !sniff_splice_rules.is_empty() {
+            rules.splice(sniff_insert_idx..sniff_insert_idx, sniff_splice_rules);
+        }
+        let eff_ts_route_insert_idx = if ts_route_insert_idx >= sniff_insert_idx {
+            ts_route_insert_idx + splice_len
+        } else {
+            ts_route_insert_idx
+        };
+
+        // Splice remaining server-pre rules at `eff_ts_route_insert_idx` in exact top-to-bottom order:
+        // lo/lan direct -> Tailscale CGNAT/ULA/preferred_by -> ip_is_private -> routing_mode.
+        let mut combined_server_pre_rules: Vec<Value> = Vec::new();
         if !lan_accessible_inbounds.is_empty() {
             combined_server_pre_rules.push(json!({
                 "inbound": lan_accessible_inbounds.clone(),
@@ -47534,5 +47537,54 @@ proxies:
                 && r.get("clash_mode") == Some(&json!(["whitelist"]))
                 && r.get("domain_suffix") == Some(&json!(["youtube.com"]))
         }));
+    }
+
+    #[test]
+    fn test_awg_server_hijack_dns_precedes_lan_isolation() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.servers.push(InboundServer {
+            id: "awg31_iso".to_string(),
+            enabled: true,
+            label: "AWG 3.1 Isolated".to_string(),
+            protocol: "awg".to_string(),
+            listen_port: 51820,
+            isolate_lan_for_users: true,
+            awg_version: "3.1".to_string(),
+            awg_local_address: "10.8.0.1/24".to_string(),
+            awg_client_address: "10.8.0.2/32".to_string(),
+            awg_private_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(),
+            awg_peer_public_key: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=".to_string(),
+            awg_header_protection_key: "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=".to_string(),
+            awg_s1: 20,
+            awg_s2: 20,
+            awg_s3: 20,
+            awg_s4: 20,
+            ..Default::default()
+        });
+
+        let cfg = compile_core_config(&store).expect("compile_core_config with isolated AWG 3.1");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        let idx_hijack = rules
+            .iter()
+            .position(|r| {
+                r.get("action") == Some(&json!("hijack-dns"))
+                    && r.get("port") == Some(&json!(53))
+                    && r.get("inbound")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| arr.contains(&json!("srv-awg31_iso")))
+            })
+            .expect("hijack-dns port 53 rule for srv-awg31_iso");
+        let idx_reject = rules
+            .iter()
+            .position(|r| {
+                r.get("action") == Some(&json!("reject"))
+                    && r.get("inbound") == Some(&json!(["srv-awg31_iso"]))
+                    && (r.get("ip_is_private") == Some(&json!(true)) || r.get("ip_cidr").is_some())
+            })
+            .expect("LAN isolation reject rule for srv-awg31_iso");
+        assert!(
+            idx_hijack < idx_reject,
+            "hijack-dns (idx={idx_hijack}) must precede LAN isolation reject (idx={idx_reject})"
+        );
     }
 }

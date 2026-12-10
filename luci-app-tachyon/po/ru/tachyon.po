@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-10 14:04+0300\n"
-"PO-Revision-Date: 2026-12-10 14:04+0300\n"
+"POT-Creation-Date: 2026-12-10 16:03+0300\n"
+"PO-Revision-Date: 2026-12-10 16:03+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -289,6 +289,9 @@ msgstr "АТОМАРНОЕ"
 
 msgid "AWG 1.0 / 1.5 / 2.0 (Standard)"
 msgstr "AWG 1.0 / 1.5 / 2.0 (Стандартный)"
+
+msgid "AWG 2.0 mode for legacy desktop and mobile AmneziaWG clients"
+msgstr "Совместимый режим AWG 2.0 для мобильных и десктопных клиентов старых версий"
 
 msgid "AWG 3.0 (Header Protection & Timers)"
 msgstr "AWG 3.0 (Защита заголовков и таймеры)"
@@ -931,6 +934,9 @@ msgstr "Диапазон дополнительного паддинга кон�
 
 msgid "AmneziaWG 3.0 / 3.1 header protection key"
 msgstr "Ключ защиты заголовков AmneziaWG 3.0 / 3.1"
+
+msgid "AmneziaWG 3.0/3.1 uses HeaderProtectionKey and requires an AmneziaWG 3.1+ mobile/desktop client. Legacy AmneziaWG 2.0 apps will fail to connect unless you switch the server version to 2.0."
+msgstr ""
 
 msgid "AmneziaWG 3.1 content padding range, e.g. 38-104"
 msgstr "Диапазон длины паддинга AmneziaWG 3.1, например 38-104"
@@ -2108,6 +2114,12 @@ msgstr "Класс L2: разделение + ложный сегмент"
 msgid "Class Window: TCP Window Clamp"
 msgstr "Класс Window: ограничение TCP-окна"
 
+msgid "Classic HTTP/HTTPS forward proxy with authentication support"
+msgstr "Классический HTTP CONNECT-прокси для локальных или внешних клиентов"
+
+msgid "Classic TLS-based proxy protocol supported by virtually all clients"
+msgstr "Классический протокол поверх TLS с широкой поддержкой всех клиентов"
+
 msgid "Clean"
 msgstr "Чисто"
 
@@ -2389,6 +2401,9 @@ msgstr "Глубокий комбинаторный перебор (~150–300+)
 
 msgid "Combine multiple atomic conditions with boolean logic expressions"
 msgstr "Объединение нескольких условий с помощью булевой логики"
+
+msgid "Combined SOCKS5 and HTTP/HTTPS proxy on a single port"
+msgstr "Единый порт SOCKS5 и HTTP/HTTPS-прокси с опциональным TLS"
 
 msgid "Comma-separated IPs (optional)"
 msgstr "IP через запятую (необязательно)"
@@ -3005,6 +3020,9 @@ msgstr "Пользовательские конфигурации outbound в ф
 msgid "Custom parameters (Manual)"
 msgstr "Ручная настройка параметров (Custom)"
 
+msgid "Custom raw JSON inbound configuration for the core engine"
+msgstr "Произвольный входящий инбаунд ядра в формате JSON"
+
 msgid "Custom raw outbound or endpoint JSON for tachyon-core"
 msgstr "Произвольный JSON-аутбаунд или эндпоинт для tachyon-core"
 
@@ -3325,6 +3343,9 @@ msgstr "Решение и подробности"
 
 msgid "Decoy hostname injected into fake ClientHello (choose a Russian whitelist domain or enter your own)"
 msgstr "Домен-приманка в фейковом ClientHello (выберите домен из белого списка РФ или введите свой)"
+
+msgid "Dedicated Telegram proxy server with FakeTLS support"
+msgstr "Специализированный прокси-сервер для мессенджера Telegram с FakeTLS"
 
 msgid "Dedicated UDP gaming ports route via native desync (GT1-GT4) automatically placed at priority #1"
 msgstr "Выделенный UDP-маршрут для игровых портов через нативный desync (GT1-GT4) с автоматическим приоритетом #1"
@@ -5081,6 +5102,9 @@ msgstr "Настройки семейных профилей"
 msgid "Fast (>1MB/s)"
 msgstr "Быстро (>1 МБ/с)"
 
+msgid "Fast AEAD cipher proxy with minimal router CPU overhead"
+msgstr "Лёгкий и быстрый AEAD-прокси с минимальной нагрузкой на процессор роутера"
+
 msgid "Faster DNS health monitoring than the default cycle. Switches bootstrap DNS on failure."
 msgstr "Более быстрый мониторинг состояния DNS, чем стандартный цикл. Переключает bootstrap DNS при сбое."
 
@@ -5116,6 +5140,9 @@ msgstr "Фильтр по Source IP"
 
 msgid "Filter by service:"
 msgstr "Фильтр по сервису:"
+
+msgid "Filter protocol (VLESS, AmneziaWG, Hysteria2, MTProto, OpenConnect...)"
+msgstr "Поиск протокола (VLESS, AmneziaWG, Hysteria2, MTProto, OpenConnect...)"
 
 msgid "Filter servers from the global pool by subscription prefix, country flag, regular expression, or protocol. Multiple include filters in a group act as an intersection (AND)."
 msgstr "Фильтрация серверов из общего пула по префиксу подписки, флагу страны, регулярному выражению или протоколу. Несколько включающих фильтров в группе работают как пересечение (И / AND)."
@@ -5314,9 +5341,6 @@ msgstr "Полная редакция: клиентская маршрутиза
 
 msgid "Full width (100%)"
 msgstr "Во всю ширину (100%)"
-
-msgid "Full-device VPN tunnel with junk packet & header obfuscation"
-msgstr "Полноценный VPN-сервер с обфускацией заголовков и шумовыми пакетами"
 
 msgid "Full: routing, inbound servers, profiles, Telegram bot and diagnostics"
 msgstr "Полная: маршрутизация, входящие серверы, профили, Telegram-бот и диагностика"
@@ -5543,11 +5567,17 @@ msgstr "HTTP-ответ"
 msgid "HTTP/HTTPS subscription link imported into the global connection pool."
 msgstr "Ссылка на подписку HTTP/HTTPS, импортируемая в глобальный пул подключений."
 
+msgid "HTTPS / HTTP/3 tunnel compatible with modern web edge infrastructure"
+msgstr "Туннель поверх стандартного HTTPS / HTTP/3 для совместимости с прокси-инфраструктурой"
+
 msgid "HTTPS / QUIC Port"
 msgstr "Порт HTTPS / QUIC"
 
 msgid "HTTPS Forward Proxy (PAC)"
 msgstr "HTTPS-прокси (PAC)"
+
+msgid "HTTPS/HTTP2/HTTP3 forward proxy mimicking standard browser traffic"
+msgstr "Прокси поверх стандартного HTTPS с эмуляцией браузерного трафика"
 
 msgid "HWID"
 msgstr "HWID"
@@ -6914,6 +6944,9 @@ msgstr "URL для теста задержки"
 msgid "Latency test failed"
 msgstr "Проверка задержки не удалась"
 
+msgid "Latest AWG 3.1 with header protection, content padding, and timers"
+msgstr "Новейшая версия с защитой заголовков, случайным паддингом и адаптивным рекеем"
+
 msgid "Latest release"
 msgstr "Последний релиз"
 
@@ -6979,9 +7012,6 @@ msgstr "Светло-жёлтый"
 
 msgid "Light base"
 msgstr "Светлая основа"
-
-msgid "Lightweight proxy server for LAN devices or Telegram MTProto"
-msgstr "Локальный или внешний прокси-сервер для устройств и Telegram"
 
 msgid "Limit (GiB, 0=unlim)"
 msgstr "Лимит (ГиБ, 0=безлимит)"
@@ -7222,6 +7252,9 @@ msgstr "Потери"
 
 msgid "Low"
 msgstr "Низкий"
+
+msgid "Low-latency multiplexed QUIC server with BBR and 0-RTT"
+msgstr "Мультиплексированный QUIC-сервер с низкой задержкой и 0-RTT"
 
 msgid "Lower bound must be <= upper bound"
 msgstr "Нижняя граница должна быть <= верхней"
@@ -7547,9 +7580,6 @@ msgstr "Режим: по расписанию"
 msgid "Model name to use. Leave empty to auto-detect or use provider default (gpt-4o-mini / claude-haiku-4-5 / deepseek-chat / gemini-2.5-flash / llama3.2)."
 msgstr "Название используемой модели. Оставьте пустым для автоопределения или модели по умолчанию (gpt-4o-mini / claude-haiku-4-5 / deepseek-chat / gemini-2.5-flash / llama3.2)."
 
-msgid "Modern multiplexed QUIC or TLS-padding inbound server"
-msgstr "Современный мультиплексированный QUIC или TLS-padding сервер"
-
 msgid "Mon"
 msgstr "Пн"
 
@@ -7645,6 +7675,9 @@ msgstr "Стратегия оценки Multi-URL"
 
 msgid "Multi-URL strategy"
 msgstr "Стратегия проверки URL"
+
+msgid "Multi-dialect SSL VPN server (AnyConnect, GlobalProtect, NC, F5, Fortinet)"
+msgstr "Сервер с поддержкой AnyConnect, GlobalProtect, Juniper NC, F5 и Fortinet"
 
 msgid "Multi-peer mode is enabled, and there are currently 0 active peers. This inbound will not accept connections until an active peer is added."
 msgstr "Режим нескольких пиров включён, но сейчас 0 активных пиров. Этот сервер не будет принимать подключения, пока не будет добавлен хотя бы один активный пир."
@@ -7960,6 +7993,9 @@ msgstr "По запросу ничего не найдено"
 
 msgid "No matching sections"
 msgstr "Нет совпадений"
+
+msgid "No matching templates"
+msgstr "Ничего не найдено"
 
 msgid "No more versions found"
 msgstr "Других версий не найдено"
@@ -9011,6 +9047,9 @@ msgstr "Постквантовый (PQC ML-KEM)"
 msgid "Post-Quantum Key Exchange (PQC)"
 msgstr "Постквантовый обмен ключами (PQC)"
 
+msgid "Post-quantum cryptography, adaptive traffic shaping, and seamless handover"
+msgstr "Постквантовое шифрование, адаптивное сглаживание трафика и бесшовный хэндовер"
+
 msgid "Potential section reorder conflicts"
 msgstr "Возможные конфликты при поднятии секций"
 
@@ -9541,6 +9580,9 @@ msgstr "RDP"
 
 msgid "REALITY Handshake"
 msgstr "Рукопожатие REALITY"
+
+msgid "RFC 9298/9484 IP/UDP tunneling over HTTP/3 QUIC"
+msgstr "IP/UDP-туннель стандарта RFC 9298/9484 поверх HTTP/3 (QUIC)"
 
 msgid "ROUND-ROBIN • POOL"
 msgstr "ROUND-ROBIN • ПО КРУГУ"
@@ -11543,6 +11585,9 @@ msgstr "Стандартный (рукопожатие + HTTP HEAD)"
 msgid "Standard Item"
 msgstr "Стандартная запись"
 
+msgid "Standard SOCKS5 server with TCP/UDP relay and optional auth"
+msgstr "Стандартный SOCKS5-сервер для приложений, браузеров и устройств в сети"
+
 msgid "Standard measures full connection establishment + HTTP HEAD request. KeepAlive / Warm Latency (via experimental.unified_delay) measures the 2nd HTTP HEAD request over an already established TLS session (similar to Happ KeepAlive mode; does not reflect initial handshake RTT)."
 msgstr "Обычный режим измеряет полное установление соединения + HTTP HEAD-запрос. KeepAlive / тёплая задержка (через experimental.unified_delay) измеряет второй HTTP HEAD-запрос по уже установленной TLS-сессии (аналогично режиму Happ KeepAlive; не отражает RTT первичного рукопожатия)."
 
@@ -12062,6 +12107,9 @@ msgstr "Маскируемый сервер VLESS TLS 1.3 REALITY без нео�
 msgid "TLS 1.3 Unsupported by Server"
 msgstr "Сервер не поддерживает TLS 1.3"
 
+msgid "TLS 1.3 handshake camouflage server paired with inner stream cipher"
+msgstr "Обёртка TLS 1.3 handshake под внешний SNI для туннелирования трафика"
+
 msgid "TLS ALPN"
 msgstr "TLS ALPN"
 
@@ -12121,6 +12169,9 @@ msgstr "Ошибка TLS"
 
 msgid "TLS probe supports the active DoH server; other DNS protocols are not verified."
 msgstr "TLS-проба поддерживает активный DoH-сервер; другие протоколы DNS не проверены."
+
+msgid "TLS tunnel with certificate pinning and token-based client access"
+msgstr "TLS-туннель с пиннингом сертификата, токеном и поддержкой клиента FPTN"
 
 msgid "TLS verification is disabled in the router DNS configuration. The independent probe does not change this setting."
 msgstr "В DNS-конфигурации роутера отключена проверка TLS. Независимая проба не меняет эту настройку."
@@ -12271,6 +12322,9 @@ msgstr "Tachyon обновлён до"
 
 msgid "Tachyon will not modify your DHCP configuration"
 msgstr "Tachyon не будет изменять вашу конфигурацию DHCP"
+
+msgid "Tailnet endpoint with Exit Node and LAN subnet routing support"
+msgstr "Точка входа в ваш tailnet с поддержкой Exit Node и доступа к LAN-подсети"
 
 msgid "Tailscale"
 msgstr "Tailscale"
@@ -12538,6 +12592,9 @@ msgstr "Думаю..."
 
 msgid "This UDP section is placed below a VPN/proxy section — move it higher in the pipeline so game traffic avoids the tunnel."
 msgstr "UDP-секция расположена ниже VPN/прокси-секции — поднимите её выше в конвейере, чтобы игровой трафик не уходил в туннель."
+
+msgid "This WAN address belongs to a private/CGNAT range and is unreachable from mobile networks. Switch to Local (LAN) for Wi-Fi testing at home, or use a public WAN IP / DDNS / Tailscale for external access."
+msgstr ""
 
 msgid "This action will stop Tachyon, restore standard dnsmasq/DNS, remove all proxy and packet-routing firewall rules and restore direct Internet connection through your ISP."
 msgstr "Это действие остановит Tachyon, восстановит стандартный dnsmasq/DNS, удалит все правила файрвола прокси и маршрутизации пакетов и вернёт прямое подключение к интернету через провайдера."
@@ -12932,6 +12989,9 @@ msgstr "UDP over TCP (инкапсуляция UDP)"
 msgid "UDP over TCP (UoT)"
 msgstr "UDP поверх TCP (UoT)"
 
+msgid "UDP/DTLS tunnel with audio, rtp, dtls, and raw framing profiles"
+msgstr "UDP/DTLS-туннель с профилями фрейминга audio, rtp, dtls и raw"
+
 msgid "UNCONFIRMED"
 msgstr "НЕ ПОДТВЕРЖДЕНО"
 
@@ -13078,6 +13138,9 @@ msgstr "Великобритания (gb)"
 
 msgid "United States (us)"
 msgstr "США (us)"
+
+msgid "Universal TLS proxy with flexible packet-padding scheme"
+msgstr "Универсальный TLS-прокси с гибким выравниванием размеров пакетов"
 
 msgid "Unknown"
 msgstr "Неизвестно"
@@ -13496,6 +13559,9 @@ msgstr "Проверка контрольной суммы"
 msgid "Verifying router and service readiness..."
 msgstr "Проверка готовности роутера и служб..."
 
+msgid "Versatile proxy protocol supporting WebSocket, gRPC, and XHTTP"
+msgstr "Универсальный протокол с поддержкой WebSocket, gRPC и XHTTP"
+
 msgid "Versions"
 msgstr "Версии"
 
@@ -13537,6 +13603,9 @@ msgstr "Голосовой и текстовый чат"
 
 msgid "WAN"
 msgstr "WAN"
+
+msgid "WAN (CGNAT / private)"
+msgstr ""
 
 msgid "WAN DNS"
 msgstr "DNS из настроек WAN"
@@ -14542,6 +14611,15 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "Full-device VPN tunnel with junk packet & header obfuscation"
+msgstr "Полноценный VPN-сервер с обфускацией заголовков и шумовыми пакетами"
+
+msgid "Lightweight proxy server for LAN devices or Telegram MTProto"
+msgstr "Локальный или внешний прокси-сервер для устройств и Telegram"
+
+msgid "Modern multiplexed QUIC or TLS-padding inbound server"
+msgstr "Современный мультиплексированный QUIC или TLS-padding сервер"
 
 msgid "AI & Watchdog"
 msgstr "ИИ и Watchdog"

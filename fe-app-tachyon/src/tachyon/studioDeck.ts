@@ -521,6 +521,26 @@ function generateStudioServerPassword(len = 20): string {
   return out;
 }
 
+function generateStudioBase64Key(byteLen = 32): string {
+  const bytes = new Uint8Array(byteLen);
+  const cryptoObj = (globalThis as any).crypto;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    cryptoObj.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < byteLen; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  if (bytes.every((b) => b === 0)) {
+    bytes[0] = 1;
+  }
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
 function generateStudioUuidV4(): string {
   const cryptoObj = (globalThis as any).crypto;
   if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
@@ -1029,7 +1049,7 @@ function formatBalancerModeBadge(btype: string, modeRaw?: string): string {
   }
 }
 
-function getQuickCreateTemplates(
+export function getQuickCreateTemplates(
   type: StudioEntityType,
 ): QuickCreateTemplate[] {
   if (type === 'section') {
@@ -1708,22 +1728,89 @@ function getQuickCreateTemplates(
         defaults: {
           enabled: '1',
           protocol: 'hysteria2',
+          security: 'tls',
           listen_port: '8443',
         },
       },
       {
-        id: 'awg',
+        id: 'awg_31',
         icon: () => renderLockIcon(20),
-        title: 'AmneziaWG 2.0 VPN',
+        title: 'AmneziaWG 3.1 (VPN)',
         desc: tr(
-          'Полноценный VPN-сервер с обфускацией заголовков и шумовыми пакетами',
-          'Full-device VPN tunnel with junk packet & header obfuscation',
+          'Новейшая версия с защитой заголовков, случайным паддингом и адаптивным рекеем',
+          'Latest AWG 3.1 with header protection, content padding, and timers',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'awg',
+          listen_port: '51820',
+          awg_version: '3.1',
+          awg_content_padding_addition: '38-104',
+          awg_rekey_after_time: '120',
+          awg_rekey_timeout: '5',
+          awg_reject_after_time: '180',
+          awg_keepalive_timeout: '10',
+          awg_max_handshake_attempts: '10',
+        },
+      },
+      {
+        id: 'awg_20',
+        icon: () => renderLockIcon(20),
+        title: 'AmneziaWG 2.0 (VPN)',
+        desc: tr(
+          'Совместимый режим AWG 2.0 для мобильных и десктопных клиентов старых версий',
+          'AWG 2.0 mode for legacy desktop and mobile AmneziaWG clients',
         ),
         defaults: {
           enabled: '1',
           protocol: 'awg',
           listen_port: '51820',
           awg_version: '2.0',
+        },
+      },
+      {
+        id: 'tuic',
+        icon: () => renderZapIcon(20),
+        title: 'TUIC v5 (QUIC BBR)',
+        desc: tr(
+          'Мультиплексированный QUIC-сервер с низкой задержкой и 0-RTT',
+          'Low-latency multiplexed QUIC server with BBR and 0-RTT',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'tuic',
+          security: 'tls',
+          listen_port: '8443',
+        },
+      },
+      {
+        id: 'anytls',
+        icon: () => renderShieldIcon(20),
+        title: 'AnyTLS (TLS Padding)',
+        desc: tr(
+          'Универсальный TLS-прокси с гибким выравниванием размеров пакетов',
+          'Universal TLS proxy with flexible packet-padding scheme',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'anytls',
+          security: 'tls',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'shadowtls',
+        icon: () => renderShieldIcon(20),
+        title: 'ShadowTLS v3',
+        desc: tr(
+          'Обёртка TLS 1.3 handshake под внешний SNI для туннелирования трафика',
+          'TLS 1.3 handshake camouflage server paired with inner stream cipher',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'shadowtls',
+          security: 'none',
+          listen_port: '443',
         },
       },
       {
@@ -1743,31 +1830,247 @@ function getQuickCreateTemplates(
         },
       },
       {
-        id: 'tuic',
-        icon: () => renderZapIcon(20),
-        title: 'TUIC v5 / AnyTLS / ShadowTLS',
+        id: 'tewfai',
+        icon: () => renderSparklesIcon(20),
+        title: 'TewFai (PQC + Shaper)',
         desc: tr(
-          'Современный мультиплексированный QUIC или TLS-padding сервер',
-          'Modern multiplexed QUIC or TLS-padding inbound server',
+          'Постквантовое шифрование, адаптивное сглаживание трафика и бесшовный хэндовер',
+          'Post-quantum cryptography, adaptive traffic shaping, and seamless handover',
         ),
         defaults: {
           enabled: '1',
-          protocol: 'tuic',
+          protocol: 'tewfai',
+          security: 'tls',
           listen_port: '8443',
         },
       },
       {
-        id: 'socks_mixed',
+        id: 'wdtt',
         icon: () => renderRadioIcon(20),
-        title: 'Mixed SOCKS5 / HTTP Proxy',
+        title: 'CSQTT / WDTT v3 (UDP / DTLS)',
         desc: tr(
-          'Локальный или внешний прокси-сервер для устройств и Telegram',
-          'Lightweight proxy server for LAN devices or Telegram MTProto',
+          'UDP/DTLS-туннель с профилями фрейминга audio, rtp, dtls и raw',
+          'UDP/DTLS tunnel with audio, rtp, dtls, and raw framing profiles',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'wdtt',
+          security: 'none',
+          listen_port: '46000',
+          wdtt_mode: 'csqtt',
+          wdtt_obfs: 'audio',
+          wdtt_network: '10.66.0.1/16',
+          wdtt_mtu: '1350',
+        },
+      },
+      {
+        id: 'trusttunnel',
+        icon: () => renderGlobeIcon(20),
+        title: 'TrustTunnel (HTTP/2 / H3)',
+        desc: tr(
+          'Туннель поверх стандартного HTTPS / HTTP/3 для совместимости с прокси-инфраструктурой',
+          'HTTPS / HTTP/3 tunnel compatible with modern web edge infrastructure',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'trusttunnel',
+          security: 'tls',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'naive',
+        icon: () => renderGlobeIcon(20),
+        title: 'NaiveProxy (HTTP/2 / QUIC)',
+        desc: tr(
+          'Прокси поверх стандартного HTTPS с эмуляцией браузерного трафика',
+          'HTTPS/HTTP2/HTTP3 forward proxy mimicking standard browser traffic',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'naive',
+          security: 'tls',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'masque',
+        icon: () => renderRocketIcon(20),
+        title: 'MASQUE (HTTP/3 Connect-IP)',
+        desc: tr(
+          'IP/UDP-туннель стандарта RFC 9298/9484 поверх HTTP/3 (QUIC)',
+          'RFC 9298/9484 IP/UDP tunneling over HTTP/3 QUIC',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'masque',
+          security: 'tls',
+          listen_port: '8443',
+        },
+      },
+      {
+        id: 'openconnect',
+        icon: () => renderLockIcon(20),
+        title: 'OpenConnect VPN',
+        desc: tr(
+          'Сервер с поддержкой AnyConnect, GlobalProtect, Juniper NC, F5 и Fortinet',
+          'Multi-dialect SSL VPN server (AnyConnect, GlobalProtect, NC, F5, Fortinet)',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'openconnect',
+          security: 'tls',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'fptn',
+        icon: () => renderShieldIcon(20),
+        title: 'FPTN',
+        desc: tr(
+          'TLS-туннель с пиннингом сертификата, токеном и поддержкой клиента FPTN',
+          'TLS tunnel with certificate pinning and token-based client access',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'fptn',
+          security: 'tls',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'trojan',
+        icon: () => renderLockIcon(20),
+        title: 'Trojan (TLS)',
+        desc: tr(
+          'Классический протокол поверх TLS с широкой поддержкой всех клиентов',
+          'Classic TLS-based proxy protocol supported by virtually all clients',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'trojan',
+          security: 'tls',
+          transport: 'tcp',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'vmess',
+        icon: () => renderZapIcon(20),
+        title: 'VMess (TLS / WS / gRPC)',
+        desc: tr(
+          'Универсальный протокол с поддержкой WebSocket, gRPC и XHTTP',
+          'Versatile proxy protocol supporting WebSocket, gRPC, and XHTTP',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'vmess',
+          security: 'tls',
+          transport: 'ws',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'shadowsocks',
+        icon: () => renderZapIcon(20),
+        title: 'Shadowsocks (2022 / AEAD)',
+        desc: tr(
+          'Лёгкий и быстрый AEAD-прокси с минимальной нагрузкой на процессор роутера',
+          'Fast AEAD cipher proxy with minimal router CPU overhead',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'shadowsocks',
+          security: 'none',
+          listen_port: '8388',
+        },
+      },
+      {
+        id: 'mtproto',
+        icon: () => renderPlaneIcon(20),
+        title: 'MTProto (Telegram Proxy)',
+        desc: tr(
+          'Специализированный прокси-сервер для мессенджера Telegram с FakeTLS',
+          'Dedicated Telegram proxy server with FakeTLS support',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'mtproto',
+          security: 'none',
+          listen_port: '443',
+        },
+      },
+      {
+        id: 'mixed',
+        icon: () => renderRadioIcon(20),
+        title: 'Mixed (SOCKS5 + HTTP Proxy)',
+        desc: tr(
+          'Единый порт SOCKS5 и HTTP/HTTPS-прокси с опциональным TLS',
+          'Combined SOCKS5 and HTTP/HTTPS proxy on a single port',
         ),
         defaults: {
           enabled: '1',
           protocol: 'mixed',
+          security: 'none',
           listen_port: '2080',
+        },
+      },
+      {
+        id: 'socks',
+        icon: () => renderRadioIcon(20),
+        title: 'SOCKS5 Proxy',
+        desc: tr(
+          'Стандартный SOCKS5-сервер для приложений, браузеров и устройств в сети',
+          'Standard SOCKS5 server with TCP/UDP relay and optional auth',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'socks',
+          security: 'none',
+          listen_port: '1080',
+        },
+      },
+      {
+        id: 'http',
+        icon: () => renderGlobeIcon(20),
+        title: 'HTTP / HTTPS Proxy',
+        desc: tr(
+          'Классический HTTP CONNECT-прокси для локальных или внешних клиентов',
+          'Classic HTTP/HTTPS forward proxy with authentication support',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'http',
+          security: 'none',
+          listen_port: '8080',
+        },
+      },
+      {
+        id: 'tailscale',
+        icon: () => renderUsersIcon(20),
+        title: 'Tailscale (Mesh VPN / Exit Node)',
+        desc: tr(
+          'Точка входа в ваш tailnet с поддержкой Exit Node и доступа к LAN-подсети',
+          'Tailnet endpoint with Exit Node and LAN subnet routing support',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'tailscale',
+          security: 'none',
+        },
+      },
+      {
+        id: 'json_inbound',
+        icon: () => renderFileTextIcon(20),
+        title: 'JSON Inbound',
+        desc: tr(
+          'Произвольный входящий инбаунд ядра в формате JSON',
+          'Custom raw JSON inbound configuration for the core engine',
+        ),
+        defaults: {
+          enabled: '1',
+          protocol: 'json_inbound',
+          security: 'none',
         },
       },
     ];
@@ -1835,6 +2138,19 @@ function openStudioCreateModal(
     '',
   );
 
+  const templateFilterInput =
+    templates.length > 8
+      ? (E('input', {
+          type: 'search',
+          class: 'cbi-input-text tachyon-studio-create__input',
+          style: 'margin-bottom: 8px;',
+          placeholder: tr(
+            'Поиск протокола (VLESS, AmneziaWG, Hysteria2, MTProto, OpenConnect...)',
+            'Filter protocol (VLESS, AmneziaWG, Hysteria2, MTProto, OpenConnect...)',
+          ),
+        }) as HTMLInputElement)
+      : null;
+
   const templateCardsWrap = E('div', {
     class: 'tachyon-studio-create__templates',
   });
@@ -1877,10 +2193,35 @@ function openStudioCreateModal(
     templateCardsWrap.innerHTML = '';
     dnsOptionsWrap.style.display =
       type === 'section' && selectedTemplate?.id === 'dns' ? 'block' : 'none';
-    templates.forEach((tpl) => {
+    const q = (templateFilterInput?.value || '').trim().toLowerCase();
+    const visibleTemplates = q
+      ? templates.filter(
+          (tpl) =>
+            tpl.id.toLowerCase().includes(q) ||
+            tpl.title.toLowerCase().includes(q) ||
+            tpl.desc.toLowerCase().includes(q) ||
+            String(tpl.defaults?.protocol || '')
+              .toLowerCase()
+              .includes(q),
+        )
+      : templates;
+    if (visibleTemplates.length === 0) {
+      templateCardsWrap.appendChild(
+        E(
+          'div',
+          { style: 'opacity:0.7;font-size:12px;padding:8px 4px;' },
+          tr('Ничего не найдено', 'No matching templates'),
+        ),
+      );
+      return;
+    }
+    visibleTemplates.forEach((tpl) => {
       const isSelected = tpl.id === selectedTemplate.id;
       const selectCard = () => {
         selectedTemplate = tpl;
+        if (templateFilterInput) {
+          templateFilterInput.addEventListener('input', renderTemplateCards);
+        }
         renderTemplateCards();
       };
       const card = E(
@@ -1912,6 +2253,9 @@ function openStudioCreateModal(
     });
   };
 
+  if (templateFilterInput) {
+    templateFilterInput.addEventListener('input', renderTemplateCards);
+  }
   renderTemplateCards();
 
   let isConfirming = false;
@@ -2029,6 +2373,72 @@ function openStudioCreateModal(
             !uci.get(UCI_PACKAGE, uciId, 'server_uuid')
           ) {
             uci.set(UCI_PACKAGE, uciId, 'server_uuid', generateStudioUuidV4());
+          }
+          if (
+            serverProto === 'tewfai' &&
+            !uci.get(UCI_PACKAGE, uciId, 'tewfai_uuid')
+          ) {
+            uci.set(UCI_PACKAGE, uciId, 'tewfai_uuid', generateStudioUuidV4());
+            uci.set(
+              UCI_PACKAGE,
+              uciId,
+              'tewfai_password',
+              generateStudioServerPassword(),
+            );
+          }
+          if (
+            serverProto === 'openconnect' &&
+            !uci.get(UCI_PACKAGE, uciId, 'openconnect_cookie')
+          ) {
+            uci.set(
+              UCI_PACKAGE,
+              uciId,
+              'openconnect_cookie',
+              generateStudioServerPassword(),
+            );
+          }
+          if (serverProto === 'awg') {
+            const ver = String(
+              uci.get(UCI_PACKAGE, uciId, 'awg_version') ||
+                selectedTemplate.defaults?.awg_version ||
+                '2.0',
+            );
+            const randInRange = (min: number, max: number) =>
+              Math.floor(Math.random() * (max - min + 1)) + min;
+            if (!uci.get(UCI_PACKAGE, uciId, 'awg_jc')) {
+              uci.set(UCI_PACKAGE, uciId, 'awg_jc', String(randInRange(4, 7)));
+            }
+            if (!uci.get(UCI_PACKAGE, uciId, 'awg_jmin')) {
+              uci.set(UCI_PACKAGE, uciId, 'awg_jmin', '40');
+            }
+            if (!uci.get(UCI_PACKAGE, uciId, 'awg_jmax')) {
+              uci.set(UCI_PACKAGE, uciId, 'awg_jmax', '70');
+            }
+            if (!uci.get(UCI_PACKAGE, uciId, 'awg_h1')) {
+              uci.set(UCI_PACKAGE, uciId, 'awg_h1', '448892597');
+              uci.set(UCI_PACKAGE, uciId, 'awg_h2', '523644185');
+              uci.set(UCI_PACKAGE, uciId, 'awg_h3', '1107499361');
+              uci.set(UCI_PACKAGE, uciId, 'awg_h4', '1965444834');
+            }
+            if (ver === '3.0' || ver === '3.1') {
+              for (const sk of ['awg_s1', 'awg_s2', 'awg_s3', 'awg_s4']) {
+                const cur = parseInt(
+                  String(uci.get(UCI_PACKAGE, uciId, sk) || '0'),
+                  10,
+                );
+                if (Number.isNaN(cur) || cur < 12) {
+                  uci.set(UCI_PACKAGE, uciId, sk, String(randInRange(15, 45)));
+                }
+              }
+              if (!uci.get(UCI_PACKAGE, uciId, 'awg_header_protection_key')) {
+                uci.set(
+                  UCI_PACKAGE,
+                  uciId,
+                  'awg_header_protection_key',
+                  generateStudioBase64Key(32),
+                );
+              }
+            }
           }
         }
         if (type === 'section' && selectedTemplate.id === 'cs2_faceit') {
@@ -2283,6 +2693,7 @@ function openStudioCreateModal(
                 { class: 'tachyon-studio-create__label' },
                 tr('Выберите шаблон архитектуры', 'Choose Preset Architecture'),
               ),
+              ...(templateFilterInput ? [templateFilterInput] : []),
               templateCardsWrap,
             ])
           : E('span'),

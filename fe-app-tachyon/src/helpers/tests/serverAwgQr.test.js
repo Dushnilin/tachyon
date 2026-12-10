@@ -46,6 +46,7 @@ function loadServerHelpers(values) {
     'deflateFixedHuffman',
     'zlibCompressQt',
     'sanitizeAwgFilename',
+    'isValidNonZeroAwgHpk',
     'buildAwgClientConfig',
     'buildAwgAmneziaVpnUri',
   ];
@@ -541,5 +542,42 @@ PersistentKeepalive = 25
     expect(serverSource).not.toMatch(/name:\s*'awg_(j1|j2|j3|itime)'/);
     expect(serverSource).toMatch(/name:\s*'awg_random_trailers'/);
     expect(serverSource).toMatch(/name:\s*'awg_disable_cookies'/);
+
+    const defaultsCheck = loadServerHelpers({
+      'awg1.public_host': '198.51.100.10',
+      'awg1.listen_port': '51820',
+      'awg1.awg_version': '3.1',
+      'awg1.awg_client_private_key':
+        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      'awg1.awg_server_public_key':
+        'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=',
+      'awg1.awg_header_protection_key':
+        'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=',
+    }).buildAwgClientConfig('awg1', '3.1');
+    expect(defaultsCheck).toContain('Jc = 5');
+    expect(defaultsCheck).toContain('S1 = 17');
+    expect(defaultsCheck).toContain('S2 = 26');
+    expect(defaultsCheck).toContain('S3 = 20');
+    expect(defaultsCheck).toContain('S4 = 20');
+    expect(defaultsCheck).toContain('H1 = 448892597');
+    expect(defaultsCheck).toContain(
+      'HeaderProtectionKey = DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=',
+    );
+
+    const lowSWithHpk = loadServerHelpers({
+      'awg1.public_host': '198.51.100.10',
+      'awg1.listen_port': '51820',
+      'awg1.awg_version': '3.1',
+      'awg1.awg_s1': '4',
+      'awg1.awg_s2': '5',
+      'awg1.awg_client_private_key':
+        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      'awg1.awg_server_public_key':
+        'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=',
+      'awg1.awg_header_protection_key':
+        'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=',
+    }).buildAwgClientConfig('awg1', '3.1');
+    expect(lowSWithHpk).toContain('S1 = 20');
+    expect(lowSWithHpk).toContain('S2 = 20');
   });
 });

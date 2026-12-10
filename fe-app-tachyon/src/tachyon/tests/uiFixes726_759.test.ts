@@ -303,4 +303,69 @@ describe('issues #759 and #726 UI regression fixes', () => {
     expect(loadSpy).not.toHaveBeenCalled();
     expect(serverView.getClientPort('srv_json')).toBe('8444');
   });
+
+  it('exposes all 23 server inbound protocols (plus AWG 3.1/2.0 presets) in Studio create templates and Connection Wizard', async () => {
+    g._ = (s: string) => s;
+    g.L = { tr: (ru: string, en: string) => en || ru };
+    g.document = {
+      documentElement: { lang: 'en' },
+      querySelector: () => null,
+      createElement: (tag: string) => createMockElement(tag),
+    };
+
+    const { getQuickCreateTemplates } = await import('../studioDeck');
+    const { INBOUND_PROTOCOLS } = await import('../connectionWizard');
+
+    const expectedProtocols = [
+      'vless',
+      'hysteria2',
+      'awg',
+      'tuic',
+      'anytls',
+      'shadowtls',
+      'mieru',
+      'tewfai',
+      'wdtt',
+      'trusttunnel',
+      'naive',
+      'masque',
+      'openconnect',
+      'fptn',
+      'trojan',
+      'vmess',
+      'shadowsocks',
+      'mtproto',
+      'mixed',
+      'socks',
+      'http',
+      'tailscale',
+      'json_inbound',
+    ];
+
+    const studioTemplates = getQuickCreateTemplates('server');
+    const studioProtos = new Set(
+      studioTemplates.map((t) => String(t.defaults?.protocol || '')),
+    );
+    for (const proto of expectedProtocols) {
+      expect(studioProtos.has(proto)).toBe(true);
+    }
+    expect(
+      studioTemplates.some(
+        (t) =>
+          t.defaults?.protocol === 'awg' && t.defaults?.awg_version === '3.1',
+      ),
+    ).toBe(true);
+    expect(
+      studioTemplates.some(
+        (t) =>
+          t.defaults?.protocol === 'awg' && t.defaults?.awg_version === '2.0',
+      ),
+    ).toBe(true);
+
+    const wizardIds = new Set(INBOUND_PROTOCOLS.map((p) => p.id));
+    for (const proto of expectedProtocols) {
+      expect(wizardIds.has(proto)).toBe(true);
+    }
+    expect(wizardIds.has('awg2')).toBe(true);
+  });
 });

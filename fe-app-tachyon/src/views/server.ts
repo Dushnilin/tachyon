@@ -1166,29 +1166,64 @@ function ensureProtocolDefaults(sectionId, protocol, forceProtocolDefaults) {
             local_address: '10.8.0.1/24',
             client_address: '10.8.0.2/32',
             dns: '10.8.0.1',
-            h1: '184920412',
-            h2: '492019482',
-            h3: '829401928',
-            h4: '392019481',
+            h1: '448892597',
+            h2: '523644185',
+            h3: '1107499361',
+            h4: '1965444834',
           };
+    const awgVer = uci.get(UCI_PACKAGE, sectionId, 'awg_version') || '2.0';
+    const isAwgV3 = awgVer === '3.0' || awgVer === '3.1';
     setDefault(sectionId, 'listen_port', '51820');
     setDefault(sectionId, 'awg_local_address', awgNet.local_address);
     setDefault(sectionId, 'awg_client_address', awgNet.client_address);
     setDefault(sectionId, 'awg_dns', awgNet.dns);
     setDefault(sectionId, 'awg_mtu', '1280');
     setDefault(sectionId, 'awg_keepalive', '25');
-    setDefault(sectionId, 'awg_version', '2.0');
-    setDefault(sectionId, 'awg_jc', '4');
+    setDefault(sectionId, 'awg_version', awgVer);
+    setDefault(sectionId, 'awg_jc', '5');
     setDefault(sectionId, 'awg_jmin', '40');
     setDefault(sectionId, 'awg_jmax', '70');
-    setDefault(sectionId, 'awg_s1', '0');
-    setDefault(sectionId, 'awg_s2', '0');
-    setDefault(sectionId, 'awg_s3', '0');
-    setDefault(sectionId, 'awg_s4', '0');
+    setDefault(
+      sectionId,
+      'awg_s1',
+      isAwgV3 ? `${randomIntInRange(15, 45)}` : '17',
+    );
+    setDefault(
+      sectionId,
+      'awg_s2',
+      isAwgV3 ? `${randomIntInRange(15, 45)}` : '26',
+    );
+    setDefault(
+      sectionId,
+      'awg_s3',
+      isAwgV3 ? `${randomIntInRange(15, 45)}` : '0',
+    );
+    setDefault(
+      sectionId,
+      'awg_s4',
+      isAwgV3 ? `${randomIntInRange(15, 45)}` : '0',
+    );
     setDefault(sectionId, 'awg_h1', `${awgNet.h1}`);
     setDefault(sectionId, 'awg_h2', `${awgNet.h2}`);
     setDefault(sectionId, 'awg_h3', `${awgNet.h3}`);
     setDefault(sectionId, 'awg_h4', `${awgNet.h4}`);
+    if (isAwgV3) {
+      setDefault(sectionId, 'awg_header_protection_key', generateBase64Key(32));
+      setDefault(sectionId, 'awg_content_padding_addition', '38-104');
+      for (const sk of ['awg_s1', 'awg_s2', 'awg_s3', 'awg_s4']) {
+        const curS = parseInt(uci.get(UCI_PACKAGE, sectionId, sk) || '0', 10);
+        if (Number.isNaN(curS) || curS < 12) {
+          setValue(sectionId, sk, `${randomIntInRange(15, 45)}`);
+        }
+      }
+    }
+    if (awgVer === '3.1') {
+      setDefault(sectionId, 'awg_rekey_after_time', '120');
+      setDefault(sectionId, 'awg_rekey_timeout', '5');
+      setDefault(sectionId, 'awg_reject_after_time', '180');
+      setDefault(sectionId, 'awg_keepalive_timeout', '10');
+      setDefault(sectionId, 'awg_max_handshake_attempts', '10');
+    }
   }
 
   if (protocol === 'mtproto') {
@@ -2070,6 +2105,27 @@ function buildWdttLink(sectionId, identity, options = {}) {
   return `csqtt://connect${query ? `?${query}` : ''}#${label}`;
 }
 
+function isValidNonZeroAwgHpk(raw) {
+  const s = `${raw || ''}`.trim();
+  if (!s || typeof atob !== 'function') {
+    return false;
+  }
+  try {
+    const bin = atob(s);
+    if (bin.length !== 32) {
+      return false;
+    }
+    for (let i = 0; i < bin.length; i += 1) {
+      if (bin.charCodeAt(i) !== 0) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function buildAwgClientConfig(sectionId, targetVersion, options = {}) {
   const host = getPublicHost(sectionId, options);
   const port = getClientPort(sectionId);
@@ -2105,39 +2161,42 @@ function buildAwgClientConfig(sectionId, targetVersion, options = {}) {
     // Pure WireGuard without obfuscation headers
   } else if (effectiveVer === '1.0') {
     // AWG 1.0: Only Jc, Jmin, Jmax, S1, S2, H1, H2, H3, H4
-    const jc = uci.get(UCI_PACKAGE, sectionId, 'awg_jc') || '4';
+    const jc = uci.get(UCI_PACKAGE, sectionId, 'awg_jc') || '5';
     const jmin = uci.get(UCI_PACKAGE, sectionId, 'awg_jmin') || '40';
     const jmax = uci.get(UCI_PACKAGE, sectionId, 'awg_jmax') || '70';
-    const s1 = uci.get(UCI_PACKAGE, sectionId, 'awg_s1') || '0';
-    const s2 = uci.get(UCI_PACKAGE, sectionId, 'awg_s2') || '0';
-    const h1 = uci.get(UCI_PACKAGE, sectionId, 'awg_h1') || '1';
-    const h2 = uci.get(UCI_PACKAGE, sectionId, 'awg_h2') || '2';
-    const h3 = uci.get(UCI_PACKAGE, sectionId, 'awg_h3') || '3';
-    const h4 = uci.get(UCI_PACKAGE, sectionId, 'awg_h4') || '4';
+    const s1 = uci.get(UCI_PACKAGE, sectionId, 'awg_s1') || '17';
+    const s2 = uci.get(UCI_PACKAGE, sectionId, 'awg_s2') || '26';
+    const h1 = uci.get(UCI_PACKAGE, sectionId, 'awg_h1') || '448892597';
+    const h2 = uci.get(UCI_PACKAGE, sectionId, 'awg_h2') || '523644185';
+    const h3 = uci.get(UCI_PACKAGE, sectionId, 'awg_h3') || '1107499361';
+    const h4 = uci.get(UCI_PACKAGE, sectionId, 'awg_h4') || '1965444834';
     conf += `Jc = ${jc}\nJmin = ${jmin}\nJmax = ${jmax}\nS1 = ${s1}\nS2 = ${s2}\nH1 = ${h1}\nH2 = ${h2}\nH3 = ${h3}\nH4 = ${h4}\n`;
   } else {
     // AWG 2.0 / 3.0 / 3.1
-    const jc = uci.get(UCI_PACKAGE, sectionId, 'awg_jc') || '4';
+    const jc = uci.get(UCI_PACKAGE, sectionId, 'awg_jc') || '5';
     const jmin = uci.get(UCI_PACKAGE, sectionId, 'awg_jmin') || '40';
     const jmax = uci.get(UCI_PACKAGE, sectionId, 'awg_jmax') || '70';
-    let s1 = uci.get(UCI_PACKAGE, sectionId, 'awg_s1') || '0';
-    let s2 = uci.get(UCI_PACKAGE, sectionId, 'awg_s2') || '0';
+    let s1 = uci.get(UCI_PACKAGE, sectionId, 'awg_s1') || '17';
+    let s2 = uci.get(UCI_PACKAGE, sectionId, 'awg_s2') || '26';
     let s3 = uci.get(UCI_PACKAGE, sectionId, 'awg_s3') || '0';
     let s4 = uci.get(UCI_PACKAGE, sectionId, 'awg_s4') || '0';
-    const hpk =
+    const rawHpk =
       effectiveVer === '3.0' || effectiveVer === '3.1'
-        ? uci.get(UCI_PACKAGE, sectionId, 'awg_header_protection_key') || ''
+        ? (
+            uci.get(UCI_PACKAGE, sectionId, 'awg_header_protection_key') || ''
+          ).trim()
         : '';
+    const hpk = isValidNonZeroAwgHpk(rawHpk) ? rawHpk : '';
     if (hpk) {
       if ((parseInt(s1, 10) || 0) < 12) s1 = '20';
       if ((parseInt(s2, 10) || 0) < 12) s2 = '20';
       if ((parseInt(s3, 10) || 0) < 12) s3 = '20';
       if ((parseInt(s4, 10) || 0) < 12) s4 = '20';
     }
-    const h1 = uci.get(UCI_PACKAGE, sectionId, 'awg_h1') || '1';
-    const h2 = uci.get(UCI_PACKAGE, sectionId, 'awg_h2') || '2';
-    const h3 = uci.get(UCI_PACKAGE, sectionId, 'awg_h3') || '3';
-    const h4 = uci.get(UCI_PACKAGE, sectionId, 'awg_h4') || '4';
+    const h1 = uci.get(UCI_PACKAGE, sectionId, 'awg_h1') || '448892597';
+    const h2 = uci.get(UCI_PACKAGE, sectionId, 'awg_h2') || '523644185';
+    const h3 = uci.get(UCI_PACKAGE, sectionId, 'awg_h3') || '1107499361';
+    const h4 = uci.get(UCI_PACKAGE, sectionId, 'awg_h4') || '1965444834';
     const i1 = uci.get(UCI_PACKAGE, sectionId, 'awg_i1') || '';
     const i2 = uci.get(UCI_PACKAGE, sectionId, 'awg_i2') || '';
     const i3 = uci.get(UCI_PACKAGE, sectionId, 'awg_i3') || '';
@@ -2456,17 +2515,20 @@ function buildAwgAmneziaVpnUri(sectionId, targetVersion, options = {}) {
   };
 
   if (!isWg) {
-    const jc = uci.get(UCI_PACKAGE, sectionId, 'awg_jc') || '4';
+    const jc = uci.get(UCI_PACKAGE, sectionId, 'awg_jc') || '5';
     const jmin = uci.get(UCI_PACKAGE, sectionId, 'awg_jmin') || '40';
     const jmax = uci.get(UCI_PACKAGE, sectionId, 'awg_jmax') || '70';
-    let s1 = uci.get(UCI_PACKAGE, sectionId, 'awg_s1') || '0';
-    let s2 = uci.get(UCI_PACKAGE, sectionId, 'awg_s2') || '0';
+    let s1 = uci.get(UCI_PACKAGE, sectionId, 'awg_s1') || '17';
+    let s2 = uci.get(UCI_PACKAGE, sectionId, 'awg_s2') || '26';
     let s3 = uci.get(UCI_PACKAGE, sectionId, 'awg_s3') || '0';
     let s4 = uci.get(UCI_PACKAGE, sectionId, 'awg_s4') || '0';
-    const hpk =
+    const rawHpk =
       effectiveVer === '3.0' || effectiveVer === '3.1'
-        ? uci.get(UCI_PACKAGE, sectionId, 'awg_header_protection_key') || ''
+        ? (
+            uci.get(UCI_PACKAGE, sectionId, 'awg_header_protection_key') || ''
+          ).trim()
         : '';
+    const hpk = isValidNonZeroAwgHpk(rawHpk) ? rawHpk : '';
     if (hpk) {
       if ((parseInt(s1, 10) || 0) < 12) s1 = '20';
       if ((parseInt(s2, 10) || 0) < 12) s2 = '20';
@@ -2478,10 +2540,10 @@ function buildAwgAmneziaVpnUri(sectionId, targetVersion, options = {}) {
     subObj.Jmax = jmax;
     subObj.S1 = s1;
     subObj.S2 = s2;
-    subObj.H1 = uci.get(UCI_PACKAGE, sectionId, 'awg_h1') || '1';
-    subObj.H2 = uci.get(UCI_PACKAGE, sectionId, 'awg_h2') || '2';
-    subObj.H3 = uci.get(UCI_PACKAGE, sectionId, 'awg_h3') || '3';
-    subObj.H4 = uci.get(UCI_PACKAGE, sectionId, 'awg_h4') || '4';
+    subObj.H1 = uci.get(UCI_PACKAGE, sectionId, 'awg_h1') || '448892597';
+    subObj.H2 = uci.get(UCI_PACKAGE, sectionId, 'awg_h2') || '523644185';
+    subObj.H3 = uci.get(UCI_PACKAGE, sectionId, 'awg_h3') || '1107499361';
+    subObj.H4 = uci.get(UCI_PACKAGE, sectionId, 'awg_h4') || '1965444834';
     if (effectiveVer !== '1.0') {
       if ((parseInt(s3, 10) || 0) > 0) subObj.S3 = s3;
       if ((parseInt(s4, 10) || 0) > 0) subObj.S4 = s4;
@@ -2790,14 +2852,17 @@ function getServerHostChoices(sectionId) {
     add(env.ddns_domain, `${_('External (DDNS)')}: ${env.ddns_domain}`);
   }
   if (env.cached_external_ip) {
-    add(
-      env.cached_external_ip,
-      `${_('External (WAN)')}: ${env.cached_external_ip}`,
-    );
+    const wanLabel = isPrivateOrReservedIp(env.cached_external_ip)
+      ? _('WAN (CGNAT / private)')
+      : _('External (WAN)');
+    add(env.cached_external_ip, `${wanLabel}: ${env.cached_external_ip}`);
   }
   if (Array.isArray(env.wan_ips)) {
     env.wan_ips.forEach((ip) => {
-      add(ip, `${_('External (WAN)')}: ${ip}`);
+      const wanLabel = isPrivateOrReservedIp(ip)
+        ? _('WAN (CGNAT / private)')
+        : _('External (WAN)');
+      add(ip, `${wanLabel}: ${ip}`);
     });
   }
   if (env.lan_ip) {
@@ -3170,6 +3235,33 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
     class: 'fkp-server-info-modal__link-section',
   });
 
+  const envForHostCheck = routerNetworkEnvCache || {};
+  const lanIpNorm = normalizeHost(envForHostCheck.lan_ip || '');
+  const isWanPrivateHost = (hostVal) => {
+    const h = normalizeHost(hostVal);
+    if (!h || h === lanIpNorm || !isPrivateOrReservedIp(h)) return false;
+    const isListedWan =
+      h === normalizeHost(envForHostCheck.cached_external_ip || '') ||
+      (Array.isArray(envForHostCheck.wan_ips) &&
+        envForHostCheck.wan_ips.some((w) => normalizeHost(w) === h));
+    return isListedWan || isIpv4(h);
+  };
+  const hostCgnatWarn = E('div', {
+    class: 'fkp-server-info-modal__warning alert-message warning',
+    style: 'display:none;margin-bottom:8px;',
+  });
+  const refreshHostCgnatWarn = (hostVal) => {
+    const h = normalizeHost(hostVal);
+    if (isWanPrivateHost(h)) {
+      hostCgnatWarn.textContent = _(
+        'This WAN address belongs to a private/CGNAT range and is unreachable from mobile networks. Switch to Local (LAN) for Wi-Fi testing at home, or use a public WAN IP / DDNS / Tailscale for external access.',
+      );
+      hostCgnatWarn.style.display = '';
+    } else {
+      hostCgnatWarn.style.display = 'none';
+    }
+  };
+
   let onHostChange = null;
   if (hostChoices.length > 1) {
     const hostBar = E('div', {
@@ -3190,6 +3282,7 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
               b.className = `btn cbi-button ${h === activeHost ? 'cbi-button-action' : 'cbi-button-neutral'}`;
             });
             addressValueNode.textContent = `${activeHost}:${port}`;
+            refreshHostCgnatWarn(activeHost);
             if (typeof onHostChange === 'function') {
               onHostChange(activeHost);
             }
@@ -3209,6 +3302,8 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
     );
     linkSection.appendChild(hostBar);
   }
+  linkSection.appendChild(hostCgnatWarn);
+  refreshHostCgnatWarn(activeHost);
 
   if (protocol === 'fptn') {
     let fptnToken = buildFptnToken(sectionId, identity, {
@@ -3370,6 +3465,8 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
             activeAwgVersion === '1.0' ||
             activeAwgVersion === '2.0')
         ) {
+          awgVersionWarn.className =
+            'fkp-server-info-modal__warning alert-message warning';
           awgVersionWarn.textContent = _(
             'The server uses HeaderProtectionKey (AWG 3.0/3.1). A 1.0/2.0/WG config will not connect without changing server settings.',
           );
@@ -3380,14 +3477,27 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
             savedAwgVersion === 'wg') &&
           (activeAwgVersion === '3.0' || activeAwgVersion === '3.1')
         ) {
+          awgVersionWarn.className =
+            'fkp-server-info-modal__warning alert-message warning';
           awgVersionWarn.textContent = _(
             'The preview version differs from the saved server version. Keep the server and client AWG versions aligned.',
           );
           awgVersionWarn.style.display = '';
         } else {
+          awgVersionWarn.className =
+            'fkp-server-info-modal__warning alert-message warning';
           awgVersionWarn.style.display = 'none';
         }
+      } else if (activeAwgVersion === '3.0' || activeAwgVersion === '3.1') {
+        awgVersionWarn.className =
+          'fkp-server-info-modal__warning alert-message notice';
+        awgVersionWarn.textContent = _(
+          'AmneziaWG 3.0/3.1 uses HeaderProtectionKey and requires an AmneziaWG 3.1+ mobile/desktop client. Legacy AmneziaWG 2.0 apps will fail to connect unless you switch the server version to 2.0.',
+        );
+        awgVersionWarn.style.display = '';
       } else {
+        awgVersionWarn.className =
+          'fkp-server-info-modal__warning alert-message warning';
         awgVersionWarn.style.display = 'none';
       }
     };
@@ -6096,6 +6206,46 @@ function prepareServerModal(sectionId) {
     tasks.push(generateRealityKeypairIfMissing(sectionId));
   }
   if (protocol === 'awg') {
+    const awgVer = uci.get(UCI_PACKAGE, sectionId, 'awg_version') || '2.0';
+    setDefault(sectionId, 'awg_local_address', '10.8.0.1/24');
+    setDefault(sectionId, 'awg_client_address', '10.8.0.2/32');
+    setDefault(sectionId, 'awg_dns', '10.8.0.1');
+    setDefault(sectionId, 'awg_mtu', '1280');
+    setDefault(sectionId, 'awg_keepalive', '25');
+    setDefault(sectionId, 'awg_jc', '5');
+    setDefault(sectionId, 'awg_jmin', '40');
+    setDefault(sectionId, 'awg_jmax', '70');
+    setDefault(sectionId, 'awg_h1', '448892597');
+    setDefault(sectionId, 'awg_h2', '523644185');
+    setDefault(sectionId, 'awg_h3', '1107499361');
+    setDefault(sectionId, 'awg_h4', '1965444834');
+    if (awgVer === '3.0' || awgVer === '3.1') {
+      if (
+        !isValidNonZeroAwgHpk(
+          uci.get(UCI_PACKAGE, sectionId, 'awg_header_protection_key'),
+        )
+      ) {
+        setDefault(
+          sectionId,
+          'awg_header_protection_key',
+          generateBase64Key(32),
+        );
+      }
+      setDefault(sectionId, 'awg_content_padding_addition', '38-104');
+      for (const sk of ['awg_s1', 'awg_s2', 'awg_s3', 'awg_s4']) {
+        const curS = parseInt(uci.get(UCI_PACKAGE, sectionId, sk) || '0', 10);
+        if (Number.isNaN(curS) || curS < 12) {
+          uci.set(UCI_PACKAGE, sectionId, sk, `${randomIntInRange(15, 45)}`);
+        }
+      }
+      if (awgVer === '3.1') {
+        setDefault(sectionId, 'awg_rekey_after_time', '120');
+        setDefault(sectionId, 'awg_rekey_timeout', '5');
+        setDefault(sectionId, 'awg_reject_after_time', '180');
+        setDefault(sectionId, 'awg_keepalive_timeout', '10');
+        setDefault(sectionId, 'awg_max_handshake_attempts', '10');
+      }
+    }
     tasks.push(generateAwgKeypairsIfMissing(sectionId));
   }
   if (getEffectiveSecurity(sectionId) === 'tls') {
@@ -8169,6 +8319,31 @@ function createServerContent(section, options = {}) {
     opt.modalonly = true;
     opt.rmempty = true;
     if (param.default !== '') opt.default = param.default;
+    if (['awg_s1', 'awg_s2', 'awg_s3', 'awg_s4'].includes(param.name)) {
+      opt.write = function (section_id, formvalue) {
+        const ver = getCurrentOptionValue(section_id, 'awg_version', '2.0');
+        const hpk = getCurrentOptionValue(
+          section_id,
+          'awg_header_protection_key',
+          '',
+        );
+        if ((ver === '3.0' || ver === '3.1') && isValidNonZeroAwgHpk(hpk)) {
+          const parsed = parseInt(`${formvalue ?? ''}`, 10);
+          if (Number.isNaN(parsed) || parsed < 12) {
+            return uci.set(UCI_PACKAGE, section_id, param.name, '20');
+          }
+        }
+        if (formvalue == null || `${formvalue}`.trim() === '') {
+          return uci.unset(UCI_PACKAGE, section_id, param.name);
+        }
+        return uci.set(
+          UCI_PACKAGE,
+          section_id,
+          param.name,
+          `${formvalue}`.trim(),
+        );
+      };
+    }
     if (awgV31TimerNames.includes(param.name)) {
       opt.depends({ protocol: 'awg', awg_version: '3.1' });
     } else if (awgV3ParamNames.includes(param.name)) {
