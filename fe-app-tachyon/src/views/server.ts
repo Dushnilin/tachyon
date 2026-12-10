@@ -1384,11 +1384,23 @@ function getPublicHost(sectionId, options = {}) {
 }
 
 function getServerPort(sectionId) {
+  const protocol = getProtocol(sectionId);
+  if (protocol === 'json_inbound') {
+    try {
+      const parsed = JSON.parse(
+        `${uci.get(UCI_PACKAGE, sectionId, 'inbound_json') || '{}'}`,
+      );
+      if (parsed && Number(parsed.listen_port) > 0) {
+        return `${Number(parsed.listen_port)}`;
+      }
+    } catch {
+      // fall through
+    }
+  }
   const configured = uci.get(UCI_PACKAGE, sectionId, 'listen_port');
   if (configured) {
     return `${configured}`;
   }
-  const protocol = getProtocol(sectionId);
   if (
     routerNetworkEnvCache &&
     routerNetworkEnvCache.recommended_ports &&
@@ -2841,6 +2853,31 @@ function renderInfoClientLink(sectionId, linkContext = {}) {
   let currentLink = computeLink(activeHost);
 
   if (!currentLink && protocol !== 'fptn') {
+    if (protocol === 'json_inbound') {
+      return E(
+        'div',
+        {
+          class: 'alert-message notice',
+          style: 'margin: 1rem 0; text-align: left;',
+        },
+        [
+          E(
+            'strong',
+            {},
+            _(
+              'Automatic client URI and QR export are not supported for custom JSON Inbound',
+            ),
+          ),
+          E(
+            'div',
+            { style: 'margin-top: 0.5rem;' },
+            _(
+              'Configure your client app manually using the parameters from Inbound JSON, or create a standard HTTP+TLS / VLESS server to generate URI, QR code, and PAC.',
+            ),
+          ),
+        ],
+      );
+    }
     return E(
       'div',
       {
@@ -6166,15 +6203,37 @@ function configureServerSection(sectionRef, options = {}) {
     return Promise.resolve(capabilitiesTask)
       .then(async () => {
         const ds = this.map?.data;
+        const hasPendingCreate = Boolean(
+          uci?.state?.creates?.[targetConfig]?.[sectionId],
+        );
         if (
           ds &&
           typeof ds.get === 'function' &&
-          !ds.get(targetConfig, sectionId) &&
-          typeof uci?.unload === 'function' &&
-          typeof uci?.load === 'function'
+          !ds.get(targetConfig, sectionId)
         ) {
-          await Promise.resolve(uci.unload(targetConfig));
-          await Promise.resolve(uci.load(targetConfig));
+          if (
+            !hasPendingCreate &&
+            typeof uci?.unload === 'function' &&
+            typeof uci?.load === 'function'
+          ) {
+            await Promise.resolve(uci.unload(targetConfig));
+            await Promise.resolve(uci.load(targetConfig));
+          }
+          if (
+            !ds.get(targetConfig, sectionId) &&
+            typeof ds.add === 'function'
+          ) {
+            ds.add(targetConfig, this.sectiontype || 'server', sectionId);
+            const snapOpts =
+              this.serverEditSnapshots?.[sectionId]?.values || null;
+            if (snapOpts && typeof uci?.set === 'function') {
+              Object.entries(snapOpts).forEach(([k, v]) => {
+                if (!k.startsWith('.') && v !== undefined) {
+                  uci.set(targetConfig, sectionId, k, v);
+                }
+              });
+            }
+          }
         }
       })
       .then(() => prepareServerModal(sectionId))
@@ -6189,11 +6248,21 @@ function configureServerSection(sectionRef, options = {}) {
 
   sectionRef.handleAdd = function (_ev, name) {
     const configName = this.uciconfig ?? this.map.config;
-    const sectionId = this.map.data.add(configName, this.sectiontype, name);
-    const mapNode = this.getPreviousModalMap();
-    const prevMap = mapNode ? dom.findClassInstance(mapNode) : this.map;
+    const addedId = this.map.data.add(configName, this.sectiontype, name);
+    const sectionId =
+      typeof addedId === 'string' && addedId.trim() ? addedId.trim() : name;
+    const mapNode =
+      typeof this.getPreviousModalMap === 'function'
+        ? this.getPreviousModalMap()
+        : null;
+    const prevMap =
+      mapNode && typeof dom?.findClassInstance === 'function'
+        ? dom.findClassInstance(mapNode)
+        : this.map;
 
-    prevMap.addedSection = sectionId;
+    if (prevMap) {
+      prevMap.addedSection = sectionId;
+    }
     sanitizeUciDeletes(sectionId);
 
     const capabilitiesTask =

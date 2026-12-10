@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: TACHYON\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-10 13:13+0300\n"
-"PO-Revision-Date: 2026-12-10 13:13+0300\n"
+"POT-Creation-Date: 2026-12-10 14:04+0300\n"
+"PO-Revision-Date: 2026-12-10 14:04+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ru\n"
@@ -217,9 +217,6 @@ msgstr "Секция с таким ID уже существует."
 
 msgid "ACTIVE"
 msgstr "АКТИВЕН"
-
-msgid "AI & Watchdog"
-msgstr "ИИ и Watchdog"
 
 msgid "AI API Key"
 msgstr "API-ключ ИИ"
@@ -671,7 +668,7 @@ msgstr "Расширенное булево выражение"
 msgid "Advanced Mode"
 msgstr "Расширенный режим"
 
-msgid "Advanced System"
+msgid "Advanced Settings"
 msgstr "Расширенные настройки"
 
 msgid "Advanced mode: all tabs, conditions, balancers and expert settings"
@@ -1312,6 +1309,9 @@ msgstr "Автоматический выбор User-Agent"
 
 msgid "Automatic WAN Failover"
 msgstr "Автопереключение на резервный WAN (Failover)"
+
+msgid "Automatic client URI and QR export are not supported for custom JSON Inbound"
+msgstr ""
 
 msgid "Automatic component update checks"
 msgstr "Автоматическая проверка обновлений компонентов"
@@ -2552,6 +2552,9 @@ msgstr "Настроить подписку"
 msgid "Configure subscription URL & QR code for inbound servers"
 msgstr "Сгенерировать единую ссылку подписки (URL / QR) из входящих серверов"
 
+msgid "Configure your client app manually using the parameters from Inbound JSON, or create a standard HTTP+TLS / VLESS server to generate URI, QR code, and PAC."
+msgstr ""
+
 msgid "Configured"
 msgstr "Настроено"
 
@@ -3112,9 +3115,6 @@ msgstr "Адрес DNS-сервера"
 
 msgid "DNS Servers"
 msgstr "DNS-серверы"
-
-msgid "DNS Settings"
-msgstr "Настройки DNS"
 
 msgid "DNS Successful Checks Before Recovery"
 msgstr "Успешных проверок DNS до восстановления"
@@ -7730,9 +7730,6 @@ msgstr "Инвертировать результат проверки этог�
 msgid "Netherlands (nl)"
 msgstr "Нидерланды (nl)"
 
-msgid "Network & Interfaces"
-msgstr "Сеть и интерфейсы"
-
 msgid "Network & Route Verification"
 msgstr "Проверка сети и маршрутизации"
 
@@ -11153,9 +11150,6 @@ msgstr "Векторные иконки сервисов (0 мс):"
 msgid "Services"
 msgstr "Сервисы"
 
-msgid "Services & Access"
-msgstr "Сервисы и доступ"
-
 msgid "Services are online and ready! Reloading page..."
 msgstr "Службы запущены и готовы к работе! Перезагрузка страницы..."
 
@@ -13211,9 +13205,6 @@ msgstr "Обновлено %d записей (блокирующих: %d, иск
 msgid "Updated/duplicates:"
 msgstr "Обновлено/дубликаты:"
 
-msgid "Updates & Downloads"
-msgstr "Обновления и загрузки"
-
 msgid "Updates available:"
 msgstr "Доступно обновление:"
 
@@ -14551,6 +14542,24 @@ msgstr "🇱🇻 Латвия (lv)"
 
 msgid "🇵🇱 Poland (pl)"
 msgstr "🇵🇱 Польша (pl)"
+
+msgid "AI & Watchdog"
+msgstr "ИИ и Watchdog"
+
+msgid "Advanced System"
+msgstr "Расширенные настройки"
+
+msgid "DNS Settings"
+msgstr "Настройки DNS"
+
+msgid "Network & Interfaces"
+msgstr "Сеть и интерфейсы"
+
+msgid "Services & Access"
+msgstr "Сервисы и доступ"
+
+msgid "Updates & Downloads"
+msgstr "Обновления и загрузки"
 
 msgid "Hex or binary junk payload"
 msgstr "Hex или бинарный мусор"

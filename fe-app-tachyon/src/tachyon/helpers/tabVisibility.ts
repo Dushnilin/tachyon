@@ -43,3 +43,37 @@ export function isTabVisibleInUci(
   }
   return !isOff(get(`show_tab_${tabId}`));
 }
+
+export function syncSubTabMenuVisibility(
+  rootEl: { querySelectorAll?: (selector: string) => any } | null | undefined,
+  menuSelector: string,
+  itemSelector: string,
+  getVisibilityKey: (li: any) => string,
+  isVisible: (visKey: string) => boolean,
+): number {
+  if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return 0;
+  const menus = Array.from(
+    rootEl.querySelectorAll(menuSelector) || [],
+  ) as any[];
+  let totalVisible = 0;
+  for (const menu of menus) {
+    if (!menu || typeof menu.querySelectorAll !== 'function') continue;
+    const items = Array.from(
+      menu.querySelectorAll(itemSelector) || [],
+    ) as any[];
+    let menuVisible = 0;
+    for (const li of items) {
+      const key = getVisibilityKey(li);
+      const vis = key ? isVisible(key) : true;
+      if (li.style) {
+        li.style.display = vis ? '' : 'none';
+      }
+      if (vis) menuVisible += 1;
+    }
+    if (menu.style) {
+      menu.style.display = menuVisible <= 1 ? 'none' : '';
+    }
+    totalVisible += menuVisible;
+  }
+  return totalVisible;
+}

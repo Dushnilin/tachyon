@@ -1648,10 +1648,12 @@ export function openConnectionWizardModal(
 
   const existingSections = (
     uciObj.sections(TACHYON_UCI_PACKAGE, 'section') || []
-  ).map((s: any) => ({
-    id: s['.name'],
-    label: s.label || s.name || s['.name'],
-  }));
+  )
+    .filter((s: any) => Boolean(s && s['.name']))
+    .map((s: any) => ({
+      id: s['.name'],
+      label: s.label || s.name || s['.name'],
+    }));
   if (existingSections.length > 0) {
     targetExistingSection = existingSections[0].id;
     inboundRoutingSection = existingSections[0].id;
@@ -8343,7 +8345,13 @@ export function openConnectionWizardModal(
 
   async function finishInboundWizard(applyImmediately = false) {
     const label = inboundName.trim() || `Tachyon ${inboundProto.toUpperCase()}`;
-    const srvId = sanitizeId(label, 'srv');
+    const baseSrvId = sanitizeId(label, 'srv');
+    let srvId = baseSrvId;
+    let srvSuffix = 1;
+    while (uciObj.get(TACHYON_UCI_PACKAGE, srvId)) {
+      srvSuffix += 1;
+      srvId = `${baseSrvId}_${srvSuffix}`;
+    }
     const certPath = `/etc/tachyon/server-certs/${srvId}.crt`;
     const keyPath = `/etc/tachyon/server-certs/${srvId}.key`;
     const defaultTlsSni =
@@ -8446,7 +8454,7 @@ export function openConnectionWizardModal(
         uciObj.sections(TACHYON_UCI_PACKAGE, 'server') || [];
       const usedSubnets = new Set<string>();
       for (const s of serverSections) {
-        if (s['.name'] === srvId) continue;
+        if (!s || !s['.name'] || s['.name'] === srvId) continue;
         const la = uciObj.get(
           TACHYON_UCI_PACKAGE,
           s['.name'],

@@ -3287,7 +3287,7 @@ function createMenuTabsOrderWidget(option, section_id) {
       id: 'telegram',
       groupKey: 'settings',
       group: _tr('Настройки', 'Settings'),
-      label: _tr('Телеграм-бот', 'Telegram Bot'),
+      label: _tr('Telegram-бот', 'Telegram Bot'),
       desc: _tr(
         'Удаленное управление через Telegram',
         'Remote management Telegram daemon',
@@ -3323,7 +3323,7 @@ function createMenuTabsOrderWidget(option, section_id) {
       id: 'settings',
       groupKey: 'settings',
       group: _tr('Настройки', 'Settings'),
-      label: _tr('Интерфейс и меню', 'Menu & Navigation'),
+      label: _tr('Дашборд и интерфейс', 'Dashboard & Interface'),
       desc: _tr(
         'Управление боковым меню, вкладками и видом дашборда',
         'Sidebar navigation, tabs order and dashboard layout',
@@ -4154,12 +4154,12 @@ function createSettingsContent(section, capabilities) {
     'navigation',
     _tr('Дашборд и интерфейс', 'Dashboard & Interface'),
   );
-  section.tab('dns', _('DNS Settings'));
-  section.tab('network', _('Network & Interfaces'));
-  section.tab('services', _('Services & Access'));
-  section.tab('updates', _('Updates & Downloads'));
-  section.tab('ai', _('AI & Watchdog'));
-  section.tab('advanced', _('Advanced System'));
+  section.tab('dns', _tr('DNS и защита', 'DNS & Protection'));
+  section.tab('network', _tr('Сеть и TUN', 'Network & TUN'));
+  section.tab('services', _tr('Сервисы и порты', 'Services & Ports'));
+  section.tab('updates', _tr('Обновления списков', 'Lists & Presets'));
+  section.tab('ai', _tr('ИИ и Watchdog', 'AI & Watchdog'));
+  section.tab('advanced', _tr('Расширенные настройки', 'Advanced Settings'));
 
   // ── Navigation & Menu Settings ──────────────────────────────────────────
 

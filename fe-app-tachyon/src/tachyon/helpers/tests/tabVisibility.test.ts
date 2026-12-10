@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isTabVisibleInUci } from '../tabVisibility';
+import { isTabVisibleInUci, syncSubTabMenuVisibility } from '../tabVisibility';
 
 function uciMap(
   values: Record<string, string>,
@@ -90,5 +90,66 @@ describe('isTabVisibleInUci', () => {
     expect(
       isTabVisibleInUci('settings_ai', uciMap({ show_tab_settings_ai: '0' })),
     ).toBe(false);
+  });
+});
+
+describe('syncSubTabMenuVisibility', () => {
+  it('hides disabled subtabs and collapses the tab menu when <= 1 tab remains visible', () => {
+    const makeLi = (attr: string, val: string) => ({
+      style: { display: '' },
+      getAttribute: (name: string) => (name === attr ? val : null),
+    });
+    const settingsTabs = [
+      makeLi('data-tab', 'navigation'),
+      makeLi('data-tab', 'dns'),
+      makeLi('data-tab', 'network'),
+    ];
+    const settingsMenu = {
+      style: { display: '' },
+      querySelectorAll: () => settingsTabs,
+    };
+    const root = {
+      querySelectorAll: (sel: string) =>
+        sel === '.cbi-tabmenu' ? [settingsMenu] : [],
+    };
+
+    const hiddenCfg = uciMap({
+      show_tab_settings_dns: '0',
+      show_tab_settings_network: '0',
+    });
+    const visibleCount = syncSubTabMenuVisibility(
+      root,
+      '.cbi-tabmenu',
+      ':scope > li[data-tab]',
+      (li) => {
+        const tab = li.getAttribute('data-tab') || '';
+        return tab === 'navigation' ? 'settings' : `settings_${tab}`;
+      },
+      (key) => isTabVisibleInUci(key, hiddenCfg),
+    );
+    expect(visibleCount).toBe(1);
+    expect(settingsTabs[0].style.display).toBe('');
+    expect(settingsTabs[1].style.display).toBe('none');
+    expect(settingsTabs[2].style.display).toBe('none');
+    expect(settingsMenu.style.display).toBe('none');
+
+    const partialCfg = uciMap({
+      show_tab_settings_dns: '1',
+      show_tab_settings_network: '0',
+    });
+    const visibleTwo = syncSubTabMenuVisibility(
+      root,
+      '.cbi-tabmenu',
+      ':scope > li[data-tab]',
+      (li) => {
+        const tab = li.getAttribute('data-tab') || '';
+        return tab === 'navigation' ? 'settings' : `settings_${tab}`;
+      },
+      (key) => isTabVisibleInUci(key, partialCfg),
+    );
+    expect(visibleTwo).toBe(2);
+    expect(settingsTabs[1].style.display).toBe('');
+    expect(settingsTabs[2].style.display).toBe('none');
+    expect(settingsMenu.style.display).toBe('');
   });
 });

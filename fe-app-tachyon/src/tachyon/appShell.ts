@@ -1,7 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { svgEl } from '../helpers';
 import { writeLocalStorageIfChanged } from '../helpers/storage';
-import { isTabVisibleInUci } from './helpers/tabVisibility';
+import {
+  isTabVisibleInUci,
+  syncSubTabMenuVisibility,
+} from './helpers/tabVisibility';
 import { isTabAllowedInEdition } from './helpers/edition';
 import {
   showToast,
@@ -3390,8 +3393,20 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
           uiMode === 'simple'
             ? tr('Система и бэкап', 'System & Backup')
             : advTabLink.dataset.origLabel ||
-              tr('Расширенные системные', 'Advanced System');
+              tr('Расширенные настройки', 'Advanced Settings');
       }
+
+      syncSubTabMenuVisibility(
+        settingsSec,
+        '.cbi-tabmenu',
+        ':scope > li[data-tab]',
+        (li) => {
+          const tab = String(li?.getAttribute?.('data-tab') || '').trim();
+          if (!tab || tab === 'navigation') return 'settings';
+          return `settings_${tab}`;
+        },
+        (visId) => isLuciTabVisibleInUci(visId, options.isTabVisible),
+      );
 
       if (!settingsSec.dataset.shellSubTabDelegated) {
         settingsSec.dataset.shellSubTabDelegated = 'true';
@@ -3436,6 +3451,22 @@ export function mountTachyonAppShell(options: MountAppShellOptions = {}): void {
           switchSettingsInternalSubTab(settingsSec, currentSubTab, true);
         }
       }
+    }
+
+    const sectionPaneEl = mapEl.querySelector<HTMLElement>(
+      '#cbi-tachyon-section',
+    );
+    if (sectionPaneEl) {
+      syncSubTabMenuVisibility(
+        sectionPaneEl,
+        '.tachyon-section-subtabs',
+        ':scope > li[data-subtab]',
+        (li) => {
+          const sub = String(li?.getAttribute?.('data-subtab') || '').trim();
+          return sub === 'sections' ? 'section' : sub;
+        },
+        (visId) => isLuciTabVisibleInUci(visId, options.isTabVisible),
+      );
     }
 
     // Mount Quick Action Toolbar banners across workspace panes

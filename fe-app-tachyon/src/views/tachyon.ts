@@ -3094,10 +3094,10 @@ const EntryPoint = {
       }
 
       const subTabsDef = [
-        { key: 'sections', label: _('Sections') },
-        { key: 'conditions', label: _('Conditions') },
-        { key: 'outbounds', label: _('Outbounds') },
-        { key: 'balancers', label: _('Balancers') },
+        { key: 'sections', label: _('Sections'), visId: 'section' },
+        { key: 'conditions', label: _('Conditions'), visId: 'conditions' },
+        { key: 'outbounds', label: _('Outbounds'), visId: 'outbounds' },
+        { key: 'balancers', label: _('Balancers'), visId: 'balancers' },
       ];
 
       const paneSections = E(
@@ -3174,6 +3174,7 @@ const EntryPoint = {
         }
       };
 
+      let visibleSubTabsCount = 0;
       const subTabMenu = E(
         'ul',
         {
@@ -3181,7 +3182,8 @@ const EntryPoint = {
           style: 'margin: 0 0 14px 0;',
         },
         subTabsDef.map(({ key, label, visId }) => {
-          const isVis = key === 'sections' || isTabVisible(visId);
+          const isVis = isTabVisible(visId);
+          if (isVis) visibleSubTabsCount += 1;
           const li = E(
             'li',
             {
@@ -3209,6 +3211,9 @@ const EntryPoint = {
           return li;
         }),
       );
+      if (visibleSubTabsCount <= 1) {
+        subTabMenu.style.display = 'none';
+      }
 
       secEl.appendChild(subTabMenu);
       secEl.appendChild(paneSections);

@@ -2201,6 +2201,14 @@ function openStudioCreateModal(
       }
 
       onCreated();
+      if (type === 'server') {
+        if (typeof sectionRef.renderMoreOptionsModal === 'function') {
+          window.setTimeout(() => {
+            sectionRef.renderMoreOptionsModal(uciId);
+          }, 20);
+        }
+        return;
+      }
       notifyUciChanged().finally(async () => {
         onCreated();
         if (typeof sectionRef.renderMoreOptionsModal !== 'function') {
@@ -3545,17 +3553,11 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
             type: 'button',
             class: 'tachyon-studio-btn tachyon-studio-btn--ghost',
             click: () => {
-              if (type === 'server') {
-                const wizBtn = containerEl.querySelector(
-                  '.tachyon-inbounds-server-header button',
-                ) as HTMLElement | null;
-                if (wizBtn) {
-                  wizBtn.click();
-                  return;
-                }
-              }
               openConnectionWizardModal({
                 initialDirection: type === 'server' ? 'inbound' : 'outbound',
+                onComplete: () => {
+                  renderDeck();
+                },
               });
             },
           },
@@ -6605,20 +6607,32 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
     if (type === 'server') {
       const name = raw.name || raw.label || sid;
       const proto = String(raw.protocol || 'vless').toLowerCase();
+      let parsedJsonInbound: any = null;
+      if (proto === 'json_inbound' && typeof raw.inbound_json === 'string') {
+        try {
+          parsedJsonInbound = JSON.parse(raw.inbound_json);
+        } catch {
+          parsedJsonInbound = null;
+        }
+      }
       const port =
-        raw.listen_port ||
-        raw.port ||
-        (proto === 'mieru'
-          ? '2012-2022'
-          : proto === 'awg'
-            ? '51820'
-            : proto === 'hysteria2' || proto === 'tuic'
-              ? '8443'
-              : '443');
+        proto === 'json_inbound' && parsedJsonInbound?.listen_port
+          ? String(parsedJsonInbound.listen_port)
+          : raw.listen_port ||
+            raw.port ||
+            (proto === 'mieru'
+              ? '2012-2022'
+              : proto === 'awg'
+                ? '51820'
+                : proto === 'hysteria2' || proto === 'tuic'
+                  ? '8443'
+                  : '443');
       const transport = String(
-        proto === 'mieru'
-          ? raw.mieru_transport || 'TCP'
-          : raw.transport ||
+        proto === 'json_inbound' && parsedJsonInbound?.type
+          ? `JSON:${parsedJsonInbound.type}`
+          : proto === 'mieru'
+            ? raw.mieru_transport || 'TCP'
+            : raw.transport ||
               (proto === 'hysteria2' || proto === 'tuic' || proto === 'masque'
                 ? 'QUIC'
                 : proto === 'awg'
@@ -6626,14 +6640,18 @@ export function mountTachyonStudioDeck(options: StudioDeckMountOptions): void {
                   : 'TCP'),
       ).toUpperCase();
       const security = String(
-        raw.security ||
-          (proto === 'vless'
-            ? 'REALITY'
-            : proto === 'awg'
-              ? 'AWG 2.0'
-              : proto === 'mieru'
-                ? 'AEAD'
-                : 'TLS'),
+        proto === 'json_inbound'
+          ? parsedJsonInbound?.tls?.enabled
+            ? 'TLS'
+            : 'NONE'
+          : raw.security ||
+              (proto === 'vless'
+                ? 'REALITY'
+                : proto === 'awg'
+                  ? 'AWG 2.0'
+                  : proto === 'mieru'
+                    ? 'AEAD'
+                    : 'TLS'),
       ).toUpperCase();
 
       let routingMode = String(raw.routing_mode || 'rules').toLowerCase();

@@ -219,4 +219,88 @@ describe('issues #759 and #726 UI regression fixes', () => {
     ]);
     expect(superRender).toHaveBeenCalledTimes(1);
   });
+
+  it('#726-B3 renderMoreOptionsModal preserves pending creates and recovers missing section without crashing, and getClientPort reads json_inbound listen_port', async () => {
+    const uciStore: Record<string, Record<string, any>> = {
+      srv_json: {
+        '.name': 'srv_json',
+        protocol: 'json_inbound',
+        inbound_json: JSON.stringify({ type: 'http', listen_port: 8444 }),
+      },
+    };
+    const dataMapStore: Record<string, Record<string, any>> = {};
+    const unloadSpy = vi.fn(async () => {});
+    const loadSpy = vi.fn(async () => {});
+
+    g._ = (s: string) => s;
+    g.main = { TACHYON_UCI_PACKAGE: 'tachyon' };
+    g.rpc = { declare: () => () => Promise.resolve({}) };
+    g.baseclass = { extend: (obj: any) => obj };
+    g.dom = {};
+    g.fs = { exec: () => Promise.resolve({ code: 0 }) };
+    g.ui = {};
+    g.location = { hostname: '192.168.1.1' };
+    g.window = { location: { hostname: '192.168.1.1' } };
+    g.uci = {
+      state: {
+        creates: {
+          tachyon: {
+            srv_pending: { '.name': 'srv_pending', protocol: 'vless' },
+          },
+        },
+      },
+      get: (_pkg: string, sid: string, opt?: string) => {
+        const obj = uciStore[sid] ?? dataMapStore[sid];
+        if (!obj) return null;
+        return opt ? (obj[opt] ?? null) : obj;
+      },
+      set: (_pkg: string, sid: string, opt: string, val: any) => {
+        dataMapStore[sid] = dataMapStore[sid] || { '.name': sid };
+        dataMapStore[sid][opt] = val;
+      },
+      unset: () => {},
+      sections: () => [],
+      unload: unloadSpy,
+      load: loadSpy,
+    };
+    g.form = {
+      GridSection: {
+        prototype: {
+          renderMoreOptionsModal: vi.fn(function (this: any, sid: string) {
+            const rec = this.map.data.get(this.map.config, sid);
+            if (!rec) {
+              throw new TypeError(
+                "Cannot read properties of null (reading '.name')",
+              );
+            }
+            return rec['.name'];
+          }),
+        },
+      },
+    };
+
+    const serverMod = await import('../../views/server');
+    const serverView = serverMod.default;
+    const sectionRef: any = {
+      uciconfig: 'tachyon',
+      sectiontype: 'server',
+      map: {
+        config: 'tachyon',
+        data: {
+          get: (_cfg: string, sid: string) => dataMapStore[sid] ?? null,
+          add: (_cfg: string, _type: string, sid: string) => {
+            dataMapStore[sid] = { '.name': sid };
+            return sid;
+          },
+        },
+      },
+    };
+    serverView.configureServerSection(sectionRef, {});
+
+    const res = await sectionRef.renderMoreOptionsModal('srv_pending', {});
+    expect(res).toBe('srv_pending');
+    expect(unloadSpy).not.toHaveBeenCalled();
+    expect(loadSpy).not.toHaveBeenCalled();
+    expect(serverView.getClientPort('srv_json')).toBe('8444');
+  });
 });

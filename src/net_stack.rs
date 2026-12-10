@@ -4311,7 +4311,10 @@ pub(crate) fn parse_main_non_default_cidrs(output: &str, is_v6: bool) -> Vec<Str
 }
 
 async fn del_ip_rule_all(ip6: bool, args: &[&str]) {
-    for _ in 0..8 {
+    // Firmware `rt_tables` aliasing (e.g. `100 wan0` on ASUSWRT-Merlin) used to hide
+    // our own rules from the reconciler, causing duplicate rule accumulation over passes.
+    // Prune with a generous bound so one cleanup pass can clear stale piles.
+    for _ in 0..512 {
         let mut full_args: Vec<&str> = Vec::with_capacity(args.len() + 3);
         if ip6 {
             full_args.push("-6");
@@ -8135,20 +8138,25 @@ fn build_firewall_sync_commands(store: &RouterStoreData, uci_show: &str) -> Vec<
             continue;
         }
         let sec_name = format!("tachyon_srv_{}", sanitize_firewall_section_id(&srv.id));
+        let proto_lower = eff_proto.trim().to_ascii_lowercase();
+        let transport_lower = srv.transport.trim().to_ascii_lowercase();
         let proto = if matches!(
-            eff_proto.as_str(),
+            proto_lower.as_str(),
             "awg" | "wireguard" | "hysteria2" | "tuic" | "masque" | "wdtt"
-        ) || (eff_proto == "trusttunnel" && srv.trusttunnel_quic)
+        ) || (proto_lower == "trusttunnel" && srv.trusttunnel_quic)
             || (matches!(
-                eff_proto.as_str(),
+                proto_lower.as_str(),
                 "vless" | "vmess" | "trojan" | "shadowsocks" | "ss"
-            ) && matches!(
-                srv.transport.trim().to_ascii_lowercase().as_str(),
-                "kcp" | "mkcp" | "quic"
-            )) {
+            ) && matches!(transport_lower.as_str(), "kcp" | "mkcp" | "quic"))
+        {
             "udp"
-        } else {
+        } else if matches!(
+            proto_lower.as_str(),
+            "shadowsocks" | "ss" | "socks" | "mixed" | "mieru" | "tewfai" | "json_inbound"
+        ) {
             "tcp udp"
+        } else {
+            "tcp"
         }
         .to_string();
 
@@ -9265,11 +9273,82 @@ fn rule_line_has_fwmark(line: &str, hex_no_prefix: &str) -> bool {
     false
 }
 
-fn rule_line_table_is_tproxy(line: &str) -> bool {
+/// Parse `rt_tables` content and return unique lowercase aliases mapped to `table_number`.
+/// Format per iproute2: `<number> <name> [# comment]`, e.g. ASUSWRT-Merlin ships `100 wan0`.
+fn parse_rt_tables_aliases(content: &str, table_number: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for raw_line in content.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(number), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if number.eq_ignore_ascii_case(table_number) {
+            let alias = name.to_ascii_lowercase();
+            if !names.contains(&alias) {
+                names.push(alias);
+            }
+        }
+    }
+    names
+}
+
+fn push_rt_tables_aliases_from_str(names: &mut Vec<String>, content: &str) {
+    for alias in parse_rt_tables_aliases(content, TPROXY_ROUTE_TABLE) {
+        if !names.contains(&alias) {
+            names.push(alias);
+        }
+    }
+}
+
+/// Firmware `rt_tables` aliases (e.g. `wan0`) that resolve to the numeric TPROXY
+/// route table (`100`). Read once per process from standard iproute2 locations.
+fn tproxy_route_table_aliases() -> &'static [String] {
+    static ALIASES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    ALIASES.get_or_init(|| {
+        let mut names = Vec::new();
+        for path in [
+            "/etc/iproute2/rt_tables",
+            "/opt/etc/iproute2/rt_tables",
+            "/usr/share/iproute2/rt_tables",
+        ] {
+            if let Ok(raw) = std::fs::read_to_string(path) {
+                push_rt_tables_aliases_from_str(&mut names, &raw);
+            }
+        }
+        for dir in ["/etc/iproute2/rt_tables.d", "/opt/etc/iproute2/rt_tables.d"] {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|ext| ext.to_str()) == Some("conf")
+                        && let Ok(raw) = std::fs::read_to_string(&path)
+                    {
+                        push_rt_tables_aliases_from_str(&mut names, &raw);
+                    }
+                }
+            }
+        }
+        names
+    })
+}
+
+/// True when a rule/route table token refers to the TPROXY route table: the numeric id,
+/// the `tachyon` alias, or a firmware alias from `rt_tables`.
+fn is_tproxy_route_table_token(token: &str, aliases: &[String]) -> bool {
+    let token = token.trim().to_ascii_lowercase();
+    !token.is_empty()
+        && (token == TPROXY_ROUTE_TABLE
+            || token == "tachyon"
+            || aliases.iter().any(|a| a == &token))
+}
+
+fn rule_line_table_is_tproxy_with_aliases(line: &str, aliases: &[String]) -> bool {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     tokens.windows(2).any(|pair| {
-        (pair[0] == "lookup" || pair[0] == "table")
-            && (pair[1] == TPROXY_ROUTE_TABLE || pair[1] == "tachyon")
+        (pair[0] == "lookup" || pair[0] == "table") && is_tproxy_route_table_token(pair[1], aliases)
     })
 }
 
@@ -9333,11 +9412,18 @@ fn parse_unconditional_main_rule_pref(line: &str) -> Option<u32> {
 }
 
 /// Strict allowlist parser for global unscoped TProxy RPDB rules (`pref 98`/`99`):
-/// `<pref>: from all fwmark <val>/<mask> (lookup|table) (100|tachyon) [proto <p>]`
+/// `<pref>: from all fwmark <val>/<mask> (lookup|table) (100|tachyon|<rt_tables alias>) [proto <p>]`
 /// Requires an explicit numeric priority and an explicit single-bit mask (`mask == val`) so
 /// exact-match rules without a mask and any scoping/suppressing modifiers (`iif`, `oif`,
 /// `not`, `from <cidr>`, `suppress_prefixlength`, `tun_id`, etc.) are rejected.
 fn parse_strict_global_tproxy_rule(line: &str) -> Option<(u32, String)> {
+    parse_strict_global_tproxy_rule_with_aliases(line, tproxy_route_table_aliases())
+}
+
+fn parse_strict_global_tproxy_rule_with_aliases(
+    line: &str,
+    aliases: &[String],
+) -> Option<(u32, String)> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
     let pref = parse_rule_priority(tokens.first().copied()?)?;
     let mut i = 1usize;
@@ -9372,7 +9458,7 @@ fn parse_strict_global_tproxy_rule(line: &str) -> Option<(u32, String)> {
                     return None;
                 }
                 let tbl = *tokens.get(i + 1)?;
-                if tbl != TPROXY_ROUTE_TABLE && tbl != "tachyon" {
+                if !is_tproxy_route_table_token(tbl, aliases) {
                     return None;
                 }
                 saw_tproxy_tbl = true;
@@ -9396,6 +9482,10 @@ fn parse_strict_global_tproxy_rule(line: &str) -> Option<(u32, String)> {
 }
 
 pub(crate) fn has_legacy_tproxy_rpdb_conflict(rules_output: &str) -> bool {
+    has_legacy_tproxy_rpdb_conflict_with_aliases(rules_output, tproxy_route_table_aliases())
+}
+
+fn has_legacy_tproxy_rpdb_conflict_with_aliases(rules_output: &str, aliases: &[String]) -> bool {
     rules_output.lines().any(|raw| {
         let line = raw.trim().to_ascii_lowercase();
         let is_legacy_mark = rule_line_has_fwmark(&line, "4000000");
@@ -9408,7 +9498,8 @@ pub(crate) fn has_legacy_tproxy_rpdb_conflict(rules_output: &str) -> bool {
             .collect::<Vec<_>>()
             .windows(2)
             .any(|p| (p[0] == "lookup" || p[0] == "table") && p[1] == "main");
-        (rule_line_table_is_tproxy(&line) && !is_iif_lo) || (is_main_tbl && is_iif_lo)
+        (rule_line_table_is_tproxy_with_aliases(&line, aliases) && !is_iif_lo)
+            || (is_main_tbl && is_iif_lo)
     })
 }
 
@@ -9506,6 +9597,10 @@ pub(crate) fn has_strict_tproxy_iif_lo_rule(
 }
 
 pub(crate) fn has_tproxy_rpdb_rules(rules_output: &str) -> bool {
+    has_tproxy_rpdb_rules_with_aliases(rules_output, tproxy_route_table_aliases())
+}
+
+fn has_tproxy_rpdb_rules_with_aliases(rules_output: &str, aliases: &[String]) -> bool {
     let expected_lo_pref: u32 = TPROXY_RULE_PRIO_LO.parse().unwrap_or(97);
     let expected_lan_pref: u32 = TPROXY_RULE_PRIO_LAN.parse().unwrap_or(98);
     let expected_router_pref: u32 = TPROXY_RULE_PRIO_ROUTER.parse().unwrap_or(99);
@@ -9513,13 +9608,13 @@ pub(crate) fn has_tproxy_rpdb_rules(rules_output: &str) -> bool {
     let mut lan_pref: Option<u32> = None;
     let mut router_pref: Option<u32> = None;
     let has_lo_rule = has_strict_tproxy_iif_lo_rule(rules_output, expected_lo_pref, TPROXY_FWMARK);
-    let has_legacy_conflict = has_legacy_tproxy_rpdb_conflict(rules_output);
+    let has_legacy_conflict = has_legacy_tproxy_rpdb_conflict_with_aliases(rules_output, aliases);
     for raw in rules_output.lines() {
         let line = raw.trim().to_ascii_lowercase();
         if let Some(main_pref) = parse_unconditional_main_rule_pref(&line) {
             min_main_pref = min_main_pref.min(main_pref);
         }
-        if let Some((pref, mark)) = parse_strict_global_tproxy_rule(&line) {
+        if let Some((pref, mark)) = parse_strict_global_tproxy_rule_with_aliases(&line, aliases) {
             if mark == "20000000" && pref == expected_lan_pref {
                 lan_pref = Some(pref);
             } else if mark == "10000000" && pref == expected_router_pref {
@@ -10618,7 +10713,7 @@ fd001122334455660000000000000001 05 40 00 80   br-lan
         );
         assert!(
             cmds.iter()
-                .any(|c| c == &vec!["set", "firewall.tachyon_srv_VlessReality.proto=tcp udp"])
+                .any(|c| c == &vec!["set", "firewall.tachyon_srv_VlessReality.proto=tcp"])
         );
 
         let matching_uci = "\
@@ -10626,7 +10721,7 @@ firewall.tachyon_srv_VlessReality=rule
 firewall.tachyon_srv_VlessReality.name='Tachyon server VlessReality'
 firewall.tachyon_srv_VlessReality.src='wan'
 firewall.tachyon_srv_VlessReality.dest_port='8445'
-firewall.tachyon_srv_VlessReality.proto='tcp udp'
+firewall.tachyon_srv_VlessReality.proto='tcp'
 firewall.tachyon_srv_VlessReality.target='ACCEPT'
 firewall.tachyon_srv_VlessReality.enabled='1'
 firewall.tachyon_srv_StaleOld=rule
@@ -10645,11 +10740,67 @@ firewall.tachyon_srv_StaleOld.target='ACCEPT'
 firewall.tachyon_srv_VlessReality=rule
 firewall.tachyon_srv_VlessReality.src='wan'
 firewall.tachyon_srv_VlessReality.dest_port='8445'
-firewall.tachyon_srv_VlessReality.proto='tcp udp'
+firewall.tachyon_srv_VlessReality.proto='tcp'
 firewall.tachyon_srv_VlessReality.target='ACCEPT'
 firewall.tachyon_srv_VlessReality.enabled='1'
 ";
         assert!(build_firewall_sync_commands(&store, clean_uci).is_empty());
+
+        // Verify per-protocol transport precision: mtproto/http -> tcp, ss -> tcp udp, hysteria2 -> udp
+        let mut store2 = RouterStoreData::default();
+        store2.servers.push(crate::store::InboundServer {
+            id: "Mtproto".to_string(),
+            enabled: true,
+            protocol: "mtproto".to_string(),
+            listen_port: 8446,
+            open_firewall_port: true,
+            ..Default::default()
+        });
+        store2.servers.push(crate::store::InboundServer {
+            id: "HttpTls".to_string(),
+            enabled: true,
+            protocol: "http".to_string(),
+            listen_port: 8080,
+            open_firewall_port: true,
+            ..Default::default()
+        });
+        store2.servers.push(crate::store::InboundServer {
+            id: "SsMix".to_string(),
+            enabled: true,
+            protocol: "shadowsocks".to_string(),
+            listen_port: 8388,
+            open_firewall_port: true,
+            ..Default::default()
+        });
+        store2.servers.push(crate::store::InboundServer {
+            id: "Hy2".to_string(),
+            enabled: true,
+            protocol: "hysteria2".to_string(),
+            listen_port: 8443,
+            open_firewall_port: true,
+            ..Default::default()
+        });
+        let cmds2 = build_firewall_sync_commands(&store2, "");
+        assert!(
+            cmds2
+                .iter()
+                .any(|c| c == &vec!["set", "firewall.tachyon_srv_Mtproto.proto=tcp"])
+        );
+        assert!(
+            cmds2
+                .iter()
+                .any(|c| c == &vec!["set", "firewall.tachyon_srv_HttpTls.proto=tcp"])
+        );
+        assert!(
+            cmds2
+                .iter()
+                .any(|c| c == &vec!["set", "firewall.tachyon_srv_SsMix.proto=tcp udp"])
+        );
+        assert!(
+            cmds2
+                .iter()
+                .any(|c| c == &vec!["set", "firewall.tachyon_srv_Hy2.proto=udp"])
+        );
     }
 
     #[test]
@@ -13369,6 +13520,106 @@ fe80::/64 dev br0 proto kernel metric 256
         assert!(has_tproxy_local_route(
             "local any dev lo table 100 proto static\n",
             true
+        ));
+    }
+
+    #[test]
+    fn test_rt_tables_alias_parsing() {
+        let asus_rt_tables = "\
+#
+# reserved values
+#
+255\tlocal
+254\tmain
+253\tdefault
+0\tunspec
+#
+# local
+#
+100\twan0
+100\twan0#comment
+100\twan0_alt # trailing comment
+111\tovpnc1
+116\twgc1
+200\twan1
+";
+        let aliases = parse_rt_tables_aliases(asus_rt_tables, TPROXY_ROUTE_TABLE);
+        assert_eq!(aliases, vec!["wan0".to_string(), "wan0_alt".to_string()]);
+
+        assert!(is_tproxy_route_table_token("100", &aliases));
+        assert!(is_tproxy_route_table_token("tachyon", &aliases));
+        assert!(is_tproxy_route_table_token("wan0", &aliases));
+        assert!(is_tproxy_route_table_token("WAN0", &aliases));
+        assert!(is_tproxy_route_table_token("wan0_alt", &aliases));
+        assert!(!is_tproxy_route_table_token("1000", &aliases));
+        assert!(!is_tproxy_route_table_token("main", &aliases));
+        assert!(!is_tproxy_route_table_token("wan1", &aliases));
+        assert!(!is_tproxy_route_table_token("", &aliases));
+    }
+
+    #[test]
+    fn test_strict_tproxy_rule_accepts_rt_tables_alias() {
+        let aliases = parse_rt_tables_aliases("100\twan0\n200\twan1\n", TPROXY_ROUTE_TABLE);
+        assert_eq!(
+            parse_strict_global_tproxy_rule_with_aliases(
+                "98:\tfrom all fwmark 0x20000000/0x20000000 lookup wan0",
+                &aliases
+            ),
+            Some((98, "20000000".to_string()))
+        );
+        assert_eq!(
+            parse_strict_global_tproxy_rule_with_aliases(
+                "99:\tfrom all fwmark 0x10000000/0x10000000 table wan0",
+                &aliases
+            ),
+            Some((99, "10000000".to_string()))
+        );
+        assert_eq!(
+            parse_strict_global_tproxy_rule_with_aliases(
+                "98:\tfrom all fwmark 0x20000000/0x20000000 lookup wan1",
+                &aliases
+            ),
+            None
+        );
+        assert!(rule_line_table_is_tproxy_with_aliases(
+            "98: from all fwmark 0x20000000/0x20000000 lookup wan0",
+            &aliases
+        ));
+        assert!(!rule_line_table_is_tproxy_with_aliases(
+            "96: from all fwmark 0x10000000/0x10000000 lookup wan1",
+            &aliases
+        ));
+    }
+
+    #[test]
+    fn test_merlin_rt_tables_alias_rpdb_rules() {
+        let aliases = parse_rt_tables_aliases("100\twan0\n200\twan1\n", TPROXY_ROUTE_TABLE);
+        let merlin_rules = "\
+0:\tfrom all lookup local
+95:\tfrom all fwmark 0x4000000/0x4000000 iif br0 lookup 1000
+96:\tfrom all fwmark 0x10000000/0x10000000 lookup 1000
+97:\tfrom all fwmark 0x20000000/0x20000000 iif lo lookup main
+98:\tfrom all fwmark 0x20000000/0x20000000 lookup wan0
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup wan0
+32766:\tfrom all lookup main
+32767:\tfrom all lookup default
+";
+        assert!(has_tproxy_rpdb_rules_with_aliases(merlin_rules, &aliases));
+        assert!(!has_legacy_tproxy_rpdb_conflict_with_aliases(
+            merlin_rules,
+            &aliases
+        ));
+        assert!(!has_tproxy_rpdb_rules_with_aliases(merlin_rules, &[]));
+
+        let legacy_conflict_rules =
+            format!("{merlin_rules}98:\tfrom all fwmark 0x4000000/0x4000000 lookup wan0\n");
+        assert!(has_legacy_tproxy_rpdb_conflict_with_aliases(
+            &legacy_conflict_rules,
+            &aliases
+        ));
+        assert!(!has_tproxy_rpdb_rules_with_aliases(
+            &legacy_conflict_rules,
+            &aliases
         ));
     }
 
