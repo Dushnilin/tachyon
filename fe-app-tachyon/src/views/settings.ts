@@ -6089,6 +6089,505 @@ function createSettingsContent(section, capabilities) {
   o.default = '3';
   o.rmempty = false;
 
+  const routingProfilesOpt = section.taboption(
+    'network',
+    form.DummyValue,
+    '_routing_profiles_panel',
+    _tr(
+      'Сценарии маршрутизации (Резерв / mwan3 / Белые списки)',
+      'Routing Profiles (Backup WAN / mwan3 / Whitelist)',
+    ),
+  );
+  routingProfilesOpt.rawhtml = true;
+  routingProfilesOpt.renderWidget = function () {
+    const root = E(
+      'div',
+      {
+        class: 'tachyon-routing-profiles-card',
+        style:
+          'border:1px solid rgba(128,128,128,0.28);border-radius:8px;padding:12px;background:rgba(128,128,128,0.04);',
+      },
+      [E('div', { style: 'opacity:0.75;' }, _tr('Загрузка сценариев…', 'Loading profiles…'))],
+    );
+
+    let stateOverview = null;
+    let draftProfiles = [];
+    let busy = false;
+
+    const apiJson = async (url, method = 'GET', bodyObj = null) => {
+      const res = await fetch(url, {
+        method,
+        credentials: 'same-origin',
+        headers: bodyObj ? { 'Content-Type': 'application/json' } : undefined,
+        body: bodyObj ? JSON.stringify(bodyObj) : undefined,
+      });
+      return res.json();
+    };
+
+    const slugifyRu = (raw, existing) => {
+      const trMap = {
+        а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e',
+        ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm',
+        н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u',
+        ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sch',
+        ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+      };
+      const baseRaw = String(raw || '')
+        .trim()
+        .toLowerCase()
+        .split('')
+        .map((c) => (c in trMap ? trMap[c] : c))
+        .join('')
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^[-_]+|[-_]+$/g, '')
+        .slice(0, 28);
+      let base = baseRaw && baseRaw !== 'rule' ? baseRaw : 'profile';
+      const used = new Set(existing.map((x) => String(x || '').toLowerCase()));
+      if (!used.has(base)) return base;
+      let idx = 2;
+      while (used.has(`${base}_${idx}`)) idx += 1;
+      return `${base}_${idx}`.slice(0, 32);
+    };
+
+    const render = () => {
+      if (!stateOverview) return;
+      const activeSlug = stateOverview.active_profile || 'rule';
+      const isManual = stateOverview.mode === 'manual';
+      const activeProf = draftProfiles.find((p) => p.id === activeSlug);
+      const activeLabel =
+        activeSlug === 'rule'
+          ? _tr('Основной', 'Primary')
+          : activeProf?.name || activeSlug;
+      const mwan = stateOverview.mwan3 || {};
+      const secs = (stateOverview.sections || []).filter(
+        (s) => s.action !== 'hosts' && s.connection_type !== 'hosts' && s.action !== 'dns',
+      );
+
+      const children = [];
+
+      // Status strip
+      const statusChildren = [
+        E('span', { style: 'font-weight:600;' }, `${_tr('Активный сценарий', 'Active Profile')}: ${activeLabel}`),
+        E(
+          'span',
+          {
+            style:
+              'font-size:12px;padding:2px 8px;border-radius:12px;border:1px solid rgba(128,128,128,0.35);',
+          },
+          isManual ? _tr('Вручную', 'Manual') : _tr('Авто', 'Auto'),
+        ),
+        stateOverview.reason
+          ? E('span', { style: 'font-size:12px;opacity:0.75;' }, `(${stateOverview.reason})`)
+          : null,
+      ].filter(Boolean);
+
+      if (isManual) {
+        statusChildren.push(
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'btn cbi-button cbi-button-neutral',
+              style: 'margin-left:auto;',
+              click: async () => {
+                if (busy) return;
+                busy = true;
+                try {
+                  stateOverview = await apiJson('/api/routing-profiles/activate', 'POST', {
+                    profile: 'auto',
+                  });
+                  ui.addNotification(
+                    null,
+                    E('p', _tr('Включено автоматическое переключение сценариев.', 'Automatic profile switching enabled.')),
+                    'info',
+                  );
+                } catch (e) {
+                  ui.addNotification(null, E('p', String(e)), 'danger');
+                } finally {
+                  busy = false;
+                  render();
+                }
+              },
+            },
+            _tr('Вернуть в Авто', 'Return to Auto'),
+          ),
+        );
+      }
+
+      children.push(
+        E(
+          'div',
+          { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;' },
+          statusChildren,
+        ),
+      );
+
+      // mwan3 banner if installed
+      if (mwan.installed) {
+        const onlineText =
+          Array.isArray(mwan.online_ifaces) && mwan.online_ifaces.length
+            ? mwan.online_ifaces.join(', ')
+            : '—';
+        children.push(
+          E(
+            'div',
+            {
+              style:
+                'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:6px;background:rgba(59,130,246,0.08);border:1px solid rgba(59,130,246,0.28);margin-bottom:10px;',
+            },
+            [
+              E('div', { style: 'font-size:12px;' }, [
+                E('strong', {}, 'OpenWrt mwan3 '),
+                E(
+                  'span',
+                  {},
+                  `${_tr('обнаружен', 'detected')} · ${_tr('активный WAN', 'active WAN')}: ${mwan.active_iface || mwan.active_device || onlineText}`,
+                ),
+              ]),
+              E(
+                'button',
+                {
+                  type: 'button',
+                  class: `btn cbi-button ${mwan.hook_installed ? 'cbi-button-reset' : 'cbi-button-apply'}`,
+                  click: async () => {
+                    if (busy) return;
+                    busy = true;
+                    try {
+                      stateOverview = await apiJson('/api/routing-profiles/mwan3-hook', 'POST', {
+                        enabled: !mwan.hook_installed,
+                      });
+                      ui.addNotification(
+                        null,
+                        E(
+                          'p',
+                          !mwan.hook_installed
+                            ? _tr('Хук /etc/mwan3.user подключён.', '/etc/mwan3.user hook connected.')
+                            : _tr('Хук /etc/mwan3.user отключён.', '/etc/mwan3.user hook disconnected.'),
+                        ),
+                        'info',
+                      );
+                    } catch (e) {
+                      ui.addNotification(null, E('p', String(e)), 'danger');
+                    } finally {
+                      busy = false;
+                      render();
+                    }
+                  },
+                },
+                mwan.hook_installed
+                  ? _tr('Отключить хук mwan3', 'Disconnect mwan3 hook')
+                  : _tr('Подключить хук mwan3', 'Connect mwan3 hook'),
+              ),
+            ],
+          ),
+        );
+      }
+
+      // Preset add buttons (1 click)
+      children.push(
+        E(
+          'div',
+          { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;' },
+          [
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'btn cbi-button cbi-button-add',
+                click: () => {
+                  const id = slugifyRu(
+                    'backup',
+                    draftProfiles.map((p) => p.id),
+                  );
+                  draftProfiles.push({
+                    id,
+                    name: id === 'backup' ? _tr('Резервный WAN', 'Backup WAN') : `${_tr('Резервный WAN', 'Backup WAN')} (${id})`,
+                    enabled: true,
+                    trigger_mode: 'wan_backup',
+                    trigger_ifaces: ['wanb'],
+                    routing_strategy_override: '',
+                    default_tunnel_section: '',
+                    kick_connections: 'affected',
+                    priority: 150,
+                  });
+                  render();
+                },
+              },
+              _tr('+ Резервный WAN', '+ Backup WAN'),
+            ),
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'btn cbi-button cbi-button-add',
+                click: () => {
+                  const id = slugifyRu(
+                    'whitelist',
+                    draftProfiles.map((p) => p.id),
+                  );
+                  draftProfiles.push({
+                    id,
+                    name: id === 'whitelist' ? _tr('Белые списки', 'Whitelist Mode') : `${_tr('Белые списки', 'Whitelist')} (${id})`,
+                    enabled: true,
+                    trigger_mode: 'manual',
+                    trigger_ifaces: [],
+                    routing_strategy_override: 'full_tunnel',
+                    default_tunnel_section: secs[0]?.id || '',
+                    kick_connections: 'all',
+                    priority: 200,
+                  });
+                  render();
+                },
+              },
+              _tr('+ Белые списки', '+ Whitelist Mode'),
+            ),
+            E(
+              'button',
+              {
+                type: 'button',
+                class: 'btn cbi-button cbi-button-neutral',
+                click: () => {
+                  const id = slugifyRu(
+                    `scenario_${draftProfiles.length + 1}`,
+                    draftProfiles.map((p) => p.id),
+                  );
+                  draftProfiles.push({
+                    id,
+                    name: `${_tr('Сценарий', 'Scenario')} ${draftProfiles.length + 1}`,
+                    enabled: true,
+                    trigger_mode: 'manual',
+                    trigger_ifaces: [],
+                    routing_strategy_override: '',
+                    default_tunnel_section: '',
+                    kick_connections: 'affected',
+                    priority: 100,
+                  });
+                  render();
+                },
+              },
+              _tr('+ Свой сценарий', '+ Custom Scenario'),
+            ),
+          ],
+        ),
+      );
+
+      if (draftProfiles.length === 0) {
+        children.push(
+          E(
+            'div',
+            { style: 'font-size:12px;opacity:0.75;padding:6px 0;' },
+            _tr(
+              'Дополнительные сценарии не созданы. Нажмите «+ Резервный WAN» или «+ Белые списки», а затем в нужной секции выберите, как она должна работать в этом сценарии.',
+              'No extra scenarios yet. Click "+ Backup WAN" or "+ Whitelist Mode", then choose per-section behavior inside any section.',
+            ),
+          ),
+        );
+      } else {
+        draftProfiles.forEach((prof, idx) => {
+          const ifaceInput = E('input', {
+            type: 'text',
+            class: 'cbi-input-text',
+            style: `min-width:140px;display:${prof.trigger_mode === 'wan_iface' ? 'inline-block' : 'none'};`,
+            placeholder: 'wanb, wwan0',
+            value: (prof.trigger_ifaces || []).join(', '),
+            input: (ev) => {
+              prof.trigger_ifaces = String(ev.target.value || '')
+                .split(/[,\s]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+            },
+          });
+
+          const defaultSecSelect = E(
+            'select',
+            {
+              class: 'cbi-input-select',
+              style: `min-width:150px;display:${prof.routing_strategy_override === 'full_tunnel' ? 'inline-block' : 'none'};`,
+              change: (ev) => {
+                prof.default_tunnel_section = String(ev.target.value || '');
+              },
+            },
+            [
+              E(
+                'option',
+                { value: '', selected: !prof.default_tunnel_section ? true : undefined },
+                _tr('Авто (первая VPN-секция)', 'Auto (first tunnel section)'),
+              ),
+              ...secs.map((s) =>
+                E(
+                  'option',
+                  {
+                    value: s.id,
+                    selected: prof.default_tunnel_section === s.id ? true : undefined,
+                  },
+                  s.label || s.id,
+                ),
+              ),
+            ],
+          );
+
+          children.push(
+            E(
+              'div',
+              {
+                style:
+                  'display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;align-items:center;padding:8px;border:1px solid rgba(128,128,128,0.22);border-radius:6px;margin-bottom:8px;',
+              },
+              [
+                E('input', {
+                  type: 'text',
+                  class: 'cbi-input-text',
+                  value: prof.name || '',
+                  placeholder: _tr('Название', 'Name'),
+                  input: (ev) => {
+                    prof.name = String(ev.target.value || '');
+                  },
+                }),
+                E('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [
+                  E(
+                    'select',
+                    {
+                      class: 'cbi-input-select',
+                      change: (ev) => {
+                        prof.trigger_mode = String(ev.target.value || 'manual');
+                        ifaceInput.style.display =
+                          prof.trigger_mode === 'wan_iface' ? 'inline-block' : 'none';
+                      },
+                    },
+                    [
+                      ['manual', _tr('Только вручную', 'Manual only')],
+                      ['wan_backup', _tr('На резервном WAN', 'On backup WAN')],
+                      ['wan_primary', _tr('На основном WAN', 'On primary WAN')],
+                      ['wan_iface', _tr('По интерфейсу (mwan3)', 'By WAN interface')],
+                    ].map(([val, lbl]) =>
+                      E('option', { value: val, selected: prof.trigger_mode === val ? true : undefined }, lbl),
+                    ),
+                  ),
+                  ifaceInput,
+                ]),
+                E('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [
+                  E(
+                    'select',
+                    {
+                      class: 'cbi-input-select',
+                      change: (ev) => {
+                        prof.routing_strategy_override = String(ev.target.value || '');
+                        defaultSecSelect.style.display =
+                          prof.routing_strategy_override === 'full_tunnel' ? 'inline-block' : 'none';
+                      },
+                    },
+                    [
+                      ['', _tr('Обычная (мгновенно, 0 мс)', 'Standard (instant, 0 ms)')],
+                      ['full_tunnel', _tr('Весь трафик в туннель (БС)', 'Full tunnel (Whitelist)')],
+                      ['split', _tr('Принудительно Split', 'Force Split')],
+                    ].map(([val, lbl]) =>
+                      E(
+                        'option',
+                        {
+                          value: val,
+                          selected: (prof.routing_strategy_override || '') === val ? true : undefined,
+                        },
+                        lbl,
+                      ),
+                    ),
+                  ),
+                  defaultSecSelect,
+                ]),
+                E('div', { style: 'display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap;' }, [
+                  E('label', { style: 'display:flex;align-items:center;gap:4px;font-size:12px;margin:0;' }, [
+                    E('input', {
+                      type: 'checkbox',
+                      checked: prof.kick_connections !== 'none' ? true : undefined,
+                      change: (ev) => {
+                        prof.kick_connections = ev.target.checked ? 'affected' : 'none';
+                      },
+                    }),
+                    _tr('Сброс сессий', 'Drop old conns'),
+                  ]),
+                  E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn cbi-button cbi-button-remove',
+                      click: () => {
+                        draftProfiles.splice(idx, 1);
+                        render();
+                      },
+                    },
+                    _tr('Удалить', 'Delete'),
+                  ),
+                ]),
+              ],
+            ),
+          );
+        });
+      }
+
+      children.push(
+        E('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;' }, [
+          E(
+            'span',
+            { style: 'font-size:12px;opacity:0.7;' },
+            _tr(
+              'Переключение секций (другой узел, Direct или отключение) настраивается внутри каждой секции → Условия.',
+              'Per-section redirects (backup section, Direct, or disable) are configured inside each section → Conditions.',
+            ),
+          ),
+          E(
+            'button',
+            {
+              type: 'button',
+              class: 'btn cbi-button cbi-button-save',
+              click: async () => {
+                if (busy) return;
+                busy = true;
+                try {
+                  stateOverview = await apiJson('/api/routing-profiles/save', 'POST', {
+                    profiles: draftProfiles,
+                  });
+                  draftProfiles = (stateOverview.profiles || []).map((p) => ({ ...p }));
+                  ui.addNotification(
+                    null,
+                    E('p', _tr('Сценарии маршрутизации сохранены и применены.', 'Routing profiles saved and applied.')),
+                    'info',
+                  );
+                } catch (e) {
+                  ui.addNotification(null, E('p', String(e)), 'danger');
+                } finally {
+                  busy = false;
+                  render();
+                }
+              },
+            },
+            _tr('Сохранить сценарии', 'Save Scenarios'),
+          ),
+        ]),
+      );
+
+      while (root.firstChild) root.removeChild(root.firstChild);
+      children.forEach((c) => root.appendChild(c));
+    };
+
+    void apiJson('/api/routing-profiles')
+      .then((res) => {
+        stateOverview = res;
+        draftProfiles = (res.profiles || []).map((p) => ({ ...p }));
+        render();
+      })
+      .catch(() => {
+        while (root.firstChild) root.removeChild(root.firstChild);
+        root.appendChild(
+          E(
+            'div',
+            { style: 'font-size:12px;opacity:0.75;' },
+            _tr('Сценарии станут доступны после запуска службы tachyon.', 'Routing profiles require the tachyon daemon.'),
+          ),
+        );
+      });
+
+    return root;
+  };
+
   o = section.taboption(
     'network',
     form.Flag,

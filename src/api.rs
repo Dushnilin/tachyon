@@ -1096,6 +1096,101 @@ async fn dispatch_api(
                 }
             }
         }
+        ("GET", "/api/routing-profiles") => {
+            let overview = crate::routing_profiles::build_routing_profiles_overview(core).await;
+            send_json(stream, 200, &overview).await
+        }
+        ("POST", "/api/routing-profiles/save") => {
+            match crate::routing_profiles::save_routing_profiles_payload(core, body).await {
+                Ok(res) => send_json(stream, 200, &res).await,
+                Err(e) => send_json(stream, 400, &json!({"ok": false, "error": e})).await,
+            }
+        }
+        ("POST", "/api/routing-profiles/activate") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let raw_profile = val
+                .get("profile")
+                .or_else(|| val.get("mode"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if raw_profile.eq_ignore_ascii_case("auto") {
+                {
+                    let mut d = core.state.data.write().await;
+                    d.settings.routing_profile_mode = "auto".to_string();
+                }
+                let _ = core.state.save().await;
+                let _ = crate::routing_profiles::evaluate_and_apply_auto_profile(
+                    core,
+                    "manual_auto",
+                    None,
+                    None,
+                )
+                .await;
+                let overview = crate::routing_profiles::build_routing_profiles_overview(core).await;
+                send_json(stream, 200, &overview).await
+            } else {
+                let target = if raw_profile.is_empty() {
+                    "rule"
+                } else {
+                    raw_profile
+                };
+                match crate::routing_profiles::apply_routing_profile(
+                    core,
+                    target,
+                    Some("manual"),
+                    "manual",
+                    true,
+                )
+                .await
+                {
+                    Ok(_) => {
+                        let overview =
+                            crate::routing_profiles::build_routing_profiles_overview(core).await;
+                        send_json(stream, 200, &overview).await
+                    }
+                    Err(e) => {
+                        send_json(stream, 400, &json!({"ok": false, "error": e.to_string()})).await
+                    }
+                }
+            }
+        }
+        ("POST", "/api/routing-profiles/mwan3-hook") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let enable = val.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let res = if enable {
+                crate::routing_profiles::install_mwan3_hook()
+            } else {
+                crate::routing_profiles::remove_mwan3_hook()
+            };
+            match res {
+                Ok(()) => {
+                    let overview =
+                        crate::routing_profiles::build_routing_profiles_overview(core).await;
+                    send_json(stream, 200, &overview).await
+                }
+                Err(e) => {
+                    send_json(stream, 500, &json!({"ok": false, "error": e.to_string()})).await
+                }
+            }
+        }
+        ("POST", "/api/routing-profiles/mwan3-event") => {
+            let val = serde_json::from_slice::<Value>(body).unwrap_or_else(|_| json!({}));
+            let action = val.get("action").and_then(Value::as_str).unwrap_or("");
+            let iface = val
+                .get("interface")
+                .or_else(|| val.get("iface"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let res = crate::routing_profiles::evaluate_and_apply_auto_profile(
+                core,
+                "mwan3_hook",
+                Some(action),
+                Some(iface),
+            )
+            .await;
+            send_json(stream, 200, &res).await
+        }
         ("GET", "/api/core/metrics") => match core.get_core_metrics().await {
             Ok(prom) => {
                 send_bytes(
@@ -7022,6 +7117,7 @@ fn apply_section_save_payload(
     let has_ipv6_support_key = obj.is_some_and(|o| o.contains_key("ipv6_support"));
     let has_active_selected_tag_key = obj.is_some_and(|o| o.contains_key("active_selected_tag"));
     let has_balancer_settings_key = obj.is_some_and(|o| o.contains_key("balancer_settings"));
+    let has_mode_overrides_key = obj.is_some_and(|o| o.contains_key("mode_overrides"));
     let mut sec: RoutingSection =
         serde_json::from_value(raw_val).map_err(|_| "invalid section".to_string())?;
     if !has_active_selected_tag_key && let Some(prev) = existing {
@@ -7029,6 +7125,11 @@ fn apply_section_save_payload(
     }
     if !has_balancer_settings_key && let Some(prev) = existing {
         sec.balancer_settings = prev.balancer_settings.clone();
+    }
+    if !has_mode_overrides_key && let Some(prev) = existing {
+        sec.mode_overrides = prev.mode_overrides.clone();
+    } else {
+        sec.mode_overrides = crate::store::normalize_section_mode_overrides(sec.mode_overrides);
     }
     if !has_ipv6_support_key && let Some(prev) = existing {
         sec.ipv6_support = prev.ipv6_support.clone();

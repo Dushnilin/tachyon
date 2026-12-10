@@ -176,11 +176,7 @@ fn selective_tproxy_base_eligible(store: &RouterStoreData) -> bool {
         || store.settings.proxy_mode != "tproxy"
         || !store.settings.fakeip_enabled
         || store.settings.smart_detect
-        || store
-            .settings
-            .routing_strategy
-            .trim()
-            .eq_ignore_ascii_case("full_tunnel")
+        || crate::config_gen::effective_routing_strategy(store).eq_ignore_ascii_case("full_tunnel")
     {
         return false;
     }
@@ -3468,11 +3464,7 @@ fn compile_nftables_ruleset_full_with_opts(
     }
 
     if fail_closed
-        && store
-            .settings
-            .routing_strategy
-            .trim()
-            .eq_ignore_ascii_case("full_tunnel")
+        && crate::config_gen::effective_routing_strategy(store).eq_ignore_ascii_case("full_tunnel")
     {
         let _ = writeln!(
             out,

@@ -18492,11 +18492,10 @@ fn compile_core_config_with_rt_dir(
     let quic_tunneled_only = crate::net_stack::effective_disable_quic_tunneled(store)
         && !crate::net_stack::effective_disable_quic_global(store);
 
+    let mut sec_rule_spans: Vec<(&RoutingSection, String, usize, usize)> = Vec::new();
+
     for (sec_idx, sec) in ordered_sections.iter().copied().enumerate() {
-        let has_following_catchall = store
-            .settings
-            .routing_strategy
-            .trim()
+        let has_following_catchall = effective_routing_strategy(store)
             .eq_ignore_ascii_case("full_tunnel")
             || ordered_sections[sec_idx + 1..].iter().any(|later| {
                 !is_bypass_or_block(later)
@@ -19355,6 +19354,18 @@ fn compile_core_config_with_rt_dir(
         for r in &mut rules[sec_rule_start..] {
             apply_section_rule_augmentations(r, sec);
         }
+        sec_rule_spans.push((
+            sec,
+            target_outbound_tag.clone(),
+            sec_rule_start,
+            rules.len(),
+        ));
+
+        let has_direct_mode_override = !is_section_bypass_or_direct(sec)
+            && sec
+                .mode_overrides
+                .iter()
+                .any(|ov| ov.behavior.trim().eq_ignore_ascii_case("direct"));
 
         if sec_routed_dns_enabled {
             section_dns_plans.push(SectionDnsPlan::RoutedDns {
@@ -19366,6 +19377,13 @@ fn compile_core_config_with_rt_dir(
             && (sec.disable_fakeip || is_section_bypass_or_direct(sec))
         {
             section_dns_plans.push(SectionDnsPlan::BypassRealIp {
+                sec,
+                section_matched_any: section_has_route_matchers,
+            });
+        } else if (store.settings.fakeip_enabled || any_routed_dns_section)
+            && has_direct_mode_override
+        {
+            section_dns_plans.push(SectionDnsPlan::OverrideBypassRealIp {
                 sec,
                 section_matched_any: section_has_route_matchers,
             });
@@ -19406,6 +19424,56 @@ fn compile_core_config_with_rt_dir(
                     *r = wrapped;
                 }
             }
+            let aaaa_excl_modes: Vec<String> = sec
+                .mode_overrides
+                .iter()
+                .filter(|ov| matches!(ov.behavior.as_str(), "disable" | "block"))
+                .filter_map(|ov| crate::store::normalize_profile_slug(&ov.mode))
+                .collect();
+            if !sec.clash_modes.is_empty() || !aaaa_excl_modes.is_empty() {
+                scope_dns_rules_with_modes(
+                    &mut per_sec_aaaa_dns_rules,
+                    prev_aaaa_len,
+                    &sec.clash_modes,
+                    &aaaa_excl_modes,
+                );
+            }
+        }
+    }
+
+    if sec_rule_spans
+        .iter()
+        .any(|(sec, ..)| !sec.mode_overrides.is_empty())
+    {
+        let old_rules = std::mem::take(&mut rules);
+        let mut cursor = 0usize;
+        for (sec, base_target, start, end) in sec_rule_spans {
+            if start > cursor {
+                rules.extend(old_rules[cursor..start].iter().cloned());
+            }
+            let slice = &old_rules[start..end];
+            if sec.mode_overrides.is_empty() {
+                rules.extend(slice.iter().cloned());
+            } else {
+                let expanded = expand_section_rules_for_mode_overrides(
+                    slice,
+                    sec,
+                    &base_target,
+                    &section_outbound_tags,
+                    &cond_map,
+                    &store.settings.rulesets_dir,
+                    &store.settings.github_mirror,
+                    &mut rule_sets,
+                    &mut seen_rule_sets,
+                    ipv6_active,
+                    &mut outbounds,
+                );
+                rules.extend(expanded);
+            }
+            cursor = end;
+        }
+        if cursor < old_rules.len() {
+            rules.extend(old_rules[cursor..].iter().cloned());
         }
     }
 
@@ -19787,7 +19855,8 @@ fn compile_core_config_with_rt_dir(
             emit_base_policy(rules, base_policy_emitted);
         }
 
-        let def_sec_id = store.settings.default_tunnel_section.trim();
+        let def_sec_owned = effective_default_tunnel_section(store);
+        let def_sec_id = def_sec_owned.trim();
         let diag_proxy_outbound = section_outbound_tags
             .get(def_sec_id)
             .filter(|t| *t != "direct" && *t != "block" && !t.starts_with("desync-"))
@@ -19847,13 +19916,9 @@ fn compile_core_config_with_rt_dir(
             );
         }
 
-        if store
-            .settings
-            .routing_strategy
-            .trim()
-            .eq_ignore_ascii_case("full_tunnel")
-        {
-            let def_sec_id = store.settings.default_tunnel_section.trim();
+        if effective_routing_strategy(store).eq_ignore_ascii_case("full_tunnel") {
+            let def_sec_owned = effective_default_tunnel_section(store);
+            let def_sec_id = def_sec_owned.trim();
             let def_sec_obj = store.sections.iter().find(|s| s.id == def_sec_id);
             let def_fail_closed_down = def_sec_obj.is_some_and(|s| {
                 s.enabled
@@ -20770,6 +20835,7 @@ fn compile_core_config_with_rt_dir(
                         sec,
                         section_matched_any,
                     } => {
+                        let start_idx = dns_rules_vec.len();
                         collect_custom_dns_section_rules(
                             sec,
                             "dns-remote",
@@ -20784,6 +20850,54 @@ fn compile_core_config_with_rt_dir(
                             expand_v4_mapped,
                             &mut dns_rules_vec,
                         );
+                        let excl_modes: Vec<String> = sec
+                            .mode_overrides
+                            .iter()
+                            .filter(|ov| !matches!(ov.behavior.as_str(), "inherit" | "direct"))
+                            .filter_map(|ov| crate::store::normalize_profile_slug(&ov.mode))
+                            .collect();
+                        if !sec.clash_modes.is_empty() || !excl_modes.is_empty() {
+                            scope_dns_rules_with_modes(
+                                &mut dns_rules_vec,
+                                start_idx,
+                                &sec.clash_modes,
+                                &excl_modes,
+                            );
+                        }
+                    }
+                    SectionDnsPlan::OverrideBypassRealIp {
+                        sec,
+                        section_matched_any,
+                    } => {
+                        let direct_modes: Vec<String> = sec
+                            .mode_overrides
+                            .iter()
+                            .filter(|ov| ov.behavior.trim().eq_ignore_ascii_case("direct"))
+                            .filter_map(|ov| crate::store::normalize_profile_slug(&ov.mode))
+                            .collect();
+                        if !direct_modes.is_empty() {
+                            let start_idx = dns_rules_vec.len();
+                            collect_custom_dns_section_rules(
+                                sec,
+                                "dns-remote",
+                                store.settings.dns_rewrite_ttl,
+                                cond_map,
+                                &store.settings.rulesets_dir,
+                                &store.settings.github_mirror,
+                                rule_sets,
+                                seen_rule_sets,
+                                ipv6_active,
+                                *section_matched_any,
+                                expand_v4_mapped,
+                                &mut dns_rules_vec,
+                            );
+                            scope_dns_rules_with_modes(
+                                &mut dns_rules_vec,
+                                start_idx,
+                                &direct_modes,
+                                &[],
+                            );
+                        }
                     }
                     SectionDnsPlan::RoutedDns {
                         sec,
@@ -20835,6 +20949,7 @@ fn compile_core_config_with_rt_dir(
                             }));
                             base_tag
                         };
+                        let start_idx = dns_rules_vec.len();
                         collect_custom_dns_section_rules(
                             sec,
                             &target_server_tag,
@@ -20849,6 +20964,20 @@ fn compile_core_config_with_rt_dir(
                             expand_v4_mapped,
                             &mut dns_rules_vec,
                         );
+                        let excl_modes: Vec<String> = sec
+                            .mode_overrides
+                            .iter()
+                            .filter(|ov| matches!(ov.behavior.as_str(), "disable" | "block"))
+                            .filter_map(|ov| crate::store::normalize_profile_slug(&ov.mode))
+                            .collect();
+                        if !sec.clash_modes.is_empty() || !excl_modes.is_empty() {
+                            scope_dns_rules_with_modes(
+                                &mut dns_rules_vec,
+                                start_idx,
+                                &sec.clash_modes,
+                                &excl_modes,
+                            );
+                        }
                     }
                 }
             }
@@ -21592,7 +21721,12 @@ fn build_clash_api_object(store: &RouterStoreData, ipv6_active: bool) -> Map<Str
     if store.settings.enable_yacd {
         clash_api_obj.insert("external_ui".into(), json!("ui"));
     }
-    let default_mode = store.settings.clash_mode.trim();
+    let active_profile =
+        crate::store::normalize_profile_slug(&store.settings.active_routing_profile);
+    let default_mode = active_profile
+        .as_deref()
+        .filter(|p| *p != "rule")
+        .unwrap_or_else(|| store.settings.clash_mode.trim());
     if !default_mode.is_empty() && !default_mode.eq_ignore_ascii_case("rule") {
         clash_api_obj.insert("default_mode".into(), json!(default_mode));
     }
@@ -23310,11 +23444,350 @@ enum SectionDnsPlan<'a> {
         sec: &'a RoutingSection,
         section_matched_any: bool,
     },
+    OverrideBypassRealIp {
+        sec: &'a RoutingSection,
+        section_matched_any: bool,
+    },
     RoutedDns {
         sec: &'a RoutingSection,
         target_outbound_tag: String,
         section_matched_any: bool,
     },
+}
+
+pub fn effective_routing_strategy(store: &RouterStoreData) -> String {
+    if let Some(active) =
+        crate::store::normalize_profile_slug(&store.settings.active_routing_profile)
+        && active != "rule"
+        && let Some(prof) = store
+            .settings
+            .routing_profiles
+            .iter()
+            .find(|p| p.enabled && p.id.eq_ignore_ascii_case(&active))
+    {
+        let ov = prof.routing_strategy_override.trim();
+        if ov.eq_ignore_ascii_case("split") || ov.eq_ignore_ascii_case("full_tunnel") {
+            return ov.to_ascii_lowercase();
+        }
+    }
+    let base = store.settings.routing_strategy.trim();
+    if base.is_empty() {
+        "split".to_string()
+    } else {
+        base.to_string()
+    }
+}
+
+pub fn effective_default_tunnel_section(store: &RouterStoreData) -> String {
+    if let Some(active) =
+        crate::store::normalize_profile_slug(&store.settings.active_routing_profile)
+        && active != "rule"
+        && let Some(prof) = store
+            .settings
+            .routing_profiles
+            .iter()
+            .find(|p| p.enabled && p.id.eq_ignore_ascii_case(&active))
+    {
+        let ov = prof.default_tunnel_section.trim();
+        if !ov.is_empty() {
+            return ov.to_string();
+        }
+    }
+    store.settings.default_tunnel_section.clone()
+}
+
+fn rewrite_clash_mode_on_rule(rule: &mut Value, target_modes: &[String]) {
+    let Some(obj) = rule.as_object_mut() else {
+        return;
+    };
+    obj.remove("clash_mode");
+    let is_logical = obj.get("type").and_then(Value::as_str) == Some("logical");
+    if !is_logical {
+        if !target_modes.is_empty() {
+            obj.insert("clash_mode".into(), json!(target_modes));
+        }
+        return;
+    }
+    if let Some(sub_arr) = obj.get_mut("rules").and_then(Value::as_array_mut) {
+        sub_arr.retain(|sub| {
+            !(sub
+                .as_object()
+                .is_some_and(|m| m.len() == 1 && m.contains_key("clash_mode")))
+        });
+        for sub in sub_arr.iter_mut() {
+            rewrite_clash_mode_on_rule(sub, &[]);
+        }
+    }
+    if target_modes.is_empty() {
+        return;
+    }
+    if obj.get("mode").and_then(Value::as_str) == Some("and")
+        && !obj.get("invert").and_then(Value::as_bool).unwrap_or(false)
+        && let Some(sub_arr) = obj.get_mut("rules").and_then(Value::as_array_mut)
+    {
+        sub_arr.push(json!({ "clash_mode": target_modes }));
+    } else {
+        let saved_actions: Vec<(&str, Value)> = RULE_ACTION_KEYS
+            .iter()
+            .filter_map(|&k| obj.remove(k).map(|v| (k, v)))
+            .collect();
+        let inner = Value::Object(std::mem::take(obj));
+        let mut outer = Map::new();
+        outer.insert("type".into(), json!("logical"));
+        outer.insert("mode".into(), json!("and"));
+        outer.insert(
+            "rules".into(),
+            json!([inner, { "clash_mode": target_modes }]),
+        );
+        for (k, v) in saved_actions {
+            outer.insert(k.to_string(), v);
+        }
+        *obj = outer;
+    }
+}
+
+fn rewrite_route_target_on_rule(rule: &mut Value, target_outbound: &str) {
+    let Some(obj) = rule.as_object_mut() else {
+        return;
+    };
+    if obj.get("action").and_then(Value::as_str) == Some("resolve") {
+        return;
+    }
+    if target_outbound == "block" {
+        obj.remove("outbound");
+        obj.insert("action".into(), json!("reject"));
+    } else {
+        if obj.get("action").and_then(Value::as_str) == Some("reject") {
+            obj.remove("action");
+        }
+        obj.insert("outbound".into(), json!(target_outbound));
+    }
+}
+
+fn is_synthetic_quic_reject_rule(rule: &Value) -> bool {
+    let Some(obj) = rule.as_object() else {
+        return false;
+    };
+    if obj.get("action").and_then(Value::as_str) != Some("reject") {
+        return false;
+    }
+    let has_udp_443 = |o: &Map<String, Value>| {
+        o.get("network").and_then(Value::as_str) == Some("udp")
+            && o.get("port")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.len() == 1 && arr[0].as_u64() == Some(443))
+    };
+    if has_udp_443(obj) {
+        return true;
+    }
+    obj.get("type").and_then(Value::as_str) == Some("logical")
+        && obj.get("mode").and_then(Value::as_str) == Some("and")
+        && obj
+            .get("rules")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter()
+                    .any(|sub| sub.as_object().is_some_and(has_udp_443))
+            })
+}
+
+fn apply_mode_exclusion_to_rule(
+    mut rule: Value,
+    sec_clash_modes: &[String],
+    excluded_modes: &[String],
+) -> Option<Value> {
+    let clean_inc: Vec<String> = sec_clash_modes
+        .iter()
+        .filter_map(|m| crate::store::normalize_profile_slug(m))
+        .collect();
+    if !clean_inc.is_empty() {
+        let kept: Vec<String> = clean_inc
+            .into_iter()
+            .filter(|m| !excluded_modes.iter().any(|e| e.eq_ignore_ascii_case(m)))
+            .collect();
+        if kept.is_empty() {
+            return None;
+        }
+        rewrite_clash_mode_on_rule(&mut rule, &kept);
+        return Some(rule);
+    }
+    if excluded_modes.is_empty() {
+        return Some(rule);
+    }
+    Some(wrap_rule_with_inverted_subrules(
+        rule,
+        &[json!({ "clash_mode": excluded_modes, "invert": true })],
+        &[],
+    ))
+}
+
+fn scope_dns_rules_with_modes(
+    dns_rules: &mut Vec<Value>,
+    start_idx: usize,
+    include_modes: &[String],
+    exclude_modes: &[String],
+) {
+    let tail: Vec<Value> = dns_rules.drain(start_idx..).collect();
+    let clean_inc: Vec<String> = include_modes
+        .iter()
+        .filter_map(|m| crate::store::normalize_profile_slug(m))
+        .collect();
+    let clean_excl: Vec<String> = exclude_modes
+        .iter()
+        .filter_map(|m| crate::store::normalize_profile_slug(m))
+        .collect();
+    for rule in tail {
+        if !clean_inc.is_empty() {
+            let kept: Vec<String> = clean_inc
+                .iter()
+                .filter(|m| !clean_excl.iter().any(|e| e.eq_ignore_ascii_case(m)))
+                .cloned()
+                .collect();
+            if kept.is_empty() {
+                continue;
+            }
+            let mut updated = rule;
+            rewrite_clash_mode_on_rule(&mut updated, &kept);
+            dns_rules.push(updated);
+        } else if !clean_excl.is_empty() {
+            let wrapped = wrap_rule_with_inverted_subrules(
+                rule,
+                &[json!({ "clash_mode": clean_excl, "invert": true })],
+                &[],
+            );
+            dns_rules.push(wrapped);
+        } else {
+            dns_rules.push(rule);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_section_rules_for_mode_overrides(
+    base_rules: &[Value],
+    sec: &RoutingSection,
+    base_target: &str,
+    section_outbound_tags: &HashMap<String, String>,
+    cond_map: &HashMap<&str, &TrafficCondition>,
+    rulesets_dir: &str,
+    github_mirror: &str,
+    rule_sets: &mut Vec<Value>,
+    seen_rule_sets: &mut HashMap<String, bool>,
+    ipv6_active: bool,
+    outbounds: &mut [Value],
+) -> Vec<Value> {
+    let normalized = crate::store::normalize_section_mode_overrides(sec.mode_overrides.clone());
+    if normalized.is_empty() {
+        return base_rules.to_vec();
+    }
+
+    let overridden_modes: Vec<String> = normalized.iter().map(|ov| ov.mode.clone()).collect();
+    let mut out = Vec::new();
+    let pre_resolve_ip = sec.connection_type == "desync" || sec.resolve_real_ip_for_routing;
+
+    for ov in &normalized {
+        if ov.behavior == "disable" {
+            continue;
+        }
+        let target_tag: Option<String> = match ov.behavior.as_str() {
+            "direct" => Some("direct".to_string()),
+            "block" => Some("block".to_string()),
+            "section" => section_outbound_tags.get(&ov.target_section_id).cloned(),
+            "outbound" => {
+                let t = ov.target_outbound.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            }
+            _ => Some(base_target.to_string()),
+        };
+        let Some(ov_target) = target_tag else {
+            continue;
+        };
+
+        let mode_list = vec![ov.mode.clone()];
+        let target_is_direct_or_block = ov_target == "direct" || ov_target == "block";
+        if !ov.replace_conditions {
+            for r in base_rules {
+                if (ov_target == "direct" || ov_target == "block")
+                    && is_synthetic_quic_reject_rule(r)
+                {
+                    continue;
+                }
+                let mut cloned = r.clone();
+                rewrite_route_target_on_rule(&mut cloned, &ov_target);
+                rewrite_clash_mode_on_rule(&mut cloned, &mode_list);
+                out.push(cloned);
+            }
+        }
+
+        if !ov.domains.is_empty() || !ov.condition_refs.is_empty() {
+            let synth = TrafficCondition {
+                id: format!("mode-{}-{}", sec.id, ov.mode),
+                enabled: true,
+                name: format!("{}-{}", sec.id, ov.mode),
+                condition_type: "atomic".to_string(),
+                domains: ov.domains.clone(),
+                clash_modes: mode_list.clone(),
+                ..Default::default()
+            };
+            let mut extra_rules = Vec::new();
+            if !ov.domains.is_empty() {
+                extra_rules.extend(build_condition_rules(
+                    &synth,
+                    cond_map,
+                    &ov_target,
+                    rulesets_dir,
+                    github_mirror,
+                    rule_sets,
+                    seen_rule_sets,
+                    ipv6_active,
+                    pre_resolve_ip && !target_is_direct_or_block,
+                    "dns-remote",
+                    target_is_direct_or_block,
+                    outbounds,
+                ));
+            }
+            for cref in &ov.condition_refs {
+                if let Some(cond) = cond_map.get(cref.as_str()).copied()
+                    && cond.enabled
+                {
+                    extra_rules.extend(build_condition_rules(
+                        cond,
+                        cond_map,
+                        &ov_target,
+                        rulesets_dir,
+                        github_mirror,
+                        rule_sets,
+                        seen_rule_sets,
+                        ipv6_active,
+                        pre_resolve_ip && !target_is_direct_or_block,
+                        "dns-remote",
+                        target_is_direct_or_block,
+                        outbounds,
+                    ));
+                }
+            }
+            for mut er in extra_rules {
+                rewrite_route_target_on_rule(&mut er, &ov_target);
+                rewrite_clash_mode_on_rule(&mut er, &mode_list);
+                apply_section_rule_augmentations(&mut er, sec);
+                rewrite_clash_mode_on_rule(&mut er, &mode_list);
+                out.push(er);
+            }
+        }
+    }
+
+    for r in base_rules {
+        if let Some(guarded) =
+            apply_mode_exclusion_to_rule(r.clone(), &sec.clash_modes, &overridden_modes)
+        {
+            out.push(guarded);
+        }
+    }
+    out
 }
 
 fn collect_dns_tokens(items: &[String]) -> Vec<String> {
@@ -46916,5 +47389,147 @@ proxies:
         assert_eq!(built["repeats"], json!(100));
         assert_eq!(built["split_delay_ms"], json!(1000));
         assert_eq!(built["seqovl"], json!(1024));
+    }
+
+    #[test]
+    fn test_section_mode_overrides_and_routing_profile_strategy() {
+        use crate::store::{OutboundSource, RoutingProfile, RoutingSection, SectionModeOverride};
+
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.fakeip_enabled = true;
+        store.settings.routing_strategy = "split".to_string();
+        store.settings.active_routing_profile = "whitelist".to_string();
+        store.settings.routing_profiles = vec![
+            RoutingProfile {
+                id: "backup".to_string(),
+                name: "Резерв".to_string(),
+                enabled: true,
+                trigger_mode: "wan_backup".to_string(),
+                ..Default::default()
+            },
+            RoutingProfile {
+                id: "whitelist".to_string(),
+                name: "Белые списки".to_string(),
+                enabled: true,
+                trigger_mode: "manual".to_string(),
+                routing_strategy_override: "full_tunnel".to_string(),
+                default_tunnel_section: "sec_backup".to_string(),
+                ..Default::default()
+            },
+        ];
+
+        store.outbound_sources.push(OutboundSource {
+            id: "src_primary".to_string(),
+            enabled: true,
+            name: "Primary".to_string(),
+            source_type: "urls".to_string(),
+            proxy_links: vec!["ss://YWVzLTEyOC1nY206dGVzdA@1.1.1.1:8388#PrimaryNode".to_string()],
+            ..Default::default()
+        });
+        store.outbound_sources.push(OutboundSource {
+            id: "src_backup".to_string(),
+            enabled: true,
+            name: "Backup".to_string(),
+            source_type: "urls".to_string(),
+            proxy_links: vec!["ss://YWVzLTEyOC1nY206dGVzdA@2.2.2.2:8388#BackupNode".to_string()],
+            ..Default::default()
+        });
+
+        store.sections.push(RoutingSection {
+            id: "sec_main".to_string(),
+            enabled: true,
+            label: "Main Proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            action: "connection".to_string(),
+            outbound_source_refs: vec!["src_primary".to_string()],
+            user_domains: vec!["youtube.com".to_string()],
+            mode_overrides: vec![
+                SectionModeOverride {
+                    mode: "backup".to_string(),
+                    behavior: "section".to_string(),
+                    target_section_id: "sec_backup".to_string(),
+                    ..Default::default()
+                },
+                SectionModeOverride {
+                    mode: "whitelist".to_string(),
+                    behavior: "direct".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        store.sections.push(RoutingSection {
+            id: "sec_backup".to_string(),
+            enabled: true,
+            label: "Backup Proxy".to_string(),
+            connection_type: "proxy".to_string(),
+            action: "connection".to_string(),
+            outbound_source_refs: vec!["src_backup".to_string()],
+            user_domains: vec!["example.org".to_string()],
+            mode_overrides: vec![SectionModeOverride {
+                mode: "backup".to_string(),
+                behavior: "disable".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        assert_eq!(effective_routing_strategy(&store), "full_tunnel");
+        assert_eq!(effective_default_tunnel_section(&store), "sec_backup");
+
+        let tags = resolve_section_outbound_tags(&store);
+        let backup_tag = tags
+            .get("sec_backup")
+            .cloned()
+            .expect("sec_backup outbound tag");
+        assert_ne!(backup_tag, "direct");
+        assert_ne!(backup_tag, "block");
+
+        let cfg = compile_core_config(&store).expect("compile_core_config with mode_overrides");
+        assert_eq!(
+            cfg["experimental"]["clash_api"]["default_mode"],
+            json!("whitelist")
+        );
+
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        // Backup override redirects sec_main domains to sec_backup's outbound with clash_mode=["backup"].
+        assert!(rules.iter().any(|r| {
+            r.get("clash_mode") == Some(&json!(["backup"]))
+                && r.get("outbound").and_then(Value::as_str) == Some(backup_tag.as_str())
+                && r.get("domain_suffix") == Some(&json!(["youtube.com"]))
+        }));
+        // Whitelist override sends sec_main domains direct with clash_mode=["whitelist"].
+        assert!(rules.iter().any(|r| {
+            r.get("clash_mode") == Some(&json!(["whitelist"]))
+                && r.get("outbound") == Some(&json!("direct"))
+                && r.get("domain_suffix") == Some(&json!(["youtube.com"]))
+        }));
+        // Base sec_main rule excludes overridden modes (`backup`, `whitelist`).
+        assert!(rules.iter().any(|r| {
+            r.get("type") == Some(&json!("logical"))
+                && r.get("mode") == Some(&json!("and"))
+                && r.get("rules").and_then(Value::as_array).is_some_and(|arr| {
+                    arr.iter().any(|sub| {
+                        sub.get("invert") == Some(&json!(true)) && sub.get("clash_mode").is_some()
+                    })
+                })
+        }));
+        // full_tunnel fallback targets default_tunnel_section (`sec_backup`).
+        let fallback_rule = rules
+            .iter()
+            .rev()
+            .find(|r| r.get("inbound").is_some() && r.get("outbound").is_some());
+        assert!(
+            fallback_rule.is_some_and(|r| r["outbound"].as_str() == Some(backup_tag.as_str())),
+            "expected full_tunnel fallback to target {backup_tag}"
+        );
+
+        // DNS rules must include BypassRealIp (`dns-remote`) for `whitelist` direct override.
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        assert!(dns_rules.iter().any(|r| {
+            r.get("server") == Some(&json!("dns-remote"))
+                && r.get("clash_mode") == Some(&json!(["whitelist"]))
+                && r.get("domain_suffix") == Some(&json!(["youtube.com"]))
+        }));
     }
 }

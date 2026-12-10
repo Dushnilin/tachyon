@@ -1354,6 +1354,7 @@ fn run_watchdog_prep_light_boxed<'a>(
             now,
         ))
         .await;
+        Box::pin(maybe_tick_routing_profiles(core, now)).await;
         if core_alive && !manual_stop {
             let _ = Box::pin(core.sync_network_state("watchdog_uplink")).await;
         }
@@ -1495,6 +1496,7 @@ fn run_watchdog_prep_full_boxed<'a>(
             now,
         ))
         .await;
+        Box::pin(maybe_tick_routing_profiles(core, now)).await;
         if core_alive && !manual_stop {
             let _ = Box::pin(core.sync_network_state("watchdog_uplink")).await;
         }
@@ -3658,10 +3660,39 @@ async fn run_wan_failover_check_inner(
             let _ = Box::pin(core.reconcile_uplink_routes("wan_failover")).await;
         }
         let _ = Box::pin(core.sync_network_state("wan_failover")).await;
+        let _ = Box::pin(crate::routing_profiles::evaluate_and_apply_auto_profile(
+            core,
+            "wan_failover",
+            None,
+            None,
+        ))
+        .await;
     }
 
     save_wan_failover_state(&wf_state);
     (wf_state, sw)
+}
+
+async fn maybe_tick_routing_profiles(core: &CoreManager, now: i64) {
+    let has_profiles = {
+        let d = core.state.data.read().await;
+        !d.settings.routing_profiles.is_empty()
+    };
+    if !has_profiles {
+        return;
+    }
+    let ready = core
+        .watchdog
+        .lock()
+        .await
+        .cooldown_ready("routing_profiles_tick", now, 15);
+    if !ready {
+        return;
+    }
+    let _ = Box::pin(crate::routing_profiles::evaluate_and_apply_auto_profile(
+        core, "watchdog", None, None,
+    ))
+    .await;
 }
 
 async fn maybe_tick_wan_failover(core: &CoreManager, can_reload_core: bool, now: i64) {

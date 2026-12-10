@@ -31,6 +31,7 @@ mod platform;
 mod platform_keenetic;
 #[cfg(feature = "monitoring-full")]
 mod route_guard;
+mod routing_profiles;
 #[cfg(feature = "monitoring-full")]
 mod service_health;
 mod simple_regex;
@@ -335,6 +336,7 @@ fn is_local_cli_subcommand(subcommand: &str) -> bool {
             | "outbound-status"
             | "probe-tls"
             | "probe_tls"
+            | "profile"
             | "subscription"
             | "stop-shutdown"
             | "stop-and-restore-native"
@@ -1006,6 +1008,115 @@ fn main() -> anyhow::Result<()> {
                     }
                     other => Err(anyhow::anyhow!(
                         "unknown edition subcommand '{other}' (expected status or switch)"
+                    )),
+                }
+            }
+            "profile" => {
+                let sub = args.get(1).map(String::as_str).unwrap_or("list");
+                let port = state.data.read().await.settings.listen_port.max(1);
+                let send_daemon_profile_http =
+                    |method: &str, path: &str, json_body: Option<String>| -> Option<String> {
+                        let addr: SocketAddr =
+                            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+                        let mut stream =
+                            TcpStream::connect_timeout(&addr, Duration::from_millis(600)).ok()?;
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                        let ipc_hdr = std::fs::read_to_string(runtime_ipc_token_path())
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .map(|tok| format!("X-Tachyon-Local-Token: {tok}\r\n"))
+                            .unwrap_or_default();
+                        let body_str = json_body.unwrap_or_default();
+                        let req = if body_str.is_empty() {
+                            format!(
+                                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{ipc_hdr}Connection: close\r\n\r\n"
+                            )
+                        } else {
+                            format!(
+                                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n{ipc_hdr}Connection: close\r\nContent-Length: {}\r\n\r\n{body_str}",
+                                body_str.len()
+                            )
+                        };
+                        stream.write_all(req.as_bytes()).ok()?;
+                        stream.flush().ok()?;
+                        let mut raw = Vec::new();
+                        stream.take(512 * 1024).read_to_end(&mut raw).ok()?;
+                        let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+                        Some(String::from_utf8_lossy(&raw[sep + 4..]).to_string())
+                    };
+                match sub {
+                    "list" | "status" => {
+                        if let Some(resp) =
+                            send_daemon_profile_http("GET", "/api/routing-profiles", None)
+                        {
+                            println!("{resp}");
+                        } else {
+                            let overview =
+                                routing_profiles::build_routing_profiles_overview(&core).await;
+                            println!("{}", serde_json::to_string_pretty(&overview)?);
+                        }
+                        Ok(())
+                    }
+                    "set" => {
+                        let target = args
+                            .get(2)
+                            .map(String::as_str)
+                            .ok_or_else(|| anyhow::anyhow!("usage: tachyon profile set <slug|auto>"))?;
+                        let payload = serde_json::json!({ "profile": target }).to_string();
+                        if let Some(resp) = send_daemon_profile_http(
+                            "POST",
+                            "/api/routing-profiles/activate",
+                            Some(payload),
+                        ) {
+                            println!("{resp}");
+                        } else if target.eq_ignore_ascii_case("auto") {
+                            {
+                                let mut d = state.data.write().await;
+                                d.settings.routing_profile_mode = "auto".to_string();
+                            }
+                            state.save().await?;
+                            let res = routing_profiles::evaluate_and_apply_auto_profile(
+                                &core,
+                                "cli_auto",
+                                None,
+                                None,
+                            )
+                            .await;
+                            println!("{}", serde_json::to_string_pretty(&res)?);
+                        } else {
+                            let res = routing_profiles::apply_routing_profile(
+                                &core,
+                                target,
+                                Some("manual"),
+                                "cli",
+                                true,
+                            )
+                            .await?;
+                            println!("{}", serde_json::to_string_pretty(&res)?);
+                        }
+                        Ok(())
+                    }
+                    "mwan3-event" => {
+                        let action = args.get(2).map(String::as_str).unwrap_or("");
+                        let iface = args.get(3).map(String::as_str).unwrap_or("");
+                        let payload = serde_json::json!({
+                            "action": action,
+                            "interface": iface,
+                        })
+                        .to_string();
+                        if let Some(resp) = send_daemon_profile_http(
+                            "POST",
+                            "/api/routing-profiles/mwan3-event",
+                            Some(payload),
+                        ) {
+                            println!("{resp}");
+                        }
+                        Ok(())
+                    }
+                    other => Err(anyhow::anyhow!(
+                        "unknown profile subcommand '{other}' (expected list|set|mwan3-event)"
                     )),
                 }
             }

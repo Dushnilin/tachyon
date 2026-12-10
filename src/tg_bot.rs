@@ -2658,6 +2658,13 @@ pub(crate) fn classify_event_notification(
             format!("<b>Core Restart:</b> {}", escape_html(message))
         };
         Some(("restart", txt))
+    } else if sub_low == "routing_profile" {
+        let txt = if ru {
+            format!("<b>Сценарий маршрутизации:</b> {}", escape_html(message))
+        } else {
+            format!("<b>Routing Profile:</b> {}", escape_html(message))
+        };
+        Some(("failover", txt))
     } else if sub_low.contains("failover") || msg_low.contains("failover") {
         let txt = if ru {
             format!(

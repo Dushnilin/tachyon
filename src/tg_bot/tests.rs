@@ -3744,3 +3744,32 @@ async fn test_smart_detect_bot_view_and_daily_report_show_target_section_domains
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn render_profile_view_lists_configured_profiles_and_auto_button() {
+    let dir = std::env::temp_dir().join(format!(
+        "tachyon_tg_profile_view_test_{}_{}",
+        std::process::id(),
+        unix_now_secs()
+    ));
+    let state = AppState::load_or_create(dir.join("tachyon.yaml")).expect("state");
+    {
+        let mut d = state.data.write().await;
+        d.settings.routing_profile_mode = "manual".to_string();
+        d.settings.active_routing_profile = "backup".to_string();
+        d.settings.routing_profiles = vec![crate::store::RoutingProfile {
+            id: "backup".to_string(),
+            name: "Резервный WAN".to_string(),
+            enabled: true,
+            trigger_mode: "wan_backup".to_string(),
+            ..Default::default()
+        }];
+    }
+    let reply = super::menus::render_profile_view(&state).await;
+    assert!(reply.text.contains("Резервный WAN"));
+    assert!(reply.text.contains("Вручную"));
+    let kb_str = serde_json::to_string(&reply.keyboard).unwrap();
+    assert!(kb_str.contains("profile:set:auto"));
+    assert!(kb_str.contains("profile:set:backup"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -7760,6 +7760,7 @@ const LINKED_CONDITION_OPTION_KEYS = new Set([
   'source_macs',
   'source_hostnames',
   'clash_modes',
+  'mode_overrides_json',
   'use_inline_ruleset',
   'override_address',
   'override_port',
@@ -19345,6 +19346,212 @@ function createSectionContent(section) {
   clashModesOption.remove = function (id) {
     unsetIfPresent(id, 'clash_modes');
     syncLinkedConditionOption(id, 'clash_modes', null);
+  };
+
+  let cachedRoutingProfilesOverview = null;
+  let routingProfilesFetchPromise = null;
+  const loadRoutingProfilesForSectionUi = () => {
+    if (cachedRoutingProfilesOverview) {
+      return Promise.resolve(cachedRoutingProfilesOverview);
+    }
+    if (!routingProfilesFetchPromise) {
+      routingProfilesFetchPromise = fetch('/api/routing-profiles', {
+        credentials: 'same-origin',
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data && Array.isArray(data.profiles)) {
+            cachedRoutingProfilesOverview = data;
+            for (const p of data.profiles) {
+              if (p?.id) {
+                clashModesOption.value(p.id, p.name ? `${p.name} (${p.id})` : p.id);
+              }
+            }
+          }
+          return cachedRoutingProfilesOverview;
+        })
+        .catch(() => null)
+        .finally(() => {
+          routingProfilesFetchPromise = null;
+        });
+    }
+    return routingProfilesFetchPromise;
+  };
+
+  const modeOverridesOption = section.taboption(
+    'conditions',
+    form.Value,
+    'mode_overrides_json',
+    _tr(
+      'Поведение в сценариях (Резерв / Белые списки)',
+      'Scenario Overrides (Backup WAN / Whitelist)',
+    ),
+    _tr(
+      'Позволяет одной кнопкой отключить секцию, переключить её на другую резервную секцию или пустить напрямую в выбранном сценарии без дублирования правил.',
+      'Override this section behavior (disable, redirect to another section, Direct, or Block) when a routing profile activates.',
+    ),
+  );
+  modeOverridesOption.modalonly = true;
+  modeOverridesOption.rmempty = true;
+  modeOverridesOption.optional = true;
+  dependsOnRoutingAction(modeOverridesOption);
+  const modeOverridesDraftMap = {};
+  modeOverridesOption.cfgvalue = (id) => {
+    if (Object.prototype.hasOwnProperty.call(modeOverridesDraftMap, id)) {
+      return modeOverridesDraftMap[id];
+    }
+    const raw = uci.get(UCI_PACKAGE, id, 'mode_overrides_json');
+    return raw ? String(raw) : '';
+  };
+  modeOverridesOption.formvalue = (id) => {
+    if (Object.prototype.hasOwnProperty.call(modeOverridesDraftMap, id)) {
+      return modeOverridesDraftMap[id];
+    }
+    const raw = uci.get(UCI_PACKAGE, id, 'mode_overrides_json');
+    return raw ? String(raw) : '';
+  };
+  modeOverridesOption.write = (id, v) => {
+    const clean = String(v || '').trim();
+    modeOverridesDraftMap[id] = clean;
+    if (clean) {
+      uci.set(UCI_PACKAGE, id, 'mode_overrides_json', clean);
+    } else {
+      unsetIfPresent(id, 'mode_overrides_json');
+    }
+  };
+  modeOverridesOption.remove = (id) => {
+    delete modeOverridesDraftMap[id];
+    unsetIfPresent(id, 'mode_overrides_json');
+  };
+  modeOverridesOption.renderWidget = function (section_id, _option_index, cfgvalue) {
+    let items = [];
+    try {
+      const parsed = cfgvalue ? JSON.parse(String(cfgvalue)) : [];
+      if (Array.isArray(parsed)) items = parsed;
+    } catch (_e) {
+      items = [];
+    }
+    modeOverridesDraftMap[section_id] = items.length ? JSON.stringify(items) : '';
+
+    const box = E('div', {
+      style:
+        'border:1px solid rgba(128,128,128,0.24);border-radius:6px;padding:8px;display:flex;flex-direction:column;gap:6px;',
+    });
+
+    const syncDraft = () => {
+      const clean = items.filter((it) => {
+        if (!it || !it.mode || !it.behavior || it.behavior === 'inherit') return false;
+        if (it.behavior === 'section' && !it.target_section_id) return false;
+        return true;
+      });
+      modeOverridesDraftMap[section_id] = clean.length ? JSON.stringify(clean) : '';
+    };
+
+    const renderRows = (overview) => {
+      while (box.firstChild) box.removeChild(box.firstChild);
+      const profiles = Array.isArray(overview?.profiles) ? overview.profiles : [];
+      if (profiles.length === 0) {
+        box.appendChild(
+          E(
+            'div',
+            { style: 'font-size:12px;opacity:0.75;' },
+            _tr(
+              'Сценарии пока не созданы. Добавьте сценарий («Резервный WAN» или «Белые списки») в Настройки → Сеть.',
+              'No scenarios configured yet. Create one in Settings → Network.',
+            ),
+          ),
+        );
+        return;
+      }
+      const otherSections = (overview?.sections || [])
+        .filter((s) => s.id && s.id !== section_id)
+        .map((s) => ({ id: s.id, label: s.label || s.id }));
+
+      profiles.forEach((prof) => {
+        if (!prof?.id) return;
+        let entry = items.find((x) => x.mode === prof.id);
+        if (!entry) {
+          entry = { mode: prof.id, behavior: 'inherit', target_section_id: '', target_outbound: '' };
+          items.push(entry);
+        }
+
+        const targetSelect = E(
+          'select',
+          {
+            class: 'cbi-input-select',
+            style: `min-width:160px;display:${entry.behavior === 'section' ? 'inline-block' : 'none'};`,
+            change: (ev) => {
+              entry.target_section_id = String(ev.target.value || '');
+              syncDraft();
+            },
+          },
+          [
+            E(
+              'option',
+              { value: '', selected: !entry.target_section_id ? true : undefined },
+              _tr('— выберите секцию —', '— select section —'),
+            ),
+            ...otherSections.map((s) =>
+              E(
+                'option',
+                {
+                  value: s.id,
+                  selected: entry.target_section_id === s.id ? true : undefined,
+                },
+                s.label,
+              ),
+            ),
+          ],
+        );
+
+        const behaviorSelect = E(
+          'select',
+          {
+            class: 'cbi-input-select',
+            style: 'min-width:190px;',
+            change: (ev) => {
+              entry.behavior = String(ev.target.value || 'inherit');
+              targetSelect.style.display =
+                entry.behavior === 'section' ? 'inline-block' : 'none';
+              if (entry.behavior === 'section' && !entry.target_section_id && otherSections[0]) {
+                entry.target_section_id = otherSections[0].id;
+                targetSelect.value = otherSections[0].id;
+              }
+              syncDraft();
+            },
+          },
+          [
+            ['inherit', _tr('Как обычно (без изменений)', 'As usual (default)')],
+            ['section', _tr('Перенаправить в другую секцию', 'Redirect to another section')],
+            ['direct', _tr('Напрямую (Direct)', 'Direct (bypass)')],
+            ['disable', _tr('Отключить секцию в сценарии', 'Disable in this scenario')],
+            ['block', _tr('Блокировать (Block)', 'Block')],
+          ].map(([val, lbl]) =>
+            E('option', { value: val, selected: entry.behavior === val ? true : undefined }, lbl),
+          ),
+        );
+
+        box.appendChild(
+          E(
+            'div',
+            { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' },
+            [
+              E('strong', { style: 'min-width:130px;font-size:12px;' }, prof.name || prof.id),
+              behaviorSelect,
+              targetSelect,
+            ],
+          ),
+        );
+      });
+    };
+
+    box.appendChild(
+      E('div', { style: 'font-size:12px;opacity:0.7;' }, _tr('Загрузка сценариев…', 'Loading scenarios…')),
+    );
+    void loadRoutingProfilesForSectionUi().then((overview) => {
+      if (box.isConnected) renderRows(overview);
+    });
+    return box;
   };
 
   const useInlineRulesetOption = section.taboption(

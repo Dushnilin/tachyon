@@ -1264,6 +1264,240 @@ fn default_clash_mode() -> String {
     "rule".to_string()
 }
 
+fn default_routing_profile_mode() -> String {
+    "auto".to_string()
+}
+
+fn default_routing_profile_priority() -> i32 {
+    100
+}
+
+fn default_kick_connections() -> String {
+    "affected".to_string()
+}
+
+fn default_trigger_mode() -> String {
+    "manual".to_string()
+}
+
+fn default_override_behavior() -> String {
+    "inherit".to_string()
+}
+
+pub fn normalize_profile_slug(raw: &str) -> Option<String> {
+    let clean: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = clean.trim_matches(['-', '_']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clipped: String = trimmed.chars().take(32).collect();
+    Some(clipped)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RoutingProfile {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_trigger_mode")]
+    pub trigger_mode: String,
+    #[serde(default)]
+    pub trigger_ifaces: Vec<String>,
+    #[serde(default)]
+    pub routing_strategy_override: String,
+    #[serde(default)]
+    pub default_tunnel_section: String,
+    #[serde(default = "default_kick_connections")]
+    pub kick_connections: String,
+    #[serde(default = "default_routing_profile_priority")]
+    pub priority: i32,
+}
+
+impl Default for RoutingProfile {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            enabled: true,
+            trigger_mode: default_trigger_mode(),
+            trigger_ifaces: Vec::new(),
+            routing_strategy_override: String::new(),
+            default_tunnel_section: String::new(),
+            kick_connections: default_kick_connections(),
+            priority: default_routing_profile_priority(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SectionModeOverride {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default = "default_override_behavior")]
+    pub behavior: String,
+    #[serde(default)]
+    pub target_section_id: String,
+    #[serde(default)]
+    pub target_outbound: String,
+    #[serde(default)]
+    pub replace_conditions: bool,
+    #[serde(default)]
+    pub domains: Vec<String>,
+    #[serde(default)]
+    pub condition_refs: Vec<String>,
+}
+
+impl Default for SectionModeOverride {
+    fn default() -> Self {
+        Self {
+            mode: String::new(),
+            behavior: default_override_behavior(),
+            target_section_id: String::new(),
+            target_outbound: String::new(),
+            replace_conditions: false,
+            domains: Vec::new(),
+            condition_refs: Vec::new(),
+        }
+    }
+}
+
+pub fn normalize_routing_profiles(items: Vec<RoutingProfile>) -> Vec<RoutingProfile> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for mut item in items {
+        let Some(slug) =
+            normalize_profile_slug(&item.id).or_else(|| normalize_profile_slug(&item.name))
+        else {
+            continue;
+        };
+        if slug == "rule" || !seen.insert(slug.clone()) {
+            continue;
+        }
+        item.id = slug.clone();
+        if item.name.trim().is_empty() {
+            item.name = slug;
+        } else {
+            item.name = item.name.trim().to_string();
+        }
+        item.trigger_mode = match item.trigger_mode.trim().to_ascii_lowercase().as_str() {
+            "wan_backup" | "backup" => "wan_backup".to_string(),
+            "wan_primary" | "primary" => "wan_primary".to_string(),
+            "wan_iface" | "iface" | "mwan3" => "wan_iface".to_string(),
+            _ => "manual".to_string(),
+        };
+        let mut clean_ifaces = Vec::new();
+        for iface in item.trigger_ifaces {
+            let trimmed = iface.trim();
+            if !trimmed.is_empty()
+                && !clean_ifaces
+                    .iter()
+                    .any(|x: &String| x.eq_ignore_ascii_case(trimmed))
+            {
+                clean_ifaces.push(trimmed.to_string());
+            }
+        }
+        item.trigger_ifaces = clean_ifaces;
+        item.routing_strategy_override = match item
+            .routing_strategy_override
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "split" => "split".to_string(),
+            "full_tunnel" => "full_tunnel".to_string(),
+            _ => String::new(),
+        };
+        item.default_tunnel_section = item.default_tunnel_section.trim().to_string();
+        item.kick_connections = match item.kick_connections.trim().to_ascii_lowercase().as_str() {
+            "all" => "all".to_string(),
+            "none" | "off" => "none".to_string(),
+            _ => "affected".to_string(),
+        };
+        out.push(item);
+    }
+    out
+}
+
+pub fn parse_routing_profiles_json(raw: &str) -> Option<Vec<RoutingProfile>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(Vec::new());
+    }
+    serde_json::from_str::<Vec<RoutingProfile>>(trimmed)
+        .ok()
+        .map(normalize_routing_profiles)
+}
+
+pub fn normalize_section_mode_overrides(
+    items: Vec<SectionModeOverride>,
+) -> Vec<SectionModeOverride> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for mut ov in items {
+        let Some(mode) = normalize_profile_slug(&ov.mode) else {
+            continue;
+        };
+        if !seen.insert(mode.clone()) {
+            continue;
+        }
+        ov.mode = mode;
+        ov.behavior = match ov.behavior.trim().to_ascii_lowercase().as_str() {
+            "disable" | "off" => "disable".to_string(),
+            "direct" => "direct".to_string(),
+            "block" | "reject" => "block".to_string(),
+            "section" => "section".to_string(),
+            "outbound" => "outbound".to_string(),
+            _ => "inherit".to_string(),
+        };
+        ov.target_section_id = ov.target_section_id.trim().to_string();
+        ov.target_outbound = ov.target_outbound.trim().to_string();
+        ov.domains = ov
+            .domains
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        ov.condition_refs = ov
+            .condition_refs
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let trivial = ov.behavior == "inherit"
+            && !ov.replace_conditions
+            && ov.domains.is_empty()
+            && ov.condition_refs.is_empty();
+        if !trivial {
+            out.push(ov);
+        }
+    }
+    out
+}
+
+pub fn parse_section_mode_overrides_json(raw: &str) -> Option<Vec<SectionModeOverride>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(Vec::new());
+    }
+    serde_json::from_str::<Vec<SectionModeOverride>>(trimmed)
+        .ok()
+        .map(normalize_section_mode_overrides)
+}
+
 fn default_dns_spoof_rcodes() -> Vec<String> {
     vec![
         "NXDOMAIN".to_string(),
@@ -1811,6 +2045,12 @@ pub struct GlobalSettings {
     pub core_overlay_path: String,
     #[serde(default = "default_clash_mode")]
     pub clash_mode: String,
+    #[serde(default)]
+    pub routing_profiles: Vec<RoutingProfile>,
+    #[serde(default = "default_routing_profile_mode")]
+    pub routing_profile_mode: String,
+    #[serde(default)]
+    pub active_routing_profile: String,
 }
 
 impl Default for GlobalSettings {
@@ -2119,6 +2359,9 @@ impl Default for GlobalSettings {
             dns_response_spoof_answers: Vec::new(),
             core_overlay_path: String::new(),
             clash_mode: default_clash_mode(),
+            routing_profiles: Vec::new(),
+            routing_profile_mode: default_routing_profile_mode(),
+            active_routing_profile: String::new(),
         };
         ensure_entware_default_panel_auth(&mut settings);
         settings
@@ -2644,6 +2887,8 @@ pub struct RoutingSection {
     pub clash_modes: Vec<String>,
     #[serde(default)]
     pub dns_domains: Vec<String>,
+    #[serde(default)]
+    pub mode_overrides: Vec<SectionModeOverride>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -6112,21 +6357,27 @@ impl RouterStoreData {
                         options.insert(k.clone(), n.to_string());
                     }
                     Value::Array(arr) => {
-                        let vec_str: Vec<String> = arr
-                            .iter()
-                            .filter_map(|item| match item {
-                                Value::String(s) => Some(s.clone()),
-                                Value::Number(n) => Some(n.to_string()),
-                                Value::Bool(b) => {
-                                    Some(if *b { "1".to_string() } else { "0".to_string() })
-                                }
-                                _ => None,
-                            })
-                            .collect();
-                        if let Some(first) = vec_str.first() {
-                            options.insert(k.clone(), first.clone());
+                        if arr.iter().any(|item| item.is_object()) {
+                            if let Ok(serialized) = serde_json::to_string(v) {
+                                options.insert(k.clone(), serialized);
+                            }
+                        } else {
+                            let vec_str: Vec<String> = arr
+                                .iter()
+                                .filter_map(|item| match item {
+                                    Value::String(s) => Some(s.clone()),
+                                    Value::Number(n) => Some(n.to_string()),
+                                    Value::Bool(b) => {
+                                        Some(if *b { "1".to_string() } else { "0".to_string() })
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            if let Some(first) = vec_str.first() {
+                                options.insert(k.clone(), first.clone());
+                            }
+                            lists.insert(k.clone(), vec_str);
                         }
-                        lists.insert(k.clone(), vec_str);
                     }
                     Value::Object(m) => {
                         if !m.is_empty()
@@ -6194,6 +6445,13 @@ impl RouterStoreData {
             .iter()
             .filter(|s| !s.active_selected_tag.trim().is_empty())
             .map(|s| (s.id.clone(), s.active_selected_tag.trim().to_string()))
+            .collect();
+
+        let prev_mode_overrides: HashMap<String, Vec<SectionModeOverride>> = self
+            .sections
+            .iter()
+            .filter(|s| !s.mode_overrides.is_empty())
+            .map(|s| (s.id.clone(), s.mode_overrides.clone()))
             .collect();
 
         let prev_sources: HashMap<String, OutboundSource> = self
@@ -6277,6 +6535,9 @@ impl RouterStoreData {
                         self.settings.qos_priority_engine = prev.qos_priority_engine;
                         self.settings.service_health_mode = prev.service_health_mode;
                         self.settings.adaptive_probes_enabled = prev.adaptive_probes_enabled;
+                        self.settings.routing_profiles = prev.routing_profiles;
+                        self.settings.routing_profile_mode = prev.routing_profile_mode;
+                        self.settings.active_routing_profile = prev.active_routing_profile;
                     }
                     let has_key = |k: &str| b.lists.contains_key(k) || b.options.contains_key(k);
                     if let Some(v) = b.opt("proxy_mode") {
@@ -6526,6 +6787,25 @@ impl RouterStoreData {
                         if !clean.is_empty() {
                             self.settings.clash_mode = clean.to_string();
                         }
+                    }
+                    if let Some(raw_profiles) = b
+                        .opt("routing_profiles_json")
+                        .or_else(|| b.opt("routing_profiles"))
+                        && let Some(parsed) = parse_routing_profiles_json(raw_profiles)
+                    {
+                        self.settings.routing_profiles = parsed;
+                    }
+                    if let Some(v) = b.opt("routing_profile_mode") {
+                        self.settings.routing_profile_mode =
+                            if v.trim().eq_ignore_ascii_case("manual") {
+                                "manual".to_string()
+                            } else {
+                                "auto".to_string()
+                            };
+                    }
+                    if let Some(v) = b.opt("active_routing_profile") {
+                        self.settings.active_routing_profile =
+                            normalize_profile_slug(v).unwrap_or_default();
                     }
                     if let Some(v) = b.opt("dns_strip_svcb_hints") {
                         self.settings.dns_strip_svcb_hints = parse_bool(v);
@@ -8905,6 +9185,24 @@ impl RouterStoreData {
                         udp_timeout: b.opt("udp_timeout").unwrap_or("").trim().to_string(),
                         clash_modes: b.clean_tokens(&["clash_modes", "clash_mode"]),
                         dns_domains: b.clean_tokens(&["dns_domains", "vpn_dns_domains"]),
+                        mode_overrides: {
+                            if let Some(raw_ov) = b
+                                .opt("mode_overrides_json")
+                                .or_else(|| b.opt("mode_overrides"))
+                            {
+                                parse_section_mode_overrides_json(raw_ov).unwrap_or_default()
+                            } else if b.options.contains_key("mode_overrides_json")
+                                || b.options.contains_key("mode_overrides")
+                                || b.lists.contains_key("mode_overrides")
+                            {
+                                Vec::new()
+                            } else {
+                                prev_mode_overrides
+                                    .get(&b.name)
+                                    .cloned()
+                                    .unwrap_or_default()
+                            }
+                        },
                     });
                     imported += 1;
                 }
@@ -10802,7 +11100,15 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         "webrtc_leak_protect_mode",
         "disable_quic",
         "disable_quic_mode",
+        "routing_profiles",
     ];
+    if !store.settings.routing_profiles.is_empty()
+        && let Ok(serialized) = serde_json::to_string(&store.settings.routing_profiles)
+    {
+        settings_extra.push(("routing_profiles_json", Value::String(serialized)));
+    } else {
+        settings_extra.push(("routing_profiles_json", Value::Null));
+    }
     if !has_main_sec {
         if store.settings.download_lists_via_proxy_section == "Main" {
             settings_skip.push("download_lists_via_proxy_section");
@@ -10908,17 +11214,30 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
         {
             domain_extra.push(("ip_cidr", ip_val));
         }
+        if !sec.mode_overrides.is_empty()
+            && let Ok(serialized) = serde_json::to_string(&sec.mode_overrides)
+        {
+            domain_extra.push(("mode_overrides_json", Value::String(serialized)));
+        } else {
+            domain_extra.push(("mode_overrides_json", Value::Null));
+        }
         let is_desync_sec = matches!(
             sec.connection_type.as_str(),
             "desync" | "zapret" | "zapret2"
         ) || matches!(sec.action.as_str(), "desync" | "zapret" | "zapret2");
         let sec_skip: &[&str] = if is_desync_sec {
-            &["domains", "domains_raw", "user_subnets_raw"]
+            &[
+                "domains",
+                "domains_raw",
+                "user_subnets_raw",
+                "mode_overrides",
+            ]
         } else {
             &[
                 "domains",
                 "domains_raw",
                 "user_subnets_raw",
+                "mode_overrides",
                 "nfqws2_opt",
                 "nfqws_opt",
                 "byedpi_cmd_opts",
@@ -20648,5 +20967,119 @@ config urltest 'legacy_auto'
         assert!(!compiled_str.contains("4pda ####"));
         assert!(compiled_str.contains("4pda.ws"));
         assert!(compiled_str.contains("1.1.1.0/24"));
+    }
+
+    #[test]
+    fn test_routing_profiles_and_section_mode_overrides_json_roundtrip() {
+        let initial_sections = json!({
+            "settings": {
+                ".type": "settings",
+                ".index": 0,
+                "routing_profile_mode": "auto",
+                "active_routing_profile": "Backup_WAN",
+                "routing_profiles": [
+                    {
+                        "id": "Backup_WAN",
+                        "name": "Резервный WAN",
+                        "trigger_mode": "wan_iface",
+                        "trigger_ifaces": ["wanb", "wanb", "wwan0"],
+                        "routing_strategy_override": "full_tunnel",
+                        "default_tunnel_section": "sec_vpn",
+                        "kick_connections": "affected",
+                        "priority": 200
+                    }
+                ]
+            },
+            "sec_vpn": {
+                ".type": "section",
+                ".index": 1,
+                "label": "VPN",
+                "connection_type": "proxy",
+                "action": "connection",
+                "mode_overrides": [
+                    {
+                        "mode": "backup_wan",
+                        "behavior": "section",
+                        "target_section_id": "sec_backup"
+                    },
+                    {
+                        "mode": "whitelist",
+                        "behavior": "inherit"
+                    }
+                ]
+            }
+        });
+
+        let mut store = RouterStoreData::factory_defaults();
+        store.import_from_json_sections(initial_sections.as_object().unwrap());
+
+        assert_eq!(store.settings.routing_profile_mode, "auto");
+        assert_eq!(store.settings.active_routing_profile, "backup_wan");
+        assert_eq!(store.settings.routing_profiles.len(), 1);
+        assert_eq!(store.settings.routing_profiles[0].id, "backup_wan");
+        assert_eq!(
+            store.settings.routing_profiles[0].trigger_ifaces,
+            vec!["wanb".to_string(), "wwan0".to_string()]
+        );
+
+        let sec = store
+            .sections
+            .iter()
+            .find(|s| s.id == "sec_vpn")
+            .unwrap()
+            .clone();
+        assert_eq!(sec.mode_overrides.len(), 1);
+        assert_eq!(sec.mode_overrides[0].mode, "backup_wan");
+        assert_eq!(sec.mode_overrides[0].behavior, "section");
+        assert_eq!(sec.mode_overrides[0].target_section_id, "sec_backup");
+
+        // Re-import settings without profile keys (simulating another settings tab save)
+        let partial_settings = json!({
+            "settings": {
+                ".type": "settings",
+                ".index": 0,
+                "router_name": "TestRouter"
+            },
+            "sec_vpn": {
+                ".type": "section",
+                ".index": 1,
+                "label": "VPN Updated"
+            }
+        });
+        store.import_from_json_sections(partial_settings.as_object().unwrap());
+        assert_eq!(store.settings.routing_profiles.len(), 1);
+        assert_eq!(store.settings.active_routing_profile, "backup_wan");
+        assert_eq!(
+            store
+                .sections
+                .iter()
+                .find(|s| s.id == "sec_vpn")
+                .unwrap()
+                .mode_overrides
+                .len(),
+            1
+        );
+
+        let exported = sync_store_to_json_sections(&store, None);
+        assert!(exported["settings"]["routing_profiles_json"].is_string());
+        assert!(exported["sec_vpn"]["mode_overrides_json"].is_string());
+        assert!(exported["settings"].get("routing_profiles").is_none());
+        assert!(exported["sec_vpn"].get("mode_overrides").is_none());
+
+        let mut roundtrip = RouterStoreData::factory_defaults();
+        roundtrip.import_from_json_sections(exported.as_object().unwrap());
+        assert_eq!(
+            roundtrip.settings.routing_profiles,
+            store.settings.routing_profiles
+        );
+        assert_eq!(
+            roundtrip
+                .sections
+                .iter()
+                .find(|s| s.id == "sec_vpn")
+                .unwrap()
+                .mode_overrides,
+            sec.mode_overrides
+        );
     }
 }

@@ -15,11 +15,15 @@ import {
 import { getCorePanelWsUrl } from '../../../helpers/getCorePanelWsUrl';
 import { copyToClipboard } from '../../../helpers/copyToClipboard';
 import {
+  activateRoutingProfile,
   fetchClashConfigs,
   fetchCoreProxyLink,
+  fetchRoutingProfiles,
   patchClashMode,
   pingTailscalePeerHost,
 } from '../../services/corePanelApi.service';
+import type { RoutingProfilesOverview } from '../../helpers/routingProfiles';
+import { formatProfileLabel } from '../../helpers/routingProfiles';
 import { showToast } from '../../../helpers/showToast';
 import { prettyBytes } from '../../../helpers/prettyBytes';
 import {
@@ -2537,6 +2541,7 @@ async function handleCopyOutbound(outbound: Tachyon.Outbound) {
 type LiveClashModeCache = {
   mode: string;
   modeList: string[];
+  profilesOverview: RoutingProfilesOverview | null;
   loaded: boolean;
   fetching: boolean;
   switching: boolean;
@@ -2545,6 +2550,7 @@ type LiveClashModeCache = {
 const liveClashModeCache: LiveClashModeCache = {
   mode: 'rule',
   modeList: ['rule', 'global', 'direct'],
+  profilesOverview: null,
   loaded: false,
   fetching: false,
   switching: false,
@@ -2554,7 +2560,13 @@ async function refreshLiveClashMode() {
   if (liveClashModeCache.fetching) return;
   liveClashModeCache.fetching = true;
   try {
-    const res = await fetchClashConfigs();
+    const [res, profRes] = await Promise.all([
+      fetchClashConfigs(),
+      fetchRoutingProfiles().catch(() => ({ success: false as const, data: undefined })),
+    ]);
+    if (profRes.success && profRes.data) {
+      liveClashModeCache.profilesOverview = profRes.data;
+    }
     if (res.success && res.data) {
       const d = res.data;
       if (typeof d.mode === 'string' && d.mode.trim()) {
@@ -2601,6 +2613,83 @@ function renderLiveClashModeControl(isTachyonRunning: boolean): HTMLElement {
     !liveClashModeCache.fetching
   ) {
     void refreshLiveClashMode();
+  }
+  const overview = liveClashModeCache.profilesOverview;
+  const customProfiles = (overview?.profiles || []).filter((p) => p.enabled);
+  if (customProfiles.length > 0 && overview) {
+    const isAuto = overview.mode !== 'manual';
+    const currentValue = isAuto ? 'auto' : overview.active_profile || 'rule';
+    const autoTitle = `${tr('Авто', 'Auto')} (${formatProfileLabel(overview, true)}${overview.reason ? ` · ${overview.reason}` : ''})`;
+    const options: Array<{ value: string; label: string }> = [
+      { value: 'auto', label: autoTitle },
+      { value: 'rule', label: tr('Основной (вручную)', 'Primary (manual)') },
+      ...customProfiles.map((p) => ({
+        value: p.id,
+        label: p.name || p.id,
+      })),
+    ];
+    return E(
+      'select',
+      {
+        class: 'cbi-input-select tachyon-clash-mode-select',
+        disabled:
+          !isTachyonRunning || liveClashModeCache.switching ? true : undefined,
+        title: overview.reason
+          ? `${tr('Сценарий маршрутизации', 'Routing Profile')}: ${overview.reason}`
+          : tr('Переключение сценария маршрутизации в 1 клик', 'One-click routing profile switcher'),
+        change: async (ev: Event) => {
+          const el = ev.currentTarget as HTMLSelectElement | null;
+          const nextProfile = el?.value?.trim();
+          if (!nextProfile || liveClashModeCache.switching) return;
+          liveClashModeCache.switching = true;
+          if (el) el.disabled = true;
+          try {
+            const res = await activateRoutingProfile(nextProfile);
+            if (!res.success) {
+              showToast(
+                res.error ||
+                  tr('Не удалось переключить сценарий', 'Failed to switch routing profile'),
+                'error',
+              );
+            } else if (res.data) {
+              liveClashModeCache.profilesOverview = res.data;
+              liveClashModeCache.mode = res.data.active_profile || 'rule';
+              liveClashModeCache.loaded = true;
+              const chosenLabel =
+                nextProfile === 'auto'
+                  ? formatProfileLabel(res.data, true)
+                  : options.find((o) => o.value === nextProfile)?.label || nextProfile;
+              showToast(
+                tr(
+                  `Сценарий переключён: «${chosenLabel}»`,
+                  `Switched routing profile: "${chosenLabel}"`,
+                ),
+                'success',
+              );
+            }
+          } catch (err: any) {
+            showToast(
+              err?.message ||
+                tr('Не удалось переключить сценарий', 'Failed to switch routing profile'),
+              'error',
+            );
+          } finally {
+            liveClashModeCache.switching = false;
+            void renderSystemServicesWidget();
+          }
+        },
+      } as any,
+      options.map((opt) =>
+        E(
+          'option',
+          {
+            value: opt.value,
+            selected: opt.value === currentValue ? true : undefined,
+          },
+          opt.label,
+        ),
+      ),
+    );
   }
   const modes = liveClashModeCache.modeList.length
     ? liveClashModeCache.modeList

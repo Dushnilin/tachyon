@@ -1,4 +1,8 @@
 import { executeShellCommand } from '../../helpers';
+import type {
+  RoutingProfile,
+  RoutingProfilesOverview,
+} from '../helpers/routingProfiles';
 import { Tachyon } from '../types';
 
 async function fetchPanelJson<T>(
@@ -319,5 +323,81 @@ export async function runSubscriptionBenchmark(params: {
   return {
     success: false,
     error: response.stderr || 'Subscription benchmark failed',
+  };
+}
+
+export async function fetchRoutingProfiles(): Promise<
+  Tachyon.MethodResponse<RoutingProfilesOverview>
+> {
+  const http = await fetchPanelJson<
+    RoutingProfilesOverview & { error?: string }
+  >('/api/routing-profiles');
+  if (http.ok && http.data) {
+    return { success: true, data: http.data };
+  }
+  return {
+    success: false,
+    error: http.data?.error || 'Failed to load routing profiles',
+  };
+}
+
+export async function saveRoutingProfiles(
+  profiles: RoutingProfile[],
+  mode?: 'auto' | 'manual',
+): Promise<Tachyon.MethodResponse<RoutingProfilesOverview>> {
+  const http = await fetchPanelJson<
+    RoutingProfilesOverview & { error?: string }
+  >('/api/routing-profiles/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      profiles,
+      ...(mode ? { mode } : {}),
+    }),
+  });
+  if (http.ok && http.data && http.data.ok !== false) {
+    return { success: true, data: http.data };
+  }
+  return {
+    success: false,
+    error: http.data?.error || 'Failed to save routing profiles',
+  };
+}
+
+export async function activateRoutingProfile(
+  profile: string,
+): Promise<Tachyon.MethodResponse<RoutingProfilesOverview>> {
+  const http = await fetchPanelJson<
+    RoutingProfilesOverview & { error?: string }
+  >('/api/routing-profiles/activate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profile }),
+  });
+  if (http.ok && http.data && http.data.ok !== false) {
+    return { success: true, data: http.data };
+  }
+  return {
+    success: false,
+    error: http.data?.error || 'Failed to activate routing profile',
+  };
+}
+
+export async function setMwan3ProfileHook(
+  enabled: boolean,
+): Promise<Tachyon.MethodResponse<RoutingProfilesOverview>> {
+  const http = await fetchPanelJson<
+    RoutingProfilesOverview & { error?: string }
+  >('/api/routing-profiles/mwan3-hook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  });
+  if (http.ok && http.data && http.data.ok !== false) {
+    return { success: true, data: http.data };
+  }
+  return {
+    success: false,
+    error: http.data?.error || 'Failed to update mwan3 hook',
   };
 }

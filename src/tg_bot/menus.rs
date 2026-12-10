@@ -191,6 +191,7 @@ fn dispatch_menu_system<'a>(
         "/smart" | "/smart_detect" | "smart_view" => {
             Some(Box::pin(render_smart_detect_view(state)))
         }
+        "/profile" | "/profiles" | "profile_menu" => Some(Box::pin(render_profile_view(state))),
         "/start_core" | "sys_start" => Some(Box::pin(handle_sys_action("start", state, core))),
         "/stop_core" | "sys_stop" => Some(Box::pin(handle_sys_action("stop", state, core))),
         "/restart" | "/reload" | "/apply" | "sys_reload" => {
@@ -232,6 +233,12 @@ fn dispatch_menu_sections<'a>(
 
     if let Some(sec_id) = cmd.strip_prefix("rule:toggle:") {
         return Some(Box::pin(handle_sec_toggle(sec_id.trim(), state, core)));
+    }
+    if let Some(target) = cmd.strip_prefix("profile:set:") {
+        let owned = target.trim().to_string();
+        return Some(Box::pin(async move {
+            handle_profile_set(&owned, state, core).await
+        }));
     }
 
     match cmd {
@@ -913,6 +920,10 @@ async fn render_main_menu(state: &Arc<AppState>) -> BotReply {
             cb_btn(tr(ru, "Роутеры", "Routers"), "/routers"),
             cb_btn(tr(ru, "Переключатели", "Quick Toggles"), "bot_toggles_menu"),
         ],
+        vec![cb_btn(
+            tr(ru, "Сценарии маршрутов", "Routing Profiles"),
+            "profile_menu",
+        )],
         vec![
             cb_btn(tr(ru, "Настройки бота", "Bot Settings"), "/bot_settings"),
             cb_btn(tr(ru, "Отчёт", "Summary Report"), "/report"),
@@ -1493,6 +1504,118 @@ async fn render_qos_view(state: &Arc<AppState>, notice: Option<String>) -> BotRe
         ],
     ]);
     BotReply::with_kb(lines.join("\n"), kb)
+}
+
+pub(crate) async fn render_profile_view(state: &Arc<AppState>) -> BotReply {
+    let d = state.data.read().await.clone();
+    let ru = is_ru(&d);
+    let profiles = crate::store::normalize_routing_profiles(d.settings.routing_profiles.clone());
+    let active = crate::store::normalize_profile_slug(&d.settings.active_routing_profile)
+        .unwrap_or_else(|| "rule".to_string());
+    let is_auto = !d
+        .settings
+        .routing_profile_mode
+        .eq_ignore_ascii_case("manual");
+    let uplink = crate::routing_profiles::resolve_active_uplink_context(&d.settings);
+    let active_label = if active == "rule" {
+        tr(ru, "Основной", "Primary").to_string()
+    } else {
+        profiles
+            .iter()
+            .find(|p| p.id.eq_ignore_ascii_case(&active))
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| active.clone())
+    };
+    let mode_label = if is_auto {
+        tr(ru, "Авто", "Auto")
+    } else {
+        tr(ru, "Вручную", "Manual")
+    };
+    let reason = crate::routing_profiles::get_last_switch_reason();
+    let mut lines = vec![format!(
+        "<b>{}</b>\n{}: <b>{}</b> ({})",
+        tr(ru, "Сценарии маршрутизации", "Routing Profiles"),
+        tr(ru, "Активный", "Active"),
+        escape_html(&active_label),
+        mode_label
+    )];
+    if !uplink.active_iface.is_empty() {
+        lines.push(format!(
+            "WAN: <code>{}</code> ({})",
+            escape_html(&uplink.active_iface),
+            escape_html(&uplink.source)
+        ));
+    }
+    if !reason.is_empty() {
+        lines.push(format!(
+            "{}: <code>{}</code>",
+            tr(ru, "Причина", "Reason"),
+            escape_html(&reason)
+        ));
+    }
+
+    let mut rows = vec![vec![
+        cb_btn(
+            &format!(
+                "{}{}",
+                if is_auto { "* " } else { "" },
+                tr(ru, "Авто", "Auto")
+            ),
+            "profile:set:auto",
+        ),
+        cb_btn(
+            &format!(
+                "{}{}",
+                if !is_auto && active == "rule" {
+                    "* "
+                } else {
+                    ""
+                },
+                tr(ru, "Основной", "Primary")
+            ),
+            "profile:set:rule",
+        ),
+    ]];
+    for p in profiles.into_iter().filter(|p| p.enabled) {
+        let mark = if !is_auto && active.eq_ignore_ascii_case(&p.id) {
+            "* "
+        } else {
+            ""
+        };
+        rows.push(vec![cb_btn(
+            &format!("{mark}{}", p.name),
+            &format!("profile:set:{}", p.id),
+        )]);
+    }
+    rows.push(vec![cb_btn(tr(ru, "<- Меню", "<- Menu"), "menu")]);
+    BotReply::with_kb(lines.join("\n"), inline_kb(rows))
+}
+
+async fn handle_profile_set(
+    target: &str,
+    state: &Arc<AppState>,
+    core: &Arc<CoreManager>,
+) -> BotReply {
+    if target.eq_ignore_ascii_case("auto") {
+        {
+            let mut d = state.data.write().await;
+            d.settings.routing_profile_mode = "auto".to_string();
+        }
+        let _ = state.save().await;
+        let _ =
+            crate::routing_profiles::evaluate_and_apply_auto_profile(core, "tg_auto", None, None)
+                .await;
+    } else {
+        let _ = crate::routing_profiles::apply_routing_profile(
+            core,
+            target,
+            Some("manual"),
+            "telegram",
+            true,
+        )
+        .await;
+    }
+    render_profile_view(state).await
 }
 
 pub(crate) async fn render_smart_detect_view(state: &Arc<AppState>) -> BotReply {
