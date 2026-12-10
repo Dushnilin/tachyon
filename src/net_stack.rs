@@ -3610,17 +3610,15 @@ fn compile_nftables_ruleset_full_with_opts(
         for scoped in &targets.scoped_rules {
             append_selective_scoped_nft_rules(&mut out, scoped, ipv6_active);
         }
-        if store.settings.route_router_traffic {
+        let _ = writeln!(
+            out,
+            "        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-selective-router-tproxy\""
+        );
+        if ipv6_active && !TPROXY6_LISTEN_ADDR.trim().is_empty() {
             let _ = writeln!(
                 out,
-                "        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip to 127.0.0.1:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-selective-router-tproxy\""
+                "        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-selective-router-tproxy-v6\""
             );
-            if ipv6_active && !TPROXY6_LISTEN_ADDR.trim().is_empty() {
-                let _ = writeln!(
-                    out,
-                    "        iifname \"lo\" meta mark & {ROUTER_TPROXY_FWMARK} == {ROUTER_TPROXY_FWMARK} meta l4proto {{ tcp, udp }} tproxy ip6 to [{TPROXY6_LISTEN_ADDR}]:{TPROXY_PORT} meta mark set {TPROXY_FWMARK} counter accept comment \"tachyon-selective-router-tproxy-v6\""
-                );
-            }
         }
     } else {
         if store.settings.fakeip_enabled {
@@ -3957,6 +3955,16 @@ mod p5_bug011_nft_tests {
         let nft_v6 = compile_nftables_ruleset_with_wan6(&store_v6, false, &[]);
         assert!(nft_v6.contains("tachyon-selective-router-tproxy"));
         assert!(nft_v6.contains("tachyon-selective-router-tproxy-v6"));
+
+        // Even with route_router_traffic = false, prerouting must still accept loopback packets
+        // already marked with ROUTER_TPROXY_FWMARK (e.g. FakeIP or local router policy hooks).
+        let mut store_router_off = store.clone();
+        store_router_off.settings.route_router_traffic = false;
+        let nft_off = compile_nftables_ruleset(&store_router_off);
+        assert!(
+            nft_off.contains("tachyon-selective-router-tproxy"),
+            "prerouting must deliver lo packets with ROUTER_TPROXY_FWMARK even when route_router_traffic=false (issue #765)"
+        );
     }
 
     #[test]
