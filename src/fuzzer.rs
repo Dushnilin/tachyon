@@ -4,7 +4,7 @@
 //! `routing_mark = 0x40000000` (`1073741824`, matching `BYPASS_FWMARK`) so probes
 //! traverse the real WAN path without mutating `nftables` or interrupting active LAN sessions.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::Stdio;
@@ -2214,11 +2214,73 @@ async fn lookup_usable_host_ip(host: &str, port: u16) -> Option<IpAddr> {
     picked_v6
 }
 
+fn collect_fuzzer_anycast_overrides_from_sections(
+    sections: &Map<String, Value>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for val in sections.values() {
+        let Some(obj) = val.as_object() else {
+            continue;
+        };
+        if obj.get(".type").and_then(Value::as_str) != Some("section") {
+            continue;
+        }
+        let enabled = match obj.get("enabled") {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(s)) => !matches!(s.trim(), "0" | "false" | "no" | "off"),
+            _ => true,
+        };
+        if !enabled {
+            continue;
+        }
+        let Some(raw_val) = obj.get("anycast_ip_overrides") else {
+            continue;
+        };
+        let mut push_entry = |raw: &str| {
+            if let Some((dom, ip)) = crate::config_gen::parse_anycast_ip_override(raw) {
+                let bucket = out.entry(dom.to_ascii_lowercase()).or_default();
+                if !bucket.contains(&ip) {
+                    bucket.push(ip);
+                }
+            }
+        };
+        match raw_val {
+            Value::String(s) => {
+                for line in s.lines() {
+                    push_entry(line);
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        push_entry(s);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn load_fuzzer_anycast_overrides() -> BTreeMap<String, Vec<String>> {
+    let sections = crate::ubus_bridge::get_json_sections_snapshot();
+    collect_fuzzer_anycast_overrides_from_sections(&sections)
+}
+
 async fn resolve_host_for_fuzzer(
     host: &str,
     port: u16,
     isp_nameservers: &[IpAddr],
 ) -> Option<IpAddr> {
+    let host_key = host.trim().to_ascii_lowercase();
+    if let Some(ips) = load_fuzzer_anycast_overrides().get(&host_key) {
+        for raw_ip in ips {
+            if let Ok(ip) = raw_ip.parse::<IpAddr>() {
+                return Some(ip);
+            }
+        }
+    }
     if is_googlevideo_host(host) {
         for &ns in isp_nameservers.iter().take(3) {
             if let Some(ip) = query_dns_a_udp(ns, host).await
@@ -2851,45 +2913,99 @@ async fn run_curl_via_socks(
     run_curl_cmd(ep, &socks_remote, None, cto, mto).await
 }
 
+#[cfg(test)]
 fn build_fuzzer_sandbox_config(port: u16, outbound_obj: Value) -> Value {
+    build_fuzzer_sandbox_config_with_hosts(port, outbound_obj, &BTreeMap::new())
+}
+
+fn build_fuzzer_sandbox_config_with_hosts(
+    port: u16,
+    outbound_obj: Value,
+    hosts: &BTreeMap<String, Vec<String>>,
+) -> Value {
+    let mut dns_servers = vec![
+        json!({
+            "tag": "dns-direct",
+            "type": "https",
+            "server": "8.8.8.8",
+            "server_port": 443,
+            "path": "/dns-query",
+            "tls": {
+                "enabled": true,
+                "server_name": "dns.google"
+            },
+            "detour": "direct-wan"
+        }),
+        json!({
+            "tag": "dns-cf",
+            "type": "https",
+            "server": "1.1.1.1",
+            "server_port": 443,
+            "path": "/dns-query",
+            "tls": {
+                "enabled": true,
+                "server_name": "cloudflare-dns.com"
+            },
+            "detour": "direct-wan"
+        }),
+        json!({
+            "tag": "dns-fallback",
+            "type": "udp",
+            "server": "8.8.8.8",
+            "server_port": 53,
+            "detour": "direct-wan"
+        }),
+    ];
+
+    let mut predefined = Map::new();
+    let mut override_domains = Vec::new();
+    for (dom, ips) in hosts {
+        if !ips.is_empty() {
+            override_domains.push(dom.clone());
+            predefined.insert(dom.clone(), json!(ips));
+        }
+    }
+
+    if !override_domains.is_empty() {
+        dns_servers.push(json!({
+            "type": "hosts",
+            "tag": "dns-custom-hosts",
+            "predefined": Value::Object(predefined),
+        }));
+    }
+
+    let mut dns_obj = json!({
+        "servers": dns_servers,
+        "final": "dns-direct"
+    });
+    let mut route_obj = json!({
+        "default_mark": SANDBOX_ROUTING_MARK,
+        "default_domain_resolver": "dns-direct",
+        "final": "fuzzer-out"
+    });
+
+    if !override_domains.is_empty() {
+        dns_obj.as_object_mut().expect("dns object").insert(
+            "rules".to_string(),
+            json!([{
+                "domain": override_domains,
+                "action": "route",
+                "server": "dns-custom-hosts",
+            }]),
+        );
+        route_obj.as_object_mut().expect("route object").insert(
+            "rules".to_string(),
+            json!([{
+                "domain": override_domains,
+                "action": "resolve",
+                "server": "dns-custom-hosts",
+            }]),
+        );
+    }
+
     json!({
         "log": { "level": "error" },
-        "dns": {
-            "servers": [
-                {
-                    "tag": "dns-direct",
-                    "type": "https",
-                    "server": "8.8.8.8",
-                    "server_port": 443,
-                    "path": "/dns-query",
-                    "tls": {
-                        "enabled": true,
-                        "server_name": "dns.google"
-                    },
-                    "detour": "direct-wan"
-                },
-                {
-                    "tag": "dns-cf",
-                    "type": "https",
-                    "server": "1.1.1.1",
-                    "server_port": 443,
-                    "path": "/dns-query",
-                    "tls": {
-                        "enabled": true,
-                        "server_name": "cloudflare-dns.com"
-                    },
-                    "detour": "direct-wan"
-                },
-                {
-                    "tag": "dns-fallback",
-                    "type": "udp",
-                    "server": "8.8.8.8",
-                    "server_port": 53,
-                    "detour": "direct-wan"
-                }
-            ],
-            "final": "dns-direct"
-        },
+        "dns": dns_obj,
         "inbounds": [
             {
                 "type": "mixed",
@@ -2906,11 +3022,7 @@ fn build_fuzzer_sandbox_config(port: u16, outbound_obj: Value) -> Value {
                 "routing_mark": SANDBOX_ROUTING_MARK
             }
         ],
-        "route": {
-            "default_mark": SANDBOX_ROUTING_MARK,
-            "default_domain_resolver": "dns-direct",
-            "final": "fuzzer-out"
-        }
+        "route": route_obj
     })
 }
 
@@ -2951,7 +3063,8 @@ async fn start_fuzzer_sandbox(
         .join(format!("fuzzer_sandbox_{port}.json"))
         .to_string_lossy()
         .into_owned();
-    let sandbox_cfg = build_fuzzer_sandbox_config(port, outbound_obj);
+    let hosts = load_fuzzer_anycast_overrides();
+    let sandbox_cfg = build_fuzzer_sandbox_config_with_hosts(port, outbound_obj, &hosts);
 
     let _ = std::fs::create_dir_all(&rt_dir);
     if let Ok(raw) = serde_json::to_string(&sandbox_cfg) {
@@ -6968,6 +7081,69 @@ nameserver 213.180.193.3
         assert!(
             !tv_strats.iter().any(|s| s.args.contains("mode=oob")),
             "Smart TV strategies must exclude unstable OOB strategies"
+        );
+    }
+
+    #[test]
+    fn anycast_ip_overrides_plug_into_fuzzer_sandbox_dns_and_route_rules() {
+        let mut sections = Map::new();
+        sections.insert(
+            "yt_desync".to_string(),
+            json!({
+                ".type": "section",
+                ".name": "yt_desync",
+                "enabled": "1",
+                "anycast_ip_overrides": ["i.ytimg.com=142.250.178.78"]
+            }),
+        );
+        sections.insert(
+            "disabled_sec".to_string(),
+            json!({
+                ".type": "section",
+                ".name": "disabled_sec",
+                "enabled": "0",
+                "anycast_ip_overrides": ["ignored.example=1.2.3.4"]
+            }),
+        );
+
+        let overrides = collect_fuzzer_anycast_overrides_from_sections(&sections);
+        assert_eq!(
+            overrides.get("i.ytimg.com"),
+            Some(&vec!["142.250.178.78".to_string()])
+        );
+        assert!(!overrides.contains_key("ignored.example"));
+
+        let outbound = parse_desync_args_to_outbound("preset=auto", "fuzzer-out", true);
+        let plain_cfg = build_fuzzer_sandbox_config(19002, outbound.clone());
+        assert!(plain_cfg["dns"].get("rules").is_none());
+        assert!(plain_cfg["route"].get("rules").is_none());
+
+        let cfg = build_fuzzer_sandbox_config_with_hosts(19002, outbound, &overrides);
+        let hosts_srv = cfg["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s.get("tag").and_then(Value::as_str) == Some("dns-custom-hosts"))
+            .expect("dns-custom-hosts in fuzzer sandbox");
+        assert_eq!(
+            hosts_srv["predefined"]["i.ytimg.com"],
+            json!(["142.250.178.78"])
+        );
+        assert_eq!(
+            cfg["dns"]["rules"][0],
+            json!({
+                "domain": ["i.ytimg.com"],
+                "action": "route",
+                "server": "dns-custom-hosts",
+            })
+        );
+        assert_eq!(
+            cfg["route"]["rules"][0],
+            json!({
+                "domain": ["i.ytimg.com"],
+                "action": "resolve",
+                "server": "dns-custom-hosts",
+            })
         );
     }
 }
