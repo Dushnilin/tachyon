@@ -147,7 +147,7 @@ sh /tmp/tachyon-setup.sh --proxy http://192.168.1.10:8080 --mirror https://gh-pr
   <img src="./assets/readme/architecture.svg" width="100%" alt="Схема конвейера классификации и маршрутизации трафика Tachyon">
 </p>
 
-Tachyon 2.0 компилирует единую таблицу **nftables** (`table inet TachyonTable`) на OpenWrt или правила **`iptables` + `ipset`** на Entware вместе с Policy Routing (`ip rule` / `ip route` в таблице `100` с портом TProxy `:1602`, метками `0x04000000` для LAN и `0x10000000` для трафика роутера). Очереди `NFQUEUE` и дополнительные локальные прокси-демоны не используются — всю маршрутизацию и обработку соединений выполняет `tachyon-core`:
+Tachyon 2.0 компилирует единую таблицу **nftables** (`table inet TachyonTable`) на OpenWrt или правила **`iptables` + `ipset`** на Entware вместе с Policy Routing (`ip rule` / `ip route` в таблице `100` с портом TProxy `:1602`, метками `0x20000000` для LAN и `0x10000000` для трафика роутера). Очереди `NFQUEUE` и дополнительные локальные прокси-демоны не используются — всю маршрутизацию и обработку соединений выполняет `tachyon-core`:
 
 | Контур обработки | Механизм в ядре и демоне | Назначение |
 |:---|:---|:---|
@@ -331,7 +331,7 @@ curl http://192.168.1.1:1680/api/agent/v1/openapi.json
 
 ### Чистое удаление (`uninstall.sh`)
 
-Скрипт удаления останавливает службы, очищает правила `nftables` (`inet TachyonTable`) или `iptables`/`ipset`, удаляет Policy Routing таблицы `100` (`0x04000000` / `0x10000000`), сбрасывает `tc qdisc`, очищает хуки Entware/Keenetic/Merlin, восстанавливает штатные настройки `dnsmasq` на OpenWrt и сохраняет резервную копию (на OpenWrt в `/etc/tachyon-backup-<timestamp>`, на Entware в `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>`):
+Скрипт удаления останавливает службы, очищает правила `nftables` (`inet TachyonTable`) или `iptables`/`ipset`, удаляет Policy Routing таблицы `100` (`0x20000000` / legacy `0x04000000` / `0x10000000`), сбрасывает `tc qdisc`, очищает хуки Entware/Keenetic/Merlin, восстанавливает штатные настройки `dnsmasq` на OpenWrt и сохраняет резервную копию (на OpenWrt в `/etc/tachyon-backup-<timestamp>`, на Entware в `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>`):
 
 ```bash
 wget -O /tmp/tachyon-uninstall.sh https://raw.githubusercontent.com/Dushnilin/tachyon/main/uninstall.sh && sh /tmp/tachyon-uninstall.sh

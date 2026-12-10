@@ -147,7 +147,7 @@ sh /tmp/tachyon-setup.sh --proxy http://192.168.1.10:8080 --mirror https://gh-pr
   <img src="./assets/readme/architecture.svg" width="100%" alt="Tachyon Traffic Classification and Routing Pipeline">
 </p>
 
-Tachyon 2.0 compiles a single **nftables** ruleset (`table inet TachyonTable`) on OpenWrt or **`iptables` + `ipset`** rules on Entware alongside Policy Routing (`ip rule` / `ip route` table `100` for TProxy `:1602`, marks `0x04000000` for LAN and `0x10000000` for router output). No `NFQUEUE` chains or secondary local desync proxies are required — `tachyon-core` handles all traffic contours directly:
+Tachyon 2.0 compiles a single **nftables** ruleset (`table inet TachyonTable`) on OpenWrt or **`iptables` + `ipset`** rules on Entware alongside Policy Routing (`ip rule` / `ip route` table `100` for TProxy `:1602`, marks `0x20000000` for LAN and `0x10000000` for router output). No `NFQUEUE` chains or secondary local desync proxies are required — `tachyon-core` handles all traffic contours directly:
 
 | Processing Contour | Kernel & Core Mechanism | Purpose |
 |:---|:---|:---|
@@ -331,7 +331,7 @@ curl http://192.168.1.1:1680/api/agent/v1/openapi.json
 
 ### Clean Uninstallation (`uninstall.sh`)
 
-The uninstaller stops active services, cleans up `nftables` (`inet TachyonTable`) or `iptables`/`ipset`, removes Policy Routing table `100` rules (`0x04000000` / `0x10000000`), clears `tc qdisc`, removes Entware/Keenetic/Merlin hooks, restores default `dnsmasq` settings on OpenWrt, and saves a configuration backup (under `/etc/tachyon-backup-<timestamp>` on OpenWrt or `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>` on Entware):
+The uninstaller stops active services, cleans up `nftables` (`inet TachyonTable`) or `iptables`/`ipset`, removes Policy Routing table `100` rules (`0x20000000` / legacy `0x04000000` / `0x10000000`), clears `tc qdisc`, removes Entware/Keenetic/Merlin hooks, restores default `dnsmasq` settings on OpenWrt, and saves a configuration backup (under `/etc/tachyon-backup-<timestamp>` on OpenWrt or `${ENTWARE_ROOT}/etc/tachyon/tachyon.json.backup-<timestamp>` on Entware):
 
 ```bash
 wget -O /tmp/tachyon-uninstall.sh https://raw.githubusercontent.com/Dushnilin/tachyon/main/uninstall.sh && sh /tmp/tachyon-uninstall.sh

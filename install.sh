@@ -1300,6 +1300,8 @@ migrate_from_v1() {
             done
         done
         for _fam in -4 -6; do
+            ip "$_fam" rule del fwmark 0x20000000/0x20000000 lookup 100 >/dev/null 2>&1 || true
+            ip "$_fam" rule del fwmark 0x20000000 lookup 100 >/dev/null 2>&1 || true
             ip "$_fam" rule del fwmark 0x04000000/0x04000000 lookup 100 >/dev/null 2>&1 || true
             ip "$_fam" rule del fwmark 0x04000000 lookup 100 >/dev/null 2>&1 || true
             ip "$_fam" rule del fwmark 0x10000000/0x10000000 lookup 100 >/dev/null 2>&1 || true

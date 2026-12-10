@@ -1426,9 +1426,11 @@ fn main() -> anyhow::Result<()> {
             "stop" => core.stop().await,
             "stop-shutdown" => core.stop_for_shutdown().await,
             "stop-and-restore-native" | "stop_and_restore_native" => {
-                core.stop().await?;
-                net_stack::restore_native_network_stack().await;
-                Ok(())
+                run_stop_and_restore_native_with(
+                    || core.stop(),
+                    net_stack::restore_native_network_stack,
+                )
+                .await
             }
             "doctor" => {
                 let do_fix = args.iter().any(|a| a == "--fix");
@@ -1656,6 +1658,20 @@ fn main() -> anyhow::Result<()> {
             }
         }
     })
+}
+
+pub(crate) async fn run_stop_and_restore_native_with<S, SFut, R, RFut>(
+    stop_fn: S,
+    restore_fn: R,
+) -> anyhow::Result<()>
+where
+    S: FnOnce() -> SFut,
+    SFut: std::future::Future<Output = anyhow::Result<()>>,
+    R: FnOnce() -> RFut,
+    RFut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    stop_fn().await?;
+    restore_fn().await
 }
 
 #[cfg(test)]

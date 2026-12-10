@@ -3356,25 +3356,39 @@ pub fn collect_staged_entware_sync_pairs(
                 .trim_start_matches("./")
                 .strip_prefix("opt/")
                 .unwrap_or(rel_slash.trim_start_matches("./"));
-            let dst = if let Some(sub) = trimmed.strip_prefix("share/tachyon/www/") {
+            let mut dsts: Vec<PathBuf> = Vec::new();
+            if let Some(sub) = trimmed.strip_prefix("share/tachyon/www/") {
                 let mut out = paths.share_dir.join("www");
                 for seg in sub.split('/').filter(|s| !s.is_empty()) {
                     out.push(seg);
                 }
-                Some(out)
+                dsts.push(out);
+            } else if let Some(sub) = trimmed.strip_prefix("share/tachyon/hooks/") {
+                let mut share_out = paths.share_dir.join("hooks");
+                for seg in sub.split('/').filter(|s| !s.is_empty()) {
+                    share_out.push(seg);
+                }
+                dsts.push(share_out);
+                if let Some(ndm_sub) = sub.strip_prefix("ndm/")
+                    && paths.ndm_dir.is_dir()
+                {
+                    let mut ndm_out = paths.ndm_dir.clone();
+                    for seg in ndm_sub.split('/').filter(|s| !s.is_empty()) {
+                        ndm_out.push(seg);
+                    }
+                    dsts.push(ndm_out);
+                }
             } else if trimmed == "etc/init.d/S99tachyon" {
-                Some(paths.init_script.clone())
+                dsts.push(paths.init_script.clone());
             } else if let Some(sub) = trimmed.strip_prefix("etc/ndm/") {
                 let mut out = paths.ndm_dir.clone();
                 for seg in sub.split('/').filter(|s| !s.is_empty()) {
                     out.push(seg);
                 }
-                Some(out)
-            } else {
-                None
-            };
-            if let Some(target) = dst {
-                pairs.push((p, target));
+                dsts.push(out);
+            }
+            for target in dsts {
+                pairs.push((p.clone(), target));
             }
         }
     }
@@ -3394,17 +3408,80 @@ fn set_unix_mode(path: &Path, mode: u32) {
     }
 }
 
+fn snapshot_existing_ndm_templates(
+    share_dir: &Path,
+) -> std::collections::BTreeMap<PathBuf, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let base = share_dir.join("hooks/ndm");
+    if !base.is_dir() {
+        return out;
+    }
+    let mut stack = vec![base.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.is_file()
+                && let Ok(rel) = p.strip_prefix(&base)
+                && let Ok(text) = std::fs::read_to_string(&p)
+            {
+                out.insert(rel.to_path_buf(), text);
+            }
+        }
+    }
+    out
+}
+
 pub fn sync_staged_entware_assets(
     stage_dir: &Path,
     paths: &crate::platform::PlatformPaths,
 ) -> usize {
     let mut updated = 0usize;
+    let prev_ndm_templates = snapshot_existing_ndm_templates(&paths.share_dir);
     for (src, dst) in collect_staged_entware_sync_pairs(stage_dir, paths) {
         let dst_slash = dst.to_string_lossy().replace('\\', "/");
         let is_exec = dst == paths.init_script
             || dst_slash.ends_with(".sh")
             || dst_slash.contains("/etc/ndm/");
-        if let Ok(bytes) = std::fs::read(&src) {
+        if let Ok(mut bytes) = std::fs::read(&src) {
+            if dst.starts_with(&paths.ndm_dir)
+                && let Ok(text) = std::str::from_utf8(&bytes)
+            {
+                let rendered =
+                    crate::net_stack_iptables::render_ndm_hook_for_root(text, &paths.root);
+                if dst.symlink_metadata().is_ok() {
+                    let Ok(existing) = std::fs::read_to_string(&dst) else {
+                        continue;
+                    };
+                    if existing == rendered {
+                        set_unix_mode(&dst, 0o755);
+                        continue;
+                    }
+                    let rel_ndm = dst.strip_prefix(&paths.ndm_dir).ok();
+                    let prev_tpl =
+                        rel_ndm.and_then(|r| prev_ndm_templates.get(r).map(String::as_str));
+                    let rel_key = rel_ndm
+                        .map(|r| r.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default();
+                    if !crate::net_stack_iptables::is_unmodified_shipped_ndm_hook(
+                        &existing,
+                        &paths.root,
+                        &rel_key,
+                        prev_tpl,
+                    ) {
+                        eprintln!(
+                            "[tachyon] preserving user-modified NDM hook during update: {}",
+                            dst.display()
+                        );
+                        continue;
+                    }
+                }
+                bytes = rendered.into_bytes();
+            }
             let changed =
                 crate::platform::write_file_if_changed_durable(&dst, &bytes).unwrap_or(false);
             if is_exec {
@@ -8744,6 +8821,79 @@ arch mipsel-3.4_kn 20
         // Second identical sync must be a zero-write no-op (wear-safe).
         let second = sync_staged_entware_assets(&stage, &paths);
         assert_eq!(second, 0);
+
+        // Real Entware release archive layout stores NDM hooks under `share/tachyon/hooks/ndm/`.
+        // Upgrading from a previous release must:
+        // 1. Upgrade an unmodified shipped hook in `etc/ndm/` while preserving custom `--root`
+        //    and keeping `/opt` in `share/tachyon/hooks/ndm/`.
+        // 2. Preserve both completely custom scripts and locally modified copies of the shipped hook.
+        let ndm_netfilter = paths.ndm_dir.join("netfilter.d");
+        let share_ndm_netfilter = paths.share_dir.join("hooks/ndm/netfilter.d");
+        std::fs::create_dir_all(&ndm_netfilter).unwrap();
+        std::fs::create_dir_all(&share_ndm_netfilter).unwrap();
+        let prev_shipped_tpl = "#!/bin/sh\n\
+             # Keenetic NDM netfilter.d hook: re-applies Tachyon iptables/ipset/policy rules\n\
+             TACHYON_ROOT=\"${TACHYON_ROOT:-/opt}\"\n\
+             FINGERPRINT_FILE=\"/tmp/tachyon-rs/ndm-netfilter.fingerprint\"\n\
+             _rules_fingerprint() { :; }\n\
+             _partial_flush_detected() { ip -4 rule show | grep -qE '0x0?4000000.*lookup (100|tachyon)'; }\n";
+        std::fs::write(share_ndm_netfilter.join("100-tachyon.sh"), prev_shipped_tpl).unwrap();
+        let new_shipped_tpl = "#!/bin/sh\n\
+             # Keenetic NDM netfilter.d hook: re-applies Tachyon iptables/ipset/policy rules\n\
+             TACHYON_ROOT=\"${TACHYON_ROOT:-/opt}\"\n\
+             # updated hook 0x20000000\n";
+        std::fs::create_dir_all(stage.join("share/tachyon/hooks/ndm/netfilter.d")).unwrap();
+        std::fs::write(
+            stage.join("share/tachyon/hooks/ndm/netfilter.d/100-tachyon.sh"),
+            new_shipped_tpl,
+        )
+        .unwrap();
+
+        // Case A: completely custom user script -> preserved untouched; only share/ template updates.
+        let custom_script = "#!/bin/sh\n# my custom user hook\necho keep-custom\n";
+        std::fs::write(ndm_netfilter.join("100-tachyon.sh"), custom_script).unwrap();
+        let custom_sync = sync_staged_entware_assets(&stage, &paths);
+        assert_eq!(custom_sync, 1);
+        assert_eq!(
+            std::fs::read_to_string(ndm_netfilter.join("100-tachyon.sh")).unwrap(),
+            custom_script
+        );
+
+        // Case B: locally modified copy of the shipped hook (retains all markers + user tweak) -> preserved untouched.
+        std::fs::write(share_ndm_netfilter.join("100-tachyon.sh"), prev_shipped_tpl).unwrap();
+        let modified_shipped = format!(
+            "{}# user local tweak\n",
+            crate::net_stack_iptables::render_ndm_hook_for_root(prev_shipped_tpl, &paths.root)
+        );
+        std::fs::write(ndm_netfilter.join("100-tachyon.sh"), &modified_shipped).unwrap();
+        let modified_sync = sync_staged_entware_assets(&stage, &paths);
+        assert_eq!(modified_sync, 1);
+        assert_eq!(
+            std::fs::read_to_string(ndm_netfilter.join("100-tachyon.sh")).unwrap(),
+            modified_shipped
+        );
+
+        // Case C: unmodified shipped hook rendered for custom --root -> upgraded cleanly, preserving --root.
+        std::fs::write(share_ndm_netfilter.join("100-tachyon.sh"), prev_shipped_tpl).unwrap();
+        let unmodified_shipped =
+            crate::net_stack_iptables::render_ndm_hook_for_root(prev_shipped_tpl, &paths.root);
+        std::fs::write(ndm_netfilter.join("100-tachyon.sh"), &unmodified_shipped).unwrap();
+        let hook_sync = sync_staged_entware_assets(&stage, &paths);
+        assert_eq!(hook_sync, 2);
+        let live_hook = std::fs::read_to_string(ndm_netfilter.join("100-tachyon.sh")).unwrap();
+        assert!(live_hook.contains("0x20000000"));
+        assert!(
+            live_hook.contains(&format!(
+                "TACHYON_ROOT=\"${{TACHYON_ROOT:-{}}}\"",
+                root.display()
+            )),
+            "custom --root must be substituted into installed NDM hook: {live_hook}"
+        );
+        let template_hook =
+            std::fs::read_to_string(paths.share_dir.join("hooks/ndm/netfilter.d/100-tachyon.sh"))
+                .unwrap();
+        assert!(template_hook.contains("TACHYON_ROOT=\"${TACHYON_ROOT:-/opt}\""));
+        assert_eq!(sync_staged_entware_assets(&stage, &paths), 0);
 
         let _ = std::fs::remove_dir_all(&base);
     }

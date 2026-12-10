@@ -48,6 +48,199 @@ _daemon_running() {
 # Only Tachyon's chains and jumps: firmware rules changing on their own must not
 # trigger a rebuild. Empty output means no Tachyon rules or inspection failed —
 # return empty string (never md5sum of empty input) so reconcile always runs.
+_filter_tproxy_ip_rules() {
+    awk '
+        {
+            low = tolower($0)
+            sub(/^[ \t]+/, "", low)
+            sub(/[ \t]+$/, "", low)
+            n = split(low, tok, /[ \t]+/)
+            tbl_ok = 0
+            mark_ok = 0
+            for (i = 1; i <= n; i++) {
+                if ((tok[i] == "lookup" || tok[i] == "table") && i < n) {
+                    if (tok[i+1] == "100" || tok[i+1] == "tachyon" || tok[i+1] == "main") {
+                        tbl_ok = 1
+                    }
+                }
+                if (tok[i] == "fwmark" && i < n) {
+                    parts = split(tok[i+1], p, "/")
+                    if (parts == 1 || parts == 2) {
+                        val = p[1]
+                        sub(/^0x/, "", val)
+                        sub(/^0+/, "", val)
+                        has_mask = (parts == 2)
+                        mask = has_mask ? p[2] : ""
+                        if (has_mask) {
+                            sub(/^0x/, "", mask)
+                            sub(/^0+/, "", mask)
+                        }
+                        if ((val == "20000000" || val == "10000000" || val == "4000000") && (!has_mask || mask == val)) {
+                            mark_ok = 1
+                        }
+                    }
+                }
+            }
+            if (tbl_ok && mark_ok) {
+                print $0
+            }
+        }
+    '
+}
+
+_ip4_tproxy_rpdb_healthy() {
+    ip -4 rule show 2>/dev/null | awk '
+        BEGIN { lo_ok = 0; lan_ok = 0; router_ok = 0; legacy = 0; min_main = 32766 }
+        {
+            low = tolower($0)
+            sub(/^[ \t]+/, "", low)
+            sub(/[ \t]+$/, "", low)
+            n = split(low, tok, /[ \t]+/)
+            # 1) Detect any leftover legacy 0x04000000 rule (either table 100/tachyon or iif lo -> main)
+            leg_tbl = 0
+            leg_main = 0
+            leg_iif_lo = 0
+            leg_mark = 0
+            for (j = 1; j <= n; j++) {
+                if ((tok[j] == "lookup" || tok[j] == "table") && j < n) {
+                    if (tok[j+1] == "100" || tok[j+1] == "tachyon") leg_tbl = 1
+                    if (tok[j+1] == "main") leg_main = 1
+                }
+                if (tok[j] == "iif" && j < n && tok[j+1] == "lo") {
+                    leg_iif_lo = 1
+                }
+                if (tok[j] == "fwmark" && j < n) {
+                    lp = split(tok[j+1], lv, "/")
+                    if (lp == 1 || lp == 2) {
+                        v = lv[1]
+                        sub(/^0x/, "", v)
+                        sub(/^0+/, "", v)
+                        lm_has = (lp == 2)
+                        lm = lm_has ? lv[2] : ""
+                        if (lm_has) {
+                            sub(/^0x/, "", lm)
+                            sub(/^0+/, "", lm)
+                        }
+                        if (v == "4000000" && (!lm_has || lm == "4000000")) {
+                            leg_mark = 1
+                        }
+                    }
+                }
+            }
+            if (leg_mark && ((leg_tbl && !leg_iif_lo) || (leg_main && leg_iif_lo))) {
+                legacy = 1
+            }
+
+            if (n < 1 || tok[1] !~ /^[0-9]+:$/) {
+                next
+            }
+            pref_str = tok[1]
+            sub(/:$/, "", pref_str)
+            pref = pref_str + 0
+
+            # 2) Track lowest priority of unconditional `from all (lookup|table) main [proto <p>]`
+            m_ok = 1; m_from = 0; m_main = 0; m_proto = 0
+            mi = 2
+            while (mi <= n) {
+                if (tok[mi] == "from") {
+                    if (m_from || mi >= n || tok[mi+1] != "all") { m_ok = 0; break }
+                    m_from = 1; mi += 2
+                } else if (tok[mi] == "lookup" || tok[mi] == "table") {
+                    if (m_main || mi >= n || tok[mi+1] != "main") { m_ok = 0; break }
+                    m_main = 1; mi += 2
+                } else if (tok[mi] == "proto") {
+                    if (m_proto || mi >= n) { m_ok = 0; break }
+                    m_proto = 1; mi += 2
+                } else {
+                    m_ok = 0; break
+                }
+            }
+            if (m_ok && m_from && m_main && pref < min_main) {
+                min_main = pref
+            }
+
+            # 3) Strict allowlist for pref 97 (`iif lo fwmark 0x20000000/0x20000000 lookup main`):
+            l_ok = 1; l_from = 0; l_iif = 0; l_mark = 0; l_main = 0; l_proto = 0
+            li = 2
+            while (li <= n) {
+                if (tok[li] == "from") {
+                    if (l_from || li >= n || tok[li+1] != "all") { l_ok = 0; break }
+                    l_from = 1; li += 2
+                } else if (tok[li] == "iif") {
+                    if (l_iif || li >= n || tok[li+1] != "lo") { l_ok = 0; break }
+                    l_iif = 1; li += 2
+                } else if (tok[li] == "fwmark") {
+                    if (l_mark || li >= n) { l_ok = 0; break }
+                    p = split(tok[li+1], fp, "/")
+                    if (p != 2) { l_ok = 0; break }
+                    fv = fp[1]; sub(/^0x/, "", fv); sub(/^0+/, "", fv)
+                    fm = fp[2]; sub(/^0x/, "", fm); sub(/^0+/, "", fm)
+                    if (fv != "20000000" || fm != "20000000") { l_ok = 0; break }
+                    l_mark = 1; li += 2
+                } else if (tok[li] == "lookup" || tok[li] == "table") {
+                    if (l_main || li >= n || tok[li+1] != "main") { l_ok = 0; break }
+                    l_main = 1; li += 2
+                } else if (tok[li] == "proto") {
+                    if (l_proto || li >= n) { l_ok = 0; break }
+                    l_proto = 1; li += 2
+                } else {
+                    l_ok = 0; break
+                }
+            }
+            if (l_ok && l_from && l_iif && l_mark && l_main && pref == 97) {
+                lo_ok = 1
+            }
+
+            # 4) Strict allowlist for global unscoped bit-masked LAN (pref 98, 20000000) and router (pref 99, 10000000) rules:
+            #    <pref>: from all fwmark <val>/<mask> (lookup|table) (100|tachyon) [proto <p>]
+            i = 2
+            strict_ok = 1
+            saw_from = 0
+            saw_tbl = 0
+            saw_mark = 0
+            saw_proto = 0
+            mval = ""
+            while (i <= n) {
+                if (tok[i] == "from") {
+                    if (saw_from || i >= n || tok[i+1] != "all") { strict_ok = 0; break }
+                    saw_from = 1
+                    i += 2
+                } else if (tok[i] == "fwmark") {
+                    if (saw_mark || i >= n) { strict_ok = 0; break }
+                    p = split(tok[i+1], fp, "/")
+                    if (p != 2) { strict_ok = 0; break }
+                    fv = fp[1]
+                    sub(/^0x/, "", fv)
+                    sub(/^0+/, "", fv)
+                    fm = fp[2]
+                    sub(/^0x/, "", fm)
+                    sub(/^0+/, "", fm)
+                    if (fv == "" || fm != fv) { strict_ok = 0; break }
+                    mval = fv
+                    saw_mark = 1
+                    i += 2
+                } else if (tok[i] == "lookup" || tok[i] == "table") {
+                    if (saw_tbl || i >= n || (tok[i+1] != "100" && tok[i+1] != "tachyon")) { strict_ok = 0; break }
+                    saw_tbl = 1
+                    i += 2
+                } else if (tok[i] == "proto") {
+                    if (saw_proto || i >= n) { strict_ok = 0; break }
+                    saw_proto = 1
+                    i += 2
+                } else {
+                    strict_ok = 0
+                    break
+                }
+            }
+            if (strict_ok && saw_from && saw_tbl && saw_mark) {
+                if (mval == "20000000" && pref == 98) lan_ok = 1
+                if (mval == "10000000" && pref == 99) router_ok = 1
+            }
+        }
+        END { exit (lo_ok == 1 && lan_ok == 1 && router_ok == 1 && 97 < min_main && 98 < min_main && 99 < min_main && legacy == 0) ? 0 : 1 }
+    '
+}
+
 _rules_fingerprint() {
     if ! command -v iptables >/dev/null 2>&1 && ! command -v ip6tables >/dev/null 2>&1 && ! command -v nft >/dev/null 2>&1; then
         return 0
@@ -64,9 +257,9 @@ _rules_fingerprint() {
             nft list table inet TachyonTable 2>/dev/null || true
         fi
         if command -v ip >/dev/null 2>&1; then
-            ip -4 rule show 2>/dev/null | grep -E '0x0?4000000|0x10000000|lookup (100|tachyon)' || true
+            ip -4 rule show 2>/dev/null | _filter_tproxy_ip_rules || true
             ip -4 route show table 100 2>/dev/null || true
-            ip -6 rule show 2>/dev/null | grep -E '0x0?4000000|0x10000000|lookup (100|tachyon)' || true
+            ip -6 rule show 2>/dev/null | _filter_tproxy_ip_rules || true
             ip -6 route show table 100 2>/dev/null || true
         fi
     )"
@@ -90,7 +283,7 @@ _partial_flush_detected() {
                 fi
             fi
             if command -v ip >/dev/null 2>&1; then
-                if ! ip -4 rule show 2>/dev/null | grep -qE '0x0?4000000.*lookup (100|tachyon)'; then
+                if ! _ip4_tproxy_rpdb_healthy; then
                     return 0
                 fi
             fi

@@ -18,14 +18,17 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::net_stack::{
-    BYPASS_FWMARK, DIRECT_PROBE_SKGID, FPTN_TUNNEL_BYPASS_MARK, ROUTER_TPROXY_FWMARK,
-    ROUTER_TPROXY_FWMARK_MASKED, TAILSCALE_DAEMON_BYPASS_MARK, TPROXY_FWMARK, TPROXY_FWMARK_MASKED,
-    TPROXY_PORT, TPROXY_ROUTE_TABLE, TPROXY_RULE_PRIO_LAN, TPROXY_RULE_PRIO_LO,
-    TPROXY_RULE_PRIO_ROUTER, TPROXY6_LISTEN_ADDR, cleanup_policy_rules, cleanup_policy_rules_for,
-    collect_bypass_macs, collect_managed_lan_ifaces, collect_parental_blocked_macs,
-    collect_proxy_udp_ports, collect_tailscale_bypass_ifaces, direct_fallback_veto,
-    embedded_tailscale_enabled, ensure_bridge_netfilter_disabled, has_source_aware_dns,
-    kill_switch_source_interfaces, native_tailscale_enabled, run_checked_ip,
+    BYPASS_FWMARK, DIRECT_PROBE_SKGID, FAKEIP_V6_ROUTES_STATE_FILE, FPTN_TUNNEL_BYPASS_MARK,
+    LEGACY_TPROXY_FWMARK_MASKED, ROUTER_TPROXY_FWMARK, ROUTER_TPROXY_FWMARK_MASKED,
+    TAILSCALE_DAEMON_BYPASS_MARK, TPROXY_FWMARK, TPROXY_FWMARK_MASKED, TPROXY_PORT,
+    TPROXY_ROUTE_TABLE, TPROXY_RULE_PRIO_LAN, TPROXY_RULE_PRIO_LO, TPROXY_RULE_PRIO_ROUTER,
+    TPROXY6_LISTEN_ADDR, cleanup_legacy_fwmark_policy_rules_checked, cleanup_policy_rules_v4,
+    cleanup_policy_rules_v6_without_fakeip_routes, cleanup_stale_fakeip_v6_routes_best_effort_at,
+    cleanup_stale_fakeip_v6_routes_checked_at, collect_bypass_macs, collect_managed_lan_ifaces,
+    collect_parental_blocked_macs, collect_proxy_udp_ports, collect_tailscale_bypass_ifaces,
+    direct_fallback_veto, embedded_tailscale_enabled, ensure_bridge_netfilter_disabled,
+    fakeip_v6_state_file_has_entries, has_source_aware_dns, kill_switch_source_interfaces,
+    native_tailscale_enabled, record_applied_fakeip_v6_cidr_at, run_checked_ip,
     run_status_with_timeout, sanitize_iface_name, try_modprobe_quiet,
 };
 #[cfg(feature = "parental")]
@@ -385,7 +388,7 @@ pub fn probe_entware_net_caps() -> EntwareNetCaps {
                         "--on-port",
                         "1602",
                         "--tproxy-mark",
-                        "0x4000000",
+                        TPROXY_FWMARK,
                     ],
                 );
             }
@@ -2128,20 +2131,250 @@ const TPROXY_MANGLE_INPUT_ACCEPT_ARGS: [&str; 11] = [
     "ACCEPT",
 ];
 
+const LEGACY_TPROXY_MANGLE_INPUT_ACCEPT_ARGS: [&str; 11] = [
+    "-m",
+    "mark",
+    "--mark",
+    LEGACY_TPROXY_FWMARK_MASKED,
+    "-m",
+    "addrtype",
+    "!",
+    "--dst-type",
+    "LOCAL",
+    "-j",
+    "ACCEPT",
+];
+
 fn iptables_check_lock() -> &'static tokio::sync::Mutex<()> {
     IPTABLES_CHECK_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-fn line_matches_tproxy_mangle_input_accept(line: &str) -> bool {
-    let trimmed = line.trim();
-    if !trimmed.starts_with("-A INPUT ") || !trimmed.ends_with(" -j ACCEPT") {
+const EMBEDDED_NDM_NETFILTER_HOOK: &str = include_str!("../entware/ndm/netfilter.d/100-tachyon.sh");
+
+/// Exact SHA-256 digests of unmodified Keenetic NDM hooks shipped in legacy releases
+/// (`v2.0.1` / `v2.0.2`) prior to the fwmark migration (#770).
+const KNOWN_SHIPPED_NDM_NETFILTER_HOOK_SHA256S: &[&str] =
+    &["3f75451018a2fbd6612243980415aa6b812f971a3f512ca6ee8bda09eaffecb4"];
+const KNOWN_SHIPPED_NDM_IFSTATE_HOOK_SHA256S: &[&str] =
+    &["92fb40f0110bf7caee99f8d84de3c8f47dab00ad2804ca3b06218feaccbf4629"];
+const KNOWN_SHIPPED_NDM_FS_HOOK_SHA256S: &[&str] =
+    &["67d6604bfde2d9aaf5766f70f4d1eef640d0a2e83432acc29a849b4a67856f4e"];
+
+fn known_shipped_ndm_hook_sha256s(rel_ndm_path: &str) -> &'static [&'static str] {
+    match rel_ndm_path {
+        "netfilter.d/100-tachyon.sh" => KNOWN_SHIPPED_NDM_NETFILTER_HOOK_SHA256S,
+        "ifstatechanged.d/100-tachyon.sh" => KNOWN_SHIPPED_NDM_IFSTATE_HOOK_SHA256S,
+        "fs.d/100-tachyon.sh" => KNOWN_SHIPPED_NDM_FS_HOOK_SHA256S,
+        _ => &[],
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Render a shipped Entware NDM hook template for the installed Entware `--root`,
+/// matching `install.sh`'s `sed "s|/opt|${ENTWARE_ROOT}|g"` substitution.
+pub(crate) fn render_ndm_hook_for_root(template: &str, entware_root: &Path) -> String {
+    let root_str = entware_root.to_string_lossy();
+    let trimmed = root_str.trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "/opt" {
+        template.to_string()
+    } else {
+        template.replace("/opt", trimmed)
+    }
+}
+
+fn normalize_ndm_hook_to_default_root(content: &str, entware_root: &Path) -> String {
+    let root_str = entware_root.to_string_lossy();
+    let trimmed = root_str.trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "/opt" {
+        content.to_string()
+    } else {
+        content.replace(trimmed, "/opt")
+    }
+}
+
+fn is_unmodified_shipped_ndm_hook_with_hashes(
+    existing: &str,
+    entware_root: &Path,
+    prev_share_template: Option<&str>,
+    known_sha256s: &[&str],
+) -> bool {
+    if let Some(prev_tpl) = prev_share_template
+        && existing == render_ndm_hook_for_root(prev_tpl, entware_root)
+    {
+        return true;
+    }
+    if known_sha256s.is_empty() {
         return false;
     }
-    let has_mark = trimmed.contains("--mark 0x04000000/0x04000000")
-        || trimmed.contains("--mark 0x4000000/0x4000000");
-    let has_non_local = trimmed.contains("-m addrtype ! --dst-type LOCAL")
-        || (trimmed.contains("-m addrtype") && trimmed.contains("! --dst-type LOCAL"));
-    has_mark && has_non_local
+    let normalized = normalize_ndm_hook_to_default_root(existing, entware_root);
+    // Bijection round-trip check: forward-rendering `normalized` must reproduce `existing`
+    // byte-for-byte. Prevents reverse-substitution collisions when a user edits one
+    // `<custom_root>/...` path back to `/opt/...`.
+    if render_ndm_hook_for_root(&normalized, entware_root) != existing {
+        return false;
+    }
+    let digest = sha256_hex(normalized.as_bytes());
+    known_sha256s.iter().any(|&h| h == digest)
+}
+
+/// Verify that an existing installed NDM hook is an unmodified copy of a shipped
+/// Tachyon hook (either matching the previously staged template in `share/tachyon/hooks/ndm/`
+/// rendered for `entware_root`, or matching an exact known shipped legacy release SHA-256
+/// with verified forward-render round-trip equality).
+/// Any user-created script or locally modified copy of the shipped hook returns `false`.
+pub(crate) fn is_unmodified_shipped_ndm_hook(
+    existing: &str,
+    entware_root: &Path,
+    rel_ndm_path: &str,
+    prev_share_template: Option<&str>,
+) -> bool {
+    is_unmodified_shipped_ndm_hook_with_hashes(
+        existing,
+        entware_root,
+        prev_share_template,
+        known_shipped_ndm_hook_sha256s(rel_ndm_path),
+    )
+}
+
+/// Keep an already-installed unmodified Keenetic NDM netfilter hook synchronized with the
+/// running binary (important when upgrading from <=2.0.2 via the legacy updater,
+/// which ignored `share/tachyon/hooks/ndm/`). Never creates a hook where none exists,
+/// never overwrites custom user scripts or locally modified copies of the shipped hook,
+/// and preserves custom `--root` prefixes.
+pub(crate) fn sync_installed_ndm_netfilter_hook_for(
+    ndm_dir: &Path,
+    share_dir: &Path,
+    entware_root: &Path,
+) -> bool {
+    let hook = ndm_dir.join("netfilter.d").join("100-tachyon.sh");
+    if !hook.is_file() {
+        return false;
+    }
+    let Ok(existing) = std::fs::read_to_string(&hook) else {
+        return false;
+    };
+    let rendered = render_ndm_hook_for_root(EMBEDDED_NDM_NETFILTER_HOOK, entware_root);
+    if existing == rendered {
+        return false;
+    }
+    let prev_share_template =
+        std::fs::read_to_string(share_dir.join("hooks/ndm/netfilter.d/100-tachyon.sh")).ok();
+    if !is_unmodified_shipped_ndm_hook(
+        &existing,
+        entware_root,
+        "netfilter.d/100-tachyon.sh",
+        prev_share_template.as_deref(),
+    ) {
+        return false;
+    }
+    match crate::platform::write_file_if_changed_durable(&hook, rendered.as_bytes()) {
+        Ok(changed) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755));
+            }
+            changed
+        }
+        Err(_) => false,
+    }
+}
+
+fn parse_iptables_mark_eq(tok: &str, expected_hex_trimmed: &str) -> bool {
+    let mut parts = tok.split('/');
+    let Some(raw_val) = parts.next() else {
+        return false;
+    };
+    let Some(raw_mask) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    let val = raw_val
+        .trim_start_matches("0x")
+        .trim_start_matches("0X")
+        .trim_start_matches('0')
+        .to_ascii_lowercase();
+    let mask = raw_mask
+        .trim_start_matches("0x")
+        .trim_start_matches("0X")
+        .trim_start_matches('0')
+        .to_ascii_lowercase();
+    !val.is_empty() && val == expected_hex_trimmed && mask == expected_hex_trimmed
+}
+
+/// Exact token matcher for Tachyon's global unscoped `mangle/INPUT` ACCEPT rule:
+/// `-A INPUT -m mark --mark <val>/<mask> -m addrtype ! --dst-type LOCAL -j ACCEPT`
+/// (allowing the two `-m` matches in either order, but rejecting any extra scoping or
+/// modifying flags such as `-i br0`, `-s <cidr>`, `-p tcp`, or unmasked marks).
+fn line_matches_exact_tproxy_mangle_input_accept(line: &str, expected_hex_trimmed: &str) -> bool {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    if tokens.len() < 4 || tokens[0] != "-A" || tokens[1] != "INPUT" {
+        return false;
+    }
+    let mut i = 2usize;
+    let mut saw_mark = false;
+    let mut saw_addrtype = false;
+    let mut saw_accept = false;
+    while i < tokens.len() {
+        match tokens[i] {
+            "-m" => match tokens.get(i + 1).copied() {
+                Some("mark") => {
+                    if saw_mark
+                        || tokens.get(i + 2).copied() != Some("--mark")
+                        || !tokens
+                            .get(i + 3)
+                            .copied()
+                            .is_some_and(|m| parse_iptables_mark_eq(m, expected_hex_trimmed))
+                    {
+                        return false;
+                    }
+                    saw_mark = true;
+                    i += 4;
+                }
+                Some("addrtype") => {
+                    if saw_addrtype
+                        || tokens.get(i + 2).copied() != Some("!")
+                        || tokens.get(i + 3).copied() != Some("--dst-type")
+                        || !tokens
+                            .get(i + 4)
+                            .copied()
+                            .is_some_and(|d| d.eq_ignore_ascii_case("LOCAL"))
+                    {
+                        return false;
+                    }
+                    saw_addrtype = true;
+                    i += 5;
+                }
+                _ => return false,
+            },
+            "-j" => {
+                if saw_accept
+                    || tokens.get(i + 1).copied() != Some("ACCEPT")
+                    || i + 2 != tokens.len()
+                {
+                    return false;
+                }
+                saw_accept = true;
+                i += 2;
+            }
+            _ => return false,
+        }
+    }
+    saw_mark && saw_addrtype && saw_accept
+}
+
+fn line_matches_tproxy_mangle_input_accept(line: &str) -> bool {
+    line_matches_exact_tproxy_mangle_input_accept(line, "20000000")
+}
+
+fn line_matches_legacy_tproxy_mangle_input_accept(line: &str) -> bool {
+    line_matches_exact_tproxy_mangle_input_accept(line, "4000000")
 }
 
 pub(crate) fn mangle_input_accept_is_first(mangle_s: &str) -> bool {
@@ -2152,25 +2385,87 @@ pub(crate) fn mangle_input_accept_is_first(mangle_s: &str) -> bool {
     first_input.is_some_and(line_matches_tproxy_mangle_input_accept)
 }
 
-async fn ensure_tproxy_mangle_input_accept_first(bin: &str) -> bool {
-    if let Ok(existing) = run_iptables_output(bin, &["-t", "mangle", "-S", "INPUT"]).await {
-        let count = existing
-            .lines()
-            .filter(|l| line_matches_tproxy_mangle_input_accept(l))
-            .count();
-        if count == 1 && mangle_input_accept_is_first(&existing) {
-            return true;
-        }
+pub(crate) fn mangle_input_accept_is_clean_and_first(mangle_s: &str) -> bool {
+    let has_legacy = mangle_s
+        .lines()
+        .any(line_matches_legacy_tproxy_mangle_input_accept);
+    !has_legacy && mangle_input_accept_is_first(mangle_s)
+}
+
+/// Additive Phase-1 insertion of the current (`0x20000000`) global `mangle/INPUT` ACCEPT
+/// rule at position 1 without deleting any legacy (`0x04000000`) rule, any existing working
+/// copy, or any rule by numeric index (avoiding TOCTOU deletion of concurrent firmware rules).
+async fn ensure_tproxy_mangle_input_accept_additive(bin: &str) -> bool {
+    if let Ok(existing) = run_iptables_output(bin, &["-t", "mangle", "-S", "INPUT"]).await
+        && mangle_input_accept_is_first(&existing)
+    {
+        return true;
     }
-    remove_iptables_jump_all(bin, "mangle", "INPUT", &TPROXY_MANGLE_INPUT_ACCEPT_ARGS).await;
     let mut insert_args = Vec::with_capacity(TPROXY_MANGLE_INPUT_ACCEPT_ARGS.len() + 5);
     insert_args.extend(["-t", "mangle", "-I", "INPUT", "1"]);
     insert_args.extend_from_slice(&TPROXY_MANGLE_INPUT_ACCEPT_ARGS);
     run_iptables_status(bin, &insert_args).await
 }
 
+/// Phase-3 removal of only the legacy (`0x04000000`) `mangle/INPUT` ACCEPT rule after
+/// `*mangle COMMIT` has atomically migrated to `0x20000000`.
+async fn remove_legacy_tproxy_mangle_input_accept(bin: &str) {
+    remove_iptables_jump_all(
+        bin,
+        "mangle",
+        "INPUT",
+        &LEGACY_TPROXY_MANGLE_INPUT_ACCEPT_ARGS,
+    )
+    .await;
+}
+
+/// Phase-3 checked removal: removes legacy `0x04000000` `mangle/INPUT` ACCEPT rules and
+/// verifies via `-t mangle -S INPUT` that none remain.
+async fn remove_legacy_tproxy_mangle_input_accept_checked(bin: &str) -> anyhow::Result<()> {
+    remove_legacy_tproxy_mangle_input_accept(bin).await;
+    let listing = run_iptables_output(bin, &["-t", "mangle", "-S", "INPUT"])
+        .await
+        .map_err(|err| {
+            anyhow::anyhow!(
+                "failed to verify `{bin} -t mangle -S INPUT` after legacy 0x04000000 cleanup: {err:#}"
+            )
+        })?;
+    if listing
+        .lines()
+        .any(line_matches_legacy_tproxy_mangle_input_accept)
+    {
+        anyhow::bail!(
+            "legacy 0x04000000 mangle/INPUT ACCEPT rule still present after Phase-3 cleanup ({bin})"
+        );
+    }
+    Ok(())
+}
+
 async fn remove_tproxy_mangle_input_accept(bin: &str) {
+    remove_legacy_tproxy_mangle_input_accept(bin).await;
     remove_iptables_jump_all(bin, "mangle", "INPUT", &TPROXY_MANGLE_INPUT_ACCEPT_ARGS).await;
+}
+
+/// Phase-3 checked removal for `!caps.has_addrtype`: attempts to remove both legacy and
+/// current `mangle/INPUT` ACCEPT rules and verifies via `-t mangle -S INPUT` that none remain.
+async fn remove_tproxy_mangle_input_accept_checked(bin: &str) -> anyhow::Result<()> {
+    remove_tproxy_mangle_input_accept(bin).await;
+    let listing = run_iptables_output(bin, &["-t", "mangle", "-S", "INPUT"])
+        .await
+        .map_err(|err| {
+            anyhow::anyhow!(
+                "failed to verify `{bin} -t mangle -S INPUT` after mangle/INPUT ACCEPT cleanup: {err:#}"
+            )
+        })?;
+    if listing.lines().any(|l| {
+        line_matches_legacy_tproxy_mangle_input_accept(l)
+            || line_matches_tproxy_mangle_input_accept(l)
+    }) {
+        anyhow::bail!(
+            "TProxy mangle/INPUT ACCEPT rule still present after Phase-3 cleanup ({bin})"
+        );
+    }
+    Ok(())
 }
 
 async fn ensure_iptables_jump(bin: &str, table: &str, chain: &str, rule_args: &[&str]) -> bool {
@@ -2202,74 +2497,66 @@ async fn flush_and_delete_chain(bin: &str, table: &str, chain: &str) {
     let _ = run_iptables_status(bin, &["-t", table, "-X", chain]).await;
 }
 
-fn strip_nat_section_from_restore(script: &str) -> String {
-    let mut out = String::with_capacity(script.len());
-    let mut skip_nat = false;
+/// Extract a single `*table ... COMMIT` section from an `iptables-restore` script.
+/// Applying IPv6 tables individually (`*filter`, optional `*nat`, then `*mangle` last)
+/// prevents legacy `ip6tables-restore` from committing new `*mangle` fwmark rules before
+/// a later `*filter` section fails.
+fn extract_restore_table_section(script: &str, table_header: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut in_table = false;
+    let mut found = false;
     for line in script.lines() {
         let trimmed = line.trim();
-        if trimmed == "*nat" {
-            skip_nat = true;
-            continue;
-        }
-        if skip_nat {
-            if trimmed == "COMMIT" {
-                skip_nat = false;
+        if !in_table {
+            if trimmed == table_header {
+                in_table = true;
+                found = true;
+                out.push_str(line);
+                out.push('\n');
             }
-            continue;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+            if trimmed == "COMMIT" {
+                break;
+            }
         }
-        out.push_str(line);
-        out.push('\n');
     }
-    out
+    if found { Some(out) } else { None }
 }
 
-async fn apply_tproxy_policy_routes(
-    store: &RouterStoreData,
-    ipv6_active: bool,
-) -> anyhow::Result<()> {
-    let fakeip_v6 = if store.settings.fakeip_inet6_range.trim().is_empty() {
+fn effective_fakeip_v6_cidr(store: &RouterStoreData) -> &str {
+    let trimmed = store.settings.fakeip_inet6_range.trim();
+    if trimmed.is_empty() {
         "fc00::/18"
     } else {
-        store.settings.fakeip_inet6_range.trim()
-    };
-    cleanup_policy_rules_for(Some(fakeip_v6)).await;
+        trimmed
+    }
+}
 
-    run_checked_ip(&[
-        "rule",
-        "add",
-        "iif",
-        "lo",
-        "fwmark",
-        TPROXY_FWMARK_MASKED,
-        "table",
-        "main",
-        "pref",
-        TPROXY_RULE_PRIO_LO,
-    ])
-    .await?;
-    run_checked_ip(&[
-        "rule",
-        "add",
-        "fwmark",
-        TPROXY_FWMARK_MASKED,
-        "table",
-        TPROXY_ROUTE_TABLE,
-        "pref",
-        TPROXY_RULE_PRIO_LAN,
-    ])
-    .await?;
-    run_checked_ip(&[
-        "rule",
-        "add",
-        "fwmark",
-        ROUTER_TPROXY_FWMARK_MASKED,
-        "table",
-        TPROXY_ROUTE_TABLE,
-        "pref",
-        TPROXY_RULE_PRIO_ROUTER,
-    ])
-    .await?;
-    run_checked_ip(&[
+/// Phase-1 purely additive IPv4 TProxy RPDB preparation: NEVER deletes any existing
+/// working RPDB rules (`0x04000000`, `0x10000000`, or `0x20000000`). Replaces the local
+/// delivery route in table 100 and adds only the missing `pref 97/98/99` rules.
+async fn prepare_tproxy_policy_routes_v4_with_runner<S, SFut, R, RFut>(
+    read_rules: S,
+    mut run_ip: R,
+) -> anyhow::Result<()>
+where
+    S: FnOnce() -> SFut,
+    SFut: std::future::Future<Output = Option<String>>,
+    R: FnMut(&[&str]) -> RFut,
+    RFut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    let Some(existing) = read_rules().await else {
+        anyhow::bail!(
+            "failed to read IPv4 RPDB rules (`ip rule show`) before Phase-1 TProxy preparation"
+        );
+    };
+    let prio_lo: u32 = TPROXY_RULE_PRIO_LO.parse().unwrap_or(97);
+    let prio_lan: u32 = TPROXY_RULE_PRIO_LAN.parse().unwrap_or(98);
+    let prio_router: u32 = TPROXY_RULE_PRIO_ROUTER.parse().unwrap_or(99);
+
+    run_ip(&[
         "route",
         "replace",
         "local",
@@ -2280,9 +2567,108 @@ async fn apply_tproxy_policy_routes(
         TPROXY_ROUTE_TABLE,
     ])
     .await?;
+    if !crate::net_stack::has_strict_tproxy_iif_lo_rule(&existing, prio_lo, TPROXY_FWMARK) {
+        run_ip(&[
+            "rule",
+            "add",
+            "iif",
+            "lo",
+            "fwmark",
+            TPROXY_FWMARK_MASKED,
+            "table",
+            "main",
+            "pref",
+            TPROXY_RULE_PRIO_LO,
+        ])
+        .await?;
+    }
+    if !crate::net_stack::has_strict_tproxy_rpdb_rule(&existing, prio_lan, TPROXY_FWMARK) {
+        run_ip(&[
+            "rule",
+            "add",
+            "fwmark",
+            TPROXY_FWMARK_MASKED,
+            "table",
+            TPROXY_ROUTE_TABLE,
+            "pref",
+            TPROXY_RULE_PRIO_LAN,
+        ])
+        .await?;
+    }
+    if !crate::net_stack::has_strict_tproxy_rpdb_rule(&existing, prio_router, ROUTER_TPROXY_FWMARK)
+    {
+        run_ip(&[
+            "rule",
+            "add",
+            "fwmark",
+            ROUTER_TPROXY_FWMARK_MASKED,
+            "table",
+            TPROXY_ROUTE_TABLE,
+            "pref",
+            TPROXY_RULE_PRIO_ROUTER,
+        ])
+        .await?;
+    }
+    Ok(())
+}
 
-    if ipv6_active {
-        let _ = run_checked_ip(&[
+async fn prepare_tproxy_policy_routes_v4() -> anyhow::Result<()> {
+    prepare_tproxy_policy_routes_v4_with_runner(
+        || crate::net_stack::read_ip_rules_stdout(false),
+        |args| {
+            let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+            async move {
+                let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+                run_checked_ip(&refs).await
+            }
+        },
+    )
+    .await
+}
+
+/// Phase-1 purely additive IPv6 TProxy RPDB preparation: NEVER deletes any existing
+/// working RPDB rules (`0x04000000`, `0x10000000`, or `0x20000000`). Replaces the local
+/// delivery route in table 100 (plus `fakeip_v6` when enabled) and adds only missing rules.
+async fn prepare_tproxy_policy_routes_v6_with_runner_at<S, SFut, R, RFut>(
+    store: &RouterStoreData,
+    fakeip_state_path: &Path,
+    read_rules: S,
+    mut run_ip: R,
+) -> anyhow::Result<()>
+where
+    S: FnOnce() -> SFut,
+    SFut: std::future::Future<Output = Option<String>>,
+    R: FnMut(&[&str]) -> RFut,
+    RFut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    let Some(existing) = read_rules().await else {
+        anyhow::bail!(
+            "failed to read IPv6 RPDB rules (`ip -6 rule show`) before Phase-1 TProxy preparation"
+        );
+    };
+    let prio_lo: u32 = TPROXY_RULE_PRIO_LO.parse().unwrap_or(97);
+    let prio_lan: u32 = TPROXY_RULE_PRIO_LAN.parse().unwrap_or(98);
+    let prio_router: u32 = TPROXY_RULE_PRIO_ROUTER.parse().unwrap_or(99);
+    let fakeip_v6 = effective_fakeip_v6_cidr(store).to_string();
+
+    run_ip(&[
+        "-6",
+        "route",
+        "replace",
+        "local",
+        "::/0",
+        "dev",
+        "lo",
+        "table",
+        TPROXY_ROUTE_TABLE,
+    ])
+    .await?;
+    if store.settings.fakeip_enabled {
+        record_applied_fakeip_v6_cidr_at(fakeip_state_path, &fakeip_v6)?;
+        run_ip(&["-6", "route", "replace", &fakeip_v6, "dev", "lo"]).await?;
+    }
+    if !crate::net_stack::has_strict_tproxy_iif_lo_rule(&existing, prio_lo, TPROXY_FWMARK) {
+        run_ip(&[
             "-6",
             "rule",
             "add",
@@ -2295,8 +2681,10 @@ async fn apply_tproxy_policy_routes(
             "pref",
             TPROXY_RULE_PRIO_LO,
         ])
-        .await;
-        let _ = run_checked_ip(&[
+        .await?;
+    }
+    if !crate::net_stack::has_strict_tproxy_rpdb_rule(&existing, prio_lan, TPROXY_FWMARK) {
+        run_ip(&[
             "-6",
             "rule",
             "add",
@@ -2307,8 +2695,11 @@ async fn apply_tproxy_policy_routes(
             "pref",
             TPROXY_RULE_PRIO_LAN,
         ])
-        .await;
-        let _ = run_checked_ip(&[
+        .await?;
+    }
+    if !crate::net_stack::has_strict_tproxy_rpdb_rule(&existing, prio_router, ROUTER_TPROXY_FWMARK)
+    {
+        run_ip(&[
             "-6",
             "rule",
             "add",
@@ -2319,24 +2710,28 @@ async fn apply_tproxy_policy_routes(
             "pref",
             TPROXY_RULE_PRIO_ROUTER,
         ])
-        .await;
-        let _ = run_checked_ip(&[
-            "-6",
-            "route",
-            "replace",
-            "local",
-            "::/0",
-            "dev",
-            "lo",
-            "table",
-            TPROXY_ROUTE_TABLE,
-        ])
-        .await;
-        if store.settings.fakeip_enabled {
-            let _ = run_checked_ip(&["-6", "route", "replace", fakeip_v6, "dev", "lo"]).await;
-        }
+        .await?;
     }
     Ok(())
+}
+
+async fn prepare_tproxy_policy_routes_v6_at(
+    store: &RouterStoreData,
+    fakeip_state_path: &Path,
+) -> anyhow::Result<()> {
+    prepare_tproxy_policy_routes_v6_with_runner_at(
+        store,
+        fakeip_state_path,
+        || crate::net_stack::read_ip_rules_stdout(true),
+        |args| {
+            let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+            async move {
+                let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+                run_checked_ip(&refs).await
+            }
+        },
+    )
+    .await
 }
 
 fn resolve_required_ipset_bin(
@@ -2355,31 +2750,84 @@ fn resolve_required_ipset_bin(
 }
 
 #[cfg(target_os = "linux")]
-async fn acquire_iptables_apply_lock() -> Option<std::fs::File> {
+async fn acquire_iptables_apply_lock_at(
+    lock_path: &Path,
+    attempts: u16,
+    delay: Duration,
+) -> anyhow::Result<std::fs::File> {
     use std::os::fd::AsRawFd as _;
     const LOCK_EX: i32 = 2;
     const LOCK_NB: i32 = 4;
     unsafe extern "C" {
         fn flock(fd: i32, operation: i32) -> i32;
     }
-    let lock_path = crate::store::runtime_state_dir().join("net_stack.lock");
-    let Ok(file) = std::fs::OpenOptions::new()
+    if let Some(parent) = lock_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            anyhow::anyhow!(
+                "failed to create lock directory {} for iptables apply lock: {err}",
+                parent.display()
+            )
+        })?;
+    }
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .read(true)
         .write(true)
         .truncate(false)
-        .open(&lock_path)
-    else {
-        return None;
-    };
-    for _ in 0..400u16 {
+        .open(lock_path)
+        .map_err(|err| {
+            anyhow::anyhow!(
+                "failed to open exclusive iptables apply lock {}: {err}",
+                lock_path.display()
+            )
+        })?;
+    for _ in 0..attempts.max(1) {
         let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
         if rc == 0 {
-            return Some(file);
+            return Ok(file);
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::sleep(delay).await;
     }
-    None
+    anyhow::bail!(
+        "timed out acquiring exclusive iptables apply lock {}; refusing to mutate network stack or FakeIP route state concurrently",
+        lock_path.display()
+    )
+}
+
+#[cfg(target_os = "linux")]
+async fn acquire_iptables_apply_lock() -> anyhow::Result<std::fs::File> {
+    let lock_path = crate::store::runtime_state_dir().join("net_stack.lock");
+    acquire_iptables_apply_lock_at(&lock_path, 400, Duration::from_millis(25)).await
+}
+
+async fn apply_socks_teardown_iptables_with<T, TFut, C, CFut>(
+    store: &RouterStoreData,
+    fakeip_state_path: &Path,
+    has_ip6tables_bin: bool,
+    has_ip6tables_kernel: bool,
+    teardown_fn: T,
+    cleanup_fakeip_v6: C,
+) -> anyhow::Result<()>
+where
+    T: FnOnce() -> TFut,
+    TFut: std::future::Future<Output = ()>,
+    C: FnOnce(std::path::PathBuf, String, bool) -> CFut,
+    CFut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    teardown_fn().await;
+    let state_has_entries = fakeip_v6_state_file_has_entries(fakeip_state_path);
+    if !has_ip6tables_bin {
+        if state_has_entries {
+            anyhow::bail!(
+                "ip6tables binary is unavailable during SOCKS teardown while previously applied IPv6 FakeIP routes remain recorded in {}; preserving IPv6 state and refusing to report clean teardown",
+                fakeip_state_path.display()
+            );
+        }
+        return Ok(());
+    }
+    let cur = effective_fakeip_v6_cidr(store).to_string();
+    let verify_v6_routes = has_ip6tables_kernel || state_has_entries;
+    cleanup_fakeip_v6(fakeip_state_path.to_path_buf(), cur, verify_v6_routes).await
 }
 
 async fn ensure_required_iptables_jump(
@@ -2403,13 +2851,36 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
         return Ok(());
     }
     #[cfg(target_os = "linux")]
-    let _net_stack_lock = acquire_iptables_apply_lock().await;
-    if store.settings.proxy_mode == "socks" {
-        teardown_iptables_network_stack().await;
-        return Ok(());
-    }
+    let _net_stack_lock = acquire_iptables_apply_lock().await?;
+    let platform_paths = crate::platform::paths();
+    let fakeip_v6_state_file = platform_paths
+        .runtime_tmpfs_dir
+        .join(FAKEIP_V6_ROUTES_STATE_FILE);
+    let fakeip_v6_state_ref = fakeip_v6_state_file.as_path();
 
-    ensure_bridge_netfilter_disabled().await;
+    if store.settings.proxy_mode == "socks" {
+        let caps = tokio::task::spawn_blocking(probe_entware_net_caps).await?;
+        let has_ip6_bin = caps.ip6tables_bin.is_some();
+        return apply_socks_teardown_iptables_with(
+            store,
+            fakeip_v6_state_ref,
+            has_ip6_bin,
+            caps.has_ip6tables,
+            || async move {
+                teardown_iptables_network_stack_without_fakeip_v6(has_ip6_bin).await;
+            },
+            |state_path, cur, verify_v6_routes| async move {
+                if verify_v6_routes {
+                    cleanup_stale_fakeip_v6_routes_checked_at(&state_path, Some(&cur), None)
+                        .await?;
+                } else {
+                    cleanup_stale_fakeip_v6_routes_best_effort_at(&state_path, Some(&cur)).await;
+                }
+                Ok(())
+            },
+        )
+        .await;
+    }
 
     for module in [
         "ip_set",
@@ -2433,6 +2904,95 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
     }
 
     let caps = tokio::task::spawn_blocking(probe_entware_net_caps).await?;
+    let wan6_cache = tokio::task::spawn_blocking(crate::store::probe_wan6_runtime_state).await?;
+
+    apply_iptables_network_stack_core(
+        store,
+        &caps,
+        wan6_cache.wan6_available,
+        platform_paths,
+        || find_bin_with_path_fallback(IPSET_BIN_CANDIDATES, "ipset"),
+        || async { ensure_bridge_netfilter_disabled().await },
+        || async {
+            cleanup_policy_rules_v4().await;
+            crate::net_stack::tun_guard_sync_family(store, false).await
+        },
+        || async { prepare_tproxy_policy_routes_v4().await },
+        || async { cleanup_legacy_fwmark_policy_rules_checked(false).await },
+        || async { prepare_tproxy_policy_routes_v6_at(store, fakeip_v6_state_ref).await },
+        || async {
+            cleanup_legacy_fwmark_policy_rules_checked(true).await?;
+            let cur = effective_fakeip_v6_cidr(store);
+            let keep = store.settings.fakeip_enabled.then_some(cur);
+            cleanup_stale_fakeip_v6_routes_checked_at(fakeip_v6_state_ref, Some(cur), keep).await?;
+            Ok(())
+        },
+        |is_tun, verify_v6_routes| async move {
+            cleanup_policy_rules_v6_without_fakeip_routes().await;
+            let cur = effective_fakeip_v6_cidr(store);
+            if verify_v6_routes {
+                cleanup_stale_fakeip_v6_routes_checked_at(fakeip_v6_state_ref, Some(cur), None)
+                    .await?;
+            } else {
+                cleanup_stale_fakeip_v6_routes_best_effort_at(fakeip_v6_state_ref, Some(cur)).await;
+            }
+            if is_tun {
+                crate::net_stack::tun_guard_sync_family(store, true).await?;
+            }
+            Ok(())
+        },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_iptables_network_stack_core<
+    FIpset,
+    FSysctl,
+    FutSysctl,
+    FV4Tun,
+    FutV4Tun,
+    FV4Prep,
+    FutV4Prep,
+    FV4Leg,
+    FutV4Leg,
+    FV6Prep,
+    FutV6Prep,
+    FV6Leg,
+    FutV6Leg,
+    FV6Clean,
+    FutV6Clean,
+>(
+    store: &RouterStoreData,
+    caps: &EntwareNetCaps,
+    wan6_available: bool,
+    platform_paths: &crate::platform::PlatformPaths,
+    find_ipset: FIpset,
+    disable_bridge_nf: FSysctl,
+    apply_v4_tun_rpdb: FV4Tun,
+    prepare_v4_tproxy_rpdb: FV4Prep,
+    cleanup_v4_legacy_rpdb: FV4Leg,
+    prepare_v6_tproxy_rpdb: FV6Prep,
+    cleanup_v6_legacy_rpdb: FV6Leg,
+    cleanup_v6_rpdb: FV6Clean,
+) -> anyhow::Result<()>
+where
+    FIpset: FnOnce() -> Option<String>,
+    FSysctl: FnOnce() -> FutSysctl,
+    FutSysctl: std::future::Future<Output = ()>,
+    FV4Tun: FnOnce() -> FutV4Tun,
+    FutV4Tun: std::future::Future<Output = anyhow::Result<()>>,
+    FV4Prep: FnOnce() -> FutV4Prep,
+    FutV4Prep: std::future::Future<Output = anyhow::Result<()>>,
+    FV4Leg: FnOnce() -> FutV4Leg,
+    FutV4Leg: std::future::Future<Output = anyhow::Result<()>>,
+    FV6Prep: FnOnce() -> FutV6Prep,
+    FutV6Prep: std::future::Future<Output = anyhow::Result<()>>,
+    FV6Leg: FnOnce() -> FutV6Leg,
+    FutV6Leg: std::future::Future<Output = anyhow::Result<()>>,
+    FV6Clean: FnOnce(bool, bool) -> FutV6Clean,
+    FutV6Clean: std::future::Future<Output = anyhow::Result<()>>,
+{
     let Some(ipt_bin) = caps.iptables_bin.as_deref() else {
         anyhow::bail!("iptables binary not found (checked /usr/sbin, /sbin, /opt/sbin, /opt/bin)");
     };
@@ -2454,36 +3014,76 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
         );
     }
 
-    let wan6_cache = tokio::task::spawn_blocking(crate::store::probe_wan6_runtime_state).await?;
-    let ipv6_state =
-        crate::store::resolve_effective_ipv6_state(&store.settings, wan6_cache.wan6_available);
+    let ipv6_state = crate::store::resolve_effective_ipv6_state(&store.settings, wan6_available);
     let ipv6_active = ipv6_state.is_active() && caps.has_ip6tables;
     let ipv6_mode_off = crate::store::normalize_ipv6_mode(&store.settings.ipv6_mode) == "off";
     let forward_guard = (ipv6_state.is_leak_guard() || ipv6_mode_off) && caps.has_ip6tables;
     let dns_port = effective_entware_dns_port(store);
+
+    // Fail fast before mutating any sysctl, ipset, iptables, or RPDB state when IPv6
+    // requires ip6tables / ip6tables-restore and a required binary is missing.
+    validate_ipv6_iptables_prereqs(
+        caps,
+        &store.settings.ipv6_mode,
+        ipv6_state.is_active(),
+        forward_guard,
+    )?;
+
+    disable_bridge_nf().await;
+
+    // Keep an installed unmodified Keenetic NDM netfilter hook synchronized with the new fwmark.
+    let _ = sync_installed_ndm_netfilter_hook_for(
+        &platform_paths.ndm_dir,
+        &platform_paths.share_dir,
+        &platform_paths.root,
+    );
 
     // 1. Atomic ipset restore (if kernel xt_set is active; fail clearly if ipset binary is absent)
     LAST_CAPS_SOCKET_MATCH.store(caps.has_socket_match, std::sync::atomic::Ordering::Relaxed);
     LAST_CAPS_REDIRECT.store(caps.has_redirect, std::sync::atomic::Ordering::Relaxed);
     LAST_CAPS_ADDRTYPE.store(caps.has_addrtype, std::sync::atomic::Ordering::Relaxed);
     LAST_CAPS_INITIALIZED.store(true, std::sync::atomic::Ordering::Relaxed);
-    if let Some(ipset_bin) = resolve_required_ipset_bin(&caps, || {
-        find_bin_with_path_fallback(IPSET_BIN_CANDIDATES, "ipset")
-    })? {
+    if let Some(ipset_bin) = resolve_required_ipset_bin(caps, find_ipset)? {
         let ipset_script = compile_ipset_restore_script(store, ipv6_active);
         run_stdin_command(&ipset_bin, &["restore", "-!"], &ipset_script).await?;
     }
 
-    // 2. Compile & atomically restore TACHYON_* chains without flushing firmware rules
+    // 2. Compile IPv4 & IPv6 rulesets without flushing firmware rules
     let is_tun = store.settings.proxy_mode == "tun";
     let (v4_rules, v6_rules_opt) = if is_tun {
-        compile_iptables_tun_ruleset_with_caps(store, ipv6_active, dns_port, &caps)
+        compile_iptables_tun_ruleset_with_caps(store, ipv6_active, dns_port, caps)
     } else {
-        compile_iptables_tproxy_ruleset_with_caps(store, ipv6_active, dns_port, &caps)
+        compile_iptables_tproxy_ruleset_with_caps(store, ipv6_active, dns_port, caps)
     };
-    run_stdin_command(ipt_restore_bin, &["--noflush"], &v4_rules).await?;
 
-    // 3. Idempotent jump rules in built-in chains
+    // 3. Apply IPv4 stack using table-by-table two-phase migration (IPv6 untouched until step 4):
+    //    Phase 1: *filter -> *nat -> filter/nat jumps -> additive 0x20000000 RPDB & mangle/INPUT
+    //    Phase 2: *mangle COMMIT (single atomic kernel flip from 0x04000000 -> 0x20000000)
+    //    Phase 3: mangle jumps -> remove legacy 0x04000000 RPDB & legacy mangle/INPUT
+    let v4_filter = extract_restore_table_section(&v4_rules, "*filter");
+    let v4_nat = extract_restore_table_section(&v4_rules, "*nat");
+    let v4_mangle = extract_restore_table_section(&v4_rules, "*mangle");
+    if v4_filter.is_none() && v4_nat.is_none() && v4_mangle.is_none() {
+        anyhow::bail!("compiled IPv4 iptables ruleset has no *filter/*nat/*mangle sections");
+    }
+    if let Some(sec) = v4_filter {
+        run_stdin_command(ipt_restore_bin, &["--noflush"], &sec)
+            .await
+            .map_err(|err| {
+                anyhow::anyhow!(
+                    "iptables-restore *filter failed ({err:#}); preserving existing IPv4 *mangle chains and RPDB"
+                )
+            })?;
+    }
+    if let Some(sec) = v4_nat {
+        run_stdin_command(ipt_restore_bin, &["--noflush"], &sec)
+            .await
+            .map_err(|err| {
+                anyhow::anyhow!(
+                    "iptables-restore *nat failed ({err:#}); preserving existing IPv4 *mangle chains and RPDB"
+                )
+            })?;
+    }
     if is_tun {
         remove_iptables_jump_all(
             ipt_bin,
@@ -2501,9 +3101,6 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
         .await;
         remove_iptables_jump_all(ipt_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"]).await;
         remove_tproxy_mangle_input_accept(ipt_bin).await;
-        if let Some(ip6_bin) = caps.ip6tables_bin.as_deref() {
-            remove_tproxy_mangle_input_accept(ip6_bin).await;
-        }
         ensure_required_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await?;
         ensure_required_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
             .await?;
@@ -2518,8 +3115,7 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
             ensure_required_iptables_jump(ipt_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"])
                 .await?;
         }
-        cleanup_policy_rules().await;
-        crate::net_stack::tun_guard_sync(store).await;
+        apply_v4_tun_rpdb().await?;
     } else {
         remove_iptables_jump_all(
             ipt_bin,
@@ -2528,6 +3124,29 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
             &["-j", "TACHYON_POSTROUTING"],
         )
         .await;
+        ensure_required_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await?;
+        ensure_required_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
+            .await?;
+        if caps.has_redirect {
+            ensure_required_iptables_jump(ipt_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"])
+                .await?;
+        }
+        // Phase 1: install new 0x20000000 RPDB + mangle/INPUT BEFORE flipping *mangle.
+        prepare_v4_tproxy_rpdb().await?;
+        if caps.has_addrtype && !ensure_tproxy_mangle_input_accept_additive(ipt_bin).await {
+            anyhow::bail!("failed to install required iptables mangle/INPUT TProxy ACCEPT rule");
+        }
+        // Phase 2: single atomic *mangle COMMIT.
+        if let Some(sec) = v4_mangle {
+            run_stdin_command(ipt_restore_bin, &["--noflush"], &sec)
+                .await
+                .map_err(|err| {
+                    anyhow::anyhow!(
+                        "iptables-restore *mangle failed ({err:#}); preserving existing IPv4 chains and legacy RPDB"
+                    )
+                })?;
+        }
+        // Phase 3: ensure mangle jumps, then remove legacy 0x04000000 rules.
         ensure_required_iptables_jump(
             ipt_bin,
             "mangle",
@@ -2535,11 +3154,6 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
             &["-j", "TACHYON_PREROUTING"],
         )
         .await?;
-        if caps.has_addrtype {
-            ensure_tproxy_mangle_input_accept_first(ipt_bin).await;
-        } else {
-            remove_tproxy_mangle_input_accept(ipt_bin).await;
-        }
         if caps.has_socket_match {
             ensure_required_iptables_jump(
                 ipt_bin,
@@ -2551,41 +3165,81 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
         }
         ensure_required_iptables_jump(ipt_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"])
             .await?;
-        if caps.has_redirect {
-            ensure_required_iptables_jump(ipt_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"])
-                .await?;
+        cleanup_v4_legacy_rpdb().await?;
+        if caps.has_addrtype {
+            remove_legacy_tproxy_mangle_input_accept_checked(ipt_bin).await?;
+        } else {
+            remove_tproxy_mangle_input_accept_checked(ipt_bin).await?;
         }
-        ensure_required_iptables_jump(ipt_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await?;
-        ensure_required_iptables_jump(ipt_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
-            .await?;
-        apply_tproxy_policy_routes(store, ipv6_active).await?;
     }
 
-    // 4. Optional IPv6 restore (or IPv6 leak guard when IPv6 is disabled/guarded)
-    if let (Some(v6_rules), Some(ip6_bin), Some(ip6_restore_bin)) = (
-        v6_rules_opt,
-        caps.ip6tables_bin.as_deref(),
-        caps.ip6tables_restore_bin.as_deref(),
-    ) {
-        let mut ip6_nat_ok = true;
-        if let Err(err) = run_stdin_command(ip6_restore_bin, &["--noflush"], &v6_rules).await {
-            let without_nat = strip_nat_section_from_restore(&v6_rules);
-            if run_stdin_command(ip6_restore_bin, &["--noflush"], &without_nat)
+    // 4. IPv6 stack: skip kernel IPv6 mutations when ip6tables is absent, so existing
+    //    kernel IPv6 chains never lose routes if ip6tables disappeared during upgrade.
+    //    However, if previously applied IPv6 FakeIP routes remain recorded on disk, return
+    //    an error instead of reporting clean IPv6 teardown.
+    let Some(ip6_bin) = caps.ip6tables_bin.as_deref() else {
+        let state_path = platform_paths
+            .runtime_tmpfs_dir
+            .join(FAKEIP_V6_ROUTES_STATE_FILE);
+        if fakeip_v6_state_file_has_entries(&state_path) {
+            anyhow::bail!(
+                "ip6tables binary is unavailable while previously applied IPv6 FakeIP routes remain recorded in {}; preserving kernel IPv6 chains/RPDB and refusing to report clean IPv6 teardown",
+                state_path.display()
+            );
+        }
+        return Ok(());
+    };
+    if let Some(v6_rules) = v6_rules_opt {
+        let Some(ip6_restore_bin) = caps.ip6tables_restore_bin.as_deref() else {
+            anyhow::bail!(
+                "ip6tables-restore binary is unavailable while IPv6 interception is active; refusing to mutate IPv6 chains or RPDB"
+            );
+        };
+        let filter_sec = extract_restore_table_section(&v6_rules, "*filter");
+        let nat_sec = extract_restore_table_section(&v6_rules, "*nat");
+        let mangle_sec = extract_restore_table_section(&v6_rules, "*mangle");
+        if filter_sec.is_none() && nat_sec.is_none() && mangle_sec.is_none() {
+            anyhow::bail!("compiled IPv6 iptables ruleset has no *filter/*nat/*mangle sections");
+        }
+        if let Some(sec) = filter_sec {
+            run_stdin_command(ip6_restore_bin, &["--noflush"], &sec)
                 .await
-                .is_ok()
-            {
-                ip6_nat_ok = false;
-                eprintln!(
-                    "[tachyon] ip6tables *nat unsupported on this kernel ({err:#}); applied IPv6 mangle+filter only"
-                );
-            } else {
-                eprintln!("[tachyon] ip6tables-restore skipped: {err:#}");
-                ip6_nat_ok = false;
-            }
+                .map_err(|err| {
+                    anyhow::anyhow!(
+                        "ip6tables-restore *filter failed ({err:#}); preserving existing IPv6 *mangle chains and RPDB"
+                    )
+                })?;
+        }
+        let mut ip6_nat_ok = nat_sec.is_some();
+        if let Some(sec) = nat_sec
+            && let Err(err) = run_stdin_command(ip6_restore_bin, &["--noflush"], &sec).await
+        {
+            ip6_nat_ok = false;
+            eprintln!(
+                "[tachyon] ip6tables *nat unsupported on this kernel ({err:#}); applying IPv6 *filter/*mangle only"
+            );
         }
         if is_tun {
-            ensure_iptables_jump(ip6_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await;
-            ensure_iptables_jump(ip6_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"]).await;
+            remove_iptables_jump_all(
+                ip6_bin,
+                "mangle",
+                "PREROUTING",
+                &["-j", "TACHYON_PREROUTING"],
+            )
+            .await;
+            remove_iptables_jump_all(
+                ip6_bin,
+                "mangle",
+                "PREROUTING",
+                &["-p", "tcp", "-m", "socket", "-j", "TACHYON_DIVERT"],
+            )
+            .await;
+            remove_iptables_jump_all(ip6_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"]).await;
+            remove_tproxy_mangle_input_accept(ip6_bin).await;
+            ensure_required_iptables_jump(ip6_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"])
+                .await?;
+            ensure_required_iptables_jump(ip6_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
+                .await?;
             if ip6_nat_ok && caps.has_redirect {
                 ensure_iptables_jump(
                     ip6_bin,
@@ -2597,52 +3251,116 @@ pub async fn apply_iptables_network_stack(store: &RouterStoreData) -> anyhow::Re
                 ensure_iptables_jump(ip6_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"])
                     .await;
             }
+            cleanup_v6_rpdb(true, true).await?;
         } else {
-            ensure_iptables_jump(
+            ensure_required_iptables_jump(ip6_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"])
+                .await?;
+            ensure_required_iptables_jump(ip6_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"])
+                .await?;
+            if ip6_nat_ok && caps.has_redirect {
+                ensure_iptables_jump(ip6_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"])
+                    .await;
+            }
+            // Phase 1: install new 0x20000000 IPv6 RPDB + mangle/INPUT BEFORE flipping *mangle.
+            prepare_v6_tproxy_rpdb().await?;
+            if caps.has_addrtype && !ensure_tproxy_mangle_input_accept_additive(ip6_bin).await {
+                anyhow::bail!(
+                    "failed to install required ip6tables mangle/INPUT TProxy ACCEPT rule"
+                );
+            }
+            // Phase 2: single atomic IPv6 *mangle COMMIT.
+            if let Some(sec) = mangle_sec {
+                run_stdin_command(ip6_restore_bin, &["--noflush"], &sec)
+                    .await
+                    .map_err(|err| {
+                        anyhow::anyhow!(
+                            "ip6tables-restore *mangle failed ({err:#}); preserving existing IPv6 chains and legacy RPDB"
+                        )
+                    })?;
+            }
+            // Phase 3: ensure mangle jumps, then remove legacy 0x04000000 rules.
+            ensure_required_iptables_jump(
                 ip6_bin,
                 "mangle",
                 "PREROUTING",
                 &["-j", "TACHYON_PREROUTING"],
             )
-            .await;
-            if caps.has_addrtype {
-                ensure_tproxy_mangle_input_accept_first(ip6_bin).await;
-            } else {
-                remove_tproxy_mangle_input_accept(ip6_bin).await;
-            }
+            .await?;
             if caps.has_socket_match {
-                ensure_iptables_jump(
+                ensure_required_iptables_jump(
                     ip6_bin,
                     "mangle",
                     "PREROUTING",
                     &["-p", "tcp", "-m", "socket", "-j", "TACHYON_DIVERT"],
                 )
-                .await;
+                .await?;
             }
-            ensure_iptables_jump(ip6_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"]).await;
-            if ip6_nat_ok && caps.has_redirect {
-                ensure_iptables_jump(ip6_bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"])
-                    .await;
+            ensure_required_iptables_jump(ip6_bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"])
+                .await?;
+            cleanup_v6_legacy_rpdb().await?;
+            if caps.has_addrtype {
+                remove_legacy_tproxy_mangle_input_accept_checked(ip6_bin).await?;
+            } else {
+                remove_tproxy_mangle_input_accept_checked(ip6_bin).await?;
             }
-            ensure_iptables_jump(ip6_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await;
-            ensure_iptables_jump(ip6_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"]).await;
         }
-    } else if forward_guard
-        && let (Some(ip6_bin), Some(ip6_restore_bin)) = (
-            caps.ip6tables_bin.as_deref(),
-            caps.ip6tables_restore_bin.as_deref(),
-        )
-    {
-        let guard_rules = compile_iptables_v6_leak_guard_ruleset(store, &caps);
-        if run_stdin_command(ip6_restore_bin, &["--noflush"], &guard_rules)
+    } else if forward_guard {
+        let Some(ip6_restore_bin) = caps.ip6tables_restore_bin.as_deref() else {
+            anyhow::bail!(
+                "ip6tables-restore binary is unavailable while IPv6 leak guard is enabled; refusing to leave IPv6 unguarded"
+            );
+        };
+        let guard_rules = compile_iptables_v6_leak_guard_ruleset(store, caps);
+        run_stdin_command(ip6_restore_bin, &["--noflush"], &guard_rules)
             .await
-            .is_ok()
-        {
-            ensure_iptables_jump(ip6_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await;
-            ensure_iptables_jump(ip6_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"]).await;
+            .map_err(|err| anyhow::anyhow!("ip6tables-restore leak guard failed: {err:#}"))?;
+        if !ensure_iptables_jump(ip6_bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"]).await {
+            anyhow::bail!(
+                "failed to ensure ip6tables filter/FORWARD -> TACHYON_FORWARD leak guard"
+            );
         }
+        ensure_iptables_jump(ip6_bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await;
+        teardown_family_mangle_and_nat_iptables(ip6_bin).await;
+        cleanup_v6_rpdb(is_tun, true).await?;
+    } else {
+        let state_path = platform_paths
+            .runtime_tmpfs_dir
+            .join(FAKEIP_V6_ROUTES_STATE_FILE);
+        let verify_v6_routes = caps.has_ip6tables || fakeip_v6_state_file_has_entries(&state_path);
+        teardown_family_iptables(ip6_bin).await;
+        cleanup_v6_rpdb(is_tun, verify_v6_routes).await?;
     }
 
+    Ok(())
+}
+
+fn validate_ipv6_iptables_prereqs(
+    caps: &EntwareNetCaps,
+    ipv6_mode: &str,
+    ipv6_state_active: bool,
+    forward_guard: bool,
+) -> anyhow::Result<()> {
+    if caps.ip6tables_bin.is_none() {
+        let norm_mode = crate::store::normalize_ipv6_mode(ipv6_mode);
+        if matches!(norm_mode.as_str(), "dual_stack" | "tunnel_over_v4") {
+            anyhow::bail!(
+                "ip6tables binary is unavailable while ipv6_mode is '{norm_mode}'; refusing to mutate firewall or clear IPv6 RPDB"
+            );
+        }
+        return Ok(());
+    }
+    if caps.ip6tables_restore_bin.is_none() {
+        if ipv6_state_active {
+            anyhow::bail!(
+                "ip6tables-restore binary is unavailable while IPv6 interception is active; refusing to mutate IPv6 rules or RPDB"
+            );
+        }
+        if forward_guard {
+            anyhow::bail!(
+                "ip6tables-restore binary is unavailable while IPv6 leak guard is enabled; refusing to mutate IPv6 rules or leave IPv6 unguarded"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -2651,7 +3369,7 @@ pub async fn reconcile_iptables_network_stack(store: &RouterStoreData) -> anyhow
     apply_iptables_network_stack(store).await
 }
 
-async fn teardown_family_iptables(bin: &str) {
+async fn teardown_family_mangle_and_nat_iptables(bin: &str) {
     remove_tproxy_mangle_input_accept(bin).await;
     remove_iptables_jump_all(
         bin,
@@ -2664,8 +3382,6 @@ async fn teardown_family_iptables(bin: &str) {
     remove_iptables_jump_all(bin, "mangle", "OUTPUT", &["-j", "TACHYON_OUTPUT"]).await;
     remove_iptables_jump_all(bin, "nat", "PREROUTING", &["-j", "TACHYON_DNS_NAT"]).await;
     remove_iptables_jump_all(bin, "nat", "POSTROUTING", &["-j", "TACHYON_POSTROUTING"]).await;
-    remove_iptables_jump_all(bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await;
-    remove_iptables_jump_all(bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"]).await;
 
     for (table, chain) in [
         ("mangle", "TACHYON_DIVERT"),
@@ -2674,6 +3390,17 @@ async fn teardown_family_iptables(bin: &str) {
         ("mangle", "TACHYON_OUTPUT"),
         ("nat", "TACHYON_DNS_NAT"),
         ("nat", "TACHYON_POSTROUTING"),
+    ] {
+        flush_and_delete_chain(bin, table, chain).await;
+    }
+}
+
+async fn teardown_family_iptables(bin: &str) {
+    teardown_family_mangle_and_nat_iptables(bin).await;
+    remove_iptables_jump_all(bin, "filter", "INPUT", &["-j", "TACHYON_INPUT"]).await;
+    remove_iptables_jump_all(bin, "filter", "FORWARD", &["-j", "TACHYON_FORWARD"]).await;
+
+    for (table, chain) in [
         ("filter", "TACHYON_INPUT"),
         ("filter", "TACHYON_FORWARD"),
         ("filter", "TACHYON_GUEST"),
@@ -2683,15 +3410,14 @@ async fn teardown_family_iptables(bin: &str) {
     }
 }
 
-/// Remove all `TACHYON_*` jumps, chains, ipsets, and TProxy policy routing rules.
-pub async fn teardown_iptables_network_stack() {
+async fn teardown_iptables_network_stack_without_fakeip_v6(cleanup_v6_stack: bool) {
     if cfg!(not(target_os = "linux")) {
         return;
     }
     if let (Some(ipt_bin), _) = select_iptables_pair(false) {
         teardown_family_iptables(&ipt_bin).await;
     }
-    if let (Some(ip6_bin), _) = select_iptables_pair(true) {
+    if cleanup_v6_stack && let (Some(ip6_bin), _) = select_iptables_pair(true) {
         teardown_family_iptables(&ip6_bin).await;
     }
     if let Some(ipset_bin) = find_bin_with_path_fallback(IPSET_BIN_CANDIDATES, "ipset") {
@@ -2710,7 +3436,66 @@ pub async fn teardown_iptables_network_stack() {
             let _ = run_status_with_timeout(&mut cmd, CMD_TIMEOUT).await;
         }
     }
-    cleanup_policy_rules().await;
+    cleanup_policy_rules_v4().await;
+    if cleanup_v6_stack {
+        cleanup_policy_rules_v6_without_fakeip_routes().await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn teardown_iptables_network_stack_with_lock_at<F, FFut>(
+    lock_path: &Path,
+    attempts: u16,
+    delay: Duration,
+    teardown_body: F,
+) -> anyhow::Result<()>
+where
+    F: FnOnce() -> FFut,
+    FFut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    let _net_stack_lock = acquire_iptables_apply_lock_at(lock_path, attempts, delay).await?;
+    teardown_body().await
+}
+
+/// Remove all `TACHYON_*` jumps, chains, ipsets, and TProxy policy routing rules under the
+/// exclusive `net_stack.lock`, returning an error if the lock cannot be acquired or if
+/// recorded IPv6 FakeIP routes cannot be verified removed.
+pub async fn teardown_iptables_network_stack_checked() -> anyhow::Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let lock_path = crate::store::runtime_state_dir().join("net_stack.lock");
+        teardown_iptables_network_stack_with_lock_at(
+            &lock_path,
+            400,
+            Duration::from_millis(25),
+            || async {
+                let has_ip6_bin = select_iptables_pair(true).0.is_some();
+                teardown_iptables_network_stack_without_fakeip_v6(has_ip6_bin).await;
+                let state_path = crate::net_stack::default_fakeip_v6_state_path();
+                let state_has_entries = fakeip_v6_state_file_has_entries(&state_path);
+                if !has_ip6_bin {
+                    if state_has_entries {
+                        anyhow::bail!(
+                            "ip6tables binary is unavailable during teardown while previously applied IPv6 FakeIP routes remain recorded in {}; preserving IPv6 state and refusing to report clean teardown",
+                            state_path.display()
+                        );
+                    }
+                    return Ok(());
+                }
+                if state_has_entries {
+                    cleanup_stale_fakeip_v6_routes_checked_at(&state_path, None, None).await?;
+                } else {
+                    cleanup_stale_fakeip_v6_routes_best_effort_at(&state_path, None).await;
+                }
+                Ok(())
+            },
+        )
+        .await
+    }
 }
 
 /// Activate fail-closed `TACHYON_KILLSWITCH` chain when direct fallback is vetoed.
@@ -2948,7 +3733,7 @@ pub(crate) fn evaluate_iptables_s_family_ext(
             "TACHYON_OUTPUT",
             &mut missing,
         );
-        if require_mangle_input_accept && !mangle_input_accept_is_first(mangle_s) {
+        if require_mangle_input_accept && !mangle_input_accept_is_clean_and_first(mangle_s) {
             missing.push(format!(
                 "{family} mangle: INPUT[1] non-LOCAL TProxy mark ACCEPT"
             ));
@@ -3472,7 +4257,7 @@ mod tests {
 
         // *mangle TACHYON_DIVERT, TACHYON_PREROUTING, TACHYON_OUTPUT
         assert!(v4.contains("*mangle"));
-        assert!(v4.contains("-A TACHYON_DIVERT -j MARK --set-mark 0x04000000"));
+        assert!(v4.contains("-A TACHYON_DIVERT -j MARK --set-mark 0x20000000"));
         assert!(v4.contains("-A TACHYON_DIVERT -j ACCEPT"));
         assert!(v4.contains("-m mark --mark 0x40000000/0x40000000 -j RETURN"));
         assert!(v4.contains("-m set --match-set tachyon_excl_src_v4 src -j RETURN"));
@@ -3482,10 +4267,10 @@ mod tests {
 
         // FakeIP 198.18.0.0/15 and Tailscale CGNAT 100.64.0.0/10 MUST precede tachyon_local_v4 return
         let idx_fakeip = v4
-            .find("-p tcp -d 198.18.0.0/15 -j TPROXY --on-port 1602 --on-ip 127.0.0.1 --tproxy-mark 0x04000000/0x04000000")
+            .find("-p tcp -d 198.18.0.0/15 -j TPROXY --on-port 1602 --on-ip 127.0.0.1 --tproxy-mark 0x20000000/0x20000000")
             .expect("FakeIP TPROXY rule");
         let idx_ts = v4
-            .find("-p tcp -d 100.64.0.0/10 -j TPROXY --on-port 1602 --on-ip 127.0.0.1 --tproxy-mark 0x04000000/0x04000000")
+            .find("-p tcp -d 100.64.0.0/10 -j TPROXY --on-port 1602 --on-ip 127.0.0.1 --tproxy-mark 0x20000000/0x20000000")
             .expect("Tailscale CGNAT TPROXY rule");
         let idx_local = v4
             .find("-m set --match-set tachyon_local_v4 dst -j RETURN")
@@ -3515,7 +4300,7 @@ mod tests {
         );
 
         // IPv6 uses ::1 and tachyon_local_v6
-        assert!(v6.contains("--on-ip ::1 --tproxy-mark 0x04000000/0x04000000"));
+        assert!(v6.contains("--on-ip ::1 --tproxy-mark 0x20000000/0x20000000"));
         assert!(v6.contains("tachyon_local_v6"));
 
         // Override mode disables DNS NAT redirect rules
@@ -3634,7 +4419,7 @@ Chain PREROUTING (policy ACCEPT 1200 packets, 90000 bytes)
 
 Chain TACHYON_DIVERT (1 references)
     pkts      bytes target     prot opt in     out     source               destination
-      10      800 MARK       all  --  *      *       0.0.0.0/0            0.0.0.0/0            MARK xset 0x4000000/0x4000000
+      10      800 MARK       all  --  *      *       0.0.0.0/0            0.0.0.0/0            MARK xset 0x20000000/0x20000000
       10      800 ACCEPT     all  --  *      *       0.0.0.0/0            0.0.0.0/0
 
 Chain TACHYON_PREROUTING (1 references)
@@ -3644,8 +4429,8 @@ Chain TACHYON_PREROUTING (1 references)
 
 Chain TACHYON_TPROXY (1 references)
     pkts      bytes target     prot opt in     out     source               destination
-      35     2900 TPROXY     tcp  --  *      *       0.0.0.0/0            0.0.0.0/0            TPROXY redirect 127.0.0.1:1602 mark 0x4000000/0x4000000
-       7      600 TPROXY     udp  --  *      *       0.0.0.0/0            0.0.0.0/0            TPROXY redirect 127.0.0.1:1602 mark 0x4000000/0x4000000
+      35     2900 TPROXY     tcp  --  *      *       0.0.0.0/0            0.0.0.0/0            TPROXY redirect 127.0.0.1:1602 mark 0x20000000/0x20000000
+       7      600 TPROXY     udp  --  *      *       0.0.0.0/0            0.0.0.0/0            TPROXY redirect 127.0.0.1:1602 mark 0x20000000/0x20000000
 
 Chain TACHYON_OUTPUT (1 references)
     pkts      bytes target     prot opt in     out     source               destination
@@ -3903,10 +4688,10 @@ Chain TACHYON_OUTPUT (1 references)
 -A PREROUTING -j TACHYON_PREROUTING
 -A PREROUTING -j _NDM_MANGLE_PRE
 -A OUTPUT -j TACHYON_OUTPUT
--A TACHYON_DIVERT -j MARK --set-xmark 0x4000000/0x4000000
+-A TACHYON_DIVERT -j MARK --set-xmark 0x20000000/0x20000000
 -A TACHYON_DIVERT -j ACCEPT
 -A TACHYON_PREROUTING -i br0 -j TACHYON_TPROXY
--A TACHYON_TPROXY -p tcp -j TPROXY --on-port 1602 --on-ip 127.0.0.1 --tproxy-mark 0x4000000/0x4000000
+-A TACHYON_TPROXY -p tcp -j TPROXY --on-port 1602 --on-ip 127.0.0.1 --tproxy-mark 0x20000000/0x20000000
 ";
         let keenetic_v4_filter = "\
 -P INPUT ACCEPT
@@ -3962,7 +4747,7 @@ Chain TACHYON_OUTPUT (1 references)
 -A PREROUTING -p tcp -m socket -j TACHYON_DIVERT
 -A PREROUTING -j TACHYON_PREROUTING
 -A OUTPUT -j TACHYON_OUTPUT
--A TACHYON_TPROXY -p tcp -j TPROXY --on-port 1602 --on-ip ::1 --tproxy-mark 0x4000000/0x4000000
+-A TACHYON_TPROXY -p tcp -j TPROXY --on-port 1602 --on-ip ::1 --tproxy-mark 0x20000000/0x20000000
 ";
         let keenetic_v6_filter = "\
 -P INPUT ACCEPT
@@ -4041,7 +4826,7 @@ Chain TACHYON_OUTPUT (1 references)
 -N TACHYON_PREROUTING
 -A PREROUTING -p tcp -m socket -j TACHYON_DIVERT
 -A PREROUTING -j TACHYON_PREROUTING
--A INPUT -m mark --mark 0x4000000/0x4000000 -m addrtype ! --dst-type LOCAL -j ACCEPT
+-A INPUT -m mark --mark 0x20000000/0x20000000 -m addrtype ! --dst-type LOCAL -j ACCEPT
 -A INPUT -j _NDM_HTTPS_GUARD
 -A OUTPUT -j TACHYON_OUTPUT
 ";
@@ -4059,6 +4844,155 @@ Chain TACHYON_OUTPUT (1 references)
             true,
         );
         assert!(ok, "missing={missing:?}");
+        assert!(mangle_input_accept_is_clean_and_first(first_ok));
+
+        // Mixed state (#770): current 0x20000000 first, legacy 0x04000000 / 0x4000000 below
+        // MUST fail both apply early-return check AND diagnostics evaluation.
+        for legacy_mark in ["0x04000000/0x04000000", "0x4000000/0x4000000"] {
+            let mixed_input = format!(
+                "-P INPUT ACCEPT\n\
+                 -N TACHYON_DIVERT\n\
+                 -N TACHYON_OUTPUT\n\
+                 -N TACHYON_PREROUTING\n\
+                 -A PREROUTING -p tcp -m socket -j TACHYON_DIVERT\n\
+                 -A PREROUTING -j TACHYON_PREROUTING\n\
+                 -A INPUT -m mark --mark 0x20000000/0x20000000 -m addrtype ! --dst-type LOCAL -j ACCEPT\n\
+                 -A INPUT -m mark --mark {legacy_mark} -m addrtype ! --dst-type LOCAL -j ACCEPT\n\
+                 -A OUTPUT -j TACHYON_OUTPUT\n"
+            );
+            assert!(
+                !mangle_input_accept_is_clean_and_first(&mixed_input),
+                "mixed new+legacy mangle INPUT ({legacy_mark}) must trigger cleanup"
+            );
+            let (mixed_ok, mixed_missing) = evaluate_iptables_s_family_ext(
+                "IPv4",
+                "tproxy",
+                &mixed_input,
+                filter_ok,
+                Some(nat_ok),
+                true,
+                true,
+                true,
+            );
+            assert!(
+                !mixed_ok && mixed_missing.iter().any(|m| m.contains("INPUT[1]")),
+                "diagnostics must flag mixed new+legacy mangle INPUT ({legacy_mark}): {mixed_missing:?}"
+            );
+            let legacy_only = format!(
+                "-P INPUT ACCEPT\n\
+                 -A INPUT -m mark --mark {legacy_mark} -m addrtype ! --dst-type LOCAL -j ACCEPT\n"
+            );
+            assert!(!mangle_input_accept_is_first(&legacy_only));
+            assert!(!mangle_input_accept_is_clean_and_first(&legacy_only));
+        }
+
+        // Self-sync of installed Keenetic NDM netfilter hook (#770):
+        // - no-op if absent
+        // - never overwrites a user custom script mentioning "tachyon"
+        // - never overwrites a locally modified copy of the shipped hook (even with all markers)
+        // - upgrades unmodified shipped hook (matching prev share template) while preserving --root
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp_base = std::env::temp_dir().join(format!("tachyon_ndm_hook_sync_{uniq}"));
+        let custom_root = tmp_base.join("mnt/entware");
+        let tmp_ndm = custom_root.join("etc/ndm");
+        let tmp_share = custom_root.join("share/tachyon");
+        assert!(!sync_installed_ndm_netfilter_hook_for(
+            &tmp_ndm,
+            &tmp_share,
+            &custom_root
+        ));
+        let hook_path = tmp_ndm.join("netfilter.d").join("100-tachyon.sh");
+        let prev_share_path = tmp_share.join("hooks/ndm/netfilter.d/100-tachyon.sh");
+        std::fs::create_dir_all(hook_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(prev_share_path.parent().unwrap()).unwrap();
+
+        let prev_shipped_template = "#!/bin/sh\n\
+             # Keenetic NDM netfilter.d hook: re-applies Tachyon iptables/ipset/policy rules\n\
+             TACHYON_ROOT=\"${TACHYON_ROOT:-/opt}\"\n\
+             FINGERPRINT_FILE=\"/tmp/tachyon-rs/ndm-netfilter.fingerprint\"\n\
+             _rules_fingerprint() { :; }\n\
+             _partial_flush_detected() { ip -4 rule show | grep -qE '0x0?4000000.*lookup (100|tachyon)'; }\n";
+        std::fs::write(&prev_share_path, prev_shipped_template).unwrap();
+
+        // 1. Completely custom user script -> preserved untouched.
+        let custom_user_script = "#!/bin/sh\n# my custom tachyon wrapper\necho keep-me\n";
+        std::fs::write(&hook_path, custom_user_script).unwrap();
+        assert!(!sync_installed_ndm_netfilter_hook_for(
+            &tmp_ndm,
+            &tmp_share,
+            &custom_root
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&hook_path).unwrap(),
+            custom_user_script
+        );
+
+        // 2. Locally modified copy of the shipped hook (retains all markers + extra user line) -> preserved untouched.
+        let locally_modified_shipped = format!(
+            "{}# user local customization\n",
+            render_ndm_hook_for_root(prev_shipped_template, &custom_root)
+        );
+        std::fs::write(&hook_path, &locally_modified_shipped).unwrap();
+        assert!(!sync_installed_ndm_netfilter_hook_for(
+            &tmp_ndm,
+            &tmp_share,
+            &custom_root
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&hook_path).unwrap(),
+            locally_modified_shipped
+        );
+
+        // 2b. Partial path revert (user changed one `<custom_root>/sbin` back to `/opt/sbin`):
+        //     must be rejected even when `prev_share_template` is absent (bijection round-trip check).
+        let embedded_hash = sha256_hex(EMBEDDED_NDM_NETFILTER_HOOK.as_bytes());
+        let embedded_rendered = render_ndm_hook_for_root(EMBEDDED_NDM_NETFILTER_HOOK, &custom_root);
+        assert!(is_unmodified_shipped_ndm_hook_with_hashes(
+            &embedded_rendered,
+            &custom_root,
+            None,
+            &[embedded_hash.as_str()],
+        ));
+        let custom_sbin = format!("{}/sbin", custom_root.display());
+        let partial_path_revert = embedded_rendered.replacen(&custom_sbin, "/opt/sbin", 1);
+        assert_ne!(partial_path_revert, embedded_rendered);
+        assert!(
+            !is_unmodified_shipped_ndm_hook_with_hashes(
+                &partial_path_revert,
+                &custom_root,
+                None,
+                &[embedded_hash.as_str()],
+            ),
+            "partial revert of a single path from custom_root back to /opt must be detected as user edit"
+        );
+
+        // 3. Unmodified shipped hook rendered for custom --root -> upgraded cleanly, preserving --root.
+        let shipped_v202_custom_root =
+            render_ndm_hook_for_root(prev_shipped_template, &custom_root);
+        std::fs::write(&hook_path, &shipped_v202_custom_root).unwrap();
+        assert!(sync_installed_ndm_netfilter_hook_for(
+            &tmp_ndm,
+            &tmp_share,
+            &custom_root
+        ));
+        let updated_hook = std::fs::read_to_string(&hook_path).unwrap();
+        assert!(updated_hook.contains("20000000"));
+        assert!(
+            updated_hook.contains(&format!(
+                "TACHYON_ROOT=\"${{TACHYON_ROOT:-{}}}\"",
+                custom_root.display()
+            )),
+            "custom --root must be preserved in synced hook"
+        );
+        assert!(!sync_installed_ndm_netfilter_hook_for(
+            &tmp_ndm,
+            &tmp_share,
+            &custom_root
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_base);
 
         let buried_mangle = "\
 -P INPUT ACCEPT
@@ -4068,7 +5002,7 @@ Chain TACHYON_OUTPUT (1 references)
 -A PREROUTING -p tcp -m socket -j TACHYON_DIVERT
 -A PREROUTING -j TACHYON_PREROUTING
 -A INPUT -j _NDM_HTTPS_GUARD
--A INPUT -m mark --mark 0x04000000/0x04000000 -m addrtype ! --dst-type LOCAL -j ACCEPT
+-A INPUT -m mark --mark 0x20000000/0x20000000 -m addrtype ! --dst-type LOCAL -j ACCEPT
 -A OUTPUT -j TACHYON_OUTPUT
 ";
         let (buried_ok, buried_missing) = evaluate_iptables_s_family_ext(
@@ -4109,5 +5043,1254 @@ Chain TACHYON_OUTPUT (1 references)
         assert!(v6.contains("-i lo -m mark --mark 0x10000000/0x10000000 -p tcp -j TPROXY"));
         assert!(v6.contains("-i lo -m mark --mark 0x10000000/0x10000000 -p udp -j TPROXY"));
         assert!(!v6.contains("--set-xmark 0x0/0x10000000"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_apply_ipv6_section_errors_without_teardown_when_ip6tables_restore_missing_or_fails()
+     {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("tachyon_ipv6_guard_test_{uniq}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ip4_log = dir.join("iptables.log");
+        let ip6_log = dir.join("ip6tables.log");
+        let committed_v4_log = dir.join("ip4-committed-tables.log");
+        let committed_v6_log = dir.join("ip6-committed-tables.log");
+        let fake_ip4 = dir.join("fake-iptables");
+        let fake_ip4_fail_mangle_input = dir.join("fake-iptables-fail-mangle-input");
+        let fake_ip4_restore_ok = dir.join("fake-iptables-restore-ok");
+        let fake_ip4_restore_fail_filter = dir.join("fake-iptables-restore-fail-filter");
+        let fake_ipset = dir.join("fake-ipset");
+        let fake_ip6 = dir.join("fake-ip6tables");
+        let fake_ip6_fail_mangle_input = dir.join("fake-ip6tables-fail-mangle-input");
+        let fake_ip6_fail_prerouting = dir.join("fake-ip6tables-fail-prerouting");
+        let fake_restore_fail_filter = dir.join("fake-ip6tables-restore-fail-filter");
+        let fake_restore_ok = dir.join("fake-ip6tables-restore-ok");
+
+        std::fs::write(
+            &fake_ip4,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexit 0\n",
+                ip4_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &fake_ip4_fail_mangle_input,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\ncase \"$*\" in *\"-t mangle -I INPUT 1\"*) exit 1;; esac\nexit 0\n",
+                ip4_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &fake_ip4_restore_ok,
+            format!(
+                "#!/bin/sh\ncur=\"\"\nwhile IFS= read -r line; do\n  case \"$line\" in\n    \\**) cur=\"$line\" ;;\n    COMMIT) printf '%s\\n' \"$cur\" >> \"{}\"; cur=\"\" ;;\n  esac\ndone\nexit 0\n",
+                committed_v4_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &fake_ip4_restore_fail_filter,
+            format!(
+                "#!/bin/sh\ncur=\"\"\nwhile IFS= read -r line; do\n  case \"$line\" in\n    \\**) cur=\"$line\" ;;\n    COMMIT)\n      if [ \"$cur\" = \"*filter\" ]; then exit 1; fi\n      printf '%s\\n' \"$cur\" >> \"{}\"\n      cur=\"\"\n      ;;\n  esac\ndone\nexit 0\n",
+                committed_v4_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(&fake_ipset, "#!/bin/sh\ncat >/dev/null\nexit 0\n").unwrap();
+        std::fs::write(
+            &fake_ip6,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexit 0\n",
+                ip6_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &fake_ip6_fail_mangle_input,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\ncase \"$*\" in *\"-t mangle -I INPUT 1\"*) exit 1;; esac\nexit 0\n",
+                ip6_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &fake_ip6_fail_prerouting,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\ncase \"$*\" in *\"-t mangle\"*\"PREROUTING\"*\"TACHYON_PREROUTING\"*) exit 1;; esac\nexit 0\n",
+                ip6_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &fake_restore_fail_filter,
+            format!(
+                "#!/bin/sh\ncur=\"\"\nwhile IFS= read -r line; do\n  case \"$line\" in\n    \\**) cur=\"$line\" ;;\n    COMMIT)\n      if [ \"$cur\" = \"*filter\" ]; then exit 1; fi\n      printf '%s\\n' \"$cur\" >> \"{}\"\n      cur=\"\"\n      ;;\n  esac\ndone\nexit 0\n",
+                committed_v6_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &fake_restore_ok,
+            format!(
+                "#!/bin/sh\ncur=\"\"\nwhile IFS= read -r line; do\n  case \"$line\" in\n    \\**) cur=\"$line\" ;;\n    COMMIT) printf '%s\\n' \"$cur\" >> \"{}\"; cur=\"\" ;;\n  esac\ndone\nexit 0\n",
+                committed_v6_log.display()
+            ),
+        )
+        .unwrap();
+        for p in [
+            &fake_ip4,
+            &fake_ip4_fail_mangle_input,
+            &fake_ip4_restore_ok,
+            &fake_ip4_restore_fail_filter,
+            &fake_ipset,
+            &fake_ip6,
+            &fake_ip6_fail_mangle_input,
+            &fake_ip6_fail_prerouting,
+            &fake_restore_fail_filter,
+            &fake_restore_ok,
+        ] {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let opt_root = dir.join("opt");
+        let dummy_paths = crate::platform::PlatformPaths {
+            root: opt_root.clone(),
+            bin_dir: opt_root.join("bin"),
+            data_dir: opt_root.join("etc/tachyon"),
+            core_config_dir: opt_root.join("etc/tachyon-core"),
+            www_dir: opt_root.join("share/tachyon/www"),
+            share_dir: opt_root.join("share/tachyon"),
+            init_script: opt_root.join("etc/init.d/S99tachyon"),
+            runtime_tmpfs_dir: dir.join("run"),
+            rulesets_dir: opt_root.join("etc/tachyon/rulesets"),
+            ndm_dir: opt_root.join("etc/ndm"),
+            jffs_scripts_dir: dir.join("jffs/scripts"),
+        };
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.ipv6_mode = "on".into();
+        store.settings.proxy_mode = "tproxy".into();
+
+        let mut caps = parse_entware_net_caps_from_signals(
+            Some(fake_ip4.to_string_lossy().into_owned()),
+            Some(fake_ip6.to_string_lossy().into_owned()),
+            true,
+            true,
+            "TPROXY\nREJECT\nREDIRECT\nMASQUERADE\n",
+            "socket\naddrtype\nconntrack\n",
+            true,
+        );
+        caps.iptables_restore_bin = Some(fake_ip4_restore_ok.to_string_lossy().into_owned());
+        caps.ip6tables_restore_bin = None;
+
+        // 1. Missing ip6tables-restore with active IPv6:
+        //    must fail at preflight BEFORE sysctl, ipset, IPv4, IPv6, or any RPDB mutation.
+        let sysctl_calls = Arc::new(AtomicUsize::new(0));
+        let v4_prep = Arc::new(AtomicUsize::new(0));
+        let v6_clean = Arc::new(AtomicUsize::new(0));
+        let sc = sysctl_calls.clone();
+        let c4 = v4_prep.clone();
+        let c6 = v6_clean.clone();
+        let err_missing_restore = apply_iptables_network_stack_core(
+            &store,
+            &caps,
+            true,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            move || async move {
+                sc.fetch_add(1, Ordering::SeqCst);
+            },
+            || async { Ok(()) },
+            move || async move {
+                c4.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move |_, _| async move {
+                c6.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert!(err_missing_restore.is_err());
+        assert_eq!(sysctl_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(v4_prep.load(Ordering::SeqCst), 0);
+        assert_eq!(v6_clean.load(Ordering::SeqCst), 0);
+
+        // 2. Missing ip6tables binary:
+        //    (a) ipv6_mode="on" -> preflight returns Err, 0 IPv6 RPDB cleanup calls.
+        //    (b) ipv6_mode="auto" + wan6=true -> returns Ok(()), 0 IPv6 RPDB cleanup calls
+        //        (never deletes IPv6 RPDB routes underneath existing kernel IPv6 chains).
+        let mut caps_no_ip6 = caps.clone();
+        caps_no_ip6.has_ip6tables = false;
+        caps_no_ip6.ip6tables_bin = None;
+        caps_no_ip6.ip6tables_restore_bin = None;
+        let v6_clean_no_bin = Arc::new(AtomicUsize::new(0));
+        let c6nb = v6_clean_no_bin.clone();
+        let err_no_ip6_on = apply_iptables_network_stack_core(
+            &store,
+            &caps_no_ip6,
+            true,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move |_, _| async move {
+                c6nb.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert!(
+            err_no_ip6_on.is_err(),
+            "ipv6_mode=on without ip6tables must fail"
+        );
+        assert_eq!(v6_clean_no_bin.load(Ordering::SeqCst), 0);
+
+        let mut auto_store = store.clone();
+        auto_store.settings.ipv6_mode = "auto".into();
+        let c6nb2 = v6_clean_no_bin.clone();
+        let ok_no_ip6_auto = apply_iptables_network_stack_core(
+            &auto_store,
+            &caps_no_ip6,
+            true,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move |_, _| async move {
+                c6nb2.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert!(ok_no_ip6_auto.is_ok());
+        assert_eq!(
+            v6_clean_no_bin.load(Ordering::SeqCst),
+            0,
+            "missing ip6tables binary must never clear IPv6 RPDB"
+        );
+
+        // 3. IPv4 hot-upgrade from v2.0.2 with failing *filter:
+        //    *filter runs BEFORE *mangle, so *mangle is NEVER committed (stays 0x04000000)
+        //    and legacy 0x04000000 IPv4 RPDB is NEVER deleted.
+        let _ = std::fs::remove_file(&committed_v4_log);
+        caps.iptables_restore_bin =
+            Some(fake_ip4_restore_fail_filter.to_string_lossy().into_owned());
+        caps.ip6tables_restore_bin = Some(fake_restore_ok.to_string_lossy().into_owned());
+        let v4_leg = Arc::new(AtomicUsize::new(0));
+        let c4l = v4_leg.clone();
+        let err_v4_filter = apply_iptables_network_stack_core(
+            &store,
+            &caps,
+            true,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move || async move {
+                c4l.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            |_, _| async { Ok(()) },
+        )
+        .await;
+        assert!(err_v4_filter.is_err());
+        let v4_comm = std::fs::read_to_string(&committed_v4_log).unwrap_or_default();
+        assert!(
+            !v4_comm.contains("*mangle"),
+            "IPv4 *mangle must never commit before *filter succeeds: {v4_comm:?}"
+        );
+        assert_eq!(v4_leg.load(Ordering::SeqCst), 0);
+
+        // 4. IPv4 mangle/INPUT insertion failure (has_addrtype=true):
+        //    must return Err BEFORE IPv4 *mangle COMMIT and preserve legacy 0x04000000 rules.
+        let _ = std::fs::remove_file(&committed_v4_log);
+        caps.iptables_bin = Some(fake_ip4_fail_mangle_input.to_string_lossy().into_owned());
+        caps.iptables_restore_bin = Some(fake_ip4_restore_ok.to_string_lossy().into_owned());
+        let err_v4_input = apply_iptables_network_stack_core(
+            &store,
+            &caps,
+            true,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            |_, _| async { Ok(()) },
+        )
+        .await;
+        assert!(
+            err_v4_input.is_err(),
+            "IPv4 mangle/INPUT insert failure must return Err"
+        );
+        let v4_comm_in = std::fs::read_to_string(&committed_v4_log).unwrap_or_default();
+        assert!(
+            !v4_comm_in.contains("*mangle"),
+            "IPv4 *mangle must not commit after mangle/INPUT insert failure: {v4_comm_in:?}"
+        );
+
+        // 5. Stateful v2.0.2 IPv6 hot-upgrade failure tests:
+        //    Start with active v2.0.2 state: active_v6_mark = 0x04000000, legacy RPDB present.
+        caps.iptables_bin = Some(fake_ip4.to_string_lossy().into_owned());
+
+        // 5a. IPv6 mangle/INPUT insertion fails -> fails BEFORE *mangle COMMIT;
+        //     active mark stays 0x04000000 and legacy 0x04000000 RPDB stays intact.
+        let _ = std::fs::remove_file(&committed_v6_log);
+        caps.ip6tables_bin = Some(fake_ip6_fail_mangle_input.to_string_lossy().into_owned());
+        caps.ip6tables_restore_bin = Some(fake_restore_ok.to_string_lossy().into_owned());
+        let v6_leg_deleted = Arc::new(AtomicUsize::new(0));
+        let c6l = v6_leg_deleted.clone();
+        let err_v6_input = apply_iptables_network_stack_core(
+            &store,
+            &caps,
+            true,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move || async move {
+                c6l.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            |_, _| async { Ok(()) },
+        )
+        .await;
+        assert!(err_v6_input.is_err());
+        let v6_comm_in = std::fs::read_to_string(&committed_v6_log).unwrap_or_default();
+        assert!(
+            !v6_comm_in.contains("*mangle"),
+            "IPv6 *mangle must not commit when mangle/INPUT insert fails: {v6_comm_in:?}"
+        );
+        assert_eq!(v6_leg_deleted.load(Ordering::SeqCst), 0);
+
+        // 5b. Phase-1 purely additive IPv6 RPDB on v2.0.2 state (`98: 0x04000000`, `99: 0x10000000`):
+        //     must NEVER delete pref 99 (`0x10000000`) or pref 98 (`0x04000000`) when pref 98 (`0x20000000`) fails,
+        //     and must not commit *mangle.
+        let _ = std::fs::remove_file(&committed_v6_log);
+        caps.ip6tables_bin = Some(fake_ip6.to_string_lossy().into_owned());
+        let v6_ip_cmds = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let v6_cmds_rec = v6_ip_cmds.clone();
+        let v202_rules = "\
+0:\tfrom all lookup local
+97:\tfrom all iif lo fwmark 0x4000000/0x4000000 lookup main
+98:\tfrom all fwmark 0x4000000/0x4000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+32766:\tfrom all lookup main
+";
+        let store_for_5b = store.clone();
+        let state_5b = dummy_paths
+            .runtime_tmpfs_dir
+            .join(FAKEIP_V6_ROUTES_STATE_FILE);
+        let state_5b_move = state_5b.clone();
+        let err_v6_rpdb_prep = apply_iptables_network_stack_core(
+            &store,
+            &caps,
+            true,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move || {
+                let cmds = v6_cmds_rec.clone();
+                let st = store_for_5b.clone();
+                let sp = state_5b_move.clone();
+                async move {
+                    prepare_tproxy_policy_routes_v6_with_runner_at(
+                        &st,
+                        &sp,
+                        || async { Some(v202_rules.to_string()) },
+                        |args| {
+                            let joined = args.join(" ");
+                            cmds.lock().unwrap().push(joined);
+                            let fail = args.contains(&TPROXY_FWMARK_MASKED)
+                                && args.contains(&TPROXY_ROUTE_TABLE);
+                            async move {
+                                if fail {
+                                    anyhow::bail!("simulated ip -6 rule add failure");
+                                }
+                                Ok(())
+                            }
+                        },
+                    )
+                    .await
+                }
+            },
+            || async { Ok(()) },
+            |_, _| async { Ok(()) },
+        )
+        .await;
+        assert!(err_v6_rpdb_prep.is_err());
+        let recorded_v6_cmds = v6_ip_cmds.lock().unwrap().clone();
+        assert!(
+            !recorded_v6_cmds.iter().any(|c| c.contains(" del ")),
+            "Phase-1 RPDB must never delete working v2.0.2 rules (pref 99 / 0x04000000): {recorded_v6_cmds:?}"
+        );
+        assert!(
+            !recorded_v6_cmds.iter().any(|c| c.contains("0x10000000")),
+            "existing pref 99 (0x10000000) must be preserved without re-adding or deleting: {recorded_v6_cmds:?}"
+        );
+        let v6_comm_rpdb = std::fs::read_to_string(&committed_v6_log).unwrap_or_default();
+        assert!(
+            !v6_comm_rpdb.contains("*mangle"),
+            "IPv6 *mangle must not commit when Phase-1 IPv6 RPDB prep fails: {v6_comm_rpdb:?}"
+        );
+
+        // 5b-read-fail: Phase-1 RPDB MUST fail with 0 ip mutations when `ip rule show` fails.
+        let v4_read_fail_cmds = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let v4_rf = v4_read_fail_cmds.clone();
+        let err_v4_read = prepare_tproxy_policy_routes_v4_with_runner(
+            || async { None },
+            |args| {
+                v4_rf.lock().unwrap().push(args.join(" "));
+                async { Ok(()) }
+            },
+        )
+        .await;
+        assert!(err_v4_read.is_err());
+        assert!(
+            v4_read_fail_cmds.lock().unwrap().is_empty(),
+            "Phase-1 IPv4 RPDB must perform 0 ip commands when `ip rule show` fails"
+        );
+        let v6_read_fail_cmds = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let v6_rf = v6_read_fail_cmds.clone();
+        let err_v6_read = prepare_tproxy_policy_routes_v6_with_runner_at(
+            &store,
+            &state_5b,
+            || async { None },
+            |args| {
+                v6_rf.lock().unwrap().push(args.join(" "));
+                async { Ok(()) }
+            },
+        )
+        .await;
+        assert!(err_v6_read.is_err());
+        assert!(
+            v6_read_fail_cmds.lock().unwrap().is_empty(),
+            "Phase-1 IPv6 RPDB must perform 0 ip commands when `ip -6 rule show` fails"
+        );
+
+        // 5b-reconcile: steady-state reconcile on already-migrated IPv4 RPDB adds 0 rules and deletes 0 rules.
+        let r8_steady_rules = "\
+0:\tfrom all lookup local
+97:\tfrom all iif lo fwmark 0x20000000/0x20000000 lookup main
+98:\tfrom all fwmark 0x20000000/0x20000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+32766:\tfrom all lookup main
+";
+        let v4_steady_cmds = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let v4_sc = v4_steady_cmds.clone();
+        prepare_tproxy_policy_routes_v4_with_runner(
+            || async { Some(r8_steady_rules.to_string()) },
+            |args| {
+                v4_sc.lock().unwrap().push(args.join(" "));
+                async { Ok(()) }
+            },
+        )
+        .await
+        .unwrap();
+        let v4_sc_lines = v4_steady_cmds.lock().unwrap().clone();
+        assert!(
+            !v4_sc_lines.iter().any(|c| c.starts_with("rule ")),
+            "steady-state Phase-1 IPv4 reconcile must not add or delete existing pref 97/98/99 rules: {v4_sc_lines:?}"
+        );
+
+        // 5c. Phase-2 *mangle COMMIT succeeds, then Phase-3 mangle/PREROUTING jump fails:
+        //     Phase-1 ALREADY installed 0x20000000 RPDB (v6_prep == 1) and did NOT delete
+        //     legacy RPDB yet (v6_leg_deleted == 0), so active mark 0x20000000 has a live route!
+        let _ = std::fs::remove_file(&committed_v6_log);
+        caps.ip6tables_bin = Some(fake_ip6_fail_prerouting.to_string_lossy().into_owned());
+        let v6_prep_done = Arc::new(AtomicUsize::new(0));
+        let v6_leg_5c = Arc::new(AtomicUsize::new(0));
+        let p5c = v6_prep_done.clone();
+        let l5c = v6_leg_5c.clone();
+        let err_v6_jump = apply_iptables_network_stack_core(
+            &store,
+            &caps,
+            true,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move || async move {
+                p5c.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            move || async move {
+                l5c.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            |_, _| async { Ok(()) },
+        )
+        .await;
+        assert!(err_v6_jump.is_err());
+        assert_eq!(
+            v6_prep_done.load(Ordering::SeqCst),
+            1,
+            "new 0x20000000 IPv6 RPDB must already be installed before *mangle COMMIT"
+        );
+        assert_eq!(v6_leg_5c.load(Ordering::SeqCst), 0);
+
+        // 5d. ensure_tproxy_mangle_input_accept_additive insert-first invariant:
+        //     (i) If a buried working copy exists and `-I INPUT 1` FAILS, 0 `-D INPUT` calls happen!
+        let mangle_buried_fail_log = dir.join("mangle-buried-fail.log");
+        let fake_ipt_buried_fail = dir.join("fake-ipt-buried-fail");
+        std::fs::write(
+            &fake_ipt_buried_fail,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$*\" >> \"{}\"\n\
+                 case \"$*\" in\n\
+                   *\"-t mangle -S INPUT\"*)\n\
+                     printf -- '-P INPUT ACCEPT\\n-A INPUT -j _NDM_HTTPS_GUARD\\n-A INPUT -m mark --mark 0x20000000/0x20000000 -m addrtype ! --dst-type LOCAL -j ACCEPT\\n'\n\
+                     exit 0 ;;\n\
+                   *\"-t mangle -I INPUT 1\"*) exit 1 ;;\n\
+                 esac\n\
+                 exit 0\n",
+                mangle_buried_fail_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &fake_ipt_buried_fail,
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        assert!(
+            !ensure_tproxy_mangle_input_accept_additive(fake_ipt_buried_fail.to_str().unwrap())
+                .await
+        );
+        let bf_log = std::fs::read_to_string(&mangle_buried_fail_log).unwrap();
+        assert!(
+            !bf_log.contains("-D INPUT"),
+            "failed -I INPUT 1 must never delete existing working mangle/INPUT ACCEPT copy: {bf_log}"
+        );
+
+        //     (ii) If `-I INPUT 1` succeeds with a buried copy (or a scoped `-i br0` rule at INPUT[1]),
+        //          no numeric `-D INPUT <idx>` deletion occurs (eliminating TOCTOU race with firmware
+        //          rules and preserving any existing global copy).
+        let scoped_first_mangle = "\
+-P INPUT ACCEPT
+-A INPUT -i br0 -m mark --mark 0x20000000/0x20000000 -m addrtype ! --dst-type LOCAL -j ACCEPT
+-A INPUT -m mark --mark 0x20000000/0x20000000 -m addrtype ! --dst-type LOCAL -j ACCEPT
+";
+        assert!(
+            !mangle_input_accept_is_first(scoped_first_mangle),
+            "interface-scoped -i br0 rule at INPUT[1] must NOT satisfy global mangle/INPUT check"
+        );
+        assert!(
+            !mangle_input_accept_is_clean_and_first(scoped_first_mangle),
+            "diagnostics must reject interface-scoped -i br0 rule at INPUT[1]"
+        );
+
+        let mangle_buried_ok_log = dir.join("mangle-buried-ok.log");
+        let fake_ipt_buried_ok = dir.join("fake-ipt-buried-ok");
+        std::fs::write(
+            &fake_ipt_buried_ok,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$*\" >> \"{}\"\n\
+                 case \"$*\" in\n\
+                   *\"-t mangle -S INPUT\"*)\n\
+                     printf -- '-P INPUT ACCEPT\\n-A INPUT -i br0 -m mark --mark 0x20000000/0x20000000 -m addrtype ! --dst-type LOCAL -j ACCEPT\\n-A INPUT -m mark --mark 0x20000000/0x20000000 -m addrtype ! --dst-type LOCAL -j ACCEPT\\n'\n\
+                     exit 0 ;;\n\
+                 esac\n\
+                 exit 0\n",
+                mangle_buried_ok_log.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_ipt_buried_ok, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        assert!(
+            ensure_tproxy_mangle_input_accept_additive(fake_ipt_buried_ok.to_str().unwrap()).await
+        );
+        let bo_log = std::fs::read_to_string(&mangle_buried_ok_log).unwrap();
+        assert!(
+            bo_log.contains("-t mangle -I INPUT 1"),
+            "must insert global ACCEPT at position 1 when INPUT[1] is scoped (-i br0): {bo_log}"
+        );
+        assert!(
+            !bo_log.contains("-D INPUT"),
+            "Phase-1 additive mangle/INPUT must never issue -D INPUT <index>: {bo_log}"
+        );
+
+        // 5e. Phase-3 verified legacy cleanup:
+        //     - RPDB post-check fails when legacy 0x04000000 remains (including standalone pref 97) and succeeds when gone.
+        //     - mangle/INPUT post-check fails when legacy 0x04000000 remains (both has_addrtype=true and false).
+        let legacy_pref97_only = "\
+0:\tfrom all lookup local
+97:\tfrom all iif lo fwmark 0x4000000/0x4000000 lookup main
+97:\tfrom all iif lo fwmark 0x20000000/0x20000000 lookup main
+98:\tfrom all fwmark 0x20000000/0x20000000 lookup 100
+99:\tfrom all fwmark 0x10000000/0x10000000 lookup 100
+32766:\tfrom all lookup main
+";
+        assert!(
+            crate::net_stack::verify_no_legacy_tproxy_rpdb_conflict_with(false, || async {
+                Some(v202_rules.to_string())
+            })
+            .await
+            .is_err(),
+            "Phase-3 RPDB check must return Err if legacy 0x04000000 rule remains"
+        );
+        assert!(
+            crate::net_stack::verify_no_legacy_tproxy_rpdb_conflict_with(false, || async {
+                Some(legacy_pref97_only.to_string())
+            })
+            .await
+            .is_err(),
+            "Phase-3 RPDB check must return Err if standalone legacy pref 97 remains"
+        );
+        assert!(
+            crate::net_stack::verify_no_legacy_tproxy_rpdb_conflict_with(false, || async {
+                Some(r8_steady_rules.to_string())
+            })
+            .await
+            .is_ok()
+        );
+        let fake_ipt_stuck_legacy = dir.join("fake-ipt-stuck-legacy");
+        std::fs::write(
+            &fake_ipt_stuck_legacy,
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+               *\"-t mangle -D INPUT\"*) exit 1 ;;\n\
+               *\"-t mangle -S INPUT\"*)\n\
+                 printf -- '-P INPUT ACCEPT\\n-A INPUT -m mark --mark 0x20000000/0x20000000 -m addrtype ! --dst-type LOCAL -j ACCEPT\\n-A INPUT -m mark --mark 0x4000000/0x4000000 -m addrtype ! --dst-type LOCAL -j ACCEPT\\n'\n\
+                 exit 0 ;;\n\
+             esac\n\
+             exit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &fake_ipt_stuck_legacy,
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        assert!(
+            remove_legacy_tproxy_mangle_input_accept_checked(
+                fake_ipt_stuck_legacy.to_str().unwrap()
+            )
+            .await
+            .is_err(),
+            "Phase-3 mangle/INPUT cleanup must return Err if legacy 0x04000000 rule remains"
+        );
+        assert!(
+            remove_tproxy_mangle_input_accept_checked(fake_ipt_stuck_legacy.to_str().unwrap())
+                .await
+                .is_err(),
+            "Phase-3 !has_addrtype mangle/INPUT cleanup must return Err if legacy/current rule remains"
+        );
+        assert!(
+            remove_legacy_tproxy_mangle_input_accept_checked(fake_ip4.to_str().unwrap())
+                .await
+                .is_ok()
+        );
+        assert!(
+            remove_tproxy_mangle_input_accept_checked(fake_ip4.to_str().unwrap())
+                .await
+                .is_ok()
+        );
+
+        // 6. TProxy -> TUN with failing IPv6 *filter:
+        //    IPv4 TUN guard runs ONLY for IPv4; IPv6 cleanup/TUN guard does NOT run.
+        let _ = std::fs::remove_file(&ip6_log);
+        let mut tun_store = RouterStoreData::factory_defaults();
+        tun_store.settings.ipv6_mode = "on".into();
+        tun_store.settings.proxy_mode = "tun".into();
+        tun_store.settings.tun_kill_switch = true;
+        caps.ip6tables_bin = Some(fake_ip6.to_string_lossy().into_owned());
+        caps.ip6tables_restore_bin = Some(fake_restore_fail_filter.to_string_lossy().into_owned());
+        let v4_tun_calls = Arc::new(AtomicUsize::new(0));
+        let v6_tun_calls = Arc::new(AtomicUsize::new(0));
+        let c4t = v4_tun_calls.clone();
+        let c6t = v6_tun_calls.clone();
+        let err_tun_fail = apply_iptables_network_stack_core(
+            &tun_store,
+            &caps,
+            true,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            move || async move {
+                c4t.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move |_, _| async move {
+                c6t.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert!(err_tun_fail.is_err());
+        assert_eq!(v4_tun_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(v6_tun_calls.load(Ordering::SeqCst), 0);
+        assert!(!ip6_log.exists());
+
+        // 7. forward_guard with succeeding ip6tables-restore:
+        //    ensures filter/FORWARD FIRST, tears down ONLY mangle/nat (never filter),
+        //    and runs IPv6 RPDB cleanup AFTER ip6tables transition succeeds.
+        let _ = std::fs::remove_file(&ip6_log);
+        caps.ip6tables_bin = Some(fake_ip6.to_string_lossy().into_owned());
+        caps.ip6tables_restore_bin = Some(fake_restore_ok.to_string_lossy().into_owned());
+        let mut off_store = RouterStoreData::factory_defaults();
+        off_store.settings.ipv6_mode = "off".into();
+        off_store.settings.proxy_mode = "tproxy".into();
+        let guard_rpdb_calls = Arc::new(AtomicUsize::new(0));
+        let cg = guard_rpdb_calls.clone();
+        let ip6_log_for_hook = ip6_log.clone();
+        let ok_guard = apply_iptables_network_stack_core(
+            &off_store,
+            &caps,
+            false,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move |_, verify_v6_routes| async move {
+                assert!(
+                    verify_v6_routes,
+                    "forward_guard transition must verify IPv6 route cleanup"
+                );
+                assert!(
+                    ip6_log_for_hook.exists(),
+                    "IPv6 RPDB cleanup must run only AFTER ip6tables guard transition"
+                );
+                cg.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert!(ok_guard.is_ok(), "forward_guard transition should succeed");
+
+        // 8. Active IPv6 -> inactive IPv6 (`auto` with wan6=false):
+        //    both `ip -6 route show dev lo` read failure AND stuck stale FakeIP route MUST propagate
+        //    Err from `apply_iptables_network_stack_core`, keep state file intact, and succeed on retry.
+        let inactive_state_file = dir.join("inactive-transition.state");
+        record_applied_fakeip_v6_cidr_at(&inactive_state_file, "fd10::/48").unwrap();
+        let mut auto_inactive_store = RouterStoreData::factory_defaults();
+        auto_inactive_store.settings.ipv6_mode = "auto".into();
+        auto_inactive_store.settings.proxy_mode = "tproxy".into();
+        auto_inactive_store.settings.fakeip_inet6_range = "fd20::/48".into();
+
+        // 8a. Read failure -> Err, state file preserved.
+        let sp_8a = inactive_state_file.clone();
+        let cur_8 = effective_fakeip_v6_cidr(&auto_inactive_store).to_string();
+        let cur_8a = cur_8.clone();
+        let err_8a = apply_iptables_network_stack_core(
+            &auto_inactive_store,
+            &caps,
+            false,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move |_, verify_v6_routes| async move {
+                assert!(verify_v6_routes);
+                crate::net_stack::cleanup_stale_fakeip_v6_routes_with_runner_at(
+                    &sp_8a,
+                    Some(&cur_8a),
+                    None,
+                    |_| async {},
+                    || async { None },
+                )
+                .await
+            },
+        )
+        .await;
+        assert!(
+            err_8a.is_err(),
+            "route read failure during IPv6 disable must fail reconcile"
+        );
+        assert!(
+            crate::net_stack::read_fakeip_v6_state_file(&inactive_state_file)
+                .unwrap()
+                .contains("fd10::/48")
+        );
+
+        // 8b. Stuck route failure -> Err, state file preserved.
+        let sp_8b = inactive_state_file.clone();
+        let cur_8b = cur_8.clone();
+        let err_8b = apply_iptables_network_stack_core(
+            &auto_inactive_store,
+            &caps,
+            false,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move |_, verify_v6_routes| async move {
+                assert!(verify_v6_routes);
+                crate::net_stack::cleanup_stale_fakeip_v6_routes_with_runner_at(
+                    &sp_8b,
+                    Some(&cur_8b),
+                    None,
+                    |_| async {},
+                    || async { Some("fd10::/48 dev lo metric 1024\n".to_string()) },
+                )
+                .await
+            },
+        )
+        .await;
+        assert!(
+            err_8b.is_err(),
+            "stuck FakeIP route during IPv6 disable must fail reconcile"
+        );
+        assert!(
+            crate::net_stack::read_fakeip_v6_state_file(&inactive_state_file)
+                .unwrap()
+                .contains("fd10::/48")
+        );
+
+        // 8c. Retry after route deletion succeeds -> Ok and state file cleared.
+        let sp_8c = inactive_state_file.clone();
+        let cur_8c = cur_8.clone();
+        let ok_8c = apply_iptables_network_stack_core(
+            &auto_inactive_store,
+            &caps,
+            false,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move |_, verify_v6_routes| async move {
+                assert!(verify_v6_routes);
+                crate::net_stack::cleanup_stale_fakeip_v6_routes_with_runner_at(
+                    &sp_8c,
+                    Some(&cur_8c),
+                    None,
+                    |_| async {},
+                    || async { Some("local ::1 dev lo proto kernel metric 256\n".to_string()) },
+                )
+                .await
+            },
+        )
+        .await;
+        assert!(
+            ok_8c.is_ok(),
+            "retry after stale IPv6 FakeIP route is gone must succeed"
+        );
+        assert!(
+            crate::net_stack::read_fakeip_v6_state_file(&inactive_state_file)
+                .unwrap()
+                .is_empty()
+        );
+
+        // 9. Two separate apply runs with different FakeIP IPv6 configs (`fd10::/48` -> `fd20::/48`)
+        //    sharing ONLY the persistent state file and mock route table:
+        //    Run 1 installs `fd10::/48 dev lo`; Run 2 installs `fd20::/48 dev lo` and deletes `fd10::/48`.
+        let two_run_state = dir.join("two-runs-fakeip-v6.state");
+        let shared_lo_routes = Arc::new(std::sync::Mutex::new(vec![
+            "local ::1 dev lo proto kernel metric 256".to_string(),
+        ]));
+        let mut store_run1 = RouterStoreData::factory_defaults();
+        store_run1.settings.ipv6_mode = "on".into();
+        store_run1.settings.proxy_mode = "tproxy".into();
+        store_run1.settings.fakeip_enabled = true;
+        store_run1.settings.fakeip_inet6_range = "fd10::/48".into();
+
+        let sr1 = store_run1.clone();
+        let st1_prep = two_run_state.clone();
+        let st1_clean = two_run_state.clone();
+        let rt1_prep = shared_lo_routes.clone();
+        let rt1_del = shared_lo_routes.clone();
+        let rt1_read = shared_lo_routes.clone();
+        let cur1 = effective_fakeip_v6_cidr(&store_run1).to_string();
+        apply_iptables_network_stack_core(
+            &store_run1,
+            &caps,
+            true,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move || async move {
+                prepare_tproxy_policy_routes_v6_with_runner_at(
+                    &sr1,
+                    &st1_prep,
+                    || async { Some(r8_steady_rules.to_string()) },
+                    |args| {
+                        if args.len() >= 5
+                            && args[1] == "route"
+                            && args[2] == "replace"
+                            && args[4] == "dev"
+                        {
+                            rt1_prep
+                                .lock()
+                                .unwrap()
+                                .push(format!("{} dev lo metric 1024", args[3]));
+                        }
+                        async { Ok(()) }
+                    },
+                )
+                .await
+            },
+            move || async move {
+                crate::net_stack::cleanup_stale_fakeip_v6_routes_with_runner_at(
+                    &st1_clean,
+                    Some(&cur1),
+                    Some(&cur1),
+                    |cidr| {
+                        let c = cidr.to_string();
+                        let routes = rt1_del.clone();
+                        async move {
+                            routes
+                                .lock()
+                                .unwrap()
+                                .retain(|l| !l.starts_with(&format!("{c} ")));
+                        }
+                    },
+                    || {
+                        let out = rt1_read.lock().unwrap().join("\n");
+                        async move { Some(out) }
+                    },
+                )
+                .await
+            },
+            |_, _| async { Ok(()) },
+        )
+        .await
+        .expect("Run 1 installing fd10::/48 should succeed");
+        assert!(
+            shared_lo_routes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.starts_with("fd10::/48 "))
+        );
+
+        let mut store_run2 = store_run1.clone();
+        store_run2.settings.fakeip_inet6_range = "fd20::/48".into();
+        let sr2 = store_run2.clone();
+        let st2_prep = two_run_state.clone();
+        let st2_clean = two_run_state.clone();
+        let rt2_prep = shared_lo_routes.clone();
+        let rt2_del = shared_lo_routes.clone();
+        let rt2_read = shared_lo_routes.clone();
+        let cur2 = effective_fakeip_v6_cidr(&store_run2).to_string();
+        apply_iptables_network_stack_core(
+            &store_run2,
+            &caps,
+            true,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move || async move {
+                prepare_tproxy_policy_routes_v6_with_runner_at(
+                    &sr2,
+                    &st2_prep,
+                    || async { Some(r8_steady_rules.to_string()) },
+                    |args| {
+                        if args.len() >= 5
+                            && args[1] == "route"
+                            && args[2] == "replace"
+                            && args[4] == "dev"
+                        {
+                            rt2_prep
+                                .lock()
+                                .unwrap()
+                                .push(format!("{} dev lo metric 1024", args[3]));
+                        }
+                        async { Ok(()) }
+                    },
+                )
+                .await
+            },
+            move || async move {
+                crate::net_stack::cleanup_stale_fakeip_v6_routes_with_runner_at(
+                    &st2_clean,
+                    Some(&cur2),
+                    Some(&cur2),
+                    |cidr| {
+                        let c = cidr.to_string();
+                        let routes = rt2_del.clone();
+                        async move {
+                            routes
+                                .lock()
+                                .unwrap()
+                                .retain(|l| !l.starts_with(&format!("{c} ")));
+                        }
+                    },
+                    || {
+                        let out = rt2_read.lock().unwrap().join("\n");
+                        async move { Some(out) }
+                    },
+                )
+                .await
+            },
+            |_, _| async { Ok(()) },
+        )
+        .await
+        .expect("Run 2 switching to fd20::/48 should delete fd10::/48 and succeed");
+        let final_routes = shared_lo_routes.lock().unwrap().join("\n");
+        assert!(
+            !final_routes.contains("fd10::/48"),
+            "Run 2 must delete previous Run 1 fd10::/48 route: {final_routes}"
+        );
+        assert!(
+            final_routes.contains("fd20::/48"),
+            "Run 2 must preserve active fd20::/48 route: {final_routes}"
+        );
+
+        // 10. Missing `ip6tables` binary with ipv6_mode="off" while persistent state file still
+        //     records `fd10::/48`: MUST preserve kernel IPv6 chains/RPDB (0 cleanup calls),
+        //     preserve the state file, and return Err instead of false Ok(()).
+        let state_no_ip6 = dummy_paths
+            .runtime_tmpfs_dir
+            .join(FAKEIP_V6_ROUTES_STATE_FILE);
+        record_applied_fakeip_v6_cidr_at(&state_no_ip6, "fd10::/48").unwrap();
+        let v6_clean_missing_bin = Arc::new(AtomicUsize::new(0));
+        let c6mb = v6_clean_missing_bin.clone();
+        let err_off_no_ip6 = apply_iptables_network_stack_core(
+            &off_store,
+            &caps_no_ip6,
+            false,
+            &dummy_paths,
+            || Some(fake_ipset.to_string_lossy().into_owned()),
+            || async {},
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            || async { Ok(()) },
+            move |_, _| async move {
+                c6mb.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert!(
+            err_off_no_ip6.is_err(),
+            "missing ip6tables with recorded IPv6 FakeIP route must return Err"
+        );
+        assert_eq!(
+            v6_clean_missing_bin.load(Ordering::SeqCst),
+            0,
+            "missing ip6tables must still preserve kernel IPv6 RPDB"
+        );
+        assert!(
+            crate::net_stack::read_fakeip_v6_state_file(&state_no_ip6)
+                .unwrap()
+                .contains("fd10::/48"),
+            "state file must remain intact when ip6tables is unavailable"
+        );
+
+        // 11. TProxy -> SOCKS teardown propagates FakeIP IPv6 cleanup failure and clears state on retry.
+        let socks_state_file = dir.join("socks-teardown.state");
+        record_applied_fakeip_v6_cidr_at(&socks_state_file, "fd10::/48").unwrap();
+        let mut socks_store = RouterStoreData::factory_defaults();
+        socks_store.settings.proxy_mode = "socks".into();
+        let err_socks_stuck = apply_socks_teardown_iptables_with(
+            &socks_store,
+            &socks_state_file,
+            true,
+            true,
+            || async {},
+            |sp, cur, verify| async move {
+                assert!(verify);
+                crate::net_stack::cleanup_stale_fakeip_v6_routes_with_runner_at(
+                    &sp,
+                    Some(&cur),
+                    None,
+                    |_| async {},
+                    || async { Some("fd10::/48 dev lo metric 1024\n".to_string()) },
+                )
+                .await
+            },
+        )
+        .await;
+        assert!(
+            err_socks_stuck.is_err(),
+            "SOCKS teardown must return Err while fd10::/48 remains on dev lo"
+        );
+        assert!(
+            crate::net_stack::read_fakeip_v6_state_file(&socks_state_file)
+                .unwrap()
+                .contains("fd10::/48")
+        );
+        let ok_socks_retry = apply_socks_teardown_iptables_with(
+            &socks_store,
+            &socks_state_file,
+            true,
+            true,
+            || async {},
+            |sp, cur, verify| async move {
+                assert!(verify);
+                crate::net_stack::cleanup_stale_fakeip_v6_routes_with_runner_at(
+                    &sp,
+                    Some(&cur),
+                    None,
+                    |_| async {},
+                    || async { Some("local ::1 dev lo proto kernel metric 256\n".to_string()) },
+                )
+                .await
+            },
+        )
+        .await;
+        assert!(ok_socks_retry.is_ok());
+        assert!(
+            crate::net_stack::read_fakeip_v6_state_file(&socks_state_file)
+                .unwrap()
+                .is_empty()
+        );
+
+        // 12. Contended exclusive flock (`net_stack.lock`) fails with Err on apply, teardown,
+        //     and command-level `stop-and-restore-native` flow without running cleanup or reporting Ok.
+        #[cfg(target_os = "linux")]
+        {
+            let lock_path = dir.join("net_stack.lock");
+            let held_lock = acquire_iptables_apply_lock_at(&lock_path, 1, Duration::from_millis(5))
+                .await
+                .expect("first caller acquires exclusive flock");
+            let second_attempt =
+                acquire_iptables_apply_lock_at(&lock_path, 3, Duration::from_millis(5)).await;
+            assert!(
+                second_attempt.is_err(),
+                "second concurrent caller must fail when net_stack.lock is held"
+            );
+            let teardown_ran = Arc::new(AtomicUsize::new(0));
+            let restore_ran = Arc::new(AtomicUsize::new(0));
+            let tr = teardown_ran.clone();
+            let rr = restore_ran.clone();
+            let lp = lock_path.clone();
+            let cmd_while_locked = crate::run_stop_and_restore_native_with(
+                || async move {
+                    teardown_iptables_network_stack_with_lock_at(
+                        &lp,
+                        3,
+                        Duration::from_millis(5),
+                        move || async move {
+                            tr.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        },
+                    )
+                    .await
+                },
+                || async move {
+                    rr.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .await;
+            assert!(
+                cmd_while_locked.is_err(),
+                "stop-and-restore-native must return Err when net_stack.lock times out"
+            );
+            assert_eq!(teardown_ran.load(Ordering::SeqCst), 0);
+            assert_eq!(restore_ran.load(Ordering::SeqCst), 0);
+
+            drop(held_lock);
+            let tr2 = teardown_ran.clone();
+            let rr2 = restore_ran.clone();
+            let lp2 = lock_path.clone();
+            let cmd_after_unlock = crate::run_stop_and_restore_native_with(
+                || async move {
+                    teardown_iptables_network_stack_with_lock_at(
+                        &lp2,
+                        1,
+                        Duration::from_millis(5),
+                        move || async move {
+                            tr2.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        },
+                    )
+                    .await
+                },
+                || async move {
+                    rr2.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .await;
+            assert!(
+                cmd_after_unlock.is_ok(),
+                "stop-and-restore-native must succeed once net_stack.lock is released"
+            );
+            assert_eq!(teardown_ran.load(Ordering::SeqCst), 1);
+            assert_eq!(restore_ran.load(Ordering::SeqCst), 1);
+        }
+        assert_eq!(guard_rpdb_calls.load(Ordering::SeqCst), 1);
+        let log_lines: Vec<String> = std::fs::read_to_string(&ip6_log)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let fwd_idx = log_lines
+            .iter()
+            .position(|l| {
+                l.contains("-t filter") && l.contains("FORWARD") && l.contains("TACHYON_FORWARD")
+            })
+            .expect("filter/FORWARD jump must be checked/installed");
+        let first_mangle_del = log_lines
+            .iter()
+            .position(|l| l.contains("-t mangle") && (l.contains("-D ") || l.contains("-F ")))
+            .expect("mangle teardown must run after guard is verified");
+        assert!(fwd_idx < first_mangle_del);
+        assert!(
+            !log_lines.iter().any(|l| {
+                l.contains("-t filter")
+                    && (l.contains("-D ") || l.contains("-F ") || l.contains("-X "))
+            }),
+            "forward_guard transition must never remove filter rules/chains: {log_lines:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

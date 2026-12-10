@@ -9138,9 +9138,9 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
             "Пакет направлен в TUN-интерфейс tachyon-core"
         }
     } else if en {
-        "Packet redirected to tproxy :1602 with fwmark 0x04000000"
+        "Packet redirected to tproxy :1602 with fwmark 0x20000000"
     } else {
-        "Пакет направлен в tproxy :1602 с меткой 0x04000000"
+        "Пакет направлен в tproxy :1602 с меткой 0x20000000"
     };
 
     let is_ip_target = tr.target.parse::<std::net::IpAddr>().is_ok();
@@ -15390,7 +15390,7 @@ IP address       HW type     Flags       HW address            Mask     Device
         std::fs::create_dir_all(inc_file.parent().unwrap()).unwrap();
         std::fs::write(
             &inc_file,
-            "insert rule inet fw4 forward meta mark & 0x04000000 != 0 ct state established,related accept\n",
+            "insert rule inet fw4 forward meta mark & 0x20000000 != 0 ct state established,related accept\n",
         )
         .unwrap();
         assert!(!flow_offload_guard_installed(&store, false));
@@ -15403,7 +15403,7 @@ IP address       HW type     Flags       HW address            Mask     Device
         std::fs::create_dir_all(legacy_file.parent().unwrap()).unwrap();
         std::fs::write(
             &legacy_file,
-            "meta mark & 0x04000000 != 0 ct state established,related accept\n",
+            "meta mark & 0x20000000 != 0 ct state established,related accept\n",
         )
         .unwrap();
         assert!(!flow_offload_guard_installed(&store, false));
