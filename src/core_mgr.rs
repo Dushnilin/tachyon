@@ -5710,7 +5710,14 @@ impl CoreManager {
     }
 
     pub async fn get_core_anomalies(&self) -> anyhow::Result<Value> {
-        self.clash_request("GET", "/tachyon/anomalies", None).await
+        let raw = self
+            .clash_request("GET", "/tachyon/anomalies", None)
+            .await?;
+        let blocked_tags = {
+            let d = self.state.data.read().await;
+            collect_blocked_outbound_tags(&d)
+        };
+        Ok(filter_anomalies_payload(raw, &blocked_tags))
     }
 
     pub async fn get_core_recent_logs(&self, level: &str, limit: usize) -> anyhow::Result<Value> {
@@ -13155,6 +13162,67 @@ pub fn is_node_desync_degraded(t: &NodeDesyncTelemetry) -> bool {
     t.handshake_ok
         && t.avg_throughput_bps
             .is_some_and(|bps| bps < DESYNC_DEGRADATION_MIN_BPS)
+}
+
+pub(crate) fn collect_blocked_outbound_tags(d: &crate::store::RouterStoreData) -> HashSet<String> {
+    let mut tags: HashSet<String> = ["block", "reject", "drop"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    for sec in &d.sections {
+        let act = sec.action.trim().to_ascii_lowercase();
+        let ct = sec.connection_type.trim().to_ascii_lowercase();
+        if matches!(act.as_str(), "block" | "reject" | "drop")
+            || matches!(ct.as_str(), "block" | "reject" | "drop")
+        {
+            let id = sec.id.trim().to_ascii_lowercase();
+            if !id.is_empty() {
+                tags.insert(format!("block-{id}"));
+                tags.insert(format!("sel-{id}"));
+                tags.insert(id);
+            }
+        }
+    }
+    for src in &d.outbound_sources {
+        let st = src.source_type.trim().to_ascii_lowercase();
+        if matches!(st.as_str(), "block" | "reject" | "drop") {
+            let id = src.id.trim().to_ascii_lowercase();
+            if !id.is_empty() {
+                tags.insert(id);
+            }
+        }
+    }
+    tags
+}
+
+pub(crate) fn filter_anomalies_payload(
+    mut val: Value,
+    blocked_outbounds: &HashSet<String>,
+) -> Value {
+    let Some(obj) = val.as_object_mut() else {
+        return val;
+    };
+    let filtered_hosts: Option<Vec<Value>> =
+        obj.get("hosts").and_then(Value::as_array).map(|arr| {
+            arr.iter()
+                .filter(|item| {
+                    let tag = item
+                        .get("last_outbound")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    !matches!(tag.as_str(), "block" | "reject" | "drop")
+                        && !blocked_outbounds.contains(&tag)
+                })
+                .cloned()
+                .collect()
+        });
+    if let Some(hosts) = filtered_hosts {
+        let count = hosts.len();
+        obj.insert("hosts".to_string(), Value::Array(hosts));
+        obj.insert("count".to_string(), json!(count));
+    }
+    val
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -22631,5 +22699,53 @@ mod core_mgr_tests {
 
         srv_handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_filter_anomalies_payload_excludes_block_and_reject_outbounds_issue_768() {
+        let mut d = crate::store::RouterStoreData::empty_base();
+        d.sections.push(crate::store::RoutingSection {
+            id: "ads".to_string(),
+            enabled: true,
+            action: "block".to_string(),
+            connection_type: "block".to_string(),
+            ..Default::default()
+        });
+        let blocked = collect_blocked_outbound_tags(&d);
+        let raw = json!({
+            "window_secs": 300,
+            "count": 3,
+            "hosts": [
+                {
+                    "host": "tracker-api.vk-analytics.ru",
+                    "fail_count": 4,
+                    "fail_rate_pct": 100,
+                    "last_outbound": "block",
+                    "last_err_class": "io_other",
+                    "ok_count": 0
+                },
+                {
+                    "host": "custom-ads.example",
+                    "fail_count": 2,
+                    "fail_rate_pct": 100,
+                    "last_outbound": "ads",
+                    "last_err_class": "io_other",
+                    "ok_count": 0
+                },
+                {
+                    "host": "flaky.example.com",
+                    "fail_count": 3,
+                    "fail_rate_pct": 75,
+                    "last_outbound": "proxy-nl",
+                    "last_err_class": "timeout",
+                    "ok_count": 1
+                }
+            ]
+        });
+        let filtered = filter_anomalies_payload(raw, &blocked);
+        assert_eq!(filtered["count"], 1);
+        let hosts = filtered["hosts"].as_array().unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0]["host"], "flaky.example.com");
     }
 }
