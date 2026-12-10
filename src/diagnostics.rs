@@ -631,7 +631,7 @@ fn format_anomalies_detail(anom_hosts: &[Value]) -> String {
 }
 
 /// Returns `true` only when a failover-capable group is actually degraded/on backup,
-/// ignoring healthy `least_test` (URLTest) balancers that pick a lower-RTT member.
+/// ignoring `Selector` manual choices and `URLTest` auto-selection balancers.
 pub fn has_true_failover_backup(failover_val: Option<&Value>) -> bool {
     let Some(val) = failover_val else {
         return false;
@@ -642,21 +642,42 @@ pub fn has_true_failover_backup(failover_val: Option<&Value>) -> bool {
             if !on_backup {
                 return false;
             }
-            let mode = g.get("mode").and_then(Value::as_str).unwrap_or("");
-            let is_failover_mode = matches!(mode, "failover" | "priority" | "fallback");
-            let primary_healthy = g
-                .get("primary_healthy")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let primary_failures = g
-                .get("primary_failures")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let primary_quarantine = g
-                .get("primary_quarantine_rem_s")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            is_failover_mode || !primary_healthy || primary_failures > 0 || primary_quarantine > 0
+            let mode = g
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let gtype = g
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if mode == "selector" || gtype == "selector" {
+                return false;
+            }
+            if matches!(mode.as_str(), "failover" | "priority" | "fallback")
+                || matches!(gtype.as_str(), "failover" | "priority" | "fallback")
+            {
+                return true;
+            }
+            if mode.is_empty() && gtype != "urltest" {
+                let primary_healthy = g
+                    .get("primary_healthy")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let primary_failures = g
+                    .get("primary_failures")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let primary_quarantine = g
+                    .get("primary_quarantine_rem_s")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                return !primary_healthy || primary_failures > 0 || primary_quarantine > 0;
+            }
+            false
         });
     }
     val.get("any_on_backup")
@@ -15354,7 +15375,39 @@ IP address       HW type     Flags       HW address            Mask     Device
                 "primary_quarantine_rem_s": 0
             }]
         });
-        assert!(has_true_failover_backup(Some(&unhealthy_least_test)));
+        assert!(!has_true_failover_backup(Some(&unhealthy_least_test)));
+
+        let manual_selector = json!({
+            "any_on_backup": true,
+            "groups": [{
+                "tag": "sel-main",
+                "type": "Selector",
+                "mode": "selector",
+                "primary": "de-1",
+                "current": "uk-1",
+                "on_backup": true,
+                "primary_healthy": false,
+                "primary_failures": 3,
+                "primary_quarantine_rem_s": 10
+            }]
+        });
+        assert!(!has_true_failover_backup(Some(&manual_selector)));
+
+        let priority_failover = json!({
+            "any_on_backup": true,
+            "groups": [{
+                "tag": "bal-prio",
+                "type": "URLTest",
+                "mode": "priority",
+                "primary": "de-1",
+                "current": "uk-1",
+                "on_backup": true,
+                "primary_healthy": false,
+                "primary_failures": 1,
+                "primary_quarantine_rem_s": 0
+            }]
+        });
+        assert!(has_true_failover_backup(Some(&priority_failover)));
     }
 
     #[test]

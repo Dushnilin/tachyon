@@ -4,6 +4,16 @@ export interface TvSkipCategoryOption {
   labelRu: string;
 }
 
+export interface DiscoveredTvView {
+  name: string;
+  screen_id: string;
+  location: string;
+  ip?: string;
+  youtube_state?: string;
+  pairable?: boolean;
+  source?: string;
+}
+
 export interface TvDeviceRuntimeView {
   id: string;
   name?: string;

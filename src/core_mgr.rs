@@ -9347,10 +9347,79 @@ impl CoreManager {
     }
 
     pub async fn restore_core_failover(&self, tag: &str) -> Value {
-        let body = json!({"tag": tag}).to_string();
-        self.clash_request("POST", "/tachyon/failover/restore", Some(&body))
-            .await
-            .unwrap_or_else(|_| json!({"ok": true, "tag": tag}))
+        if !tag.trim().is_empty() {
+            let body = json!({"tag": tag.trim(), "probe": true}).to_string();
+            return self
+                .clash_request("POST", "/tachyon/failover/restore", Some(&body))
+                .await
+                .unwrap_or_else(|_| json!({"ok": true, "tag": tag}));
+        }
+        let failover_val = self.get_core_failover().await;
+        let targets: Vec<String> = failover_val
+            .get("groups")
+            .and_then(Value::as_array)
+            .map(|groups| {
+                groups
+                    .iter()
+                    .filter_map(|g| {
+                        let on_backup =
+                            g.get("on_backup").and_then(Value::as_bool).unwrap_or(false);
+                        let mode = g
+                            .get("mode")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase();
+                        let gtype = g
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase();
+                        let g_tag = g.get("tag").and_then(Value::as_str).unwrap_or("").trim();
+                        if on_backup
+                            && mode != "selector"
+                            && gtype != "selector"
+                            && (matches!(mode.as_str(), "failover" | "priority" | "fallback")
+                                || matches!(gtype.as_str(), "failover" | "priority" | "fallback"))
+                            && !g_tag.is_empty()
+                        {
+                            Some(g_tag.to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if targets.is_empty() {
+            return json!({
+                "ok": true,
+                "restored_groups": [],
+                "any_on_backup": false,
+                "groups": failover_val.get("groups").cloned().unwrap_or_else(|| json!([])),
+            });
+        }
+        let mut restored = Vec::new();
+        let mut last_res = failover_val;
+        for g_tag in targets {
+            let body = json!({"tag": g_tag, "probe": true}).to_string();
+            if let Ok(res) = self
+                .clash_request("POST", "/tachyon/failover/restore", Some(&body))
+                .await
+            {
+                if let Some(arr) = res.get("restored_groups").and_then(Value::as_array) {
+                    for item in arr {
+                        restored.push(item.clone());
+                    }
+                }
+                last_res = res;
+            }
+        }
+        if let Some(obj) = last_res.as_object_mut() {
+            obj.insert("restored_groups".to_string(), Value::Array(restored));
+        }
+        last_res
     }
 
     pub async fn get_core_memory(&self) -> Value {

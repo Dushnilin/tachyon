@@ -4555,22 +4555,13 @@ async fn try_fast_core_and_crypto(
             Some((0, format!("{s}\n"), String::new()))
         }
         "core_failover_restore" => {
-            let out = match core
-                .clash_request(
-                    "POST",
-                    "/tachyon/failover/restore",
-                    Some("{\"probe\":true}"),
-                )
-                .await
-            {
-                Ok(mut val) => {
-                    if let Some(obj) = val.as_object_mut() {
-                        obj.insert("success".to_string(), json!(true));
-                    }
-                    val
-                }
-                Err(e) => json!({ "success": false, "error": e.to_string() }),
-            };
+            let mut out = core.restore_core_failover("").await;
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("success".to_string(), json!(true));
+                let any_backup =
+                    crate::diagnostics::has_true_failover_backup(Some(&Value::Object(obj.clone())));
+                obj.insert("any_on_backup".to_string(), json!(any_backup));
+            }
             let s = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
@@ -9725,6 +9716,24 @@ fn aggregate_connection_and_flight_stats(
     }
 }
 
+fn lookup_proxy_delay_ms(
+    proxies_map: Option<&serde_json::Map<String, Value>>,
+    tag: &str,
+) -> Option<u64> {
+    let pmap = proxies_map?;
+    let key = tag.trim();
+    if key.is_empty() {
+        return None;
+    }
+    pmap.get(key)
+        .and_then(|o| o.get("history"))
+        .and_then(Value::as_array)
+        .and_then(|h| h.last())
+        .and_then(|entry| entry.get("delay"))
+        .and_then(Value::as_u64)
+        .filter(|&d| d > 0)
+}
+
 fn collect_failover_and_balancer_groups(
     fo_val: Option<&Value>,
     proxies_val: Option<&Value>,
@@ -9732,50 +9741,49 @@ fn collect_failover_and_balancer_groups(
     tag_display_map: &std::collections::HashMap<String, String>,
     tag_cache: &mut std::collections::HashMap<String, String>,
 ) -> (bool, Vec<Value>) {
-    let mut failover_any_backup = false;
-    let mut failover_groups = Vec::new();
-    let mut covered_tags: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if let Some(fo_val) = fo_val {
-        failover_any_backup = fo_val
-            .get("any_on_backup")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if let Some(groups) = fo_val.get("groups").and_then(Value::as_array) {
-            for g in groups {
-                let member_count = g
-                    .get("members")
-                    .and_then(Value::as_array)
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                let raw_tag = g.get("tag").and_then(Value::as_str).unwrap_or("");
-                let raw_primary = g.get("primary").and_then(Value::as_str).unwrap_or("");
-                let raw_current = g.get("current").and_then(Value::as_str).unwrap_or("");
-                if !raw_tag.is_empty() {
-                    covered_tags.insert(raw_tag.to_ascii_lowercase());
-                }
-                failover_groups.push(json!({
-                    "tag": raw_tag,
-                    "display_name": resolve_telemetry_tag_cached(raw_tag, tag_display_map, store_snap, tag_cache),
-                    "type": g.get("type").and_then(Value::as_str).unwrap_or(""),
-                    "mode": g.get("mode").and_then(Value::as_str).unwrap_or(""),
-                    "primary": raw_primary,
-                    "primary_display_name": resolve_telemetry_tag_cached(raw_primary, tag_display_map, store_snap, tag_cache),
-                    "current": raw_current,
-                    "current_display_name": resolve_telemetry_tag_cached(raw_current, tag_display_map, store_snap, tag_cache),
-                    "on_backup": g.get("on_backup").and_then(Value::as_bool).unwrap_or(false),
-                    "primary_healthy": g.get("primary_healthy").and_then(Value::as_bool).unwrap_or(true),
-                    "primary_rtt_ms": g.get("primary_rtt_ms").and_then(Value::as_u64),
-                    "primary_failures": g.get("primary_failures").and_then(Value::as_u64).unwrap_or(0),
-                    "primary_quarantine_rem_s": g.get("primary_quarantine_rem_s").and_then(Value::as_u64).unwrap_or(0),
-                    "member_count": member_count,
-                }));
-            }
-        }
-    }
-
     let proxies_map = proxies_val
         .and_then(|v| v.get("proxies"))
         .and_then(Value::as_object);
+    let mut failover_any_backup = crate::diagnostics::has_true_failover_backup(fo_val);
+    let mut failover_groups = Vec::new();
+    let mut covered_tags: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Some(fo_val) = fo_val
+        && let Some(groups) = fo_val.get("groups").and_then(Value::as_array)
+    {
+        for g in groups {
+            let member_count = g
+                .get("members")
+                .and_then(Value::as_array)
+                .map(|m| m.len())
+                .unwrap_or(0);
+            let raw_tag = g.get("tag").and_then(Value::as_str).unwrap_or("");
+            let raw_primary = g.get("primary").and_then(Value::as_str).unwrap_or("");
+            let raw_current = g.get("current").and_then(Value::as_str).unwrap_or("");
+            if !raw_tag.is_empty() {
+                covered_tags.insert(raw_tag.to_ascii_lowercase());
+            }
+            let current_rtt_ms = lookup_proxy_delay_ms(proxies_map, raw_current)
+                .or_else(|| lookup_proxy_delay_ms(proxies_map, raw_tag));
+            failover_groups.push(json!({
+                "tag": raw_tag,
+                "display_name": resolve_telemetry_tag_cached(raw_tag, tag_display_map, store_snap, tag_cache),
+                "type": g.get("type").and_then(Value::as_str).unwrap_or(""),
+                "mode": g.get("mode").and_then(Value::as_str).unwrap_or(""),
+                "primary": raw_primary,
+                "primary_display_name": resolve_telemetry_tag_cached(raw_primary, tag_display_map, store_snap, tag_cache),
+                "current": raw_current,
+                "current_display_name": resolve_telemetry_tag_cached(raw_current, tag_display_map, store_snap, tag_cache),
+                "on_backup": g.get("on_backup").and_then(Value::as_bool).unwrap_or(false),
+                "primary_healthy": g.get("primary_healthy").and_then(Value::as_bool).unwrap_or(true),
+                "primary_rtt_ms": g.get("primary_rtt_ms").and_then(Value::as_u64),
+                "current_rtt_ms": current_rtt_ms,
+                "primary_failures": g.get("primary_failures").and_then(Value::as_u64).unwrap_or(0),
+                "primary_quarantine_rem_s": g.get("primary_quarantine_rem_s").and_then(Value::as_u64).unwrap_or(0),
+                "member_count": member_count,
+            }));
+        }
+    }
+
     for bal in &store_snap.balancers {
         let bal_id = bal.id.trim();
         if !bal.enabled || bal_id.is_empty() {
@@ -9817,15 +9825,8 @@ fn collect_failover_and_balancer_groups(
                 } else {
                     ptag.as_str()
                 };
-                let rtt_ms = pmap
-                    .get(rtt_lookup_tag)
-                    .or(Some(pobj))
-                    .and_then(|o| o.get("history"))
-                    .and_then(Value::as_array)
-                    .and_then(|h| h.last())
-                    .and_then(|entry| entry.get("delay"))
-                    .and_then(Value::as_u64)
-                    .filter(|&d| d > 0);
+                let rtt_ms = lookup_proxy_delay_ms(proxies_map, rtt_lookup_tag)
+                    .or_else(|| lookup_proxy_delay_ms(proxies_map, ptag));
                 let ptype = pobj.get("type").and_then(Value::as_str).unwrap_or_else(|| {
                     if bal.balancer_type.trim().is_empty() {
                         "urltest"
@@ -9833,6 +9834,16 @@ fn collect_failover_and_balancer_groups(
                         bal.balancer_type.trim()
                     }
                 });
+                let on_backup = !raw_primary.is_empty()
+                    && !raw_current.is_empty()
+                    && raw_primary != raw_current
+                    && matches!(
+                        bal.mode.trim().to_ascii_lowercase().as_str(),
+                        "failover" | "priority" | "fallback"
+                    );
+                if on_backup {
+                    failover_any_backup = true;
+                }
                 failover_groups.push(json!({
                     "tag": ptag,
                     "display_name": resolve_telemetry_tag_cached(ptag, tag_display_map, store_snap, tag_cache),
@@ -9842,9 +9853,10 @@ fn collect_failover_and_balancer_groups(
                     "primary_display_name": resolve_telemetry_tag_cached(raw_primary, tag_display_map, store_snap, tag_cache),
                     "current": raw_current,
                     "current_display_name": resolve_telemetry_tag_cached(raw_current, tag_display_map, store_snap, tag_cache),
-                    "on_backup": ptype.eq_ignore_ascii_case("urltest"),
+                    "on_backup": on_backup,
                     "primary_healthy": true,
                     "primary_rtt_ms": rtt_ms,
+                    "current_rtt_ms": rtt_ms,
                     "primary_failures": 0,
                     "primary_quarantine_rem_s": 0,
                     "member_count": member_count,
@@ -9885,9 +9897,10 @@ fn collect_failover_and_balancer_groups(
                 "primary_display_name": "",
                 "current": "",
                 "current_display_name": "",
-                "on_backup": bal_type.eq_ignore_ascii_case("urltest"),
+                "on_backup": false,
                 "primary_healthy": true,
                 "primary_rtt_ms": Value::Null,
+                "current_rtt_ms": Value::Null,
                 "primary_failures": 0,
                 "primary_quarantine_rem_s": 0,
                 "member_count": est_members,

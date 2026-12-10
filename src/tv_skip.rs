@@ -12,10 +12,10 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::net::UdpSocket;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::process::Command;
-use tokio::sync::{Mutex, RwLock, watch};
+use tokio::sync::{Mutex, RwLock, Semaphore, watch};
 use tokio::task::JoinHandle;
 
 use crate::store::{AppState, unix_now_secs, url_encode_component};
@@ -24,6 +24,8 @@ const YT_LOUNGE_BASE: &str = "https://www.youtube.com/api/lounge";
 const SPONSORBLOCK_API_BASE: &str = "https://sponsor.ajay.app/api/skipSegments";
 const SSDP_MULTICAST_V4: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
 const SSDP_PORT: u16 = 1900;
+const MDNS_MULTICAST_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
+const MDNS_PORT: u16 = 5353;
 const SEGMENT_CACHE_CAP: usize = 64;
 const SEGMENT_CACHE_TTL_SECS: u64 = 1800;
 
@@ -172,11 +174,15 @@ pub struct TvDeviceRuntime {
     pub last_error: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct DiscoveredTv {
     pub name: String,
     pub screen_id: String,
     pub location: String,
+    pub ip: String,
+    pub youtube_state: String,
+    pub pairable: bool,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -328,32 +334,76 @@ fn parse_single_segment(seg: &Value) -> Option<SkipSegment> {
     })
 }
 
+fn xml_local_tag_name(raw_name: &str) -> &str {
+    let trimmed = raw_name.trim();
+    trimmed.rsplit_once(':').map_or(trimmed, |(_, local)| local)
+}
+
 pub fn extract_xml_tag_text(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}");
-    let close = format!("</{tag}>");
-    let start_idx = xml.find(&open)?;
-    let after_open = &xml[start_idx + open.len()..];
-    let gt_rel = after_open.find('>')?;
-    let body = &after_open[gt_rel + 1..];
-    let end_rel = body.find(&close)?;
-    let inner = body[..end_rel].trim();
-    if inner.is_empty() {
-        return None;
+    let bytes = xml.as_bytes();
+    let mut pos = 0usize;
+    while let Some(rel_lt) = xml[pos..].find('<') {
+        let lt = pos + rel_lt;
+        let rest = &xml[lt + 1..];
+        if rest.starts_with('?') || rest.starts_with('!') || rest.starts_with('/') {
+            pos = lt + 1;
+            continue;
+        }
+        let Some(rel_gt) = rest.find('>') else {
+            break;
+        };
+        let tag_header = &rest[..rel_gt];
+        let self_closing = tag_header.trim_end().ends_with('/');
+        let tag_token = tag_header
+            .trim_end_matches('/')
+            .split(|c: char| c.is_ascii_whitespace())
+            .next()
+            .unwrap_or("");
+        if !self_closing && xml_local_tag_name(tag_token).eq_ignore_ascii_case(tag) {
+            let body_start = lt + 1 + rel_gt + 1;
+            let mut scan = body_start;
+            while let Some(rel_close_lt) = xml[scan..].find("</") {
+                let close_lt = scan + rel_close_lt;
+                let close_rest = &xml[close_lt + 2..];
+                if let Some(rel_close_gt) = close_rest.find('>') {
+                    let close_name = &close_rest[..rel_close_gt];
+                    if xml_local_tag_name(close_name).eq_ignore_ascii_case(tag) {
+                        let inner = xml[body_start..close_lt].trim();
+                        if inner.is_empty() {
+                            return None;
+                        }
+                        return Some(
+                            inner
+                                .replace("&amp;", "&")
+                                .replace("&lt;", "<")
+                                .replace("&gt;", ">")
+                                .replace("&quot;", "\"")
+                                .replace("&apos;", "'"),
+                        );
+                    }
+                    scan = close_lt + 2 + rel_close_gt + 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        let _ = bytes;
+        pos = lt + 1 + rel_gt + 1;
     }
-    Some(
-        inner
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'"),
-    )
+    None
 }
 
 pub fn parse_dial_youtube_screen_id(xml: &str) -> Option<String> {
     extract_xml_tag_text(xml, "screenId")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+pub fn parse_dial_youtube_state(xml: &str) -> String {
+    extract_xml_tag_text(xml, "state")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 pub fn extract_http_header_ci(raw_headers: &str, name: &str) -> Option<String> {
@@ -1359,6 +1409,585 @@ async fn process_playback_tick(
 }
 
 #[cfg(target_os = "linux")]
+fn set_udp_multicast_if_v4(sock: &UdpSocket, iface_ip: Ipv4Addr) {
+    use std::os::fd::AsRawFd;
+
+    const IPPROTO_IP: i32 = 0;
+    const IP_MULTICAST_IF: i32 = 32;
+
+    #[repr(C)]
+    struct InAddr {
+        s_addr: u32,
+    }
+
+    unsafe extern "C" {
+        fn setsockopt(
+            sockfd: i32,
+            level: i32,
+            optname: i32,
+            optval: *const core::ffi::c_void,
+            optlen: u32,
+        ) -> i32;
+    }
+
+    if iface_ip.is_unspecified() {
+        return;
+    }
+    let addr = InAddr {
+        s_addr: u32::from_ne_bytes(iface_ip.octets()),
+    };
+    unsafe {
+        let _ = setsockopt(
+            sock.as_raw_fd(),
+            IPPROTO_IP,
+            IP_MULTICAST_IF,
+            (&raw const addr).cast::<core::ffi::c_void>(),
+            core::mem::size_of::<InAddr>() as u32,
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_udp_multicast_if_v4(_sock: &UdpSocket, _iface_ip: Ipv4Addr) {}
+
+fn extract_url_host_port_path(url: &str) -> Option<(String, u16, String)> {
+    let rest = url.strip_prefix("http://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    let authority = authority.trim();
+    if authority.is_empty() {
+        return None;
+    }
+    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        let h = &after_open[..close];
+        let rem = &after_open[close + 1..];
+        let p = rem
+            .strip_prefix(':')
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(80);
+        (h.to_string(), p)
+    } else if let Some((h, p_str)) = authority.rsplit_once(':') {
+        let p = p_str.parse::<u16>().ok()?;
+        (h.to_string(), p)
+    } else {
+        (authority.to_string(), 80)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port, path.to_string()))
+}
+
+fn extract_ip_from_http_url(url: &str) -> String {
+    extract_url_host_port_path(url)
+        .map(|(h, _, _)| h)
+        .unwrap_or_default()
+}
+
+pub fn resolve_dial_app_url(base_url: &str, app_url_header: &str) -> Option<String> {
+    let hdr = app_url_header.trim();
+    if hdr.is_empty() {
+        return None;
+    }
+    if hdr.starts_with("http://") || hdr.starts_with("https://") {
+        return Some(hdr.trim_end_matches('/').to_string());
+    }
+    let (host, port, _) = extract_url_host_port_path(base_url)?;
+    let origin = if port == 80 {
+        format!("http://{host}")
+    } else {
+        format!("http://{host}:{port}")
+    };
+    if hdr.starts_with('/') {
+        Some(format!("{origin}{}", hdr.trim_end_matches('/')))
+    } else {
+        Some(format!("{origin}/{}", hdr.trim_end_matches('/')))
+    }
+}
+
+fn dechunk_http_body(raw: &str) -> String {
+    let mut out = String::new();
+    let mut rem = raw;
+    while let Some((size_line, after_size)) =
+        rem.split_once("\r\n").or_else(|| rem.split_once('\n'))
+    {
+        let hex_part = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(hex_part, 16) else {
+            return raw.to_string();
+        };
+        if size == 0 {
+            break;
+        }
+        if after_size.len() < size {
+            out.push_str(after_size);
+            break;
+        }
+        out.push_str(&after_size[..size]);
+        rem = after_size[size..]
+            .strip_prefix("\r\n")
+            .or_else(|| after_size[size..].strip_prefix('\n'))
+            .unwrap_or(&after_size[size..]);
+    }
+    out
+}
+
+async fn lan_http_get(url: &str, connect_ms: u64, total_ms: u64) -> Option<(u16, String, String)> {
+    let (host, port, path) = extract_url_host_port_path(url)?;
+    let host_hdr = if port == 80 {
+        host.clone()
+    } else {
+        format!("{host}:{port}")
+    };
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: TachyonTV/1.0\r\nAccept: application/xml, text/xml, */*\r\nConnection: close\r\n\r\n"
+    );
+
+    let io_res = tokio::time::timeout(Duration::from_millis(total_ms), async {
+        let mut stream = tokio::time::timeout(
+            Duration::from_millis(connect_ms),
+            TcpStream::connect((host.as_str(), port)),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        stream.write_all(req.as_bytes()).await.ok()?;
+        stream.shutdown().await.ok();
+
+        let mut buf = Vec::with_capacity(4096);
+        let mut chunk = [0u8; 2048];
+        while buf.len() < 262_144 {
+            match stream.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(_) => break,
+            }
+        }
+        Some(buf)
+    })
+    .await
+    .ok()??;
+
+    let raw = String::from_utf8_lossy(&io_res);
+    let (headers_part, body_raw) = raw
+        .split_once("\r\n\r\n")
+        .or_else(|| raw.split_once("\n\n"))?;
+    let status_line = headers_part.lines().next().unwrap_or("");
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    if status_code == 0 {
+        return None;
+    }
+    let body = if extract_http_header_ci(headers_part, "transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
+        dechunk_http_body(body_raw)
+    } else {
+        body_raw.to_string()
+    };
+    Some((status_code, headers_part.to_string(), body))
+}
+
+pub fn build_mdns_ptr_query(service: &str, unicast_response: bool) -> Vec<u8> {
+    let mut pkt = Vec::with_capacity(64);
+    // Header: ID=0, Flags=0, QDCOUNT=1, ANCOUNT=0, NSCOUNT=0, ARCOUNT=0
+    pkt.extend_from_slice(&[0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    for label in service.trim_end_matches('.').split('.') {
+        if label.is_empty() || label.len() > 63 {
+            continue;
+        }
+        pkt.push(label.len() as u8);
+        pkt.extend_from_slice(label.as_bytes());
+    }
+    pkt.push(0);
+    // QTYPE = PTR (12)
+    pkt.extend_from_slice(&12u16.to_be_bytes());
+    // QCLASS = IN (1) with optional QU bit (0x8000)
+    let qclass: u16 = if unicast_response { 0x8001 } else { 0x0001 };
+    pkt.extend_from_slice(&qclass.to_be_bytes());
+    pkt
+}
+
+fn read_dns_name(pkt: &[u8], offset: &mut usize) -> Option<String> {
+    let mut labels: Vec<String> = Vec::new();
+    let mut cur = *offset;
+    let mut jumped = false;
+    let mut jumps = 0usize;
+
+    loop {
+        if cur >= pkt.len() || jumps > 16 {
+            return None;
+        }
+        let len = pkt[cur];
+        if len == 0 {
+            if !jumped {
+                *offset = cur + 1;
+            }
+            break;
+        }
+        if (len & 0xC0) == 0xC0 {
+            if cur + 1 >= pkt.len() {
+                return None;
+            }
+            let ptr = (usize::from(len & 0x3F) << 8) | usize::from(pkt[cur + 1]);
+            if !jumped {
+                *offset = cur + 2;
+                jumped = true;
+            }
+            cur = ptr;
+            jumps += 1;
+            continue;
+        }
+        if (len & 0xC0) != 0 {
+            return None;
+        }
+        let start = cur + 1;
+        let end = start + usize::from(len);
+        if end > pkt.len() {
+            return None;
+        }
+        labels.push(String::from_utf8_lossy(&pkt[start..end]).to_string());
+        cur = end;
+        if !jumped {
+            *offset = end;
+        }
+    }
+
+    Some(labels.join("."))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MdnsDeviceHint {
+    pub ip: Ipv4Addr,
+    pub name: Option<String>,
+    pub port: u16,
+}
+
+pub fn parse_mdns_response(pkt: &[u8]) -> Vec<MdnsDeviceHint> {
+    if pkt.len() < 12 {
+        return Vec::new();
+    }
+    let flags = u16::from_be_bytes([pkt[2], pkt[3]]);
+    if (flags & 0x8000) == 0 {
+        return Vec::new();
+    }
+    let qdcount = usize::from(u16::from_be_bytes([pkt[4], pkt[5]]));
+    let ancount = usize::from(u16::from_be_bytes([pkt[6], pkt[7]]));
+    let nscount = usize::from(u16::from_be_bytes([pkt[8], pkt[9]]));
+    let arcount = usize::from(u16::from_be_bytes([pkt[10], pkt[11]]));
+
+    let mut off = 12usize;
+    for _ in 0..qdcount {
+        if read_dns_name(pkt, &mut off).is_none() || off + 4 > pkt.len() {
+            return Vec::new();
+        }
+        off += 4;
+    }
+
+    let mut host_ips: HashMap<String, Ipv4Addr> = HashMap::new();
+    let mut srvs: Vec<(String, String, u16)> = Vec::new();
+    let mut txt_names: HashMap<String, String> = HashMap::new();
+
+    for _ in 0..(ancount + nscount + arcount) {
+        let Some(rr_name) = read_dns_name(pkt, &mut off) else {
+            break;
+        };
+        if off + 10 > pkt.len() {
+            break;
+        }
+        let rr_type = u16::from_be_bytes([pkt[off], pkt[off + 1]]);
+        let rdlen = usize::from(u16::from_be_bytes([pkt[off + 8], pkt[off + 9]]));
+        off += 10;
+        if off + rdlen > pkt.len() {
+            break;
+        }
+        let rdata_start = off;
+        let rdata_end = off + rdlen;
+        let name_key = rr_name.to_ascii_lowercase();
+
+        match rr_type {
+            // A record
+            1 if rdlen == 4 => {
+                let ip = Ipv4Addr::new(
+                    pkt[rdata_start],
+                    pkt[rdata_start + 1],
+                    pkt[rdata_start + 2],
+                    pkt[rdata_start + 3],
+                );
+                if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() {
+                    host_ips.entry(name_key).or_insert(ip);
+                }
+            }
+            // SRV record
+            33 if rdlen >= 6 => {
+                let port = u16::from_be_bytes([pkt[rdata_start + 4], pkt[rdata_start + 5]]);
+                let mut tgt_off = rdata_start + 6;
+                if let Some(target) = read_dns_name(pkt, &mut tgt_off) {
+                    srvs.push((name_key, target.to_ascii_lowercase(), port));
+                }
+            }
+            // TXT record
+            16 => {
+                let mut pos = rdata_start;
+                let mut fn_val: Option<String> = None;
+                let mut md_val: Option<String> = None;
+                while pos < rdata_end {
+                    let slen = usize::from(pkt[pos]);
+                    pos += 1;
+                    if pos + slen > rdata_end {
+                        break;
+                    }
+                    let kv = String::from_utf8_lossy(&pkt[pos..pos + slen]);
+                    if let Some(v) = kv.strip_prefix("fn=") {
+                        let t = v.trim();
+                        if !t.is_empty() {
+                            fn_val = Some(t.to_string());
+                        }
+                    } else if let Some(v) = kv.strip_prefix("md=") {
+                        let t = v.trim();
+                        if !t.is_empty() {
+                            md_val = Some(t.to_string());
+                        }
+                    }
+                    pos += slen;
+                }
+                if let Some(friendly) = fn_val.or(md_val) {
+                    txt_names.insert(name_key, friendly);
+                }
+            }
+            _ => {}
+        }
+        off = rdata_end;
+    }
+
+    let mut out = Vec::new();
+    let mut seen_ips = HashSet::new();
+    for (inst, target, srv_port) in srvs {
+        if let Some(&ip) = host_ips.get(&target) {
+            seen_ips.insert(ip);
+            let dial_port = if inst.contains("_dial.") {
+                srv_port
+            } else {
+                8008
+            };
+            let name = txt_names.get(&inst).cloned().or_else(|| {
+                inst.split('.')
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            });
+            out.push(MdnsDeviceHint {
+                ip,
+                name,
+                port: dial_port,
+            });
+        }
+    }
+    for (_, ip) in host_ips {
+        if seen_ips.insert(ip) && !txt_names.is_empty() {
+            out.push(MdnsDeviceHint {
+                ip,
+                name: None,
+                port: 8008,
+            });
+        }
+    }
+    out
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_lan_iface_name(iface: &str) -> bool {
+    let lower = iface.trim().trim_end_matches(':').to_ascii_lowercase();
+    !(lower.is_empty()
+        || lower == "lo"
+        || lower.starts_with("tun")
+        || lower.starts_with("wg")
+        || lower.starts_with("awg")
+        || lower.starts_with("wan")
+        || lower.starts_with("pppoe")
+        || lower.starts_with("docker")
+        || lower.starts_with("veth"))
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn parse_proc_net_arp_lan_ips(raw: &str, own_ips: &[Ipv4Addr]) -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for line in raw.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 6 {
+            continue;
+        }
+        let Ok(ip) = cols[0].parse::<Ipv4Addr>() else {
+            continue;
+        };
+        let flags = cols[2];
+        let dev = cols[5];
+        if flags == "0x0"
+            || ip.is_loopback()
+            || ip.is_unspecified()
+            || ip.is_link_local()
+            || ip.is_multicast()
+            || own_ips.contains(&ip)
+            || !is_lan_iface_name(dev)
+        {
+            continue;
+        }
+        if seen.insert(ip) {
+            out.push(ip);
+            if out.len() >= 64 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn discover_lan_neighbor_ips(own_ips: &[Ipv4Addr]) -> Vec<Ipv4Addr> {
+    if let Ok(raw) = std::fs::read_to_string("/proc/net/arp") {
+        let ips = parse_proc_net_arp_lan_ips(&raw, own_ips);
+        if !ips.is_empty() {
+            return ips;
+        }
+    }
+    let Ok(out) = std::process::Command::new("ip")
+        .args(["-4", "neigh", "show"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut res = Vec::new();
+    let mut seen = HashSet::new();
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        let Some(Ok(ip)) = cols.first().map(|s| s.parse::<Ipv4Addr>()) else {
+            continue;
+        };
+        if line.contains("FAILED")
+            || line.contains("INCOMPLETE")
+            || ip.is_loopback()
+            || ip.is_unspecified()
+            || ip.is_link_local()
+            || own_ips.contains(&ip)
+        {
+            continue;
+        }
+        if let Some(dev_pos) = cols.iter().position(|&t| t == "dev")
+            && let Some(dev) = cols.get(dev_pos + 1)
+            && !is_lan_iface_name(dev)
+        {
+            continue;
+        }
+        if seen.insert(ip) {
+            res.push(ip);
+            if res.len() >= 64 {
+                break;
+            }
+        }
+    }
+    res
+}
+
+#[cfg(not(target_os = "linux"))]
+fn discover_lan_neighbor_ips(_own_ips: &[Ipv4Addr]) -> Vec<Ipv4Addr> {
+    Vec::new()
+}
+
+#[derive(Debug, Clone)]
+struct DialCandidate {
+    desc_url: Option<String>,
+    direct_yt_url: Option<String>,
+    ip: String,
+    fallback_name: Option<String>,
+    source: &'static str,
+}
+
+async fn scan_ssdp_locations(bind_addrs: &[Ipv4Addr]) -> HashSet<String> {
+    const SSDP_TARGETS: &[&str] = &[
+        "urn:dial-multiscreen-org:service:dial:1",
+        "urn:dial-multiscreen-org:device:dial:1",
+        "upnp:rootdevice",
+        "ssdp:all",
+    ];
+    let dest = SocketAddr::V4(SocketAddrV4::new(SSDP_MULTICAST_V4, SSDP_PORT));
+    let mut locations = HashSet::new();
+
+    for &bind_ip in bind_addrs {
+        let Ok(sock) = UdpSocket::bind((bind_ip, 0)).await else {
+            continue;
+        };
+        set_udp_multicast_if_v4(&sock, bind_ip);
+        let _ = sock.set_multicast_ttl_v4(2);
+        for st in SSDP_TARGETS {
+            let pkt = format!(
+                "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {st}\r\n\r\n"
+            );
+            let _ = sock.send_to(pkt.as_bytes(), dest).await;
+        }
+
+        let deadline = Instant::now() + Duration::from_millis(1200);
+        let mut buf = [0u8; 2048];
+        while Instant::now() < deadline {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            let Ok(Ok((n, _))) = tokio::time::timeout(rem, sock.recv_from(&mut buf)).await else {
+                break;
+            };
+            let txt = String::from_utf8_lossy(&buf[..n]);
+            if let Some(loc) = extract_http_header_ci(&txt, "LOCATION") {
+                locations.insert(loc);
+            }
+        }
+    }
+    locations
+}
+
+async fn scan_mdns_dial_hints(bind_addrs: &[Ipv4Addr]) -> Vec<MdnsDeviceHint> {
+    let dest = SocketAddr::V4(SocketAddrV4::new(MDNS_MULTICAST_V4, MDNS_PORT));
+    let mut hints = Vec::new();
+    let mut seen_ips = HashSet::new();
+
+    for &bind_ip in bind_addrs {
+        let Ok(sock) = UdpSocket::bind((bind_ip, 0)).await else {
+            continue;
+        };
+        set_udp_multicast_if_v4(&sock, bind_ip);
+        let _ = sock.set_multicast_ttl_v4(255);
+        for svc in ["_googlecast._tcp.local", "_dial._tcp.local"] {
+            let q_unicast = build_mdns_ptr_query(svc, true);
+            let q_multi = build_mdns_ptr_query(svc, false);
+            let _ = sock.send_to(&q_unicast, dest).await;
+            let _ = sock.send_to(&q_multi, dest).await;
+        }
+
+        let deadline = Instant::now() + Duration::from_millis(1200);
+        let mut buf = [0u8; 4096];
+        while Instant::now() < deadline {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            let Ok(Ok((n, _))) = tokio::time::timeout(rem, sock.recv_from(&mut buf)).await else {
+                break;
+            };
+            for h in parse_mdns_response(&buf[..n]) {
+                if seen_ips.insert(h.ip) {
+                    hints.push(h);
+                }
+            }
+        }
+    }
+    hints
+}
+
+#[cfg(target_os = "linux")]
 fn discover_bind_lan_ipv4s() -> Vec<Ipv4Addr> {
     let Ok(out) = std::process::Command::new("ip")
         .args(["-4", "-o", "addr", "show"])
@@ -1377,15 +2006,7 @@ fn discover_bind_lan_ipv4s() -> Vec<Ipv4Addr> {
             continue;
         };
         let lower = iface.to_ascii_lowercase();
-        if lower == "lo"
-            || lower.starts_with("tun")
-            || lower.starts_with("wg")
-            || lower.starts_with("awg")
-            || lower.starts_with("wan")
-            || lower.starts_with("pppoe")
-            || lower.starts_with("docker")
-            || lower.starts_with("veth")
-        {
+        if !is_lan_iface_name(&lower) {
             continue;
         }
         if let Some(pos) = tokens.iter().position(|&t| t == "inet")
@@ -1416,71 +2037,214 @@ fn discover_bind_lan_ipv4s() -> Vec<Ipv4Addr> {
     Vec::new()
 }
 
+async fn probe_dial_candidate(cand: DialCandidate) -> Option<DiscoveredTv> {
+    let mut app_url: Option<String> = None;
+    let mut friendly_name = cand.fallback_name.clone();
+    let mut loc = cand
+        .desc_url
+        .clone()
+        .or_else(|| cand.direct_yt_url.clone())
+        .unwrap_or_default();
+
+    if let Some(ref desc_url) = cand.desc_url
+        && let Some((code, headers_part, body_part)) = lan_http_get(desc_url, 350, 1200).await
+        && (200..300).contains(&code)
+    {
+        if let Some(hdr) = extract_http_header_ci(&headers_part, "Application-URL") {
+            app_url = resolve_dial_app_url(desc_url, &hdr);
+        }
+        if let Some(xml_name) = extract_xml_tag_text(&body_part, "friendlyName") {
+            friendly_name = Some(xml_name);
+        }
+    }
+
+    let yt_urls: Vec<String> = match (app_url.as_ref(), cand.direct_yt_url.as_ref()) {
+        (Some(app), _) => vec![format!("{}/YouTube", app.trim_end_matches('/'))],
+        (None, Some(direct)) => vec![direct.clone()],
+        (None, None) if !cand.ip.is_empty() => {
+            vec![format!("http://{}:8008/apps/YouTube", cand.ip)]
+        }
+        _ => Vec::new(),
+    };
+
+    let mut screen_id = String::new();
+    let mut youtube_state = String::new();
+    let mut yt_responded = false;
+
+    for yt_url in yt_urls {
+        let Some((code, _, yt_xml)) = lan_http_get(&yt_url, 350, 1100).await else {
+            continue;
+        };
+        if (200..300).contains(&code) {
+            yt_responded = true;
+            if let Some(sid) = parse_dial_youtube_screen_id(&yt_xml) {
+                screen_id = sid;
+            }
+            youtube_state = parse_dial_youtube_state(&yt_xml);
+            if loc.is_empty() {
+                loc = yt_url;
+            }
+            break;
+        }
+    }
+
+    let has_cast_mdns = cand.source == "mdns" && cand.fallback_name.is_some();
+    if screen_id.is_empty() && app_url.is_none() && !yt_responded && !has_cast_mdns {
+        return None;
+    }
+
+    let pairable = !screen_id.is_empty();
+    let state_final = if youtube_state.is_empty() || youtube_state == "unknown" {
+        if pairable {
+            "running".to_string()
+        } else {
+            "stopped".to_string()
+        }
+    } else {
+        youtube_state
+    };
+    let display_name = friendly_name.unwrap_or_else(|| {
+        if cand.ip.is_empty() {
+            "Smart TV".to_string()
+        } else {
+            format!("Smart TV ({})", cand.ip)
+        }
+    });
+
+    Some(DiscoveredTv {
+        name: display_name,
+        screen_id,
+        location: loc,
+        ip: cand.ip,
+        youtube_state: state_final,
+        pairable,
+        source: cand.source.to_string(),
+    })
+}
+
 pub async fn discover_dial_tvs() -> Vec<DiscoveredTv> {
     let lan_ips = tokio::task::spawn_blocking(discover_bind_lan_ipv4s)
         .await
         .unwrap_or_default();
-    let bind_addrs: Vec<Ipv4Addr> = if lan_ips.is_empty() {
-        vec![Ipv4Addr::UNSPECIFIED]
-    } else {
-        lan_ips
-    };
-
-    let msearch_pkt = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: urn:dial-multiscreen-org:service:dial:1\r\n\r\n";
-    let dest = SocketAddr::V4(SocketAddrV4::new(SSDP_MULTICAST_V4, SSDP_PORT));
-    let mut locations: HashSet<String> = HashSet::new();
-
-    for bind_ip in bind_addrs {
-        let Ok(sock) = UdpSocket::bind((bind_ip, 0)).await else {
-            continue;
-        };
-        let _ = sock.set_multicast_ttl_v4(2);
-        let _ = sock.send_to(msearch_pkt.as_bytes(), dest).await;
-        let _ = sock.send_to(msearch_pkt.as_bytes(), dest).await;
-
-        let deadline = Instant::now() + Duration::from_millis(1600);
-        let mut buf = [0u8; 2048];
-        while Instant::now() < deadline {
-            let rem = deadline.saturating_duration_since(Instant::now());
-            let Ok(Ok((n, _))) = tokio::time::timeout(rem, sock.recv_from(&mut buf)).await else {
-                break;
-            };
-            let txt = String::from_utf8_lossy(&buf[..n]);
-            if let Some(loc) = extract_http_header_ci(&txt, "LOCATION") {
-                locations.insert(loc);
-            }
-        }
+    let mut bind_addrs: Vec<Ipv4Addr> = lan_ips.clone();
+    if bind_addrs.is_empty() {
+        bind_addrs.push(Ipv4Addr::UNSPECIFIED);
     }
 
-    let mut discovered = Vec::new();
-    let mut seen_screens = HashSet::new();
+    let neighbor_fut = tokio::task::spawn_blocking(move || discover_lan_neighbor_ips(&lan_ips));
+    let ssdp_fut = scan_ssdp_locations(&bind_addrs);
+    let mdns_fut = scan_mdns_dial_hints(&bind_addrs);
+    let (locations, mdns_hints, neighbor_res) = tokio::join!(ssdp_fut, mdns_fut, neighbor_fut);
+    let neighbor_ips = neighbor_res.unwrap_or_default();
+
+    let mut candidates: Vec<DialCandidate> = Vec::new();
+    let mut seen_ips: HashSet<String> = HashSet::new();
+    let mut seen_desc: HashSet<String> = HashSet::new();
+
     for loc in locations {
-        let Ok((200, raw)) = run_curl_get(&loc, true, 3).await else {
+        if !seen_desc.insert(loc.clone()) {
             continue;
-        };
-        let (headers_part, body_part) = raw
-            .split_once("\r\n\r\n")
-            .or_else(|| raw.split_once("\n\n"))
-            .unwrap_or(("", raw.as_str()));
-        let Some(app_url) = extract_http_header_ci(headers_part, "Application-URL") else {
+        }
+        let ip = extract_ip_from_http_url(&loc);
+        if !ip.is_empty() {
+            seen_ips.insert(ip.clone());
+        }
+        candidates.push(DialCandidate {
+            desc_url: Some(loc),
+            direct_yt_url: if ip.is_empty() {
+                None
+            } else {
+                Some(format!("http://{ip}:8008/apps/YouTube"))
+            },
+            ip,
+            fallback_name: None,
+            source: "ssdp",
+        });
+    }
+
+    for hint in mdns_hints {
+        let ip_str = hint.ip.to_string();
+        let desc_url = format!("http://{ip_str}:{}/ssdp/device-desc.xml", hint.port);
+        if seen_desc.contains(&desc_url) {
             continue;
-        };
-        let friendly = extract_xml_tag_text(body_part, "friendlyName")
-            .unwrap_or_else(|| "Smart TV".to_string());
-        let yt_url = format!("{}/YouTube", app_url.trim_end_matches('/'));
-        let Ok((200, yt_xml)) = run_curl_get(&yt_url, false, 3).await else {
+        }
+        seen_desc.insert(desc_url.clone());
+        seen_ips.insert(ip_str.clone());
+        candidates.push(DialCandidate {
+            desc_url: Some(desc_url),
+            direct_yt_url: Some(format!("http://{ip_str}:{}/apps/YouTube", hint.port)),
+            ip: ip_str,
+            fallback_name: hint.name,
+            source: "mdns",
+        });
+    }
+
+    for ip in neighbor_ips {
+        let ip_str = ip.to_string();
+        if !seen_ips.insert(ip_str.clone()) {
             continue;
-        };
-        if let Some(screen_id) = parse_dial_youtube_screen_id(&yt_xml)
-            && seen_screens.insert(screen_id.clone())
-        {
-            discovered.push(DiscoveredTv {
-                name: friendly,
-                screen_id,
-                location: loc,
-            });
+        }
+        candidates.push(DialCandidate {
+            desc_url: Some(format!("http://{ip_str}:8008/ssdp/device-desc.xml")),
+            direct_yt_url: Some(format!("http://{ip_str}:8008/apps/YouTube")),
+            ip: ip_str,
+            fallback_name: None,
+            source: "lan",
+        });
+    }
+
+    let sem = Arc::new(Semaphore::new(16));
+    let mut handles = Vec::with_capacity(candidates.len());
+    for cand in candidates {
+        let permit_sem = sem.clone();
+        handles.push(tokio::spawn(async move {
+            let Ok(_permit) = permit_sem.acquire().await else {
+                return None;
+            };
+            probe_dial_candidate(cand).await
+        }));
+    }
+
+    let mut raw_results = Vec::new();
+    for h in handles {
+        if let Ok(Some(dev)) = h.await {
+            raw_results.push(dev);
         }
     }
+
+    let mut by_screen: HashMap<String, DiscoveredTv> = HashMap::new();
+    let mut no_screen: HashMap<String, DiscoveredTv> = HashMap::new();
+    let mut ips_with_screen: HashSet<String> = HashSet::new();
+
+    for dev in raw_results {
+        if !dev.screen_id.is_empty() {
+            if !dev.ip.is_empty() {
+                ips_with_screen.insert(dev.ip.clone());
+            }
+            by_screen.entry(dev.screen_id.clone()).or_insert(dev);
+        } else if !dev.ip.is_empty() {
+            no_screen.entry(dev.ip.clone()).or_insert(dev);
+        } else {
+            no_screen.entry(dev.location.clone()).or_insert(dev);
+        }
+    }
+
+    let mut discovered: Vec<DiscoveredTv> = by_screen.into_values().collect();
+    for (ip, dev) in no_screen {
+        if !ips_with_screen.contains(&ip) {
+            discovered.push(dev);
+        }
+    }
+    discovered.sort_by(|a, b| {
+        b.pairable
+            .cmp(&a.pairable)
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
+            .then_with(|| a.ip.cmp(&b.ip))
+    });
     discovered
 }
 
@@ -1954,5 +2718,123 @@ mod tests {
         assert_eq!(loaded.devices.len(), 1);
         assert_eq!(loaded.devices[0].screen_id, "scr1");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_xml_namespaces_and_dial_app_url() {
+        let namespaced = r#"<?xml version="1.0" encoding="UTF-8"?>
+<service xmlns="urn:dial-multiscreen-org:schemas:dial">
+  <name>YouTube</name>
+  <options allowStop="true"/>
+  <state>running</state>
+  <additionalData xmlns:yt="urn:youtube">
+    <yt:screenId>  abc-123-xyz </yt:screenId>
+  </additionalData>
+</service>"#;
+        assert_eq!(
+            parse_dial_youtube_screen_id(namespaced).as_deref(),
+            Some("abc-123-xyz")
+        );
+        assert_eq!(parse_dial_youtube_state(namespaced), "running");
+
+        let desc = r#"<root xmlns:upnp="urn:schemas-upnp-org:device-1-0"><device><upnp:friendlyName>Mi Box &amp; TV</upnp:friendlyName></device></root>"#;
+        assert_eq!(
+            extract_xml_tag_text(desc, "friendlyName").as_deref(),
+            Some("Mi Box & TV")
+        );
+
+        assert_eq!(
+            resolve_dial_app_url("http://192.168.1.40:8008/ssdp/device-desc.xml", "/apps/"),
+            Some("http://192.168.1.40:8008/apps".to_string())
+        );
+        assert_eq!(
+            resolve_dial_app_url(
+                "http://192.168.1.40:8008/ssdp/device-desc.xml",
+                "http://192.168.1.40:8008/apps/"
+            ),
+            Some("http://192.168.1.40:8008/apps".to_string())
+        );
+    }
+
+    #[test]
+    fn test_mdns_query_and_compressed_response_parser() {
+        let q = build_mdns_ptr_query("_googlecast._tcp.local", true);
+        assert_eq!(u16::from_be_bytes([q[4], q[5]]), 1);
+        assert_eq!(u16::from_be_bytes([q[q.len() - 4], q[q.len() - 3]]), 12);
+        assert_eq!(u16::from_be_bytes([q[q.len() - 2], q[q.len() - 1]]), 0x8001);
+
+        // Minimal mDNS response with PTR -> SRV (with compressed target) -> TXT(fn=Mi Box S) -> A(192.168.1.55)
+        let mut pkt = vec![0, 0, 0x84, 0x00, 0, 0, 0, 1, 0, 0, 0, 3];
+        // AN1: _googlecast._tcp.local PTR -> ignored by SRV/A/TXT matcher, just valid wire
+        let inst_offset: u16 = 12;
+        pkt.extend_from_slice(&[6, b'M', b'i', b'B', b'o', b'x', b'1']);
+        pkt.extend_from_slice(&[
+            11, b'_', b'g', b'o', b'o', b'g', b'l', b'e', b'c', b'a', b's', b't',
+        ]);
+        pkt.extend_from_slice(&[4, b'_', b't', b'c', b'p']);
+        pkt.extend_from_slice(&[5, b'l', b'o', b'c', b'a', b'l', 0]);
+        // Type TXT (16) IN (1), TTL 120
+        pkt.extend_from_slice(&16u16.to_be_bytes());
+        pkt.extend_from_slice(&1u16.to_be_bytes());
+        pkt.extend_from_slice(&120u32.to_be_bytes());
+        let txt_kv = b"fn=Mi Box S";
+        pkt.extend_from_slice(&((txt_kv.len() + 1) as u16).to_be_bytes());
+        pkt.push(txt_kv.len() as u8);
+        pkt.extend_from_slice(txt_kv);
+
+        // AR1: <ptr to inst_offset> SRV 8009 -> mibox.local
+        pkt.extend_from_slice(&(0xC000u16 | inst_offset).to_be_bytes());
+        pkt.extend_from_slice(&33u16.to_be_bytes());
+        pkt.extend_from_slice(&1u16.to_be_bytes());
+        pkt.extend_from_slice(&120u32.to_be_bytes());
+        let target_offset = (pkt.len() + 2 + 6) as u16;
+        pkt.extend_from_slice(&(6 + 13u16).to_be_bytes());
+        pkt.extend_from_slice(&[0, 0, 0, 0]);
+        pkt.extend_from_slice(&8009u16.to_be_bytes());
+        pkt.extend_from_slice(&[
+            5, b'm', b'i', b'b', b'o', b'x', 5, b'l', b'o', b'c', b'a', b'l', 0,
+        ]);
+
+        // AR2: <ptr to target_offset> A 192.168.1.55
+        pkt.extend_from_slice(&(0xC000u16 | target_offset).to_be_bytes());
+        pkt.extend_from_slice(&1u16.to_be_bytes());
+        pkt.extend_from_slice(&1u16.to_be_bytes());
+        pkt.extend_from_slice(&120u32.to_be_bytes());
+        pkt.extend_from_slice(&4u16.to_be_bytes());
+        pkt.extend_from_slice(&[192, 168, 1, 55]);
+
+        // AR3: duplicate bogus 0.0.0.0 should be ignored
+        pkt.extend_from_slice(&[3, b'b', b'a', b'd', 0]);
+        pkt.extend_from_slice(&1u16.to_be_bytes());
+        pkt.extend_from_slice(&1u16.to_be_bytes());
+        pkt.extend_from_slice(&120u32.to_be_bytes());
+        pkt.extend_from_slice(&4u16.to_be_bytes());
+        pkt.extend_from_slice(&[0, 0, 0, 0]);
+
+        let parsed = parse_mdns_response(&pkt);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].ip, Ipv4Addr::new(192, 168, 1, 55));
+        assert_eq!(parsed[0].name.as_deref(), Some("Mi Box S"));
+        assert_eq!(parsed[0].port, 8008);
+    }
+
+    #[test]
+    fn test_parse_proc_net_arp_lan_ips() {
+        let arp = "\
+IP address       HW type     Flags       HW address            Mask     Device
+192.168.1.1      0x1         0x2         aa:bb:cc:dd:ee:01     *        br-lan
+192.168.1.50     0x1         0x2         aa:bb:cc:dd:ee:02     *        br-lan
+192.168.1.51     0x1         0x0         00:00:00:00:00:00     *        br-lan
+10.0.0.2         0x1         0x2         aa:bb:cc:dd:ee:03     *        wan
+192.168.1.52     0x1         0x6         aa:bb:cc:dd:ee:04     *        br-lan
+";
+        let ips = parse_proc_net_arp_lan_ips(arp, &[Ipv4Addr::new(192, 168, 1, 1)]);
+        assert_eq!(
+            ips,
+            vec![
+                Ipv4Addr::new(192, 168, 1, 50),
+                Ipv4Addr::new(192, 168, 1, 52)
+            ]
+        );
     }
 }

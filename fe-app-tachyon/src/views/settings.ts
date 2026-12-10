@@ -8396,8 +8396,8 @@ function createSettingsContent(section, capabilities) {
       btnDiscover.addEventListener('click', async () => {
         setMsg(
           _tr(
-            'Поиск Smart TV в локальной сети (SSDP/DIAL)...',
-            'Scanning LAN for Smart TVs...',
+            'Поиск Smart TV и Android TV в локальной сети (SSDP/mDNS/LAN)...',
+            'Scanning LAN for Smart TVs and Android TVs (SSDP/mDNS/LAN)...',
           ),
         );
         const res = await callApi(
@@ -8413,8 +8413,8 @@ function createSettingsContent(section, capabilities) {
           discoverListEl.style.display = 'none';
           setMsg(
             _tr(
-              'Smart TV с активным приложением YouTube в сети не найдены. Вы можете привязать устройство по ТВ-коду ниже.',
-              'No Smart TV running YouTube found on LAN. Use TV Code pairing below.',
+              'Smart TV или Android TV в локальной сети не найдены. Убедитесь, что устройства находятся в той же сети, и при необходимости введите ТВ-код ниже.',
+              'No Smart TV or Android TV devices found on LAN. Make sure devices are on the same network, or enter TV Code below.',
             ),
           );
           return;
@@ -8422,11 +8422,30 @@ function createSettingsContent(section, capabilities) {
         setMsg('');
         discoverListEl.style.display = 'flex';
         for (const item of found) {
-          const btnAdd = makeBtn(
-            _tr('Добавить', 'Add'),
-            'btn cbi-button cbi-button-apply',
+          const hasScreenId = Boolean(
+            item.screen_id && String(item.screen_id).trim(),
           );
-          btnAdd.addEventListener('click', async () => {
+          const ipOrLoc = item.ip || item.location || item.screen_id || '';
+          const btnAction = makeBtn(
+            hasScreenId
+              ? _tr('Добавить', 'Add')
+              : _tr('По ТВ-коду', 'Use TV code'),
+            hasScreenId ? 'btn cbi-button cbi-button-apply' : 'btn cbi-button',
+          );
+          btnAction.addEventListener('click', async () => {
+            if (!hasScreenId) {
+              if (item.name) {
+                inpTvName.value = String(item.name);
+              }
+              inpTvCode.focus();
+              setMsg(
+                _tr(
+                  `Откройте YouTube на «${item.name}» → Настройки → Связь по ТВ-коду и введите код ниже.`,
+                  `Open YouTube on "${item.name}" → Settings → Link with TV code and enter it below.`,
+                ),
+              );
+              return;
+            }
             const paired = await callApi('/api/tv-skip/pair', 'POST', {
               screen_id: item.screen_id,
               name: item.name,
@@ -8441,6 +8460,26 @@ function createSettingsContent(section, capabilities) {
               );
             }
           });
+          const titleLine = E(
+            'div',
+            { style: 'font-size:12px;font-weight:500;' },
+            ipOrLoc
+              ? `${item.name} (${ipOrLoc})`
+              : String(item.name || 'Smart TV'),
+          );
+          const infoChildren = hasScreenId
+            ? [titleLine]
+            : [
+                titleLine,
+                E(
+                  'div',
+                  { style: 'font-size:11px;opacity:0.78;' },
+                  _tr(
+                    'YouTube не запущен или не отдаёт ID экрана по LAN — откройте YouTube на ТВ и повторите поиск или свяжите по ТВ-коду',
+                    'YouTube is closed or hides LAN screen ID — open YouTube on TV and rescan, or link via TV code',
+                  ),
+                ),
+              ];
           discoverListEl.appendChild(
             E(
               'div',
@@ -8450,11 +8489,11 @@ function createSettingsContent(section, capabilities) {
               },
               [
                 E(
-                  'span',
-                  { style: 'font-size:12px;' },
-                  `${item.name} (${item.location || item.screen_id})`,
+                  'div',
+                  { style: 'display:flex;flex-direction:column;gap:2px;' },
+                  infoChildren,
                 ),
-                btnAdd,
+                btnAction,
               ],
             ),
           );
