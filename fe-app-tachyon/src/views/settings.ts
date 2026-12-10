@@ -3095,7 +3095,7 @@ function createMenuTabsOrderWidget(option, section_id) {
       id: 'dashboard',
       groupKey: 'overview',
       group: _tr('Обзор', 'Overview'),
-      label: _tr('Обзор (Дашборд)', 'Overview (Dashboard)'),
+      label: _tr('Дашборд', 'Dashboard'),
       desc: _tr(
         'Главный экран, сводка трафика и статус служб роутера',
         'Main overview, traffic summary and router service status',
@@ -3263,7 +3263,7 @@ function createMenuTabsOrderWidget(option, section_id) {
       id: 'settings_advanced',
       groupKey: 'settings',
       group: _tr('Настройки', 'Settings'),
-      label: _tr('Система и бэкап', 'System & Backup'),
+      label: _tr('Расширенные настройки', 'Advanced Settings'),
       desc: _tr(
         'Параметры ядра, резервное копирование конфигурации и логирование',
         'Core settings, configuration backup and logging',
@@ -3299,7 +3299,7 @@ function createMenuTabsOrderWidget(option, section_id) {
       id: 'settings_ai',
       groupKey: 'settings',
       group: _tr('Настройки', 'Settings'),
-      label: _tr('ИИ и самоисцеление', 'AI & Self-Healing'),
+      label: _tr('ИИ и Watchdog', 'AI & Watchdog'),
       desc: _tr(
         'Автоматический сторож (Watchdog), восстановление и ИИ-агент',
         'Automated Watchdog recovery and AI diagnostics agent',

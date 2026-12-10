@@ -72,5 +72,23 @@ describe('isTabVisibleInUci', () => {
         uciMap({ show_tab_section: '0', show_tab_outbounds: '1' }),
       ),
     ).toBe(false);
+    expect(
+      isTabVisibleInUci('section', uciMap({ show_tab_sections: '0' })),
+    ).toBe(false);
+    expect(
+      isTabVisibleInUci(
+        'section',
+        uciMap({ show_tab_section: '1', show_tab_sections: '0' }),
+      ),
+    ).toBe(true);
+    expect(
+      isTabVisibleInUci(
+        'settings_advanced',
+        uciMap({ show_tab_settings_advanced: '0' }),
+      ),
+    ).toBe(false);
+    expect(
+      isTabVisibleInUci('settings_ai', uciMap({ show_tab_settings_ai: '0' })),
+    ).toBe(false);
   });
 });

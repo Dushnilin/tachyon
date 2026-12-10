@@ -1345,6 +1345,24 @@ pub struct GlobalSettings {
     pub show_tab_updates: bool,
     #[serde(default = "default_true")]
     pub show_tab_telegram: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_outbounds: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_conditions: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_balancers: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_settings_dns: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_settings_network: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_settings_services: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_settings_advanced: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_settings_ai: bool,
+    #[serde(default = "default_true")]
+    pub show_tab_settings_updates: bool,
 
     pub core_bin_path: String,
     pub core_config_path: String,
@@ -1869,6 +1887,15 @@ impl Default for GlobalSettings {
             show_tab_diagnostic: true,
             show_tab_updates: true,
             show_tab_telegram: true,
+            show_tab_outbounds: true,
+            show_tab_conditions: true,
+            show_tab_balancers: true,
+            show_tab_settings_dns: true,
+            show_tab_settings_network: true,
+            show_tab_settings_services: true,
+            show_tab_settings_advanced: true,
+            show_tab_settings_ai: true,
+            show_tab_settings_updates: true,
             core_bin_path: default_core_bin,
             core_config_path: default_core_cfg,
             cache_path: "/tmp/tachyon-core/cache.db".to_string(),
@@ -2288,12 +2315,16 @@ pub struct RoutingSection {
     pub domain_ip_lists: Vec<String>,
     #[serde(default)]
     pub domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domains_raw: Option<String>,
     #[serde(default)]
     pub user_domains: Vec<String>,
     #[serde(default, alias = "excluded_domains")]
     pub exclude_domains: Vec<String>,
     #[serde(default)]
     pub user_subnets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_subnets_raw: Option<String>,
     #[serde(default)]
     pub exclude_subnets: Vec<String>,
     #[serde(default)]
@@ -2633,12 +2664,16 @@ pub struct TrafficCondition {
     pub community_subnets: bool,
     #[serde(default)]
     pub domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domains_raw: Option<String>,
     #[serde(default)]
     pub user_domains: Vec<String>,
     #[serde(default, alias = "excluded_domains")]
     pub exclude_domains: Vec<String>,
     #[serde(default, alias = "ip_cidrs")]
     pub user_subnets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_subnets_raw: Option<String>,
     #[serde(default)]
     pub exclude_subnets: Vec<String>,
     #[serde(default)]
@@ -6608,6 +6643,33 @@ impl RouterStoreData {
                     if let Some(v) = b.opt("show_tab_telegram") {
                         self.settings.show_tab_telegram = parse_bool(v);
                     }
+                    if let Some(v) = b.opt("show_tab_outbounds") {
+                        self.settings.show_tab_outbounds = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_conditions") {
+                        self.settings.show_tab_conditions = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_balancers") {
+                        self.settings.show_tab_balancers = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_settings_dns") {
+                        self.settings.show_tab_settings_dns = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_settings_network") {
+                        self.settings.show_tab_settings_network = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_settings_services") {
+                        self.settings.show_tab_settings_services = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_settings_advanced") {
+                        self.settings.show_tab_settings_advanced = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_settings_ai") {
+                        self.settings.show_tab_settings_ai = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("show_tab_settings_updates") {
+                        self.settings.show_tab_settings_updates = parse_bool(v);
+                    }
                     if let Some(v) = b.opt("disable_quic_mode") {
                         let m = v.trim().to_ascii_lowercase();
                         match m.as_str() {
@@ -7281,9 +7343,23 @@ impl RouterStoreData {
                 }
                 "condition" => {
                     let domains = b.explicit_domain_tokens();
+                    let domains_raw = b.raw_text_with_comments(
+                        &[
+                            "domain",
+                            "domains",
+                            "domain_suffix",
+                            "domain_suffix_text",
+                            "domain_text",
+                        ],
+                        &domains,
+                    );
                     let user_domains = b.clean_tokens(&["user_domains", "user_domains_text"]);
                     let user_subnets =
                         b.clean_tokens(&["user_subnets", "ip_cidr", "ip_cidrs", "subnets"]);
+                    let user_subnets_raw = b.raw_text_with_comments(
+                        &["ip_cidr", "user_subnets", "ip_cidrs", "subnets"],
+                        &user_subnets,
+                    );
                     let mut children = Vec::new();
                     let push_unique_trimmed = |target: &mut Vec<String>, items: Vec<String>| {
                         for item in items {
@@ -7362,9 +7438,11 @@ impl RouterStoreData {
                         community_lists: comm_lists,
                         community_subnets: comm_subnets,
                         domains,
+                        domains_raw,
                         user_domains,
                         exclude_domains: b.excluded_domain_tokens(),
                         user_subnets,
+                        user_subnets_raw,
                         exclude_subnets: b.clean_tokens(&["exclude_subnets"]),
                         asn_list: b.clean_tokens(&["asn_list"]),
                         remote_domain_lists: b.clean_tokens(&[
@@ -8296,6 +8374,16 @@ impl RouterStoreData {
                         }
                     };
                     let domains = b.explicit_domain_tokens();
+                    let domains_raw = b.raw_text_with_comments(
+                        &[
+                            "domain",
+                            "domains",
+                            "domain_suffix",
+                            "domain_suffix_text",
+                            "domain_text",
+                        ],
+                        &domains,
+                    );
                     let user_domains = b.clean_tokens(&["user_domains", "user_domains_text"]);
                     let exclude_domains = b.excluded_domain_tokens();
                     let (sec_comm_subnets, sec_extra_comm_lists) = b.community_subnets_and_lists();
@@ -8307,6 +8395,10 @@ impl RouterStoreData {
                     }
                     let user_subnets =
                         b.clean_tokens(&["user_subnets", "ip_cidr", "ip_cidrs", "subnets"]);
+                    let user_subnets_raw = b.raw_text_with_comments(
+                        &["ip_cidr", "user_subnets", "ip_cidrs", "subnets"],
+                        &user_subnets,
+                    );
                     let exclude_subnets = b.clean_tokens(&["exclude_subnets", "excluded_ip_cidr"]);
                     let active_sel = b
                         .opt("active_selected_tag")
@@ -8461,9 +8553,11 @@ impl RouterStoreData {
                             "local_subnet_lists",
                         ]),
                         domains,
+                        domains_raw,
                         user_domains,
                         exclude_domains,
                         user_subnets,
+                        user_subnets_raw,
                         exclude_subnets,
                         asn_list: b.clean_tokens(&["asn_list"]),
                         geoip_codes: {
@@ -10804,23 +10898,38 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             continue;
         }
         let ex_obj = existing_obj(&sec.id);
-        let domain_extra = resolve_json_domain_field(ex_obj, &sec.domains)
-            .into_iter()
-            .map(|val| ("domain", val))
-            .collect::<Vec<_>>();
+        let mut domain_extra =
+            resolve_json_domain_field(ex_obj, sec.domains_raw.as_deref(), &sec.domains)
+                .into_iter()
+                .map(|val| ("domain", val))
+                .collect::<Vec<_>>();
+        if let Some(ip_val) =
+            resolve_json_subnet_field(ex_obj, sec.user_subnets_raw.as_deref(), &sec.user_subnets)
+        {
+            domain_extra.push(("ip_cidr", ip_val));
+        }
         let is_desync_sec = matches!(
             sec.connection_type.as_str(),
             "desync" | "zapret" | "zapret2"
         ) || matches!(sec.action.as_str(), "desync" | "zapret" | "zapret2");
         let sec_skip: &[&str] = if is_desync_sec {
-            &["domains"]
+            &["domains", "domains_raw", "user_subnets_raw"]
         } else {
-            &["domains", "nfqws2_opt", "nfqws_opt", "byedpi_cmd_opts"]
+            &[
+                "domains",
+                "domains_raw",
+                "user_subnets_raw",
+                "nfqws2_opt",
+                "nfqws_opt",
+                "byedpi_cmd_opts",
+            ]
         };
         let sec_omit: &[&str] = if is_desync_sec {
             &[
                 "domain",
                 "domains",
+                "domains_raw",
+                "user_subnets_raw",
                 "domain_suffix",
                 "domain_suffix_text",
                 "domain_text",
@@ -10832,6 +10941,8 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             &[
                 "domain",
                 "domains",
+                "domains_raw",
+                "user_subnets_raw",
                 "domain_suffix",
                 "domain_suffix_text",
                 "domain_text",
@@ -10875,10 +10986,16 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             continue;
         }
         let ex_obj = existing_obj(&cond.id);
-        let mut cond_extra = resolve_json_domain_field(ex_obj, &cond.domains)
-            .into_iter()
-            .map(|val| ("domain", val))
-            .collect::<Vec<_>>();
+        let mut cond_extra =
+            resolve_json_domain_field(ex_obj, cond.domains_raw.as_deref(), &cond.domains)
+                .into_iter()
+                .map(|val| ("domain", val))
+                .collect::<Vec<_>>();
+        if let Some(ip_val) =
+            resolve_json_subnet_field(ex_obj, cond.user_subnets_raw.as_deref(), &cond.user_subnets)
+        {
+            cond_extra.push(("ip_cidr", ip_val));
+        }
         let ctype_lc = cond.condition_type.trim().to_ascii_lowercase();
         let composite_op = match ctype_lc.as_str() {
             "all" | "and" => Some("and"),
@@ -10914,10 +11031,12 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                     ("exclude_client_ips", "excluded_ips"),
                     ("exclude_domains", "excluded_domains"),
                 ],
-                &["domains"],
+                &["domains", "domains_raw", "user_subnets_raw"],
                 &[
                     "domain",
                     "domains",
+                    "domains_raw",
+                    "user_subnets_raw",
                     "domain_suffix",
                     "domain_suffix_text",
                     "domain_text",
@@ -11546,8 +11665,16 @@ fn extract_explicit_domain_tokens_from_json_obj(
     })
 }
 
+fn raw_lines_have_comments(raw: &str) -> bool {
+    raw.lines().any(|line| {
+        let t = line.trim();
+        t.contains('#') || t.contains("//")
+    })
+}
+
 fn resolve_json_domain_field(
     existing_obj: Option<&serde_json::Map<String, Value>>,
+    stored_raw: Option<&str>,
     domains: &[String],
 ) -> Option<Value> {
     if domains.is_empty() {
@@ -11558,7 +11685,39 @@ fn resolve_json_domain_field(
     {
         return Some(ex_val.clone());
     }
+    if let Some(raw) = stored_raw {
+        let mut parsed = Vec::new();
+        push_clean_tokens_from_str(raw, &mut parsed);
+        if parsed == domains {
+            return Some(Value::String(raw.to_string()));
+        }
+    }
     Some(Value::String(domains.join("\n")))
+}
+
+fn resolve_json_subnet_field(
+    existing_obj: Option<&serde_json::Map<String, Value>>,
+    stored_raw: Option<&str>,
+    subnets: &[String],
+) -> Option<Value> {
+    if subnets.is_empty() {
+        return None;
+    }
+    if let Some(ex_val) =
+        existing_obj.and_then(|o| o.get("ip_cidr").or_else(|| o.get("user_subnets")))
+        && clean_domain_tokens_from_json_value(ex_val) == subnets
+        && matches!(ex_val, Value::String(s) if raw_lines_have_comments(s))
+    {
+        return Some(ex_val.clone());
+    }
+    if let Some(raw) = stored_raw {
+        let mut parsed = Vec::new();
+        push_clean_tokens_from_str(raw, &mut parsed);
+        if parsed == subnets {
+            return Some(Value::String(raw.to_string()));
+        }
+    }
+    None
 }
 
 fn source_type_server_key(stype: &str) -> Option<&'static str> {
@@ -12549,6 +12708,30 @@ impl LegacyUciBlock {
     }
     fn explicit_domain_tokens(&self) -> Vec<String> {
         extract_explicit_domain_tokens_with(|key| self.clean_tokens(&[key]))
+    }
+    fn raw_text_with_comments(&self, keys: &[&str], expected_tokens: &[String]) -> Option<String> {
+        if expected_tokens.is_empty() {
+            return None;
+        }
+        for &key in keys {
+            let candidate = if let Some(arr) = self.lists.get(key)
+                && !arr.is_empty()
+            {
+                Some(arr.join("\n"))
+            } else {
+                self.options.get(key).cloned()
+            };
+            if let Some(raw) = candidate
+                && raw_lines_have_comments(&raw)
+            {
+                let mut parsed = Vec::new();
+                push_clean_tokens_from_str(&raw, &mut parsed);
+                if parsed == expected_tokens {
+                    return Some(raw);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -20390,5 +20573,80 @@ config urltest 'legacy_auto'
 
         store.settings.router_name = "MainHomeRouter".to_string();
         assert_eq!(store.effective_custom_router_name(), "MainHomeRouter");
+    }
+
+    #[test]
+    fn hash_heading_comments_persist_across_reboot_without_existing_issue_761() {
+        let dom_raw = "#### 4pda ####\n4pda.ws\n4pda.to\n#### Gemini / Google AI ####\nai.google.dev\naida.googleapis.com";
+        let ip_raw = "#### Cloud ####\n1.1.1.0/24\n#### Home ####\n10.10.0.0/16";
+        let initial_sections = serde_json::json!({
+            "settings": {
+                ".type": "settings",
+                ".name": "settings",
+                ".index": 0,
+                "show_tab_outbounds": "0",
+                "show_tab_settings_advanced": "0",
+                "show_tab_settings_ai": "0"
+            },
+            "sec_custom": {
+                ".type": "section",
+                ".name": "sec_custom",
+                ".index": 1,
+                "label": "Custom",
+                "enabled": "1",
+                "action": "proxy",
+                "connection_type": "proxy",
+                "domain": dom_raw,
+                "ip_cidr": ip_raw
+            },
+            "cond_custom": {
+                ".type": "condition",
+                ".name": "cond_custom",
+                ".index": 2,
+                "name": "Grouped",
+                "condition_type": "atomic",
+                "domain": dom_raw,
+                "ip_cidr": ip_raw
+            }
+        });
+
+        let mut store = RouterStoreData::factory_defaults();
+        store.import_from_json_sections(initial_sections.as_object().unwrap());
+
+        assert!(!store.settings.show_tab_outbounds);
+        assert!(!store.settings.show_tab_settings_advanced);
+        assert!(!store.settings.show_tab_settings_ai);
+
+        // Simulate reboot: persist RouterStoreData (`tachyon.json`), reload it, and rebuild
+        // `config_sections.json` with `existing = None`.
+        let serialized_store = serde_json::to_string(&store).unwrap();
+        let reloaded_store: RouterStoreData = serde_json::from_str(&serialized_store).unwrap();
+
+        let rebuilt = sync_store_to_json_sections(&reloaded_store, None);
+        assert_eq!(
+            rebuilt["settings"]["show_tab_outbounds"].as_str(),
+            Some("0")
+        );
+        assert_eq!(
+            rebuilt["settings"]["show_tab_settings_advanced"].as_str(),
+            Some("0")
+        );
+        assert_eq!(
+            rebuilt["settings"]["show_tab_settings_ai"].as_str(),
+            Some("0")
+        );
+        assert_eq!(rebuilt["sec_custom"]["domain"].as_str(), Some(dom_raw));
+        assert_eq!(rebuilt["sec_custom"]["ip_cidr"].as_str(), Some(ip_raw));
+        assert_eq!(rebuilt["cond_custom"]["domain"].as_str(), Some(dom_raw));
+        assert_eq!(rebuilt["cond_custom"]["ip_cidr"].as_str(), Some(ip_raw));
+        assert!(rebuilt["sec_custom"].get("domains_raw").is_none());
+        assert!(rebuilt["sec_custom"].get("user_subnets_raw").is_none());
+
+        // Core config compilation must use only cleaned tokens without any `#` heading lines.
+        let compiled = crate::config_gen::compile_core_config(&reloaded_store).unwrap();
+        let compiled_str = compiled.to_string();
+        assert!(!compiled_str.contains("4pda ####"));
+        assert!(compiled_str.contains("4pda.ws"));
+        assert!(compiled_str.contains("1.1.1.0/24"));
     }
 }

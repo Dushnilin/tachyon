@@ -9,6 +9,7 @@ const TAB_OPTION_ALIASES: Record<
   string,
   { canonical: string; legacy: string }
 > = {
+  section: { canonical: 'show_tab_section', legacy: 'show_tab_sections' },
   server: { canonical: 'show_tab_servers', legacy: 'show_tab_server' },
   profile: { canonical: 'show_tab_profiles', legacy: 'show_tab_profile' },
   schedule: { canonical: 'show_tab_parental', legacy: 'show_tab_schedule' },

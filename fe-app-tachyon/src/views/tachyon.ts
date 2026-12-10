@@ -3180,13 +3180,15 @@ const EntryPoint = {
           class: 'cbi-tabmenu tachyon-section-subtabs',
           style: 'margin: 0 0 14px 0;',
         },
-        subTabsDef.map(({ key, label }) => {
+        subTabsDef.map(({ key, label, visId }) => {
+          const isVis = key === 'sections' || isTabVisible(visId);
           const li = E(
             'li',
             {
               class:
                 key === activeSectionSubTab ? 'cbi-tab' : 'cbi-tab-disabled',
               'data-subtab': key,
+              style: isVis ? '' : 'display: none;',
             },
             [
               E(
