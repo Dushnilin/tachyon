@@ -2415,12 +2415,20 @@ function createConditionsContent(section) {
     }
     unsetIfPresent(sectionId, 'ip_cidr_text');
     syncConditionOptionToParentSection(sectionId, 'ip_cidr_text', null);
+    for (const legacyKey of ['user_subnets', 'ip_cidrs', 'subnets']) {
+      unsetIfPresent(sectionId, legacyKey);
+      syncConditionOptionToParentSection(sectionId, legacyKey, null);
+    }
   };
   o.remove = function (sectionId) {
     unsetIfPresent(sectionId, 'ip_cidr');
     unsetIfPresent(sectionId, 'ip_cidr_text');
     syncConditionOptionToParentSection(sectionId, 'ip_cidr', null);
     syncConditionOptionToParentSection(sectionId, 'ip_cidr_text', null);
+    for (const legacyKey of ['user_subnets', 'ip_cidrs', 'subnets']) {
+      unsetIfPresent(sectionId, legacyKey);
+      syncConditionOptionToParentSection(sectionId, legacyKey, null);
+    }
   };
 
   o = section.taboption(

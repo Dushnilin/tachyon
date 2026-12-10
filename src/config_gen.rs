@@ -26301,6 +26301,11 @@ fn resolve_section_outbound(
                     sel_outbounds.push(t.clone());
                 }
             }
+            if let Some(fp_target) = section_runtime_fail_policy_target(sec)
+                && !sel_outbounds.iter().any(|existing| existing == fp_target)
+            {
+                sel_outbounds.push(fp_target.to_string());
+            }
             let default_bal = if !active_sel.is_empty()
                 && let Some(matched) = find_matching_outbound_tag(&sel_outbounds, active_sel)
             {
@@ -26330,6 +26335,22 @@ fn resolve_section_outbound(
         .to_string();
     }
     if candidate_tags.len() == 1 {
+        if let Some(fp_target) = section_runtime_fail_policy_target(sec)
+            && candidate_tags[0] != fp_target
+        {
+            let sel_tag = format!("sel-{}", sec.id);
+            if !seen_outbound_tags.contains_key(&sel_tag) {
+                seen_outbound_tags.insert(sel_tag.clone(), true);
+                outbounds.push(json!({
+                    "type": "selector",
+                    "tag": sel_tag,
+                    "outbounds": [candidate_tags[0].clone(), fp_target.to_string()],
+                    "default": candidate_tags[0].clone(),
+                    "interrupt_exist_connections": false
+                }));
+            }
+            return sel_tag;
+        }
         return candidate_tags[0].clone();
     }
 
@@ -26343,15 +26364,29 @@ fn resolve_section_outbound(
         } else {
             candidate_tags[0].clone()
         };
+        let mut sel_outbounds = candidate_tags;
+        if let Some(fp_target) = section_runtime_fail_policy_target(sec)
+            && !sel_outbounds.iter().any(|existing| existing == fp_target)
+        {
+            sel_outbounds.push(fp_target.to_string());
+        }
         outbounds.push(json!({
             "type": "selector",
             "tag": sel_tag,
-            "outbounds": candidate_tags,
+            "outbounds": sel_outbounds,
             "default": default_tag,
             "interrupt_exist_connections": false
         }));
     }
     sel_tag
+}
+
+fn section_runtime_fail_policy_target(sec: &RoutingSection) -> Option<&'static str> {
+    match sec.fail_policy.trim().to_ascii_lowercase().as_str() {
+        "direct" => Some("direct"),
+        "block" | "isolate" | "reject" | "drop" => Some("block"),
+        _ => None,
+    }
 }
 
 fn normalize_sticky_hash(raw: &str) -> Vec<&'static str> {
@@ -47587,5 +47622,135 @@ proxies:
             idx_hijack < idx_reject,
             "hijack-dns (idx={idx_hijack}) must precede LAN isolation reject (idx={idx_reject})"
         );
+    }
+
+    #[test]
+    fn test_section_fail_policy_includes_fallback_in_selector() {
+        let store = RouterStoreData {
+            outbound_sources: vec![
+                OutboundSource {
+                    id: "sub1".to_string(),
+                    enabled: true,
+                    source_type: "urls".to_string(),
+                    proxy_links: vec![
+                        "vless://11111111-1111-4111-8111-111111111111@198.51.100.1:443?type=tcp#Germany"
+                            .to_string(),
+                        "vless://22222222-2222-4222-8222-222222222222@198.51.100.2:443?type=tcp#Netherlands"
+                            .to_string(),
+                    ],
+                    ..Default::default()
+                },
+                OutboundSource {
+                    id: "sub_single".to_string(),
+                    enabled: true,
+                    source_type: "urls".to_string(),
+                    proxy_links: vec![
+                        "vless://33333333-3333-4333-8333-333333333333@198.51.100.3:443?type=tcp#SingleGermany"
+                            .to_string(),
+                    ],
+                    ..Default::default()
+                },
+            ],
+            balancers: vec![BalancerConfig {
+                id: "Stability".to_string(),
+                enabled: true,
+                name: "Stability".to_string(),
+                balancer_type: "urltest".to_string(),
+                mode: "urltest".to_string(),
+                testing_url: "https://www.gstatic.com/generate_204".to_string(),
+                ..Default::default()
+            }],
+            sections: vec![
+                // 1. Stability (URLTest) + Fail-Open (`direct`) -> `sel-vpn` has `direct`, `bal-vpn-Stability` does not.
+                RoutingSection {
+                    id: "vpn".to_string(),
+                    enabled: true,
+                    label: "VPN".to_string(),
+                    action: "proxy".to_string(),
+                    connection_type: "vless".to_string(),
+                    outbound_source_refs: vec!["sub1".to_string()],
+                    balancer_refs: vec!["Stability".to_string()],
+                    fail_policy: "direct".to_string(),
+                    user_domains: vec!["example.org".to_string()],
+                    ..Default::default()
+                },
+                // 2. Single outbound + Fail-Open (`direct`) -> wrapped in `sel-single_open` with `direct`.
+                RoutingSection {
+                    id: "single_open".to_string(),
+                    enabled: true,
+                    label: "SingleOpen".to_string(),
+                    action: "proxy".to_string(),
+                    connection_type: "vless".to_string(),
+                    outbound_source_refs: vec!["sub_single".to_string()],
+                    fail_policy: "direct".to_string(),
+                    user_domains: vec!["single-open.example".to_string()],
+                    ..Default::default()
+                },
+                // 3. Multi outbound + Fail-Closed (`block`) -> `sel-closed` has `block` and no `direct`.
+                RoutingSection {
+                    id: "closed".to_string(),
+                    enabled: true,
+                    label: "Closed".to_string(),
+                    action: "proxy".to_string(),
+                    connection_type: "vless".to_string(),
+                    outbound_source_refs: vec!["sub1".to_string()],
+                    fail_policy: "block".to_string(),
+                    user_domains: vec!["closed.example".to_string()],
+                    ..Default::default()
+                },
+                // 4. Fail-policy `keep` -> neither `direct` nor `block` added to selector.
+                RoutingSection {
+                    id: "keep_sec".to_string(),
+                    enabled: true,
+                    label: "Keep".to_string(),
+                    action: "proxy".to_string(),
+                    connection_type: "vless".to_string(),
+                    outbound_source_refs: vec!["sub1".to_string()],
+                    fail_policy: "keep".to_string(),
+                    user_domains: vec!["keep.example".to_string()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let cfg = compile_core_config(&store).expect("compile fail_policy selectors");
+        let obs = cfg["outbounds"].as_array().expect("outbounds");
+        let find_ob = |tag: &str| {
+            obs.iter()
+                .find(|o| o["tag"] == tag)
+                .unwrap_or_else(|| panic!("missing outbound {tag}"))
+        };
+
+        let sel_vpn = find_ob("sel-vpn");
+        assert_eq!(sel_vpn["default"], json!("bal-vpn-Stability"));
+        let sel_vpn_members = sel_vpn["outbounds"].as_array().unwrap();
+        assert!(sel_vpn_members.contains(&json!("bal-vpn-Stability")));
+        assert!(sel_vpn_members.contains(&json!("direct")));
+
+        let bal_vpn = find_ob("bal-vpn-Stability");
+        assert!(
+            !bal_vpn["outbounds"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("direct"))
+        );
+
+        let sel_single = find_ob("sel-single_open");
+        assert_eq!(sel_single["type"], json!("selector"));
+        let single_members = sel_single["outbounds"].as_array().unwrap();
+        assert_eq!(single_members.len(), 2);
+        assert_eq!(single_members[1], json!("direct"));
+        assert_eq!(sel_single["default"], single_members[0]);
+
+        let sel_closed = find_ob("sel-closed");
+        let closed_members = sel_closed["outbounds"].as_array().unwrap();
+        assert!(closed_members.contains(&json!("block")));
+        assert!(!closed_members.contains(&json!("direct")));
+
+        let sel_keep = find_ob("sel-keep_sec");
+        let keep_members = sel_keep["outbounds"].as_array().unwrap();
+        assert!(!keep_members.contains(&json!("direct")));
+        assert!(!keep_members.contains(&json!("block")));
     }
 }

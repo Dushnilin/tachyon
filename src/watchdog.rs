@@ -88,8 +88,28 @@ pub struct WatchdogState {
     pub cached_store_generation: u64,
     pub cached_wan6_available: bool,
     pub cached_desired_digest: String,
+    pub section_fail_policies: HashMap<String, SectionFailPolicyState>,
     #[cfg(feature = "monitoring-full")]
     pub monitoring: Box<WatchdogMonitoringState>,
+}
+
+/// Per-section runtime state for `fail_policy` (`direct` / `block`) probes and switching.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SectionFailPolicyState {
+    pub tripped: bool,
+    pub original_target: String,
+    pub fallback_target: String,
+    pub fail_streak: u32,
+    pub recover_streak: u32,
+    pub last_probe_ts: i64,
+    pub last_switch_ts: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SectionFailPolicyAction {
+    None,
+    ActivateFallback { target: String },
+    RestoreOriginal { target: String },
 }
 
 #[cfg(feature = "monitoring-full")]
@@ -136,6 +156,7 @@ impl Default for WatchdogState {
             cached_store_generation: u64::MAX,
             cached_wan6_available: false,
             cached_desired_digest: String::new(),
+            section_fail_policies: HashMap::new(),
             #[cfg(feature = "monitoring-full")]
             monitoring: Box::default(),
         }
@@ -1355,6 +1376,12 @@ fn run_watchdog_prep_light_boxed<'a>(
         ))
         .await;
         Box::pin(maybe_tick_routing_profiles(core, now)).await;
+        Box::pin(maybe_tick_section_fail_policy(
+            core,
+            core_alive && !manual_stop,
+            now,
+        ))
+        .await;
         if core_alive && !manual_stop {
             let _ = Box::pin(core.sync_network_state("watchdog_uplink")).await;
         }
@@ -1497,6 +1524,12 @@ fn run_watchdog_prep_full_boxed<'a>(
         ))
         .await;
         Box::pin(maybe_tick_routing_profiles(core, now)).await;
+        Box::pin(maybe_tick_section_fail_policy(
+            core,
+            core_alive && !manual_stop,
+            now,
+        ))
+        .await;
         if core_alive && !manual_stop {
             let _ = Box::pin(core.sync_network_state("watchdog_uplink")).await;
         }
@@ -3695,6 +3728,464 @@ async fn maybe_tick_routing_profiles(core: &CoreManager, now: i64) {
     .await;
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SectionFailPolicyThresholds {
+    pub fail_threshold: u32,
+    pub recover_threshold: u32,
+    pub cooldown_secs: i64,
+}
+
+pub(crate) fn evaluate_section_fail_policy_step(
+    state: &mut SectionFailPolicyState,
+    current_selected: &str,
+    fallback_target: &str,
+    probe_ok: bool,
+    direct_ok: Option<bool>,
+    thresholds: SectionFailPolicyThresholds,
+    now: i64,
+) -> SectionFailPolicyAction {
+    let fail_req = thresholds.fail_threshold.max(1);
+    let recover_req = thresholds.recover_threshold.max(1);
+    let cooldown = thresholds.cooldown_secs.max(0);
+
+    if !state.tripped {
+        if probe_ok {
+            state.fail_streak = 0;
+            return SectionFailPolicyAction::None;
+        }
+        state.fail_streak = state.fail_streak.saturating_add(1);
+        if state.fail_streak < fail_req {
+            return SectionFailPolicyAction::None;
+        }
+        if state.last_switch_ts > 0 && now.saturating_sub(state.last_switch_ts) < cooldown {
+            return SectionFailPolicyAction::None;
+        }
+        if fallback_target == "direct" && direct_ok == Some(false) {
+            return SectionFailPolicyAction::None;
+        }
+        state.original_target = current_selected.to_string();
+        state.fallback_target = fallback_target.to_string();
+        state.tripped = true;
+        state.fail_streak = 0;
+        state.recover_streak = 0;
+        state.last_switch_ts = now;
+        return SectionFailPolicyAction::ActivateFallback {
+            target: fallback_target.to_string(),
+        };
+    }
+
+    if probe_ok {
+        state.recover_streak = state.recover_streak.saturating_add(1);
+        if state.recover_streak >= recover_req {
+            let restore = state.original_target.clone();
+            state.tripped = false;
+            state.fail_streak = 0;
+            state.recover_streak = 0;
+            state.last_switch_ts = now;
+            return SectionFailPolicyAction::RestoreOriginal { target: restore };
+        }
+    } else {
+        state.recover_streak = 0;
+    }
+    SectionFailPolicyAction::None
+}
+
+struct FailPolicySectionConfig {
+    id: String,
+    label: String,
+    fallback_target: &'static str,
+    fail_policy_urls: Vec<String>,
+    timeout_ms: u32,
+    fail_threshold: u32,
+    recover_threshold: u32,
+    cooldown_secs: i64,
+    check_direct: bool,
+    check_interval: i64,
+    recover_interval: i64,
+    expected_status: String,
+    bal_testing_urls: HashMap<String, String>,
+    default_bal_testing_url: Option<String>,
+    section_health_url: String,
+    global_latency_url: String,
+}
+
+async fn maybe_tick_section_fail_policy(core: &CoreManager, core_alive: bool, now: i64) {
+    if !core_alive {
+        return;
+    }
+
+    let (global_enabled, configs) = {
+        let d = core.state.data.read().await;
+        if !d.settings.section_failover_enabled {
+            (false, Vec::new())
+        } else {
+            let bal_map: HashMap<&str, &crate::store::BalancerConfig> =
+                d.balancers.iter().map(|b| (b.id.as_str(), b)).collect();
+            let global_threshold = d.settings.section_failover_threshold;
+            let global_latency_url = d.settings.latency_test_url.trim().to_string();
+            let mut list = Vec::new();
+            for sec in &d.sections {
+                if !sec.enabled || sec.id.trim().is_empty() {
+                    continue;
+                }
+                let act = sec.action.trim().to_ascii_lowercase();
+                let conn = sec.connection_type.trim().to_ascii_lowercase();
+                if matches!(
+                    act.as_str(),
+                    "direct" | "bypass" | "block" | "dns" | "hosts"
+                ) || matches!(
+                    conn.as_str(),
+                    "direct" | "bypass" | "block" | "dns" | "hosts"
+                ) {
+                    continue;
+                }
+                let fallback_target = match sec.fail_policy.trim().to_ascii_lowercase().as_str() {
+                    "direct" => "direct",
+                    "block" | "isolate" | "reject" | "drop" => "block",
+                    _ => continue,
+                };
+                let mut bal_testing_urls = HashMap::new();
+                let mut default_bal_testing_url = None;
+                for bal_ref in &sec.balancer_refs {
+                    if let Some(bal) = bal_map.get(bal_ref.as_str())
+                        && bal.enabled
+                    {
+                        let url = bal.testing_url.trim();
+                        if !url.is_empty() {
+                            if default_bal_testing_url.is_none() {
+                                default_bal_testing_url = Some(url.to_string());
+                            }
+                            bal_testing_urls
+                                .insert(format!("bal-{}-{}", sec.id, bal.id), url.to_string());
+                        }
+                    }
+                }
+                let fail_threshold = if sec.fail_policy_threshold > 0 {
+                    sec.fail_policy_threshold
+                } else if global_threshold > 0 {
+                    global_threshold
+                } else {
+                    3
+                };
+                list.push(FailPolicySectionConfig {
+                    id: sec.id.clone(),
+                    label: if sec.label.trim().is_empty() {
+                        sec.id.clone()
+                    } else {
+                        sec.label.clone()
+                    },
+                    fallback_target,
+                    fail_policy_urls: sec.fail_policy_urls.clone(),
+                    timeout_ms: if sec.fail_policy_timeout == 0 {
+                        3000
+                    } else {
+                        sec.fail_policy_timeout
+                    },
+                    fail_threshold,
+                    recover_threshold: if sec.fail_policy_recover_threshold == 0 {
+                        2
+                    } else {
+                        sec.fail_policy_recover_threshold
+                    },
+                    cooldown_secs: sec.fail_policy_cooldown as i64,
+                    check_direct: sec.fail_policy_check_direct,
+                    check_interval: (if sec.fail_policy_check_interval == 0 {
+                        15
+                    } else {
+                        sec.fail_policy_check_interval
+                    })
+                    .max(5) as i64,
+                    recover_interval: (if sec.fail_policy_recover_interval == 0 {
+                        30
+                    } else {
+                        sec.fail_policy_recover_interval
+                    })
+                    .max(5) as i64,
+                    expected_status: sec.fail_policy_expected_status.clone(),
+                    bal_testing_urls,
+                    default_bal_testing_url,
+                    section_health_url: sec.section_health_url.trim().to_string(),
+                    global_latency_url: global_latency_url.clone(),
+                });
+            }
+            (true, list)
+        }
+    };
+
+    if !global_enabled || configs.is_empty() {
+        let mut wd = core.watchdog.lock().await;
+        wd.section_fail_policies.clear();
+        return;
+    }
+
+    let due_configs: Vec<(FailPolicySectionConfig, SectionFailPolicyState)> = {
+        let mut wd = core.watchdog.lock().await;
+        let active_ids: std::collections::HashSet<&str> =
+            configs.iter().map(|c| c.id.as_str()).collect();
+        wd.section_fail_policies
+            .retain(|id, _| active_ids.contains(id.as_str()));
+        let mut due = Vec::new();
+        for cfg in configs {
+            let st = wd
+                .section_fail_policies
+                .get(&cfg.id)
+                .cloned()
+                .unwrap_or_default();
+            let interval = if st.tripped {
+                cfg.recover_interval
+            } else {
+                cfg.check_interval
+            };
+            if st.last_probe_ts == 0 || now.saturating_sub(st.last_probe_ts) >= interval {
+                due.push((cfg, st));
+            }
+        }
+        due
+    };
+
+    if due_configs.is_empty() {
+        return;
+    }
+
+    let Ok(proxies_val) = Box::pin(core.clash_request("GET", "/proxies", None)).await else {
+        return;
+    };
+    let Some(proxies_map) = proxies_val.get("proxies").and_then(Value::as_object) else {
+        return;
+    };
+
+    struct ProbeOutcome {
+        cfg: FailPolicySectionConfig,
+        selector_tag: String,
+        current_now: String,
+        reset_only: bool,
+        probe_ok: bool,
+        direct_ok: Option<bool>,
+    }
+
+    let mut outcomes = Vec::with_capacity(due_configs.len());
+    for (cfg, st) in due_configs {
+        let selector_tag = format!("sel-{}", cfg.id);
+        let Some(sel_obj) = proxies_map.get(&selector_tag) else {
+            continue;
+        };
+        let all_members: Vec<&str> = sel_obj
+            .get("all")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if !all_members.contains(&cfg.fallback_target) {
+            continue;
+        }
+        let current_now = sel_obj
+            .get("now")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if current_now.is_empty() {
+            continue;
+        }
+
+        if (!st.tripped && (current_now == "direct" || current_now == "block"))
+            || (st.tripped && current_now != cfg.fallback_target)
+        {
+            outcomes.push(ProbeOutcome {
+                cfg,
+                selector_tag,
+                current_now,
+                reset_only: true,
+                probe_ok: false,
+                direct_ok: None,
+            });
+            continue;
+        }
+
+        let probe_target = if st.tripped {
+            if !st.original_target.is_empty() && all_members.contains(&st.original_target.as_str())
+            {
+                st.original_target.clone()
+            } else if let Some(first) = all_members
+                .iter()
+                .copied()
+                .find(|m| *m != "direct" && *m != "block")
+            {
+                first.to_string()
+            } else {
+                continue;
+            }
+        } else {
+            current_now.clone()
+        };
+
+        let mut probe_urls: Vec<String> = cfg
+            .fail_policy_urls
+            .iter()
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+            .collect();
+        if probe_urls.is_empty() {
+            if let Some(bal_url) = cfg
+                .bal_testing_urls
+                .get(&probe_target)
+                .or(cfg.default_bal_testing_url.as_ref())
+            {
+                probe_urls.push(bal_url.clone());
+            } else if !cfg.section_health_url.is_empty() {
+                probe_urls.push(cfg.section_health_url.clone());
+            } else if !cfg.global_latency_url.is_empty() {
+                probe_urls.push(cfg.global_latency_url.clone());
+            } else {
+                probe_urls.push("https://www.gstatic.com/generate_204".to_string());
+            }
+        }
+
+        let probe_ok = Box::pin(core.probe_outbound_fail_policy(
+            &probe_target,
+            &probe_urls,
+            cfg.timeout_ms,
+            &cfg.expected_status,
+        ))
+        .await;
+
+        let direct_ok = if !st.tripped
+            && !probe_ok
+            && st.fail_streak.saturating_add(1) >= cfg.fail_threshold
+            && cfg.fallback_target == "direct"
+            && cfg.check_direct
+        {
+            Some(
+                Box::pin(core.probe_outbound_fail_policy(
+                    "direct",
+                    &probe_urls,
+                    cfg.timeout_ms,
+                    &cfg.expected_status,
+                ))
+                .await,
+            )
+        } else {
+            None
+        };
+
+        outcomes.push(ProbeOutcome {
+            cfg,
+            selector_tag,
+            current_now,
+            reset_only: false,
+            probe_ok,
+            direct_ok,
+        });
+    }
+
+    if outcomes.is_empty() {
+        return;
+    }
+
+    struct PendingSwitch {
+        section_id: String,
+        section_label: String,
+        selector_tag: String,
+        target: String,
+        is_activate: bool,
+        prev_tripped: bool,
+        prev_original_target: String,
+    }
+
+    let pending_switches: Vec<PendingSwitch> = {
+        let mut wd = core.watchdog.lock().await;
+        let mut switches = Vec::new();
+        for out in outcomes {
+            let entry = wd
+                .section_fail_policies
+                .entry(out.cfg.id.clone())
+                .or_default();
+            entry.last_probe_ts = now;
+            if out.reset_only {
+                entry.tripped = false;
+                entry.fail_streak = 0;
+                entry.recover_streak = 0;
+                continue;
+            }
+            let prev_tripped = entry.tripped;
+            let prev_original_target = entry.original_target.clone();
+            match evaluate_section_fail_policy_step(
+                entry,
+                &out.current_now,
+                out.cfg.fallback_target,
+                out.probe_ok,
+                out.direct_ok,
+                SectionFailPolicyThresholds {
+                    fail_threshold: out.cfg.fail_threshold,
+                    recover_threshold: out.cfg.recover_threshold,
+                    cooldown_secs: out.cfg.cooldown_secs,
+                },
+                now,
+            ) {
+                SectionFailPolicyAction::None => {}
+                SectionFailPolicyAction::ActivateFallback { target } => {
+                    switches.push(PendingSwitch {
+                        section_id: out.cfg.id,
+                        section_label: out.cfg.label,
+                        selector_tag: out.selector_tag,
+                        target,
+                        is_activate: true,
+                        prev_tripped,
+                        prev_original_target,
+                    });
+                }
+                SectionFailPolicyAction::RestoreOriginal { target } => {
+                    switches.push(PendingSwitch {
+                        section_id: out.cfg.id,
+                        section_label: out.cfg.label,
+                        selector_tag: out.selector_tag,
+                        target,
+                        is_activate: false,
+                        prev_tripped,
+                        prev_original_target,
+                    });
+                }
+            }
+        }
+        switches
+    };
+
+    for sw in pending_switches {
+        let encoded = crate::store::url_encode_component(&sw.selector_tag);
+        let payload = json!({ "name": sw.target }).to_string();
+        if Box::pin(core.clash_request("PUT", &format!("/proxies/{encoded}"), Some(&payload)))
+            .await
+            .is_ok()
+        {
+            let mut live = core.state.live.write().await;
+            if sw.is_activate {
+                live.push_event(
+                    "warn",
+                    "fail_policy",
+                    &format!(
+                        "Section '{}' ({}) activated fail_policy -> '{}'",
+                        sw.section_label, sw.selector_tag, sw.target
+                    ),
+                );
+            } else {
+                live.push_event(
+                    "info",
+                    "fail_policy",
+                    &format!(
+                        "Section '{}' ({}) recovered and restored '{}'",
+                        sw.section_label, sw.selector_tag, sw.target
+                    ),
+                );
+            }
+        } else {
+            let mut wd = core.watchdog.lock().await;
+            if let Some(entry) = wd.section_fail_policies.get_mut(&sw.section_id) {
+                entry.tripped = sw.prev_tripped;
+                entry.original_target = sw.prev_original_target;
+            }
+        }
+    }
+}
+
 async fn maybe_tick_wan_failover(core: &CoreManager, can_reload_core: bool, now: i64) {
     let enabled = core.state.data.read().await.settings.wan_failover_enabled;
     if !enabled {
@@ -5071,5 +5562,194 @@ default dev pppoe-wan scope link
             plan_dns_escalation(1045, 1000, 6, true, false, true),
             DnsEscalationStep::L4Rollback
         );
+    }
+
+    #[test]
+    fn test_section_fail_policy_transitions_direct_block_and_recovery() {
+        let mut st = SectionFailPolicyState::default();
+        let default_t = SectionFailPolicyThresholds {
+            fail_threshold: 3,
+            recover_threshold: 2,
+            cooldown_secs: 60,
+        };
+        let fast_t = SectionFailPolicyThresholds {
+            fail_threshold: 1,
+            recover_threshold: 2,
+            cooldown_secs: 60,
+        };
+        let instant_t = SectionFailPolicyThresholds {
+            fail_threshold: 1,
+            recover_threshold: 1,
+            cooldown_secs: 0,
+        };
+
+        // Fails 1 & 2 (< threshold 3): do not trip yet.
+        assert_eq!(
+            evaluate_section_fail_policy_step(
+                &mut st,
+                "bal-vpn-Stability",
+                "direct",
+                false,
+                Some(true),
+                default_t,
+                100,
+            ),
+            SectionFailPolicyAction::None
+        );
+        assert_eq!(st.fail_streak, 1);
+        assert!(!st.tripped);
+
+        assert_eq!(
+            evaluate_section_fail_policy_step(
+                &mut st,
+                "bal-vpn-Stability",
+                "direct",
+                false,
+                Some(true),
+                default_t,
+                115,
+            ),
+            SectionFailPolicyAction::None
+        );
+        assert_eq!(st.fail_streak, 2);
+
+        // Fail 3 with direct_ok == Some(false) (WAN offline): veto switching to direct.
+        assert_eq!(
+            evaluate_section_fail_policy_step(
+                &mut st,
+                "bal-vpn-Stability",
+                "direct",
+                false,
+                Some(false),
+                default_t,
+                130,
+            ),
+            SectionFailPolicyAction::None
+        );
+        assert!(!st.tripped);
+
+        // Fail 4 with direct_ok == Some(true): trip Fail-Open to direct and remember target.
+        assert_eq!(
+            evaluate_section_fail_policy_step(
+                &mut st,
+                "bal-vpn-Stability",
+                "direct",
+                false,
+                Some(true),
+                default_t,
+                145,
+            ),
+            SectionFailPolicyAction::ActivateFallback {
+                target: "direct".to_string()
+            }
+        );
+        assert!(st.tripped);
+        assert_eq!(st.original_target, "bal-vpn-Stability");
+
+        // Tripped failure resets recovery streak.
+        assert_eq!(
+            evaluate_section_fail_policy_step(
+                &mut st, "direct", "direct", false, None, default_t, 175,
+            ),
+            SectionFailPolicyAction::None
+        );
+        assert_eq!(st.recover_streak, 0);
+
+        // 1st healthy probe: need 2 consecutive successes.
+        assert_eq!(
+            evaluate_section_fail_policy_step(
+                &mut st, "direct", "direct", true, None, default_t, 205,
+            ),
+            SectionFailPolicyAction::None
+        );
+        assert_eq!(st.recover_streak, 1);
+
+        // 2nd healthy probe: restore original target.
+        assert_eq!(
+            evaluate_section_fail_policy_step(
+                &mut st, "direct", "direct", true, None, default_t, 235,
+            ),
+            SectionFailPolicyAction::RestoreOriginal {
+                target: "bal-vpn-Stability".to_string()
+            }
+        );
+        assert!(!st.tripped);
+        assert_eq!(st.last_switch_ts, 235);
+
+        // Fail within cooldown (235 + 15 < 235 + 60) even after threshold reached -> suppressed.
+        assert_eq!(
+            evaluate_section_fail_policy_step(
+                &mut st,
+                "bal-vpn-Stability",
+                "direct",
+                false,
+                None,
+                fast_t,
+                250,
+            ),
+            SectionFailPolicyAction::None
+        );
+        assert!(!st.tripped);
+
+        // After cooldown (300 - 235 >= 60), direct_ok == None (check_direct=false) trips cleanly.
+        assert_eq!(
+            evaluate_section_fail_policy_step(
+                &mut st,
+                "bal-vpn-Stability",
+                "direct",
+                false,
+                None,
+                fast_t,
+                300,
+            ),
+            SectionFailPolicyAction::ActivateFallback {
+                target: "direct".to_string()
+            }
+        );
+        assert!(st.tripped);
+
+        // Fail-Closed (`block`) ignores direct_ok=Some(false) and still trips to `block`.
+        let mut st_block = SectionFailPolicyState::default();
+        assert_eq!(
+            evaluate_section_fail_policy_step(
+                &mut st_block,
+                "node-1",
+                "block",
+                false,
+                Some(false),
+                instant_t,
+                100,
+            ),
+            SectionFailPolicyAction::ActivateFallback {
+                target: "block".to_string()
+            }
+        );
+        assert_eq!(
+            evaluate_section_fail_policy_step(
+                &mut st_block,
+                "block",
+                "block",
+                true,
+                None,
+                instant_t,
+                130,
+            ),
+            SectionFailPolicyAction::RestoreOriginal {
+                target: "node-1".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn test_is_delay_probe_response_ok() {
+        assert!(CoreManager::is_delay_probe_response_ok(
+            &json!({ "delay": 124 })
+        ));
+        assert!(!CoreManager::is_delay_probe_response_ok(
+            &json!({ "delay": 0 })
+        ));
+        assert!(!CoreManager::is_delay_probe_response_ok(
+            &json!({ "message": "Service Unavailable" })
+        ));
     }
 }

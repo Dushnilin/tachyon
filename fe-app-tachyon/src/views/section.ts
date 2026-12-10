@@ -10062,6 +10062,12 @@ function addTextConditionField(section, config) {
     }
     unsetIfPresent(section_id, `${config.key}_text_mode`);
     syncLinkedConditionOption(section_id, `${config.key}_text_mode`, null);
+    if (config.key === 'ip_cidr') {
+      for (const legacyKey of ['user_subnets', 'ip_cidrs', 'subnets']) {
+        unsetIfPresent(section_id, legacyKey);
+        syncLinkedConditionOption(section_id, legacyKey, null);
+      }
+    }
 
     if (typeof config.afterWrite === 'function') {
       config.afterWrite(section_id);
@@ -10081,6 +10087,12 @@ function addTextConditionField(section, config) {
     }
     unsetIfPresent(section_id, `${config.key}_text_mode`);
     syncLinkedConditionOption(section_id, `${config.key}_text_mode`, null);
+    if (config.key === 'ip_cidr') {
+      for (const legacyKey of ['user_subnets', 'ip_cidrs', 'subnets']) {
+        unsetIfPresent(section_id, legacyKey);
+        syncLinkedConditionOption(section_id, legacyKey, null);
+      }
+    }
     if (typeof config.afterWrite === 'function') {
       config.afterWrite(section_id);
     }

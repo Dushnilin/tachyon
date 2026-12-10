@@ -6522,6 +6522,51 @@ impl CoreManager {
         0
     }
 
+    /// Evaluate whether a Clash `/proxies/{tag}/delay` response indicates at least one responsive outbound.
+    pub(crate) fn is_delay_probe_response_ok(resp: &Value) -> bool {
+        resp.get("delay")
+            .and_then(Value::as_u64)
+            .is_some_and(|ms| ms > 0)
+    }
+
+    /// Probe an outbound or balancer group via `GET /proxies/{tag}/delay` against each configured URL.
+    /// Returns `true` as soon as any URL responds with a positive delay.
+    pub async fn probe_outbound_fail_policy(
+        &self,
+        tag: &str,
+        urls: &[String],
+        timeout_ms: u32,
+        expected_status: &str,
+    ) -> bool {
+        let clamped_timeout = timeout_ms.clamp(500, 30_000);
+        let encoded_tag = crate::store::url_encode_component(tag);
+        let expected_trimmed = expected_status.trim();
+        let expected_suffix = if expected_trimmed.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "&expected={}",
+                crate::store::url_encode_component(expected_trimmed)
+            )
+        };
+        for raw_url in urls {
+            let trimmed = raw_url.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let encoded_url = crate::store::url_encode_component(trimmed);
+            let path = format!(
+                "/proxies/{encoded_tag}/delay?url={encoded_url}&timeout={clamped_timeout}{expected_suffix}"
+            );
+            if let Ok(resp) = self.clash_request("GET", &path, None).await
+                && Self::is_delay_probe_response_ok(&resp)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Probe exit IP of a specific outbound node via `tachyon-core` `GET /proxies/:name/exit`.
     pub async fn probe_node_exit_ip(&self, tag: &str) -> Value {
         let encoded = crate::store::url_encode_component(tag);

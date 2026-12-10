@@ -7634,8 +7634,7 @@ impl RouterStoreData {
                         &domains,
                     );
                     let user_domains = b.clean_tokens(&["user_domains", "user_domains_text"]);
-                    let user_subnets =
-                        b.clean_tokens(&["user_subnets", "ip_cidr", "ip_cidrs", "subnets"]);
+                    let user_subnets = b.explicit_subnet_tokens();
                     let user_subnets_raw = b.raw_text_with_comments(
                         &["ip_cidr", "user_subnets", "ip_cidrs", "subnets"],
                         &user_subnets,
@@ -8673,8 +8672,7 @@ impl RouterStoreData {
                             sec_comm_lists.push(c);
                         }
                     }
-                    let user_subnets =
-                        b.clean_tokens(&["user_subnets", "ip_cidr", "ip_cidrs", "subnets"]);
+                    let user_subnets = b.explicit_subnet_tokens();
                     let user_subnets_raw = b.raw_text_with_comments(
                         &["ip_cidr", "user_subnets", "ip_cidrs", "subnets"],
                         &user_subnets,
@@ -11230,6 +11228,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             &[
                 "domains",
                 "domains_raw",
+                "user_subnets",
                 "user_subnets_raw",
                 "mode_overrides",
             ]
@@ -11237,6 +11236,7 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
             &[
                 "domains",
                 "domains_raw",
+                "user_subnets",
                 "user_subnets_raw",
                 "mode_overrides",
                 "nfqws2_opt",
@@ -11249,7 +11249,12 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 "domain",
                 "domains",
                 "domains_raw",
+                "user_subnets",
                 "user_subnets_raw",
+                "ip_cidr",
+                "ip_cidr_text",
+                "ip_cidrs",
+                "subnets",
                 "domain_suffix",
                 "domain_suffix_text",
                 "domain_text",
@@ -11262,7 +11267,12 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                 "domain",
                 "domains",
                 "domains_raw",
+                "user_subnets",
                 "user_subnets_raw",
+                "ip_cidr",
+                "ip_cidr_text",
+                "ip_cidrs",
+                "subnets",
                 "domain_suffix",
                 "domain_suffix_text",
                 "domain_text",
@@ -11351,12 +11361,17 @@ pub fn sync_store_to_json_sections(store: &RouterStoreData, existing: Option<&Va
                     ("exclude_client_ips", "excluded_ips"),
                     ("exclude_domains", "excluded_domains"),
                 ],
-                &["domains", "domains_raw", "user_subnets_raw"],
+                &["domains", "domains_raw", "user_subnets", "user_subnets_raw"],
                 &[
                     "domain",
                     "domains",
                     "domains_raw",
+                    "user_subnets",
                     "user_subnets_raw",
+                    "ip_cidr",
+                    "ip_cidr_text",
+                    "ip_cidrs",
+                    "subnets",
                     "domain_suffix",
                     "domain_suffix_text",
                     "domain_text",
@@ -12037,7 +12052,7 @@ fn resolve_json_subnet_field(
             return Some(Value::String(raw.to_string()));
         }
     }
-    None
+    Some(Value::String(subnets.join("\n")))
 }
 
 fn source_type_server_key(stype: &str) -> Option<&'static str> {
@@ -13028,6 +13043,17 @@ impl LegacyUciBlock {
     }
     fn explicit_domain_tokens(&self) -> Vec<String> {
         extract_explicit_domain_tokens_with(|key| self.clean_tokens(&[key]))
+    }
+    fn explicit_subnet_tokens(&self) -> Vec<String> {
+        if self.lists.contains_key("ip_cidr")
+            || self.options.contains_key("ip_cidr")
+            || self.lists.contains_key("ip_cidr_text")
+            || self.options.contains_key("ip_cidr_text")
+        {
+            self.clean_tokens(&["ip_cidr", "ip_cidr_text"])
+        } else {
+            self.clean_tokens(&["user_subnets", "ip_cidrs", "subnets"])
+        }
     }
     fn raw_text_with_comments(&self, keys: &[&str], expected_tokens: &[String]) -> Option<String> {
         if expected_tokens.is_empty() {
@@ -21082,5 +21108,90 @@ config urltest 'legacy_auto'
                 .mode_overrides,
             sec.mode_overrides
         );
+    }
+
+    #[test]
+    fn test_user_subnets_edit_and_clear_survives_uci_roundtrip() {
+        let mut store = RouterStoreData::default();
+        let initial = serde_json::json!({
+            "cond_ips": {
+                ".type": "condition",
+                ".name": "cond_ips",
+                ".index": 0,
+                "name": "Test IPs",
+                "condition_type": "atomic",
+                "ip_cidr": "162.159.207.0/32"
+            },
+            "sec_vpn": {
+                ".type": "section",
+                ".name": "sec_vpn",
+                ".index": 1,
+                "label": "VPN",
+                "action": "proxy",
+                "connection_type": "vless",
+                "ip_cidr": "162.159.207.0/32"
+            }
+        });
+        store.import_from_json_sections(initial.as_object().unwrap());
+
+        let cond_subnets = |s: &RouterStoreData| {
+            s.conditions
+                .iter()
+                .find(|c| c.id == "cond_ips")
+                .expect("cond_ips")
+                .user_subnets
+                .clone()
+        };
+        let sec_subnets = |s: &RouterStoreData| {
+            s.sections
+                .iter()
+                .find(|sec| sec.id == "sec_vpn")
+                .expect("sec_vpn")
+                .user_subnets
+                .clone()
+        };
+
+        assert_eq!(cond_subnets(&store), vec!["162.159.207.0/32".to_string()]);
+        assert_eq!(sec_subnets(&store), vec!["162.159.207.0/32".to_string()]);
+
+        let exported = sync_store_to_json_sections(&store, Some(&initial));
+        assert_eq!(exported["cond_ips"]["ip_cidr"], "162.159.207.0/32");
+        assert_eq!(exported["sec_vpn"]["ip_cidr"], "162.159.207.0/32");
+        assert!(exported["cond_ips"].get("user_subnets").is_none());
+        assert!(exported["sec_vpn"].get("user_subnets").is_none());
+
+        // Simulate replacing the IP in the UI even if a stale `user_subnets` key stayed in the mirror.
+        let mut replaced = exported.clone();
+        replaced["cond_ips"]["ip_cidr"] = serde_json::json!("104.20.26.136/32");
+        replaced["cond_ips"]["user_subnets"] = serde_json::json!(["162.159.207.0/32"]);
+        replaced["sec_vpn"]["ip_cidr"] = serde_json::json!("104.20.26.136/32");
+        replaced["sec_vpn"]["user_subnets"] = serde_json::json!(["162.159.207.0/32"]);
+        store.import_from_json_sections(replaced.as_object().unwrap());
+        assert_eq!(cond_subnets(&store), vec!["104.20.26.136/32".to_string()]);
+        assert_eq!(sec_subnets(&store), vec!["104.20.26.136/32".to_string()]);
+
+        let reexported = sync_store_to_json_sections(&store, Some(&replaced));
+        assert_eq!(reexported["cond_ips"]["ip_cidr"], "104.20.26.136/32");
+        assert_eq!(reexported["sec_vpn"]["ip_cidr"], "104.20.26.136/32");
+        assert!(reexported["cond_ips"].get("user_subnets").is_none());
+        assert!(reexported["sec_vpn"].get("user_subnets").is_none());
+
+        // Clearing `ip_cidr` (removal after re-export or empty string) must completely empty `user_subnets`.
+        let mut cleared = reexported.clone();
+        cleared["cond_ips"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ip_cidr");
+        cleared["sec_vpn"]["ip_cidr"] = serde_json::json!("");
+        cleared["sec_vpn"]["user_subnets"] = serde_json::json!(["104.20.26.136/32"]);
+        store.import_from_json_sections(cleared.as_object().unwrap());
+        assert!(cond_subnets(&store).is_empty());
+        assert!(sec_subnets(&store).is_empty());
+
+        let final_export = sync_store_to_json_sections(&store, Some(&cleared));
+        assert!(final_export["cond_ips"].get("ip_cidr").is_none());
+        assert!(final_export["cond_ips"].get("user_subnets").is_none());
+        assert!(final_export["sec_vpn"].get("ip_cidr").is_none());
+        assert!(final_export["sec_vpn"].get("user_subnets").is_none());
     }
 }
