@@ -1325,11 +1325,16 @@ mod tests {
         assert_eq!(sv["EnableDLNA"], true);
 
         // Snake-case web UI save carries UseDisk: false from GET /settings; disk_cache_path must win.
+        let tmp_cache_dir = std::env::temp_dir().join(format!(
+            "tachyon-stream-settings-test-{}",
+            std::process::id()
+        ));
+        let tmp_cache_str = tmp_cache_dir.to_string_lossy().into_owned();
         let ui_set = serde_json::json!({
             "action": "set",
             "settings": {
                 "cache_size_mb": 32,
-                "disk_cache_path": "/mnt/sda1/stream-cache",
+                "disk_cache_path": tmp_cache_str,
                 "UseDisk": false
             }
         })
@@ -1343,12 +1348,17 @@ mod tests {
             ),
         )
         .await;
-        assert!(uh.contains("200 OK"));
+        assert!(
+            uh.contains("200 OK"),
+            "unexpected response: {uh} {}",
+            String::from_utf8_lossy(&ub)
+        );
         let uv: Value = serde_json::from_slice(&ub).unwrap();
-        assert_eq!(uv["disk_cache_path"], "/mnt/sda1/stream-cache");
+        assert_eq!(uv["disk_cache_path"], tmp_cache_str);
         assert_eq!(uv["UseDisk"], true);
 
         let _ = stop_tx.send(true);
         engine.shutdown();
+        let _ = std::fs::remove_dir_all(&tmp_cache_dir);
     }
 }
