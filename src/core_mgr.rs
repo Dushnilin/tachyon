@@ -1389,6 +1389,7 @@ impl CoreManager {
         let default_legacy_path = p.core_config_dir.join("config.json");
         let is_default_legacy = configured.is_empty()
             || configured == "/etc/tachyon-core/config.json"
+            || configured == "/etc/tachyon/tachyon.yaml"
             || Path::new(configured) == default_legacy_path
             || Path::new(configured) == state.path;
         if crate::store::is_yaml_store_path(&state.path) && is_default_legacy {
@@ -3493,7 +3494,7 @@ impl CoreManager {
         }
     }
 
-    fn service_autostart_enabled() -> bool {
+    pub(crate) fn service_autostart_enabled() -> bool {
         if cfg!(not(target_os = "linux")) {
             return false;
         }

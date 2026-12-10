@@ -4650,11 +4650,17 @@ async fn try_fast_core_and_crypto(
         }
         "show_config" => {
             let want_raw = rest.iter().any(|a| a == "raw" || a == "--raw");
-            let s = Box::pin(build_show_config_payload(state, want_raw)).await;
+            let want_json = rest.iter().any(|a| a == "json" || a == "--json");
+            let s = if want_json {
+                Box::pin(build_show_config_payload(state, want_raw)).await
+            } else {
+                Box::pin(build_show_config_yaml_payload(state, want_raw)).await
+            };
             Some((0, format!("{s}\n"), String::new()))
         }
         "show_sing_box_config" | "show_tachyon_core_config" => {
             let want_raw = rest.iter().any(|a| a == "raw" || a == "--raw");
+            let want_json = rest.iter().any(|a| a == "json" || a == "--json");
             let (cfg_path, yaml_store) = {
                 let d = state.data.read().await;
                 (
@@ -4665,9 +4671,11 @@ async fn try_fast_core_and_crypto(
                     crate::store::is_yaml_store_path(&state.path),
                 )
             };
-            let val = if let Ok(raw) = std::fs::read_to_string(&cfg_path)
-                && !raw.trim().is_empty()
-                && let Some(parsed) = crate::yaml_codec::parse_json_or_yaml(&raw)
+            let raw_disk = std::fs::read_to_string(&cfg_path)
+                .ok()
+                .filter(|r| !r.trim().is_empty());
+            let val = if let Some(ref raw) = raw_disk
+                && let Some(parsed) = crate::yaml_codec::parse_json_or_yaml(raw)
             {
                 parsed
             } else {
@@ -4678,12 +4686,29 @@ async fn try_fast_core_and_crypto(
                     config_gen::compile_core_config(&d).unwrap_or_else(|_| json!({}))
                 }
             };
-            let out_val = if want_raw {
-                val
+            let s = if want_json {
+                let out_val = if want_raw {
+                    val
+                } else {
+                    crypto_gen::redact_json_value(&val)
+                };
+                serde_json::to_string_pretty(&out_val).unwrap_or_else(|_| "{}".to_string())
+            } else if want_raw {
+                if let Some(raw) = raw_disk
+                    && !raw.trim_start().starts_with('{')
+                {
+                    raw.trim_end().to_string()
+                } else {
+                    crate::yaml_codec::to_yaml_string(&val)
+                        .trim_end()
+                        .to_string()
+                }
             } else {
-                crypto_gen::redact_json_value(&val)
+                let masked = crypto_gen::redact_json_value_stars(&val);
+                crate::yaml_codec::to_yaml_string(&masked)
+                    .trim_end()
+                    .to_string()
             };
-            let s = serde_json::to_string_pretty(&out_val).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
         }
         "generate_reality_keypair" => {
@@ -5168,6 +5193,10 @@ async fn try_fast_diag_and_ruleset(
             let bundle = Box::pin(diagnostics::build_support_bundle_with_core(state, core)).await;
             let s = serde_json::to_string(&bundle).unwrap_or_else(|_| "{}".to_string());
             Some((0, format!("{s}\n"), String::new()))
+        }
+        "bug_report" | "bugreport" => {
+            let yaml = Box::pin(diagnostics::build_bugreport_yaml(state, core)).await;
+            Some((0, yaml, String::new()))
         }
         _ => None,
     }
@@ -12547,7 +12576,7 @@ fn execute_cli_part_routes_state_boxed<'a>(
     ))
 }
 
-fn read_log_tail(path: &Path, max_bytes: u64) -> String {
+pub(crate) fn read_log_tail(path: &Path, max_bytes: u64) -> String {
     use std::io::{Read as _, Seek as _, SeekFrom};
 
     let Ok(meta) = std::fs::metadata(path) else {
@@ -12577,7 +12606,7 @@ fn read_log_tail(path: &Path, max_bytes: u64) -> String {
     text
 }
 
-fn core_log_file_path(state: &Arc<AppState>) -> PathBuf {
+pub(crate) fn core_log_file_path(state: &Arc<AppState>) -> PathBuf {
     if cfg!(all(target_os = "linux", not(test))) {
         PathBuf::from("/tmp/tachyon-core/tachyon-core.log")
     } else {
@@ -12589,7 +12618,7 @@ fn core_log_file_path(state: &Arc<AppState>) -> PathBuf {
     }
 }
 
-fn panel_log_file_path() -> PathBuf {
+pub(crate) fn panel_log_file_path() -> PathBuf {
     crate::store::runtime_state_dir().join("daemon.log")
 }
 
@@ -12663,7 +12692,7 @@ fn build_ui_logs_text(
 
 /// `logread` is part of the router image but is absent on dev hosts; call it
 /// through a short timeout so a hung syslog never blocks the UI.
-async fn read_syslog_tachyon_lines() -> String {
+pub(crate) async fn read_syslog_tachyon_lines() -> String {
     let bin = if Path::new("/sbin/logread").exists() {
         "/sbin/logread"
     } else if Path::new("/usr/sbin/logread").exists() {
@@ -17763,6 +17792,32 @@ async fn build_show_config_payload(state: &Arc<AppState>, want_raw: bool) -> Str
     let snapshot = { state.data.read().await.clone() };
     let val = format_show_config_value(&snapshot, want_raw);
     serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string())
+}
+
+#[inline(never)]
+async fn build_show_config_yaml_payload(state: &Arc<AppState>, want_raw: bool) -> String {
+    let snapshot = { state.data.read().await.clone() };
+    let val = if want_raw {
+        format_show_config_value(&snapshot, true)
+    } else {
+        let mut raw = format_show_config_value(&snapshot, true);
+        if let Some(sources) = raw
+            .get_mut("outbound_sources")
+            .and_then(Value::as_array_mut)
+        {
+            for src_val in sources.iter_mut() {
+                if let Some(src_obj) = src_val.as_object_mut()
+                    && let Some(Value::Array(nodes)) = src_obj.remove("cached_nodes")
+                {
+                    src_obj.insert("cached_nodes_count".into(), json!(nodes.len()));
+                }
+            }
+        }
+        crypto_gen::redact_json_value_stars(&raw)
+    };
+    crate::yaml_codec::to_yaml_string(&val)
+        .trim_end()
+        .to_string()
 }
 
 /// Synchronize pure-Rust JSON sections (`config_sections.json`) into `TachyonStore` (`tachyon.json`) and reload core.

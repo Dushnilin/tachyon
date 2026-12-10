@@ -9359,15 +9359,20 @@ function createSettingsContent(section, capabilities) {
       'Select path for tachyon-core config file. Change this ONLY if you know what you are doing',
     ),
   );
+  o.value('/etc/tachyon/tachyon.yaml', 'Flash (/etc/tachyon/tachyon.yaml)');
+  o.value(
+    '/tmp/tachyon-core/tachyon.yaml',
+    'RAM (/tmp/tachyon-core/tachyon.yaml)',
+  );
   o.value(
     '/etc/tachyon-core/config.json',
-    'Flash (/etc/tachyon-core/config.json)',
+    'Flash (/etc/tachyon-core/config.json, legacy)',
   );
   o.value(
     '/tmp/tachyon-core/config.json',
-    'RAM (/tmp/tachyon-core/config.json)',
+    'RAM (/tmp/tachyon-core/config.json, legacy)',
   );
-  o.default = '/etc/tachyon-core/config.json';
+  o.default = '/etc/tachyon/tachyon.yaml';
   o.rmempty = false;
 
   o = section.taboption(

@@ -288,4 +288,27 @@ describe('diagnostic masking', () => {
     expect(JSON.stringify(maskedJson)).not.toContain('SYNTH_MQ_PRIV_JSON');
     expect(maskedJson.outbound_sources[0].masque_configs).toBe('*******');
   });
+
+  it('masks YAML core configs with stars without returning plaintext secrets', () => {
+    const rawYaml = [
+      'schema: tachyon/v1',
+      'upstreams:',
+      '  - tag: vless-main',
+      '    server: secret.node.example',
+      '    uuid: 11111111-2222-3333-4444-555555555555',
+      '    subscription_urls:',
+      '      - https://panel.secret.example/sub/tok123',
+      '    link: vless://11111111-2222-3333-4444-555555555555@vpn.example:443#n',
+    ].join('\n');
+
+    const maskedYaml = formatMaskedCoreConfig(rawYaml);
+    expect(maskedYaml).toContain('schema: tachyon/v1');
+    expect(maskedYaml).toContain('server: ***');
+    expect(maskedYaml).toContain('uuid: ***');
+    expect(maskedYaml).toContain('- ***');
+    expect(maskedYaml).toContain('link: vless://***');
+    expect(maskedYaml).not.toContain('secret.node.example');
+    expect(maskedYaml).not.toContain('11111111-2222-3333-4444-555555555555');
+    expect(maskedYaml).not.toContain('panel.secret.example');
+  });
 });

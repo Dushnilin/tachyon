@@ -109,7 +109,66 @@ fi
 if [ -e /var/run/tachyon/manual_stop ] || [ -e /tmp/tachyon-rs/manual_stop ]; then
     exit 0
 fi
-pidof tachyon >/dev/null 2>&1 || exit 0
+if ! pidof tachyon >/dev/null 2>&1; then
+    # Self-heal fail-closed kill-switch left active after power loss or missed autostart.
+    if command -v nft >/dev/null 2>&1 && nft list table inet TachyonKillSwitch >/dev/null 2>&1; then
+        mkdir -p /var/run/tachyon 2>/dev/null || true
+        _ks_lock="/var/run/tachyon/ks-recover.lock"
+        _ks_acquired=0
+        if mkdir "$_ks_lock" 2>/dev/null; then
+            _ks_acquired=1
+        else
+            _ks_now="$(date +%s 2>/dev/null || echo 0)"
+            _ks_ts="$(cat "$_ks_lock/ts" 2>/dev/null || echo 0)"
+            case "$_ks_ts" in ''|*[!0-9]*) _ks_ts=0 ;; esac
+            if [ "$_ks_now" -gt 0 ] && [ "$_ks_ts" -gt 0 ] && [ $((_ks_now - _ks_ts)) -ge 60 ]; then
+                rm -rf "$_ks_lock" 2>/dev/null || true
+                mkdir "$_ks_lock" 2>/dev/null && _ks_acquired=1
+            fi
+        fi
+        if [ "$_ks_acquired" -eq 1 ]; then
+            date +%s >"$_ks_lock/ts" 2>/dev/null || true
+            (
+                _has_autostart=0
+                for _rc in /etc/rc.d/S*tachyon; do
+                    [ -e "$_rc" ] || continue
+                    case "$_rc" in
+                        *tachyon-core) ;;
+                        *) _has_autostart=1; break ;;
+                    esac
+                done
+                if [ "$_has_autostart" -eq 0 ]; then
+                    rm -f /usr/share/nftables.d/ruleset-post/90-tachyon-kill-switch.nft 2>/dev/null || true
+                    nft delete table inet TachyonKillSwitch >/dev/null 2>&1 || true
+                    logger -t tachyon "removed stale TachyonKillSwitch table (autostart disabled, daemon inactive)" 2>/dev/null || true
+                else
+                    _w=0
+                    while [ "$_w" -lt 5 ]; do
+                        pidof tachyon >/dev/null 2>&1 && break
+                        sleep 3
+                        _w=$((_w + 1))
+                    done
+                    if ! pidof tachyon >/dev/null 2>&1 && [ ! -e /var/run/tachyon/manual_stop ] && [ ! -e /tmp/tachyon-rs/manual_stop ]; then
+                        logger -t tachyon "TachyonKillSwitch active while daemon inactive; starting tachyon service" 2>/dev/null || true
+                        /etc/init.d/tachyon start >/dev/null 2>&1 || true
+                        _w=0
+                        while [ "$_w" -lt 5 ]; do
+                            pidof tachyon >/dev/null 2>&1 && break
+                            sleep 2
+                            _w=$((_w + 1))
+                        done
+                    fi
+                    if ! pidof tachyon >/dev/null 2>&1 && [ ! -e /var/run/tachyon/manual_stop ] && [ ! -e /tmp/tachyon-rs/manual_stop ]; then
+                        nft delete table inet TachyonKillSwitch >/dev/null 2>&1 || true
+                        logger -t tachyon "cleared stale TachyonKillSwitch table after daemon failed to start" 2>/dev/null || true
+                    fi
+                fi
+                rm -rf "$_ks_lock" 2>/dev/null || true
+            ) >/dev/null 2>&1 &
+        fi
+    fi
+    exit 0
+fi
 
 mkdir -p /var/run/tachyon 2>/dev/null || true
 _lock="/var/run/tachyon/hotplug-reload.lock"

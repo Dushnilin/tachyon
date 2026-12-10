@@ -11459,6 +11459,159 @@ pub async fn build_support_bundle_with_core(
     Box::pin(assemble_support_bundle(state, doctor)).await
 }
 
+/// Assemble a complete YAML bug report with all private credentials, subscriptions, keys,
+/// tokens, UUIDs, MACs, and private endpoints masked with `***`.
+pub async fn build_bugreport_yaml(state: &Arc<AppState>, core: &Arc<CoreManager>) -> String {
+    let doctor = Box::pin(run_local_doctor_with_core(state, core)).await;
+    let (
+        mut raw_store,
+        effective_inbounds,
+        active_cfg_path,
+        routing_profile_mode,
+        active_routing_profile,
+    ) = {
+        let d = state.data.read().await;
+        (
+            serde_json::to_value(&*d).unwrap_or_else(|_| json!({})),
+            build_effective_inbounds_summary(&d),
+            CoreManager::effective_core_config_path_for(state, &d.settings),
+            d.settings.routing_profile_mode.clone(),
+            d.settings.active_routing_profile.clone(),
+        )
+    };
+    if let Some(sources) = raw_store
+        .get_mut("outbound_sources")
+        .and_then(Value::as_array_mut)
+    {
+        for src in sources {
+            if let Some(obj) = src.as_object_mut()
+                && let Some(nodes) = obj.remove("cached_nodes")
+                && let Some(arr) = nodes.as_array()
+            {
+                let mut by_protocol: std::collections::BTreeMap<String, usize> =
+                    std::collections::BTreeMap::new();
+                for n in arr {
+                    let proto = n
+                        .get("protocol")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("unknown");
+                    *by_protocol.entry(proto.to_string()).or_insert(0) += 1;
+                }
+                obj.insert("cached_nodes_count".to_string(), json!(arr.len()));
+                obj.insert("cached_nodes_by_protocol".to_string(), json!(by_protocol));
+            }
+        }
+    }
+
+    let data_plane = std::fs::read_to_string(&active_cfg_path)
+        .ok()
+        .and_then(|raw| crate::yaml_codec::parse_json_or_yaml(&raw))
+        .map(|parsed| {
+            let dp = crate::yaml_codec::extract_data_plane_sections(&parsed);
+            if dp.is_empty() {
+                parsed
+            } else {
+                Value::Object(dp)
+            }
+        })
+        .unwrap_or(Value::Null);
+
+    let sys = sys_info::collect_host_info();
+    #[cfg(feature = "warp-auto")]
+    let warp_auto_status = crate::warp_auto::get_public_status(state, None).await;
+    #[cfg(not(feature = "warp-auto"))]
+    let warp_auto_status = Value::Null;
+
+    let (
+        core_running,
+        core_pid,
+        core_version,
+        core_uptime_secs,
+        core_rss_bytes,
+        active_connections,
+        nft_table_active,
+        safe_minimal_active,
+        events,
+        recent_logs,
+    ) = {
+        let live = state.live.read().await;
+        (
+            live.core_running,
+            live.core_pid,
+            live.core_version.clone(),
+            live.core_uptime_secs,
+            live.core_rss_bytes,
+            live.active_connections,
+            live.nft_table_active,
+            live.safe_minimal_active,
+            live.events.clone(),
+            live.recent_logs.clone(),
+        )
+    };
+
+    const BUGREPORT_LOG_TAIL_BYTES: u64 = 64 * 1024;
+    let core_log_path = crate::ubus_bridge::core_log_file_path(state);
+    let core_log_tail = crate::ubus_bridge::read_log_tail(&core_log_path, BUGREPORT_LOG_TAIL_BYTES);
+    let daemon_log_path = crate::ubus_bridge::panel_log_file_path();
+    let daemon_log_tail =
+        crate::ubus_bridge::read_log_tail(&daemon_log_path, BUGREPORT_LOG_TAIL_BYTES);
+    let syslog_lines = crate::ubus_bridge::read_syslog_tachyon_lines().await;
+
+    let mut report = json!({
+        "meta": {
+            "schema": "tachyon-bugreport/v1",
+            "generated_at": unix_now_secs(),
+            "tachyon_version": crate::store::TACHYON_VERSION,
+            "edition": if cfg!(feature = "full") { "full" } else { "light" },
+            "platform": format!("{:?}", crate::platform::detect_platform()),
+            "firewall_backend": format!("{:?}", crate::platform::firewall_kind()),
+            "core_version": core_version,
+        },
+        "system": sys,
+        "doctor": doctor,
+        "telemetry": {
+            "core_running": core_running,
+            "core_pid": core_pid,
+            "core_version": core_version,
+            "core_uptime_secs": core_uptime_secs,
+            "core_rss_bytes": core_rss_bytes,
+            "active_connections": active_connections,
+            "nft_table_active": nft_table_active,
+            "safe_minimal_active": safe_minimal_active,
+            "routing_profile": {
+                "mode": routing_profile_mode,
+                "active": active_routing_profile,
+            },
+            "events": events,
+        },
+        "effective_inbounds": effective_inbounds,
+        "config": {
+            "active_tachyon_yaml_path": active_cfg_path.display().to_string(),
+            "control_plane": raw_store,
+            "data_plane": data_plane,
+        },
+        "logs": {
+            "tachyon_daemon_path": daemon_log_path.display().to_string(),
+            "tachyon_daemon": daemon_log_tail,
+            "syslog_tachyon": syslog_lines,
+            "tachyon_core_path": core_log_path.display().to_string(),
+            "tachyon_core": core_log_tail,
+            "recent_core_output": recent_logs,
+        },
+    });
+    if !warp_auto_status.is_null()
+        && let Some(obj) = report.as_object_mut()
+    {
+        obj.insert("warp_auto".to_string(), warp_auto_status);
+    }
+
+    let masked = crypto_gen::redact_json_value_stars(&report);
+    let yaml_body = crate::yaml_codec::to_yaml_string(&masked);
+    format!("# Tachyon Bug Report (YAML) - private data masked with ***\n{yaml_body}")
+}
+
 pub async fn build_nodes_status_report(state: &Arc<AppState>, core: &Arc<CoreManager>) -> Value {
     let (store_snapshot, events, recent_logs, core_running) = {
         let d = state.data.read().await;
@@ -17544,5 +17697,66 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert!(!curl_proxy_probe_output_ok(Some(2), "unknown option"));
         assert!(!curl_proxy_probe_output_ok(Some(127), "command not found"));
         assert!(!curl_proxy_probe_output_ok(None, ""));
+    }
+
+    #[tokio::test]
+    async fn test_build_bugreport_yaml_is_valid_yaml_and_masks_all_private_data() {
+        let dir = std::env::temp_dir().join(format!(
+            "tachyon-bugreport-yaml-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let cfg_path = dir.join("tachyon.yaml");
+        let state = crate::store::AppState::load_or_create(&cfg_path).expect("state");
+        {
+            let mut d = state.data.write().await;
+            d.settings.clash_api_secret = "clash-super-secret".to_string();
+            d.settings.agent_api_token = "agent-secret-token".to_string();
+            d.outbound_sources.push(crate::store::OutboundSource {
+                id: "src_test_sub".to_string(),
+                enabled: true,
+                source_type: "subscription".to_string(),
+                subscription_urls: vec![
+                    "https://private.sub.example/api/sub/superSecretSubTok".to_string(),
+                ],
+                hwid: "HWID-PRIVATE-999".to_string(),
+                proxy_links: vec![
+                    "vless://11111111-2222-3333-4444-555555555555@203.0.113.77:443?pbk=privPbk#SecretNode"
+                        .to_string(),
+                ],
+                ..Default::default()
+            });
+        }
+        {
+            let mut live = state.live.write().await;
+            live.recent_logs.push(
+                "dial tcp 203.0.113.88:443 vless://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee@vpn.secret.test:443"
+                    .to_string(),
+            );
+        }
+        let core = std::sync::Arc::new(crate::core_mgr::CoreManager::new(std::sync::Arc::clone(
+            &state,
+        )));
+        let yaml = build_bugreport_yaml(&state, &core).await;
+        assert!(yaml.starts_with("# Tachyon Bug Report (YAML)"));
+        assert!(!yaml.contains("clash-super-secret"));
+        assert!(!yaml.contains("agent-secret-token"));
+        assert!(!yaml.contains("superSecretSubTok"));
+        assert!(!yaml.contains("private.sub.example"));
+        assert!(!yaml.contains("HWID-PRIVATE-999"));
+        assert!(!yaml.contains("11111111-2222-3333-4444-555555555555"));
+        assert!(!yaml.contains("203.0.113.77"));
+        assert!(!yaml.contains("203.0.113.88"));
+        assert!(!yaml.contains("vpn.secret.test"));
+        assert!(yaml.contains("***"));
+
+        let parsed = crate::yaml_codec::parse_yaml(&yaml).expect("valid YAML bugreport");
+        assert_eq!(parsed["meta"]["schema"], "tachyon-bugreport/v1");
+        assert!(parsed.get("system").is_some());
+        assert!(parsed.get("doctor").is_some());
+        assert!(parsed.get("telemetry").is_some());
+        assert!(parsed.get("config").is_some());
+        assert!(parsed.get("logs").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

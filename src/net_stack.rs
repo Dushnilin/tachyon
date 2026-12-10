@@ -7108,6 +7108,28 @@ async fn run_nft_quiet(args: &[&str], stdin_data: Option<&str>) -> bool {
     child.wait().await.is_ok_and(|s| s.success())
 }
 
+pub(crate) fn sync_kill_switch_fw4_include(
+    fw4_root: &Path,
+    fw4_file: &Path,
+    ruleset_text: &str,
+    autostart_enabled: bool,
+) -> bool {
+    if !autostart_enabled {
+        let _ = std::fs::remove_file(fw4_file);
+        return true;
+    }
+    if fw4_root.exists() {
+        if let Some(parent) = fw4_file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(e) = crypto_gen::write_file_if_changed(fw4_file, ruleset_text.as_bytes()) {
+            eprintln!("[tachyon] failed to persist kill-switch fw4 include: {e:#}");
+            return false;
+        }
+    }
+    true
+}
+
 async fn install_kill_switch_ruleset(store: &RouterStoreData) -> bool {
     if cfg!(not(target_os = "linux")) {
         return false;
@@ -7118,15 +7140,8 @@ async fn install_kill_switch_ruleset(store: &RouterStoreData) -> bool {
         && run_nft_quiet(&["-f", "-"], Some(&text)).await;
     if ok {
         let (fw4_root, fw4_file) = fw4_include_paths();
-        if fw4_root.exists() {
-            if let Some(parent) = fw4_file.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Err(e) = crypto_gen::write_file_if_changed(&fw4_file, text.as_bytes()) {
-                eprintln!("[tachyon] failed to persist kill-switch fw4 include: {e:#}");
-                return false;
-            }
-        }
+        let autostart = crate::core_mgr::CoreManager::service_autostart_enabled();
+        return sync_kill_switch_fw4_include(&fw4_root, &fw4_file, &text, autostart);
     }
     ok
 }
@@ -10622,6 +10637,34 @@ fd001122334455660000000000000001 05 40 00 80   br-lan
             )
         );
         assert!(ks.contains("th dport { 53, 853 } iifname != @open counter drop comment \"tachyon fail-closed kill-switch dns\""));
+    }
+
+    #[test]
+    fn test_sync_kill_switch_fw4_include_respects_autostart() {
+        let dir = std::env::temp_dir().join(format!("tachyon-ks-fw4-{}", std::process::id()));
+        let fw4_root = dir.join("nftables.d");
+        let fw4_file = fw4_root.join("ruleset-post").join(KILL_SWITCH_INCLUDE_FILE);
+        std::fs::create_dir_all(fw4_root.clone()).unwrap();
+
+        assert!(sync_kill_switch_fw4_include(
+            &fw4_root,
+            &fw4_file,
+            "table inet TachyonKillSwitch {}\n",
+            true
+        ));
+        assert!(fw4_file.exists());
+
+        assert!(sync_kill_switch_fw4_include(
+            &fw4_root,
+            &fw4_file,
+            "table inet TachyonKillSwitch {}\n",
+            false
+        ));
+        assert!(
+            !fw4_file.exists(),
+            "disabled autostart must remove persistent kill-switch include"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(feature = "parental")]

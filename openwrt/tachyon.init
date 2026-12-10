@@ -31,6 +31,27 @@ start_service() {
 
 stop_service() {
     TACHYON_DATA_DIR="$DATA_DIR" "$PROG" stop-shutdown >/dev/null 2>&1 || true
+    local _has_autostart=0
+    local _rc
+    for _rc in /etc/rc.d/S*tachyon; do
+        [ -e "$_rc" ] || continue
+        case "$_rc" in
+            *tachyon-core) ;;
+            *) _has_autostart=1; break ;;
+        esac
+    done
+    if [ "$_has_autostart" -eq 0 ]; then
+        rm -f /usr/share/nftables.d/ruleset-post/90-tachyon-kill-switch.nft 2>/dev/null || true
+        nft delete table inet TachyonKillSwitch >/dev/null 2>&1 || true
+    fi
+}
+
+disable() {
+    rm -f "${IPKG_INSTROOT}/etc/rc.d/"S??tachyon "${IPKG_INSTROOT}/etc/rc.d/"K??tachyon 2>/dev/null || true
+    rm -f "${IPKG_INSTROOT}/usr/share/nftables.d/ruleset-post/90-tachyon-kill-switch.nft" 2>/dev/null || true
+    if [ -z "${IPKG_INSTROOT:-}" ]; then
+        nft delete table inet TachyonKillSwitch >/dev/null 2>&1 || true
+    fi
 }
 
 service_stopped() {

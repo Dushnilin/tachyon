@@ -330,12 +330,80 @@ export function stringifyCoreConfig(value: unknown) {
   return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
 }
 
+export function formatMaskedYamlConfig(raw: string): string {
+  const lines = raw.split('\n');
+  const out: string[] = [];
+  let maskedBlockIndent: number | null = null;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const indent = line.length - line.trimStart().length;
+
+    if (trimmed === '' || trimmed.startsWith('#')) {
+      out.push(line);
+      continue;
+    }
+
+    if (maskedBlockIndent !== null) {
+      if (indent > maskedBlockIndent) {
+        const prefix = line.slice(0, indent);
+        if (trimmed.startsWith('- ')) {
+          out.push(`${prefix}- ***`);
+        } else if (trimmed.includes(':')) {
+          const kv = line.match(/^(\s*[^:#][^:]*:\s*)(.*)$/);
+          out.push(kv ? `${kv[1]}***` : `${prefix}***`);
+        } else {
+          out.push(`${prefix}***`);
+        }
+        continue;
+      }
+      maskedBlockIndent = null;
+    }
+
+    const kvMatch = line.match(/^(\s*(?:-\s+)?)([A-Za-z0-9_.-]+):(.*)$/);
+    if (kvMatch) {
+      const [, leading, key, rest] = kvMatch;
+      const lower = key.toLowerCase();
+      if (
+        CORE_CONFIG_MASKED_KEYS.has(lower) ||
+        lower.endsWith('_token') ||
+        lower.endsWith('_secret') ||
+        lower.endsWith('_password') ||
+        lower.endsWith('_key')
+      ) {
+        const restTrim = rest.trim();
+        if (restTrim === '' || restTrim === '|' || restTrim === '>') {
+          out.push(`${leading}${key}:${restTrim ? ` ${restTrim}` : ''}`);
+          maskedBlockIndent = indent;
+        } else {
+          out.push(`${leading}${key}: ***`);
+        }
+        continue;
+      }
+    }
+
+    const scrubbed = line
+      .replace(
+        /\b(?:vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|wg|awg|anytls|naive(?:\+https)?|snell|masque|mierus?|tewfai|trusttunnel|shadowtls):\/\/[^\s'",\]})<]+/gi,
+        (m) => `${m.slice(0, m.indexOf('://') + 3)}***`,
+      )
+      .replace(WG_KEY_PATTERN, '$1***')
+      .replace(
+        /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
+        '***',
+      );
+    out.push(scrubbed);
+  }
+
+  return out.join('\n');
+}
+
 export function formatMaskedCoreConfig(value: unknown) {
   if (typeof value === 'string') {
     try {
       return JSON.stringify(maskCoreConfigValue(JSON.parse(value)), null, 2);
     } catch (_error) {
-      return value;
+      return formatMaskedYamlConfig(value);
     }
   }
 

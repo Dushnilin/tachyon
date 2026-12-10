@@ -4374,6 +4374,10 @@ async fn dispatch_api(
             let bundle = diagnostics::build_support_bundle_with_core(state, core).await;
             send_json(stream, 200, &bundle).await
         }
+        ("GET", "/api/diagnostics/bugreport") | ("GET", "/api/diagnostics/bug-report") => {
+            let yaml = diagnostics::build_bugreport_yaml(state, core).await;
+            send_yaml_attachment(stream, &yaml, "tachyon-bugreport.yaml").await
+        }
         #[cfg(feature = "monitoring-full")]
         ("GET", "/api/diagnostics/service-health") => {
             let live = state.live.read().await;
@@ -6522,6 +6526,20 @@ fn format_response_head(status: u16, reason: &str, content_type: &str, body_len:
     format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {body_len}\r\nCache-Control: no-store, no-cache, must-revalidate\r\nConnection: close\r\n\r\n"
     )
+}
+
+async fn send_yaml_attachment(
+    stream: &mut TcpStream,
+    yaml: &str,
+    filename: &str,
+) -> anyhow::Result<()> {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/yaml; charset=utf-8\r\nContent-Disposition: attachment; filename=\"{filename}\"\r\nContent-Length: {}\r\nCache-Control: no-store, no-cache, must-revalidate\r\nConnection: close\r\n\r\n",
+        yaml.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(yaml.as_bytes()).await?;
+    Ok(())
 }
 
 async fn send_bytes(

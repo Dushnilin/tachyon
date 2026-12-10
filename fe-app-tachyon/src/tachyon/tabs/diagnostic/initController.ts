@@ -1589,14 +1589,20 @@ async function handleShowTachyonCoreConfig() {
   setDiagnosticActionLoading('showTachyonCoreConfig', true);
 
   try {
-    const showTachyonCoreConfig =
-      await TachyonShellMethods.showTachyonCoreConfig(false);
+    const [rawRes, maskedRes] = await Promise.all([
+      TachyonShellMethods.showTachyonCoreConfig(false),
+      TachyonShellMethods.showTachyonCoreConfig(true),
+    ]);
 
-    if (showTachyonCoreConfig.success) {
-      const rawCoreConfigText = stringifyCoreConfig(showTachyonCoreConfig.data);
-      const maskedCoreConfigText = formatMaskedCoreConfig(
-        showTachyonCoreConfig.data,
-      );
+    if (rawRes.success || maskedRes.success) {
+      const rawCoreConfigText = rawRes.success
+        ? stringifyCoreConfig(rawRes.data)
+        : maskedRes.success
+          ? stringifyCoreConfig(maskedRes.data)
+          : '';
+      const maskedCoreConfigText = maskedRes.success
+        ? stringifyCoreConfig(maskedRes.data)
+        : formatMaskedCoreConfig(rawCoreConfigText);
 
       ui.showModal(
         _('Show Tachyon Core config'),
@@ -1609,7 +1615,7 @@ async function handleShowTachyonCoreConfig() {
     } else {
       notifyActionFailure(
         'handleShowTachyonCoreConfig',
-        showTachyonCoreConfig,
+        rawRes,
         _('Show Tachyon Core config failed'),
       );
     }
@@ -1627,102 +1633,139 @@ async function handleShowTachyonCoreConfig() {
 async function handleGenerateBugReport() {
   setDiagnosticActionLoading('generateBugReport', true);
   try {
-    const showConfigRes = await TachyonShellMethods.showConfig(true).catch(
+    let reportYaml = '';
+
+    const bugReportRes = await TachyonShellMethods.generateBugReport().catch(
       () => null,
     );
-    let configHeader = '--- TACHYON CONFIG ---';
-    let maskedConfigText = '';
+    if (
+      bugReportRes?.success &&
+      typeof bugReportRes.data === 'string' &&
+      bugReportRes.data.trim()
+    ) {
+      reportYaml = bugReportRes.data;
+    }
 
-    if (showConfigRes?.success && showConfigRes.data != null) {
-      configHeader = '--- TACHYON CONFIG (JSON) ---';
-      maskedConfigText = stringifyCoreConfig(showConfigRes.data);
-    } else {
-      const jsonFile = await fs
-        .read('/etc/tachyon/tachyon.json')
-        .catch(() => '');
-      if (jsonFile.trim()) {
-        configHeader = '--- TACHYON CONFIG (JSON) ---';
-        maskedConfigText = formatMaskedCoreConfig(jsonFile);
+    if (!reportYaml && typeof fetch === 'function') {
+      try {
+        const resp = await fetch('/api/diagnostics/bugreport', {
+          credentials: 'same-origin',
+        });
+        if (resp.ok) {
+          const text = await resp.text();
+          if (text.trim()) {
+            reportYaml = text;
+          }
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    if (!reportYaml) {
+      const showConfigRes = await TachyonShellMethods.showConfig(true).catch(
+        () => null,
+      );
+      let maskedConfigYaml = '';
+      if (showConfigRes?.success && showConfigRes.data != null) {
+        maskedConfigYaml = stringifyCoreConfig(showConfigRes.data);
       } else {
-        const uciFile = await fs.read('/etc/config/tachyon').catch(() => '');
-        maskedConfigText = uciFile
-          ? maskLogText(maskGlobalCheckText(uciFile))
+        const yamlFile = await fs
+          .read('/etc/tachyon/tachyon.yaml')
+          .catch(() => '');
+        maskedConfigYaml = yamlFile.trim()
+          ? formatMaskedCoreConfig(yamlFile)
           : 'Failed to fetch config';
       }
-    }
 
-    const logsResult = await executeShellCommand({
-      command: '/sbin/logread',
-      args: ['-e', 'tachyon', '-l', '1000'],
-    });
-    const coreLogsResult = await executeShellCommand({
-      command: '/sbin/logread',
-      args: ['-e', 'tachyon-core', '-l', '1000'],
-    });
+      const logsResult = await executeShellCommand({
+        command: '/sbin/logread',
+        args: ['-e', 'tachyon', '-l', '1000'],
+      });
+      const coreLogsResult = await executeShellCommand({
+        command: '/sbin/logread',
+        args: ['-e', 'tachyon-core', '-l', '1000'],
+      });
 
-    const filterUdpErrors = (text: string) => {
-      if (!text || !text.includes('UDP is not supported by outbound:'))
-        return text;
-      const lines = text.split('\n');
-      const filtered: string[] = [];
-      let noticeEmitted = false;
-      for (const line of lines) {
-        if (line.includes('UDP is not supported by outbound:')) {
-          if (!noticeEmitted) {
-            filtered.push(
-              'UDP traffic through HTTP outbounds is not supported by tachyon-core; repeated UDP warnings for HTTP outbounds are hidden by Tachyon.',
-            );
-            noticeEmitted = true;
+      const filterUdpErrors = (text: string) => {
+        if (!text || !text.includes('UDP is not supported by outbound:'))
+          return text;
+        const lines = text.split('\n');
+        const filtered: string[] = [];
+        let noticeEmitted = false;
+        for (const line of lines) {
+          if (line.includes('UDP is not supported by outbound:')) {
+            if (!noticeEmitted) {
+              filtered.push(
+                'UDP traffic through HTTP outbounds is not supported by tachyon-core; repeated UDP warnings for HTTP outbounds are hidden by Tachyon.',
+              );
+              noticeEmitted = true;
+            }
+            continue;
           }
-          continue;
+          filtered.push(line);
         }
-        filtered.push(line);
-      }
-      return filtered.join('\n');
-    };
+        return filtered.join('\n');
+      };
 
-    let coreLogsRaw = coreLogsResult.code === 0 ? coreLogsResult.stdout : '';
-    if (!coreLogsRaw.trim()) {
-      for (const fallbackLogPath of [
-        '/tmp/tachyon-core/tachyon-core.log',
-        '/tmp/tachyon-core.log',
-      ]) {
-        const fileLog = await fs.read(fallbackLogPath).catch(() => '');
-        if (fileLog && fileLog.trim()) {
-          coreLogsRaw = fileLog.slice(-32768);
-          break;
+      let coreLogsRaw = coreLogsResult.code === 0 ? coreLogsResult.stdout : '';
+      if (!coreLogsRaw.trim()) {
+        for (const fallbackLogPath of [
+          '/tmp/tachyon-core/tachyon-core.log',
+          '/tmp/tachyon-core.log',
+        ]) {
+          const fileLog = await fs.read(fallbackLogPath).catch(() => '');
+          if (fileLog && fileLog.trim()) {
+            coreLogsRaw = fileLog.slice(-32768);
+            break;
+          }
         }
       }
+
+      const indentYamlBlock = (text: string) =>
+        text
+          .split('\n')
+          .map((line) => `    ${line}`)
+          .join('\n');
+
+      const maskedTachyonLogs =
+        logsResult.code === 0
+          ? maskLogText(
+              maskGlobalCheckText(filterUdpErrors(logsResult.stdout)),
+            ).replace(/\*{7}/g, '***')
+          : 'Failed to fetch tachyon logs';
+      const maskedCoreLogs = coreLogsRaw.trim()
+        ? maskLogText(
+            maskGlobalCheckText(filterUdpErrors(coreLogsRaw)),
+          ).replace(/\*{7}/g, '***')
+        : coreLogsResult.code === 0
+          ? ''
+          : 'Failed to fetch tachyon-core logs';
+
+      reportYaml = [
+        '# Tachyon Bug Report (YAML) - private data masked with ***',
+        'meta:',
+        '  schema: "tachyon-bugreport/v1"',
+        `  generated_at: "${new Date().toISOString()}"`,
+        'config:',
+        '  yaml: |',
+        indentYamlBlock(maskedConfigYaml || 'Failed to fetch config'),
+        'logs:',
+        '  tachyon: |',
+        indentYamlBlock(maskedTachyonLogs),
+        '  tachyon_core: |',
+        indentYamlBlock(maskedCoreLogs),
+        '',
+      ].join('\n');
     }
 
-    const maskedTachyonLogs =
-      logsResult.code === 0
-        ? maskLogText(maskGlobalCheckText(filterUdpErrors(logsResult.stdout)))
-        : 'Failed to fetch tachyon logs';
-    const maskedCoreLogs = coreLogsRaw.trim()
-      ? maskLogText(maskGlobalCheckText(filterUdpErrors(coreLogsRaw)))
-      : coreLogsResult.code === 0
-        ? ''
-        : 'Failed to fetch tachyon-core logs';
-
-    const maskedReport = [
-      configHeader,
-      maskedConfigText || 'Failed to fetch config',
-      '',
-      '--- TACHYON LOGS ---',
-      maskedTachyonLogs,
-      '',
-      '--- TACHYON-CORE LOGS ---',
-      maskedCoreLogs,
-    ].join('\n');
-
-    // Download as a text file instead of using clipboard, because navigator.clipboard
+    // Download as a YAML file instead of using clipboard, because navigator.clipboard
     // is undefined in insecure contexts (HTTP) which is common for router web interfaces.
-    const blob = new Blob([maskedReport], { type: 'text/plain;charset=utf-8' });
+    const blob = new Blob([reportYaml], { type: 'text/yaml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `tachyon-bugreport-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
+    a.download = `tachyon-bugreport-${new Date().toISOString().replace(/[:.]/g, '-')}.yaml`;
     a.style.display = 'none';
     document.body.appendChild(a);
     a.click();

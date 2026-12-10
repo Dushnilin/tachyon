@@ -701,13 +701,22 @@ export const TachyonShellMethods = {
       message: string;
     }>(Tachyon.AvailableMethods.TOGGLE_CLIENT_BYPASS, [ip], { timeout: 15000 }),
   showConfig: async (masked = true) =>
-    callBaseMethod<unknown>(Tachyon.AvailableMethods.SHOW_CONFIG, [
-      masked ? 'masked' : 'raw',
-    ]),
+    callBaseMethod<string>(
+      Tachyon.AvailableMethods.SHOW_CONFIG,
+      [masked ? 'masked' : 'raw'],
+      { rawText: true },
+    ),
   showTachyonCoreConfig: async (masked = true) =>
-    callBaseMethod<unknown>(Tachyon.AvailableMethods.SHOW_TACHYON_CORE_CONFIG, [
-      masked ? 'masked' : 'raw',
-    ]),
+    callBaseMethod<string>(
+      Tachyon.AvailableMethods.SHOW_TACHYON_CORE_CONFIG,
+      [masked ? 'masked' : 'raw'],
+      { rawText: true },
+    ),
+  generateBugReport: async () =>
+    callBaseMethod<string>(Tachyon.AvailableMethods.BUG_REPORT, [], {
+      timeout: 30000,
+      rawText: true,
+    }),
   checkLogs: async () => checkLogsWithFileFallback(false),
   checkTachyonCoreLogs: async () => checkLogsWithFileFallback(true),
   getSystemInfo: async () =>

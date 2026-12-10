@@ -236,8 +236,277 @@ pub fn is_sensitive_key(key: &str) -> bool {
         )
 }
 
+fn is_extra_star_sensitive_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    is_sensitive_key(&k)
+        || matches!(
+            k.as_str(),
+            "subscription_urls"
+                | "urltest_proxy_links"
+                | "selector_proxy_links"
+                | "selector_proxy_links_text"
+                | "urltest_proxy_links_text"
+                | "proxy_links_text"
+                | "outbound_jsons"
+                | "amnezia_configs"
+                | "selector_amnezia_configs"
+                | "amnezia_conf_text"
+                | "tls_key"
+                | "client_key"
+                | "client_certificate"
+                | "allowed_chat_ids"
+                | "chat_id"
+                | "admin_ids"
+                | "hwid_token"
+                | "user_agent"
+                | "warp_account_id"
+                | "server_users"
+        )
+}
+
+fn is_private_host_or_identity_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    matches!(
+        k.as_str(),
+        "server"
+            | "server_name"
+            | "sni"
+            | "endpoint"
+            | "endpoints"
+            | "public_host"
+            | "wan_ip"
+            | "wan_ipv6"
+            | "public_host_ips"
+            | "username"
+            | "user"
+            | "email"
+            | "mac"
+            | "mac_address"
+            | "bssid"
+            | "ssid"
+            | "device_id"
+            | "serial"
+            | "awg_endpoint"
+            | "awg_server_address"
+            | "warp_endpoint_host"
+            | "masque_server"
+            | "openvpn_server"
+            | "openconnect_server"
+            | "tewfai_server"
+            | "trusttunnel_server"
+            | "shadowtls_server"
+            | "mieru_server"
+            | "snell_server"
+            | "naive_server"
+            | "anytls_server"
+            | "anytls_sni"
+            | "naive_sni"
+            | "tewfai_sni"
+            | "trusttunnel_sni"
+            | "openconnect_sni"
+            | "reality_handshake_server"
+            | "transport_host"
+            | "transport_hosts"
+            | "transport_path"
+            | "tailscale_control_url"
+            | "tailscale_exit_node"
+            | "tailscale_hostname"
+            | "dns_mtls_endpoint"
+            | "exit_ip"
+            | "router_ip"
+            | "fakeip_exit_ip"
+            | "control_exit_ip"
+    )
+}
+
+fn is_safe_diagnostic_host(raw: &str) -> bool {
+    let s = raw.trim().to_ascii_lowercase();
+    let host = s
+        .strip_prefix('[')
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_else(|| {
+            if let Some((h, port)) = s.rsplit_once(':')
+                && !h.contains(':')
+                && port.chars().all(|c| c.is_ascii_digit())
+            {
+                h
+            } else {
+                s.as_str()
+            }
+        })
+        .trim_end_matches('.');
+
+    if host.is_empty()
+        || matches!(
+            host,
+            "localhost"
+                | "127.0.0.1"
+                | "::1"
+                | "0.0.0.0"
+                | "1.1.1.1"
+                | "1.0.0.1"
+                | "8.8.8.8"
+                | "8.8.4.4"
+                | "9.9.9.9"
+                | "149.112.112.112"
+                | "94.140.14.14"
+                | "94.140.15.15"
+                | "dns.google"
+                | "cloudflare-dns.com"
+                | "dns.cloudflare.com"
+                | "dns.quad9.net"
+                | "dns.adguard-dns.com"
+                | "dns-ai.ru"
+                | "github.com"
+                | "api.github.com"
+                | "raw.githubusercontent.com"
+                | "cdn.jsdelivr.net"
+                | "fastly.jsdelivr.net"
+                | "controlplane.tailscale.com"
+        )
+        || host.ends_with(".joindns4.eu")
+        || host.ends_with(".dns-ai.ru")
+    {
+        return true;
+    }
+
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || (v4.octets()[0] == 198 && (v4.octets()[1] == 18 || v4.octets()[1] == 19))
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+    }
+
+    false
+}
+
+fn is_safe_diagnostic_http_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    if rest.contains('@') {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    is_safe_diagnostic_host(authority)
+}
+
+fn mask_uuids_and_macs_with_stars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        // Canonical UUID: 8-4-4-4-12 hex digits
+        if i + 36 <= bytes.len()
+            && bytes[i + 8] == b'-'
+            && bytes[i + 13] == b'-'
+            && bytes[i + 18] == b'-'
+            && bytes[i + 23] == b'-'
+        {
+            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_hexdigit();
+            let next_ok = i + 36 == bytes.len() || !bytes[i + 36].is_ascii_hexdigit();
+            let hex_ok = [0..8, 9..13, 14..18, 19..23, 24..36].into_iter().all(|r| {
+                bytes[i + r.start..i + r.end]
+                    .iter()
+                    .all(u8::is_ascii_hexdigit)
+            });
+            if prev_ok && next_ok && hex_ok {
+                out.push_str("***");
+                i += 36;
+                continue;
+            }
+        }
+        // MAC address: xx:xx:xx:xx:xx:xx
+        if i + 17 <= bytes.len()
+            && bytes[i + 2] == b':'
+            && bytes[i + 5] == b':'
+            && bytes[i + 8] == b':'
+            && bytes[i + 11] == b':'
+            && bytes[i + 14] == b':'
+        {
+            let prev_ok = i == 0 || (!bytes[i - 1].is_ascii_hexdigit() && bytes[i - 1] != b':');
+            let next_ok = i + 17 == bytes.len()
+                || (!bytes[i + 17].is_ascii_hexdigit() && bytes[i + 17] != b':');
+            let hex_ok = [0, 3, 6, 9, 12, 15].into_iter().all(|off| {
+                bytes[i + off].is_ascii_hexdigit() && bytes[i + off + 1].is_ascii_hexdigit()
+            });
+            if prev_ok && next_ok && hex_ok {
+                let slice = &input[i..i + 17];
+                if !slice.eq_ignore_ascii_case("00:00:00:00:00:00")
+                    && !slice.eq_ignore_ascii_case("ff:ff:ff:ff:ff:ff")
+                {
+                    out.push_str("***");
+                    i += 17;
+                    continue;
+                }
+            }
+        }
+        // External IPv4 address: a.b.c.d (4 decimal octets 0..=255), preserving safe/local/DNS IPs & versions.
+        if bytes[i].is_ascii_digit()
+            && (i == 0
+                || (!bytes[i - 1].is_ascii_alphanumeric()
+                    && bytes[i - 1] != b'.'
+                    && bytes[i - 1] != b'_'))
+        {
+            let mut end = i;
+            while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'.') {
+                end += 1;
+            }
+            let cand = &input[i..end];
+            let next_ok = end == bytes.len()
+                || (!bytes[end].is_ascii_alphanumeric()
+                    && bytes[end] != b'.'
+                    && bytes[end] != b'_');
+            if next_ok
+                && cand.bytes().filter(|&b| b == b'.').count() == 3
+                && let Ok(v4) = cand.parse::<std::net::Ipv4Addr>()
+            {
+                let oct = v4.octets();
+                let keep = is_safe_diagnostic_host(cand) || oct[0] == 255;
+                if !keep {
+                    out.push_str("***");
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let ch = input[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// Redact inline URI credentials, UUIDs, and tokens from free-form text or logs.
 pub fn redact_string(input: &str) -> String {
+    redact_string_with_mask(input, "[REDACTED]", "[REDACTED PRIVATE KEY]", false)
+}
+
+/// Redact private URIs, subscriptions, keys, tokens, UUIDs, and MACs using `***` stars.
+#[allow(dead_code)]
+pub fn redact_string_stars(input: &str) -> String {
+    redact_string_with_mask(input, "***", "***", true)
+}
+
+fn redact_string_with_mask(
+    input: &str,
+    mask: &str,
+    pem_mask: &str,
+    mask_extra_private: bool,
+) -> String {
     let mut out = input.to_string();
     for scheme in [
         "vless://",
@@ -276,15 +545,37 @@ pub fn redact_string(input: &str) -> String {
         let mut search_from = 0;
         while let Some(pos) = out[search_from..].find(scheme) {
             let start = search_from + pos + scheme.len();
-            if let Some(at_rel) = out[start..].find('@') {
+            let payload_len = out[start..]
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']' | '}' | ';' | '<')
+                })
+                .unwrap_or(out.len() - start);
+            if mask_extra_private {
+                let token = &out[start..start + payload_len];
+                if !token.is_empty() && token != mask {
+                    let full_url = &out[search_from + pos..start + payload_len];
+                    let is_http = matches!(scheme, "http://" | "https://");
+                    let is_local_socks = scheme.starts_with("socks")
+                        && !token.contains('@')
+                        && is_safe_diagnostic_host(
+                            token.split(['/', '?', '#']).next().unwrap_or(""),
+                        );
+                    let keep = (is_http && is_safe_diagnostic_http_url(full_url)) || is_local_socks;
+                    if !keep {
+                        out.replace_range(start..start + payload_len, mask);
+                        search_from = start + mask.len();
+                        continue;
+                    }
+                }
+            } else if let Some(at_rel) = out[start..].find('@') {
                 let at_idx = start + at_rel;
                 let line_end = out[start..]
                     .find(char::is_whitespace)
                     .unwrap_or(out.len() - start)
                     + start;
                 if at_idx < line_end {
-                    out.replace_range(start..at_idx, "[REDACTED]");
-                    search_from = start + "[REDACTED]".len() + 1;
+                    out.replace_range(start..at_idx, mask);
+                    search_from = start + mask.len() + 1;
                     continue;
                 }
             }
@@ -301,8 +592,8 @@ pub fn redact_string(input: &str) -> String {
                 search_from = start;
                 continue;
             }
-            if out[start..].starts_with("[REDACTED]") {
-                search_from = start + "[REDACTED]".len();
+            if out[start..].starts_with(mask) {
+                search_from = start + mask.len();
                 continue;
             }
             let payload_len = out[start..]
@@ -319,16 +610,16 @@ pub fn redact_string(input: &str) -> String {
                 }
                 let mask_len = token.find('#').unwrap_or(payload_len);
                 if mask_len > 0 {
-                    out.replace_range(start..start + mask_len, "[REDACTED]");
-                    search_from = start + "[REDACTED]".len();
+                    out.replace_range(start..start + mask_len, mask);
+                    search_from = start + mask.len();
                 } else {
                     search_from = start;
                 }
                 continue;
             }
             if payload_len > 0 {
-                out.replace_range(start..start + payload_len, "[REDACTED]");
-                search_from = start + "[REDACTED]".len();
+                out.replace_range(start..start + payload_len, mask);
+                search_from = start + mask.len();
             } else {
                 search_from = start;
             }
@@ -345,8 +636,8 @@ pub fn redact_string(input: &str) -> String {
                 && let Some(tail_rel) = out[hdr_end + end_rel..].find("PRIVATE KEY-----")
             {
                 let end_pos = hdr_end + end_rel + tail_rel + "PRIVATE KEY-----".len();
-                out.replace_range(begin_pos..end_pos, "[REDACTED PRIVATE KEY]");
-                pem_cursor = begin_pos + "[REDACTED PRIVATE KEY]".len();
+                out.replace_range(begin_pos..end_pos, pem_mask);
+                pem_cursor = begin_pos + pem_mask.len();
                 continue;
             }
         }
@@ -392,9 +683,9 @@ pub fn redact_string(input: &str) -> String {
                 })
                 .unwrap_or(out.len() - val_start);
             let val_end = val_start + val_end_rel;
-            if val_end > val_start && &out[val_start..val_end] != "[REDACTED]" {
-                out.replace_range(val_start..val_end, "[REDACTED]");
-                cursor = val_start + "[REDACTED]".len();
+            if val_end > val_start && &out[val_start..val_end] != mask {
+                out.replace_range(val_start..val_end, mask);
+                cursor = val_start + mask.len();
             } else {
                 cursor = val_end.max(val_start).min(out.len());
             }
@@ -453,9 +744,9 @@ pub fn redact_string(input: &str) -> String {
                 })
                 .unwrap_or(out.len() - val_start);
             let val_end = val_start + val_end_rel;
-            if val_end > val_start && &out[val_start..val_end] != "[REDACTED]" {
-                out.replace_range(val_start..val_end, "[REDACTED]");
-                cursor = val_start + "[REDACTED]".len();
+            if val_end > val_start && &out[val_start..val_end] != mask {
+                out.replace_range(val_start..val_end, mask);
+                cursor = val_start + mask.len();
             } else {
                 let next_char_end = out[val_start..]
                     .chars()
@@ -484,8 +775,8 @@ pub fn redact_string(input: &str) -> String {
                 .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
                 .unwrap_or(out.len() - start);
             if boundary_ok && tok_len >= min_total_len {
-                out.replace_range(start..start + tok_len, "[REDACTED]");
-                p_cursor = start + "[REDACTED]".len();
+                out.replace_range(start..start + tok_len, mask);
+                p_cursor = start + mask.len();
             } else {
                 p_cursor = (start + prefix.len()).min(out.len());
             }
@@ -515,41 +806,104 @@ pub fn redact_string(input: &str) -> String {
             .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
             .unwrap_or(out.len() - after_colon);
         if !prev_is_digit && (8..=12).contains(&digits_before) && secret_len >= 25 {
-            out.replace_range(start..after_colon + secret_len, "[REDACTED]");
-            tg_cursor = start + "[REDACTED]".len();
+            out.replace_range(start..after_colon + secret_len, mask);
+            tg_cursor = start + mask.len();
         } else {
             tg_cursor = after_colon.min(out.len());
         }
+    }
+    if mask_extra_private {
+        out = mask_uuids_and_macs_with_stars(&out);
     }
     out
 }
 
 /// Deep-clone and scrub a JSON value so LLMs, support bundles, and public logs never see secrets.
 pub fn redact_json_value(val: &Value) -> Value {
+    redact_json_value_with_mask(val, "[REDACTED]", "[REDACTED PRIVATE KEY]", false)
+}
+
+/// Deep-clone and scrub all private credentials, subscriptions, keys, and hosts using `***` stars.
+pub fn redact_json_value_stars(val: &Value) -> Value {
+    redact_json_value_with_mask(val, "***", "***", true)
+}
+
+fn redact_json_value_with_mask(
+    val: &Value,
+    mask: &str,
+    pem_mask: &str,
+    mask_extra_private: bool,
+) -> Value {
+    let redact_elem = |item: &Value| match item {
+        Value::Null => Value::Null,
+        Value::String(s) if s.is_empty() => Value::String(String::new()),
+        Value::String(s) if s == mask || s.contains("[REDACTED]") => Value::String(s.clone()),
+        _ => Value::String(mask.to_string()),
+    };
+
     match val {
         Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
-                if is_sensitive_key(k) {
-                    let redact_elem = |item: &Value| match item {
-                        Value::Null => Value::Null,
-                        Value::String(s) if s.is_empty() => Value::String(String::new()),
-                        Value::String(s) if s.contains("[REDACTED]") => Value::String(s.clone()),
-                        _ => Value::String("[REDACTED]".to_string()),
-                    };
+                let sensitive = if mask_extra_private {
+                    is_extra_star_sensitive_key(k)
+                } else {
+                    is_sensitive_key(k)
+                };
+                if sensitive {
                     let redacted_val = match v {
                         Value::Array(arr) => Value::Array(arr.iter().map(redact_elem).collect()),
                         other => redact_elem(other),
                     };
                     out.insert(k.clone(), redacted_val);
+                } else if mask_extra_private && is_private_host_or_identity_key(k) {
+                    let mask_host_elem = |item: &Value| match item {
+                        Value::Null => Value::Null,
+                        Value::String(s) if s.is_empty() || is_safe_diagnostic_host(s) => {
+                            Value::String(redact_string_with_mask(s, mask, pem_mask, true))
+                        }
+                        _ => Value::String(mask.to_string()),
+                    };
+                    let redacted_val = match v {
+                        Value::Array(arr) => Value::Array(arr.iter().map(mask_host_elem).collect()),
+                        other => mask_host_elem(other),
+                    };
+                    out.insert(k.clone(), redacted_val);
+                } else if mask_extra_private
+                    && matches!(k.to_ascii_lowercase().as_str(), "url" | "urls")
+                {
+                    let mask_url_elem = |item: &Value| match item {
+                        Value::Null => Value::Null,
+                        Value::String(s) if s.is_empty() || is_safe_diagnostic_http_url(s) => {
+                            Value::String(redact_string_with_mask(s, mask, pem_mask, true))
+                        }
+                        _ => Value::String(mask.to_string()),
+                    };
+                    let redacted_val = match v {
+                        Value::Array(arr) => Value::Array(arr.iter().map(mask_url_elem).collect()),
+                        other => mask_url_elem(other),
+                    };
+                    out.insert(k.clone(), redacted_val);
                 } else {
-                    out.insert(k.clone(), redact_json_value(v));
+                    out.insert(
+                        k.clone(),
+                        redact_json_value_with_mask(v, mask, pem_mask, mask_extra_private),
+                    );
                 }
             }
             Value::Object(out)
         }
-        Value::Array(arr) => Value::Array(arr.iter().map(redact_json_value).collect()),
-        Value::String(s) => Value::String(redact_string(s)),
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|item| redact_json_value_with_mask(item, mask, pem_mask, mask_extra_private))
+                .collect(),
+        ),
+        Value::String(s) => Value::String(redact_string_with_mask(
+            s,
+            mask,
+            pem_mask,
+            mask_extra_private,
+        )),
         other => other.clone(),
     }
 }
@@ -1236,6 +1590,54 @@ mod tests {
             "mierus://[REDACTED]@198.51.100.10?port=20100#Mieru"
         );
         assert!(!rj["mieru_proxy"].as_str().unwrap().contains("supersecret"));
+    }
+
+    #[test]
+    fn test_redact_stars_masks_private_data_and_preserves_safe_diagnostics() {
+        let log = concat!(
+            "dial tcp 203.0.113.99:443 node=vless://11111111-2222-3333-4444-555555555555@vpn.example.com:443?pbk=abc#Test ",
+            "sub=https://panel.secret.example/sub/tok12345 ",
+            "mac=aa:bb:cc:dd:ee:ff uuid=11111111-2222-3333-4444-555555555555 ",
+            "dns=https://cloudflare-dns.com/dns-query lan=192.168.1.1 fakeip=198.18.0.1 ",
+            "PrivateKey = c2VjcmV0a2V5MTIzNDU= bot=123456789:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBk"
+        );
+        let masked = redact_string_stars(log);
+        assert!(!masked.contains("203.0.113.99"));
+        assert!(!masked.contains("vpn.example.com"));
+        assert!(!masked.contains("panel.secret.example"));
+        assert!(!masked.contains("tok12345"));
+        assert!(!masked.contains("aa:bb:cc:dd:ee:ff"));
+        assert!(!masked.contains("11111111-2222"));
+        assert!(!masked.contains("c2VjcmV0a2V5MTIzNDU="));
+        assert!(!masked.contains("AAECAwQFBgc"));
+        assert!(masked.contains("vless://***"));
+        assert!(masked.contains("https://***"));
+        assert!(masked.contains("https://cloudflare-dns.com/dns-query"));
+        assert!(masked.contains("192.168.1.1"));
+        assert!(masked.contains("198.18.0.1"));
+
+        let val = serde_json::json!({
+            "subscription_urls": ["https://panel.secret.example/api/sub/xyz"],
+            "server": "198.51.100.44",
+            "local_dns": { "server": "1.1.1.1" },
+            "lan_gw": { "endpoint": "192.168.1.1" },
+            "sni": "secret.cdn.example",
+            "url": "https://raw.githubusercontent.com/org/repo/main/list.srs",
+            "private_key": "priv-123",
+            "bot_token": "123456789:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBk"
+        });
+        let rv = redact_json_value_stars(&val);
+        assert_eq!(rv["subscription_urls"], serde_json::json!(["***"]));
+        assert_eq!(rv["server"], "***");
+        assert_eq!(rv["local_dns"]["server"], "1.1.1.1");
+        assert_eq!(rv["lan_gw"]["endpoint"], "192.168.1.1");
+        assert_eq!(rv["sni"], "***");
+        assert_eq!(
+            rv["url"],
+            "https://raw.githubusercontent.com/org/repo/main/list.srs"
+        );
+        assert_eq!(rv["private_key"], "***");
+        assert_eq!(rv["bot_token"], "***");
     }
 
     #[test]

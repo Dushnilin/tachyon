@@ -327,6 +327,8 @@ fn is_local_cli_subcommand(subcommand: &str) -> bool {
             | "reconcile-net"
             | "reconcile_net"
             | "support_bundle"
+            | "bug_report"
+            | "bugreport"
             | "dns-selftest"
             | "dns_selftest"
             | "dns"
@@ -1335,6 +1337,12 @@ fn main() -> anyhow::Result<()> {
                 diagnostics::refresh_live_telemetry(&state, &core).await;
                 let bundle = diagnostics::build_support_bundle_with_core(&state, &core).await;
                 println!("{}", serde_json::to_string_pretty(&bundle)?);
+                Ok(())
+            }
+            "bug_report" | "bugreport" => {
+                diagnostics::refresh_live_telemetry(&state, &core).await;
+                let yaml = diagnostics::build_bugreport_yaml(&state, &core).await;
+                print!("{yaml}");
                 Ok(())
             }
             "dns-selftest" | "dns_selftest" => {

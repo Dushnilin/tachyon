@@ -79,6 +79,8 @@ export namespace Tachyon {
     AI_STATUS_FULL = 'ai_status_full',
     // apply
     APPLY_QUICK_FIX = 'apply_quick_fix',
+    // bug
+    BUG_REPORT = 'bug_report',
     // check
     CHECK_DNS_AVAILABLE = 'check_dns_available',
     CHECK_DNS_LEAK = 'check_dns_leak',
