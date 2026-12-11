@@ -860,14 +860,85 @@ pkg_installed() {
     fi
 }
 
+kernel_module_present() {
+    _mod="$1"
+    _krel="${TACHYON_UNAME_R:-$(uname -r 2>/dev/null || true)}"
+    _mod_root="${TACHYON_MODULES_ROOT:-/lib/modules}"
+    _sys_root="${TACHYON_SYS_MODULES_ROOT:-/sys/module}"
+
+    [ -d "${_sys_root}/${_mod}" ] && return 0
+    if [ -n "$_krel" ] && [ -r "${_mod_root}/${_krel}/modules.builtin" ] && \
+       grep -qE "(^|/)${_mod}\\.ko(\\.|$)" "${_mod_root}/${_krel}/modules.builtin" 2>/dev/null; then
+        return 0
+    fi
+    if [ -n "$_krel" ] && [ -d "${_mod_root}/${_krel}" ] && \
+       find "${_mod_root}/${_krel}" -type f \( -name "${_mod}.ko" -o -name "${_mod}.ko.gz" -o -name "${_mod}.ko.xz" -o -name "${_mod}.ko.zst" \) 2>/dev/null | grep -q .; then
+        return 0
+    fi
+    return 1
+}
+
+ensure_inet_diag_autoload() {
+    if [ "${DRY_RUN:-0}" -eq 0 ]; then
+        _mod_d="${TACHYON_MODULES_D_DIR:-/etc/modules.d}"
+        if [ -d "$_mod_d" ] && [ -w "$_mod_d" ] && [ ! -f "${_mod_d}/55-tachyon-inet-diag" ]; then
+            printf 'inet_diag\ntcp_diag\nudp_diag\n' > "${_mod_d}/55-tachyon-inet-diag" 2>/dev/null || true
+        fi
+        if [ "${TACHYON_INSTALLER_TEST:-0}" != "1" ] && command_exists modprobe; then
+            modprobe inet_diag >/dev/null 2>&1 || true
+            modprobe tcp_diag >/dev/null 2>&1 || true
+            modprobe udp_diag >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+kmod_pkg_satisfied() {
+    _p="$1"
+    if pkg_installed "$_p"; then
+        return 0
+    fi
+    case "$_p" in
+        kmod-inet-diag)
+            if kernel_module_present inet_diag && kernel_module_present tcp_diag && kernel_module_present udp_diag; then
+                ensure_inet_diag_autoload
+                return 0
+            fi
+            ;;
+        kmod-tun)
+            if kernel_module_present tun || [ -c /dev/net/tun ]; then
+                return 0
+            fi
+            ;;
+        kmod-nft-tproxy)
+            if kernel_module_present nft_tproxy; then
+                return 0
+            fi
+            ;;
+    esac
+    return 1
+}
+
 install_system_deps() {
     [ -n "$PKG_MANAGER" ] || return 0
     _deps="ca-bundle curl nftables ip-full kmod-nft-tproxy kmod-tun kmod-inet-diag"
     _missing=""
     for _d in $_deps; do
-        if ! pkg_installed "$_d"; then
-            _missing="${_missing} ${_d}"
-        fi
+        case "$_d" in
+            kmod-*)
+                if ! pkg_installed "$_d"; then
+                    if kmod_pkg_satisfied "$_d"; then
+                        ok "Kernel module ${_d} is already provided by the current kernel"
+                    else
+                        _missing="${_missing} ${_d}"
+                    fi
+                fi
+                ;;
+            *)
+                if ! pkg_installed "$_d"; then
+                    _missing="${_missing} ${_d}"
+                fi
+                ;;
+        esac
     done
     [ -n "$_missing" ] || { ok "System runtime packages already present"; detect_fetcher || true; return 0; }
 
@@ -875,7 +946,11 @@ install_system_deps() {
     if [ "$PKG_IS_APK" -eq 1 ]; then
         apk update >/dev/null 2>&1 || true
         # shellcheck disable=SC2086
-        apk add --no-cache $_missing >>"$LOG_FILE" 2>&1 || warn "Some packages failed to install:${_missing}"
+        if ! apk add --no-cache $_missing >>"$LOG_FILE" 2>&1; then
+            for _d in $_missing; do
+                apk add --no-cache "$_d" >>"$LOG_FILE" 2>&1 || warn "Package failed to install: ${_d}"
+            done
+        fi
     else
         opkg update >/dev/null 2>&1 || true
         # shellcheck disable=SC2086
@@ -1668,19 +1743,54 @@ download_tachyon_package() {
     verify_bundle_checksum "$_asset" "$_sums_url" "$_tag" || return 1
 }
 
+verify_apk_installed_package() {
+    _pkg_name="$1"
+    _expected_ver="${2#v}"
+    _bin="${TACHYON_VERIFY_BIN:-/usr/bin/tachyon}"
+
+    apk info -e "$_pkg_name" >/dev/null 2>&1 || return 1
+    [ -x "$_bin" ] || return 1
+    _ver_out="$("$_bin" --version 2>/dev/null || true)"
+    [ -n "$_ver_out" ] || return 1
+    if [ -n "$_expected_ver" ]; then
+        printf '%s\n' "$_ver_out" | grep -Fq "$_expected_ver" || return 1
+    fi
+    return 0
+}
+
 install_local_apk_package() {
     _pkg="$1"
+    _expected_ver="${2:-${VER:-}}"
 
     if apk add --allow-untrusted --no-network --repositories-file /dev/null --force-reinstall --force-overwrite "$_pkg" >>"$LOG_FILE" 2>&1; then
         return 0
     fi
+    if verify_apk_installed_package "tachyon" "$_expected_ver"; then
+        warn "apk exited with non-zero status, but tachyon ${_expected_ver} is installed and verified — continuing"
+        return 0
+    fi
+
     if apk add --allow-untrusted --force-reinstall --force-overwrite "$_pkg" >>"$LOG_FILE" 2>&1; then
         return 0
     fi
+    if verify_apk_installed_package "tachyon" "$_expected_ver"; then
+        warn "apk exited with non-zero status, but tachyon ${_expected_ver} is installed and verified — continuing"
+        return 0
+    fi
+
     if apk add --allow-untrusted --force-overwrite "$_pkg" >>"$LOG_FILE" 2>&1; then
         return 0
     fi
+    if verify_apk_installed_package "tachyon" "$_expected_ver"; then
+        warn "apk exited with non-zero status, but tachyon ${_expected_ver} is installed and verified — continuing"
+        return 0
+    fi
+
     if apk add --allow-untrusted "$_pkg" >>"$LOG_FILE" 2>&1; then
+        return 0
+    fi
+    if verify_apk_installed_package "tachyon" "$_expected_ver"; then
+        warn "apk exited with non-zero status, but tachyon ${_expected_ver} is installed and verified — continuing"
         return 0
     fi
     return 1
@@ -2521,7 +2631,7 @@ main() {
 
     case "$FMT" in
         apk)
-            if install_local_apk_package "$TMP_DIR/$BUNDLE"; then
+            if install_local_apk_package "$TMP_DIR/$BUNDLE" "$VER"; then
                 ok "Installed package ${BUNDLE} via apk"
             else
                 err "Failed to install ${BUNDLE} via apk (see ${LOG_FILE})"
