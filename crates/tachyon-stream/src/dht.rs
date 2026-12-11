@@ -14,6 +14,8 @@ const DEFAULT_DHT_BOOTSTRAP: &[&str] = &[
     "router.bittorrent.com:6881",
     "dht.transmissionbt.com:6881",
     "router.utorrent.com:6881",
+    "dht.libtorrent.org:25401",
+    "dht.aelitis.com:6881",
 ];
 
 fn build_get_peers_query(tx: &[u8], node_id: &[u8; 20], info_hash: &[u8; 20]) -> Vec<u8> {
@@ -29,20 +31,38 @@ fn build_get_peers_query(tx: &[u8], node_id: &[u8; 20], info_hash: &[u8; 20]) ->
     bencode::encode(&BValue::Dict(root))
 }
 
-pub fn parse_compact_dht_nodes_v4(raw: &[u8]) -> Vec<SocketAddr> {
+fn xor_distance(a: &[u8; 20], b: &[u8; 20]) -> [u8; 20] {
+    let mut out = [0u8; 20];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = a[i] ^ b[i];
+    }
+    out
+}
+
+pub fn parse_compact_dht_nodes_v4_with_ids(raw: &[u8]) -> Vec<([u8; 20], SocketAddr)> {
     let mut out = Vec::with_capacity(raw.len() / 26);
     for chunk in raw.as_chunks::<26>().0 {
-        // chunk[0..20] = node_id, chunk[20..24] = ip, chunk[24..26] = port
+        let mut id = [0u8; 20];
+        id.copy_from_slice(&chunk[0..20]);
         let ip = Ipv4Addr::new(chunk[20], chunk[21], chunk[22], chunk[23]);
         let port = u16::from_be_bytes([chunk[24], chunk[25]]);
         if port > 0 && !ip.is_unspecified() {
-            out.push(SocketAddr::new(IpAddr::V4(ip), port));
+            out.push((id, SocketAddr::new(IpAddr::V4(ip), port)));
         }
     }
     out
 }
 
-pub fn parse_krpc_get_peers_response(raw: &[u8]) -> (Vec<SocketAddr>, Vec<SocketAddr>) {
+pub fn parse_compact_dht_nodes_v4(raw: &[u8]) -> Vec<SocketAddr> {
+    parse_compact_dht_nodes_v4_with_ids(raw)
+        .into_iter()
+        .map(|(_, addr)| addr)
+        .collect()
+}
+
+pub fn parse_krpc_get_peers_response_with_ids(
+    raw: &[u8],
+) -> (Vec<SocketAddr>, Vec<([u8; 20], SocketAddr)>) {
     let mut peers = Vec::new();
     let mut nodes = Vec::new();
     let Ok(root) = bencode::decode(raw) else {
@@ -59,18 +79,28 @@ pub fn parse_krpc_get_peers_response(raw: &[u8]) -> (Vec<SocketAddr>, Vec<Socket
         }
     }
     if let Some(n_raw) = r.get("nodes").and_then(BValue::as_bytes) {
-        nodes.extend(parse_compact_dht_nodes_v4(n_raw));
+        nodes.extend(parse_compact_dht_nodes_v4_with_ids(n_raw));
     }
     (peers, nodes)
 }
 
-/// Perform a bounded single-shot KRPC `get_peers` lookup across bootstrap and discovered DHT nodes.
+pub fn parse_krpc_get_peers_response(raw: &[u8]) -> (Vec<SocketAddr>, Vec<SocketAddr>) {
+    let (peers, nodes_with_ids) = parse_krpc_get_peers_response_with_ids(raw);
+    let nodes = nodes_with_ids.into_iter().map(|(_, addr)| addr).collect();
+    (peers, nodes)
+}
+
+/// Perform an iterative Kademlia KRPC `get_peers` lookup across bootstrap and discovered DHT nodes.
 pub async fn discover_dht_peers(
     info_hash: &[u8; 20],
     extra_bootstrap: &[String],
     max_nodes: usize,
     direct_bypass: bool,
 ) -> Vec<SocketAddr> {
+    const ALPHA: usize = 6;
+    const OVERALL_BUDGET: Duration = Duration::from_secs(8);
+    const ROUND_WINDOW: Duration = Duration::from_millis(350);
+
     let mut node_id = [0u8; 20];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut node_id);
 
@@ -78,7 +108,7 @@ pub async fn discover_dht_peers(
         return Vec::new();
     };
 
-    let mut frontier = Vec::new();
+    let mut frontier: Vec<([u8; 20], SocketAddr)> = Vec::new();
     let mut visited = HashSet::new();
     let seeds: Vec<&str> = if extra_bootstrap.is_empty() {
         DEFAULT_DHT_BOOTSTRAP.to_vec()
@@ -92,37 +122,60 @@ pub async fn discover_dht_peers(
         {
             for addr in iter.filter(|a| a.is_ipv4()).take(2) {
                 if visited.insert(addr) {
-                    frontier.push(addr);
+                    frontier.push(([0xff; 20], addr));
                 }
             }
         }
     }
 
     let mut peers = HashSet::new();
-    let cap = max_nodes.clamp(8, 128);
+    let cap = max_nodes.clamp(16, 128);
     let mut queried = 0usize;
+    let started = tokio::time::Instant::now();
+    let mut buf = vec![0u8; 2048];
 
-    while let Some(target) = frontier.pop() {
-        if queried >= cap || peers.len() >= 48 {
+    while !frontier.is_empty()
+        && queried < cap
+        && peers.len() < 48
+        && started.elapsed() < OVERALL_BUDGET
+    {
+        // Sort descending so `pop()` yields nodes closest to `info_hash` by XOR distance.
+        frontier.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let mut batch = Vec::with_capacity(ALPHA);
+        while batch.len() < ALPHA && queried < cap {
+            let Some((_, target)) = frontier.pop() else {
+                break;
+            };
+            queried += 1;
+            batch.push((queried, target));
+        }
+        if batch.is_empty() {
             break;
         }
-        queried += 1;
-        let tx = [(queried & 0xff) as u8, ((queried >> 8) & 0xff) as u8];
-        let query = build_get_peers_query(&tx, &node_id, info_hash);
-        let _ = sock.send_to(&query, target).await;
 
-        let mut buf = vec![0u8; 2048];
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
-        while tokio::time::Instant::now() < deadline {
-            match tokio::time::timeout(Duration::from_millis(120), sock.recv_from(&mut buf)).await {
+        for &(tx_num, target) in &batch {
+            let tx = [(tx_num & 0xff) as u8, ((tx_num >> 8) & 0xff) as u8];
+            let query = build_get_peers_query(&tx, &node_id, info_hash);
+            let _ = sock.send_to(&query, target).await;
+        }
+
+        let deadline = tokio::time::Instant::now() + ROUND_WINDOW;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline || peers.len() >= 48 {
+                break;
+            }
+            let wait = (deadline - now).min(Duration::from_millis(120));
+            match tokio::time::timeout(wait, sock.recv_from(&mut buf)).await {
                 Ok(Ok((n, _from))) => {
-                    let (found_peers, found_nodes) = parse_krpc_get_peers_response(&buf[..n]);
+                    let (found_peers, found_nodes) =
+                        parse_krpc_get_peers_response_with_ids(&buf[..n]);
                     for p in found_peers {
                         peers.insert(p);
                     }
-                    for n_addr in found_nodes {
-                        if visited.len() < cap * 2 && visited.insert(n_addr) {
-                            frontier.push(n_addr);
+                    for (n_id, n_addr) in found_nodes {
+                        if visited.len() < cap * 4 && visited.insert(n_addr) {
+                            frontier.push((xor_distance(&n_id, info_hash), n_addr));
                         }
                     }
                 }
@@ -165,5 +218,62 @@ mod tests {
         let hash = [0x12; 20];
         let peers = discover_dht_peers(&hash, &[addr.to_string()], 8, false).await;
         assert_eq!(peers, vec!["127.0.0.1:6882".parse().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn dht_krpc_two_hop_kademlia_discovers_closer_node_and_peer() {
+        let info_hash = [0x42; 20];
+        let boot = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let boot_addr = boot.local_addr().unwrap();
+        let hop2 = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let hop2_addr = hop2.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 1024];
+            if let Ok((n, from)) = boot.recv_from(&mut buf).await {
+                let req = bencode::decode(&buf[..n]).unwrap();
+                let tx = req.get("t").unwrap().as_bytes().unwrap().to_vec();
+                let mut compact_node = Vec::with_capacity(26);
+                compact_node.extend_from_slice(&[0x42; 20]); // exact match -> 0 XOR distance
+                if let SocketAddr::V4(v4) = hop2_addr {
+                    compact_node.extend_from_slice(&v4.ip().octets());
+                    compact_node.extend_from_slice(&v4.port().to_be_bytes());
+                }
+                let mut r_dict = BTreeMap::new();
+                r_dict.insert(b"id".to_vec(), BValue::Bytes(vec![0x11; 20]));
+                r_dict.insert(b"nodes".to_vec(), BValue::Bytes(compact_node));
+                let mut resp = BTreeMap::new();
+                resp.insert(b"t".to_vec(), BValue::Bytes(tx));
+                resp.insert(b"y".to_vec(), BValue::Bytes(b"r".to_vec()));
+                resp.insert(b"r".to_vec(), BValue::Dict(r_dict));
+                let _ = boot
+                    .send_to(&bencode::encode(&BValue::Dict(resp)), from)
+                    .await;
+            }
+        });
+
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 1024];
+            if let Ok((n, from)) = hop2.recv_from(&mut buf).await {
+                let req = bencode::decode(&buf[..n]).unwrap();
+                let tx = req.get("t").unwrap().as_bytes().unwrap().to_vec();
+                let mut r_dict = BTreeMap::new();
+                r_dict.insert(b"id".to_vec(), BValue::Bytes(vec![0x42; 20]));
+                r_dict.insert(
+                    b"values".to_vec(),
+                    BValue::List(vec![BValue::Bytes(vec![127, 0, 0, 1, 0x1A, 0xE9])]),
+                );
+                let mut resp = BTreeMap::new();
+                resp.insert(b"t".to_vec(), BValue::Bytes(tx));
+                resp.insert(b"y".to_vec(), BValue::Bytes(b"r".to_vec()));
+                resp.insert(b"r".to_vec(), BValue::Dict(r_dict));
+                let _ = hop2
+                    .send_to(&bencode::encode(&BValue::Dict(resp)), from)
+                    .await;
+            }
+        });
+
+        let peers = discover_dht_peers(&info_hash, &[boot_addr.to_string()], 16, false).await;
+        assert_eq!(peers, vec!["127.0.0.1:6889".parse().unwrap()]);
     }
 }

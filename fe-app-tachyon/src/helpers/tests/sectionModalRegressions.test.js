@@ -782,4 +782,184 @@ describe('Tachyon 2.0 beta.16 section & modal regressions', () => {
       ).toBe(false);
     }
   });
+
+  it('#764: section handleModalSave persists balancer_settings before parentMap.load/reset and detects balancer_settings-only changes', async () => {
+    const getUciFingerprintFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'getUciStateFingerprint',
+    );
+    const isEmptyObjFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'isEmptyObject',
+    );
+    const cloneModalValFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'cloneModalFormValue',
+    );
+    const areModalEqFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'areModalFormValuesEqual',
+    );
+    const attachGuardFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'attachModalNoOpParseGuard',
+    );
+    const sanitizeDeletesFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'sanitizeUciDeletes',
+    );
+    const areUciEqFn = extractFunctionDecl(
+      tachyonAst,
+      tachyonSource,
+      'areUciValuesEqual',
+    );
+    const modalSaveSnippet = extractAssignedPropRhs(
+      tachyonAst,
+      tachyonSource,
+      'sectionRef',
+      'handleModalSave',
+      (code) =>
+        code.includes('__hasAnyModalChanges') &&
+        code.includes('persistSavedGridChanges'),
+    );
+
+    const events = [];
+    const uciState = {
+      creates: { tachyon: {} },
+      changes: { tachyon: {} },
+      deletes: { tachyon: {} },
+      values: {
+        tachyon: {
+          warp_test: {
+            '.type': 'section',
+            balancer_refs: ['bal_wa_src_VoryNet_WARP'],
+          },
+        },
+      },
+    };
+    const uciMock = {
+      state: uciState,
+      get(_pkg, sid, opt) {
+        const ch = uciState.changes.tachyon?.[sid]?.[opt];
+        if (ch !== undefined) return ch;
+        return uciState.values.tachyon?.[sid]?.[opt] ?? null;
+      },
+      set(_pkg, sid, opt, val) {
+        const pkgChanges = (uciState.changes.tachyon ||= {});
+        (pkgChanges[sid] ||= {})[opt] = val;
+      },
+      unset(_pkg, sid, opt) {
+        if (uciState.changes.tachyon?.[sid]) {
+          delete uciState.changes.tachyon[sid][opt];
+        }
+      },
+    };
+
+    const persistMock = vi.fn(async () => {
+      events.push(
+        `persist:${uciMock.get('tachyon', 'warp_test', 'balancer_settings')}`,
+      );
+    });
+    const parentMap = {
+      load: vi.fn(async () => {
+        events.push('parentLoad');
+      }),
+      reset: vi.fn(async () => {
+        events.push('parentReset');
+      }),
+    };
+    const targetMap = {
+      section: 'warp_test',
+      parent: parentMap,
+      children: [],
+      checkDepends: () => {},
+      save: vi.fn(async (beforeCb) => {
+        events.push('targetSave');
+        if (typeof beforeCb === 'function') beforeCb();
+      }),
+    };
+    const sectionRef = {
+      handleModalCancel: vi.fn(() => {
+        events.push('handleModalCancel');
+      }),
+      _refreshStudioDeck: vi.fn(),
+    };
+
+    const compileFactory = new Function(
+      'UCI_PACKAGE',
+      'uci',
+      'sectionRef',
+      'origModalSave',
+      'persistSavedGridChanges',
+      'ui',
+      'dom',
+      '_',
+      'E',
+      transpileSnippet(`
+        ${isEmptyObjFn}
+        ${areUciEqFn}
+        ${cloneModalValFn}
+        ${areModalEqFn}
+        ${getUciFingerprintFn}
+        ${sanitizeDeletesFn}
+        ${attachGuardFn}
+        const handleModalSave = (${modalSaveSnippet});
+        return { attachModalNoOpParseGuard, handleModalSave };
+      `),
+    );
+
+    const { attachModalNoOpParseGuard, handleModalSave } = compileFactory(
+      'tachyon',
+      uciMock,
+      sectionRef,
+      null,
+      persistMock,
+      { addNotification: vi.fn() },
+      { findClassInstance: () => targetMap },
+      (s) => s,
+      (t, _a, c) => ({ tag: t, children: c }),
+    );
+
+    // 1. Open section modal, then change balancer_settings inside nested gear modal.
+    attachModalNoOpParseGuard(targetMap, 'warp_test');
+    const expectedBs = JSON.stringify({
+      bal_wa_src_VoryNet_WARP: {
+        filter_mode: 'include',
+        include_outbounds: [
+          'warp-auto-src_VoryNet_WARP-2',
+          'warp-auto-src_VoryNet_WARP-3',
+        ],
+      },
+    });
+    uciMock.set('tachyon', 'warp_test', 'balancer_settings', expectedBs);
+    expect(targetMap.__hasAnyModalChanges()).toBe(true);
+
+    // 2. Click main Save on section modal -> persistSavedGridChanges must run BEFORE parentMap.load/reset!
+    await handleModalSave.call(sectionRef, targetMap, {});
+    expect(persistMock).toHaveBeenCalledTimes(1);
+    expect(parentMap.load).toHaveBeenCalledTimes(1);
+    expect(parentMap.reset).toHaveBeenCalledTimes(1);
+    expect(sectionRef.handleModalCancel).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([
+      'targetSave',
+      `persist:${expectedBs}`,
+      'parentLoad',
+      'parentReset',
+      'handleModalCancel',
+    ]);
+  });
+
+  it('#764: safe export modal includes execCommand clipboard fallback and Download JSON button', () => {
+    expect(outboundsSource).toContain("document.execCommand?.('copy')");
+    expect(outboundsSource).toContain(
+      'warp-auto-${sectionId}-safe-export.json',
+    );
+    expect(sectionSource).toContain('__tachyonLiveDynlistFormvalueWrapped');
+  });
 });

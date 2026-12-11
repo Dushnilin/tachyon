@@ -47714,6 +47714,105 @@ proxies:
     }
 
     #[test]
+    fn test_warp_auto_section_balancer_settings_include_subset() {
+        let mut src = make_synthetic_warp_auto_source("src_VoryNet_WARP", 3);
+        for (idx, node) in src.cached_nodes.iter_mut().enumerate() {
+            let tag = format!("warp-auto-src_VoryNet_WARP-{}", idx + 1);
+            node.tag = tag.clone();
+            if let Some(obj) = node.outbound_json.as_object_mut() {
+                obj.insert("tag".to_string(), json!(tag));
+            }
+        }
+
+        let bal_settings_json = json!({
+            "bal_wa_src_VoryNet_WARP": {
+                "filter_mode": "include",
+                "include_outbounds": [
+                    "warp-auto-src_VoryNet_WARP-2",
+                    "warp-auto-src_VoryNet_WARP-3"
+                ]
+            }
+        })
+        .to_string();
+
+        let json_sections = json!({
+            "src_VoryNet_WARP": {
+                ".type": "outbound_source",
+                ".name": "src_VoryNet_WARP",
+                ".index": 0,
+                "enabled": "1",
+                "name": "VoryNet-WARP",
+                "source_type": "warp_auto",
+                "warp_auto_count": "3",
+                "cached_nodes": src.cached_nodes
+            },
+            "bal_wa_src_VoryNet_WARP": {
+                ".type": "balancer",
+                ".name": "bal_wa_src_VoryNet_WARP",
+                ".index": 1,
+                "enabled": "1",
+                "name": "WARP Auto (src_VoryNet_WARP)",
+                "balancer_type": "urltest",
+                "mode": "least_test",
+                "filter_mode": "include",
+                "include_outbounds": [
+                    "warp-auto-src_VoryNet_WARP-1",
+                    "warp-auto-src_VoryNet_WARP-2",
+                    "warp-auto-src_VoryNet_WARP-3"
+                ]
+            },
+            "warp_test": {
+                ".type": "section",
+                ".name": "warp_test",
+                ".index": 2,
+                "enabled": "1",
+                "label": "WARP-Test",
+                "action": "connection",
+                "connection_type": "proxy",
+                "outbound_source_refs": ["src_VoryNet_WARP"],
+                "balancer_refs": ["bal_wa_src_VoryNet_WARP"],
+                "balancer_settings": bal_settings_json
+            }
+        });
+
+        let mut store = RouterStoreData::default();
+        store.import_from_json_sections(json_sections.as_object().expect("json sections map"));
+        // Keep cached slots explicit regardless of cache file absence on test host.
+        store.outbound_sources[0].cached_nodes = src.cached_nodes;
+
+        let sec = store
+            .sections
+            .iter()
+            .find(|s| s.id == "warp_test")
+            .expect("warp_test section");
+        assert_eq!(sec.balancer_settings, bal_settings_json);
+
+        let exported = store.to_json_sections(Some(&json_sections));
+        assert_eq!(
+            exported["warp_test"]["balancer_settings"],
+            bal_settings_json
+        );
+
+        let yaml_text = crate::yaml_codec::to_yaml_string(&serde_json::to_value(&store).unwrap());
+        assert!(yaml_text.contains("balancer_settings"));
+        assert!(yaml_text.contains("bal_wa_src_VoryNet_WARP"));
+
+        let cfg = compile_core_config(&store).expect("compile core config");
+        let obs = cfg["outbounds"].as_array().expect("outbounds array");
+        let bal = obs
+            .iter()
+            .find(|o| o["tag"] == "bal-warp_test-bal_wa_src_VoryNet_WARP")
+            .expect("bal-warp_test-bal_wa_src_VoryNet_WARP");
+        assert_eq!(
+            bal["outbounds"],
+            json!([
+                "warp-auto-src_VoryNet_WARP-2",
+                "warp-auto-src_VoryNet_WARP-3"
+            ])
+        );
+    }
+
+    #[test]
     fn test_warp_mtu_clamping_and_l2tp_double_encap_cap() {
         let make_warp_src = |mtu: u16| OutboundSource {
             id: "warp_l2tp".to_string(),

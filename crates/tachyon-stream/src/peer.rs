@@ -339,26 +339,34 @@ pub async fn run_peer_session(
                         && hdr.get("msg_type").and_then(BValue::as_int) == Some(1)
                         && let Some(piece_num) = hdr.get("piece").and_then(BValue::as_int)
                         && let Some(piece_idx) = usize::try_from(piece_num).ok()
-                        && peer_metadata_size > 0
                     {
-                        meta_chunks.insert(piece_idx, body[consumed..].to_vec());
+                        if peer_metadata_size == 0
+                            && let Some(ts) = hdr.get("total_size").and_then(BValue::as_int)
+                            && ts > 0
+                            && ts <= 16 * 1024 * 1024
+                        {
+                            peer_metadata_size = ts as usize;
+                        }
                         let total_chunks = peer_metadata_size.div_ceil(METADATA_PIECE_SIZE);
-                        if meta_chunks.len() == total_chunks {
-                            let mut full_info = Vec::with_capacity(peer_metadata_size);
-                            for c in 0..total_chunks {
-                                if let Some(part) = meta_chunks.get(&c) {
-                                    full_info.extend_from_slice(part);
+                        if peer_metadata_size > 0 && piece_idx < total_chunks {
+                            meta_chunks.insert(piece_idx, body[consumed..].to_vec());
+                            if meta_chunks.len() == total_chunks {
+                                let mut full_info = Vec::with_capacity(peer_metadata_size);
+                                for c in 0..total_chunks {
+                                    if let Some(part) = meta_chunks.get(&c) {
+                                        full_info.extend_from_slice(part);
+                                    }
                                 }
-                            }
-                            if full_info.len() == peer_metadata_size
-                                && Sha1::digest(&full_info) == cb.info_hash
-                                && let Ok(meta) = parse_info_dict_bytes(
-                                    &full_info,
-                                    Some(cb.info_hash),
-                                    cb.trackers.clone(),
-                                )
-                            {
-                                (cb.on_metadata)(meta);
+                                if full_info.len() == peer_metadata_size
+                                    && Sha1::digest(&full_info) == cb.info_hash
+                                    && let Ok(meta) = parse_info_dict_bytes(
+                                        &full_info,
+                                        Some(cb.info_hash),
+                                        cb.trackers.clone(),
+                                    )
+                                {
+                                    (cb.on_metadata)(meta);
+                                }
                             }
                         }
                     }

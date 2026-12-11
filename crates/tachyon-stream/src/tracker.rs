@@ -126,8 +126,8 @@ async fn announce_http(
     parse_tracker_bencode_peers(&raw[pos + 4..])
 }
 
-async fn announce_udp(
-    url: &str,
+async fn announce_udp_addr(
+    addr: SocketAddr,
     info_hash: &[u8; 20],
     peer_id: &[u8; 20],
     listen_port: u16,
@@ -135,15 +135,6 @@ async fn announce_udp(
     left: u64,
     direct_bypass: bool,
 ) -> Result<Vec<SocketAddr>> {
-    let rest = url
-        .strip_prefix("udp://")
-        .ok_or_else(|| anyhow::anyhow!("not udp tracker"))?;
-    let host_port = rest.split('/').next().unwrap_or(rest);
-    let addr = lookup_host(host_port)
-        .await?
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("tracker DNS returned no addresses"))?;
-
     let bind_addr = if addr.is_ipv6() {
         "[::]:0"
     } else {
@@ -204,6 +195,45 @@ async fn announce_udp(
     } else {
         Ok(parse_compact_peers_v4(&buf[20..n2]))
     }
+}
+
+async fn announce_udp(
+    url: &str,
+    info_hash: &[u8; 20],
+    peer_id: &[u8; 20],
+    listen_port: u16,
+    downloaded: usize,
+    left: u64,
+    direct_bypass: bool,
+) -> Result<Vec<SocketAddr>> {
+    let rest = url
+        .strip_prefix("udp://")
+        .ok_or_else(|| anyhow::anyhow!("not udp tracker"))?;
+    let host_port = rest.split('/').next().unwrap_or(rest);
+    let mut addrs: Vec<SocketAddr> = lookup_host(host_port).await?.collect();
+    if addrs.is_empty() {
+        bail!("tracker DNS returned no addresses");
+    }
+    addrs.sort_by_key(|a| u8::from(!a.is_ipv4()));
+
+    let mut last_err = None;
+    for addr in addrs.into_iter().take(2) {
+        match announce_udp_addr(
+            addr,
+            info_hash,
+            peer_id,
+            listen_port,
+            downloaded,
+            left,
+            direct_bypass,
+        )
+        .await
+        {
+            Ok(peers) => return Ok(peers),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("udp tracker announce failed")))
 }
 
 pub async fn announce_tracker(

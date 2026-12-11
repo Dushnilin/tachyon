@@ -2886,6 +2886,11 @@ function configureLiveDynamicListChoices(option, getChoices, options = {}) {
         onBeforeOpen: refreshBeforeOpening,
       });
     }
+    if (msHandle) {
+      this.__tachyonMultiSelectBySection =
+        this.__tachyonMultiSelectBySection || new Map();
+      this.__tachyonMultiSelectBySection.set(section_id, msHandle);
+    }
     node.addEventListener('mousedown', refreshBeforeOpening, true);
     node.addEventListener('focusin', refreshBeforeOpening, true);
     node.addEventListener('pointerdown', refreshBeforeOpening, true);
@@ -2928,6 +2933,23 @@ function configureLiveDynamicListChoices(option, getChoices, options = {}) {
 
     return node;
   };
+  if (!option.__tachyonLiveDynlistFormvalueWrapped) {
+    option.__tachyonLiveDynlistFormvalueWrapped = true;
+    const origFormvalue =
+      typeof option.formvalue === 'function' ? option.formvalue : null;
+    option.formvalue = function (section_id) {
+      const handle = this.__tachyonMultiSelectBySection?.get(section_id);
+      if (handle && typeof handle.getValues === 'function') {
+        const el = handle.element;
+        const connected =
+          !el || !('isConnected' in el) || Boolean(el.isConnected);
+        if (connected) {
+          return handle.getValues();
+        }
+      }
+      return origFormvalue ? origFormvalue.call(this, section_id) : undefined;
+    };
+  }
 }
 
 function countryChoices() {
@@ -16214,7 +16236,12 @@ function createSectionContent(section) {
     _widget,
     itemNode,
   ) => {
-    const targetSectionId = sectionId || 'Main';
+    const rawSectionId = sectionId || 'Main';
+    const targetSectionId =
+      (typeof uci !== 'undefined' &&
+        typeof uci.resolveSID === 'function' &&
+        uci.resolveSID(UCI_PACKAGE, rawSectionId)) ||
+      rawSectionId;
     const balId = `${balancerId || ''}`.trim();
     if (!balId || balancerSettingsModalOpening) return Promise.resolve();
     balancerSettingsModalOpening = true;

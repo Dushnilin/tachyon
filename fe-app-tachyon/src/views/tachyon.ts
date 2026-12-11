@@ -435,6 +435,10 @@ function attachModalNoOpParseGuard(modalMap, defaultSid) {
     modalMap.checkDepends();
   }
   const initialUciFingerprint = getUciStateFingerprint();
+  const initialBalancerSettings =
+    typeof uci !== 'undefined' && typeof uci.get === 'function'
+      ? (uci.get(UCI_PACKAGE, defaultSid, 'balancer_settings') ?? null)
+      : null;
   const trackedPairs = [];
 
   const guardSectionOptions = (secObj) => {
@@ -543,6 +547,13 @@ function attachModalNoOpParseGuard(modalMap, defaultSid) {
 
   modalMap.__hasAnyModalChanges = function () {
     if (getUciStateFingerprint() !== initialUciFingerprint) {
+      return true;
+    }
+    const currentBalancerSettings =
+      typeof uci !== 'undefined' && typeof uci.get === 'function'
+        ? (uci.get(UCI_PACKAGE, defaultSid, 'balancer_settings') ?? null)
+        : null;
+    if (currentBalancerSettings !== initialBalancerSettings) {
       return true;
     }
     return trackedPairs.some(({ opt, sid }) =>
@@ -1129,8 +1140,15 @@ function configureGridSection(sectionRef, type, title, addTitle) {
       try {
         res = Promise.resolve(origModalSave.apply(this, arguments))
           .then((r) => {
-            saveSucceeded = true;
-            return r;
+            if (r === false) {
+              return r;
+            }
+            return persistSavedGridChanges(sectionRef, targetSectionId).then(
+              () => {
+                saveSucceeded = true;
+                return r;
+              },
+            );
           })
           .catch((err) => {
             showModalSaveError(err);
@@ -1154,26 +1172,30 @@ function configureGridSection(sectionRef, type, title, addTitle) {
       }
 
       if (saveTasks) {
-        saveTasks = Promise.resolve(saveTasks).then(() => {
-          saveSucceeded = true;
-          let reloadChain = Promise.resolve();
-          let curr = targetMap;
-          while (curr.parent) {
-            curr = curr.parent;
-            const parentMap = curr;
-            reloadChain = reloadChain
-              .then(() =>
-                typeof parentMap.load === 'function' ? parentMap.load() : null,
-              )
-              .then(() =>
-                typeof parentMap.reset === 'function'
-                  ? parentMap.reset()
-                  : null,
-              )
-              .catch(() => null);
-          }
-          return reloadChain;
-        });
+        saveTasks = Promise.resolve(saveTasks)
+          .then(() => persistSavedGridChanges(sectionRef, targetSectionId))
+          .then(() => {
+            saveSucceeded = true;
+            let reloadChain = Promise.resolve();
+            let curr = targetMap;
+            while (curr.parent) {
+              curr = curr.parent;
+              const parentMap = curr;
+              reloadChain = reloadChain
+                .then(() =>
+                  typeof parentMap.load === 'function'
+                    ? parentMap.load()
+                    : null,
+                )
+                .then(() =>
+                  typeof parentMap.reset === 'function'
+                    ? parentMap.reset()
+                    : null,
+                )
+                .catch(() => null);
+            }
+            return reloadChain;
+          });
 
         res = saveTasks
           .then(() => this.handleModalCancel(targetMap, ev, true))
@@ -1190,10 +1212,6 @@ function configureGridSection(sectionRef, type, title, addTitle) {
       if (origCallDelete) {
         uci.callDelete = origCallDelete;
       }
-      if (!saveSucceeded) {
-        return;
-      }
-      persistSavedGridChanges(sectionRef, targetSectionId).catch(() => null);
     });
   };
 

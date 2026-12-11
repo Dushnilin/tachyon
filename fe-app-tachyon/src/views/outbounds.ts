@@ -7896,16 +7896,101 @@ function createOutboundsContent(section) {
                     {
                       type: 'button',
                       class: 'cbi-button cbi-button-action',
-                      click: () => {
-                        if (
-                          navigator.clipboard &&
-                          navigator.clipboard.writeText
-                        ) {
-                          void navigator.clipboard.writeText(text);
+                      click: async () => {
+                        let copied = false;
+                        try {
+                          if (
+                            navigator.clipboard &&
+                            navigator.clipboard.writeText
+                          ) {
+                            await navigator.clipboard.writeText(text);
+                            copied = true;
+                          }
+                        } catch {
+                          copied = false;
+                        }
+                        if (!copied && typeof document !== 'undefined') {
+                          try {
+                            const ta = document.createElement('textarea');
+                            ta.value = text;
+                            ta.setAttribute('readonly', 'true');
+                            ta.style.position = 'fixed';
+                            ta.style.opacity = '0';
+                            document.body?.appendChild(ta);
+                            ta.focus();
+                            ta.select();
+                            copied = Boolean(document.execCommand?.('copy'));
+                            ta.remove();
+                          } catch {
+                            copied = false;
+                          }
+                        }
+                        if (copied) {
+                          ui.addNotification(
+                            null,
+                            E(
+                              'p',
+                              {},
+                              _tr(
+                                'JSON скопирован в буфер обмена',
+                                'JSON copied to clipboard',
+                              ),
+                            ),
+                            'info',
+                          );
+                        } else {
+                          ui.addNotification(
+                            null,
+                            E(
+                              'p',
+                              {},
+                              _tr(
+                                'Не удалось скопировать автоматически — используйте кнопку «Скачать JSON» или скопируйте текст вручную',
+                                'Copy blocked by browser context — use "Download JSON" or copy the text manually',
+                              ),
+                            ),
+                            'warning',
+                          );
                         }
                       },
                     },
                     _tr('Копировать', 'Copy JSON'),
+                  ),
+                  E(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'cbi-button',
+                      click: () => {
+                        try {
+                          const blob = new Blob([text], {
+                            type: 'application/json;charset=utf-8',
+                          });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `warp-auto-${sectionId}-safe-export.json`;
+                          document.body?.appendChild(a);
+                          a.click();
+                          a.remove();
+                          window.setTimeout(
+                            () => URL.revokeObjectURL(url),
+                            1000,
+                          );
+                        } catch (dlErr: any) {
+                          ui.addNotification(
+                            null,
+                            E(
+                              'p',
+                              {},
+                              `${_tr('Ошибка скачивания', 'Download error')}: ${dlErr?.message || dlErr}`,
+                            ),
+                            'error',
+                          );
+                        }
+                      },
+                    },
+                    _tr('Скачать JSON', 'Download JSON'),
                   ),
                   E(
                     'button',

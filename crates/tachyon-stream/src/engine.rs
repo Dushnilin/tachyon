@@ -24,6 +24,49 @@ use crate::storage::{
 };
 use crate::tracker::announce_tracker;
 
+const DEFAULT_PUBLIC_UDP_TRACKERS: &[&str] = &[
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://open.demonii.com:1337/announce",
+];
+
+struct ActivePeerGuard {
+    rt: Arc<TorrentRuntime>,
+    addr: SocketAddr,
+}
+
+impl ActivePeerGuard {
+    fn new(rt: Arc<TorrentRuntime>, addr: SocketAddr) -> Self {
+        rt.active_peers.fetch_add(1, Ordering::Relaxed);
+        Self { rt, addr }
+    }
+}
+
+impl Drop for ActivePeerGuard {
+    fn drop(&mut self) {
+        let mut cur = self.rt.active_peers.load(Ordering::Relaxed);
+        loop {
+            let next = cur.saturating_sub(1);
+            match self.rt.active_peers.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
+        self.rt
+            .connecting_peers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.addr);
+    }
+}
+
 fn unix_secs_now() -> usize {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -654,12 +697,53 @@ impl StreamEngine {
             self.persist_torrents().await;
         }
 
+        if rt.meta.read().await.is_none() {
+            let _ = self.ensure_swarm_started(&rt.hash).await;
+        }
+
         Ok(rt.public_status().await)
     }
 
     pub async fn get_torrent(&self, hash: &str) -> Option<TorrentPublicStatus> {
         let key = hash.trim().to_ascii_lowercase();
         let rt = self.torrents.read().await.get(&key).cloned()?;
+        Some(rt.public_status().await)
+    }
+
+    /// Fetch torrent status for API callers (`POST /torrents` get, `?stat`),
+    /// starting the swarm and briefly waiting for BEP-9 metadata on magnets.
+    pub async fn get_torrent_for_api(
+        self: &Arc<Self>,
+        hash: &str,
+        meta_wait: Duration,
+    ) -> Option<TorrentPublicStatus> {
+        let key = hash.trim().to_ascii_lowercase();
+        let rt = self.torrents.read().await.get(&key).cloned()?;
+        rt.touch();
+        if rt.meta.read().await.is_none() && !meta_wait.is_zero() {
+            let s = self.get_settings().await;
+            let has_discovery_source = s.enable_dht
+                || !rt
+                    .trackers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_empty()
+                || !rt
+                    .known_peers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_empty();
+            if has_discovery_source && self.ensure_swarm_started(&key).await.is_ok() {
+                let deadline = tokio::time::Instant::now() + meta_wait;
+                while rt.meta.read().await.is_none() {
+                    let now = tokio::time::Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    let _ = tokio::time::timeout(deadline - now, rt.meta_notify.notified()).await;
+                }
+            }
+        }
         Some(rt.public_status().await)
     }
 
@@ -723,7 +807,6 @@ impl StreamEngine {
         if let Some(st) = rt.storage.read().await.as_ref() {
             st.close();
         }
-        rt.active_peers.store(0, Ordering::Relaxed);
     }
 
     pub async fn ensure_swarm_started(self: &Arc<Self>, hash: &str) -> Result<Arc<TorrentRuntime>> {
@@ -843,11 +926,14 @@ impl StreamEngine {
             if last_announce.elapsed() >= Duration::from_secs(20) {
                 last_announce = Instant::now();
                 let s = self.get_settings().await;
-                let trackers = rt
+                let mut trackers = rt
                     .trackers
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
+                if trackers.is_empty() && s.enable_dht {
+                    trackers.extend(DEFAULT_PUBLIC_UDP_TRACKERS.iter().map(|&t| t.to_string()));
+                }
                 let downloaded = rt
                     .storage
                     .read()
@@ -884,19 +970,18 @@ impl StreamEngine {
                     });
                 }
 
-                if s.enable_dht
-                    && rt
-                        .known_peers
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .len()
-                        < 12
-                {
+                let need_meta = rt.meta.read().await.is_none();
+                let known_len = rt
+                    .known_peers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .len();
+                if s.enable_dht && (need_meta || known_len < 16) {
                     let ih = rt.info_hash;
                     let bypass = s.direct_bypass;
                     let rt_dht = Arc::clone(&rt);
                     tokio::spawn(async move {
-                        let found = discover_dht_peers(&ih, &[], 24, bypass).await;
+                        let found = discover_dht_peers(&ih, &[], 80, bypass).await;
                         let mut g = rt_dht.known_peers.lock().unwrap_or_else(|e| e.into_inner());
                         for p in found {
                             if g.len() < 512 {
@@ -945,16 +1030,11 @@ impl StreamEngine {
                     }
                 }
                 let cb_c = Arc::clone(&callbacks);
-                let rt_c = Arc::clone(&rt);
                 let peer_stop = stop_rx.clone();
-                rt.active_peers.fetch_add(1, Ordering::Relaxed);
+                let peer_guard = ActivePeerGuard::new(Arc::clone(&rt), addr);
                 tokio::spawn(async move {
+                    let _peer_guard = peer_guard;
                     let _ = run_peer_session(addr, cb_c, g_permit, t_permit, peer_stop).await;
-                    rt_c.active_peers.fetch_sub(1, Ordering::Relaxed);
-                    rt_c.connecting_peers
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&addr);
                 });
             }
 
@@ -1162,6 +1242,41 @@ mod tests {
         .unwrap();
         assert!(!storage.is_closed());
         assert_eq!(engine.list_torrents().await.len(), 1);
+        engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn stop_swarm_never_underflows_active_peers() {
+        let settings = StreamSettings {
+            enable_dht: false,
+            ..StreamSettings::default()
+        };
+        let engine = StreamEngine::new(0, None, false, settings);
+        let hash = to_hex(&[7; 20]);
+        engine
+            .add_torrent(&hash, TorrentExtra::default(), None, false)
+            .await
+            .unwrap();
+        let rt = engine.torrents.read().await.get(&hash).unwrap().clone();
+        let addr: SocketAddr = "127.0.0.1:6881".parse().unwrap();
+        rt.connecting_peers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(addr);
+        let guard = ActivePeerGuard::new(Arc::clone(&rt), addr);
+        assert_eq!(rt.active_peers.load(Ordering::Relaxed), 1);
+
+        engine.stop_swarm(&rt).await;
+        assert_eq!(rt.active_peers.load(Ordering::Relaxed), 1);
+
+        drop(guard);
+        assert_eq!(rt.active_peers.load(Ordering::Relaxed), 0);
+        assert!(
+            !rt.connecting_peers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&addr)
+        );
         engine.shutdown();
     }
 }

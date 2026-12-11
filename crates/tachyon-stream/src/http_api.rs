@@ -569,7 +569,10 @@ async fn handle_stream_request(
     };
 
     if req.has_query_flag("stat") {
-        let Some(st) = engine.get_torrent(&hash).await else {
+        let Some(st) = engine
+            .get_torrent_for_api(&hash, Duration::from_secs(10))
+            .await
+        else {
             write_json_response(
                 stream,
                 cors_headers,
@@ -855,7 +858,10 @@ async fn handle_connection(mut stream: TcpStream, engine: Arc<StreamEngine>) -> 
                 }
                 "get" => {
                     let hash = body_json.get("hash").and_then(Value::as_str).unwrap_or("");
-                    if let Some(st) = engine.get_torrent(hash).await {
+                    if let Some(st) = engine
+                        .get_torrent_for_api(hash, Duration::from_secs(15))
+                        .await
+                    {
                         write_json_response(
                             &mut stream,
                             &cors_headers,
@@ -1765,5 +1771,109 @@ mod tests {
 
         let _ = auth_stop_tx.send(true);
         auth_engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn lampa_magnet_add_then_get_resolves_file_stats_without_stream() {
+        let payload = vec![0xABu8; 32 * 1024];
+        let mut pieces_bytes = Vec::new();
+        pieces_bytes.extend_from_slice(&crate::sha1::Sha1::digest(&payload));
+
+        let mut info = BTreeMap::new();
+        info.insert(b"length".to_vec(), BValue::Int(payload.len() as i64));
+        info.insert(b"name".to_vec(), BValue::Bytes(b"lampa_movie.mkv".to_vec()));
+        info.insert(b"piece length".to_vec(), BValue::Int(payload.len() as i64));
+        info.insert(b"pieces".to_vec(), BValue::Bytes(pieces_bytes));
+        let mut root = BTreeMap::new();
+        root.insert(b"info".to_vec(), BValue::Dict(info));
+        let meta = parse_torrent_bytes(&bencode::encode(&BValue::Dict(root))).unwrap();
+        let hash_hex = meta.hash_hex.clone();
+
+        let (seed_addr, _seed_stop) = spawn_mock_bt_seed(meta, vec![payload]).await;
+
+        let tr_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tr_addr = tr_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = tr_listener.accept().await {
+                let mut buf = vec![0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let mut compact = Vec::new();
+                if let SocketAddr::V4(v4) = seed_addr {
+                    compact.extend_from_slice(&v4.ip().octets());
+                    compact.extend_from_slice(&v4.port().to_be_bytes());
+                }
+                let mut d = BTreeMap::new();
+                d.insert(b"interval".to_vec(), BValue::Int(60));
+                d.insert(b"peers".to_vec(), BValue::Bytes(compact));
+                let body = bencode::encode(&BValue::Dict(d));
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(&body).await;
+            }
+        });
+
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+        let settings = StreamSettings {
+            cache_size_mb: 4,
+            enable_dht: false,
+            connections_limit: 4,
+            max_total_peers: 8,
+            ..StreamSettings::default()
+        };
+        let engine = StreamEngine::new(http_addr.port(), None, true, settings);
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let eng_srv = Arc::clone(&engine);
+        tokio::spawn(async move {
+            let _ = serve_http(http_listener, eng_srv, stop_rx).await;
+        });
+
+        let magnet = format!(
+            "magnet:?xt=urn:btih:{hash_hex}&dn=lampa_movie.mkv&tr=http%3A%2F%2F{tr_addr}%2Fannounce"
+        );
+        let add_body = serde_json::json!({
+            "action": "add",
+            "link": magnet,
+            "save_to_db": false
+        })
+        .to_string();
+        let (add_h, add_b) = http_req(
+            http_addr,
+            &format!(
+                "POST /torrents HTTP/1.1\r\nHost: {http_addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                add_body.len(),
+                add_body
+            ),
+        )
+        .await;
+        assert!(add_h.contains("200 OK"));
+        let add_v: Value = serde_json::from_slice(&add_b).unwrap();
+        assert_ne!(add_v["stat"], 4, "magnet add must activate swarm: {add_v}");
+
+        let get_body = serde_json::json!({
+            "action": "get",
+            "hash": hash_hex
+        })
+        .to_string();
+        let (get_h, get_b) = http_req(
+            http_addr,
+            &format!(
+                "POST /torrents HTTP/1.1\r\nHost: {http_addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                get_body.len(),
+                get_body
+            ),
+        )
+        .await;
+        assert!(get_h.contains("200 OK"));
+        let get_v: Value = serde_json::from_slice(&get_b).unwrap();
+        assert_ne!(get_v["stat"], 4);
+        assert_eq!(get_v["file_stats"][0]["path"], "lampa_movie.mkv");
+        assert_eq!(get_v["files"][0]["path"], "lampa_movie.mkv");
+
+        let _ = stop_tx.send(true);
+        engine.shutdown();
     }
 }
