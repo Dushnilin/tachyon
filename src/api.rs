@@ -938,6 +938,25 @@ fn fuzzer_response(results: &[diagnostics::FuzzerStrategyResult]) -> Value {
     })
 }
 
+#[cfg(feature = "monitoring-full")]
+fn parse_config_plan_candidate(
+    method: &str,
+    body: &[u8],
+) -> Result<Option<crate::store::RouterStoreData>, ()> {
+    if method != "POST" || body.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(candidate) = serde_json::from_slice::<crate::store::RouterStoreData>(body) {
+        return Ok(Some(candidate));
+    }
+    let mut value: Value = serde_json::from_slice(body).map_err(|_| ())?;
+    if value.as_object().is_some_and(|object| object.is_empty()) {
+        return Ok(None);
+    }
+    let candidate = value.get_mut("candidate").map(Value::take).ok_or(())?;
+    serde_json::from_value(candidate).map(Some).map_err(|_| ())
+}
+
 async fn handle_config_plan(
     stream: &mut TcpStream,
     state: &Arc<AppState>,
@@ -945,20 +964,16 @@ async fn handle_config_plan(
     body: &[u8],
 ) -> anyhow::Result<()> {
     #[cfg(feature = "monitoring-full")]
-    let candidate_opt = if method == "POST" && !body.is_empty() {
-        serde_json::from_slice::<crate::store::RouterStoreData>(body)
-            .ok()
-            .or_else(|| {
-                serde_json::from_slice::<Value>(body)
-                    .ok()
-                    .and_then(|mut v| {
-                        v.get_mut("candidate")
-                            .map(Value::take)
-                            .and_then(|c| serde_json::from_value(c).ok())
-                    })
-            })
-    } else {
-        None
+    let candidate_opt = match parse_config_plan_candidate(method, body) {
+        Ok(candidate) => candidate,
+        Err(()) => {
+            return send_json(
+                stream,
+                400,
+                &json!({"error": "invalid configuration candidate"}),
+            )
+            .await;
+        }
     };
     #[cfg(not(feature = "monitoring-full"))]
     let _ = (method, body);
@@ -8479,6 +8494,52 @@ mod tests {
         assert_eq!(data["best_latency_ms"], 12);
         assert_eq!(data["results"], json!(results));
         assert_eq!(data["strategies"], data["results"]);
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    #[test]
+    fn test_config_plan_candidate_current_queries() {
+        for (method, body) in [
+            ("GET", b"ignored".as_slice()),
+            ("POST", b""),
+            ("POST", b"{}"),
+        ] {
+            assert!(parse_config_plan_candidate(method, body).unwrap().is_none());
+        }
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    #[test]
+    fn test_config_plan_candidate_rejects_malformed_input() {
+        for body in [
+            b"{".as_slice(),
+            b"null",
+            b"[]",
+            b"{\"candidate\":null}",
+            b"{\"candidate\":{}}",
+            b"{\"sections\":[]}",
+        ] {
+            assert!(parse_config_plan_candidate("POST", body).is_err());
+        }
+    }
+
+    #[cfg(feature = "monitoring-full")]
+    #[test]
+    fn test_config_plan_candidate_preserves_raw_and_wrapped_store() {
+        let mut store = RouterStoreData::default();
+        store.settings.listen_port = 11999;
+        let value = serde_json::to_value(&store).unwrap();
+        let mut raw_with_extra_field = value.clone();
+        raw_with_extra_field["candidate"] = Value::Null;
+        for input in [
+            value.clone(),
+            json!({"candidate": value}),
+            raw_with_extra_field,
+        ] {
+            let body = serde_json::to_vec(&input).unwrap();
+            let parsed = parse_config_plan_candidate("POST", &body).unwrap().unwrap();
+            assert_eq!(parsed.settings.listen_port, 11999);
+        }
     }
 
     fn set_telegram_router_name(store: &mut RouterStoreData, name: &str) {
