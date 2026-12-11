@@ -4140,7 +4140,7 @@ fn compile_tun_guard_ruleset_full(
     let eff_webrtc = crate::store::effective_webrtc_leak_protect(store);
     let eff_dns_intercept = crate::store::effective_dns_intercept_all(store);
     let has_source_dns = has_source_aware_dns(store, ipv6_active);
-    let fail_closed = direct_fallback_veto(store).is_some();
+    let fail_closed = store.settings.proxy_mode == "tun" && direct_fallback_veto(store).is_some();
     #[cfg(feature = "parental")]
     let guest_active = guest_mode_has_active_rules(&store.guest_mode);
     #[cfg(not(feature = "parental"))]
@@ -4299,6 +4299,11 @@ fn compile_tun_guard_ruleset_full(
         store.settings.fakeip_enabled.then_some(fakeip_v4),
     );
     if eff_dns_intercept || store.settings.block_doh {
+        let ebpf_clear_mark = if store.settings.proxy_mode == "ebpf" {
+            "meta mark set meta mark & 0xdfffffff "
+        } else {
+            ""
+        };
         let _ = writeln!(
             out,
             "    chain dns_guard_prerouting {{
@@ -4311,10 +4316,23 @@ fn compile_tun_guard_ruleset_full(
         if eff_dns_intercept {
             let _ = writeln!(
                 out,
-                "        meta l4proto {{ tcp, udp }} th dport 853 reject with icmpx type port-unreachable comment \"tachyon-dns-intercept\""
+                "        meta l4proto {{ tcp, udp }} th dport 853 {ebpf_clear_mark}reject with icmpx type port-unreachable comment \"tachyon-dns-intercept\""
             );
         }
-        append_doh_reject_rules(&mut out, ipv6_active);
+        if store.settings.proxy_mode == "ebpf" {
+            let _ = writeln!(
+                out,
+                "        ip daddr {{ 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4, 9.9.9.9 }} tcp dport {{ 443, 853 }} meta mark set meta mark & 0xdfffffff reject"
+            );
+            if ipv6_active {
+                let _ = writeln!(
+                    out,
+                    "        ip6 daddr {{ 2606:4700:4700::1111, 2606:4700:4700::1001, 2001:4860:4860::8888, 2001:4860:4860::8844, 2620:fe::fe, 2620:fe::9 }} tcp dport {{ 443, 853 }} meta mark set meta mark & 0xdfffffff reject"
+                );
+            }
+        } else {
+            append_doh_reject_rules(&mut out, ipv6_active);
+        }
         let _ = writeln!(out, "    }}");
     }
     if !blocked_macs.is_empty() {
@@ -6959,7 +6977,7 @@ pub fn compile_fw4_flow_offload_guard(store: &RouterStoreData, ipv6_active: bool
 /// help: `accept` in an earlier base chain does not stop later base chains at the same hook.
 /// Inserting at index 0 of `inet fw4 input` runs before the zone jumps.
 fn fw4_tproxy_input_guard_rule(store: &RouterStoreData) -> Option<String> {
-    if store.settings.proxy_mode != "tproxy" {
+    if !matches!(store.settings.proxy_mode.as_str(), "tproxy" | "ebpf") {
         return None;
     }
     Some(format!(
@@ -7985,6 +8003,14 @@ async fn apply_tproxy_policy_rules_for_family(ip6: bool) -> anyhow::Result<()> {
 /// Apply the active firewall backend (`nftables` on OpenWrt, `iptables` on Entware) and policy routing.
 pub async fn apply_network_stack(store: &RouterStoreData) -> anyhow::Result<()> {
     apply_network_stack_inner(store, false).await
+}
+
+/// Apply classic TProxy nftables + policy routing when `tachyon-core` eBPF TC
+/// runtime fell back to `fallback_tproxy` at startup.
+pub async fn apply_tproxy_fallback_network_stack(store: &RouterStoreData) -> anyhow::Result<()> {
+    let mut fallback = store.clone();
+    fallback.settings.proxy_mode = "tproxy".to_string();
+    apply_network_stack_inner(&fallback, false).await
 }
 
 /// Idempotently reconcile the active firewall and routing stack (used by netfilter hooks and watchdog).
@@ -10087,11 +10113,22 @@ fn probe_ebpf_tc_support_uncached() -> EbpfKernelSupport {
         close(prog_fd as i32);
     }
 
+    let cls_bpf_available = tcx_supported
+        || Path::new("/sys/module/cls_bpf").exists()
+        || std::fs::read_to_string("/proc/modules")
+            .map(|m| m.lines().any(|l| l.starts_with("cls_bpf ")))
+            .unwrap_or(false);
+    let supported = tcx_supported || cls_bpf_available;
+
     EbpfKernelSupport {
-        supported: true,
+        supported,
         tcx_supported,
         kernel_release: release,
-        reason: None,
+        reason: if supported {
+            None
+        } else {
+            Some("neither TCX (Linux 6.6+) nor cls_bpf (kmod-sched-bpf) is available".to_string())
+        },
     }
 }
 
@@ -10192,6 +10229,65 @@ pub(crate) fn build_ebpf_policy_json(
         }
     }
 
+    let (direct_dst_v4, direct_dst_v6) = collect_direct_bypass_dst_cidrs(store, ipv6_active);
+    let mut direct_cidrs = Vec::new();
+    for cidr in direct_dst_v4.into_iter().chain(direct_dst_v6) {
+        if !cidr.contains('-') && !direct_cidrs.contains(&cidr) {
+            direct_cidrs.push(cidr);
+        }
+    }
+
+    // Keep DNS port 53 (for dns_redirect -> dnsmasq) and DoT port 853 (for dns_guard_prerouting)
+    // out of bpf_sk_assign so TC ingress never intercepts DNS ahead of nftables nat/reject hooks.
+    let mut dscp_rules = store.settings.ebpf_dscp_rules.clone();
+    let eff_dns_intercept = crate::store::effective_dns_intercept_all(store);
+    let ensure_direct_port = |rules: &mut Vec<crate::store::EbpfDscpRule>, port: u16| {
+        let mut covers_tcp = false;
+        let mut covers_udp = false;
+        for r in rules.iter_mut() {
+            if r.port != Some(port) {
+                continue;
+            }
+            if r.action.as_deref().unwrap_or("").trim().is_empty() {
+                r.action = Some("direct".to_string());
+            }
+            let p = r.protocol.trim().to_ascii_lowercase();
+            if p.is_empty() || p.contains("both") || p.contains("all") || p.contains("any") {
+                covers_tcp = true;
+                covers_udp = true;
+            } else {
+                if p.contains("tcp") {
+                    covers_tcp = true;
+                }
+                if p.contains("udp") {
+                    covers_udp = true;
+                }
+            }
+        }
+        let missing = match (covers_tcp, covers_udp) {
+            (true, true) => None,
+            (false, false) => Some("tcp,udp"),
+            (false, true) => Some("tcp"),
+            (true, false) => Some("udp"),
+        };
+        if let Some(proto) = missing {
+            rules.push(crate::store::EbpfDscpRule {
+                protocol: proto.to_string(),
+                port: Some(port),
+                port_range: None,
+                cidr: None,
+                action: Some("direct".to_string()),
+                dscp: None,
+            });
+        }
+    };
+    if eff_dns_intercept || !store.settings.dont_touch_dhcp {
+        ensure_direct_port(&mut dscp_rules, 53);
+    }
+    if eff_dns_intercept || store.settings.block_doh {
+        ensure_direct_port(&mut dscp_rules, 853);
+    }
+
     let default_dscp = store.settings.ebpf_default_dscp.trim();
     let mut obj = serde_json::json!({
         "mode": if selective { "selective" } else { "full" },
@@ -10199,10 +10295,10 @@ pub(crate) fn build_ebpf_policy_json(
         "dscp_enabled": store.settings.ebpf_dscp_enabled,
         "bypass_private": true,
         "auto_sync_fakeip": true,
-        "direct_cidrs": [],
+        "direct_cidrs": direct_cidrs,
         "proxy_cidrs": proxy_cidrs,
         "clients": clients,
-        "dscp_rules": store.settings.ebpf_dscp_rules,
+        "dscp_rules": dscp_rules,
     });
     if !default_dscp.is_empty() {
         obj["default_dscp"] = serde_json::json!(default_dscp);
@@ -14412,5 +14508,79 @@ fe80::/64 dev br0 proto kernel metric 256
         );
         let nft_blocked = compile_nftables_ruleset(&store);
         assert!(!nft_blocked.contains("tachyon-direct-dst-bypass"));
+    }
+
+    #[test]
+    fn test_ebpf_policy_and_nft_guards_avoid_dns_doh_and_fw4_conflicts() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.proxy_mode = "ebpf".into();
+        store.settings.dns_intercept_all = true;
+        store.settings.block_doh = true;
+        store.settings.emergency_direct_bypass = false;
+        store.settings.ebpf_dscp_rules = vec![crate::store::EbpfDscpRule {
+            protocol: "udp".into(),
+            port: Some(53),
+            port_range: None,
+            cidr: None,
+            action: None,
+            dscp: Some("EF".into()),
+        }];
+        store.sections.clear();
+        store.conditions.clear();
+        store.sections.push(crate::store::RoutingSection {
+            id: "corp_direct".into(),
+            label: "Corp Direct".into(),
+            enabled: true,
+            action: "direct".into(),
+            user_subnets: vec!["192.168.2.0/24".into()],
+            ..Default::default()
+        });
+
+        let pol = build_ebpf_policy_json(&store, true);
+        let direct_cidrs = pol["direct_cidrs"].as_array().expect("direct_cidrs array");
+        assert!(
+            direct_cidrs.iter().any(|v| v == "192.168.2.0/24"),
+            "direct section CIDRs must be synced into eBPF direct_cidrs: {pol}"
+        );
+        let dscp_rules = pol["dscp_rules"].as_array().expect("dscp_rules array");
+        assert!(
+            dscp_rules.iter().any(|r| r["port"] == 53
+                && r["protocol"] == "udp"
+                && r["action"] == "direct"
+                && r["dscp"] == "EF"),
+            "existing UDP 53 rule must inherit direct action while keeping DSCP: {dscp_rules:?}"
+        );
+        assert!(
+            dscp_rules
+                .iter()
+                .any(|r| r["port"] == 53 && r["protocol"] == "tcp" && r["action"] == "direct"),
+            "missing TCP 53 protocol must be added as direct: {dscp_rules:?}"
+        );
+        assert!(
+            dscp_rules
+                .iter()
+                .any(|r| r["port"] == 853 && r["action"] == "direct"),
+            "port 853 must be bypassed from eBPF TC when DNS/DoH guard is active: {dscp_rules:?}"
+        );
+
+        let guard = compile_tun_guard_ruleset_with_wan6(&store, true, &[])
+            .expect("ebpf guard ruleset must be emitted when dns_intercept_all is enabled");
+        assert!(
+            guard.contains("meta mark set meta mark & 0xdfffffff reject"),
+            "ebpf dns_guard_prerouting must clear TPROXY_FWMARK before reject to prevent local-route ICMP loops:\n{guard}"
+        );
+        assert!(
+            !guard.contains("chain fail_closed_forward"),
+            "ebpf mode must never emit TUN fail_closed_forward (oifname != tun0 drop):\n{guard}"
+        );
+
+        assert!(
+            fw4_tproxy_input_guard_rule(&store).is_some(),
+            "fw4 input guard must remain active in ebpf mode to bypass syn_flood and zone rejects"
+        );
+        store.settings.proxy_mode = "tproxy".into();
+        assert!(fw4_tproxy_input_guard_rule(&store).is_some());
+        store.settings.proxy_mode = "tun".into();
+        assert!(fw4_tproxy_input_guard_rule(&store).is_none());
     }
 }

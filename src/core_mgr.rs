@@ -1946,7 +1946,10 @@ impl CoreManager {
                 .pointer(&format!("/inbounds/{idx}/tag"))
                 .and_then(Value::as_str)
         {
-            if matches!(tag, "tproxy-in" | "tun-in" | "mixed-in" | "dns-in") {
+            if matches!(
+                tag,
+                "tproxy-in" | "ebpf-in" | "tun-in" | "mixed-in" | "dns-in"
+            ) {
                 return (
                     "_settings".to_string(),
                     format!("Базовые сетевые настройки ({tag})"),
@@ -1984,7 +1987,10 @@ impl CoreManager {
                     let Some(tag) = item.get("tag").and_then(Value::as_str) else {
                         continue;
                     };
-                    if matches!(tag, "direct" | "block" | "tproxy-in" | "tun-in" | "dns-in") {
+                    if matches!(
+                        tag,
+                        "direct" | "block" | "tproxy-in" | "ebpf-in" | "tun-in" | "dns-in"
+                    ) {
                         continue;
                     }
                     if norm.contains(tag) {
@@ -2203,7 +2209,10 @@ impl CoreManager {
                 .pointer(&format!("/inbounds/{idx}/tag"))
                 .and_then(Value::as_str)
                 .map(ToString::to_string)
-            && !matches!(tag.as_str(), "tproxy-in" | "tun-in" | "mixed-in" | "dns-in")
+            && !matches!(
+                tag.as_str(),
+                "tproxy-in" | "ebpf-in" | "tun-in" | "mixed-in" | "dns-in"
+            )
             && let Some(inbs) = cfg.get_mut("inbounds").and_then(Value::as_array_mut)
         {
             inbs.remove(idx);
@@ -3300,6 +3309,7 @@ impl CoreManager {
             let _ = self
                 .sync_ebpf_policy_live(&store_snapshot, post_net_wan6.wan6_available)
                 .await;
+            boxed_fut(|| self.reconcile_ebpf_runtime_fallback(&store_snapshot)).await;
         }
         let nft_ok =
             net_stack::check_nft_table_active_for_mode(&store_snapshot.settings.proxy_mode).await;
@@ -3920,7 +3930,8 @@ impl CoreManager {
         let prev_net_fp = { self.last_net_stack_fingerprint.lock().await.clone() };
         let nft_already_ok = if prev_net_fp.as_deref() == Some(desired_net_fp.as_str()) {
             store_snapshot.settings.proxy_mode == "socks"
-                || net_stack::check_nft_table_active().await
+                || net_stack::check_nft_table_active_for_mode(&store_snapshot.settings.proxy_mode)
+                    .await
         } else {
             false
         };
@@ -3941,7 +3952,8 @@ impl CoreManager {
             } else {
                 *self.last_net_stack_fingerprint.lock().await = Some(desired_net_fp);
                 self.state.live.write().await.nft_table_active =
-                    net_stack::check_nft_table_active().await;
+                    net_stack::check_nft_table_active_for_mode(&store_snapshot.settings.proxy_mode)
+                        .await;
             }
         } else {
             self.state.live.write().await.nft_table_active = true;
@@ -4047,6 +4059,7 @@ impl CoreManager {
             let _ = self
                 .sync_ebpf_policy_live(&store_snapshot, wan6.wan6_available)
                 .await;
+            boxed_fut(|| self.reconcile_ebpf_runtime_fallback(&store_snapshot)).await;
         }
         Self::invalidate_clash_cred_cache();
         let post_applied_digest = self
@@ -5724,6 +5737,58 @@ impl CoreManager {
         let body = serde_json::to_string(&policy)?;
         self.clash_request("PUT", "/tachyon/ebpf/policy", Some(&body))
             .await
+    }
+
+    /// Check live `/tachyon/ebpf/status` after core start/reload and restore classic
+    /// TProxy nftables rules if `tachyon-core` had to fall back to `fallback_tproxy`.
+    pub async fn reconcile_ebpf_runtime_fallback(&self, store: &crate::store::RouterStoreData) {
+        if store.settings.proxy_mode != "ebpf" || !store.settings.ebpf_auto_fallback_tproxy {
+            return;
+        }
+        let Ok(status) = self
+            .clash_request("GET", "/tachyon/ebpf/status", None)
+            .await
+        else {
+            return;
+        };
+        let active = status
+            .get("active")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let fallback_active = status
+            .get("fallback_active")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !fallback_active && active {
+            return;
+        }
+        let reason = status
+            .get("fallback_reason")
+            .and_then(Value::as_str)
+            .unwrap_or("eBPF TC runtime inactive");
+        eprintln!(
+            "[tachyon] tachyon-core eBPF TC fell back to TProxy ({reason}); applying TProxy nftables fallback"
+        );
+        match boxed_fut(|| net_stack::apply_tproxy_fallback_network_stack(store)).await {
+            Ok(()) => {
+                *self.last_net_stack_fingerprint.lock().await = None;
+                self.state.live.write().await.push_event(
+                    "warn",
+                    "net_stack",
+                    &format!(
+                        "eBPF TC runtime fell back to TProxy ({reason}); restored TProxy nftables rules"
+                    ),
+                );
+            }
+            Err(e) => {
+                eprintln!("[tachyon] apply_tproxy_fallback_network_stack failed: {e:#}");
+                self.state.live.write().await.push_event(
+                    "error",
+                    "net_stack",
+                    &format!("Failed to restore TProxy nftables after eBPF fallback: {e:#}"),
+                );
+            }
+        }
     }
 
     /// Resolve live Clash API endpoint `(host:port, secret)` from runtime config or store settings.

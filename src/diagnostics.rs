@@ -5706,10 +5706,11 @@ async fn apply_quick_fix_single(
             let (wan_ok, rtt_ms) =
                 watchdog::probe_wan_health(&watchdog::default_wan_targets()).await;
             let snap = Box::new(state.data.read().await.clone());
-            if snap.settings.proxy_mode == "tproxy" {
+            if matches!(snap.settings.proxy_mode.as_str(), "tproxy" | "ebpf") {
                 let _ = qf_apply_net_stack(&snap).await;
             }
-            let nft_ok = net_stack::check_nft_table_active().await;
+            let nft_ok =
+                net_stack::check_nft_table_active_for_mode(&snap.settings.proxy_mode).await;
             {
                 let mut live = state.live.write().await;
                 live.wan_healthy = wan_ok;
