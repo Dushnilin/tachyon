@@ -372,6 +372,27 @@ fn default_dashboard_preset() -> String {
     "standard".to_string()
 }
 
+/// Single QoS/DSCP or interception rule for native eBPF TC mode.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EbpfDscpRule {
+    #[serde(default = "default_ebpf_proto")]
+    pub protocol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_range: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cidr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dscp: Option<String>,
+}
+
+fn default_ebpf_proto() -> String {
+    "tcp,udp".to_string()
+}
+
 fn default_proxy_mode() -> String {
     "tproxy".to_string()
 }
@@ -1615,6 +1636,18 @@ pub struct GlobalSettings {
     pub proxy_mode: String,
     #[serde(default = "default_true")]
     pub selective_tproxy: bool,
+    #[serde(default)]
+    pub ebpf_interfaces: Vec<String>,
+    #[serde(default = "default_true")]
+    pub ebpf_auto_fallback_tproxy: bool,
+    #[serde(default = "default_true")]
+    pub ebpf_stats_enabled: bool,
+    #[serde(default)]
+    pub ebpf_dscp_enabled: bool,
+    #[serde(default)]
+    pub ebpf_default_dscp: String,
+    #[serde(default)]
+    pub ebpf_dscp_rules: Vec<EbpfDscpRule>,
     #[serde(default = "default_tun_iface")]
     pub tun_interface: String,
     #[serde(default = "default_tun_stack")]
@@ -2147,6 +2180,12 @@ impl Default for GlobalSettings {
             default_tunnel_section: "Main".to_string(),
             proxy_mode: "tproxy".to_string(),
             selective_tproxy: true,
+            ebpf_interfaces: Vec::new(),
+            ebpf_auto_fallback_tproxy: true,
+            ebpf_stats_enabled: true,
+            ebpf_dscp_enabled: false,
+            ebpf_default_dscp: String::new(),
+            ebpf_dscp_rules: Vec::new(),
             tun_interface: "tun0".to_string(),
             tun_stack: "mixed".to_string(),
             tun_auto_route: true,
@@ -6564,6 +6603,21 @@ impl RouterStoreData {
                     }
                     if let Some(v) = b.opt("selective_tproxy") {
                         self.settings.selective_tproxy = parse_bool(v);
+                    }
+                    if has_key("ebpf_interfaces") {
+                        self.settings.ebpf_interfaces = b.list("ebpf_interfaces");
+                    }
+                    if let Some(v) = b.opt("ebpf_auto_fallback_tproxy") {
+                        self.settings.ebpf_auto_fallback_tproxy = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("ebpf_stats_enabled") {
+                        self.settings.ebpf_stats_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("ebpf_dscp_enabled") {
+                        self.settings.ebpf_dscp_enabled = parse_bool(v);
+                    }
+                    if let Some(v) = b.opt("ebpf_default_dscp") {
+                        self.settings.ebpf_default_dscp = v.trim().to_string();
                     }
                     if let Some(v) = b
                         .opt("routing_strategy")

@@ -18383,6 +18383,40 @@ fn compile_core_config_with_rt_dir(
                 "listen_port": 1080
             }));
         }
+        "ebpf" => {
+            let ebpf_policy = crate::net_stack::build_ebpf_policy_json(store, ipv6_active);
+            let ebpf_ifaces = crate::net_stack::effective_ebpf_interfaces(store);
+            let mut ebpf_obj = json!({
+                "type": "ebpf",
+                "tag": "ebpf-in",
+                "listen": if ipv6_active { "::" } else { "0.0.0.0" },
+                "listen_port": 1602,
+                "tcp_fast_open": true,
+                "udp_fragment": true,
+                "interfaces": ebpf_ifaces,
+                "mode": ebpf_policy["mode"],
+                "tproxy_mark": 0x2000_0000u32,
+                "bypass_mark": 0x4000_0000u32,
+                "route_table": 100u32,
+                "auto_route": false,
+                "fallback_tproxy": store.settings.ebpf_auto_fallback_tproxy,
+                "stats_enabled": store.settings.ebpf_stats_enabled,
+                "dscp_enabled": store.settings.ebpf_dscp_enabled,
+                "bypass_private": true,
+                "auto_sync_fakeip": true,
+                "direct_cidrs": ebpf_policy["direct_cidrs"],
+                "proxy_cidrs": ebpf_policy["proxy_cidrs"],
+                "clients": ebpf_policy["clients"],
+                "dscp_rules": ebpf_policy["dscp_rules"]
+            });
+            if let Some(dscp) = ebpf_policy.get("default_dscp") {
+                ebpf_obj["default_dscp"] = dscp.clone();
+            }
+            if is_tachyon_core && store.settings.tun_endpoint_independent_nat {
+                ebpf_obj["fullcone"] = json!(true);
+            }
+            inbounds.push(ebpf_obj);
+        }
         _ => {
             let mut tproxy_obj = json!({
                 "type": "tproxy",
@@ -18550,6 +18584,7 @@ fn compile_core_config_with_rt_dir(
     let client_intercept_inbounds: Vec<&'static str> = match store.settings.proxy_mode.as_str() {
         "tun" => vec!["tun-in"],
         "socks" => vec!["mixed-in"],
+        "ebpf" => vec!["ebpf-in"],
         _ => vec!["tproxy-in"],
     };
 
@@ -22349,6 +22384,21 @@ pub fn compile_safe_minimal_core_config_with_wan6(
             "tag": "mixed-in",
             "listen": "0.0.0.0",
             "listen_port": 1080
+        }),
+        "ebpf" => json!({
+            "type": "ebpf",
+            "tag": "ebpf-in",
+            "listen": if ipv6_active { "::" } else { "0.0.0.0" },
+            "listen_port": 1602,
+            "tcp_fast_open": true,
+            "udp_fragment": true,
+            "interfaces": crate::net_stack::effective_ebpf_interfaces(store),
+            "mode": "selective",
+            "tproxy_mark": 0x2000_0000u32,
+            "bypass_mark": 0x4000_0000u32,
+            "route_table": 100u32,
+            "auto_route": false,
+            "fallback_tproxy": true
         }),
         _ => json!({
             "type": "tproxy",
@@ -48484,6 +48534,7 @@ proxies:
         for (proxy_mode, expected_inbound) in [
             ("tproxy", "tproxy-in"),
             ("tun", "tun-in"),
+            ("ebpf", "ebpf-in"),
             ("socks", "mixed-in"),
         ] {
             let mut store = RouterStoreData::factory_defaults();
@@ -48713,5 +48764,58 @@ proxies:
             .expect("sing-box tproxy-in");
         assert!(sb_tproxy_in.get("fullcone").is_none());
         assert!(sb_cfg["route"].get("fullcone").is_none());
+    }
+
+    #[test]
+    fn test_ebpf_proxy_mode_emits_ebpf_inbound_and_policy() {
+        let mut store = RouterStoreData::factory_defaults();
+        store.settings.proxy_mode = "ebpf".into();
+        store.settings.selective_tproxy = true;
+        store.settings.fakeip_enabled = true;
+        store.settings.ebpf_interfaces = vec!["br-lan".into()];
+        store.settings.ebpf_dscp_enabled = true;
+        store.settings.ebpf_default_dscp = "CS0".into();
+        store.settings.ebpf_dscp_rules = vec![crate::store::EbpfDscpRule {
+            protocol: "udp".into(),
+            port: Some(53),
+            port_range: None,
+            cidr: None,
+            action: None,
+            dscp: Some("EF".into()),
+        }];
+        store.settings.excluded_ips = vec!["192.168.1.50".into()];
+
+        let cfg = compile_core_config(&store).expect("compile ebpf core config");
+        let ebpf_in = cfg["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == "ebpf-in")
+            .expect("ebpf-in inbound must be emitted");
+        assert_eq!(ebpf_in["type"], "ebpf");
+        assert_eq!(ebpf_in["listen_port"], 1602);
+        assert_eq!(ebpf_in["interfaces"], json!(["br-lan"]));
+        assert_eq!(ebpf_in["tproxy_mark"], 0x2000_0000u32);
+        assert_eq!(ebpf_in["bypass_mark"], 0x4000_0000u32);
+        assert_eq!(ebpf_in["auto_route"], false);
+        assert_eq!(ebpf_in["fallback_tproxy"], true);
+        assert_eq!(ebpf_in["dscp_enabled"], true);
+        assert_eq!(ebpf_in["default_dscp"], "CS0");
+        assert_eq!(ebpf_in["dscp_rules"][0]["dscp"], "EF");
+        assert!(
+            ebpf_in["proxy_cidrs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c == "198.18.0.0/15")
+        );
+        assert!(
+            ebpf_in["clients"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["cidr"] == "192.168.1.50" && c["action"] == "direct")
+        );
+        assert_eq!(cfg["route"]["default_mark"], 1073741824);
     }
 }

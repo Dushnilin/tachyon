@@ -3173,7 +3173,7 @@ fn assemble_doctor_report_core(
     let fw_rules_missing = if is_iptables {
         proxy_mode != "socks" && !effective_nft_table_active
     } else {
-        proxy_mode == "tproxy" && !effective_nft_table_active
+        matches!(proxy_mode.as_str(), "tproxy" | "ebpf") && !effective_nft_table_active
     };
     let iptables_failure_summary = iptables_check.and_then(|chk| {
         let mut parts = Vec::new();
@@ -3999,7 +3999,7 @@ fn assemble_doctor_report_core(
     let flow_offload_sqm_conflict = offload_any && smart_queue;
     let flow_offload_guard_missing = offload_any
         && !smart_queue
-        && matches!(proxy_mode.as_str(), "tproxy" | "redirect" | "tun")
+        && matches!(proxy_mode.as_str(), "tproxy" | "ebpf" | "redirect" | "tun")
         && !fw4_guard_ok;
     if flow_offload_sqm_conflict {
         findings.push(DoctorFinding {
@@ -9064,6 +9064,7 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
     let is_iptables = fw_kind == crate::platform::FirewallKind::Iptables;
     let proxy_mode = d.settings.proxy_mode.as_str();
     let is_tproxy = proxy_mode == "tproxy";
+    let is_ebpf = proxy_mode == "ebpf";
     let is_tun = proxy_mode == "tun";
     let is_socks = proxy_mode == "socks";
     let intercepted = !is_socks && nft_active && !is_direct && !is_local && !is_excluded_client;
@@ -9072,6 +9073,8 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
     } else if !nft_active {
         if is_iptables {
             "iptables_inactive"
+        } else if is_ebpf {
+            "ebpf_policy_route_inactive"
         } else {
             "nft_inactive"
         }
@@ -9083,6 +9086,8 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
         "reject"
     } else if is_tun {
         "tun"
+    } else if is_ebpf {
+        "ebpf"
     } else {
         "tproxy"
     };
@@ -9092,6 +9097,12 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
             "iptables Interception"
         } else {
             "Перехват iptables"
+        }
+    } else if is_ebpf {
+        if en {
+            "eBPF TC Interception"
+        } else {
+            "Перехват eBPF TC"
         }
     } else if en {
         "nftables Interception"
@@ -9104,6 +9115,8 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
         } else {
             "iptables (mangle/nat)"
         }
+    } else if is_ebpf {
+        "eBPF TC (bpf_sk_assign)"
     } else {
         "inet TachyonTable"
     };
@@ -9113,6 +9126,8 @@ fn build_route_trace_json_with_mac_table(input: &RouteTraceInput<'_>) -> Value {
         } else {
             "TACHYON_PREROUTING"
         }
+    } else if is_ebpf {
+        "tc-ingress"
     } else if is_tun {
         "forward"
     } else {
